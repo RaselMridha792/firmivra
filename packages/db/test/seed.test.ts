@@ -125,6 +125,9 @@ describe('seed', () => {
       // Q36 task collaboration: acknowledgement and discussion rows appear only after task activity.
       'task_acknowledgements',
       'task_comments',
+      // SA-BIL-A2 / A2a: dispute and payment retry attempt rows appear only after billing failures/disputes.
+      'platform_disputes',
+      'platform_payment_attempts',
       // Q35 CRM (Nov 25): no consent, journey, enrollment, step, demo request or appointment
       // until the Super Admin team uses the CRM.
       'sales_lead_consents',

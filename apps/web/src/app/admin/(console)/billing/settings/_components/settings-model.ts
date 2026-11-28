@@ -280,7 +280,7 @@ export const ATTACHMENT_TYPES = [
 /** The placeholders each template may use, and the sample values its preview shows. */
 export const TEMPLATE_PLACEHOLDERS: Record<TemplateKind, string[]> = {
   INVOICE: ['client_name', 'firm_name', 'invoice_number', 'amount', 'due_date'],
-  ESTIMATE: ['client_name', 'firm_name', 'estimate_number', 'amount'],
+  ESTIMATE: ['client_name', 'firm_name', 'estimate_number', 'amount', 'expirationDate'],
   RECEIPT: ['client_name', 'firm_name', 'invoice_number', 'amount'],
   CREDIT_NOTE: ['client_name', 'firm_name', 'credit_note_number', 'amount'],
   PAYMENT_REMINDER: ['client_name', 'firm_name', 'invoice_number', 'amount', 'due_date'],
@@ -294,10 +294,23 @@ const SAMPLE_VALUES: Record<string, string> = {
   credit_note_number: 'CN-2026-0001',
   amount: '$250.00',
   due_date: '11/17/2026',
+  expirationDate: '12/17/2026',
 };
-/** A template's text with the sample values in place of its placeholders. */
+/** A template's text with the sample values in place of its placeholders. Missing values get defined empty fallback with no stray braces. */
 export const fillSample = (text: string): string =>
-  text.replace(/\{([a-z_]+)\}/g, (match, name: string) => SAMPLE_VALUES[name] ?? match);
+  text
+    .replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, name: string) => {
+      const canonical =
+        name === 'number'
+          ? 'invoice_number'
+          : name === 'contact'
+            ? 'client_name'
+            : name === 'dueDate'
+              ? 'due_date'
+              : name;
+      return SAMPLE_VALUES[canonical] ?? '';
+    })
+    .replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, name: string) => SAMPLE_VALUES[name] ?? '');
 
 /** A uuid-shaped id for a new tax rate, unique among `taken`. */
 export function newTaxRateId(taken: readonly string[]): string {

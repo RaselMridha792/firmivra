@@ -1064,6 +1064,8 @@ model Business {
   platformRecurringInvoices PlatformRecurringInvoice[]
   platformEstimates         PlatformEstimate[]
   platformCreditNotes       PlatformCreditNote[]
+  platformPaymentAttempts   PlatformPaymentAttempt[]
+  platformDisputes          PlatformDispute[]
   /// R0 stage B5: Firmivra sales records that converted into this firm.
   salesOpportunities        SalesOpportunity[]
   /// R0 stage B1: Super Admin notifications about this firm (nullable link, platform data).
@@ -2310,6 +2312,21 @@ enum PlatformSubscriptionChangeKind {
   CANCELED
 }
 
+enum PlatformPaymentAttemptStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+enum PlatformDisputeStatus {
+  NEEDS_RESPONSE
+  UNDER_REVIEW
+  WON
+  LOST
+  ACCEPTED
+  CLOSED
+}
+
 /// Firmivra's billing settings, one row (Billing Settings' General, Invoices & Estimates,
 /// Payments, Taxes & Fees, Reminders and Templates tabs; Numbering is platform_billing_counters,
 /// Permissions are billing.* keys in platform_role_permissions).
@@ -2396,6 +2413,9 @@ model PlatformInvoice {
   /// The last send's failure, kept apart from the status.
   sendError           String?               @map("send_error")
   paidAt              DateTime?             @map("paid_at") @db.Timestamptz(3)
+  nextRetryDate       DateTime?             @map("next_retry_date") @db.Date
+  retryAttemptCount   Int                   @default(0) @map("retry_attempt_count")
+  contactFirm         Boolean               @default(false) @map("contact_firm")
   voidedAt            DateTime?             @map("voided_at") @db.Timestamptz(3)
   voidReason          String?               @map("void_reason")
   createdByUserId     String                @map("created_by_user_id") @db.Uuid
@@ -2410,6 +2430,8 @@ model PlatformInvoice {
   payments           PlatformPayment[]
   creditApplications PlatformCreditApplication[]
   creditNotes        PlatformCreditNote[]
+  paymentAttempts    PlatformPaymentAttempt[]
+  disputes           PlatformDispute[]
 
   @@unique([businessId, id])
   @@unique([recurringId, recurringOccurrence])
@@ -2546,6 +2568,8 @@ model PlatformPayment {
 
   invoice PlatformInvoice  @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
   refunds PlatformRefund[]
+  paymentAttempts PlatformPaymentAttempt[]
+  disputes        PlatformDispute[]
 
   @@unique([businessId, id])
   @@index([businessId, invoiceId])
@@ -2659,6 +2683,57 @@ model PlatformPaymentEvent {
 
   @@unique([processor, eventId])
   @@map("platform_payment_events")
+}
+
+/// SA-BIL-A2a: Automatic and manual retry attempt records for platform billing invoices.
+model PlatformPaymentAttempt {
+  id            String                       @id @default(uuid(7)) @db.Uuid
+  businessId    String                       @map("business_id") @db.Uuid
+  invoiceId     String                       @map("invoice_id") @db.Uuid
+  attemptNumber Int                          @map("attempt_number")
+  status        PlatformPaymentAttemptStatus @default(PENDING)
+  failureReason String?                      @map("failure_reason")
+  paymentId     String?                      @map("payment_id") @db.Uuid
+  scheduledAt   DateTime                     @map("scheduled_at") @db.Timestamptz(3)
+  attemptedAt   DateTime?                    @map("attempted_at") @db.Timestamptz(3)
+  createdAt     DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business         @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  invoice  PlatformInvoice  @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Cascade)
+  payment  PlatformPayment? @relation(fields: [businessId, paymentId], references: [businessId, id], onDelete: Restrict)
+
+  @@index([businessId, invoiceId])
+  @@index([status, scheduledAt])
+  @@map("platform_payment_attempts")
+}
+
+/// SA-BIL-A2, A2f, A2g: Provider dispute records, notes, evidence files and resolution tracking.
+model PlatformDispute {
+  id              String                @id @default(uuid(7)) @db.Uuid
+  businessId      String                @map("business_id") @db.Uuid
+  invoiceId       String                @map("invoice_id") @db.Uuid
+  paymentId       String?               @map("payment_id") @db.Uuid
+  processorRef    String?               @unique @map("processor_ref")
+  amountCents     Int                   @map("amount_cents")
+  currency        String                @default("usd")
+  status          PlatformDisputeStatus @default(NEEDS_RESPONSE)
+  reason          String
+  evidenceDueBy   DateTime?             @map("evidence_due_by") @db.Timestamptz(3)
+  closedAt        DateTime?             @map("closed_at") @db.Timestamptz(3)
+  notes           String?
+  evidence        Json                  @default("[]")
+  createdByUserId String?               @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business         @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  invoice  PlatformInvoice  @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
+  payment  PlatformPayment? @relation(fields: [businessId, paymentId], references: [businessId, id], onDelete: Restrict)
+
+  @@index([businessId, status])
+  @@index([invoiceId])
+  @@map("platform_disputes")
 }
 
 /// The history of a firm's subscription: every plan, seat, cycle and status change (the
