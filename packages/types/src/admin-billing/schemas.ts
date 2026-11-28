@@ -213,6 +213,54 @@ export type BillingTemplateKind = z.infer<typeof BillingTemplateKind>;
 export const BillingDocumentKind = z.enum(['invoice', 'estimate', 'creditNote']);
 export type BillingDocumentKind = z.infer<typeof BillingDocumentKind>;
 
+export const PlatformPaymentAttemptStatus = z.enum(['PENDING', 'SUCCEEDED', 'FAILED']);
+export type PlatformPaymentAttemptStatus = z.infer<typeof PlatformPaymentAttemptStatus>;
+
+export const PlatformDisputeStatus = z.enum([
+  'NEEDS_RESPONSE',
+  'UNDER_REVIEW',
+  'WON',
+  'LOST',
+  'ACCEPTED',
+  'CLOSED',
+]);
+export type PlatformDisputeStatus = z.infer<typeof PlatformDisputeStatus>;
+
+export const PlatformPaymentAttemptItem = z.object({
+  id: Id,
+  businessId: Id,
+  invoiceId: Id,
+  attemptNumber: z.number().int().min(1).max(4),
+  status: PlatformPaymentAttemptStatus,
+  failureReason: z.string().nullable(),
+  paymentId: Id.nullable(),
+  scheduledAt: DateTime,
+  attemptedAt: DateTime.nullable(),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export type PlatformPaymentAttemptItem = z.infer<typeof PlatformPaymentAttemptItem>;
+
+export const PlatformDisputeItem = z.object({
+  id: Id,
+  businessId: Id,
+  invoiceId: Id,
+  paymentId: Id.nullable(),
+  processorRef: z.string().nullable(),
+  amountCents: z.number().int(),
+  currency: z.string(),
+  status: PlatformDisputeStatus,
+  reason: z.string(),
+  evidenceDueBy: DateTime.nullable(),
+  closedAt: DateTime.nullable(),
+  notes: z.string().nullable(),
+  evidence: z.array(z.record(z.string(), z.unknown())),
+  createdByUserId: Id.nullable(),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export type PlatformDisputeItem = z.infer<typeof PlatformDisputeItem>;
+
 // ---------- Reference data ----------
 
 /** A firm Firmivra bills: the firm, its billing profile (the firm's overrides) and its plan. */
