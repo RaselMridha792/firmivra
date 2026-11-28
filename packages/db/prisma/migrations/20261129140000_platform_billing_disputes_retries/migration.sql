@@ -88,38 +88,44 @@ CREATE POLICY platform_payment_attempts_firm_read ON platform_payment_attempts F
 CREATE POLICY platform_disputes_firm_read ON platform_disputes FOR SELECT
   USING (app_is_billed_firm(business_id));
 
--- SA-BIL-R2: Migrate stored billing template tokens to standard single-brace placeholders
+-- SA-BIL-R2: In-place token migration on existing templates, preserving all custom wording
 UPDATE "platform_billing_settings"
-SET "templates" = jsonb_build_object(
-  'INVOICE', jsonb_build_object(
-    'name', 'Invoice',
-    'subject', 'Invoice {invoice_number} from Firmivra',
-    'body', E'Hello {client_name},\n\nYour invoice {invoice_number} for {amount} is due on {due_date}.\n\nThank you,\nFirmivra'
-  ),
-  'ESTIMATE', jsonb_build_object(
-    'name', 'Estimate',
-    'subject', 'Estimate {estimate_number} from Firmivra',
-    'body', E'Hello {client_name},\n\nHere is estimate {estimate_number} for {amount}, valid until {expirationDate}.\n\nFirmivra'
-  ),
-  'RECEIPT', jsonb_build_object(
-    'name', 'Payment receipt',
-    'subject', 'Receipt for invoice {invoice_number}',
-    'body', E'Hello {client_name},\n\nWe received your payment of {amount}. Thank you.\n\nFirmivra'
-  ),
-  'CREDIT_NOTE', jsonb_build_object(
-    'name', 'Credit note',
-    'subject', 'Credit note {credit_note_number} from Firmivra',
-    'body', E'Hello {client_name},\n\nA credit of {amount} is available on your account.\n\nFirmivra'
-  ),
-  'PAYMENT_REMINDER', jsonb_build_object(
-    'name', 'Payment reminder',
-    'subject', 'Reminder: invoice {invoice_number} is due',
-    'body', E'Hello {client_name},\n\nInvoice {invoice_number} for {amount} is due on {due_date}.\n\nFirmivra'
-  ),
-  'REFUND_CONFIRMATION', jsonb_build_object(
-    'name', 'Refund confirmation',
-    'subject', 'Your refund of {amount}',
-    'body', E'Hello {client_name},\n\nWe refunded {amount} to your original payment method.\n\nFirmivra'
-  )
+SET "templates" = (
+  regexp_replace(
+    regexp_replace(
+      regexp_replace(
+        regexp_replace(
+          regexp_replace(
+            regexp_replace(
+              regexp_replace(
+                "templates"::text,
+                '\{\{\s*number\s*\}\}|\{\s*number\s*\}',
+                '{invoice_number}',
+                'g'
+              ),
+              '\{\{\s*contact\s*\}\}|\{\s*contact\s*\}',
+              '{client_name}',
+              'g'
+            ),
+            '\{\{\s*dueDate\s*\}\}|\{\s*dueDate\s*\}',
+            '{due_date}',
+            'g'
+          ),
+          '\{\{\s*amount\s*\}\}',
+          '{amount}',
+          'g'
+        ),
+        '\{\{\s*expirationDate\s*\}\}',
+        '{expirationDate}',
+        'g'
+      ),
+      '\{\{\s*client_name\s*\}\}',
+      '{client_name}',
+      'g'
+    ),
+    '\{\{\s*invoice_number\s*\}\}',
+    '{invoice_number}',
+    'g'
+  )::jsonb
 )
-WHERE "id" = 1;
+WHERE "templates" IS NOT NULL AND "templates" != '{}'::jsonb;
