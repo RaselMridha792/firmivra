@@ -4,7 +4,9 @@ import { SearchText, text } from '../clients/text.js';
 import {
   BusinessStatus,
   PlatformCreditNoteStatus,
+  PlatformDisputeStatus,
   PlatformEstimateStatus,
+  PlatformPaymentAttemptStatus,
   PlatformPaymentMethod,
   PlatformPaymentStatus,
   PlatformRecurringFrequency,
@@ -212,19 +214,6 @@ export type BillingTemplateKind = z.infer<typeof BillingTemplateKind>;
 
 export const BillingDocumentKind = z.enum(['invoice', 'estimate', 'creditNote']);
 export type BillingDocumentKind = z.infer<typeof BillingDocumentKind>;
-
-export const PlatformPaymentAttemptStatus = z.enum(['PENDING', 'SUCCEEDED', 'FAILED']);
-export type PlatformPaymentAttemptStatus = z.infer<typeof PlatformPaymentAttemptStatus>;
-
-export const PlatformDisputeStatus = z.enum([
-  'NEEDS_RESPONSE',
-  'UNDER_REVIEW',
-  'WON',
-  'LOST',
-  'ACCEPTED',
-  'CLOSED',
-]);
-export type PlatformDisputeStatus = z.infer<typeof PlatformDisputeStatus>;
 
 export const PlatformPaymentAttemptItem = z.object({
   id: Id,

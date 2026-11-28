@@ -880,6 +880,19 @@ export const PlatformSubscriptionChangeKind = z.enum([
 ]);
 export type PlatformSubscriptionChangeKind = z.infer<typeof PlatformSubscriptionChangeKind>;
 
+export const PlatformPaymentAttemptStatus = z.enum(['PENDING', 'SUCCEEDED', 'FAILED']);
+export type PlatformPaymentAttemptStatus = z.infer<typeof PlatformPaymentAttemptStatus>;
+
+export const PlatformDisputeStatus = z.enum([
+  'NEEDS_RESPONSE',
+  'UNDER_REVIEW',
+  'WON',
+  'LOST',
+  'ACCEPTED',
+  'CLOSED',
+]);
+export type PlatformDisputeStatus = z.infer<typeof PlatformDisputeStatus>;
+
 export const AuditCategory = z.enum([
   'AUTHENTICATION',
   'AUTHORIZATION',
