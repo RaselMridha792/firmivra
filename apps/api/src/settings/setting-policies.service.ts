@@ -131,14 +131,14 @@ export class SettingPoliciesService {
             data: {
               businessId,
               settingKey: body.key,
-              value: body.value as object,
+              value: body.value,
               locked: body.locked,
             },
           });
         } else {
           const { count } = await tx.firmSettingPolicy.updateMany({
             where: { businessId, settingKey: body.key, version: body.version },
-            data: { value: body.value as object, locked: body.locked },
+            data: { value: body.value, locked: body.locked },
           });
           if (count !== 1) throw saveConflict();
         }

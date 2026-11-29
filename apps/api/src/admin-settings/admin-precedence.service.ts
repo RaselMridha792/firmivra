@@ -88,12 +88,12 @@ export class AdminPrecedenceService {
         if ((row?.version ?? null) !== body.version) throw saveConflict();
         if (body.version === null) {
           await tx.platformSettingRestriction.create({
-            data: { settingKey: body.key, value: body.value as object, reason: body.reason },
+            data: { settingKey: body.key, value: body.value, reason: body.reason },
           });
         } else {
           const { count } = await tx.platformSettingRestriction.updateMany({
             where: { settingKey: body.key, version: body.version },
-            data: { value: body.value as object, reason: body.reason },
+            data: { value: body.value, reason: body.reason },
           });
           if (count !== 1) throw saveConflict();
         }

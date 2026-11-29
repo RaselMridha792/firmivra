@@ -7,6 +7,12 @@ import { SettingKey, settingEntry } from './catalog.js';
 const DateTime = z.iso.datetime({ offset: true });
 const Reason = z.string().trim().min(1).max(500);
 const Version = z.number().int().min(1);
+/**
+ * A setting's value: every catalog setting holds one scalar (a switch, a zone, a format). Not
+ * `z.json()`: a flat schema keeps the request readable to the tenant-isolation body reader.
+ */
+export const SettingValue = z.union([z.boolean(), z.number(), z.string().max(500)]);
+export type SettingValue = z.infer<typeof SettingValue>;
 
 /** The value must be one the catalog entry allows. */
 const valueFits = (
@@ -49,7 +55,7 @@ const CatalogFacts = z.object({
 // ---------- Super Admin ----------
 
 export const AdminSettingRestriction = z.object({
-  value: z.json(),
+  value: SettingValue,
   reason: z.string(),
   version: z.number().int(),
   updatedAt: DateTime,
@@ -71,7 +77,12 @@ export type AdminSettingPrecedenceList = z.infer<typeof AdminSettingPrecedenceLi
 
 /** Sets (version null) or changes (the version it started from) a platform restriction. */
 export const SetAdminSettingRestrictionRequest = z
-  .strictObject({ key: SettingKey, value: z.json(), reason: Reason, version: Version.nullable() })
+  .strictObject({
+    key: SettingKey,
+    value: SettingValue,
+    reason: Reason,
+    version: Version.nullable(),
+  })
   .superRefine((b, ctx) => valueFits(b, ctx, 'platformRestriction'));
 export type SetAdminSettingRestrictionRequest = z.infer<typeof SetAdminSettingRestrictionRequest>;
 
@@ -84,7 +95,7 @@ export type LiftAdminSettingRestrictionRequest = z.infer<typeof LiftAdminSetting
 // ---------- Firm (Owner and Admin) ----------
 
 export const FirmSettingPolicy = z.object({
-  value: z.json(),
+  value: SettingValue,
   locked: z.boolean(),
   version: z.number().int(),
   updatedAt: DateTime,
@@ -94,7 +105,7 @@ export type FirmSettingPolicy = z.infer<typeof FirmSettingPolicy>;
 
 export const FirmSettingPolicyItem = CatalogFacts.extend({
   /** A platform restriction over it: the firm can't set or lock it while one is in place. */
-  restriction: z.object({ value: z.json(), reason: z.string() }).nullable(),
+  restriction: z.object({ value: SettingValue, reason: z.string() }).nullable(),
   policy: FirmSettingPolicy.nullable(),
 });
 export type FirmSettingPolicyItem = z.infer<typeof FirmSettingPolicyItem>;
@@ -106,7 +117,7 @@ export type FirmSettingPolicyList = z.infer<typeof FirmSettingPolicyList>;
 export const SetFirmSettingPolicyRequest = z
   .strictObject({
     key: SettingKey,
-    value: z.json(),
+    value: SettingValue,
     locked: z.boolean(),
     version: Version.nullable(),
   })
