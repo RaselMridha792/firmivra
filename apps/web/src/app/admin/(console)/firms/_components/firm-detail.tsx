@@ -16,6 +16,7 @@ import {
   NoApplicationPermission,
 } from '../../applications/_components/application-ui';
 import { FirmAccountActions, FirmAccountHistory, firmDetailKey } from './firm-account';
+import { FirmUsersUsagePanel } from './firm-users-usage';
 import { ProfileChanges } from './profile-changes';
 
 type Back = { href: string; label: string };
@@ -107,6 +108,7 @@ function FirmContent({ id, back }: { id: string; back: Back }) {
               <FirmOnly firm={record} back={back} actions={actions} />
             )}
             {record.accountHistory ? <FirmAccountHistory events={record.accountHistory} /> : null}
+            <FirmUsersUsagePanel firmId={record.id} />
             {/* After activation the firm asks Firmivra to change its legal name, EIN or licensing. */}
             <ProfileChanges firmId={record.id} />
           </div>
