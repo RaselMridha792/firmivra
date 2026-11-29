@@ -725,6 +725,10 @@ export const PlatformSubscriptionStatus = z.enum([
 ]);
 export type PlatformSubscriptionStatus = z.infer<typeof PlatformSubscriptionStatus>;
 
+/** SA-SUB-C4: why a subscription is suspended. PAUSE: the firm asked to pause; ADMIN: Firmivra's decision; NONPAYMENT: unpaid (Resume then needs the payment confirmed). */
+export const PlatformSuspensionKind = z.enum(['PAUSE', 'ADMIN', 'NONPAYMENT']);
+export type PlatformSuspensionKind = z.infer<typeof PlatformSuspensionKind>;
+
 /** The Super Admin notification center's categories (Notifications spec). */
 export const PlatformNotificationCategory = z.enum([
   'FIRMS',
