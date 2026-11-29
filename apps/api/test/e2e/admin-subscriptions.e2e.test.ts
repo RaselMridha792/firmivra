@@ -696,20 +696,32 @@ describe('Auto-Renew, suspension and reactivation', () => {
   });
 
   it('SA-SUB-R4: Past Due shows the overdue invoice, its attempt, next retry and grace end', async () => {
-    const res = await subscribe('retry');
+    await subscribe('retry');
     const id = subs.retry!;
-    const invoiceId = res.invoice!.id;
+    // A sent invoice's dates are fixed (the database refuses a change), so the overdue renewal is
+    // issued through Billing with its due date already past, without email.
+    const issued = await request(app.getHttpServer())
+      .post('/api/v1/admin/billing/invoices')
+      .set('authorization', `Bearer ${await tokenFor(fx.users.admin.email)}`)
+      .set('x-forwarded-for', viewer())
+      .send({
+        firmId: firms.retry.id,
+        issueDate: subscriptionAddDays(today(), -6),
+        dueDate: subscriptionAddDays(today(), -4),
+        lines: [{ description: 'Fake renewal (R4)', quantity: 1, rateCents: 12_900 }],
+        send: true,
+        emailFirm: false,
+      });
+    expect(issued.status, JSON.stringify(issued.body)).toBe(201);
+    const overdue = issued.body as { id: string; number: string };
+    const invoiceId = overdue.id;
     const firstTry = subscriptionAddDays(today(), -3);
     const nextTry = subscriptionAddDays(today(), 3);
     await owner('platform', async (tx) => {
       await tx.platformFirmSubscription.update({ where: { id }, data: { status: 'PAST_DUE' } });
       await tx.platformInvoice.update({
         where: { id: invoiceId },
-        data: {
-          dueDate: asDate(subscriptionAddDays(today(), -4)),
-          nextRetryDate: asDate(nextTry),
-          retryAttemptCount: 1,
-        },
+        data: { nextRetryDate: asDate(nextTry), retryAttemptCount: 1 },
       });
       await tx.platformPaymentAttempt.createMany({
         data: [
@@ -737,7 +749,7 @@ describe('Auto-Renew, suspension and reactivation', () => {
     expect(record.pastDue).toMatchObject({
       // No failed payment row: the failed attempt gives the date and the reason.
       lastFailure: { on: firstTry, reason: 'Fake: card declined' },
-      invoice: { id: invoiceId, number: res.invoice!.number, balanceCents: 12_000 },
+      invoice: { id: invoiceId, number: overdue.number, balanceCents: 12_900 },
       attempt: 1,
       maxAttempts: 4,
       nextRetryOn: nextTry,
