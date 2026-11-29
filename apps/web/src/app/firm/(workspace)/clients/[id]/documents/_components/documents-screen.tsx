@@ -60,17 +60,6 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
             ) : null}
           </div>
         }
-        secondary={
-          role && roleCan(role, 'DOCUMENTS', 'VIEW')
-            ? [
-                {
-                  label: 'Upload Document',
-                  icon: UploadSimple,
-                  href: `/documents/upload?clientId=${encodeURIComponent(clientId)}`,
-                },
-              ]
-            : []
-        }
       />
       {/* N8-37: the open requests come first. */}
       <RequestList clientId={clientId} />

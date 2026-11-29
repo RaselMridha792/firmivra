@@ -109,7 +109,9 @@ async function seedIntegrations(lvp: string) {
         correlationId: 'seed-stripe-test',
       },
     });
-    const teamPro = await tx.platformPlan.findUnique({ where: { code: 'TEAM_PRO' } });
+    const teamPlan =
+      (await tx.platformPlan.findUnique({ where: { code: 'TEAMFIRM' } })) ??
+      (await tx.platformPlan.findUnique({ where: { code: 'TEAM_PRO' } }));
     await tx.platformIntegrationCatalog.create({
       data: {
         id: ids.integrationCatalog,
@@ -124,7 +126,7 @@ async function seedIntegrations(lvp: string) {
           instructions: 'Sign in with your Intuit account and choose a company.',
         },
         badges: ['popular'],
-        plans: teamPro ? { create: [{ planId: teamPro.id }] } : undefined,
+        plans: teamPlan ? { create: [{ planId: teamPlan.id }] } : undefined,
         firmRules: {
           create: [
             { businessId: lvp, access: 'ALLOW', reason: 'Beta firm for the QuickBooks sync.' },
@@ -235,7 +237,7 @@ async function seedReports(lvp: string) {
           'firm.monthly_revenue',
           'firm.open_tickets',
         ],
-        filters: { planCodes: ['TEAM_PRO'], statuses: ['ACTIVE'] },
+        filters: { planCodes: ['TEAMFIRM', 'TEAM_PRO'], statuses: ['ACTIVE'] },
         dateRange: { preset: 'LAST_30_DAYS' },
         sort: [{ field: 'firm.monthly_revenue', direction: 'desc' }],
         shared: true,
@@ -772,8 +774,12 @@ async function seedCommunications(lvp: string) {
     await tx.commSegment.create({
       data: {
         id: ids.commSegment,
-        name: 'Active firms on Team Pro',
-        definition: { contactTypes: ['FIRM'], firmStatuses: ['ACTIVE'], planCodes: ['TEAM_PRO'] },
+        name: 'Active firms on TeamFirm',
+        definition: {
+          contactTypes: ['FIRM'],
+          firmStatuses: ['ACTIVE'],
+          planCodes: ['TEAMFIRM', 'TEAM_PRO'],
+        },
         lastCount: 1,
       },
     });
@@ -2901,7 +2907,9 @@ async function main() {
       include: { stages: true },
     });
     const stage = (key: string) => pipeline.stages.find((s) => s.systemKey === key)!.id;
-    const teamPro = await tx.platformPlan.findUnique({ where: { code: 'TEAM_PRO' } });
+    const teamPlan =
+      (await tx.platformPlan.findUnique({ where: { code: 'TEAMFIRM' } })) ??
+      (await tx.platformPlan.findUnique({ where: { code: 'TEAM_PRO' } }));
     await tx.salesContact.create({
       data: {
         id: SEED_PLATFORM_IDS.salesLvpContact,
@@ -2920,7 +2928,7 @@ async function main() {
         title: SEED_BUSINESSES.lvp.name,
         companyName: SEED_BUSINESSES.lvp.name,
         source: 'REFERRAL',
-        planId: teamPro?.id ?? null,
+        planId: teamPlan?.id ?? null,
         valueCents: 238_800,
         assignedToUserId: SEED_USERS.superAdmin.id,
       },
@@ -2958,7 +2966,7 @@ async function main() {
         title: 'Ortega CPA & Advisory',
         companyName: 'Ortega CPA & Advisory',
         source: 'WEBSITE',
-        planId: teamPro?.id ?? null,
+        planId: teamPlan?.id ?? null,
         valueCents: 358_800,
         assignedToUserId: SEED_USERS.superAdmin.id,
       },
