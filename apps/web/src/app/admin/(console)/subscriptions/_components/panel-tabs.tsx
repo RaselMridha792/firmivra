@@ -50,6 +50,7 @@ import {
   LinkButton,
   StatusBadge,
   UsageBar,
+  InvitedNote,
   UsagePercent,
   useAct,
   usageTone,
@@ -196,6 +197,7 @@ export function OverviewTab({ sub, actions, more }: TabProps & { more: ReactNode
           {sub.usagePercent === null ? null : (
             <UsagePercent percent={sub.usagePercent} className="ml-2" />
           )}
+          <InvitedNote count={sub.seatsInvited} className="ml-2" />
         </Fact>
         <Fact label="Auto-Renew">
           <Toggle

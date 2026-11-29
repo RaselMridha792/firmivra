@@ -162,6 +162,13 @@ async function payOpen(firmId: string) {
   });
 }
 
+/** SA-SUB-C4: the suspension kind stored on the subscription (null when none). */
+const kindOf = (id: string) =>
+  owner('admin', (tx) =>
+    tx.platformFirmSubscription
+      .findUniqueOrThrow({ where: { id }, select: { suspensionKind: true } })
+      .then((r) => r.suspensionKind),
+  );
 const schedulesOf = (subscriptionId: string) =>
   owner('admin', (tx) =>
     tx.platformRecurringInvoice.findMany({
@@ -210,9 +217,9 @@ beforeAll(async () => {
         businessId: firms.paid.id,
       },
     });
-    // The daily firm rollup counts four staff logins for this firm.
+    // The daily firm rollup counts four staff logins and two open invitations for this firm.
     await tx.platformFirmMetricsDaily.create({
-      data: { day: asDate(today()), businessId: firms.inuse.id, totalUsers: 4 },
+      data: { day: asDate(today()), businessId: firms.inuse.id, totalUsers: 4, pendingInvites: 2 },
     });
     // The MRR rollup's row for 30 days ago (the KPI row's "previous").
     const comparedWith = asDate(subscriptionAddDays(today(), -30));
@@ -497,7 +504,8 @@ describe('plan, cycle, seats and locations', () => {
 
   it('POST /:id/seats: never fewer seats than the firm uses (from the daily rollup)', async () => {
     const res = await subscribe('inuse', { planId: plans.pro, seats: 4, mode: 'TRIAL' });
-    expect(res.subscription).toMatchObject({ seatsUsed: 4, usagePercent: 100 });
+    // SA-SUB-R1b: the open invitations show apart; they don't count as seats in use.
+    expect(res.subscription).toMatchObject({ seatsUsed: 4, seatsInvited: 2, usagePercent: 100 });
     refused(await post(subs.inuse!, 'seats', { seats: 3 }), 422, 'SEATS_IN_USE');
   });
 
@@ -730,6 +738,8 @@ describe('Auto-Renew, suspension and reactivation', () => {
     const res = result(await post(id, 'suspend', { kind: 'ADMIN', reason: 'Fake: review' }));
     expect(res.subscription).toMatchObject({ status: 'SUSPENDED', nextBillingOn: null });
     expect((await detail(id)).suspension).toMatchObject({ kind: 'ADMIN', reason: 'Fake: review' });
+    // SA-SUB-C4: the kind is stored with the suspension, not only in its audit row.
+    expect(await kindOf(id)).toBe('ADMIN');
     expect((await schedulesOf(id))[0]!.status).toBe('PAUSED');
     refused(await post(id, 'reactivate', { reason: 'Fake' }), 409, 'BALANCE_DUE');
     await payOpen(firms.suspend.id);
@@ -740,6 +750,7 @@ describe('Auto-Renew, suspension and reactivation', () => {
     });
     expect(back.invoice).toBeNull();
     expect((await schedulesOf(id))[0]!.status).toBe('ACTIVE');
+    expect(await kindOf(id)).toBeNull();
     refused(await post(id, 'reactivate', { reason: 'Fake' }), 409, 'STATUS_NOT_ALLOWED');
   });
 

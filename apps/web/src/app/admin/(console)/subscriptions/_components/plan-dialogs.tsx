@@ -12,6 +12,7 @@ import {
   InfoBox,
   notIn,
   UsageBar,
+  InvitedNote,
   UsagePercent,
   useAct,
   usageTone,
@@ -304,6 +305,7 @@ function SeatsForm({ sub, onClose, onDone }: FormProps) {
           <>
             <p>
               {sub.seatsUsed} of {seatText(sub.seats)} used
+              <InvitedNote count={sub.seatsInvited} className="ml-2" />
             </p>
             <div className="mt-2 flex items-center gap-3">
               <UsageBar

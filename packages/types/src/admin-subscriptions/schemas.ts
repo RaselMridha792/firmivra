@@ -336,6 +336,11 @@ export const SubscriptionRow = z.object({
    * the latest day); null until the platform's job has written one.
    */
   seatsUsed: z.number().int().nullable(),
+  /**
+   * SA-SUB-R1b: members invited and not in yet (an invite still open), from the same rollup day
+   * (`pending_invites`); null until the job has written one. Not counted in seatsUsed.
+   */
+  seatsInvited: z.number().int().nullable(),
   /** seatsUsed ÷ seatsAllowed, whole percent; null when seatsUsed is. */
   usagePercent: z.number().int().nullable(),
   locationsIncluded: z.number().int(),

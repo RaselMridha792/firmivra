@@ -289,38 +289,50 @@ export class PlatformRollupJob implements OnApplicationBootstrap, OnModuleDestro
       const first = days[0] as Day;
       const last = days[days.length - 1] as Day;
       const since = new Date(first.start.getTime() - ACTIVE_DAYS * DAY_MS);
-      const [members, sessions, audits, connections, runs, subscription] = await Promise.all([
-        tx.membership.findMany({
-          where: { businessId },
-          select: { id: true, userId: true, status: true, createdAt: true, joinedAt: true },
-        }),
-        tx.staffSession.findMany({
-          where: { businessId, lastActiveAt: { gte: first.start, lt: last.end } },
-          select: { membershipId: true, lastActiveAt: true },
-        }),
-        tx.auditLog.findMany({
-          where: { businessId, createdAt: { gte: first.start, lt: last.end } },
-          select: { action: true, actorUserId: true, createdAt: true },
-        }),
-        tx.integrationConnection.findMany({
-          where: { businessId },
-          select: { provider: true, connectedAt: true, disconnectedAt: true },
-        }),
-        tx.integrationSyncRun.findMany({
-          where: { businessId, createdAt: { gte: since, lt: last.end } },
-          select: {
-            status: true,
-            createdAt: true,
-            startedAt: true,
-            finishedAt: true,
-            connection: { select: { provider: true } },
-          },
-        }),
-        tx.platformFirmSubscription.findUnique({
-          where: { businessId },
-          select: { plan: { select: { code: true } } },
-        }),
-      ]);
+      const [members, sessions, audits, connections, runs, subscription, invites] =
+        await Promise.all([
+          tx.membership.findMany({
+            where: { businessId },
+            select: { id: true, userId: true, status: true, createdAt: true, joinedAt: true },
+          }),
+          tx.staffSession.findMany({
+            where: { businessId, lastActiveAt: { gte: first.start, lt: last.end } },
+            select: { membershipId: true, lastActiveAt: true },
+          }),
+          tx.auditLog.findMany({
+            where: { businessId, createdAt: { gte: first.start, lt: last.end } },
+            select: { action: true, actorUserId: true, createdAt: true },
+          }),
+          tx.integrationConnection.findMany({
+            where: { businessId },
+            select: { provider: true, connectedAt: true, disconnectedAt: true },
+          }),
+          tx.integrationSyncRun.findMany({
+            where: { businessId, createdAt: { gte: since, lt: last.end } },
+            select: {
+              status: true,
+              createdAt: true,
+              startedAt: true,
+              finishedAt: true,
+              connection: { select: { provider: true } },
+            },
+          }),
+          tx.platformFirmSubscription.findUnique({
+            where: { businessId },
+            select: { plan: { select: { code: true } } },
+          }),
+          // SA-SUB-R1b: staff invitations (a member's, not a platform owner invite) open on some day.
+          tx.invite.findMany({
+            where: { businessId, membershipId: { not: null }, createdAt: { lt: last.end } },
+            select: {
+              membershipId: true,
+              createdAt: true,
+              expiresAt: true,
+              acceptedAt: true,
+              revokedAt: true,
+            },
+          }),
+        ]);
       const staff = new Set(members.map((m) => m.userId));
       const userOf = new Map(members.map((m) => [m.id, m.userId]));
       const facts: FirmFacts = {
@@ -372,6 +384,18 @@ export class PlatformRollupJob implements OnApplicationBootstrap, OnModuleDestro
           totalUsers: members.filter(
             (m) => (m.status === 'ACTIVE' || m.status === 'LOCKED') && m.createdAt < d.end,
           ).length,
+          // SA-SUB-R1b: members invited and not in yet: an invite open at the day's end.
+          pendingInvites: new Set(
+            invites
+              .filter(
+                (i) =>
+                  i.createdAt < d.end &&
+                  i.expiresAt > d.end &&
+                  (i.acceptedAt === null || i.acceptedAt >= d.end) &&
+                  (i.revokedAt === null || i.revokedAt >= d.end),
+              )
+              .map((i) => i.membershipId),
+          ).size,
           activeUsers: active.size,
           newUsers: members.filter((m) => inDay(m.joinedAt)).length,
           logins: dayAudits.filter((a) => a.action === 'auth.firm_session_started').length,

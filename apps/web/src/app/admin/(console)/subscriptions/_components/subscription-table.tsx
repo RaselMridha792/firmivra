@@ -28,7 +28,14 @@ import {
   UsersThree,
 } from '@phosphor-icons/react';
 import { autoRenewEditable, autoRenewLock, dayText, LIVE, money } from './format';
-import { OverLimitBadge, StatusBadge, UsageBar, UsagePercent, usageTone } from './parts';
+import {
+  InvitedNote,
+  OverLimitBadge,
+  StatusBadge,
+  UsageBar,
+  UsagePercent,
+  usageTone,
+} from './parts';
 import type { DialogKind } from './subscription-dialogs';
 import type { PanelTab } from './subscription-panel';
 import {
@@ -301,6 +308,7 @@ export function SubscriptionTable({
               <UsagePercent percent={row.usagePercent} badge={false} />
             </span>
             <OverLimitBadge percent={row.usagePercent} />
+            <InvitedNote count={row.seatsInvited} />
           </span>
         ),
     },
