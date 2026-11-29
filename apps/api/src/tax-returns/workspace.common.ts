@@ -355,7 +355,8 @@ export function toDetail(
             city: r.businessCity,
             state: r.businessState,
             postalCode: r.businessPostalCode,
-            correctable: r.firstFiledAt === null,
+            correctable:
+              r.firstFiledAt === null && !r.filings.some((f) => f.status === 'PAPER_FILED'),
           }
         : null,
     createdAt: r.createdAt.toISOString(),

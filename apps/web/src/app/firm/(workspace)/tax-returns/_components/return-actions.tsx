@@ -17,6 +17,7 @@ import {
   Select,
   Textarea,
   Timeline,
+  Toggle,
 } from '@firmivra/ui';
 import {
   Archive,
@@ -537,6 +538,7 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
   const chosen = waiting.find((x) => x.attempt.id === attemptId) ?? waiting[0];
   const rejection = useRejection(chosen?.filing);
   const [at, setAt] = useState(nowLocal);
+  const [notifyClient, setNotifyClient] = useState(false);
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
@@ -606,6 +608,19 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
             onChange={(e) => setAt(e.target.value)}
           />
           <RejectionFields {...rejection} />
+          <div className="flex items-center justify-between border-t border-divider pt-3">
+            <div>
+              <p className="text-sm font-medium text-heading">Notify client of rejection</p>
+              <p className="text-xs text-muted">
+                Send client notification (defaults to staff-only)
+              </p>
+            </div>
+            <Toggle
+              checked={notifyClient}
+              onChange={setNotifyClient}
+              label="Notify client of rejection"
+            />
+          </div>
         </>
       ) : recorded.length ? (
         <ul className="flex flex-col gap-2 text-sm text-text" aria-label="Recorded rejections">
@@ -780,6 +795,10 @@ export function ExtensionDialog({ row, onClose, onNotice }: DialogProps) {
       <p className={quiet}>
         Records that the extension was filed and the new deadline. Nothing is sent to an agency.
       </p>
+      <div className="flex items-center justify-between rounded-control border border-divider bg-surface p-3 text-sm">
+        <span className="text-muted">Existing Filing Deadline</span>
+        <span className="font-semibold text-heading">{due ? dayText(due) : 'Not set'}</span>
+      </div>
       <Input
         label="Extension filed on *"
         type="date"
