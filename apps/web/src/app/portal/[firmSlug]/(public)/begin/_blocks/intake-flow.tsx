@@ -18,7 +18,7 @@ import {
 } from '@firmivra/types';
 import { Button, Input, PageContainer } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, LockKeyhole, Save } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle, LockKeyhole, Save } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { PageState } from '../../../../../../components/page-state';
@@ -455,7 +455,7 @@ const WORDING: Record<
     next: (step) =>
       step === 1 ? 'Continue to Step 2' : 'Continue to Review & Sign Service Agreement',
     later: 'Exit Form',
-    submit: 'Submit Form',
+    submit: 'Submit Intake Form',
   },
   TAX_PLANNING: {
     back: () => 'Previous',
@@ -1097,9 +1097,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
             {notice}
           </p>
         )}
-        {failureText && (
-          <p role="alert" className="mt-3 text-sm text-danger">
-            {failureText}
+        {(failureText || (step.review && agreementError)) && (
+          <p role="alert" className="mt-3 text-sm font-semibold text-danger">
+            {failureText || agreementError}
           </p>
         )}
         {note?.type === 'info' && (
@@ -1111,10 +1111,16 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
               type="submit"
               data-testid="intake-next"
               disabled={save.isPending || submit.isPending}
-              className="min-w-48"
+              className={`min-w-48 ${
+                step.review ? 'bg-success font-bold text-on-action hover:bg-success/90' : ''
+              }`}
             >
-              {nextWords}
-              <ArrowRight aria-hidden="true" className="size-4" />
+              {step.review ? words.submit : nextWords}
+              {step.review ? (
+                <CheckCircle aria-hidden="true" className="size-4" />
+              ) : (
+                <ArrowRight aria-hidden="true" className="size-4" />
+              )}
             </Button>
           </div>
         )}
@@ -1163,10 +1169,16 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
               type="submit"
               data-testid="intake-next"
               disabled={save.isPending || submit.isPending}
-              className="min-w-40"
+              className={`min-w-40 ${
+                step.review ? 'bg-success font-bold text-on-action hover:bg-success/90' : ''
+              }`}
             >
               {step.review ? words.submit : nextWords}
-              <ArrowRight aria-hidden="true" className="size-4" />
+              {step.review ? (
+                <CheckCircle aria-hidden="true" className="size-4" />
+              ) : (
+                <ArrowRight aria-hidden="true" className="size-4" />
+              )}
             </Button>
           )}
         </footer>

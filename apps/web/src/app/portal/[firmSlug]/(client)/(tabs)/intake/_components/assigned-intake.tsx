@@ -662,10 +662,16 @@ function IntakeFlow({
             type="submit"
             data-testid="intake-next"
             disabled={save.isPending || submit.isPending}
-            className="min-w-40"
+            className={`min-w-40 ${
+              step.review ? 'bg-success font-bold text-on-action hover:bg-success/90' : ''
+            }`}
           >
             {step.review ? 'Submit Intake Form' : 'Continue'}
-            <ArrowRight aria-hidden className="size-4" />
+            {step.review ? (
+              <CircleCheck aria-hidden className="size-4" />
+            ) : (
+              <ArrowRight aria-hidden className="size-4" />
+            )}
           </Button>
         </footer>
       </form>
