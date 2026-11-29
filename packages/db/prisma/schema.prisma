@@ -1078,6 +1078,8 @@ model Business {
   commBroadcastRecipients   CommBroadcastRecipient[]         @relation("CommBroadcastRecipientBusiness")
   /// R0 stage B7: this firm's feature overrides, legal holds and the defaults it was provisioned with.
   platformFeatureOverrides  PlatformFeatureOverride[]
+  /// SA-SYS-F8: this firm's own value or lock for a governed setting.
+  settingPolicies           FirmSettingPolicy[]
   platformLegalHolds        PlatformLegalHold[]              @relation("PlatformLegalHoldBusiness")
   platformDefaultsApplied   PlatformDefaultSetApplication?   @relation("PlatformDefaultSetApplied")
   /// R0 stage B8: this firm's allow or deny rules in Firmivra's integration catalog.
@@ -14140,6 +14142,42 @@ model PlatformSetting {
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("platform_settings")
+}
+
+/// SA-SYS-F8, the first level of the precedence contract: a mandatory restriction on one governed
+/// setting for every firm and user (e.g. SMS off platform-wide). No row: no restriction. Written
+/// only by a SUPER_ADMIN, with a reason; every save adds 1 to `version` (the database does it).
+model PlatformSettingRestriction {
+  /// A key from the settings catalog in packages/types (e.g. "notifications.sms").
+  settingKey      String   @id @map("setting_key")
+  value           Json
+  reason          String
+  version         Int      @default(1)
+  updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("platform_setting_restrictions")
+}
+
+/// SA-SYS-F8, the second level: a firm's own value for a governed setting, and whether its users
+/// may change it (`locked`). No row: the firm inherits. Reset deletes the row, never copies the
+/// default. Firm data (business scope); the Super Admin team may only read it.
+model FirmSettingPolicy {
+  businessId      String   @map("business_id") @db.Uuid
+  settingKey      String   @map("setting_key")
+  value           Json
+  locked          Boolean  @default(false)
+  version         Int      @default(1)
+  updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+
+  @@id([businessId, settingKey])
+  @@index([settingKey])
+  @@map("firm_setting_policies")
 }
 
 /// Where a secret lives (an AWS Secrets Manager ARN, or a local reference in development), never
