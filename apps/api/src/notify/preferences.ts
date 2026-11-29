@@ -5,6 +5,7 @@ import {
   TextsStoppedReason,
 } from '@firmivra/types';
 import { announcementSettingsOf } from '../client-portal/announcement-policy.js';
+import { platformRestriction } from '../settings/setting-precedence.js';
 import type { NotifyChannel } from './notify.types.js';
 
 /** A category with nothing saved: email on, SMS off (the table's defaults). */
@@ -62,7 +63,17 @@ async function isStaff(
 }
 
 export class PreferenceSource {
-  constructor(private readonly db: Pick<Database, 'forBusiness'>) {}
+  /** `forPlatform` reads the SA-SYS-F8 restriction on texts; a fake without it sees none. */
+  constructor(
+    private readonly db: Pick<Database, 'forBusiness'> & Partial<Pick<Database, 'forPlatform'>>,
+  ) {}
+
+  /** SA-SYS-F8: Firmivra has restricted texts for everyone (Super Admin, System Settings). */
+  private async textsRestricted(): Promise<boolean> {
+    if (!this.db.forPlatform) return false;
+    const db = this.db as Pick<Database, 'forPlatform'>;
+    return (await platformRestriction(db, 'notifications.sms')) !== null;
+  }
 
   /** Every saved choice of the person, by category (missing ones are DEFAULT_CHOICE). */
   async choices(businessId: string, userId: string): Promise<Map<NotificationCategory, Choice>> {
@@ -86,7 +97,8 @@ export class PreferenceSource {
    * CP-3d: ANNOUNCEMENTS go to clients only, while the firm's announcements are on, and follow the
    * firm's policy for each channel (Settings > Client Portal > Announcements): never sent (OFF),
    * always sent by email (REQUIRED), or the client's choice (CLIENT_CHOICE: their email switch,
-   * on unless they turned it off; their SMS switch as above).
+   * on unless they turned it off; their SMS switch as above). SA-SYS-F8: no text at all while a
+   * platform restriction switches texts off.
    */
   async allows(
     businessId: string,
@@ -94,6 +106,8 @@ export class PreferenceSource {
     category: NotificationCategory,
     channel: NotifyChannel,
   ): Promise<boolean> {
+    // SA-SYS-F8: a platform restriction stops every text, an ACCOUNT one too.
+    if (channel !== 'email' && (await this.textsRestricted())) return false;
     if (isLockedCategory(category)) return true;
     const announcement = category === 'ANNOUNCEMENTS';
     if (channel === 'email' && !announcement) return true;

@@ -17,6 +17,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { announcementSettingsOf } from '../client-portal/announcement-policy.js';
 import { DATABASE } from '../database/database.module.js';
+import { platformRestriction, settingLocked } from '../settings/setting-precedence.js';
 import {
   DEFAULT_CHOICE,
   isLockedCategory,
@@ -235,7 +236,12 @@ export class NotificationsService {
   }
 
   async getPreferences(me: Me): Promise<NotificationPreferences> {
-    return this.answer(me, await this.texts(me), await this.announcements(me));
+    return this.answer(
+      me,
+      await this.texts(me),
+      await this.announcements(me),
+      await platformRestriction(this.database, 'notifications.sms'),
+    );
   }
 
   /**
@@ -290,6 +296,10 @@ export class NotificationsService {
         details: [{ path: 'items', message: 'Email cannot be switched off' }],
       });
     }
+    // SA-SYS-F8: while Firmivra restricts texts for everyone, no one turns them on.
+    const smsRestriction = await platformRestriction(this.database, 'notifications.sms');
+    if (smsRestriction && body.items.some((i) => i.sms === true))
+      throw settingLocked(smsRestriction.reason);
     const texts = await this.texts(me);
     if (!texts.offered && body.items.some((i) => i.sms === true)) {
       throw new BadRequestException({
@@ -337,7 +347,7 @@ export class NotificationsService {
         { businessId: me.businessId, actorUserId: me.userId },
       );
     });
-    return this.answer(me, texts, policy);
+    return this.answer(me, texts, policy, smsRestriction);
   }
 
   /**
@@ -369,7 +379,10 @@ export class NotificationsService {
     me: Me,
     texts: { offered: boolean; stopped: boolean },
     policy: PortalAnnouncementSettings | null,
+    /** SA-SYS-F8: a platform restriction on texts: every SMS switch shows off and locked. */
+    smsRestriction: { reason: string } | null = null,
   ): Promise<NotificationPreferences> {
+    const restricted = smsRestriction !== null;
     const saved = await this.preferences.choices(me.businessId, me.userId);
     const channels: DeliveryChannel[] = texts.offered ? ['EMAIL', 'SMS'] : ['EMAIL'];
     return {
@@ -389,20 +402,20 @@ export class NotificationsService {
                 policy.emailPolicy === 'CLIENT_CHOICE'
                   ? choice.email
                   : policy.emailPolicy === 'REQUIRED',
-              sms: !smsOff && texts.offered && choice.sms,
+              sms: !restricted && !smsOff && texts.offered && choice.sms,
               locked,
               emailLocked: policy.emailPolicy !== 'CLIENT_CHOICE',
-              smsLocked: smsOff,
+              smsLocked: restricted || smsOff,
             };
           }
           // Email always goes: a row stored off before this rule reads as on.
           return {
             category,
             email: true,
-            sms: texts.offered && choice.sms,
+            sms: !restricted && texts.offered && choice.sms,
             locked,
             emailLocked: true,
-            smsLocked: false,
+            smsLocked: restricted,
           };
         }),
     };
