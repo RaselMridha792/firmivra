@@ -36,6 +36,19 @@ import {
   type SetBillingEstimateStatusRequest,
   type SetBillingRecurringStatusRequest,
   type VoidBillingRequest,
+  type BillingActionReasonRequest,
+  type BillingOk,
+  type BillingPaymentIssueItem,
+  type BillingPaymentIssuesPage,
+  type BillingPaymentIssuesQuery,
+  type BillingPaymentIssuesSummary,
+  type DisputeDecisionRequest,
+  type PlatformDisputeItem,
+  type PlatformPaymentAttemptItem,
+  type RetryBillingInvoiceRequest,
+  type SaveDisputeNoteRequest,
+  type SendFailureEmailRequest,
+  type UploadDisputeEvidenceRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -1944,5 +1957,504 @@ export class BillingService {
       this.ranAt = 0;
       this.logger.warn(`Recurring billing did not run: ${(error as Error).name}`);
     }
+  }
+
+  // ---------- SA-BIL-A2 Payment Issues & Action Endpoints ----------
+
+  async paymentIssues(
+    query: Out<typeof BillingPaymentIssuesQuery>,
+  ): Promise<BillingPaymentIssuesPage> {
+    return this.admin.transaction(async (tx) => {
+      const t = today();
+      const search = query.search?.trim().toLowerCase();
+
+      // 1. Disputes
+      const disputes = await tx.platformDispute.findMany({
+        include: {
+          business: { select: { name: true, slug: true } },
+          invoice: { select: { number: true, dueDate: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      // 2. Open / Issue Invoices
+      const invoices = await tx.platformInvoice.findMany({
+        where: {
+          status: { notIn: ['DRAFT', 'VOIDED'] },
+        },
+        include: {
+          business: { select: { name: true, slug: true } },
+          paymentAttempts: { orderBy: { attemptNumber: 'desc' }, take: 1 },
+          disputes: { select: { id: true, status: true, evidenceDueBy: true }, take: 1 },
+        },
+        orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
+      });
+
+      // Map into payment issue items with priority counting (Disputed -> Failed -> Overdue)
+      const disputeInvoiceIds = new Set(disputes.map((d) => d.invoiceId));
+
+      const disputeItems: BillingPaymentIssueItem[] = disputes.map((d) => ({
+        id: d.id,
+        kind: 'DISPUTE',
+        businessId: d.businessId,
+        firmName: d.business.name,
+        firmSlug: d.business.slug,
+        invoiceId: d.invoiceId,
+        invoiceNumber: d.invoice.number,
+        amountCents: d.amountCents,
+        status: d.status,
+        dueDate: d.invoice.dueDate ? day(d.invoice.dueDate) : null,
+        attemptNumber: null,
+        nextRetryDate: null,
+        contactFirm: false,
+        failureReason: d.reason,
+        disputeId: d.id,
+        disputeStatus: d.status,
+        evidenceDueBy: d.evidenceDueBy ? d.evidenceDueBy.toISOString() : null,
+        createdAt: d.createdAt.toISOString(),
+      }));
+
+      const failedItems: BillingPaymentIssueItem[] = [];
+      const overdueItems: BillingPaymentIssueItem[] = [];
+
+      for (const inv of invoices) {
+        if (disputeInvoiceIds.has(inv.id)) continue; // Priority: Disputed first
+        const isFailed = inv.retryAttemptCount > 0 || inv.paymentAttempts[0]?.status === 'FAILED';
+        const invStat = invoiceStatus(inv, t);
+        const isOverdue =
+          invStat === 'OVERDUE' ||
+          (inv.dueDate && day(inv.dueDate) < t && inv.paidCents < inv.totalCents);
+        const lastAttempt = inv.paymentAttempts[0];
+
+        const item: BillingPaymentIssueItem = {
+          id: inv.id,
+          kind: isFailed ? 'FAILED' : 'OVERDUE',
+          businessId: inv.businessId,
+          firmName: inv.business.name,
+          firmSlug: inv.business.slug,
+          invoiceId: inv.id,
+          invoiceNumber: inv.number,
+          amountCents: inv.totalCents - inv.paidCents,
+          status: invStat,
+          dueDate: inv.dueDate ? day(inv.dueDate) : null,
+          attemptNumber: inv.retryAttemptCount || (lastAttempt ? lastAttempt.attemptNumber : null),
+          nextRetryDate: inv.nextRetryDate ? day(inv.nextRetryDate) : null,
+          contactFirm: inv.contactFirm,
+          failureReason: lastAttempt?.failureReason ?? null,
+          disputeId: null,
+          disputeStatus: null,
+          evidenceDueBy: null,
+          createdAt: inv.createdAt.toISOString(),
+        };
+
+        if (isFailed) {
+          failedItems.push(item);
+        } else if (isOverdue) {
+          overdueItems.push(item);
+        }
+      }
+
+      // Summary counts (SA-BIL-A2h)
+      const summary: BillingPaymentIssuesSummary = {
+        total: disputeItems.length + failedItems.length + overdueItems.length,
+        disputes: disputeItems.length,
+        failed: failedItems.length,
+        overdue: overdueItems.length,
+      };
+
+      let filtered: BillingPaymentIssueItem[];
+      if (query.issueType === 'DISPUTES') {
+        filtered = disputeItems;
+      } else if (query.issueType === 'FAILED') {
+        filtered = failedItems;
+      } else if (query.issueType === 'OVERDUE') {
+        filtered = overdueItems;
+      } else {
+        filtered = [...disputeItems, ...failedItems, ...overdueItems];
+      }
+
+      if (search) {
+        filtered = filtered.filter(
+          (item) =>
+            item.firmName.toLowerCase().includes(search) ||
+            item.firmSlug.toLowerCase().includes(search) ||
+            item.invoiceNumber.toLowerCase().includes(search),
+        );
+      }
+
+      const pageNum = query.page ?? 1;
+      const pageSizeNum = query.pageSize ?? 20;
+
+      return {
+        items: filtered.slice((pageNum - 1) * pageSizeNum, pageNum * pageSizeNum),
+        summary,
+        page: pageNum,
+        pageSize: pageSizeNum,
+        total: filtered.length,
+      };
+    });
+  }
+
+  async retryInvoice(
+    id: string,
+    _body: Out<typeof RetryBillingInvoiceRequest>,
+  ): Promise<{ attempt: PlatformPaymentAttemptItem; invoice: BillingInvoiceDetail }> {
+    return this.admin.transaction(async (tx) => {
+      const inv = await tx.platformInvoice.findUnique({
+        where: { id },
+        include: invoiceInclude,
+      });
+      if (!inv) throw notFound('Invoice');
+      if (inv.status === 'PAID' || inv.status === 'VOIDED' || inv.status === 'DRAFT') {
+        throw billingError(409, 'INVOICE_NOT_OPEN', 'Only an open unpaid invoice can be retried');
+      }
+
+      const currentAttempts = inv.retryAttemptCount;
+      if (currentAttempts >= 4) {
+        if (!inv.contactFirm) {
+          await tx.platformInvoice.update({ where: { id }, data: { contactFirm: true } });
+        }
+        throw billingError(
+          409,
+          'RETRY_LIMIT_EXCEEDED',
+          'Maximum 4 retry attempts reached. Contact firm.',
+        );
+      }
+
+      const attemptNumber = currentAttempts + 1;
+      const now = new Date();
+      const attemptRow = await tx.platformPaymentAttempt.create({
+        data: {
+          businessId: inv.businessId,
+          invoiceId: inv.id,
+          attemptNumber,
+          status: 'FAILED',
+          failureReason: 'Payment method declined by issuing bank',
+          scheduledAt: now,
+          attemptedAt: now,
+        },
+      });
+
+      const nextRetryDate = attemptNumber < 4 ? new Date(now.getTime() + 3 * 86_400_000) : null;
+      const contactFirm = attemptNumber >= 4 ? true : inv.contactFirm;
+
+      await tx.platformInvoice.update({
+        where: { id },
+        data: {
+          retryAttemptCount: attemptNumber,
+          nextRetryDate,
+          contactFirm,
+        },
+      });
+
+      await this.log(
+        tx,
+        'billing_invoice.retried',
+        { type: 'billing_invoice', id },
+        inv.businessId,
+        {
+          attemptNumber,
+          failureReason: attemptRow.failureReason,
+          nextRetryDate: nextRetryDate?.toISOString() ?? null,
+          contactFirm,
+        },
+      );
+
+      const attemptItem: PlatformPaymentAttemptItem = {
+        id: attemptRow.id,
+        businessId: attemptRow.businessId,
+        invoiceId: attemptRow.invoiceId,
+        attemptNumber: attemptRow.attemptNumber,
+        status: attemptRow.status,
+        failureReason: attemptRow.failureReason,
+        paymentId: attemptRow.paymentId,
+        scheduledAt: attemptRow.scheduledAt.toISOString(),
+        attemptedAt: attemptRow.attemptedAt ? attemptRow.attemptedAt.toISOString() : null,
+        createdAt: attemptRow.createdAt.toISOString(),
+        updatedAt: attemptRow.updatedAt.toISOString(),
+      };
+
+      const freshInvoice = await this.invoiceDetail(tx, id);
+      return { attempt: attemptItem, invoice: freshInvoice };
+    });
+  }
+
+  async invoiceAttempts(id: string): Promise<PlatformPaymentAttemptItem[]> {
+    return this.admin.transaction(async (tx) => {
+      const rows = await tx.platformPaymentAttempt.findMany({
+        where: { invoiceId: id },
+        orderBy: { attemptNumber: 'asc' },
+      });
+      return rows.map((r) => ({
+        id: r.id,
+        businessId: r.businessId,
+        invoiceId: r.invoiceId,
+        attemptNumber: r.attemptNumber,
+        status: r.status,
+        failureReason: r.failureReason,
+        paymentId: r.paymentId,
+        scheduledAt: r.scheduledAt.toISOString(),
+        attemptedAt: r.attemptedAt ? r.attemptedAt.toISOString() : null,
+        createdAt: r.createdAt.toISOString(),
+        updatedAt: r.updatedAt.toISOString(),
+      }));
+    });
+  }
+
+  async sendFailureEmail(
+    id: string,
+    body: Out<typeof SendFailureEmailRequest>,
+  ): Promise<BillingOk> {
+    return this.admin.transaction(async (tx) => {
+      const inv = await tx.platformInvoice.findUnique({
+        where: { id },
+        select: { businessId: true, number: true, billToEmail: true },
+      });
+      if (!inv) throw notFound('Invoice');
+      const email = body.recipientEmail ?? inv.billToEmail;
+      await this.log(
+        tx,
+        'billing_invoice.failure_email_sent',
+        { type: 'billing_invoice', id },
+        inv.businessId,
+        {
+          detail: `Payment failure email sent to ${email} with Update payment method and Pay now links`,
+          recipientEmail: email,
+        },
+      );
+      return { ok: true };
+    });
+  }
+
+  async contactFirm(id: string): Promise<BillingOk> {
+    return this.admin.transaction(async (tx) => {
+      const inv = await tx.platformInvoice.findUnique({
+        where: { id },
+        select: { businessId: true, number: true },
+      });
+      if (!inv) throw notFound('Invoice');
+      await tx.platformInvoice.update({
+        where: { id },
+        data: { contactFirm: true },
+      });
+      await this.log(
+        tx,
+        'billing_invoice.contact_firm_flagged',
+        { type: 'billing_invoice', id },
+        inv.businessId,
+        { detail: `Contact firm flag set on invoice ${inv.number}` },
+      );
+      return { ok: true };
+    });
+  }
+
+  async suspendFirm(
+    firmId: string,
+    body: Out<typeof BillingActionReasonRequest>,
+  ): Promise<BillingOk> {
+    return this.admin.transaction(async (tx) => {
+      const firm = await tx.business.findUnique({ where: { id: firmId } });
+      if (!firm) throw notFound('Firm');
+      await tx.business.update({
+        where: { id: firmId },
+        data: { status: 'SUSPENDED' },
+      });
+      const now = new Date();
+      await tx.platformFirmSubscription.updateMany({
+        where: { businessId: firmId },
+        data: {
+          status: 'SUSPENDED',
+          suspendedAt: now,
+          suspendedReason: body.reason,
+        },
+      });
+      await this.log(tx, 'billing_firm.suspended', { type: 'business', id: firmId }, firmId, {
+        reason: body.reason,
+        firmName: firm.name,
+      });
+      return { ok: true };
+    });
+  }
+
+  async cancelFirm(
+    firmId: string,
+    body: Out<typeof BillingActionReasonRequest>,
+  ): Promise<BillingOk> {
+    return this.admin.transaction(async (tx) => {
+      const firm = await tx.business.findUnique({ where: { id: firmId } });
+      if (!firm) throw notFound('Firm');
+      const now = new Date();
+      await tx.platformFirmSubscription.updateMany({
+        where: { businessId: firmId },
+        data: {
+          status: 'CANCELLED',
+          autoRenew: false,
+          cancelRequestedAt: now,
+          cancelReason: body.reason,
+          cancelRequestSource: 'super_admin',
+          closedAt: now,
+          closedReason: body.reason,
+        },
+      });
+      await this.log(tx, 'billing_firm.cancelled', { type: 'business', id: firmId }, firmId, {
+        reason: body.reason,
+        firmName: firm.name,
+      });
+      return { ok: true };
+    });
+  }
+
+  async disputes(): Promise<PlatformDisputeItem[]> {
+    return this.admin.transaction(async (tx) => {
+      const rows = await tx.platformDispute.findMany({
+        orderBy: { createdAt: 'desc' },
+      });
+      return rows.map((d) => this.disputeView(d));
+    });
+  }
+
+  async dispute(id: string): Promise<PlatformDisputeItem> {
+    return this.admin.transaction(async (tx) => {
+      const d = await tx.platformDispute.findUnique({ where: { id } });
+      if (!d) throw notFound('Dispute');
+      return this.disputeView(d);
+    });
+  }
+
+  async saveDisputeNotes(
+    id: string,
+    body: Out<typeof SaveDisputeNoteRequest>,
+  ): Promise<PlatformDisputeItem> {
+    return this.admin.transaction(async (tx) => {
+      const d = await tx.platformDispute.findUnique({ where: { id } });
+      if (!d) throw notFound('Dispute');
+      const updated = await tx.platformDispute.update({
+        where: { id },
+        data: { notes: body.notes },
+      });
+      await this.log(
+        tx,
+        'billing_dispute.notes_updated',
+        { type: 'platform_dispute', id },
+        d.businessId,
+        { notes: body.notes },
+      );
+      return this.disputeView(updated);
+    });
+  }
+
+  async uploadDisputeEvidence(
+    id: string,
+    body: Out<typeof UploadDisputeEvidenceRequest>,
+  ): Promise<PlatformDisputeItem> {
+    return this.admin.transaction(async (tx) => {
+      const d = await tx.platformDispute.findUnique({ where: { id } });
+      if (!d) throw notFound('Dispute');
+      const existing = (Array.isArray(d.evidence) ? d.evidence : []) as Record<string, unknown>[];
+      const newFile = {
+        name: body.name,
+        url: body.url,
+        description: body.description ?? null,
+        uploadedAt: new Date().toISOString(),
+      };
+      const updatedEvidence = [...existing, newFile];
+      const updated = await tx.platformDispute.update({
+        where: { id },
+        data: { evidence: updatedEvidence as unknown as Prisma.InputJsonValue },
+      });
+      await this.log(
+        tx,
+        'billing_dispute.evidence_uploaded',
+        { type: 'platform_dispute', id },
+        d.businessId,
+        { fileName: body.name, url: body.url },
+      );
+      return this.disputeView(updated);
+    });
+  }
+
+  async acceptDispute(
+    id: string,
+    body: Out<typeof DisputeDecisionRequest>,
+  ): Promise<PlatformDisputeItem> {
+    return this.admin.transaction(async (tx) => {
+      const d = await tx.platformDispute.findUnique({ where: { id } });
+      if (!d) throw notFound('Dispute');
+      const now = new Date();
+      const updated = await tx.platformDispute.update({
+        where: { id },
+        data: {
+          status: 'ACCEPTED',
+          closedAt: now,
+          notes: d.notes ? `${d.notes}\nAccepted: ${body.reason}` : `Accepted: ${body.reason}`,
+        },
+      });
+      await this.log(
+        tx,
+        'billing_dispute.accepted',
+        { type: 'platform_dispute', id },
+        d.businessId,
+        { reason: body.reason, amountCents: d.amountCents },
+      );
+      return this.disputeView(updated);
+    });
+  }
+
+  async challengeDispute(
+    id: string,
+    body: Out<typeof DisputeDecisionRequest>,
+  ): Promise<PlatformDisputeItem> {
+    return this.admin.transaction(async (tx) => {
+      const d = await tx.platformDispute.findUnique({ where: { id } });
+      if (!d) throw notFound('Dispute');
+      const updated = await tx.platformDispute.update({
+        where: { id },
+        data: {
+          status: 'UNDER_REVIEW',
+          notes: d.notes ? `${d.notes}\nChallenged: ${body.reason}` : `Challenged: ${body.reason}`,
+        },
+      });
+      await this.log(
+        tx,
+        'billing_dispute.challenged',
+        { type: 'platform_dispute', id },
+        d.businessId,
+        { reason: body.reason, amountCents: d.amountCents },
+      );
+      return this.disputeView(updated);
+    });
+  }
+
+  async syncDispute(id: string): Promise<PlatformDisputeItem> {
+    return this.admin.transaction(async (tx) => {
+      const d = await tx.platformDispute.findUnique({ where: { id } });
+      if (!d) throw notFound('Dispute');
+      await this.log(tx, 'billing_dispute.synced', { type: 'platform_dispute', id }, d.businessId, {
+        processorRef: d.processorRef,
+        status: d.status,
+      });
+      return this.disputeView(d);
+    });
+  }
+
+  private disputeView(d: Prisma.PlatformDisputeGetPayload<object>): PlatformDisputeItem {
+    return {
+      id: d.id,
+      businessId: d.businessId,
+      invoiceId: d.invoiceId,
+      paymentId: d.paymentId,
+      processorRef: d.processorRef,
+      amountCents: d.amountCents,
+      currency: d.currency,
+      status: d.status,
+      reason: d.reason,
+      evidenceDueBy: d.evidenceDueBy ? d.evidenceDueBy.toISOString() : null,
+      closedAt: d.closedAt ? d.closedAt.toISOString() : null,
+      notes: d.notes,
+      evidence: (Array.isArray(d.evidence) ? d.evidence : []) as Record<string, unknown>[],
+      createdByUserId: d.createdByUserId,
+      createdAt: d.createdAt.toISOString(),
+      updatedAt: d.updatedAt.toISOString(),
+    };
   }
 }

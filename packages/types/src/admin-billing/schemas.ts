@@ -250,6 +250,80 @@ export const PlatformDisputeItem = z.object({
 });
 export type PlatformDisputeItem = z.infer<typeof PlatformDisputeItem>;
 
+// ---------- SA-BIL-A2 Payment Issues & Action Endpoints ----------
+
+export const BillingPaymentIssueFilter = z.enum(['ALL', 'OVERDUE', 'FAILED', 'DISPUTES']);
+export type BillingPaymentIssueFilter = z.infer<typeof BillingPaymentIssueFilter>;
+
+export const BillingPaymentIssueKind = z.enum(['OVERDUE', 'FAILED', 'DISPUTE']);
+export type BillingPaymentIssueKind = z.infer<typeof BillingPaymentIssueKind>;
+
+export const BillingPaymentIssueItem = z.object({
+  id: Id,
+  kind: BillingPaymentIssueKind,
+  businessId: Id,
+  firmName: z.string(),
+  firmSlug: z.string(),
+  invoiceId: Id,
+  invoiceNumber: z.string(),
+  amountCents: z.number().int(),
+  status: z.string(),
+  dueDate: Day.nullable(),
+  attemptNumber: z.number().int().nullable(),
+  nextRetryDate: Day.nullable(),
+  contactFirm: z.boolean(),
+  failureReason: z.string().nullable(),
+  disputeId: Id.nullable(),
+  disputeStatus: PlatformDisputeStatus.nullable(),
+  evidenceDueBy: DateTime.nullable(),
+  createdAt: DateTime,
+});
+export type BillingPaymentIssueItem = z.infer<typeof BillingPaymentIssueItem>;
+
+export const BillingPaymentIssuesSummary = z.object({
+  total: z.number().int(),
+  overdue: z.number().int(),
+  failed: z.number().int(),
+  disputes: z.number().int(),
+});
+export type BillingPaymentIssuesSummary = z.infer<typeof BillingPaymentIssuesSummary>;
+
+export const RetryBillingInvoiceRequest = z
+  .strictObject({
+    manual: z.boolean().default(true),
+  })
+  .default({ manual: true });
+export type RetryBillingInvoiceRequest = z.input<typeof RetryBillingInvoiceRequest>;
+
+export const SendFailureEmailRequest = z
+  .strictObject({
+    recipientEmail: z.string().email().optional(),
+  })
+  .default({});
+export type SendFailureEmailRequest = z.input<typeof SendFailureEmailRequest>;
+
+export const BillingActionReasonRequest = z.strictObject({
+  reason: text(500, 'many', 'Provide a required reason'),
+});
+export type BillingActionReasonRequest = z.input<typeof BillingActionReasonRequest>;
+
+export const SaveDisputeNoteRequest = z.strictObject({
+  notes: text(2000, 'many', 'Provide notes'),
+});
+export type SaveDisputeNoteRequest = z.input<typeof SaveDisputeNoteRequest>;
+
+export const UploadDisputeEvidenceRequest = z.strictObject({
+  name: text(150, 'one', 'Document name'),
+  url: z.string().url('Valid URL is required'),
+  description: text(500).optional(),
+});
+export type UploadDisputeEvidenceRequest = z.input<typeof UploadDisputeEvidenceRequest>;
+
+export const DisputeDecisionRequest = z.strictObject({
+  reason: text(500, 'many', 'Provide a required reason'),
+});
+export type DisputeDecisionRequest = z.input<typeof DisputeDecisionRequest>;
+
 // ---------- Reference data ----------
 
 /** A firm Firmivra bills: the firm, its billing profile (the firm's overrides) and its plan. */
@@ -671,6 +745,22 @@ export type BillingInvoicesQuery = z.input<typeof BillingInvoicesQuery>;
 export const BillingInvoicePage = pageOf(BillingInvoice);
 export type BillingInvoicePage = z.infer<typeof BillingInvoicePage>;
 
+export const BillingPaymentIssuesQuery = z.strictObject({
+  ...PageFields,
+  issueType: BillingPaymentIssueFilter.optional().default('ALL'),
+  search: z.string().optional(),
+});
+export type BillingPaymentIssuesQuery = z.input<typeof BillingPaymentIssuesQuery>;
+
+export const BillingPaymentIssuesPage = z.object({
+  items: z.array(BillingPaymentIssueItem),
+  summary: BillingPaymentIssuesSummary,
+  page: z.number().int(),
+  pageSize: z.number().int(),
+  total: z.number().int(),
+});
+export type BillingPaymentIssuesPage = z.infer<typeof BillingPaymentIssuesPage>;
+
 export const BillingPaymentsQuery = z.strictObject({
   ...PageFields,
   status: listOf(PlatformPaymentStatus),
@@ -1073,6 +1163,8 @@ export const BillingErrorCode = z.enum([
   'ESTIMATE_CONVERTED',
   'SCHEDULE_CANCELED',
   'NOT_SUPPORTED_YET',
+  'INVOICE_NOT_OPEN',
+  'RETRY_LIMIT_EXCEEDED',
 ]);
 export type BillingErrorCode = z.infer<typeof BillingErrorCode>;
 
@@ -1094,4 +1186,6 @@ export const BILLING_ERRORS: Readonly<Record<BillingErrorCode, string>> = {
   ESTIMATE_CONVERTED: 'This estimate was already converted to an invoice.',
   SCHEDULE_CANCELED: 'This schedule was canceled.',
   NOT_SUPPORTED_YET: 'This option cannot be saved yet.',
+  INVOICE_NOT_OPEN: 'Only an open unpaid invoice can be retried.',
+  RETRY_LIMIT_EXCEEDED: 'Maximum 4 retry attempts reached. Contact firm.',
 };
