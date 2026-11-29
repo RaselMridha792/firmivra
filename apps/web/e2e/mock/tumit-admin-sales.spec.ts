@@ -15,19 +15,19 @@ test('the Sales Center shows its numbers, plans and activity, and starts a trial
   await expect(page.getByRole('heading', { level: 1, name: 'Sales Center' })).toBeVisible();
   await expect(page.getByTestId('center-kpi-totalLeads-value')).toHaveText(/^\d[\d,]*$/);
   await expect(page.getByTestId('center-kpi-projectedMrrCents-value')).toHaveText(/^\$/);
-  await expect(page.getByTestId('plan-SOLO_CORE')).toContainText('$69');
-  await expect(page.getByTestId('plan-ENTERPRISE')).toContainText('From');
+  await expect(page.getByTestId('plan-SOLOFIRM')).toContainText('$59');
+  await expect(page.getByTestId('plan-SCALEFIRM')).toContainText('From');
   await expect(page.getByTestId('recent-sales-activity').getByRole('row')).toHaveCount(6);
   await expect(page.getByTestId('upcoming-follow-ups').getByRole('row')).toHaveCount(6);
   await expect(page.getByTestId('center-pipeline').getByRole('listitem')).toHaveCount(10);
   await expect(page.getByTestId('frame-error')).toHaveCount(0);
 
   await page
-    .getByTestId('plan-TEAM_PRO')
+    .getByTestId('plan-TEAMFIRM')
     .getByRole('button', { name: /Start 14-Day Trial/ })
     .click();
   const dialog = page.getByRole('dialog', { name: 'Start 14-Day Trial' });
-  await expect(dialog.getByLabel('Plan', { exact: true })).toHaveValue('TEAM_PRO');
+  await expect(dialog.getByLabel('Plan', { exact: true })).toHaveValue('TEAMFIRM');
   await dialog.getByLabel('Firm', { exact: true }).selectOption({ index: 1 });
   await dialog.getByRole('button', { name: 'Start Trial' }).click();
   await expect(page.getByText(/A 14-day trial started for/)).toBeVisible();

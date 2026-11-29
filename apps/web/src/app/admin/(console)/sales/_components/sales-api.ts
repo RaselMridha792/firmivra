@@ -401,8 +401,51 @@ export const monthlyCents: (plan: PlanId, extraUsers: number, extraLocations: nu
 
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString('en-US')}`;
 
+const V72_META: Record<
+  string,
+  { summary: string; tagline: string; outcome: string; priceFrom: boolean }
+> = {
+  SOLOFIRM: {
+    summary: 'For one professional',
+    tagline: 'For one professional',
+    outcome: 'Organize',
+    priceFrom: false,
+  },
+  SOLOFIRM_PRO: {
+    summary: 'For an advanced solo practice',
+    tagline: 'For an advanced solo practice',
+    outcome: 'Automate',
+    priceFrom: false,
+  },
+  DUOFIRM: {
+    summary: 'For two people',
+    tagline: 'For two people',
+    outcome: 'Collaborate',
+    priceFrom: false,
+  },
+  TEAMFIRM: {
+    summary: 'For a collaborative team',
+    tagline: 'For a collaborative team',
+    outcome: 'Grow',
+    priceFrom: false,
+  },
+  GROWFIRM: {
+    summary: 'Business-level firm management',
+    tagline: 'Business-level firm management',
+    outcome: 'Govern',
+    priceFrom: false,
+  },
+  SCALEFIRM: {
+    summary: 'Multi-firm management',
+    tagline: 'Multi-firm management',
+    outcome: 'Scale',
+    priceFrom: true,
+  },
+};
+
 /** A plan card from the stored plan: the lines the numbers give, no marketing copy (note 1). */
 function planOut(plan: ApiPlan & { code: PlanId }): SalesPlan {
+  const meta = V72_META[plan.code];
   const cycle = plan.billingCycle === 'ANNUAL' ? 'yr' : 'mo';
   const seats =
     plan.maxSeats === plan.includedSeats
@@ -421,21 +464,21 @@ function planOut(plan: ApiPlan & { code: PlanId }): SalesPlan {
   return {
     id: plan.code,
     name: plan.name,
-    tagline: '',
-    outcome: '',
+    tagline: meta?.tagline ?? '',
+    outcome: meta?.outcome ?? '',
     whyUpgrade: '',
     priceCents: perMonth(plan.priceCents, plan.billingCycle),
-    priceFrom: false,
+    priceFrom: meta?.priceFrom ?? plan.code === 'SCALEFIRM',
     capacity: seats,
-    expansion: expansion.join('; ') || '—',
-    locations:
-      plan.includedLocations === 1 ? '1 location' : `Up to ${plan.includedLocations} included`,
-    bestFit: '',
+    expansion:
+      expansion.join('; ') || (plan.code === 'SCALEFIRM' ? 'Contact Sales' : 'Not available'),
+    locations: '1 firm account',
+    bestFit: meta?.summary ?? '',
     highlights: [seats, ...expansion],
     features: plan.features.map((feature) => feature.label),
     upgradeTrigger: '',
-    // No self-serve trial is stored and trials are not available yet (note 31).
-    trial: false,
+    // ScaleFirm is contact sales only (SA-SAL-SC02, SA-SAL-Y02); others offer trials.
+    trial: plan.code !== 'SCALEFIRM',
   };
 }
 
