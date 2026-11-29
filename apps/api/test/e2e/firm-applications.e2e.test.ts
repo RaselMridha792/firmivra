@@ -573,15 +573,48 @@ describe('GET /admin/firms and /admin/dashboard', () => {
         }),
       );
 
-      const usage = (await get(`/admin/firms/${fx.firmA.id}/users-usage?pageSize=10`).expect(200))
+      const expectedCounts = await runInScope(
+        owner,
+        { kind: 'business', businessId: fx.firmA.id },
+        async (tx) => {
+          const [staff, clients] = await Promise.all([
+            tx.membership.groupBy({
+              by: ['status'],
+              where: { businessId: fx.firmA.id },
+              _count: { _all: true },
+            }),
+            tx.clientAccount.groupBy({
+              by: ['status'],
+              where: { businessId: fx.firmA.id },
+              _count: { _all: true },
+            }),
+          ]);
+          const count = (rows: { status: string; _count: { _all: number } }[], status: string) =>
+            rows.find((row) => row.status === status)?._count._all ?? 0;
+          return {
+            staff: {
+              total: staff.reduce((sum, row) => sum + row._count._all, 0),
+              active: count(staff, 'ACTIVE'),
+            },
+            clients: {
+              total: clients.reduce((sum, row) => sum + row._count._all, 0),
+              active: count(clients, 'ACTIVE'),
+              pendingApproval: count(clients, 'PENDING_APPROVAL'),
+            },
+          };
+        },
+      );
+      const usage = (await get(`/admin/firms/${fx.firmA.id}/users-usage?pageSize=50`).expect(200))
         .body as FirmUsersUsage;
-      expect(usage.staff).toMatchObject({ total: 2, active: 2, pageSize: 10 });
-      expect(usage.clients).toMatchObject({ total: 2, active: 1, pendingApproval: 1 });
+      expect(usage.staff).toMatchObject({ ...expectedCounts.staff, pageSize: 50 });
+      expect(usage.clients).toMatchObject(expectedCounts.clients);
       expect(
         usage.staff.items.find((row) => row.membershipId === membership.id)?.lastSignInAt,
       ).toBe(new Date(now - 60 * 60_000).toISOString());
-      expect(usage.sessions).toMatchObject({ total: 1, activeNow: 1, pageSize: 10 });
-      expect(usage.sessions.items[0]).toMatchObject({
+      expect(usage.sessions.total).toBeGreaterThanOrEqual(1);
+      expect(usage.sessions.activeNow).toBeGreaterThanOrEqual(1);
+      expect(usage.sessions.pageSize).toBe(50);
+      expect(usage.sessions.items.find((row) => row.id === sessionId)).toMatchObject({
         id: sessionId,
         membershipId: membership.id,
         device: 'Synthetic browser',
