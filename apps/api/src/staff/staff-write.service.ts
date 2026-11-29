@@ -11,6 +11,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { InvitesService } from '../auth/invites.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE, OUTSIDE_CALL_LIMITS } from '../database/database.module.js';
+import { firmLock, settingLocked } from '../settings/setting-precedence.js';
 import { notFound, toDay } from '../workspaces/common.js';
 import type { CreateStaffBody, UpdateStaffBody } from './staff-input.js';
 import { writeMemberGrid } from './staff-permissions.service.js';
@@ -63,6 +64,22 @@ const PROFILE_KEYS = [
   'maxWorkload',
   'acceptsNewClients',
 ] as const;
+
+/**
+ * SA-SYS-F8: while the firm locks the staff time zone (Settings, firm setting policies), a
+ * member's own zone can only be the locked one or cleared (the firm's then applies): any other
+ * zone is 409 SETTING_LOCKED, before anything is saved or an invite goes out.
+ */
+async function assertTimeZoneOpen(
+  tx: TxClient,
+  businessId: string,
+  details: Details | undefined,
+): Promise<void> {
+  const zone = details?.timeZone;
+  if (zone === undefined || zone === null) return;
+  const lock = await firmLock(tx, businessId, 'staff.time_zone');
+  if (lock && lock.value !== zone) throw settingLocked(lock.reason);
+}
 
 /** The staff_profiles columns a request sets (undefined: unchanged; null: cleared). */
 function profileData(
@@ -151,6 +168,7 @@ export class StaffWriteService {
             departmentIds: a.departmentIds,
             details: body.details,
           });
+          await assertTimeZoneOpen(tx, businessId, body.details);
           if (body.draftId) {
             // SM17: only the creator's own draft.
             const draft = await tx.staffDraft.findFirst({
@@ -583,6 +601,7 @@ export class StaffWriteService {
             skipDuplicates: true,
           });
         }
+        await assertTimeZoneOpen(tx, businessId, body.details);
         const data = profileData(a, body.details);
         await tx.staffProfile.upsert({
           where: { businessId_membershipId: { businessId, membershipId: id } },
