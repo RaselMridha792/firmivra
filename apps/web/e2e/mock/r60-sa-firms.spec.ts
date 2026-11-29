@@ -136,3 +136,23 @@ test('SA-FRM-Y05, Y08: plan, sort and tab live in the address, and Back from a f
   );
   await expect(first).toContainText('Sample Riverside Tax Co');
 });
+
+test('SA-FRM-F05, SA-AUD-R2: firm detail shows scoped usage, staff history and usable sessions', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(admin(`/firms/${NORTHSIDE.id}`));
+  const panel = page.getByTestId('firm-users-usage');
+  await expect(panel.getByRole('heading', { name: 'Users & Usage' })).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(panel.getByTestId('firm-usage-summary')).toContainText('Active staff');
+  await expect(panel.getByTestId('firm-usage-summary')).toContainText('Active clients');
+  await expect(
+    panel.getByRole('table', { name: 'Firm staff roster and last sign-in' }),
+  ).toContainText('Jordan Sample');
+  await expect(
+    panel.getByRole('table', { name: 'Currently usable firm staff sessions' }),
+  ).toContainText('Chrome on macOS');
+  await expect(panel).not.toContainText('tokenHash');
+});

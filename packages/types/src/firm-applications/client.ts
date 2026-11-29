@@ -29,6 +29,8 @@ import {
   FirmCounts,
   FirmId,
   FirmRecord,
+  FirmUsersUsage,
+  FirmUsersUsageQuery,
   ListFirmApplicationsQuery,
   ListFirmApplicationsResponse,
   ListFirmsQuery,
@@ -177,6 +179,12 @@ export function createFirmApplicationsClient(request: ApiRequest) {
     firmCounts: async (): Promise<FirmCounts> => request(FirmCounts, `${FIRMS}/counts`),
     getFirm: async (id: string): Promise<FirmRecord> =>
       request(FirmRecord, `${FIRMS}/${parseInput(FirmId, id)}`),
+    /** SA-FRM-F05 / SA-AUD-R2: paged staff roster and active sessions for one firm. */
+    usersUsage: async (id: string, query: FirmUsersUsageQuery = {}): Promise<FirmUsersUsage> =>
+      request(
+        FirmUsersUsage,
+        `${FIRMS}/${parseInput(FirmId, id)}/users-usage${toQuery(parseInput(FirmUsersUsageQuery, query))}`,
+      ),
     /**
      * SA-FRM-F03, F04, Y10: Suspend, Reactivate or Close the firm's account, with a reason. Answers
      * the firm page. 409 FIRM_STATUS_CHANGED when its status no longer allows the action.

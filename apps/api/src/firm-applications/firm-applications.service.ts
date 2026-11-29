@@ -32,6 +32,8 @@ import {
   type FirmListItem,
   type FirmSort,
   type FirmRecord,
+  FirmUsersUsageQuery,
+  type FirmUsersUsage,
   ListFirmApplicationsQuery,
   type ListFirmApplicationsResponse,
   ListFirmsQuery,
@@ -44,6 +46,7 @@ import {
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { InvitesService } from '../auth/invites.service.js';
+import { usableSessions } from '../auth/staff-sessions.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
@@ -622,6 +625,142 @@ export class FirmApplicationsService {
     const record = await this.firmRecord(id);
     await this.audit.log('business.viewed_by_admin', { type: 'business', id });
     return record;
+  }
+
+  /**
+   * SA-FRM-F05 / SA-AUD-R2: a read-only, one-firm projection. The controller is SUPER_ADMIN-only;
+   * each query below runs under forced business RLS for exactly the requested firm. Explicit
+   * selects omit token hashes and client identities; the answer contains only staff roster,
+   * aggregate client counts, and usable firm-staff sessions.
+   */
+  async usersUsage(
+    id: string,
+    input: z.input<typeof FirmUsersUsageQuery>,
+  ): Promise<FirmUsersUsage> {
+    const query = FirmUsersUsageQuery.parse(input);
+    const exists = await this.admin.db.business.findUnique({ where: { id }, select: { id: true } });
+    if (!exists) throw new NotFoundException();
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const staffSkip = (query.staffPage - 1) * query.pageSize;
+    const sessionSkip = (query.sessionsPage - 1) * query.pageSize;
+    const data = await this.database.withScope({ kind: 'business', businessId: id }, async (tx) => {
+      const activeSessionWhere = { businessId: id, ...usableSessions(nowMs) };
+      const [staffCounts, clientCounts, lastSignIns, staffRows, sessionTotal, activeNow, sessions] =
+        await Promise.all([
+          tx.membership.groupBy({
+            by: ['status'],
+            where: { businessId: id },
+            _count: { _all: true },
+          }),
+          tx.clientAccount.groupBy({
+            by: ['status'],
+            where: { businessId: id },
+            _count: { _all: true },
+          }),
+          tx.staffSession.groupBy({
+            by: ['membershipId'],
+            where: { businessId: id },
+            _max: { createdAt: true },
+          }),
+          tx.membership.findMany({
+            where: { businessId: id },
+            orderBy: [{ user: { name: 'asc' } }, { id: 'asc' }],
+            skip: staffSkip,
+            take: query.pageSize,
+            select: {
+              id: true,
+              role: true,
+              status: true,
+              user: { select: { name: true, email: true } },
+            },
+          }),
+          tx.staffSession.count({ where: activeSessionWhere }),
+          tx.staffSession.count({
+            where: {
+              ...activeSessionWhere,
+              lastActiveAt: { gt: new Date(nowMs - 5 * 60_000) },
+            },
+          }),
+          tx.staffSession.findMany({
+            where: activeSessionWhere,
+            orderBy: [{ lastActiveAt: 'desc' }, { id: 'desc' }],
+            skip: sessionSkip,
+            take: query.pageSize,
+            select: {
+              id: true,
+              membershipId: true,
+              createdAt: true,
+              lastActiveAt: true,
+              device: true,
+              place: true,
+              ip: true,
+              member: {
+                select: {
+                  role: true,
+                  user: { select: { name: true, email: true } },
+                },
+              },
+            },
+          }),
+        ]);
+      const count = <T extends { status: string; _count: { _all: number } }>(
+        rows: T[],
+        status: string,
+      ) => rows.find((row) => row.status === status)?._count._all ?? 0;
+      const signInAt = new Map(lastSignIns.map((row) => [row.membershipId, row._max.createdAt]));
+      return {
+        asOf: now.toISOString(),
+        staff: {
+          total: staffCounts.reduce((sum, row) => sum + row._count._all, 0),
+          active: count(staffCounts, 'ACTIVE'),
+          invited: count(staffCounts, 'INVITED'),
+          locked: count(staffCounts, 'LOCKED'),
+          deactivated: count(staffCounts, 'DEACTIVATED'),
+          page: query.staffPage,
+          pageSize: query.pageSize,
+          items: staffRows.map((row) => ({
+            membershipId: row.id,
+            name: row.user.name,
+            email: row.user.email,
+            role: row.role,
+            status: row.status,
+            lastSignInAt: signInAt.get(row.id)?.toISOString() ?? null,
+          })),
+        },
+        clients: {
+          total: clientCounts.reduce((sum, row) => sum + row._count._all, 0),
+          active: count(clientCounts, 'ACTIVE'),
+          invited: count(clientCounts, 'INVITED'),
+          pendingApproval: count(clientCounts, 'PENDING_APPROVAL'),
+          declined: count(clientCounts, 'DECLINED'),
+          disabled: count(clientCounts, 'DISABLED'),
+        },
+        sessions: {
+          asOf: now.toISOString(),
+          total: sessionTotal,
+          activeNow,
+          page: query.sessionsPage,
+          pageSize: query.pageSize,
+          items: sessions.map((row) => ({
+            id: row.id,
+            membershipId: row.membershipId,
+            memberName: row.member.user.name,
+            memberEmail: row.member.user.email,
+            role: row.member.role,
+            startedAt: row.createdAt.toISOString(),
+            lastSeenAt: row.lastActiveAt.toISOString(),
+            device: row.device,
+            place: row.place,
+            ip: row.ip,
+            activeNow: nowMs - row.lastActiveAt.getTime() < 5 * 60_000,
+          })),
+        },
+      } satisfies FirmUsersUsage;
+    });
+    await this.audit.log('business.users_usage_viewed_by_admin', { type: 'business', id });
+    return data;
   }
 
   /**
