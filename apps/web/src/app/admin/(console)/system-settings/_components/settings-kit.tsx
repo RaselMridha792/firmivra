@@ -19,6 +19,7 @@ import {
   LinkSimple,
   Palette,
   SlidersHorizontal,
+  TreeStructure,
   type Icon,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
@@ -270,6 +271,12 @@ const LINKS: { label: string; text: string; href: string; icon: Icon }[] = [
     text: 'Manage data retention and archiving',
     href: '/system-settings/data-retention',
     icon: Database,
+  },
+  {
+    label: 'Settings Precedence',
+    text: 'Who controls each setting, and what it reaches',
+    href: '/system-settings/precedence',
+    icon: TreeStructure,
   },
   {
     label: 'View Audit Logs',
