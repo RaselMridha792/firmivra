@@ -66,6 +66,7 @@ const row = (): SubscriptionRow => ({
   extraSeats: 2,
   seatsAllowed: 5,
   seatsUsed: 4,
+  seatsInvited: 1,
   usagePercent: 80,
   locationsIncluded: 1,
   extraLocations: 0,
