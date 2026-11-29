@@ -770,7 +770,7 @@ export function ReturnsScreen({
             data-testid="season-progress"
           >
             <h2 className="mb-3 text-lg font-bold text-heading">
-              Tax Season Progress{s ? ` (${s.taxYear})` : ''}
+              Tax Season Progress{year ? ` (${year})` : ' (All Years)'}
             </h2>
             {summary.isError ? (
               <p className={quiet}>Not available right now.</p>
