@@ -261,7 +261,12 @@ export async function seedDemoPlatform(prisma: Prisma, org: DemoOrgResult): Prom
                 paidThroughDate: s.status === 'PAST_DUE' ? periodStart : periodEnd,
               }),
           ...(s.status === 'SUSPENDED'
-            ? { suspendedAt: demoDay(-6), suspendedReason: 'Payment failed three times.' }
+            ? {
+                suspendedAt: demoDay(-6),
+                suspendedReason: 'Payment failed three times.',
+                // SA-SUB-C4: unpaid, so Resume asks for the payment (it read as Administrative).
+                suspensionKind: 'NONPAYMENT',
+              }
             : {}),
           ...(s.status === 'CANCELLED'
             ? {
