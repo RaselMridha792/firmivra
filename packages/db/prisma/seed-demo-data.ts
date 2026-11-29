@@ -401,7 +401,19 @@ export const SEED_DEMO_FIRMS: readonly {
   legalName: string;
   city: string;
   status: 'ACTIVE' | 'PENDING_SETUP' | 'SUSPENDED' | 'CLOSED';
-  plan: 'SOLO_CORE' | 'SOLO_PRO' | 'SOLO_ELITE' | 'TEAM_PRO' | 'BUSINESS' | 'ENTERPRISE';
+  plan:
+    | 'SOLOFIRM'
+    | 'SOLOFIRM_PRO'
+    | 'DUOFIRM'
+    | 'TEAMFIRM'
+    | 'GROWFIRM'
+    | 'SCALEFIRM'
+    | 'SOLO_CORE'
+    | 'SOLO_PRO'
+    | 'SOLO_ELITE'
+    | 'TEAM_PRO'
+    | 'BUSINESS'
+    | 'ENTERPRISE';
   subscription: 'ACTIVE' | 'TRIAL' | 'PAST_DUE' | 'SUSPENDED' | 'CANCELLED';
   cycle: 'MONTHLY' | 'ANNUAL';
   owner: { name: string; email: string };
@@ -415,7 +427,7 @@ export const SEED_DEMO_FIRMS: readonly {
     legalName: 'Harborline Tax & Advisory LLC',
     city: 'Charleston',
     status: 'ACTIVE',
-    plan: 'TEAM_PRO',
+    plan: 'TEAMFIRM',
     subscription: 'ACTIVE',
     cycle: 'MONTHLY',
     owner: { name: 'Leah Donovan', email: 'leah.donovan@harborline.demo.test' },
@@ -428,7 +440,7 @@ export const SEED_DEMO_FIRMS: readonly {
     legalName: 'Summit Ledger Bookkeeping Inc.',
     city: 'Denver',
     status: 'ACTIVE',
-    plan: 'BUSINESS',
+    plan: 'GROWFIRM',
     subscription: 'ACTIVE',
     cycle: 'ANNUAL',
     owner: { name: 'Marcus Webb', email: 'marcus.webb@summitledger.demo.test' },
@@ -441,7 +453,7 @@ export const SEED_DEMO_FIRMS: readonly {
     legalName: 'Oakwood CPA Group PLLC',
     city: 'Austin',
     status: 'ACTIVE',
-    plan: 'ENTERPRISE',
+    plan: 'SCALEFIRM',
     subscription: 'ACTIVE',
     cycle: 'ANNUAL',
     owner: { name: 'Diana Reyes', email: 'diana.reyes@oakwoodcpa.demo.test' },
@@ -454,7 +466,7 @@ export const SEED_DEMO_FIRMS: readonly {
     legalName: 'Riverbend Tax Services LLC',
     city: 'Nashville',
     status: 'ACTIVE',
-    plan: 'SOLO_PRO',
+    plan: 'SOLOFIRM_PRO',
     subscription: 'TRIAL',
     cycle: 'MONTHLY',
     owner: { name: 'Samuel Ortiz', email: 'samuel.ortiz@riverbendtax.demo.test' },
@@ -467,7 +479,7 @@ export const SEED_DEMO_FIRMS: readonly {
     legalName: 'Pinecrest Financial Partners LLC',
     city: 'Raleigh',
     status: 'ACTIVE',
-    plan: 'TEAM_PRO',
+    plan: 'TEAMFIRM',
     subscription: 'PAST_DUE',
     cycle: 'MONTHLY',
     owner: { name: 'Olivia Grant', email: 'olivia.grant@pinecrest.demo.test' },
@@ -480,7 +492,7 @@ export const SEED_DEMO_FIRMS: readonly {
     legalName: 'Bluebird Tax Prep LLC',
     city: 'Tampa',
     status: 'PENDING_SETUP',
-    plan: 'SOLO_CORE',
+    plan: 'SOLOFIRM',
     subscription: 'TRIAL',
     cycle: 'MONTHLY',
     owner: { name: 'Isaac Moreno', email: 'isaac.moreno@bluebirdtax.demo.test' },
@@ -493,7 +505,7 @@ export const SEED_DEMO_FIRMS: readonly {
     legalName: 'Meridian Accounting Company',
     city: 'Phoenix',
     status: 'SUSPENDED',
-    plan: 'BUSINESS',
+    plan: 'GROWFIRM',
     subscription: 'SUSPENDED',
     cycle: 'MONTHLY',
     owner: { name: 'Hannah Pierce', email: 'hannah.pierce@meridianacct.demo.test' },
@@ -506,7 +518,7 @@ export const SEED_DEMO_FIRMS: readonly {
     legalName: 'Lakeside Ledger LLC',
     city: 'Madison',
     status: 'CLOSED',
-    plan: 'SOLO_ELITE',
+    plan: 'DUOFIRM',
     subscription: 'CANCELLED',
     cycle: 'ANNUAL',
     owner: { name: 'Gavin Holt', email: 'gavin.holt@lakesideledger.demo.test' },

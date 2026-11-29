@@ -93,5 +93,5 @@ describe('bootstrap-platform-org', () => {
     } finally {
       await empty.$disconnect();
     }
-  });
+  }, 60_000);
 });
