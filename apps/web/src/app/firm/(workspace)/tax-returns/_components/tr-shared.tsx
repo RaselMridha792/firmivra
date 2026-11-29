@@ -191,8 +191,15 @@ export const dayText = (d: string) =>
     day: 'numeric',
     year: 'numeric',
   });
-export const numericDay = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+export const numericDay = (iso: string) => {
+  const d = iso.includes('T') ? iso : `${iso}T12:00:00Z`;
+  return new Date(d).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    month: '2-digit',
+    day: '2-digit',
+    year: 'numeric',
+  });
+};
 export const dateTimeText = (iso: string) =>
   new Date(iso).toLocaleString('en-US', {
     month: 'short',
