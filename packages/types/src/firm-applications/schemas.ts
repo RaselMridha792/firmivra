@@ -3,7 +3,7 @@ import { Email } from '../auth/schemas.js';
 import { Phone } from '../client-auth/schemas.js';
 import { CalendarDate, ContactMethod } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
-import { BusinessStatus, ScanStatus } from '../db-enums.js';
+import { BusinessStatus, MembershipRole, MembershipStatus, ScanStatus } from '../db-enums.js';
 import { BusinessSummary } from '../schemas.js';
 
 // Firm applications (R4): a business applies on the firm site without an account; a Firmivra
@@ -774,6 +774,68 @@ export const FirmCounts = z.object({
   total: z.number().int().min(0),
 });
 export type FirmCounts = z.infer<typeof FirmCounts>;
+
+/** SA-FRM-F05 / SA-AUD-R2: read-only, one-firm staff and active-session projection. */
+export const FirmUsersUsageQuery = z.strictObject({
+  staffPage: z.coerce.number().int().min(1).max(10_000).optional().default(1),
+  sessionsPage: z.coerce.number().int().min(1).max(10_000).optional().default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).optional().default(25),
+});
+export type FirmUsersUsageQuery = z.input<typeof FirmUsersUsageQuery>;
+
+export const FirmStaffUsageRow = z.object({
+  membershipId: z.uuid(),
+  name: z.string().nullable(),
+  email: Email,
+  role: MembershipRole,
+  status: MembershipStatus,
+  lastSignInAt: DateTime.nullable(),
+});
+
+export const FirmActiveStaffSession = z.object({
+  id: z.uuid(),
+  membershipId: z.uuid(),
+  memberName: z.string().nullable(),
+  memberEmail: Email,
+  role: MembershipRole,
+  startedAt: DateTime,
+  lastSeenAt: DateTime,
+  device: z.string(),
+  place: z.string().nullable(),
+  ip: z.string().nullable(),
+  activeNow: z.boolean(),
+});
+
+export const FirmUsersUsage = z.object({
+  asOf: DateTime,
+  staff: z.object({
+    total: z.number().int().min(0),
+    active: z.number().int().min(0),
+    invited: z.number().int().min(0),
+    locked: z.number().int().min(0),
+    deactivated: z.number().int().min(0),
+    page: z.number().int().min(1),
+    pageSize: z.number().int().min(1),
+    items: z.array(FirmStaffUsageRow).max(50),
+  }),
+  clients: z.object({
+    total: z.number().int().min(0),
+    active: z.number().int().min(0),
+    invited: z.number().int().min(0),
+    pendingApproval: z.number().int().min(0),
+    declined: z.number().int().min(0),
+    disabled: z.number().int().min(0),
+  }),
+  sessions: z.object({
+    asOf: DateTime,
+    total: z.number().int().min(0),
+    activeNow: z.number().int().min(0),
+    page: z.number().int().min(1),
+    pageSize: z.number().int().min(1),
+    items: z.array(FirmActiveStaffSession).max(50),
+  }),
+});
+export type FirmUsersUsage = z.infer<typeof FirmUsersUsage>;
 
 /**
  * GET /admin/firms/{id}: the firm page. Its details, notes and activity are its application's

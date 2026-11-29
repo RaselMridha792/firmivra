@@ -1,10 +1,11 @@
-// R8 step 2 (R0's #123 answer): the admin site never opens a plain business scope. A Super Admin
-// reaches a firm's data only through SupportScope (app_enter_support_scope: their own active
-// grant, read-only). This calls every route under /api/v1/admin as a Super Admin (writes with a
-// valid body against real records) and fails if any of them opened a firm's scope through
-// forBusiness or withScope({ kind: 'business' }). Exceptions: AuditService writing a firm's own
-// audit row ("Firmivra Support"), which only inserts; and ONBOARDING below, where approving an
-// application sets up the firm it just created, and only that firm.
+// R8 step 2 (R0's #123 answer): the admin site never opens a plain business scope except the
+// read-only SA-FRM-F05 / SA-AUD-R2 projection, which opens only the exact requested firm after its
+// existence is checked. Other firm data uses SupportScope (app_enter_support_scope: the Super
+// Admin's own active grant, read-only). This calls every route under /api/v1/admin as a Super
+// Admin and fails if any other route opens a firm's scope through forBusiness or
+// withScope({ kind: 'business' }). Other exceptions: AuditService writing a firm's own audit row
+// ("Firmivra Support"), which only inserts; and ONBOARDING below, where approving an application
+// sets up the firm it just created, and only that firm.
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -65,6 +66,8 @@ const ONBOARDING = new Set([
   'POST /api/v1/admin/firm-applications/:id/approve',
   'POST /api/v1/admin/firm-applications/:id/owner-invite',
 ]);
+/** Read-only projection; only this route may open exactly the firm id named in its path. */
+const FIRM_PROJECTIONS = new Set(['GET /api/v1/admin/firms/:id/users-usage']);
 
 /** A pending application per write case, so each action meets a record it can act on. */
 const applications: Record<string, string> = {};
@@ -644,11 +647,26 @@ describe('the admin site never opens a business scope', () => {
     for (const firm of [fx.firmA.id, randomUUID()]) {
       for (const route of admin) {
         const path = fillPath(route.path, { businessId: firm, id: firm }, randomUUID);
+        const from = opens.length;
         const res = await call('get', path, fx.users.admin.email);
         expect(res.status, `${route.name} ${path}`).toBeLessThan(500);
+        const openedByRoute = opens.slice(from).filter((entry) => entry.path === path);
+        if (FIRM_PROJECTIONS.has(`${route.method} ${route.path}`)) {
+          const expectedStatus = firm === fx.firmA.id ? 200 : 404;
+          expect(res.status, `${route.name} ${path}`).toBe(expectedStatus);
+          expect(openedByRoute, `${route.name} ${path} opened a different scope`).toEqual(
+            firm === fx.firmA.id ? [{ path, businessId: firm }] : [],
+          );
+        } else {
+          expect(openedByRoute, `${route.name} ${path} opened a business scope`).toEqual([]);
+        }
       }
     }
-    expect(opened().filter((p) => /^\/api\/v1\/admin(\/|$)/i.test(p))).toEqual([]);
+    expect(
+      opened().filter(
+        (path) => /^\/api\/v1\/admin(\/|$)/i.test(path) && !path.endsWith('/users-usage'),
+      ),
+    ).toEqual([]);
   });
 
   it('every write under /api/v1/admin, as a Super Admin, with a valid body and real records', async () => {
