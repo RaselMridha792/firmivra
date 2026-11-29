@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import {
   Badge,
   Button,
@@ -465,6 +466,19 @@ export function BillingTab({ sub, actions }: TabProps) {
           <span>{failure}</span>
           {pastDue.response ? (
             <span className="text-muted">Processor: {pastDue.response}</span>
+          ) : null}
+          {pastDue.contactFirm ? (
+            <span className="font-medium text-danger">
+              All {pastDue.maxAttempts ?? ''} attempts failed. Contact the firm.
+            </span>
+          ) : null}
+          {pastDue.invoice ? (
+            <Link
+              href={`/billing/invoices/${pastDue.invoice.id}`}
+              className="text-link hover:underline"
+            >
+              View invoice {pastDue.invoice.number}
+            </Link>
           ) : null}
           <span className="mt-1 flex flex-wrap gap-2">
             <Button onClick={act('retry')}>Retry Payment</Button>
