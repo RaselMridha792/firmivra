@@ -20,6 +20,8 @@ import {
   type FirmCounts,
   FirmId,
   type FirmRecord,
+  FirmUsersUsageQuery,
+  type FirmUsersUsage,
   ListFirmApplicationsQuery,
   type ListFirmApplicationsResponse,
   ListFirmsQuery,
@@ -261,6 +263,16 @@ export class AdminFirmsController {
   @Roles('SUPER_ADMIN')
   counts(): Promise<FirmCounts> {
     return this.applications.firmCounts();
+  }
+
+  /** SA-FRM-F05 / SA-AUD-R2: one firm's staff and usable sessions, projected under RLS. */
+  @Get(':id/users-usage')
+  @Roles('SUPER_ADMIN')
+  usersUsage(
+    @Param('id', new ZodValidationPipe(FirmId)) id: string,
+    @Query(new ZodValidationPipe(FirmUsersUsageQuery)) query: z.output<typeof FirmUsersUsageQuery>,
+  ): Promise<FirmUsersUsage> {
+    return this.applications.usersUsage(id, query);
   }
 
   @Get(':id')

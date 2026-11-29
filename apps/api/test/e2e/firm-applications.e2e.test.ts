@@ -16,6 +16,7 @@ import {
   FirmApplicationRecord,
   FirmCounts,
   FirmRecord,
+  FirmUsersUsage,
   ListFirmApplicationsResponse,
   ListFirmsResponse,
 } from '@firmivra/types';
@@ -281,6 +282,7 @@ describe('the contract', () => {
       ...[firm.id, oddFirm.id, wildFirm.id].map(
         (id) => [`/admin/firms/${id}`, FirmRecord] as const,
       ),
+      [`/admin/firms/${fx.firmA.id}/users-usage`, FirmUsersUsage],
       ['/admin/dashboard', AdminDashboard],
     ] as const;
     for (const [path, schema] of checks) {
@@ -294,7 +296,12 @@ describe('who may read', () => {
   it('answers Super Admins only: firm and client sessions get 401 on admin routes', async () => {
     for (const email of [fx.users.ownerA.email, fx.users.clientA.email]) {
       const token = await tokenFor(email);
-      for (const path of ['/admin/firm-applications', '/admin/firms', '/admin/dashboard']) {
+      for (const path of [
+        '/admin/firm-applications',
+        '/admin/firms',
+        `/admin/firms/${fx.firmA.id}/users-usage`,
+        '/admin/dashboard',
+      ]) {
         expect((await get(path, token)).status).toBe(401);
       }
     }
@@ -312,6 +319,7 @@ describe('who may read', () => {
       '/admin/firms',
       '/admin/firms/counts',
       `/admin/firms/${firm.id}`,
+      `/admin/firms/${fx.firmA.id}/users-usage`,
       '/admin/dashboard',
     ]) {
       const res = await get(path, token);
@@ -510,6 +518,125 @@ describe('GET /admin/firms and /admin/dashboard', () => {
     expect((await get(`/admin/firms/${randomUUID()}`)).status).toBe(404);
     const counts = (await get('/admin/firms/counts').expect(200)).body as Record<string, number>;
     expect(counts.total).toBe(counts.active! + counts.pendingSetup! + counts.inactive!);
+  });
+
+  it('projects one firm’s roster, client counts and usable staff sessions', async () => {
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
+    const membership = await runInScope(
+      owner,
+      { kind: 'business', businessId: fx.firmA.id },
+      (tx) =>
+        tx.membership.findFirstOrThrow({
+          where: { userId: fx.users.staffA.id },
+          select: { id: true },
+        }),
+    );
+    const otherMembership = await runInScope(
+      owner,
+      { kind: 'business', businessId: fx.firmB.id },
+      (tx) =>
+        tx.membership.findFirstOrThrow({
+          where: { userId: fx.users.ownerB.id },
+          select: { id: true },
+        }),
+    );
+    const sessionId = randomUUID();
+    const otherSessionId = randomUUID();
+    const now = Date.now();
+    try {
+      await runInScope(owner, { kind: 'business', businessId: fx.firmA.id }, (tx) =>
+        tx.staffSession.create({
+          data: {
+            id: sessionId,
+            businessId: fx.firmA.id,
+            membershipId: membership.id,
+            tokenHash: randomBytes(32).toString('hex'),
+            device: 'Synthetic browser',
+            ip: '192.0.2.12',
+            place: 'Example location',
+            createdAt: new Date(now - 60 * 60_000),
+            lastActiveAt: new Date(now - 2 * 60_000),
+          },
+        }),
+      );
+      await runInScope(owner, { kind: 'business', businessId: fx.firmB.id }, (tx) =>
+        tx.staffSession.create({
+          data: {
+            id: otherSessionId,
+            businessId: fx.firmB.id,
+            membershipId: otherMembership.id,
+            tokenHash: randomBytes(32).toString('hex'),
+            device: 'Other firm browser',
+            createdAt: new Date(now - 60 * 60_000),
+            lastActiveAt: new Date(now - 2 * 60_000),
+          },
+        }),
+      );
+
+      const expectedCounts = await runInScope(
+        owner,
+        { kind: 'business', businessId: fx.firmA.id },
+        async (tx) => {
+          const [staff, clients] = await Promise.all([
+            tx.membership.groupBy({
+              by: ['status'],
+              where: { businessId: fx.firmA.id },
+              _count: { _all: true },
+            }),
+            tx.clientAccount.groupBy({
+              by: ['status'],
+              where: { businessId: fx.firmA.id },
+              _count: { _all: true },
+            }),
+          ]);
+          const count = (rows: { status: string; _count: { _all: number } }[], status: string) =>
+            rows.find((row) => row.status === status)?._count._all ?? 0;
+          return {
+            staff: {
+              total: staff.reduce((sum, row) => sum + row._count._all, 0),
+              active: count(staff, 'ACTIVE'),
+            },
+            clients: {
+              total: clients.reduce((sum, row) => sum + row._count._all, 0),
+              active: count(clients, 'ACTIVE'),
+              pendingApproval: count(clients, 'PENDING_APPROVAL'),
+            },
+          };
+        },
+      );
+      const usage = (await get(`/admin/firms/${fx.firmA.id}/users-usage?pageSize=50`).expect(200))
+        .body as FirmUsersUsage;
+      expect(usage.staff).toMatchObject({ ...expectedCounts.staff, pageSize: 50 });
+      expect(usage.clients).toMatchObject(expectedCounts.clients);
+      expect(
+        usage.staff.items.find((row) => row.membershipId === membership.id)?.lastSignInAt,
+      ).toBe(new Date(now - 60 * 60_000).toISOString());
+      expect(usage.sessions.total).toBeGreaterThanOrEqual(1);
+      expect(usage.sessions.activeNow).toBeGreaterThanOrEqual(1);
+      expect(usage.sessions.pageSize).toBe(50);
+      expect(usage.sessions.items.find((row) => row.id === sessionId)).toMatchObject({
+        id: sessionId,
+        membershipId: membership.id,
+        device: 'Synthetic browser',
+        ip: '192.0.2.12',
+        place: 'Example location',
+        activeNow: true,
+      });
+      expect(usage.sessions.items.map((row) => row.id)).not.toContain(otherSessionId);
+      expect(JSON.stringify(usage)).not.toContain('tokenHash');
+      expect((await get(`/admin/firms/${fx.firmA.id}/users-usage?pageSize=51`)).status).toBe(400);
+      expect((await get(`/admin/firms/${randomUUID()}/users-usage`)).status).toBe(404);
+    } finally {
+      await Promise.all([
+        runInScope(owner, { kind: 'business', businessId: fx.firmA.id }, (tx) =>
+          tx.staffSession.deleteMany({ where: { id: sessionId } }),
+        ),
+        runInScope(owner, { kind: 'business', businessId: fx.firmB.id }, (tx) =>
+          tx.staffSession.deleteMany({ where: { id: otherSessionId } }),
+        ),
+      ]);
+      await owner.$disconnect();
+    }
   });
 
   it('gives the dashboard counts: staff and client logins, and this month’s collected revenue', async () => {

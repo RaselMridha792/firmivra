@@ -47,7 +47,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     // of its own yet (the pipeline holds the leads), so it stays a "Soon" item.
     [
       { label: 'Sales Center', icon: TrendingUp, href: '/sales' },
-      { label: 'Leads / CRM', icon: SquareUser, soon: true },
+      { label: 'Leads / CRM', icon: SquareUser, href: '/crm' },
       { label: 'Pipeline', icon: TrendingUp, href: '/sales/pipeline' },
       { label: 'Team', icon: Users, href: '/team' },
       { label: 'Communications', icon: MessageCircleMore, href: '/communications' },

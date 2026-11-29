@@ -52,6 +52,7 @@ const FIRMS = [
   'renew',
   'suspend',
   'pastdue',
+  'retry',
   'close',
   'price',
   'date',
@@ -760,6 +761,82 @@ describe('Auto-Renew, suspension and reactivation', () => {
     expect((await detail(subs.inuse!)).suspension).toMatchObject({ kind: 'PAUSE' });
     const trial = result(await post(subs.inuse!, 'reactivate', { reason: 'Fake: back' }));
     expect(trial.subscription.status).toBe('TRIAL');
+  });
+
+  it('SA-SUB-R4: Past Due shows the overdue invoice, its attempt, next retry and grace end', async () => {
+    await subscribe('retry');
+    const id = subs.retry!;
+    // A sent invoice's dates are fixed (the database refuses a change), so the overdue renewal is
+    // issued through Billing with its due date already past, without email.
+    const issued = await request(app.getHttpServer())
+      .post('/api/v1/admin/billing/invoices')
+      .set('authorization', `Bearer ${await tokenFor(fx.users.admin.email)}`)
+      .set('x-forwarded-for', viewer())
+      .send({
+        firmId: firms.retry.id,
+        issueDate: subscriptionAddDays(today(), -6),
+        dueDate: subscriptionAddDays(today(), -4),
+        lines: [{ description: 'Fake renewal (R4)', quantity: 1, rateCents: 12_900 }],
+        send: true,
+        emailFirm: false,
+      });
+    expect(issued.status, JSON.stringify(issued.body)).toBe(201);
+    const overdue = issued.body as { id: string; number: string };
+    const invoiceId = overdue.id;
+    const firstTry = subscriptionAddDays(today(), -3);
+    const nextTry = subscriptionAddDays(today(), 3);
+    await owner('platform', async (tx) => {
+      await tx.platformFirmSubscription.update({ where: { id }, data: { status: 'PAST_DUE' } });
+      await tx.platformInvoice.update({
+        where: { id: invoiceId },
+        data: { nextRetryDate: asDate(nextTry), retryAttemptCount: 1 },
+      });
+      await tx.platformPaymentAttempt.createMany({
+        data: [
+          {
+            businessId: firms.retry.id,
+            invoiceId,
+            attemptNumber: 1,
+            status: 'FAILED',
+            failureReason: 'Fake: card declined',
+            scheduledAt: asDate(firstTry),
+            attemptedAt: asDate(firstTry),
+          },
+          {
+            businessId: firms.retry.id,
+            invoiceId,
+            attemptNumber: 2,
+            status: 'PENDING',
+            scheduledAt: asDate(nextTry),
+          },
+        ],
+      });
+    });
+
+    const record = await detail(id);
+    expect(record.pastDue).toMatchObject({
+      // No failed payment row: the failed attempt gives the date and the reason.
+      lastFailure: { on: firstTry, reason: 'Fake: card declined' },
+      invoice: { id: invoiceId, number: overdue.number, balanceCents: 12_900 },
+      attempt: 1,
+      maxAttempts: 4,
+      nextRetryOn: nextTry,
+      graceEndsOn: subscriptionAddDays(firstTry, 9),
+      contactFirm: false,
+    });
+
+    // After the fourth failed attempt: no next retry, contact the firm.
+    await owner('platform', (tx) =>
+      tx.platformInvoice.update({
+        where: { id: invoiceId },
+        data: { retryAttemptCount: 4, contactFirm: true },
+      }),
+    );
+    expect((await detail(id)).pastDue).toMatchObject({
+      attempt: 4,
+      nextRetryOn: null,
+      contactFirm: true,
+    });
   });
 
   it('Close Account and a restart on a plan', async () => {

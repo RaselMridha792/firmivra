@@ -308,6 +308,9 @@ export interface PastDueInfo {
   graceEndsOn: string;
   /** The processor's answer, as far as it may be shown. */
   response: string;
+  /** SA-SUB-R4: the failed invoice, and whether every allowed attempt failed. */
+  invoice?: { id: string; number: string } | null;
+  contactFirm?: boolean;
 }
 export interface Suspension {
   kind: SuspensionKind;
@@ -795,7 +798,9 @@ function seeds(): Seed[] {
       cycle: 'ANNUAL',
       status: 'ACTIVE',
       seats: 14,
-      used: 12,
+      // SA-SUB-R1: one firm over its seat limit (107%), beside Blue Ridge at 80% and the 1-seat
+      // Solo firms at 100%.
+      used: 15,
       addons: ['EXTRA_STORAGE'],
       cycles: 1,
       billedDaysAgo: 95,
@@ -1304,15 +1309,20 @@ function build(s: Seed, n: number, today: string, id: (block: string) => string)
             amountCents: amount,
             reason: 'Card declined (mock)',
           });
+        // SA-SUB-R4: the approved policy (four attempts three days apart; the last on day + 9),
+        // with the failed invoice to open.
         const nextRetry = addDays(day, attempts * 3);
+        const failedInvoice = row.invoices[row.invoices.length - 1]!;
         row.pastDue = {
           failedOn: day,
           attempts,
-          maxAttempts: 3,
+          maxAttempts: 4,
           nextRetryOn:
             s.status === 'PAST_DUE' ? (nextRetry > today ? nextRetry : addDays(today, 1)) : null,
-          graceEndsOn: addDays(day, 14),
+          graceEndsOn: addDays(day, 9),
           response: 'Card declined: insufficient funds (mock)',
+          invoice: { id: failedInvoice.id, number: failedInvoice.number },
+          contactFirm: false,
         };
         return;
       }

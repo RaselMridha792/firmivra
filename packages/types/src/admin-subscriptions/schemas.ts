@@ -107,6 +107,12 @@ export const SUBSCRIPTION_STATUS_ORDER: readonly SubscriptionStatus[] = [
   'EXPIRED',
   'CANCELLED',
 ];
+/**
+ * SA-BIL-A2a's approved retry policy: the original attempt plus three retries, three days apart,
+ * four in total; after the fourth fails, Billing staff contact the firm.
+ */
+export const PAYMENT_RETRY_POLICY = { maxAttempts: 4, daysBetween: 3 } as const;
+
 /** Paid and in service: only Active and paid-through Non-Renewing subscriptions count in MRR. */
 export const SUBSCRIPTION_PAYING_STATUSES: readonly SubscriptionStatus[] = [
   'ACTIVE',
@@ -710,12 +716,28 @@ export const SubscriptionRecord = SubscriptionRow.extend({
     .nullable(),
   /** Once Canceled (`closed_at`, `closed_reason`). */
   closure: z.object({ closedAt: DateTime, reason: z.string() }).nullable(),
-  /** While Past Due: since when, and the failed payments on the firm's open invoices. */
+  /**
+   * While Past Due: since when, and the failed payments on the firm's open invoices. SA-SUB-R4:
+   * the oldest overdue invoice and its retries (SA-BIL-A2a's `platform_payment_attempts` and the
+   * invoice's `next_retry_date`, `retry_attempt_count`, `contact_firm`), under the approved policy
+   * of four attempts three days apart (PAYMENT_RETRY_POLICY). Nothing is made up: no attempt yet
+   * means attempt 0, no next retry and no grace end.
+   */
   pastDue: z
     .object({
       since: DateTime.nullable(),
       failedPayments: z.number().int(),
       lastFailure: z.object({ on: Day, reason: z.string() }).nullable(),
+      /** The oldest overdue open invoice, to link to; null when none is overdue. */
+      invoice: z.object({ id: Id, number: z.string(), balanceCents: z.number().int() }).nullable(),
+      /** Attempts made on that invoice so far (0 to 4). */
+      attempt: z.number().int().min(0),
+      maxAttempts: z.number().int(),
+      nextRetryOn: Day.nullable(),
+      /** The day of the last allowed attempt (the first + 9 days); after it, contact the firm. */
+      graceEndsOn: Day.nullable(),
+      /** All four attempts failed: Billing staff contact the firm. */
+      contactFirm: z.boolean(),
     })
     .nullable(),
   /** The owner of the Sales record linked to this subscription or firm (read-only here). */

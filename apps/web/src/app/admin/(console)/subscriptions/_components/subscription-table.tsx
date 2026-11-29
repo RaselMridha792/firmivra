@@ -28,7 +28,7 @@ import {
   UsersThree,
 } from '@phosphor-icons/react';
 import { autoRenewEditable, autoRenewLock, dayText, LIVE, money } from './format';
-import { StatusBadge, UsageBar, usageTone } from './parts';
+import { OverLimitBadge, StatusBadge, UsageBar, UsagePercent, usageTone } from './parts';
 import type { DialogKind } from './subscription-dialogs';
 import type { PanelTab } from './subscription-panel';
 import {
@@ -290,14 +290,17 @@ export function SubscriptionTable({
             <span className="sr-only">Not counted yet</span>
           </span>
         ) : (
-          <span className="flex items-center gap-2 whitespace-nowrap">
-            <UsageBar
-              percent={row.usagePercent}
-              tone={usageTone(row.status, row.usagePercent)}
-              label={`Seats used by ${row.firm.name}`}
-              className="w-10"
-            />
-            {row.usagePercent}%
+          <span className="flex flex-col items-start gap-1">
+            <span className="flex items-center gap-2 whitespace-nowrap">
+              <UsageBar
+                percent={row.usagePercent}
+                tone={usageTone(row.status, row.usagePercent)}
+                label={`Seats used by ${row.firm.name}`}
+                className="w-10"
+              />
+              <UsagePercent percent={row.usagePercent} badge={false} />
+            </span>
+            <OverLimitBadge percent={row.usagePercent} />
           </span>
         ),
     },

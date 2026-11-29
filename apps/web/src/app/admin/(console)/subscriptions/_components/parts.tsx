@@ -50,13 +50,14 @@ export function UsageBar({
   className = 'w-12',
 }: {
   percent: number;
-  tone?: 'normal' | 'trial' | 'high';
+  tone?: UsageTone;
   label: string;
   className?: string;
 }) {
   const fill = {
     normal: '[&::-moz-progress-bar]:bg-accent [&::-webkit-progress-value]:bg-accent',
     trial: '[&::-moz-progress-bar]:bg-gold [&::-webkit-progress-value]:bg-gold',
+    warning: '[&::-moz-progress-bar]:bg-warning [&::-webkit-progress-value]:bg-warning',
     high: '[&::-moz-progress-bar]:bg-danger [&::-webkit-progress-value]:bg-danger',
   }[tone];
   return (
@@ -69,8 +70,56 @@ export function UsageBar({
   );
 }
 
-export const usageTone = (status: SubscriptionStatus, percent: number) =>
-  status === 'TRIAL' ? 'trial' : percent >= 90 ? 'high' : 'normal';
+export type UsageTone = 'normal' | 'trial' | 'warning' | 'high';
+
+/**
+ * SA-SUB-R1: one rule for seats (and every other allowance) in the list, the detail and Manage
+ * Seats: amber from 80 percent, red from 100 percent, "Over limit" above it. A trial below 80
+ * percent keeps its gold bar.
+ */
+export type UsageLevel = 'ok' | 'warning' | 'full' | 'over';
+export const usageLevel = (percent: number): UsageLevel =>
+  percent > 100 ? 'over' : percent >= 100 ? 'full' : percent >= 80 ? 'warning' : 'ok';
+
+export function usageTone(status: SubscriptionStatus, percent: number): UsageTone {
+  const level = usageLevel(percent);
+  if (level === 'over' || level === 'full') return 'high';
+  if (level === 'warning') return 'warning';
+  return status === 'TRIAL' ? 'trial' : 'normal';
+}
+
+/** "Over limit" above 100 percent, else nothing. */
+export function OverLimitBadge({ percent }: { percent: number }) {
+  return usageLevel(percent) === 'over' ? <Badge tone="danger">Over limit</Badge> : null;
+}
+
+/**
+ * The percentage in the level's colour, with "Over limit" beside it above 100 percent (`badge`
+ * false: the caller places OverLimitBadge itself, as the table does under the bar).
+ */
+export function UsagePercent({
+  percent,
+  badge = true,
+  className = '',
+}: {
+  percent: number;
+  badge?: boolean;
+  className?: string;
+}) {
+  const level = usageLevel(percent);
+  const colour =
+    level === 'over' || level === 'full'
+      ? 'text-danger'
+      : level === 'warning'
+        ? 'text-warning'
+        : 'text-heading';
+  return (
+    <span className={`inline-flex items-center gap-2 whitespace-nowrap ${className}`}>
+      <span className={`font-medium ${colour}`}>{percent}%</span>
+      {badge ? <OverLimitBadge percent={percent} /> : null}
+    </span>
+  );
+}
 
 /** One subscription's full record; the panel and the dialogs share the cache entry. */
 export function useDetail(id: string) {

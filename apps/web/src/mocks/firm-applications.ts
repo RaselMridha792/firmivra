@@ -22,6 +22,8 @@ import {
   FirmId,
   type FirmListItem,
   type FirmRecord,
+  FirmUsersUsage,
+  FirmUsersUsageQuery,
   ListFirmApplicationsQuery,
   ListFirmsQuery,
   parseInput,
@@ -1055,6 +1057,91 @@ export function createFirmApplicationsMock(): FirmApplicationsClient {
       if (!f) throw fail(404, 'NOT_FOUND', 'Not found');
       const app = rows.find((r) => r.id === f.applicationId);
       return { ...firmItem(f), application: app ? view(app) : null, ...accountOf(f) };
+    },
+
+    usersUsage: async (id, query = {}) => {
+      await mockDelay();
+      const key = parseInput(FirmId, id);
+      if (!firms.some((x) => x.firm.id === key)) throw fail(404, 'NOT_FOUND', 'Not found');
+      const input = parseInput(FirmUsersUsageQuery, query);
+      const staff = [
+        {
+          membershipId: uuid('0199b6a7', 1),
+          name: 'Jordan Sample',
+          email: 'jordan.sample@example.test',
+          role: 'OWNER' as const,
+          status: 'ACTIVE' as const,
+          lastSignInAt: hoursAgo(1),
+        },
+        {
+          membershipId: uuid('0199b6a7', 2),
+          name: 'Taylor Sample',
+          email: 'taylor.sample@example.test',
+          role: 'ADMIN' as const,
+          status: 'ACTIVE' as const,
+          lastSignInAt: hoursAgo(8),
+        },
+        {
+          membershipId: uuid('0199b6a7', 3),
+          name: 'Casey Sample',
+          email: 'casey.sample@example.test',
+          role: 'STAFF' as const,
+          status: 'INVITED' as const,
+          lastSignInAt: null,
+        },
+      ];
+      const sessions = [
+        {
+          id: uuid('0199b6a8', 1),
+          membershipId: staff[0]!.membershipId,
+          memberName: staff[0]!.name,
+          memberEmail: staff[0]!.email,
+          role: staff[0]!.role,
+          startedAt: hoursAgo(1),
+          lastSeenAt: hoursAgo(0.03),
+          device: 'Chrome on macOS',
+          place: 'Sample City',
+          ip: '192.0.2.10',
+          activeNow: true,
+        },
+        {
+          id: uuid('0199b6a8', 2),
+          membershipId: staff[1]!.membershipId,
+          memberName: staff[1]!.name,
+          memberEmail: staff[1]!.email,
+          role: staff[1]!.role,
+          startedAt: hoursAgo(2),
+          lastSeenAt: hoursAgo(0.13),
+          device: 'Firefox on Windows',
+          place: null,
+          ip: null,
+          activeNow: false,
+        },
+      ];
+      const pageOf = <T>(items: T[], page: number) =>
+        items.slice((page - 1) * input.pageSize, page * input.pageSize);
+      return FirmUsersUsage.parse({
+        asOf: new Date().toISOString(),
+        staff: {
+          total: staff.length,
+          active: 2,
+          invited: 1,
+          locked: 0,
+          deactivated: 0,
+          page: input.staffPage,
+          pageSize: input.pageSize,
+          items: pageOf(staff, input.staffPage),
+        },
+        clients: { total: 3, active: 2, invited: 0, pendingApproval: 1, declined: 0, disabled: 0 },
+        sessions: {
+          asOf: new Date().toISOString(),
+          total: sessions.length,
+          activeNow: 1,
+          page: input.sessionsPage,
+          pageSize: input.pageSize,
+          items: pageOf(sessions, input.sessionsPage),
+        },
+      });
     },
 
     requestFirmInformation: async (id, body) => {
