@@ -51,6 +51,7 @@ const FIRMS = [
   'renew',
   'suspend',
   'pastdue',
+  'retry',
   'close',
   'price',
   'date',
@@ -692,6 +693,70 @@ describe('Auto-Renew, suspension and reactivation', () => {
     expect((await detail(subs.inuse!)).suspension).toMatchObject({ kind: 'PAUSE' });
     const trial = result(await post(subs.inuse!, 'reactivate', { reason: 'Fake: back' }));
     expect(trial.subscription.status).toBe('TRIAL');
+  });
+
+  it('SA-SUB-R4: Past Due shows the overdue invoice, its attempt, next retry and grace end', async () => {
+    const res = await subscribe('retry');
+    const id = subs.retry!;
+    const invoiceId = res.invoice!.id;
+    const firstTry = subscriptionAddDays(today(), -3);
+    const nextTry = subscriptionAddDays(today(), 3);
+    await owner('platform', async (tx) => {
+      await tx.platformFirmSubscription.update({ where: { id }, data: { status: 'PAST_DUE' } });
+      await tx.platformInvoice.update({
+        where: { id: invoiceId },
+        data: {
+          dueDate: asDate(subscriptionAddDays(today(), -4)),
+          nextRetryDate: asDate(nextTry),
+          retryAttemptCount: 1,
+        },
+      });
+      await tx.platformPaymentAttempt.createMany({
+        data: [
+          {
+            businessId: firms.retry.id,
+            invoiceId,
+            attemptNumber: 1,
+            status: 'FAILED',
+            failureReason: 'Fake: card declined',
+            scheduledAt: asDate(firstTry),
+            attemptedAt: asDate(firstTry),
+          },
+          {
+            businessId: firms.retry.id,
+            invoiceId,
+            attemptNumber: 2,
+            status: 'PENDING',
+            scheduledAt: asDate(nextTry),
+          },
+        ],
+      });
+    });
+
+    const record = await detail(id);
+    expect(record.pastDue).toMatchObject({
+      // No failed payment row: the failed attempt gives the date and the reason.
+      lastFailure: { on: firstTry, reason: 'Fake: card declined' },
+      invoice: { id: invoiceId, number: res.invoice!.number, balanceCents: 12_000 },
+      attempt: 1,
+      maxAttempts: 4,
+      nextRetryOn: nextTry,
+      graceEndsOn: subscriptionAddDays(firstTry, 9),
+      contactFirm: false,
+    });
+
+    // After the fourth failed attempt: no next retry, contact the firm.
+    await owner('platform', (tx) =>
+      tx.platformInvoice.update({
+        where: { id: invoiceId },
+        data: { retryAttemptCount: 4, contactFirm: true },
+      }),
+    );
+    expect((await detail(id)).pastDue).toMatchObject({
+      attempt: 4,
+      nextRetryOn: null,
+      contactFirm: true,
+    });
   });
 
   it('Close Account and a restart on a plan', async () => {

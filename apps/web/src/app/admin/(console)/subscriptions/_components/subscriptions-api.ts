@@ -152,6 +152,10 @@ export interface PastDueInfo {
   nextRetryOn: string | null;
   graceEndsOn: string | null;
   response: string | null;
+  /** SA-SUB-R4: the overdue invoice to open in Billing (the mock keeps none). */
+  invoice?: { id: string; number: string } | null;
+  /** All allowed attempts failed: contact the firm. */
+  contactFirm?: boolean;
 }
 /** The mock's three statuses, or Billing's eight. */
 export type Invoice = Omit<Mock.Invoice, 'status'> & {
@@ -660,11 +664,15 @@ function detailOut(record: SubscriptionRecord): SubscriptionDetail {
     pastDue: due
       ? {
           failedOn: due.lastFailure?.on ?? (due.since ? dayOf(due.since) : null),
-          attempts: due.failedPayments,
-          maxAttempts: null,
-          nextRetryOn: null,
-          graceEndsOn: null,
+          // SA-SUB-R4: the overdue invoice's attempts under the retry policy, once any is kept;
+          // before that, the failed payments counted as before.
+          attempts: due.attempt || due.failedPayments,
+          maxAttempts: due.attempt ? due.maxAttempts : null,
+          nextRetryOn: due.nextRetryOn,
+          graceEndsOn: due.graceEndsOn,
           response: due.lastFailure?.reason ?? null,
+          invoice: due.invoice ? { id: due.invoice.id, number: due.invoice.number } : null,
+          contactFirm: due.contactFirm,
         }
       : null,
     suspension: record.suspension

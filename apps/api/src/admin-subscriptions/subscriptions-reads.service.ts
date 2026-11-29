@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { TxClient } from '@firmivra/db';
 import {
+  PAYMENT_RETRY_POLICY,
   SUBSCRIPTION_CYCLE_LABELS,
   SUBSCRIPTION_STATUS_LABELS,
   SUBSCRIPTION_TRIAL_DAYS,
@@ -236,6 +237,87 @@ export class SubscriptionsReadService {
     return inTransaction(this.admin, (tx) => this.record(tx, id));
   }
 
+  /**
+   * SA-SUB-R4: the oldest overdue open invoice and its retries (SA-BIL-A2a). The attempt is the
+   * higher of the invoice's counter and the attempts already made; the grace period ends on the
+   * day of the last allowed attempt (the first scheduled + 9 days). With no attempt kept yet there
+   * is no next retry or grace end: nothing is made up.
+   */
+  private async retriesOf(tx: TxClient, businessId: string, today: string) {
+    const invoice = await tx.platformInvoice.findFirst({
+      where: {
+        businessId,
+        status: { in: ['SENT', 'PARTIALLY_PAID'] },
+        dueDate: { lte: new Date(`${today}T00:00:00.000Z`) },
+      },
+      orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }],
+      select: {
+        id: true,
+        number: true,
+        totalCents: true,
+        paidCents: true,
+        creditedCents: true,
+        nextRetryDate: true,
+        retryAttemptCount: true,
+        contactFirm: true,
+        paymentAttempts: {
+          orderBy: { attemptNumber: 'asc' },
+          select: {
+            attemptNumber: true,
+            status: true,
+            scheduledAt: true,
+            attemptedAt: true,
+            failureReason: true,
+          },
+        },
+      },
+    });
+    const { maxAttempts, daysBetween } = PAYMENT_RETRY_POLICY;
+    if (!invoice)
+      return {
+        retries: {
+          invoice: null,
+          attempt: 0,
+          maxAttempts,
+          nextRetryOn: null,
+          graceEndsOn: null,
+          contactFirm: false,
+        },
+        lastAttemptFailure: null,
+      };
+    const made = invoice.paymentAttempts.filter((a) => a.status !== 'PENDING');
+    const lastFailed = made.filter((a) => a.status === 'FAILED').at(-1);
+    const attempt = Math.min(
+      maxAttempts,
+      Math.max(invoice.retryAttemptCount, ...made.map((a) => a.attemptNumber), 0),
+    );
+    const first = invoice.paymentAttempts[0];
+    return {
+      retries: {
+        invoice: {
+          id: invoice.id,
+          number: invoice.number,
+          balanceCents: Math.max(0, invoice.totalCents - invoice.paidCents - invoice.creditedCents),
+        },
+        attempt,
+        maxAttempts,
+        nextRetryOn:
+          invoice.contactFirm || attempt >= maxAttempts ? null : dayOrNull(invoice.nextRetryDate),
+        graceEndsOn: first
+          ? subscriptionAddDays(dayOf(first.scheduledAt), daysBetween * (maxAttempts - 1))
+          : null,
+        contactFirm: invoice.contactFirm,
+      },
+      /** The failed payment to show when the retry engine kept it only as an attempt. */
+      lastAttemptFailure: lastFailed
+        ? {
+            on: dayOf(lastFailed.attemptedAt ?? lastFailed.scheduledAt),
+            reason: lastFailed.failureReason ?? '',
+          }
+        : null,
+    };
+  }
+
   private async record(tx: TxClient, id: string): Promise<SubscriptionRecord> {
     const now = Date.now();
     const today = utcDay(now);
@@ -313,6 +395,8 @@ export class SubscriptionsReadService {
     const owner = sales.find((s) => s.transactionId === id) ?? sales[0];
     const billingDay = billingToday(now);
     const intoSuspension = lastInto('SUSPENDED');
+    const overdue =
+      sub.status === 'PAST_DUE' ? await this.retriesOf(tx, firm.id, billingDay) : null;
     return {
       ...row,
       today,
@@ -356,16 +440,17 @@ export class SubscriptionsReadService {
         sub.status === 'CANCELLED' && sub.closedAt
           ? { closedAt: sub.closedAt.toISOString(), reason: sub.closedReason ?? '' }
           : null,
-      pastDue:
-        sub.status === 'PAST_DUE'
-          ? {
-              since: iso(lastInto('PAST_DUE')?.effectiveAt ?? null),
-              failedPayments: failed.length,
-              lastFailure: failed[0]
-                ? { on: dayOf(failed[0].paidOn), reason: failed[0].failureReason ?? '' }
-                : null,
-            }
-          : null,
+      // `overdue` is read only while Past Due.
+      pastDue: overdue
+        ? {
+            since: iso(lastInto('PAST_DUE')?.effectiveAt ?? null),
+            failedPayments: failed.length,
+            lastFailure: failed[0]
+              ? { on: dayOf(failed[0].paidOn), reason: failed[0].failureReason ?? '' }
+              : overdue.lastAttemptFailure,
+            ...overdue.retries,
+          }
+        : null,
       accountOwner: owner
         ? { opportunityId: owner.id, name: team.nameOf(owner.assignedToUserId) }
         : null,
