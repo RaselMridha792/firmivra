@@ -11,6 +11,7 @@ import {
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation } from '../workspaces/common.js';
+import { settingLocked } from './setting-precedence.js';
 
 type Json = FirmSettingPolicy['value'];
 type Restriction = { settingKey: string; value: unknown; reason: string };
@@ -19,14 +20,6 @@ const saveConflict = () =>
   new ConflictException({
     code: 'SAVE_CONFLICT',
     message: 'Someone saved this setting after you opened it. Reload and apply your change again.',
-  });
-
-/** 409 SETTING_LOCKED: the platform has forced this setting, so the firm can't set or lock it. */
-export const settingLocked = (reason: string) =>
-  new ConflictException({
-    code: 'SETTING_LOCKED',
-    message: `This setting is set by Firmivra for every firm: ${reason}`,
-    reason,
   });
 
 /**
