@@ -795,7 +795,9 @@ function seeds(): Seed[] {
       cycle: 'ANNUAL',
       status: 'ACTIVE',
       seats: 14,
-      used: 12,
+      // SA-SUB-R1: one firm over its seat limit (107%), beside Blue Ridge at 80% and the 1-seat
+      // Solo firms at 100%.
+      used: 15,
       addons: ['EXTRA_STORAGE'],
       cycles: 1,
       billedDaysAgo: 95,

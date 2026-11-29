@@ -43,7 +43,16 @@ import {
   priceText,
   timeText,
 } from './format';
-import { Fact, InfoBox, LinkButton, StatusBadge, UsageBar, useAct } from './parts';
+import {
+  Fact,
+  InfoBox,
+  LinkButton,
+  StatusBadge,
+  UsageBar,
+  UsagePercent,
+  useAct,
+  usageTone,
+} from './parts';
 import type { PanelActions } from './subscription-panel';
 import {
   ADDONS,
@@ -183,6 +192,9 @@ export function OverviewTab({ sub, actions, more }: TabProps & { more: ReactNode
           action={changeable ? <LinkButton onClick={act('seats')}>Manage Seats</LinkButton> : null}
         >
           {sub.seatsUsed ?? '—'} / {sub.seats}
+          {sub.usagePercent === null ? null : (
+            <UsagePercent percent={sub.usagePercent} className="ml-2" />
+          )}
         </Fact>
         <Fact label="Auto-Renew">
           <Toggle
@@ -337,11 +349,11 @@ function UsageRow({ usage, trial }: { usage: UsageLimit; trial: boolean }) {
         <div className="flex items-center gap-2 text-xs text-muted">
           <UsageBar
             percent={percent}
-            tone={trial ? 'trial' : percent >= 90 ? 'high' : 'normal'}
+            tone={usageTone(trial ? 'TRIAL' : 'ACTIVE', percent)}
             label={`${usage.label} used`}
             className="w-full"
           />
-          <span className="w-10 shrink-0 text-right">{percent}%</span>
+          <UsagePercent percent={percent} className="shrink-0" />
         </div>
       ) : (
         <p className="text-xs text-muted">
