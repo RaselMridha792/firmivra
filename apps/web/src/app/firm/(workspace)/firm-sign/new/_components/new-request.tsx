@@ -63,11 +63,14 @@ export function NewRequest({
               engagementId && /^[0-9a-f-]{36}$/i.test(engagementId) ? engagementId : undefined
             }
             forReturn={
-              taxReturnId &&
-              authorizationId &&
-              /^[0-9a-f-]{36}$/i.test(taxReturnId) &&
-              /^[0-9a-f-]{36}$/i.test(authorizationId)
-                ? { taxReturnId, authorizationId }
+              taxReturnId && /^[0-9a-f-]{36}$/i.test(taxReturnId)
+                ? {
+                    taxReturnId,
+                    authorizationId:
+                      authorizationId && /^[0-9a-f-]{36}$/i.test(authorizationId)
+                        ? authorizationId
+                        : undefined,
+                  }
                 : undefined
             }
             canListMembers={isOwnerOrAdmin(role)}
@@ -94,7 +97,7 @@ function StartForm({
   fromTemplate?: string;
   fromDocument?: string;
   fromEngagement?: string;
-  forReturn?: { taxReturnId: string; authorizationId: string };
+  forReturn?: { taxReturnId: string; authorizationId?: string };
   canListMembers: boolean;
 }) {
   const router = useRouter();
@@ -149,12 +152,19 @@ function StartForm({
     // the start. If it can't be linked, the draft stands and Link Firm Sign request still works.
     if (forReturn) {
       try {
-        await api.taxReturnWorkspace.linkAuthorization(
-          forReturn.taxReturnId,
-          forReturn.authorizationId,
-          { esignRequestId: r.id },
-        );
-        void queryClient.invalidateQueries({ queryKey: ['tax-returns'] });
+        let authId = forReturn.authorizationId;
+        if (!authId) {
+          const auths = await api.taxReturnWorkspace.authorizations(forReturn.taxReturnId);
+          const candidate =
+            auths.find((a) => a.status !== 'SIGNED' && !a.esignRequestId) ?? auths[0];
+          authId = candidate?.id;
+        }
+        if (authId) {
+          await api.taxReturnWorkspace.linkAuthorization(forReturn.taxReturnId, authId, {
+            esignRequestId: r.id,
+          });
+          void queryClient.invalidateQueries({ queryKey: ['tax-returns'] });
+        }
       } catch {
         // The draft stands without the link.
       }

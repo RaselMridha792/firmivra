@@ -622,7 +622,11 @@ export class TaxReturnWorkspaceService {
     await this.write(tenant, async (tx) => {
       const r = await this.find(tx, tenant, userId, id, true);
       if (r.archivedAt) throw conflict('RETURN_LOCKED', 'Restore the return first');
-      if (r.firstFiledAt) {
+      const paperFiled = await tx.taxReturnFiling.findFirst({
+        where: { businessId: tenant.businessId, taxReturnId: id, status: 'PAPER_FILED' },
+        select: { id: true },
+      });
+      if (r.firstFiledAt || paperFiled) {
         throw conflict('RETURN_LOCKED', 'A filed return keeps its business identity');
       }
       // F32a: the audit keeps each changed field's old and new value (the EIN as its last 4).

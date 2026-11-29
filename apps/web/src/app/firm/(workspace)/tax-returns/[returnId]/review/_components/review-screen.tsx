@@ -98,9 +98,9 @@ export function ReviewScreen({ returnId }: { returnId: string }) {
           <div className={`${card} h-32 animate-pulse`} aria-label="Loading" />
         )}
         <div>
-          <Link href="/tax-returns" className={outlined}>
+          <OriginLink href="/tax-returns" className={outlined}>
             <ArrowLeft aria-hidden weight="bold" className="size-5" /> Back to Returns
-          </Link>
+          </OriginLink>
         </div>
       </div>
     );
@@ -111,9 +111,9 @@ export function ReviewScreen({ returnId }: { returnId: string }) {
       <nav aria-label="Breadcrumb" className="text-sm">
         <ol className="flex flex-wrap items-center gap-2">
           <li>
-            <Link href="/tax-returns" className="text-link hover:underline">
+            <OriginLink href="/tax-returns" className="text-link hover:underline">
               Tax Returns
-            </Link>
+            </OriginLink>
           </li>
           <li aria-hidden>›</li>
           <li>

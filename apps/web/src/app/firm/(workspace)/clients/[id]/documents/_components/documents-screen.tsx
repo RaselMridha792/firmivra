@@ -4,6 +4,7 @@ import { roleCan } from '@firmivra/types';
 import { Button, Select } from '@firmivra/ui';
 import { UploadSimple } from '@phosphor-icons/react';
 import Link from 'next/link';
+import { OriginLink } from '../../../../../../../components/origin-link';
 import { useState } from 'react';
 import { useFirm } from '../../../../../../../components/firm-context';
 import { PageState } from '../../../../../../../components/page-state';
@@ -43,9 +44,21 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
       <ClientTabHeader
         title="Documents"
         primary={
-          <Button data-testid="request-document-open" onClick={() => setRequesting(true)}>
-            Request a document
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button data-testid="request-document-open" onClick={() => setRequesting(true)}>
+              Request a document
+            </Button>
+            {role && roleCan(role, 'DOCUMENTS', 'VIEW') ? (
+              <OriginLink
+                href={`/documents/upload?clientId=${encodeURIComponent(clientId)}`}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border border-border bg-surface px-4 py-2 text-sm font-medium text-text transition-colors hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                data-testid="client-upload-document"
+              >
+                <UploadSimple aria-hidden className="size-4 shrink-0" />
+                Upload Document
+              </OriginLink>
+            ) : null}
+          </div>
         }
         secondary={
           role && roleCan(role, 'DOCUMENTS', 'VIEW')

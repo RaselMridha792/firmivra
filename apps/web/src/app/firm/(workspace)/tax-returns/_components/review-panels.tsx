@@ -738,10 +738,9 @@ export function SignaturesPanel({
   // F03db: a request made from here is the return's signature line from the start; View / Send
   // names the line when only one is still to be signed.
   const sendHref = (a?: TaxAuthorization) => {
-    const q = new URLSearchParams({ clientId: detail.client.id });
+    const q = new URLSearchParams({ clientId: detail.client.id, taxReturnId: detail.id });
     if (detail.engagement) q.set('engagementId', detail.engagement.id);
     if (a) {
-      q.set('taxReturnId', detail.id);
       q.set('authorizationId', a.id);
     }
     return `/firm-sign/new?${q.toString()}`;
@@ -973,7 +972,7 @@ function LinkRequestDialog({
         ]}
       />
       <OriginLink
-        href={`/firm-sign/new?clientId=${detail.client.id}${detail.engagement ? `&engagementId=${detail.engagement.id}` : ''}`}
+        href={`/firm-sign/new?clientId=${detail.client.id}&taxReturnId=${detail.id}${detail.engagement ? `&engagementId=${detail.engagement.id}` : ''}`}
         className={textButton}
       >
         Send a new request with Firm Sign
@@ -1064,6 +1063,9 @@ export function EfilePanel({ detail, onNotice }: { detail: TaxReturnDetail; onNo
   // Rejected and In Correction offer no transmission.
   const ready =
     detail.workflowStatus === 'READY_TO_FILE' || detail.workflowStatus === 'TRANSMITTED';
+  const hasErrors =
+    detail.blockers.includes('VALIDATION_ERRORS') ||
+    detail.blockers.includes('VALIDATION_ISSUES_OPEN');
   const sent = filings.some((f) => f.status !== 'NOT_FILED');
   const transmitted = ['TRANSMITTED', 'ACCEPTED', 'REJECTED', 'CLOSED'].includes(
     detail.workflowStatus,
@@ -1253,12 +1255,24 @@ export function EfilePanel({ detail, onNotice }: { detail: TaxReturnDetail; onNo
                   {f.filingMethod === 'EFILE' &&
                   ready &&
                   (!last || last.ackStatus === 'REJECTED') ? (
-                    <button type="button" className={textButton} onClick={() => setRecord(f)}>
+                    <button
+                      type="button"
+                      className={textButton}
+                      disabled={hasErrors}
+                      title={hasErrors ? 'Resolve open validation errors first' : undefined}
+                      onClick={() => setRecord(f)}
+                    >
                       {last ? 'Record Retransmission' : 'Record Transmission'}
                     </button>
                   ) : null}
                   {f.filingMethod === 'PAPER' && !f.paperFiledOn ? (
-                    <button type="button" className={textButton} onClick={() => setPaper(f)}>
+                    <button
+                      type="button"
+                      className={textButton}
+                      disabled={hasErrors}
+                      title={hasErrors ? 'Resolve open validation errors first' : undefined}
+                      onClick={() => setPaper(f)}
+                    >
                       Record Paper Filing
                     </button>
                   ) : null}
