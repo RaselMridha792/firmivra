@@ -103,15 +103,15 @@ beforeAll(async () => {
     });
     // SA-SUB-R1b: two invited members; only a3's invite is still open.
     const week = new Date(now.getTime() + 7 * 24 * 60 * 60_000);
-    for (const [person, revokedAt] of [
-      [people.a3, null],
-      [people.a4, new Date(now.getTime() + 60_000)],
+    for (const [person, revoke] of [
+      [people.a3, false],
+      [people.a4, true],
     ] as const) {
       const member = await tx.membership.create({
         data: { businessId: firms.a, userId: person, role: 'STAFF', status: 'INVITED' },
         select: { id: true },
       });
-      await tx.invite.create({
+      const invite = await tx.invite.create({
         data: {
           businessId: firms.a,
           membershipId: member.id,
@@ -119,9 +119,12 @@ beforeAll(async () => {
           tokenHash: `${randomUUID()}${randomUUID()}`.replaceAll('-', ''),
           email: `invited-${person}@r55.test`,
           expiresAt: week,
-          revokedAt,
         },
+        select: { id: true },
       });
+      // A new invite can't start revoked (the database refuses it): revoke it afterwards.
+      if (revoke)
+        await tx.invite.update({ where: { id: invite.id }, data: { revokedAt: new Date() } });
     }
     for (const n of [1, 2])
       await tx.client.create({ data: { businessId: firms.a, displayName: `Fake client A${n}` } });
