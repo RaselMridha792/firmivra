@@ -60,6 +60,16 @@ import {
   SetBillingRecurringStatusRequest,
   UpdateBillingSettingsRequest,
   VoidBillingRequest,
+  BillingActionReasonRequest,
+  BillingPaymentIssuesPage,
+  BillingPaymentIssuesQuery,
+  DisputeDecisionRequest,
+  PlatformDisputeItem,
+  PlatformPaymentAttemptItem,
+  RetryBillingInvoiceRequest,
+  SaveDisputeNoteRequest,
+  SendFailureEmailRequest,
+  UploadDisputeEvidenceRequest,
 } from '@firmivra/types';
 import { z } from 'zod';
 import { Roles } from '../auth/decorators.js';
@@ -428,5 +438,115 @@ export class AdminBillingController {
   @Post('recurring/:id/run')
   runRecurring(@Param('id', pipe(BillingRecurringId)) id: string): Promise<BillingInvoiceDetail> {
     return this.billing.runRecurring(id);
+  }
+
+  // ---------- SA-BIL-A2 Payment Issues & Action Endpoints ----------
+
+  @Get('payment-issues')
+  paymentIssues(
+    @Query(pipe(BillingPaymentIssuesQuery)) query: Out<typeof BillingPaymentIssuesQuery>,
+  ): Promise<BillingPaymentIssuesPage> {
+    return this.billing.paymentIssues(query);
+  }
+
+  @Post('invoices/:id/retry')
+  @HttpCode(200)
+  retryInvoice(
+    @Param('id', pipe(BillingInvoiceId)) id: string,
+    @Body(pipe(RetryBillingInvoiceRequest)) body: Out<typeof RetryBillingInvoiceRequest>,
+  ) {
+    return this.billing.retryInvoice(id, body);
+  }
+
+  @Get('invoices/:id/attempts')
+  invoiceAttempts(
+    @Param('id', pipe(BillingInvoiceId)) id: string,
+  ): Promise<PlatformPaymentAttemptItem[]> {
+    return this.billing.invoiceAttempts(id);
+  }
+
+  @Post('invoices/:id/send-failure-email')
+  @HttpCode(200)
+  sendFailureEmail(
+    @Param('id', pipe(BillingInvoiceId)) id: string,
+    @Body(pipe(SendFailureEmailRequest)) body: Out<typeof SendFailureEmailRequest>,
+  ): Promise<BillingOk> {
+    return this.billing.sendFailureEmail(id, body);
+  }
+
+  @Post('invoices/:id/contact-firm')
+  @HttpCode(200)
+  contactFirm(@Param('id', pipe(BillingInvoiceId)) id: string): Promise<BillingOk> {
+    return this.billing.contactFirm(id);
+  }
+
+  @Post('firms/:id/suspend')
+  @HttpCode(200)
+  suspendFirm(
+    @Param('id', pipe(BillingFirmId)) id: string,
+    @Body(pipe(BillingActionReasonRequest)) body: Out<typeof BillingActionReasonRequest>,
+  ): Promise<BillingOk> {
+    return this.billing.suspendFirm(id, body);
+  }
+
+  @Post('firms/:id/cancel')
+  @HttpCode(200)
+  cancelFirm(
+    @Param('id', pipe(BillingFirmId)) id: string,
+    @Body(pipe(BillingActionReasonRequest)) body: Out<typeof BillingActionReasonRequest>,
+  ): Promise<BillingOk> {
+    return this.billing.cancelFirm(id, body);
+  }
+
+  @Get('disputes')
+  disputes(): Promise<PlatformDisputeItem[]> {
+    return this.billing.disputes();
+  }
+
+  @Get('disputes/:id')
+  dispute(@Param('id') id: string): Promise<PlatformDisputeItem> {
+    return this.billing.dispute(id);
+  }
+
+  @Post('disputes/:id/notes')
+  @HttpCode(200)
+  saveDisputeNotes(
+    @Param('id') id: string,
+    @Body(pipe(SaveDisputeNoteRequest)) body: Out<typeof SaveDisputeNoteRequest>,
+  ): Promise<PlatformDisputeItem> {
+    return this.billing.saveDisputeNotes(id, body);
+  }
+
+  @Post('disputes/:id/evidence')
+  @HttpCode(200)
+  uploadDisputeEvidence(
+    @Param('id') id: string,
+    @Body(pipe(UploadDisputeEvidenceRequest)) body: Out<typeof UploadDisputeEvidenceRequest>,
+  ): Promise<PlatformDisputeItem> {
+    return this.billing.uploadDisputeEvidence(id, body);
+  }
+
+  @Post('disputes/:id/accept')
+  @HttpCode(200)
+  acceptDispute(
+    @Param('id') id: string,
+    @Body(pipe(DisputeDecisionRequest)) body: Out<typeof DisputeDecisionRequest>,
+  ): Promise<PlatformDisputeItem> {
+    return this.billing.acceptDispute(id, body);
+  }
+
+  @Post('disputes/:id/challenge')
+  @HttpCode(200)
+  challengeDispute(
+    @Param('id') id: string,
+    @Body(pipe(DisputeDecisionRequest)) body: Out<typeof DisputeDecisionRequest>,
+  ): Promise<PlatformDisputeItem> {
+    return this.billing.challengeDispute(id, body);
+  }
+
+  @Post('disputes/:id/sync')
+  @HttpCode(200)
+  syncDispute(@Param('id') id: string): Promise<PlatformDisputeItem> {
+    return this.billing.syncDispute(id);
   }
 }
