@@ -175,11 +175,13 @@ export type UsageLimit = Omit<Mock.UsageLimit, 'used'> & { used: number | null }
 
 export type SubscriptionListItem = Omit<
   Mock.SubscriptionListItem,
-  'plan' | 'seatsUsed' | 'usagePercent' | 'discount'
+  'plan' | 'seatsUsed' | 'seatsInvited' | 'usagePercent' | 'discount'
 > & {
   plan: PlanId;
   /** null until the platform's daily rollup counts the firm's users (note 3). */
   seatsUsed: number | null;
+  /** SA-SUB-R1b: open invitations from the same rollup day; null until it counts them. */
+  seatsInvited?: number | null;
   usagePercent: number | null;
   discount: Discount | null;
 };
@@ -520,6 +522,7 @@ function rowOut(row: SubscriptionRow, events: readonly ApiEvent[] = []): Subscri
     status: row.status,
     seats: row.seatsAllowed,
     seatsUsed: row.seatsUsed,
+    seatsInvited: row.seatsInvited,
     usagePercent: row.usagePercent,
     // The mock's list price a month (before the discount) and the price as billed.
     monthlyCents: subscriptionMonthlyCents(row.listPriceCents, row.billingCycle),

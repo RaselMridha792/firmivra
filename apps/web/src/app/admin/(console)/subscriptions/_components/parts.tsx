@@ -88,6 +88,21 @@ export function usageTone(status: SubscriptionStatus, percent: number): UsageTon
   return status === 'TRIAL' ? 'trial' : 'normal';
 }
 
+/** SA-SUB-R1b: "+2 invited" beside the seats in use: people invited and not in yet. */
+export function InvitedNote({
+  count,
+  className = '',
+}: {
+  count?: number | null;
+  className?: string;
+}) {
+  return count ? (
+    <span data-testid="seats-invited" className={`text-xs text-muted ${className}`}>
+      +{count} invited
+    </span>
+  ) : null;
+}
+
 /** "Over limit" above 100 percent, else nothing. */
 export function OverLimitBadge({ percent }: { percent: number }) {
   return usageLevel(percent) === 'over' ? <Badge tone="danger">Over limit</Badge> : null;

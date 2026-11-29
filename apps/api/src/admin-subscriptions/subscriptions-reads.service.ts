@@ -428,10 +428,10 @@ export class SubscriptionsReadService {
       suspension:
         sub.status === 'SUSPENDED' && sub.suspendedAt
           ? {
-              kind: suspensionKindOf(
-                keptSuspensionKind(audits),
-                intoSuspension?.fromStatus ?? null,
-              ),
+              // SA-SUB-C4: the stored kind; a suspension from before it, the old reading.
+              kind:
+                sub.suspensionKind ??
+                suspensionKindOf(keptSuspensionKind(audits), intoSuspension?.fromStatus ?? null),
               since: sub.suspendedAt.toISOString(),
               reason: sub.suspendedReason ?? '',
             }
