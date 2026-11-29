@@ -13,6 +13,7 @@ import {
   createAdminAuditClient,
   createAdminReportsClient,
   createAdminSettingsClient,
+  createSettingPoliciesClient,
   createAuditLogClient,
   createAvailabilityClient,
   createBrandingClient,
@@ -686,6 +687,8 @@ export const api = {
   adminReports: createAdminReportsClient(request),
   /** Super Admin System Settings (R55): sections, branding, features, retention, maintenance, defaults. */
   adminSettings: createAdminSettingsClient(request),
+  /** SA-SYS-F8: the firm's own value and lock for each governed setting (Owner and Admin). */
+  settingPolicies: createSettingPoliciesClient(request),
   /** Support access (R8): Firmivra Support's requests to the firm; Owner and Admin read, an Owner decides. */
   supportAccess:
     dev && mocked('supportAccess')

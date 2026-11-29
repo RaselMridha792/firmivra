@@ -42,6 +42,10 @@ import {
 import { ActionModal, type StaffAction } from './staff-actions';
 import { MEMBER_ERRORS, STATUS_LOOKS, canManage, dateTime } from './staff-parts';
 import { useFirmTimeZone } from './firm-time';
+import {
+  STAFF_ZONE_LOCKED_HINT,
+  useStaffZoneLock,
+} from '../../../settings/preferences/_components/staff-zone-policy';
 import { AccessSummary, NotesCard, ProfileCard, QuickActions, RecentActivity } from './staff-side';
 
 interface Form {
@@ -303,6 +307,8 @@ function EditForm({
   };
   const requirePasswordChange = mustChange ?? security.data?.requirePasswordChange ?? false;
   const timeZone = useFirmTimeZone(); // SM38: the firm's time zone
+  // SA-SYS-F8: while the firm locks the staff time zone, it shows here and can't change.
+  const zoneLock = useStaffZoneLock();
   // SM18 (Staff Management Review 2): leaving with unsaved changes (Cancel, Back to Staff
   // Management, the sidebar, closing the tab) asks Keep Editing, Discard Changes or Save.
   const guard = useUnsavedGuard({ form, mustChange });
@@ -680,12 +686,16 @@ function EditForm({
           />
           <Select
             label="Time Zone"
-            disabled={locked}
+            disabled={locked || zoneLock.zone !== null}
+            hint={zoneLock.zone ? STAFF_ZONE_LOCKED_HINT : undefined}
             options={[
               { value: '', label: 'Select time zone' },
+              ...(zoneLock.zone && !TIME_ZONES.some(([z]) => z === zoneLock.zone)
+                ? [{ value: zoneLock.zone, label: zoneLock.zone }]
+                : []),
               ...TIME_ZONES.map(([value, label]) => ({ value, label })),
             ]}
-            value={form.timeZone}
+            value={zoneLock.zone ?? form.timeZone}
             onChange={(e) => set('timeZone', e.target.value)}
           />
           {/* SM06: the company's schedules (Staff Settings), or a custom one for this member. */}
