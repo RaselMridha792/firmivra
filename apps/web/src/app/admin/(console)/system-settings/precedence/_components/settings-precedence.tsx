@@ -24,6 +24,9 @@ const FORCED_VALUES: Record<string, { label: string; value: SettingValue }[]> = 
   'notifications.sms': [{ label: 'Off for everyone', value: false }],
 };
 
+/** "The next page load" to "the next page load", inside a sentence. */
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+
 /** A setting's value in words. */
 export function valueText(key: string, value: SettingValue): string {
   if (key === 'notifications.sms') return value === false ? 'Off' : 'On';
@@ -323,13 +326,15 @@ function RestrictionDialog({
               options={options.map((o, i) => ({ value: String(i), label: o.label }))}
             />
             <p className="text-sm text-text">
-              It reaches every firm at once: {item.modules.join(', ')}. {item.takesEffect}.
+              It reaches every firm at once ({item.modules.join(', ')}). Takes effect:{' '}
+              {lowerFirst(item.takesEffect)}.
             </p>
           </>
         ) : null}
         {kind === 'lift' ? (
           <p className="text-sm text-text">
-            Firms and people go back to their own choices. {item.takesEffect}.
+            Firms and people go back to their own choices. Takes effect:{' '}
+            {lowerFirst(item.takesEffect)}.
           </p>
         ) : null}
         <Textarea
