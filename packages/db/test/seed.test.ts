@@ -48,6 +48,9 @@ describe('seed', () => {
     // a missing row means no plan limits until stage B or the demo seed adds one. The seed also
     // gives the mapped CEO no individual permission override, so that table stays empty too.
     const knownEmpty = [
+      // SA-SYS-F8 (Nov 29): no platform restriction or firm lock until someone sets one.
+      'platform_setting_restrictions',
+      'firm_setting_policies',
       // Tax Planning Review 2 (Nov 14): no plan history or firm resource until a firm acts.
       'tax_plan_events',
       'tax_planning_resources',
