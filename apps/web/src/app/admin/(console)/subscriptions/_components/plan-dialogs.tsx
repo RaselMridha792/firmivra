@@ -12,6 +12,7 @@ import {
   InfoBox,
   notIn,
   UsageBar,
+  UsagePercent,
   useAct,
   usageTone,
   type DialogProps,
@@ -311,7 +312,7 @@ function SeatsForm({ sub, onClose, onDone }: FormProps) {
                 label="Seats used"
                 className="w-full"
               />
-              <span className="shrink-0 font-medium text-heading">{sub.usagePercent}%</span>
+              <UsagePercent percent={sub.usagePercent} className="shrink-0" />
             </div>
           </>
         )}
