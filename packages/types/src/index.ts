@@ -52,6 +52,7 @@ export * from './admin-subscriptions/index.js';
 export * from './admin-team/index.js';
 export * from './admin-audit/index.js';
 export * from './admin-settings/index.js';
+export * from './settings-precedence/index.js';
 export * from './admin-reports/index.js';
 export * from './payments/index.js';
 export * from './notifications/index.js';

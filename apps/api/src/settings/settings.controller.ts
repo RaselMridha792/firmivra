@@ -37,6 +37,8 @@ import { ProfileChangesService } from './profile-changes.service.js';
 import { SettingsOverviewController } from './settings-overview.controller.js';
 import { SettingsOverviewService } from './settings-overview.service.js';
 import { SettingsService } from './settings.service.js';
+import { SettingPoliciesController } from './setting-policies.controller.js';
+import { SettingPoliciesService } from './setting-policies.service.js';
 import {
   SupportMessagesController,
   SupportMessagesService,
@@ -140,10 +142,12 @@ export class SettingsController {
     ProfileChangesController,
     FirmBillingController,
     SupportMessagesController,
+    SettingPoliciesController,
   ],
   providers: [
     SupportMessagesService,
     SettingsService,
+    SettingPoliciesService,
     SettingsOverviewService,
     ProfileChangesService,
     FirmBillingService,
