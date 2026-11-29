@@ -157,7 +157,7 @@ describe('Super Admin: platform restrictions', () => {
       platformRestriction: false,
       firmLock: true,
       userChoice: true,
-      userValueAt: 'memberships.time_zone',
+      userValueAt: 'staff_profiles.time_zone',
     });
   });
 
