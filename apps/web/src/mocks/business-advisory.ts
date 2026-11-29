@@ -12,6 +12,8 @@ import {
   AdvisoryClientsQuery,
   AdvisoryFinancialsQuery,
   AdvisoryGoalsQuery,
+  AdvisoryHistoryArea,
+  AdvisoryHistoryQuery,
   AdvisoryMeetingsQuery,
   AdvisoryPlansQuery,
   AdvisoryRecommendationsQuery,
@@ -30,6 +32,10 @@ import {
   ReorderAdvisoryMilestonesRequest,
   RequestAdvisoryPlanApprovalRequest,
   ADVISORY_RESOURCE_FORMAT_LABELS,
+  type AdvisoryResourceFile,
+  ConfirmUploadRequest,
+  SaveAdvisoryResourceRequest,
+  StartAdvisoryResourceFileRequest,
   type AdvisoryResourcePreview,
   SaveAdvisorySettingsRequest,
   SendAdvisoryPlanRequest,
@@ -48,6 +54,8 @@ import {
   type AdvisoryClient,
   type AdvisoryClientDetail,
   type AdvisoryClientRow,
+  type AdvisoryDeliverable,
+  type AdvisoryDeliverables,
   type AdvisoryFinancialRow,
   type AdvisoryGoalDetail,
   type AdvisoryGoalRow,
@@ -72,7 +80,7 @@ import {
   type MemberRef,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
-import { mockMe } from './appointments';
+import { mockAdoptAdvisoryMeeting, mockAppointmentStatus, mockMe } from './appointments';
 import { clientFixtures } from './clients';
 import {
   registerServiceClient,
@@ -146,25 +154,57 @@ const MEMBERS: MemberRef[] = [mockMe, SAM, ADAM];
 
 // ---------- Services (Services & Pricing) and the resource library ----------
 
+/**
+ * A-X14: the mock firm's Services & Pricing categories its advisory services belong to (their
+ * primary focus); one service has none (General Advisory).
+ */
+const FOCUS = (name: string, n: number) => ({ id: uid('a110', n), name });
 const serviceOptions = (): AdvisoryServiceOption[] =>
   [
     [
       'Business Planning',
       'A written plan with goals, milestones and a budget.',
       ['Growth Advisory'],
+      FOCUS('Business Planning', 2),
     ],
-    ['Growth Strategy', 'Where to grow next and what it takes.', ['Growth Advisory']],
-    ['Financial Analysis', 'Margins, cash flow and budget against actual.', ['Growth Advisory']],
-    ['Operational Efficiency', 'Systems, staffing and processes that scale.', []],
-    ['Funding & Expansion', 'Readiness for loans, investors and a second location.', []],
-    ['Business Formation', 'Entity choice, EIN and first registrations.', ['Startup Package']],
-    ['Legal & Insurance Referral', 'Introductions to licensed partners.', []],
-  ].map(([name, description, packages], i) => ({
+    [
+      'Growth Strategy',
+      'Where to grow next and what it takes.',
+      ['Growth Advisory'],
+      FOCUS('Growth Strategy', 5),
+    ],
+    [
+      'Financial Analysis',
+      'Margins, cash flow and budget against actual.',
+      ['Growth Advisory'],
+      FOCUS('Financial Analysis', 8),
+    ],
+    [
+      'Operational Efficiency',
+      'Systems, staffing and processes that scale.',
+      [],
+      FOCUS('Operations', 6),
+    ],
+    [
+      'Funding & Expansion',
+      'Readiness for loans, investors and a second location.',
+      [],
+      FOCUS('Funding Readiness', 4),
+    ],
+    [
+      'Business Formation',
+      'Entity choice, EIN and first registrations.',
+      ['Startup Package'],
+      FOCUS('Business Formation', 1),
+    ],
+    ['Legal & Insurance Referral', 'Introductions to licensed partners.', [], null],
+  ].map(([name, description, packages, category], i) => ({
     serviceId: uid('a100', i + 1),
     name: name as string,
     description: description as string,
     packages: packages as string[],
     referralOnly: name === 'Legal & Insurance Referral',
+    category: category as AdvisoryServiceOption['category'],
   }));
 
 /**
@@ -185,6 +225,7 @@ const RESOURCE_SUMMARY: Record<string, string> = {
   'market-research-guide': 'How to learn who your customers are and what they will pay.',
   'cash-flow-basics': 'How to read and forecast your cash flow.',
   'growth-operations-playbook': 'Systems that help a growing business stay organized.',
+  'advisory-health-score-reference': 'How the health score is worked out.',
 };
 
 /** As the API's catalog (apps/api/src/advisory/catalog.ts). */
@@ -229,6 +270,11 @@ const resourceLibrary = (): AdvisoryResource[] =>
     url: null,
     // B28, as the API's catalog: documents go as a Secure Link or a PDF.
     formats: ['SECURE_LINK', 'PDF'] as AdvisoryResource['formats'],
+    // A-X10: the approved library, not edited yet, no file.
+    source: 'BUILT_IN' as const,
+    summary: RESOURCE_SUMMARY[key] ?? '',
+    edited: false,
+    file: null,
   }));
 
 /** The API's factors and default weights (apps/api/src/advisory/health.ts). */
@@ -514,6 +560,32 @@ export function createAdvisoryMock({
   const SERVICES = serviceOptions();
   const service = (name: string) => SERVICES.find((s) => s.name === name)!;
   const RESOURCES = resourceLibrary();
+  // A-X10: uploads in progress and the files confirmed, by token and by id.
+  const resourceUploads = new Map<string, Omit<AdvisoryResourceFile, 'id' | 'status'>>();
+  const resourceFiles = new Map<string, AdvisoryResourceFile>();
+  /** A save's words, its link and its file (the formats as the API gives them). */
+  const resourceWords = (
+    req: ReturnType<typeof SaveAdvisoryResourceRequest.parse>,
+    was?: AdvisoryResource,
+  ) => {
+    const file = req.fileId
+      ? (resourceFiles.get(req.fileId) ?? (was?.file?.id === req.fileId ? was.file : null))
+      : null;
+    if (req.fileId && !file) throw fail(400, 'VALIDATION_FAILED', 'Upload the file again');
+    const builtIn = was?.source === 'BUILT_IN';
+    return {
+      title: req.title,
+      category: req.category,
+      kind: req.kind,
+      summary: req.summary,
+      clientFacing: req.clientFacing,
+      url: req.url,
+      file: file ? { ...file } : null,
+      formats: (req.kind === 'VIDEO' || req.kind === 'LINK' || !builtIn
+        ? ['SECURE_LINK']
+        : ['SECURE_LINK', 'PDF']) as AdvisoryResource['formats'],
+    };
+  };
   const FACTORS = healthFactors();
   let next = 1;
   const id = (block: string) => uid(block, 9000 + next++);
@@ -1037,6 +1109,15 @@ export function createAdvisoryMock({
       video = true,
     ) => {
       const cl = C(c);
+      // A-X11: an upcoming one is an appointment of the appointments mock too, so Cancel Meeting
+      // cancels it there.
+      if (offset >= 0)
+        mockAdoptAdvisoryMeeting({
+          id: uid('a800', n),
+          clientName: cl.client.name,
+          startsAt: at(offset, hour),
+          endsAt: at(offset, hour + 1),
+        });
       meetings.push({
         appointmentId: uid('a800', n),
         startsAt: at(offset, hour),
@@ -1468,6 +1549,23 @@ export function createAdvisoryMock({
   });
   const visibleClients = () => clients.filter(reachable);
   const visibleIds = () => new Set(visibleClients().map((c) => c.id));
+  // A-NEW2: each history area, by this mock's own logged action names (api/advisory/
+  // advisory-clients.service.ts's AREA_PREFIXES uses a different action-name format).
+  const AREA_PREFIXES: Record<AdvisoryHistoryArea, readonly string[]> = {
+    CLIENT: ['advisory.client_'],
+    SERVICE: ['advisory.engagement_', 'advisory.workstream_'],
+    PLAN: ['advisory.plan_'],
+    GOAL: ['advisory.goal_'],
+    FINANCIAL: ['advisory.financial_'],
+    RECOMMENDATION: ['advisory.recommendation_'],
+    ACTION: ['advisory.action_item_'],
+    RESOURCE: ['advisory.resource_'],
+    SETTINGS: ['advisory.settings_'],
+  };
+  const historyAreaOf = (action: string): AdvisoryHistoryArea | null =>
+    (Object.keys(AREA_PREFIXES) as AdvisoryHistoryArea[]).find((area) =>
+      AREA_PREFIXES[area].some((prefix) => action.startsWith(prefix)),
+    ) ?? null;
   const findPlan = (planId: string) => {
     const p = plans.find((x) => x.id === planId);
     if (!p || !visibleIds().has(p.advisoryClientId)) throw notFound();
@@ -1510,6 +1608,14 @@ export function createAdvisoryMock({
         code: 'FORMAT_NOT_AVAILABLE',
         message: `This resource can't be sent as ${ADVISORY_RESOURCE_FORMAT_LABELS[format]}.`,
       });
+    if (r.file && r.file.status !== 'READY')
+      problems.push({
+        code: 'FILE_NOT_READY',
+        message:
+          r.file.status === 'CHECKING'
+            ? "This resource's file is still being checked for viruses. Try again in a moment."
+            : "This resource's file failed its security check. Upload another file first.",
+      });
     const login = !NO_PORTAL_LOGIN.includes(name);
     if (!login)
       problems.push({
@@ -1523,7 +1629,7 @@ export function createAdvisoryMock({
       to: { name, email: login ? c.client.email : null },
       subject: r.title,
       body: [
-        RESOURCE_SUMMARY[key] ?? r.title,
+        r.summary || r.title,
         '',
         format === 'PDF'
           ? `A PDF copy is ready to download in your portal (sign in first): ${link}`
@@ -1637,6 +1743,7 @@ export function createAdvisoryMock({
           canCreatePlan: true,
           canManageGoals: true,
           canSend,
+          canManageResources: role !== 'STAFF',
         };
       }),
     serviceOptions: () => run(() => SERVICES),
@@ -1835,6 +1942,75 @@ export function createAdvisoryMock({
           .filter((a) => a.advisoryClientId === advisoryClientId)
           .sort((a, b) => b.at.localeCompare(a.at))
           .map(({ advisoryClientId: _a, ...a }) => a);
+        return page(rows, query.page, query.pageSize);
+      }),
+    // A-X14: the client's Services & Deliverables (the files are in the Documents mock).
+    deliverables: (advisoryClientId) =>
+      run((): AdvisoryDeliverables => {
+        const c = findClient(advisoryClientId);
+        const engagements = serviceMockEngagements(c.client.id);
+        const row = (w: AdvisoryWorkstream): AdvisoryDeliverable => ({
+          workstreamId: w.id,
+          serviceId: w.serviceId,
+          serviceName: w.serviceName,
+          role: w.role,
+          status: w.status,
+          packageName: w.packageName,
+          startedOn: w.startedOn,
+          completedOn: w.completedOn,
+          staff: c.advisor,
+          engagementId: engagements.find((e) => e.service?.id === w.serviceId)?.id ?? null,
+          fileCount: 0,
+        });
+        return {
+          inProgress: c.workstreams.filter((w) => ENGAGED.includes(w.status)).map(row),
+          completed: c.workstreams.filter((w) => w.status === 'COMPLETED').map(row),
+          plansDelivered: plans
+            .filter((p) => p.advisoryClientId === c.id)
+            .flatMap((p) =>
+              p.versions.flatMap((v) =>
+                v.deliveredAt
+                  ? [
+                      {
+                        planId: p.id,
+                        planName: p.name,
+                        versionNo: v.versionNo,
+                        deliveredAt: v.deliveredAt,
+                        channel: v.deliveredChannel,
+                        by: v.deliveredBy,
+                      },
+                    ]
+                  : [],
+              ),
+            )
+            .sort((a, b) => b.deliveredAt.localeCompare(a.deliveredAt)),
+        };
+      }),
+    // A-NEW2: the module's View History across the clients the signed-in person reaches.
+    history: (q = {}) =>
+      run(() => {
+        const query = parseInput(AdvisoryHistoryQuery, q);
+        if (query.advisoryClientId) findClient(query.advisoryClientId);
+        const ids = visibleIds();
+        const rows = activity
+          .filter(
+            (a) =>
+              ids.has(a.advisoryClientId) &&
+              (!query.advisoryClientId || a.advisoryClientId === query.advisoryClientId) &&
+              (!query.area || historyAreaOf(a.action) === query.area) &&
+              (!query.from || a.at >= query.from) &&
+              (!query.to || a.at <= query.to),
+          )
+          .sort((a, b) => b.at.localeCompare(a.at))
+          .map(({ advisoryClientId, ...a }) => {
+            const c = clients.find((x) => x.id === advisoryClientId);
+            return {
+              ...a,
+              area: historyAreaOf(a.action),
+              advisoryClient: c ? { id: c.id, name: c.client.name } : null,
+              planId: null,
+            };
+          });
         return page(rows, query.page, query.pageSize);
       }),
 
@@ -2638,6 +2814,8 @@ export function createAdvisoryMock({
           .filter(
             (m) =>
               ids.has(m.advisoryClientId) &&
+              // As the API: a canceled appointment is no advisory meeting.
+              mockAppointmentStatus(m.appointmentId) !== 'CANCELLED' &&
               (!query.advisoryClientId || m.advisoryClientId === query.advisoryClientId) &&
               (query.when === 'all' ||
                 (query.when === 'upcoming' ? m.startsAt >= now : m.startsAt < now)),
@@ -2850,6 +3028,91 @@ export function createAdvisoryMock({
       run(() => {
         parseInput(AdvisoryResourceKey, key);
         return composeResource(key, parseInput(SendAdvisoryResourceRequest, body));
+      }),
+    // A-X10 (Q28), as the API: the firm's own resources and its edits of built-in ones. Mock mode
+    // scans a file at once (SCAN_MODE=local).
+    createResource: (body) =>
+      run(() => {
+        admin();
+        const req = parseInput(SaveAdvisoryResourceRequest, body);
+        const made: AdvisoryResource = {
+          key: `r-${id('a910')}`,
+          ...resourceWords(req),
+          source: 'FIRM',
+          edited: false,
+        };
+        RESOURCES.push(made);
+        return { ...made };
+      }),
+    updateResource: (key, body) =>
+      run(() => {
+        admin();
+        parseInput(AdvisoryResourceKey, key);
+        const req = parseInput(SaveAdvisoryResourceRequest, body);
+        const r = RESOURCES.find((x) => x.key === key);
+        if (!r) throw notFound();
+        if (req.fileId && RESOURCES.some((x) => x.key !== key && x.file?.id === req.fileId))
+          throw fail(409, 'FILE_IN_USE', 'This file is on another resource. Upload it again.');
+        Object.assign(r, resourceWords(req, r), { edited: r.source === 'BUILT_IN' });
+        return { ...r };
+      }),
+    archiveResource: (key) =>
+      run(() => {
+        admin();
+        parseInput(AdvisoryResourceKey, key);
+        const at = RESOURCES.findIndex((x) => x.key === key);
+        if (at < 0) throw notFound();
+        if (RESOURCES[at]!.source === 'BUILT_IN')
+          throw fail(
+            409,
+            'RESOURCE_BUILT_IN',
+            'A built-in resource can be edited but not archived',
+          );
+        RESOURCES.splice(at, 1);
+        return { ok: true as const };
+      }),
+    startResourceFile: (body) =>
+      run(() => {
+        admin();
+        const b = parseInput(StartAdvisoryResourceFileRequest, body);
+        const token = `mock-advisory-resource-file-${next++}`;
+        resourceUploads.set(token, {
+          fileName: b.fileName,
+          contentType: b.contentType,
+          sizeBytes: b.sizeBytes,
+        });
+        return {
+          uploadToken: token,
+          method: 'PUT' as const,
+          url: `mock:advisory-resource-file/${token}`,
+          headers: { 'content-type': b.contentType },
+          expiresAt: new Date(Date.now() + 900_000).toISOString(),
+        };
+      }),
+    confirmResourceFile: (body) =>
+      run(() => {
+        admin();
+        const { uploadToken } = parseInput(ConfirmUploadRequest, body);
+        const pending = resourceUploads.get(uploadToken);
+        if (!pending) throw fail(410, 'UPLOAD_EXPIRED', 'The upload took too long. Add it again.');
+        resourceUploads.delete(uploadToken);
+        const file: AdvisoryResourceFile = { id: id('a920'), ...pending, status: 'READY' };
+        resourceFiles.set(file.id, file);
+        return { ...file };
+      }),
+    resourceFileLink: (key) =>
+      run(() => {
+        parseInput(AdvisoryResourceKey, key);
+        const r = RESOURCES.find((x) => x.key === key);
+        if (!r?.file) throw notFound();
+        if (r.file.status === 'CHECKING')
+          throw fail(409, 'SCAN_PENDING', 'The file is still being checked for viruses.');
+        if (r.file.status === 'BLOCKED')
+          throw fail(409, 'FILE_BLOCKED', 'This file failed its security check.');
+        return {
+          url: `data:text/plain,Mock%20file%20${encodeURIComponent(r.file.fileName)}`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        };
       }),
     sendResource: (key, body) =>
       run(() => {

@@ -56,35 +56,55 @@ const DEFAULT_REMINDERS: Reminders = {
 const TEMPLATE_DEFAULTS: Templates = {
   INVOICE: {
     name: 'Invoice',
-    subject: 'Invoice {{number}} from Firmivra',
-    body: 'Hello {{contact}},\n\nYour invoice {{number}} for {{amount}} is due on {{dueDate}}.\n\nThank you,\nFirmivra',
+    subject: 'Invoice {invoice_number} from Firmivra',
+    body: 'Hello {client_name},\n\nYour invoice {invoice_number} for {amount} is due on {due_date}.\n\nThank you,\nFirmivra',
   },
   ESTIMATE: {
     name: 'Estimate',
-    subject: 'Estimate {{number}} from Firmivra',
-    body: 'Hello {{contact}},\n\nHere is estimate {{number}} for {{amount}}, valid until {{expirationDate}}.\n\nFirmivra',
+    subject: 'Estimate {estimate_number} from Firmivra',
+    body: 'Hello {client_name},\n\nHere is estimate {estimate_number} for {amount}, valid until {expirationDate}.\n\nFirmivra',
   },
   RECEIPT: {
     name: 'Payment receipt',
-    subject: 'Receipt for invoice {{number}}',
-    body: 'Hello {{contact}},\n\nWe received your payment of {{amount}}. Thank you.\n\nFirmivra',
+    subject: 'Receipt for invoice {invoice_number}',
+    body: 'Hello {client_name},\n\nWe received your payment of {amount}. Thank you.\n\nFirmivra',
   },
   CREDIT_NOTE: {
     name: 'Credit note',
-    subject: 'Credit note {{number}} from Firmivra',
-    body: 'Hello {{contact}},\n\nA credit of {{amount}} is available on your account.\n\nFirmivra',
+    subject: 'Credit note {credit_note_number} from Firmivra',
+    body: 'Hello {client_name},\n\nA credit of {amount} is available on your account.\n\nFirmivra',
   },
   PAYMENT_REMINDER: {
     name: 'Payment reminder',
-    subject: 'Reminder: invoice {{number}} is due',
-    body: 'Hello {{contact}},\n\nInvoice {{number}} for {{amount}} is due on {{dueDate}}.\n\nFirmivra',
+    subject: 'Reminder: invoice {invoice_number} is due',
+    body: 'Hello {client_name},\n\nInvoice {invoice_number} for {amount} is due on {due_date}.\n\nFirmivra',
   },
   REFUND_CONFIRMATION: {
     name: 'Refund confirmation',
-    subject: 'Your refund of {{amount}}',
-    body: 'Hello {{contact}},\n\nWe refunded {{amount}} to your original payment method.\n\nFirmivra',
+    subject: 'Your refund of {amount}',
+    body: 'Hello {client_name},\n\nWe refunded {amount} to your original payment method.\n\nFirmivra',
   },
 };
+
+function normalizeTemplateTokens(template: { name: string; subject: string; body: string }): {
+  name: string;
+  subject: string;
+  body: string;
+} {
+  const replaceTokens = (text: string) =>
+    text
+      .replace(/\{\{\s*number\s*\}\}|\{\s*number\s*\}/g, '{invoice_number}')
+      .replace(/\{\{\s*contact\s*\}\}|\{\s*contact\s*\}/g, '{client_name}')
+      .replace(/\{\{\s*amount\s*\}\}/g, '{amount}')
+      .replace(/\{\{\s*dueDate\s*\}\}|\{\s*dueDate\s*\}/g, '{due_date}')
+      .replace(/\{\{\s*expirationDate\s*\}\}/g, '{expirationDate}');
+
+  return {
+    name: template.name,
+    subject: replaceTokens(template.subject),
+    body: replaceTokens(template.body),
+  };
+}
 
 /** The stored reminders: this contract's shape, or the seed's `beforeDueDays` / `afterDueDays`. */
 export function remindersOf(json: Prisma.JsonValue): Reminders {
@@ -121,7 +141,11 @@ export function templatesOf(json: Prisma.JsonValue): Templates {
   const out = {} as Templates;
   for (const kind of BillingTemplateKind.options) {
     const one = BillingSettings.shape.templates.valueType.safeParse(stored[kind]);
-    out[kind] = one.success ? one.data : TEMPLATE_DEFAULTS[kind];
+    out[kind] = one.success
+      ? (normalizeTemplateTokens(one.data) as z.infer<
+          typeof BillingSettings.shape.templates.valueType
+        >)
+      : TEMPLATE_DEFAULTS[kind];
   }
   return out;
 }

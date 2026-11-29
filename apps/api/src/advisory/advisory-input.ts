@@ -1,7 +1,11 @@
 import {
+  ConfirmUploadRequest,
+  SaveAdvisoryResourceRequest,
+  StartAdvisoryResourceFileRequest,
   AddAdvisoryWorkstreamRequest,
   AdvisoryActionItemsQuery,
   AdvisoryActivityQuery,
+  AdvisoryHistoryQuery,
   AdvisoryClientsQuery,
   AdvisoryFinancialsQuery,
   AdvisoryGoalsQuery,
@@ -62,6 +66,7 @@ export const UpdateClientBody = clean(UpdateAdvisoryClientRequest);
 export const AddWorkstreamBody = clean(AddAdvisoryWorkstreamRequest);
 export const UpdateWorkstreamBody = clean(UpdateAdvisoryWorkstreamRequest);
 export const ActivityQuery = clean(AdvisoryActivityQuery);
+export const HistoryQuery = clean(AdvisoryHistoryQuery);
 
 export const PlansQuery = clean(AdvisoryPlansQuery);
 export const CreatePlanBody = clean(CreateAdvisoryPlanRequest);
@@ -93,6 +98,10 @@ export const MeetingsQuery = clean(AdvisoryMeetingsQuery);
 export const ResourcesQuery = clean(AdvisoryResourcesQuery);
 export const ReportsQuery = clean(AdvisoryReportsQuery);
 export const SendResourceBody = clean(SendAdvisoryResourceRequest);
+/** A-X10 (Q28): the firm's own resource, or its copy of a built-in one. */
+export const SaveResourceBody = clean(SaveAdvisoryResourceRequest);
+export const StartResourceFileBody = clean(StartAdvisoryResourceFileRequest);
+export const ConfirmResourceFileBody = clean(ConfirmUploadRequest);
 /** B28: the preview takes what Send takes. */
 export const PreviewResourceBody = SendResourceBody;
 export const SettingsBody = clean(SaveAdvisorySettingsRequest);
