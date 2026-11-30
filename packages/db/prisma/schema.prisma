@@ -14190,6 +14190,24 @@ model FirmSettingPolicy {
   @@map("firm_setting_policies")
 }
 
+/// Q35 Website Management: External website origins authorized to embed Firmivra's client booking
+/// and intake widgets (EMBED_ALLOWED_ORIGINS edge policy). Platform data: Super Admin only.
+model PlatformEmbedOrigin {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  origin          String   @unique
+  firmSlug        String?  @map("firm_slug")
+  firmName        String?  @map("firm_name")
+  allowedWidgets  String[] @default(["booking", "intake"]) @map("allowed_widgets")
+  status          String   @default("ACTIVE")
+  notes           String?
+  createdByUserId String?  @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([firmSlug])
+  @@map("platform_embed_origins")
+}
+
 /// Where a secret lives (an AWS Secrets Manager ARN, or a local reference in development), never
 /// the secret itself. The API shows only "configured" and the hint.
 model PlatformSecretRef {
