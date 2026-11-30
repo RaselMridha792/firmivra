@@ -12,6 +12,7 @@ import {
   Copy,
   CreditCard,
   DownloadSimple,
+  Envelope,
   FilePdf,
   FileText,
   NotePencil,
@@ -283,6 +284,46 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
   const [notice, showNotice, clearNotice] = useNotice(initial);
   const actions = useInvoiceActions(showNotice);
   const downloadDoc = useApiMutation((doc: BillingDocument) => adminBilling.download(doc));
+  const attemptsQuery = useApiQuery(['admin-billing', 'attempts', invoiceId], () =>
+    adminBilling.invoiceAttempts(invoiceId),
+  );
+  const attempts = attemptsQuery.data ?? [];
+
+  const retryMutation = useApiMutation(
+    () => adminBilling.retryInvoice(invoiceId, { manual: true }),
+    {
+      invalidate: ['admin-billing'],
+      onSuccess: ({ attempt }) => {
+        showNotice({
+          tone: 'success',
+          message: `Retry attempt ${attempt.attemptNumber} of 4 executed (${attempt.status}).`,
+        });
+      },
+    },
+  );
+
+  const emailMutation = useApiMutation(() => adminBilling.sendFailureEmail(invoiceId), {
+    invalidate: ['admin-billing'],
+    onSuccess: () => {
+      showNotice({ tone: 'success', message: 'Payment failure notice emailed to firm.' });
+    },
+  });
+
+  const handleRetry = async () => {
+    try {
+      await retryMutation.mutateAsync();
+    } catch (err) {
+      showNotice({ tone: 'error', message: (err as Error).message || 'Retry failed' });
+    }
+  };
+
+  const handleSendEmail = async () => {
+    try {
+      await emailMutation.mutateAsync();
+    } catch (err) {
+      showNotice({ tone: 'error', message: (err as Error).message || 'Failed to send email' });
+    }
+  };
   const invoice = query.data;
 
   if (!invoice) {
@@ -547,6 +588,63 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
               </div>
             )}
           </BillingCard>
+          {attempts.length > 0 && (
+            <BillingCard
+              title="Payment Attempts & Retries"
+              icon={ArrowCounterClockwise}
+              testId="payment-attempts"
+            >
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-xl text-left text-xs text-text">
+                  <caption className="sr-only">Collection retry attempts on this invoice</caption>
+                  <thead className="bg-table-head text-heading">
+                    <tr>
+                      <th scope="col" className="rounded-l-lg px-3 py-2 font-semibold">
+                        Attempt
+                      </th>
+                      <th scope="col" className="px-3 py-2 font-semibold">
+                        Status
+                      </th>
+                      <th scope="col" className="px-3 py-2 font-semibold">
+                        Scheduled / Attempted
+                      </th>
+                      <th scope="col" className="rounded-r-lg px-3 py-2 font-semibold">
+                        Failure Reason
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {attempts.map((att) => (
+                      <tr key={att.id}>
+                        <td className="px-3 py-2 font-mono font-medium">
+                          Attempt {att.attemptNumber} of 4
+                        </td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-semibold ${
+                              att.status === 'SUCCEEDED'
+                                ? 'bg-success-soft text-success'
+                                : 'bg-danger-soft text-danger'
+                            }`}
+                          >
+                            {att.status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-muted">
+                          {att.attemptedAt
+                            ? formatDateTime(att.attemptedAt)
+                            : formatDateTime(att.scheduledAt)}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-muted">
+                          {att.failureReason || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </BillingCard>
+          )}
           <BillingCard title="Activity" icon={Clock} testId="invoice-activity">
             <Timeline
               items={activityItems(invoice)}
@@ -673,6 +771,23 @@ export function InvoiceDetails({ invoiceId, saved }: { invoiceId: string; saved:
                 reason="Nothing is owed on this invoice"
                 onClick={() => actions.open('pay', invoice)}
               />
+              {can.pay && (
+                <ActionRow
+                  icon={ArrowCounterClockwise}
+                  label={attempts.length >= 4 ? 'Max Retries Reached (4/4)' : 'Retry Payment Now'}
+                  disabled={attempts.length >= 4 || retryMutation.isPending}
+                  reason={attempts.length >= 4 ? 'Maximum 4 retries reached' : undefined}
+                  onClick={handleRetry}
+                />
+              )}
+              {can.pay && (
+                <ActionRow
+                  icon={Envelope}
+                  label="Send Failure Notice"
+                  disabled={emailMutation.isPending}
+                  onClick={handleSendEmail}
+                />
+              )}
               <ActionRow
                 icon={Receipt}
                 label="Apply Credit Note"

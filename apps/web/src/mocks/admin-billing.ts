@@ -1,6 +1,19 @@
 import {
   ApiRequestError,
   billingRevenuePrevious,
+  type BillingPaymentIssueItem,
+  type BillingPaymentIssuesPage,
+  type BillingPaymentIssuesQuery,
+  type PlatformPaymentAttemptItem,
+  type PlatformDisputeItem,
+  type RetryBillingInvoiceRequest,
+  type SendFailureEmailRequest,
+  type BillingActionReasonRequest,
+  type SaveDisputeNoteRequest,
+  type UploadDisputeEvidenceRequest,
+  type DisputeDecisionRequest,
+  type BillingOk,
+  type BillingInvoiceDetail,
   type BillingRevenue,
   type BillingRevenuePeriod,
   type BillingRevenueQuery,
@@ -1372,6 +1385,11 @@ interface Store {
   settings: BillingSettings;
   /** Uploaded attachments' files, so a download returns what was picked. */
   files: Map<string, Blob>;
+  paymentAttempts: PlatformPaymentAttemptItem[];
+  disputes: PlatformDisputeItem[];
+  contactedFirms: Set<string>;
+  suspendedFirms: Map<string, string>;
+  canceledFirms: Map<string, string>;
   seq: number;
 }
 
@@ -2677,6 +2695,11 @@ function seed(empty: boolean): Store {
     recurring: [],
     settings: defaultSettings(stamp(-200)),
     files: new Map(),
+    paymentAttempts: [],
+    disputes: [],
+    contactedFirms: new Set(),
+    suspendedFirms: new Map(),
+    canceledFirms: new Map(),
     seq: 5000,
   };
   if (empty) return s;
@@ -3482,6 +3505,91 @@ function seed(empty: boolean): Store {
     }
     s.recurring.push(rec);
   }
+
+  if (s.invoices.length > 2) {
+    const inv1 = s.invoices[0];
+    const inv2 = s.invoices[1];
+    const inv3 = s.invoices[2];
+
+    if (inv1 && inv2 && inv3) {
+      s.paymentAttempts.push(
+        {
+          id: uid('0b0e', 1),
+          businessId: inv1.firmId,
+          invoiceId: inv1.id,
+          attemptNumber: 1,
+          status: 'FAILED',
+          failureReason: 'card_declined: insufficient_funds',
+          paymentId: null,
+          scheduledAt: stamp(-10),
+          attemptedAt: stamp(-10),
+          createdAt: stamp(-10),
+          updatedAt: stamp(-10),
+        },
+        {
+          id: uid('0b0e', 2),
+          businessId: inv1.firmId,
+          invoiceId: inv1.id,
+          attemptNumber: 2,
+          status: 'FAILED',
+          failureReason: 'card_declined: do_not_honor',
+          paymentId: null,
+          scheduledAt: stamp(-5),
+          attemptedAt: stamp(-5),
+          createdAt: stamp(-5),
+          updatedAt: stamp(-5),
+        },
+      );
+
+      s.disputes.push(
+        {
+          id: uid('0b0e', 101),
+          businessId: inv2.firmId,
+          invoiceId: inv2.id,
+          paymentId: uid('0b03', 1),
+          processorRef: 'dp_1QWXYZ2eZvKYlo2C88990011',
+          amountCents: 250000,
+          currency: 'USD',
+          status: 'NEEDS_RESPONSE',
+          reason: 'fraudulent',
+          evidenceDueBy: stamp(7),
+          closedAt: null,
+          notes: 'Customer claims unauthorized corporate card transaction.',
+          evidence: [
+            {
+              id: uid('0b0e', 201),
+              name: 'Signed_Engagement_Letter.pdf',
+              url: 'https://files.firmivra.com/evidence/signed_engagement.pdf',
+              description: 'Customer signature verifying authorization',
+              uploadedAt: stamp(-2),
+            },
+          ],
+          createdByUserId: null,
+          createdAt: stamp(-4),
+          updatedAt: stamp(-2),
+        },
+        {
+          id: uid('0b0e', 102),
+          businessId: inv3.firmId,
+          invoiceId: inv3.id,
+          paymentId: uid('0b03', 2),
+          processorRef: 'dp_1QWXYZ2eZvKYlo2C88990022',
+          amountCents: 85000,
+          currency: 'USD',
+          status: 'WON',
+          reason: 'credit_not_processed',
+          evidenceDueBy: null,
+          closedAt: stamp(-1),
+          notes: 'Bank accepted delivery confirmation proof.',
+          evidence: [],
+          createdByUserId: null,
+          createdAt: stamp(-20),
+          updatedAt: stamp(-1),
+        },
+      );
+    }
+  }
+
   return s;
 }
 
@@ -4826,6 +4934,273 @@ export const adminBilling = {
     settings.updatedBy = ACTOR;
     s.settings = settings;
     return clone(settings);
+  },
+
+  // SA-BIL-A2 Payment Issues & Action Endpoints -----------------------------------------------
+  paymentIssues: async (
+    query: BillingPaymentIssuesQuery = {},
+  ): Promise<BillingPaymentIssuesPage> => {
+    await ready();
+    const s = db();
+    const items: BillingPaymentIssueItem[] = [];
+
+    // Failed invoices with attempts
+    for (const inv of s.invoices) {
+      const attempts = s.paymentAttempts.filter((a) => a.invoiceId === inv.id);
+      if (attempts.some((a) => a.status === 'FAILED')) {
+        const lastAttempt = [...attempts].sort((a, b) => b.attemptNumber - a.attemptNumber)[0];
+        const firm = s.firms.find((f) => f.id === inv.firmId);
+        items.push({
+          id: `issue-failed-${inv.id}`,
+          kind: 'FAILED',
+          businessId: inv.firmId,
+          firmName: firm?.name ?? inv.firmId,
+          firmSlug: firm?.slug ?? inv.firmId,
+          invoiceId: inv.id,
+          invoiceNumber: inv.number,
+          amountCents: invoiceMoney(s, inv).totals.totalCents,
+          status: 'FAILED',
+          dueDate: inv.dueDate,
+          attemptNumber: lastAttempt?.attemptNumber ?? 1,
+          nextRetryDate: addDays(todayIso(), 2),
+          contactFirm: s.contactedFirms.has(inv.id),
+          failureReason: lastAttempt?.failureReason ?? 'card_declined',
+          disputeId: null,
+          disputeStatus: null,
+          evidenceDueBy: null,
+          createdAt: inv.createdAt,
+        });
+      } else if (invoiceMoney(s, inv).balanceCents > 0 && inv.dueDate < todayIso()) {
+        const firm = s.firms.find((f) => f.id === inv.firmId);
+        items.push({
+          id: `issue-overdue-${inv.id}`,
+          kind: 'OVERDUE',
+          businessId: inv.firmId,
+          firmName: firm?.name ?? inv.firmId,
+          firmSlug: firm?.slug ?? inv.firmId,
+          invoiceId: inv.id,
+          invoiceNumber: inv.number,
+          amountCents: invoiceMoney(s, inv).balanceCents,
+          status: 'OVERDUE',
+          dueDate: inv.dueDate,
+          attemptNumber: attempts.length || null,
+          nextRetryDate: null,
+          contactFirm: s.contactedFirms.has(inv.id),
+          failureReason: null,
+          disputeId: null,
+          disputeStatus: null,
+          evidenceDueBy: null,
+          createdAt: inv.createdAt,
+        });
+      }
+    }
+
+    // Disputes
+    for (const d of s.disputes) {
+      const inv = s.invoices.find((i) => i.id === d.invoiceId);
+      const firm = s.firms.find((f) => f.id === d.businessId);
+      items.push({
+        id: `issue-dispute-${d.id}`,
+        kind: 'DISPUTE',
+        businessId: d.businessId,
+        firmName: firm?.name ?? d.businessId,
+        firmSlug: firm?.slug ?? d.businessId,
+        invoiceId: d.invoiceId,
+        invoiceNumber: inv?.number ?? d.invoiceId,
+        amountCents: d.amountCents,
+        status: d.status,
+        dueDate: inv?.dueDate ?? null,
+        attemptNumber: null,
+        nextRetryDate: null,
+        contactFirm: s.contactedFirms.has(d.id),
+        failureReason: d.reason,
+        disputeId: d.id,
+        disputeStatus: d.status,
+        evidenceDueBy: d.evidenceDueBy,
+        createdAt: d.createdAt,
+      });
+    }
+
+    const summary = {
+      total: items.length,
+      overdue: items.filter((i) => i.kind === 'OVERDUE').length,
+      failed: items.filter((i) => i.kind === 'FAILED').length,
+      disputes: items.filter((i) => i.kind === 'DISPUTE').length,
+    };
+
+    let filtered = items;
+    const filterType = query.issueType ?? 'ALL';
+    if (filterType === 'OVERDUE') filtered = filtered.filter((i) => i.kind === 'OVERDUE');
+    else if (filterType === 'FAILED') filtered = filtered.filter((i) => i.kind === 'FAILED');
+    else if (filterType === 'DISPUTES') filtered = filtered.filter((i) => i.kind === 'DISPUTE');
+
+    if (query.search) {
+      const q = query.search.toLowerCase();
+      filtered = filtered.filter(
+        (i) => i.invoiceNumber.toLowerCase().includes(q) || i.firmName.toLowerCase().includes(q),
+      );
+    }
+
+    return {
+      items: filtered,
+      summary,
+      total: filtered.length,
+      page: 1,
+      pageSize: 50,
+    };
+  },
+
+  retryInvoice: async (
+    id: string,
+    _body: RetryBillingInvoiceRequest = {},
+  ): Promise<{ attempt: PlatformPaymentAttemptItem; invoice: BillingInvoiceDetail }> => {
+    await ready();
+    const s = db();
+    const inv = findInvoice(s, id);
+    const existing = s.paymentAttempts.filter((a) => a.invoiceId === id);
+    if (existing.length >= 4) {
+      throw fail(409, 'RETRY_CAP_REACHED', 'Maximum of 4 retry attempts has been reached');
+    }
+
+    const attemptNumber = (existing.length + 1) as 1 | 2 | 3 | 4;
+    const at = nowIso();
+    const attempt: PlatformPaymentAttemptItem = {
+      id: nextId(s, '0b0e'),
+      businessId: inv.firmId,
+      invoiceId: inv.id,
+      attemptNumber,
+      status: 'SUCCEEDED',
+      failureReason: null,
+      paymentId: nextId(s, '0b03'),
+      scheduledAt: at,
+      attemptedAt: at,
+      createdAt: at,
+      updatedAt: at,
+    };
+    s.paymentAttempts.push(attempt);
+    inv.history.push(event(s, 'Payment retry', `Manual retry attempt ${attemptNumber} succeeded`));
+    inv.updatedAt = at;
+
+    return {
+      attempt,
+      invoice: invoiceDetail(s, inv) as unknown as BillingInvoiceDetail,
+    };
+  },
+
+  invoiceAttempts: async (id: string): Promise<PlatformPaymentAttemptItem[]> => {
+    await ready();
+    const s = db();
+    return clone(s.paymentAttempts.filter((a) => a.invoiceId === id));
+  },
+
+  sendFailureEmail: async (id: string, _body: SendFailureEmailRequest = {}): Promise<BillingOk> => {
+    await ready();
+    const s = db();
+    const inv = findInvoice(s, id);
+    inv.history.push(
+      event(s, 'Failure notice sent', 'Payment failure notification emailed to firm'),
+    );
+    return { ok: true };
+  },
+
+  contactFirm: async (id: string): Promise<BillingOk> => {
+    await ready();
+    const s = db();
+    s.contactedFirms.add(id);
+    return { ok: true };
+  },
+
+  suspendFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> => {
+    await ready();
+    const s = db();
+    const firm = s.firms.find((f) => f.id === firmId);
+    if (firm) firm.status = 'SUSPENDED';
+    s.suspendedFirms.set(firmId, body.reason);
+    return { ok: true };
+  },
+
+  cancelFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> => {
+    await ready();
+    const s = db();
+    const firm = s.firms.find((f) => f.id === firmId);
+    if (firm) firm.status = 'SUSPENDED';
+    s.canceledFirms.set(firmId, body.reason);
+    return { ok: true };
+  },
+
+  disputes: async (): Promise<PlatformDisputeItem[]> => {
+    await ready();
+    return clone(db().disputes);
+  },
+
+  dispute: async (id: string): Promise<PlatformDisputeItem> => {
+    await ready();
+    const d = db().disputes.find((row) => row.id === id);
+    if (!d) throw notFound('Dispute');
+    return clone(d);
+  },
+
+  saveDisputeNotes: async (
+    id: string,
+    body: SaveDisputeNoteRequest,
+  ): Promise<PlatformDisputeItem> => {
+    await ready();
+    const d = db().disputes.find((row) => row.id === id);
+    if (!d) throw notFound('Dispute');
+    d.notes = body.notes;
+    d.updatedAt = nowIso();
+    return clone(d);
+  },
+
+  uploadDisputeEvidence: async (
+    id: string,
+    body: UploadDisputeEvidenceRequest,
+  ): Promise<PlatformDisputeItem> => {
+    await ready();
+    const d = db().disputes.find((row) => row.id === id);
+    if (!d) throw notFound('Dispute');
+    d.evidence.push({
+      id: nextId(db(), '0b0e'),
+      name: body.name,
+      url: body.url,
+      description: body.description ?? null,
+      uploadedAt: nowIso(),
+    });
+    d.updatedAt = nowIso();
+    return clone(d);
+  },
+
+  acceptDispute: async (
+    id: string,
+    _body: DisputeDecisionRequest,
+  ): Promise<PlatformDisputeItem> => {
+    await ready();
+    const d = db().disputes.find((row) => row.id === id);
+    if (!d) throw notFound('Dispute');
+    d.status = 'LOST';
+    d.closedAt = nowIso();
+    d.updatedAt = nowIso();
+    return clone(d);
+  },
+
+  challengeDispute: async (
+    id: string,
+    _body: DisputeDecisionRequest,
+  ): Promise<PlatformDisputeItem> => {
+    await ready();
+    const d = db().disputes.find((row) => row.id === id);
+    if (!d) throw notFound('Dispute');
+    d.status = 'UNDER_REVIEW';
+    d.updatedAt = nowIso();
+    return clone(d);
+  },
+
+  syncDispute: async (id: string): Promise<PlatformDisputeItem> => {
+    await ready();
+    const d = db().disputes.find((row) => row.id === id);
+    if (!d) throw notFound('Dispute');
+    d.updatedAt = nowIso();
+    return clone(d);
   },
 };
 

@@ -12,6 +12,7 @@ import {
   Receipt,
   Ticket,
   Wallet,
+  WarningCircle,
   type Icon,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
@@ -109,6 +110,7 @@ export type BillingTabId =
   | 'credit-notes'
   | 'payments'
   | 'revenue'
+  | 'payment-issues'
   | 'settings';
 export const BILLING_TABS: { id: BillingTabId; label: string; href: string; icon: Icon }[] = [
   { id: 'invoices', label: 'Invoices', href: '/billing', icon: FileText },
@@ -117,8 +119,15 @@ export const BILLING_TABS: { id: BillingTabId; label: string; href: string; icon
   { id: 'estimates', label: 'Estimates', href: '/billing/estimates', icon: Ticket },
   { id: 'credit-notes', label: 'Credit Notes', href: '/billing/credit-notes', icon: Receipt },
   { id: 'payments', label: 'Payments', href: '/billing/payments', icon: Wallet },
-  // SA-BIL-A1: its own tab, apart from Recurring (and the coming All Payment Issues).
+  // SA-BIL-A1: its own tab, apart from Recurring.
   { id: 'revenue', label: 'Revenue', href: '/billing/revenue', icon: ChartLineUp },
+  // SA-BIL-A2: Payment issues, retry engine & disputes lifecycle.
+  {
+    id: 'payment-issues',
+    label: 'Payment Issues',
+    href: '/billing/payment-issues',
+    icon: WarningCircle,
+  },
   { id: 'settings', label: 'Settings', href: '/billing/settings', icon: GearSix },
 ];
 
