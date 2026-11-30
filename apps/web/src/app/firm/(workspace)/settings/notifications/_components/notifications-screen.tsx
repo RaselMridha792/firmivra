@@ -19,6 +19,7 @@ const PREFERENCES = ['notifications', 'preferences'];
 const NOTICE_ERRORS: Record<string, string> = {
   VALIDATION_FAILED: 'Text messages are not available for your account yet.',
   EMAIL_ALWAYS_ON: 'Email notices are always on for staff.',
+  SETTING_LOCKED: 'Firmivra has turned text messages off for everyone for now.',
 };
 
 /**
@@ -77,6 +78,8 @@ function PreferencesTable({
 }) {
   const [items, setItems] = useState<NotificationPreference[]>(prefs.items);
   const sms = prefs.channels.includes('SMS');
+  // SA-SYS-F8: Firmivra's restriction on texts locks every SMS box (staff have no other SMS lock).
+  const textsRestricted = prefs.items.some((item) => !item.locked && item.smsLocked);
   const changed = items.filter((item) => {
     const before = prefs.items.find((p) => p.category === item.category);
     return (
@@ -159,7 +162,7 @@ function PreferencesTable({
                 <Checkbox
                   label={`${NOTIFICATION_CATEGORY_LABELS[item.category]} by text message`}
                   checked={item.sms}
-                  disabled={item.locked || !sms || save.isPending}
+                  disabled={item.locked || item.smsLocked || !sms || save.isPending}
                   onChange={(e) => set(item.category, 'sms', e.target.checked)}
                 />
               </span>
@@ -167,7 +170,12 @@ function PreferencesTable({
           },
         ]}
       />
-      {sms ? null : (
+      {textsRestricted ? (
+        <p data-testid="sms-restricted" className="text-xs text-muted">
+          Firmivra has turned text messages off for everyone for now, so these boxes stay off. Email
+          notices still go out.
+        </p>
+      ) : sms ? null : (
         <p data-testid="sms-unavailable" className="text-xs text-muted">
           Text messages need a verified mobile number, so their boxes stay off until you verify
           yours under Mobile Number above.

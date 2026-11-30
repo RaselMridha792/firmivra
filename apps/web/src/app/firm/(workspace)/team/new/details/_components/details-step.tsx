@@ -37,6 +37,10 @@ import { WithDraft, useDraftSaver } from '../../_components/with-draft';
 import { UnsavedDialog, useUnsavedGuard } from '../../../../tasks/_components/unsaved-guard';
 import { WizardHeader } from '../../_components/wizard-header';
 import {
+  STAFF_ZONE_LOCKED_HINT,
+  useStaffZoneLock,
+} from '../../../../settings/preferences/_components/staff-zone-policy';
+import {
   EMPLOYMENT_TYPES,
   STAFF_ERRORS,
   TIME_ZONES,
@@ -246,6 +250,8 @@ function DetailsForm({
   const router = useRouter();
   const options = useApiQuery(['staff', 'options'], () => api.staff.options());
   const o = options.data;
+  // SA-SYS-F8: while the firm locks the staff time zone, the new member gets that zone.
+  const zoneLock = useStaffZoneLock();
   const [form, setForm] = useState<Form>(() => ({
     ...fromDraft(base),
     ...(startDraft ? keptPay.get(startDraft) : undefined),
@@ -344,7 +350,7 @@ function DetailsForm({
         account: base.account as Parameters<typeof api.staff.create>[0]['account'],
         permissions: base.permissions,
         access: base.access,
-        details: toDetails(form),
+        details: zoneLock.zone ? { ...toDetails(form), timeZone: zoneLock.zone } : toDetails(form),
         compensation: toCompensation(form),
         sendWelcomeEmail: base.sendWelcomeEmail ?? true,
         ...(draft.draftId ? { draftId: draft.draftId } : {}),
@@ -493,8 +499,15 @@ function DetailsForm({
               />
               <Select
                 label="Time Zone"
-                options={TIME_ZONES.map(([value, label]) => ({ value, label }))}
-                value={form.timeZone}
+                disabled={zoneLock.zone !== null}
+                hint={zoneLock.zone ? STAFF_ZONE_LOCKED_HINT : undefined}
+                options={[
+                  ...(zoneLock.zone && !TIME_ZONES.some(([z]) => z === zoneLock.zone)
+                    ? [{ value: zoneLock.zone, label: zoneLock.zone }]
+                    : []),
+                  ...TIME_ZONES.map(([value, label]) => ({ value, label })),
+                ]}
+                value={zoneLock.zone ?? form.timeZone}
                 onChange={(e) => set('timeZone', e.target.value)}
               />
               <Input

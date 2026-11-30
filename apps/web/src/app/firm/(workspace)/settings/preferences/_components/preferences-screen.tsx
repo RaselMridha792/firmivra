@@ -16,6 +16,7 @@ import {
   SettingsCard,
   SettingsHeader,
 } from '../../_components/settings-parts';
+import { StaffTimeZoneCard } from './staff-zone-policy';
 
 const TIME_ZONES: [string, string][] = [
   ['America/New_York', '(GMT-05:00) Eastern Time (US & Canada)'],
@@ -137,6 +138,8 @@ export function PreferencesScreen() {
           ))}
         </div>
       )}
+      {/* SA-SYS-F8: its own save, apart from the form above. */}
+      <StaffTimeZoneCard zones={TIME_ZONES} />
     </div>
   );
 }
