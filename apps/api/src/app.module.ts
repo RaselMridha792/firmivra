@@ -67,6 +67,7 @@ import { AdminBillingModule } from './admin-billing/admin-billing.module.js';
 import { AdminSubscriptionsModule } from './admin-subscriptions/admin-subscriptions.module.js';
 import { AdminSalesModule } from './admin-sales/admin-sales.module.js';
 import { CrmModule } from './crm/crm.module.js';
+import { AdminWebsiteModule } from './admin-website/admin-website.module.js';
 import { TeamModule } from './team/team.controller.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { AutomationsModule } from './automations/automations.module.js';
@@ -183,6 +184,7 @@ export class AppModule {
         AdminSubscriptionsModule,
         AdminSalesModule,
         CrmModule,
+        AdminWebsiteModule,
         WorkspacesModule,
         TasksModule,
         DashboardModule,

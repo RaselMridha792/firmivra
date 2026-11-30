@@ -41,6 +41,7 @@ import { firmProfileWrites, prepareFirmProfile } from './admin-firm-profile-writ
 import { firmAccountWrites, prepareFirmAccount } from './admin-firm-account-writes.js';
 import { firmDownloadWrites, prepareFirmDownload } from './admin-firm-download-writes.js';
 import { integrationsWrites, prepareIntegrations } from './admin-integrations-writes.js';
+import { prepareWebsite, websiteWrites } from './admin-website-writes.js';
 import { apiRoutes, fillPath } from './routes.js';
 
 const fx = inject('fixtures');
@@ -282,6 +283,7 @@ const WRITES: Record<
   ...firmProfileWrites(fx),
   ...firmAccountWrites(fx),
   ...firmDownloadWrites(),
+  ...websiteWrites(),
 };
 
 /** The thread, messages, template and category the communications writes act on (R56). */
@@ -572,6 +574,7 @@ beforeAll(async () => {
   await prepareFirmProfile(fx);
   await prepareFirmAccount();
   await prepareFirmDownload(fx);
+  await prepareWebsite(fx);
   const env = loadEnv({
     ...process.env,
     NODE_ENV: 'test',
