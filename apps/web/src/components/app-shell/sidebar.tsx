@@ -450,6 +450,29 @@ export function Sidebar({
             ) : null}
           </div>
         ) : null
+      ) : slim ? (
+        // Collapsed: the initials and the Logout icon alone; their names show beside them.
+        <div className="mx-2 flex shrink-0 flex-col items-center gap-2 border-t border-platform-navy-raised pb-6 pt-4">
+          <span
+            tabIndex={0}
+            {...tipOn(`${me.user.name}, ${roleLabel}`)}
+            className="flex size-10 items-center justify-center rounded-full bg-disabled text-sm font-semibold text-brand-900"
+          >
+            <span aria-hidden>{initials(me.user.name)}</span>
+            <span className="sr-only">
+              {me.user.name}, {roleLabel}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            {...tipOn('Logout')}
+            className="flex size-10 items-center justify-center rounded-control hover:bg-navigation-hover"
+          >
+            <LogOut aria-hidden className="size-[20px]" />
+            <span className="sr-only">Logout</span>
+          </button>
+        </div>
       ) : (
         <div className="mx-6 flex flex-col gap-4 border-t border-platform-navy-raised pb-10 pt-5">
           <div className="flex items-center gap-3">

@@ -117,6 +117,16 @@ test('Super Admin sidebar collapse stays after a reload', async ({ page }) => {
 
   await page.reload();
   await expect(menu).toHaveAttribute('data-collapsed', 'true');
+
+  // Collapsed, the person and Logout are icons that stay inside the slim menu.
+  const logout = menu.getByRole('button', { name: 'Logout' });
+  await expect(logout).toBeVisible();
+  const [menuBox, logoutBox] = await Promise.all([menu.boundingBox(), logout.boundingBox()]);
+  expect(logoutBox!.x + logoutBox!.width).toBeLessThanOrEqual(menuBox!.x + menuBox!.width);
+  // Focus, not hover: in dev, Next's indicator sits over the menu's bottom corner.
+  await logout.focus();
+  await expect(page.getByTestId('nav-tip')).toHaveText('Logout');
+
   await page.getByRole('button', { name: 'Expand menu' }).click();
   await expect(menu).not.toHaveAttribute('data-collapsed', 'true');
 });
