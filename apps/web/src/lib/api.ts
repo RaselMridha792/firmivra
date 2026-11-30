@@ -3,6 +3,7 @@ import {
   createAdminSupportClient,
   createAdminBillingClient,
   createAdminCrmClient,
+  createAdminWebsiteClient,
   createAdminSalesClient,
   createAdminSubscriptionsClient,
   createAdminTeamClient,
@@ -224,6 +225,7 @@ import { createBookkeepingTermsMock } from '../mocks/bookkeeping-terms';
 import { myBookkeepingTermsMock } from '../mocks/my-bookkeeping-terms';
 import { createPortalInvitationsMock, portalInvitationMock } from '../mocks/portal-invitations';
 import { createClientPortalMock } from '../mocks/client-portal';
+import { createAdminWebsiteMock } from '../mocks/admin-website';
 import { createWorkspacesMock, myReportsMock } from '../mocks/workspaces';
 import { MOCK_ROLE, failable, mocked, mockedEmpty } from './mock';
 import { sessionFetch } from './session';
@@ -702,6 +704,9 @@ export const api = {
   adminBilling: createAdminBillingClient(request),
   /** Super Admin Leads & CRM (Q35): consent, nurture journeys and demo bookings. */
   adminCrm: dev && mocked('adminCrm') ? createAdminCrmMock() : createAdminCrmClient(request),
+  /** Super Admin Website Management (Q35): authorized embed origins and embed snippets. */
+  adminWebsite:
+    dev && mocked('adminWebsite') ? createAdminWebsiteMock() : createAdminWebsiteClient(request),
   /** Super Admin Sales (R60 on R0's B5 and D1): the Sales Center and the pipeline. Mock: mocks/admin-sales.ts until the screens switch. */
   adminSales: createAdminSalesClient(request),
   /** Super Admin Subscriptions (R60 on R0's stage A, B3 and the MRR rollup): the cards, the table and the detail panel. Mock: mocks/admin-subscriptions.ts until the screen switches. */
