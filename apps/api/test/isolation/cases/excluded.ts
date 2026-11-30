@@ -9,6 +9,8 @@ const RESPOND =
 
 export const excluded: CaseModule['excluded'] = {
   'GET /api/v1/health': 'Public health check, no data',
+  'GET /api/v1/public/embed-origins':
+    'Public: platform authorized embed origins list for CSP frame-ancestors',
   'GET /api/v1/me': "The session's own login and memberships, from the token",
   'POST /api/v1/firm-applications': 'Public: a new firm applies; no firm exists yet',
   // SA-APP-F04: the applicant's answer, by the emailed link (firm-application-respond e2e).
