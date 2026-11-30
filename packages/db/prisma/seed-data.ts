@@ -49,6 +49,30 @@ export const SEED_USERS = {
     email: 'client@firm-b.test',
     name: 'Ben Client (fake)',
   },
+  firmBStaffArfan: {
+    id: '00000000-0000-4000-a000-000000000023',
+    pool: 'STAFF',
+    email: 'arfan@firm-b.test',
+    name: 'Arfan (Developer)',
+  },
+  firmBStaffTumit: {
+    id: '00000000-0000-4000-a000-000000000024',
+    pool: 'STAFF',
+    email: 'tumit@firm-b.test',
+    name: 'Tumit (Developer)',
+  },
+  firmBStaffFahad: {
+    id: '00000000-0000-4000-a000-000000000025',
+    pool: 'STAFF',
+    email: 'fahad@firm-b.test',
+    name: 'Fahad (Developer)',
+  },
+  firmBStaffNahid: {
+    id: '00000000-0000-4000-a000-000000000026',
+    pool: 'STAFF',
+    email: 'nahid@firm-b.test',
+    name: 'Nahid (Developer)',
+  },
 } as const;
 
 /** Firm-defined tax statuses, in display order. */

@@ -208,7 +208,7 @@ export async function loadSubscriptions(
       where: { businessId: inFirms },
       orderBy: [{ businessId: 'asc' }, { day: 'desc' }],
       distinct: ['businessId'],
-      select: { businessId: true, totalUsers: true },
+      select: { businessId: true, totalUsers: true, pendingInvites: true },
     }),
     tx.platformCreditNote.findMany({
       where: { businessId: inFirms, status: { in: ['AVAILABLE', 'PARTIALLY_APPLIED'] } },
@@ -231,6 +231,7 @@ export async function loadSubscriptions(
     domainOf.set(a.businessId, site ? websiteHost(site) : null);
   }
   const usedOf = new Map(metrics.map((m) => [m.businessId, m.totalUsers]));
+  const invitedOf = new Map(metrics.map((m) => [m.businessId, m.pendingInvites]));
   const creditOf = new Map<string, number>();
   for (const c of credits)
     creditOf.set(
@@ -270,6 +271,7 @@ export async function loadSubscriptions(
       extraSeats: sub.seatsPurchased,
       seatsAllowed: prices.seatsAllowed,
       seatsUsed,
+      seatsInvited: invitedOf.get(sub.businessId) ?? null,
       usagePercent: usageOf(seatsUsed, prices.seatsAllowed),
       locationsIncluded: sub.locationsIncluded,
       extraLocations: sub.locationsPurchased,

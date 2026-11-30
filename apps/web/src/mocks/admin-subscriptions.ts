@@ -380,6 +380,8 @@ export interface SubscriptionListItem {
   status: SubscriptionStatus;
   seats: number;
   seatsUsed: number;
+  /** SA-SUB-R1b: open invitations (not counted in seatsUsed). */
+  seatsInvited?: number;
   usagePercent: number;
   /** List price per month: plan, extra seats and add-ons, before any discount. */
   monthlyCents: number;
@@ -645,6 +647,7 @@ interface Row {
   status: SubscriptionStatus;
   seats: number;
   seatsUsed: number;
+  seatsInvited?: number;
   addons: AddonId[];
   discount: Discount | null;
   creditCents: number;
@@ -704,6 +707,8 @@ interface Seed {
   status: SubscriptionStatus;
   seats?: number;
   used?: number;
+  /** SA-SUB-R1b: members invited and not in yet. */
+  invited?: number;
   addons?: AddonId[];
   /** Completed billing cycles before the current one. */
   cycles?: number;
@@ -801,6 +806,8 @@ function seeds(): Seed[] {
       // SA-SUB-R1: one firm over its seat limit (107%), beside Blue Ridge at 80% and the 1-seat
       // Solo firms at 100%.
       used: 15,
+      // SA-SUB-R1b: and two people invited, not in yet.
+      invited: 2,
       addons: ['EXTRA_STORAGE'],
       cycles: 1,
       billedDaysAgo: 95,
@@ -1117,6 +1124,7 @@ function build(s: Seed, n: number, today: string, id: (block: string) => string)
     status: s.status,
     seats,
     seatsUsed: s.used ?? Math.min(seats, info.includedSeats),
+    seatsInvited: s.invited ?? 0,
     addons: s.addons ?? [],
     discount: null,
     creditCents: 0,
@@ -1490,6 +1498,7 @@ function listItem(row: Row, today: string): SubscriptionListItem {
     status: row.status,
     seats: row.seats,
     seatsUsed: row.seatsUsed,
+    seatsInvited: row.seatsInvited ?? 0,
     usagePercent: row.seats ? Math.round((row.seatsUsed / row.seats) * 100) : 0,
     monthlyCents: monthly,
     netMonthlyCents: netMonthlyCents(monthly, row.discount, today),

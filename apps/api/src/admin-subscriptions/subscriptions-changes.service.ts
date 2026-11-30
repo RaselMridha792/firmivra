@@ -802,7 +802,13 @@ export class SubscriptionsChangeService {
         throw refuse('NONPAYMENT_NOT_PAST_DUE');
       await c.tx.platformFirmSubscription.update({
         where: { id },
-        data: { status: 'SUSPENDED', suspendedAt: c.now, suspendedReason: body.reason },
+        // SA-SUB-C4: the kind is stored with the suspension (Resume reads it from here).
+        data: {
+          status: 'SUSPENDED',
+          suspendedAt: c.now,
+          suspendedReason: body.reason,
+          suspensionKind: body.kind,
+        },
       });
       const changeId = await this.history(c.tx, sub, 'STATUS_CHANGED', {
         fromStatus: row.status,
@@ -811,7 +817,7 @@ export class SubscriptionsChangeService {
         mrrCents: 0,
       });
       await this.keepSchedule(c.tx, id, firm, c.today);
-      // No column holds the kind (R0, Needs): this row keeps it, the detail reads the latest.
+      // The audit row keeps the kind too: a suspension from before C4 is still read from it.
       await this.log(c.tx, sub, ACTIONS.suspended, { changeIds: [changeId], kind: body.kind });
       return NO_DOCS;
     });
@@ -849,7 +855,9 @@ export class SubscriptionsChangeService {
         select: { id: true, action: true, actorUserId: true, metadata: true, createdAt: true },
       }),
     ]);
-    const kind = suspensionKindOf(keptSuspensionKind(audits), into?.fromStatus ?? null);
+    // SA-SUB-C4: the stored kind; a suspension from before it, the old reading.
+    const kind =
+      sub.suspensionKind ?? suspensionKindOf(keptSuspensionKind(audits), into?.fromStatus ?? null);
     if (kind === 'NONPAYMENT' && !body.paymentConfirmed)
       throw refuse('PAYMENT_CONFIRMATION_REQUIRED');
     const paid = into?.fromStatus
@@ -867,6 +875,7 @@ export class SubscriptionsChangeService {
         status,
         suspendedAt: null,
         suspendedReason: null,
+        suspensionKind: null,
         ...(newPeriod ? periodColumns(c.today, end) : {}),
       },
     });
@@ -918,6 +927,7 @@ export class SubscriptionsChangeService {
         cancelRequestSource: null,
         suspendedAt: null,
         suspendedReason: null,
+        suspensionKind: null,
         closedAt: null,
         closedReason: null,
         startedAt: c.now,
@@ -961,6 +971,7 @@ export class SubscriptionsChangeService {
           nextBillingDate: null,
           suspendedAt: null,
           suspendedReason: null,
+          suspensionKind: null,
         },
       });
       const changeId = await this.history(c.tx, sub, 'CANCELED', {

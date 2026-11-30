@@ -50,6 +50,16 @@ import {
   SetBillingRecurringStatusRequest,
   UpdateBillingSettingsRequest,
   VoidBillingRequest,
+  BillingPaymentIssuesQuery,
+  BillingPaymentIssuesPage,
+  PlatformPaymentAttemptItem,
+  PlatformDisputeItem,
+  RetryBillingInvoiceRequest,
+  SendFailureEmailRequest,
+  BillingActionReasonRequest,
+  SaveDisputeNoteRequest,
+  UploadDisputeEvidenceRequest,
+  DisputeDecisionRequest,
 } from './schemas.js';
 
 const BASE = '/admin/billing';
@@ -320,6 +330,98 @@ export function createAdminBillingClient(request: ApiRequest) {
         `${BASE}/settings`,
         put(parseInput(UpdateBillingSettingsRequest, body)),
       ),
+
+    // SA-BIL-A2 Payment Issues & Action Endpoints
+    paymentIssues: async (
+      query: BillingPaymentIssuesQuery = {},
+    ): Promise<BillingPaymentIssuesPage> =>
+      request(
+        BillingPaymentIssuesPage,
+        `${BASE}/payment-issues${listQuery(BillingPaymentIssuesQuery, query)}`,
+      ),
+
+    retryInvoice: async (
+      id: string,
+      body: RetryBillingInvoiceRequest = {},
+    ): Promise<{ attempt: PlatformPaymentAttemptItem; invoice: BillingInvoiceDetail }> =>
+      request(
+        z.object({ attempt: PlatformPaymentAttemptItem, invoice: BillingInvoiceDetail }),
+        `${invoice(id)}/retry`,
+        post(parseInput(RetryBillingInvoiceRequest, body)),
+      ),
+
+    invoiceAttempts: async (id: string): Promise<PlatformPaymentAttemptItem[]> =>
+      request(z.array(PlatformPaymentAttemptItem), `${invoice(id)}/attempts`),
+
+    sendFailureEmail: async (id: string, body: SendFailureEmailRequest = {}): Promise<BillingOk> =>
+      request(
+        BillingOk,
+        `${invoice(id)}/send-failure-email`,
+        post(parseInput(SendFailureEmailRequest, body)),
+      ),
+
+    contactFirm: async (id: string): Promise<BillingOk> =>
+      request(BillingOk, `${invoice(id)}/contact-firm`, post()),
+
+    suspendFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> =>
+      request(
+        BillingOk,
+        `${BASE}/firms/${firmId}/suspend`,
+        post(parseInput(BillingActionReasonRequest, body)),
+      ),
+
+    cancelFirm: async (firmId: string, body: BillingActionReasonRequest): Promise<BillingOk> =>
+      request(
+        BillingOk,
+        `${BASE}/firms/${firmId}/cancel`,
+        post(parseInput(BillingActionReasonRequest, body)),
+      ),
+
+    disputes: async (): Promise<PlatformDisputeItem[]> =>
+      request(z.array(PlatformDisputeItem), `${BASE}/disputes`),
+
+    dispute: async (id: string): Promise<PlatformDisputeItem> =>
+      request(PlatformDisputeItem, `${BASE}/disputes/${id}`),
+
+    saveDisputeNotes: async (
+      id: string,
+      body: SaveDisputeNoteRequest,
+    ): Promise<PlatformDisputeItem> =>
+      request(
+        PlatformDisputeItem,
+        `${BASE}/disputes/${id}/notes`,
+        post(parseInput(SaveDisputeNoteRequest, body)),
+      ),
+
+    uploadDisputeEvidence: async (
+      id: string,
+      body: UploadDisputeEvidenceRequest,
+    ): Promise<PlatformDisputeItem> =>
+      request(
+        PlatformDisputeItem,
+        `${BASE}/disputes/${id}/evidence`,
+        post(parseInput(UploadDisputeEvidenceRequest, body)),
+      ),
+
+    acceptDispute: async (id: string, body: DisputeDecisionRequest): Promise<PlatformDisputeItem> =>
+      request(
+        PlatformDisputeItem,
+        `${BASE}/disputes/${id}/accept`,
+        post(parseInput(DisputeDecisionRequest, body)),
+      ),
+
+    challengeDispute: async (
+      id: string,
+      body: DisputeDecisionRequest,
+    ): Promise<PlatformDisputeItem> =>
+      request(
+        PlatformDisputeItem,
+        `${BASE}/disputes/${id}/challenge`,
+        post(parseInput(DisputeDecisionRequest, body)),
+      ),
+
+    syncDispute: async (id: string): Promise<PlatformDisputeItem> =>
+      request(PlatformDisputeItem, `${BASE}/disputes/${id}/sync`, post()),
   };
 }
 

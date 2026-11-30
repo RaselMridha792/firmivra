@@ -1743,6 +1743,14 @@ enum PlatformSubscriptionStatus {
   CANCELLED
 }
 
+/// SA-SUB-C4: why a subscription is suspended. PAUSE: the firm asked to pause; ADMIN: Firmivra's
+/// decision; NONPAYMENT: unpaid (Resume then needs the payment confirmed).
+enum PlatformSuspensionKind {
+  PAUSE
+  ADMIN
+  NONPAYMENT
+}
+
 /// One per firm. No row for most firms yet in stage A (no backfill): a missing row means no
 /// plan limits until stage B or the demo seed adds one.
 model PlatformFirmSubscription {
@@ -1770,6 +1778,8 @@ model PlatformFirmSubscription {
   cancelRequestSource String?                    @map("cancel_request_source")
   suspendedAt         DateTime?                  @map("suspended_at") @db.Timestamptz(3)
   suspendedReason     String?                    @map("suspended_reason")
+  /// SA-SUB-C4: only while SUSPENDED (CHECK); null for a row suspended before it was stored.
+  suspensionKind      PlatformSuspensionKind?    @map("suspension_kind")
   closedAt            DateTime?                  @map("closed_at") @db.Timestamptz(3)
   closedReason        String?                    @map("closed_reason")
   createdAt           DateTime                   @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -14871,6 +14881,8 @@ model PlatformFirmMetricsDaily {
   leadsCreated       Int       @default(0) @map("leads_created")
   esignSent          Int       @default(0) @map("esign_sent")
   esignCompleted     Int       @default(0) @map("esign_completed")
+  /// SA-SUB-R1b: INVITED members with an invite still open at the day's end (CHECK >= 0).
+  pendingInvites     Int       @default(0) @map("pending_invites")
   lastLoginAt        DateTime? @map("last_login_at") @db.Timestamptz(3)
   computedAt         DateTime  @default(now()) @map("computed_at") @db.Timestamptz(3)
 

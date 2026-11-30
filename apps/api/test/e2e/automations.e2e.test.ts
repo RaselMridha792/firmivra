@@ -1622,23 +1622,29 @@ describe('templates', () => {
     const first = AutomationStartersResult.parse(
       ok(await call('post', '/templates/starters', ownerA)),
     );
-    expect(first).toEqual({ available: 4, installed: 4, alreadyThere: 0 });
+    expect(first).toEqual({ available: 8, installed: 8, alreadyThere: 0 });
     expect(
       AutomationStartersResult.parse(ok(await call('post', '/templates/starters', ownerA))),
     ).toEqual({
-      available: 4,
+      available: 8,
       installed: 0,
-      alreadyThere: 4,
+      alreadyThere: 8,
     });
     const page = AutomationTemplatePage.parse(
       ok(await call('get', '/templates?pageSize=100', staffA)),
     );
-    expect(page.items.filter((t) => t.starter)).toHaveLength(4);
+    expect(page.items.filter((t) => t.starter)).toHaveLength(8);
     const overdue = page.items.find((t) => t.name === 'Overdue invoice reminder');
     expect(overdue).toMatchObject({
       category: 'INVOICES_PAYMENTS',
       triggerSummary: 'Invoice overdue: 3 days after',
       actionsSummary: 'Send client message, Create task',
+      integrationsMissing: [],
+    });
+    const inPrep = page.items.find((t) => t.name === 'Return in preparation: notify client');
+    expect(inPrep).toMatchObject({
+      category: 'TAX_RETURNS',
+      actionsSummary: 'Send client message',
       integrationsMissing: [],
     });
     expect(

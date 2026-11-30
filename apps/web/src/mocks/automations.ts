@@ -1862,7 +1862,7 @@ export function createAutomationsMock({
       run(() => {
         manage();
         if (templates.length === 0) seedTemplates();
-        return { available: 6, installed: 0, alreadyThere: templates.length };
+        return { available: 8, installed: 0, alreadyThere: templates.length };
       }),
     runs: (q = {}) =>
       run(() => {
