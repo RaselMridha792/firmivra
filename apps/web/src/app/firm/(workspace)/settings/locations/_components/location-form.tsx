@@ -31,7 +31,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
-import Link from 'next/link';
+
 import { useRouter } from 'next/navigation';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api } from '../../../../../../lib/api';
@@ -539,12 +539,13 @@ function Form({ location, options }: { location?: LocationProfile; options: Loca
               title="Company Information (Legal Entity)"
               icon={IdentificationCard}
               aside={
-                <Link
-                  href="/settings/profile"
+                <button
+                  type="button"
+                  onClick={() => go('/settings/profile')}
                   className="inline-flex min-h-9 items-center rounded-control border border-action px-3 text-sm font-semibold text-action hover:bg-folder-surface"
                 >
                   Go to Company Profile
-                </Link>
+                </button>
               }
             >
               <p className="text-sm text-muted">
@@ -678,9 +679,13 @@ function Form({ location, options }: { location?: LocationProfile; options: Loca
           <Section title="Services Offered" icon={Gear}>
             <p className="text-sm text-muted">
               Select the services offered at this location. Services are managed in{' '}
-              <Link href="/services-pricing" className="text-link hover:underline">
+              <button
+                type="button"
+                onClick={() => go('/services-pricing')}
+                className="text-link hover:underline"
+              >
                 Services &amp; Pricing
-              </Link>
+              </button>
               .
             </p>
             {options.services.length ? (
