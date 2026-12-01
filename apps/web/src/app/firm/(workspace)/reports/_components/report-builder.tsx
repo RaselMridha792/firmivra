@@ -68,47 +68,106 @@ const section = (n: number, title: string) => (
   </h2>
 );
 
-export const FINANCIAL_FIELD_DEFINITIONS: Record<
-  string,
-  { definition: string; available?: boolean; unavailableReason?: string }
-> = {
-  amount: {
-    definition:
-      'Gross Invoiced: total billed before discounts, refunds, or processing fees, by invoice issue date.',
-    available: true,
+type FieldDefinition = { definition: string; available?: boolean; unavailableReason?: string };
+
+const NOT_SUPPORTED_ACCRUAL =
+  'Not supported — Firmivra reports on cash collected or invoices issued; accrual-basis recognized revenue schedules are not supported.';
+
+/**
+ * Reports R08 (Review Two): what each Financial field means, by data source and field, as the API
+ * computes it (apps/api/src/reports/sources.ts). The same key means different things in different
+ * sources (Payments' `amount` is collected, never invoiced), so a definition is looked up by both.
+ */
+export const FINANCIAL_FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> = {
+  invoices_payments: {
+    subtotal: {
+      definition:
+        'Invoiced, before tax: what the invoice billed, by invoice date, paid or not. Not cash received.',
+    },
+    tax: {
+      definition:
+        'Tax billed on the invoice, by invoice date. Left out of revenue unless Include Tax in Revenue is on.',
+    },
+    total: {
+      definition:
+        'Invoiced Subtotal plus Invoiced Tax, by invoice date, paid or not. Processing fees and refunds are not taken off.',
+    },
+    paidOn: { definition: 'The day the invoice was paid, in the firm’s time zone.' },
+    daysOverdue: {
+      definition:
+        'Days an open invoice is past its due date, in the firm’s days; empty once paid or before it is due.',
+    },
+    // The mock's Invoices & Payments fields (apps/web/src/mocks/reports.ts).
+    ...mockInvoiceDefinitions(),
   },
-  amountPaid: {
-    definition: 'Collected Revenue: actual funds received against invoices, by payment date.',
-    available: true,
-  },
-  balanceDue: {
-    definition: 'Open Accounts Receivable: balance remaining unpaid on issued invoices.',
-    available: true,
-  },
-  refunds: {
-    definition: 'Total refunds returned to clients in the period, by refund transaction date.',
-    available: true,
-  },
-  fees: {
-    definition: 'Merchant processing fees (Stripe card/ACH) deducted from collected payouts.',
-    available: true,
-  },
-  discounts: {
-    definition: 'Promotional and contractual discounts applied to invoice subtotals.',
-    available: true,
-  },
-  taxAllocation: {
-    definition:
-      'Sales and service tax collected and allocated separately from net service revenue.',
-    available: true,
-  },
-  recognizedRevenue: {
-    definition: 'Accrual-basis revenue recognized on service delivery.',
-    available: false,
-    unavailableReason:
-      'Not supported — Firmivra reports on cash collected or invoices issued; accrual-basis recognized revenue schedules are not supported.',
+  payments_received: {
+    amount: {
+      definition:
+        'Collected: each payment received (online or recorded), by paid date, before processing fees. Status shows a failed or refunded payment.',
+    },
+    tip: {
+      definition: 'Tips paid with an online payment, kept apart from Amount Collected.',
+    },
+    paidOn: { definition: 'The day the payment was received, in the firm’s time zone.' },
+    recognizedRevenue: {
+      definition: 'Accrual-basis revenue recognized on service delivery.',
+      available: false,
+      unavailableReason: NOT_SUPPORTED_ACCRUAL,
+    },
   },
 };
+
+/**
+ * R08: Financial figures Firmivra's reports do not compute, named instead of being mislabeled. A
+ * source that has one of them as a field shows it there, marked Not Supported, instead.
+ */
+const NOT_IN_FINANCIAL_REPORTS: { key: string; label: string }[] = [
+  { key: 'recognizedRevenue', label: 'Recognized (accrual) revenue' },
+  { key: 'netRevenue', label: 'Net revenue after processing fees or refunds' },
+  { key: 'fees', label: 'Processing fees' },
+  { key: 'discounts', label: 'Discounts' },
+  { key: 'balanceDue', label: 'Remaining balance' },
+];
+
+function mockInvoiceDefinitions(): Record<string, FieldDefinition> {
+  return {
+    amount: {
+      definition:
+        'Gross Invoiced: total billed before discounts, refunds, or processing fees, by invoice issue date.',
+      available: true,
+    },
+    amountPaid: {
+      definition: 'Collected Revenue: actual funds received against invoices, by payment date.',
+      available: true,
+    },
+    balanceDue: {
+      definition: 'Open Accounts Receivable: balance remaining unpaid on issued invoices.',
+      available: true,
+    },
+    refunds: {
+      definition: 'Total refunds returned to clients in the period, by refund transaction date.',
+      available: true,
+    },
+    fees: {
+      definition: 'Merchant processing fees (Stripe card/ACH) deducted from collected payouts.',
+      available: true,
+    },
+    discounts: {
+      definition: 'Promotional and contractual discounts applied to invoice subtotals.',
+      available: true,
+    },
+    taxAllocation: {
+      definition:
+        'Sales and service tax collected and allocated separately from net service revenue.',
+      available: true,
+    },
+    recognizedRevenue: {
+      definition: 'Accrual-basis revenue recognized on service delivery.',
+      available: false,
+      unavailableReason: NOT_SUPPORTED_ACCRUAL,
+    },
+  };
+}
 
 /** /reports/builder: Create Custom Report: type and data, columns, filters, grouping and a live preview. */
 export function ReportBuilder() {
@@ -416,7 +475,7 @@ export function ReportBuilder() {
                   {fields
                     .filter((f) => f.label.toLowerCase().includes(fieldSearch.toLowerCase()))
                     .map((f) => {
-                      const def = FINANCIAL_FIELD_DEFINITIONS[f.key];
+                      const def = src ? FINANCIAL_FIELD_DEFINITIONS[src.key]?.[f.key] : undefined;
                       return (
                         <li key={f.key} className="flex items-center justify-between gap-2 py-1">
                           <Checkbox
@@ -452,6 +511,16 @@ export function ReportBuilder() {
                       );
                     })}
                 </ul>
+                {src?.category === 'FINANCIAL' &&
+                NOT_IN_FINANCIAL_REPORTS.some((n) => !fields.some((f) => f.key === n.key)) ? (
+                  <p className="mt-2 text-xs text-muted" data-testid="financial-not-available">
+                    <span className="font-semibold">Not available in Financial reports:</span>{' '}
+                    {NOT_IN_FINANCIAL_REPORTS.filter((n) => !fields.some((f) => f.key === n.key))
+                      .map((n) => n.label.toLowerCase())
+                      .join(', ')}
+                    . Invoice fields are what was billed; payment fields are what was collected.
+                  </p>
+                ) : null}
               </div>
               <div>
                 <h3 className="mb-1 text-sm font-semibold text-heading">Selected Columns</h3>

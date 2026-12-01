@@ -412,13 +412,20 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     });
   }
 
+  // Reports R01 (Review Two): a saved or custom report saved with No grouping shows No grouping
+  // after a reload. The run still carries the source's default breakdown, so its label is only
+  // used to name a built-in report's grouping, never to stand in for a saved choice.
   const shownGroup =
     groupBy !== undefined
       ? groupBy
       : persistedGroup
         ? persistedGroup
-        : (groupOptions.find((f) => f.label === r?.breakdown?.series[0]?.label)?.key ??
-          (target.kind === 'SYSTEM' ? (groupOptions[0]?.key ?? '') : ''));
+        : target.kind !== 'SYSTEM'
+          ? ''
+          : (groupOptions.find((f) => f.label === r?.breakdown?.series[0]?.label)?.key ??
+            groupOptions[0]?.key ??
+            '');
+  const ungrouped = target.kind !== 'SYSTEM' && shownGroup === '';
   const title = r
     ? target.kind === 'DEFINITION'
       ? (params.get('name') ?? '').trim() || r.title
@@ -809,7 +816,12 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                     : 'No grouping'}
                 </h2>
               )}
-              {r?.breakdown ? (
+              {ungrouped && r ? (
+                <p className={quiet} data-testid="breakdown-ungrouped">
+                  No grouping: this report is not broken down. Choose a field above to see one for
+                  this run.
+                </p>
+              ) : r?.breakdown ? (
                 <DonutChart
                   size="md"
                   legend={shownLegend}
