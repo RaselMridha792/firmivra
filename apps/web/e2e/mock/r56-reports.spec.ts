@@ -580,6 +580,8 @@ test('R01: Group By control binds to persisted grouping after reload (Status, Cl
 
   await page.reload();
   await expect(page.getByTestId('report-breakdown').getByLabel('Group by')).toHaveValue('');
+  // The breakdown says so too, instead of the source's default grouping (dev showed Status).
+  await expect(page.getByTestId('breakdown-ungrouped')).toBeVisible();
 });
 
 test('R07: Custom Report Builder display-mode preview hides irrelevant elements (Table Only, KPI Only)', async ({
@@ -791,6 +793,15 @@ test('R08: Financial metric definitions in field picker and accurate labeling of
       .getByText('Not supported — Firmivra reports on cash collected or invoices issued'),
   ).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Recognized Revenue' })).toBeDisabled();
+
+  // 2. The same key in another source keeps its own meaning: Payments' Amount Collected is
+  // collected by paid date, never "Gross Invoiced".
+  await page.getByLabel('Data Source').selectOption('payments_received');
+  await page.getByRole('button', { name: 'About Amount Collected', exact: true }).click();
+  await expect(
+    page.getByTestId('help-tip').getByText(/Collected: each payment received/),
+  ).toBeVisible();
+  await expect(page.getByTestId('help-tip').getByText(/Gross Invoiced/)).toHaveCount(0);
 });
 
 test('R04: Missing named reports for Financial (Revenue by Service, AR Aging) and Client (Retention, By Service, Lifecycle)', async ({
