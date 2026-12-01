@@ -41,6 +41,7 @@ import {
   primary,
   quiet,
   subtle,
+  ReportDue,
 } from './bookkeeping-shared';
 import { PeriodsTab, ReportsTab, SettingsTab } from './workspace-tabs';
 import { OriginLink } from '../../../../../components/origin-link';
@@ -249,7 +250,7 @@ export function ClientWorkspace({ id }: { id: string }) {
               <span className="block text-muted">Next Report Due</span>
               <span className="flex items-center gap-1 font-semibold text-heading">
                 <CalendarBlank aria-hidden weight="fill" className="size-4 text-action" />{' '}
-                {w.nextReportDueOn ? dayText(w.nextReportDueOn) : '—'}
+                <ReportDue dueOn={w.nextReportDueOn} />
               </span>
             </div>
             <RequestDocumentsButton className={primary} />

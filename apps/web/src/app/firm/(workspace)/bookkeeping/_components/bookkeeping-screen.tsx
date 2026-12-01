@@ -41,7 +41,7 @@ import {
   StatusPill,
   card,
   useFirmDateTime,
-  dayText,
+  ReportDue,
   linkBtn,
   moneyWhole,
   outlined,
@@ -316,7 +316,7 @@ export function BookkeepingScreen({
       id: 'due',
       label: 'Next Report Due',
       sortable: true,
-      cell: (r) => (r.nextReportDueOn ? dayText(r.nextReportDueOn) : '—'),
+      cell: (r) => <ReportDue dueOn={r.nextReportDueOn} />,
     },
   ];
 

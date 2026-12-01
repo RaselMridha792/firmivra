@@ -499,9 +499,9 @@ export class BookkeepingClientsService {
           nextReportDueOn: { gte: today, lte: addDays(today, settings.upcomingReportDays) },
           pausedAt: null,
         };
-        // Review 2 (D01, D02): the chart counts the selected cohort under the same filters.
-        const cohort: Prisma.BookkeepingProfileWhereInput =
-          q.tab === 'ACTIVE' ? ACTIVE_COHORT : q.tab === 'UPCOMING' ? upcomingWhere : {};
+        // Review 3 (D01, D02): the chart counts exactly the clients the list shows: its tab (a
+        // status tab such as On Track too, not only Active and Upcoming), its Status filter and
+        // the other filters.
         const [rows, total, counts, upcoming, active, cohortCounts] = await Promise.all([
           tx.bookkeepingProfile.findMany({
             where,
@@ -517,11 +517,7 @@ export class BookkeepingClientsService {
             },
           }),
           tx.bookkeepingProfile.count({ where: { AND: [base, ACTIVE_COHORT] } }),
-          tx.bookkeepingProfile.groupBy({
-            by: ['status'],
-            where: { AND: [base, cohort] },
-            _count: { _all: true },
-          }),
+          tx.bookkeepingProfile.groupBy({ by: ['status'], where, _count: { _all: true } }),
         ]);
         const names = await memberNames(
           tx,

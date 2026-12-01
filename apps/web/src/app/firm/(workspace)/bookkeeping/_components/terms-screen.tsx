@@ -73,6 +73,7 @@ import {
   TERMS_TABS,
   type TermsTab,
 } from './terms-parts';
+import { LongText } from './long-text';
 
 const KEY = (id: string) => [...BK_KEY, 'terms', id];
 const managerRole = (role: string | undefined) => role === 'OWNER' || role === 'ADMIN';
@@ -773,9 +774,10 @@ function TermsTabView({
               onChange={(e) => setF({ ...f, internalNotes: e.target.value || null })}
             />
           ) : (
-            <p className="text-sm whitespace-pre-wrap text-text">
-              {t.internalNotes ?? 'No notes on this version.'}
-            </p>
+            <LongText
+              text={t.internalNotes ?? 'No notes on this version.'}
+              className="text-sm whitespace-pre-wrap text-text"
+            />
           )}
         </Section>
       </aside>

@@ -1535,12 +1535,10 @@ export function createBookkeepingMock({
           page: query.page,
           pageSize: query.pageSize,
           tabCounts,
-          // The chart's cohort: the selected cohort tab (or every client) under the filters.
+          // Review 3 (D01, D02): the chart counts exactly the rows the list shows (any tab).
           cohortStatus: (() => {
-            const cohort = ['ACTIVE', 'UPCOMING'].includes(query.tab) ? query.tab : 'ALL';
             const counts = new Map<string, number>();
-            for (const c of base.filter((x) => tabOf(x, cohort)))
-              counts.set(c.status, (counts.get(c.status) ?? 0) + 1);
+            for (const c of rows) counts.set(c.status, (counts.get(c.status) ?? 0) + 1);
             return [...counts].map(([status, count]) => ({ status, count }));
           })(),
         } as never;

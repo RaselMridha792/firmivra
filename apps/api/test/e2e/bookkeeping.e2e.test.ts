@@ -676,6 +676,14 @@ describe('the list, the overview and the exports', () => {
       // The other filters narrow the chart too.
       const green = await page('tab=ACTIVE&search=Green Leaf');
       expect(green.cohortStatus).toEqual([{ status: 'ON_TRACK', count: 1 }]);
+      // Review 3 (D01, D02): a status tab (On Track) and the Status filter narrow the chart to
+      // the rows the list shows, not every client.
+      const onTrack = await page('tab=ON_TRACK');
+      expect(onTrack.items.every((i) => i.status === 'ON_TRACK')).toBe(true);
+      expect(onTrack.cohortStatus).toEqual([{ status: 'ON_TRACK', count: onTrack.total }]);
+      expect(charted(onTrack)).toBeLessThan(charted(all));
+      const filtered = await page('tab=ALL&status=ON_TRACK');
+      expect(filtered.cohortStatus).toEqual([{ status: 'ON_TRACK', count: filtered.total }]);
     } finally {
       await call('post', `/clients/${bks.davis}/resume`, people.ownerA, {});
     }
