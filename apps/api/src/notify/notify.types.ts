@@ -386,7 +386,7 @@ export interface AppointmentData extends IgnoredFirmName {
   /** What the appointment is, e.g. "Tax review". */
   title: string;
   startsAt: Date;
-  /** The firm's time zone (IANA), so the time reads as the firm means it. */
+  /** The appointment's saved client time zone (IANA), falling back to the firm's zone. */
   timeZone: string;
   link: string;
   /**
@@ -398,6 +398,8 @@ export interface AppointmentData extends IgnoredFirmName {
   instructions?: string | null;
   /** Review 2 (row 8): the firm booked it and asks the client to confirm it in the portal. */
   confirmAsk?: boolean;
+  /** A reschedule uses explicit rescheduled wording while other appointment edits stay generic. */
+  noticeKind?: 'RESCHEDULE' | 'CONFIRMED';
   status?: string;
   id?: string;
   appointmentId?: string;

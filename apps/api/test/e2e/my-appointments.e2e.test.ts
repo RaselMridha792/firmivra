@@ -1051,6 +1051,19 @@ describe('confirmation (Review 2, row 8)', () => {
 
     const confirmed = exact(MyAppointment, await confirm(a.id));
     expect([confirmed.id, confirmed.needsConfirmation]).toEqual([a.id, false]);
+    expect(outbox).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          template: 'appointment.booked',
+          data: expect.objectContaining({
+            noticeKind: 'CONFIRMED',
+            confirmAsk: false,
+            rescheduleLink: expect.any(String),
+            cancelLink: expect.any(String),
+          }),
+        }),
+      ]),
+    );
     // Again changes nothing.
     expect(exact(MyAppointment, await confirm(a.id)).needsConfirmation).toBe(false);
     // The firm's calendar has it Confirmed.

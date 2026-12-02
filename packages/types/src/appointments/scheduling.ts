@@ -145,6 +145,8 @@ export const AgendaItem = z.object({
   id: z.uuid(),
   startsAt: DateTime,
   endsAt: DateTime,
+  /** The client's selected zone, when the booking saved one; staff lists compare it to the firm. */
+  clientTimezone: z.string().nullable().default(null),
   allDay: z.boolean(),
   contact: AppointmentContact,
   /** Related service (Services & Pricing); null when none. */
@@ -414,7 +416,15 @@ export type UpdateAppointmentDetailsRequest = z.input<typeof UpdateAppointmentDe
 /** One sent notice (confirmation, reminder, update, cancellation): delivery history. */
 export const AppointmentNotice = z.object({
   at: DateTime,
-  kind: z.enum(['CONFIRMATION', 'REMINDER', 'UPDATE', 'RESCHEDULE', 'CANCELLATION']),
+  kind: z.enum([
+    'CONFIRMATION',
+    'REMINDER',
+    'UPDATE',
+    'RESCHEDULE',
+    'COMPLETED',
+    'NO_SHOW',
+    'CANCELLATION',
+  ]),
   channel: ReminderChannel,
   /** Masked: "j***@example.com", "(***) ***-0187", or "Firm master email". */
   recipient: z.string(),
@@ -435,6 +445,22 @@ export type RelatedItems = z.infer<typeof RelatedItems>;
 /** GET /business/appointments/{id}/record: the detail panel and Edit Existing. */
 export const AppointmentRecord = AgendaItem.extend({
   timezone: z.string(),
+  firmTimezone: z.string(),
+  /** R09: why automatic intake sending was skipped; staff can act from appointment detail. */
+  intakeWarning: z
+    .enum([
+      'LEAD_APPOINTMENT',
+      'NOT_SCHEDULED',
+      'ALREADY_SENT',
+      'PORTAL_UNAVAILABLE',
+      'FORM_ALREADY_OPEN',
+      'FORM_NOT_PUBLISHED',
+      'APPOINTMENT_MISMATCH',
+      'NOT_FOUND',
+      'SEND_FAILED',
+    ])
+    .nullable()
+    .default(null),
   /** Appointments A1: the other clients in this group appointment (staff only). */
   attendees: z.array(NamedItem).max(20).default([]),
   internalNotes: z.string().nullable(),

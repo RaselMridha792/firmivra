@@ -61,6 +61,30 @@ const DETAIL_ERRORS: Record<string, string> = {
 
 const CHANNELS: Record<string, string> = { EMAIL: 'Email', SMS: 'SMS', PORTAL: 'Portal' };
 
+const intakeWarningText = (reason: NonNullable<AppointmentRecord['intakeWarning']>) => {
+  const messages: Record<typeof reason, string> = {
+    LEAD_APPOINTMENT:
+      'The intake form was not sent because this appointment is for a lead. Send the form by email from Intake Forms.',
+    NOT_SCHEDULED:
+      'The intake form was not sent because this appointment is no longer scheduled. Review its status before sending a form.',
+    ALREADY_SENT:
+      'An intake form is already linked to this appointment. Open the existing form in Intake Forms instead of sending a duplicate.',
+    PORTAL_UNAVAILABLE:
+      'The intake form was not sent because the client portal is unavailable. Open Send Intake Form and choose Email.',
+    FORM_ALREADY_OPEN:
+      'This client already has this form open. Open Intake Forms to review or resend it; no duplicate was created.',
+    FORM_NOT_PUBLISHED:
+      'The intake form is no longer published. Publish it from Intake Forms before sending it.',
+    APPOINTMENT_MISMATCH:
+      'The form could not be linked to this appointment. Check the client and appointment in Intake Forms before retrying.',
+    NOT_FOUND:
+      'The selected intake form is no longer available. Choose a current form from Intake Forms.',
+    SEND_FAILED:
+      'The automatic intake send failed. Open Send Intake Form and retry by Email or Portal; if it fails again, report the error to the lead.',
+  };
+  return messages[reason];
+};
+
 /** "Email, 1 day before". */
 const reminderText = (m: {
   channel: string;
@@ -329,6 +353,11 @@ export function DetailScreen({ id }: { id: string }) {
                 ]}
               />
             )}
+            {r?.intakeWarning ? (
+              <p role="alert" className="text-sm text-danger" data-testid="intake-warning">
+                {intakeWarningText(r.intakeWarning)}
+              </p>
+            ) : null}
             {canSendIntake ? (
               <div className="mt-3 flex flex-col gap-2" data-testid="detail-intake">
                 {requiredFormId ? (
@@ -433,8 +462,9 @@ export function DetailScreen({ id }: { id: string }) {
 }
 
 function Summary({ r }: { r: AppointmentRecord }) {
-  const [d, t1] = dateAndTime(r.startsAt, r.timezone);
-  const [, t2] = dateAndTime(r.endsAt, r.timezone);
+  const clientTimezone = r.clientTimezone ?? r.timezone;
+  const [d, t1] = dateAndTime(r.startsAt, clientTimezone);
+  const [, t2] = dateAndTime(r.endsAt, clientTimezone);
   const where =
     r.method === 'IN_PERSON'
       ? [r.place.office?.name, r.place.room?.name, r.place.details].filter(Boolean).join(', ') ||
@@ -463,8 +493,26 @@ function Summary({ r }: { r: AppointmentRecord }) {
             : []),
           ['Type', r.type?.name ?? '—'],
           ['Service', r.service?.name ?? '—'],
-          ['Date & time', r.allDay ? `${d}, all day` : `${d}, ${t1} – ${t2}`],
-          ['Time zone', r.timezone],
+          [
+            'Client time',
+            r.allDay
+              ? `${d}, all day (${clientTimezone})`
+              : `${d}, ${t1} – ${t2} (${clientTimezone})`,
+          ],
+          ...(clientTimezone !== r.firmTimezone
+            ? ([
+                [
+                  'Firm time',
+                  (() => {
+                    const [firmDate, firmStart] = dateAndTime(r.startsAt, r.firmTimezone);
+                    const [, firmEnd] = dateAndTime(r.endsAt, r.firmTimezone);
+                    return r.allDay
+                      ? `${firmDate}, all day (${r.firmTimezone})`
+                      : `${firmDate}, ${firmStart} – ${firmEnd} (${r.firmTimezone})`;
+                  })(),
+                ],
+              ] as [string, string][])
+            : []),
           ['Staff', r.staff.map((s) => s.name).join(', ')],
           ['Location', where],
           // Review 2 (A2): the equipment it books.

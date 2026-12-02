@@ -17,6 +17,7 @@ export type AppointmentNotice =
 
 /** Review 2 (B8): the audit action a booking's confirmation notice leaves (notice history). */
 export const CONFIRMATION_SENT = 'appointment.confirmation_sent';
+export const APPOINTMENT_NOTICE_SENT = 'appointment.notice_sent';
 
 /** Who a notice reaches. */
 export interface NoticeTo {
@@ -24,6 +25,8 @@ export interface NoticeTo {
   clientAccountId?: string;
   /** A1: only these of the appointment's people (its client, its attendees); all by default. */
   clientIds?: readonly string[];
+  /** The changed notice is a reschedule, rather than a location or detail update. */
+  noticeKind?: 'RESCHEDULE' | 'CONFIRMED';
 }
 
 /**
@@ -67,6 +70,31 @@ export class AppointmentNotices {
         delivered = true;
       } catch {
         this.logger.warn(`Could not send ${template} for appointment ${appointmentId}`);
+      }
+    }
+    // R06: sent reschedule, completion and no-show notices appear in the appointment history.
+    // Keep only the row id and delivery result in the audit record.
+    if (
+      template === 'appointment.changed' ||
+      template === 'appointment.completed' ||
+      template === 'appointment.no-show'
+    ) {
+      const kind =
+        to.noticeKind ??
+        (template === 'appointment.completed'
+          ? 'COMPLETED'
+          : template === 'appointment.no-show'
+            ? 'NO_SHOW'
+            : 'UPDATE');
+      try {
+        await this.audit.log(
+          APPOINTMENT_NOTICE_SENT,
+          { type: 'appointment', id: appointmentId },
+          { kind, channels: ['EMAIL'], delivered, count: messages.length },
+          { businessId },
+        );
+      } catch {
+        this.logger.warn(`Could not record ${template} history for appointment ${appointmentId}`);
       }
     }
     // Review 2 (B8): a booking's confirmation (and its request to confirm) is listed in the
@@ -132,6 +160,7 @@ export class AppointmentNotices {
         select: {
           clientId: true,
           startsAt: true,
+          timeZone: true,
           status: true,
           client: { select: { displayName: true, email: true } },
           type: { select: { name: true } },
@@ -165,11 +194,12 @@ export class AppointmentNotices {
         firmName: firm.name,
         title: a.type?.name ?? 'Appointment',
         startsAt: a.startsAt,
-        timeZone: await firmTimeZone(tx, businessId),
+        timeZone: a.timeZone ?? (await firmTimeZone(tx, businessId)),
         link: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm.slug}/appointments`,
         status: a.status,
         id: appointmentId,
         appointmentId,
+        ...(to.noticeKind ? { noticeKind: to.noticeKind } : {}),
         // Review 2 (B7, B9): the firm's own words and the instructions shown in email.
         ...(await noticeWords(tx, businessId, appointmentId, template)),
       };

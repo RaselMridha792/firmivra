@@ -420,7 +420,9 @@ export class AppointmentsService {
       return { before: current, after: updated };
     });
     if (!after) return toAppointment(before);
-    await this.notices.send('appointment.changed', businessId, after.id);
+    await this.notices.send('appointment.changed', businessId, after.id, {
+      noticeKind: 'RESCHEDULE',
+    });
     this.waitlistJob?.trigger();
     return toAppointment(after);
   }
