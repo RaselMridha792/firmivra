@@ -459,6 +459,19 @@ function PeriodDetails({
   }) => void;
 }) {
   const edit = run.actions.canEdit;
+  const [pendingChange, setPendingChange] = useState<{
+    payDate?: string;
+    frequency?: 'WEEKLY';
+    includeContractors?: boolean;
+  } | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const applyPending = () => {
+    if (pendingChange) onChange(pendingChange);
+    setPendingChange(null);
+    setConfirmOpen(false);
+  };
+
   return (
     <section className={card} aria-label="Payroll Period Details" data-testid="period-details">
       <CardHead
@@ -478,13 +491,29 @@ function PeriodDetails({
           type="date"
           value={run.payDate}
           disabled={!edit}
-          onChange={(e) => e.target.value && onChange({ payDate: e.target.value })}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v && v !== run.payDate && edit) {
+              setPendingChange({ payDate: v });
+              setConfirmOpen(true);
+            } else if (v) {
+              onChange({ payDate: v });
+            }
+          }}
         />
         <Select
           label="Frequency"
           value={run.frequency}
           disabled={!edit}
-          onChange={(e) => onChange({ frequency: e.target.value as 'WEEKLY' })}
+          onChange={(e) => {
+            const v = e.target.value as 'WEEKLY';
+            if (v !== run.frequency && edit) {
+              setPendingChange({ frequency: v });
+              setConfirmOpen(true);
+            } else {
+              onChange({ frequency: v });
+            }
+          }}
           options={FREQUENCY_OPTIONS}
         />
         <Input label="Payroll Provider" value={run.provider?.label ?? 'Not connected'} readOnly />
@@ -497,6 +526,39 @@ function PeriodDetails({
           onChange={(e) => onChange({ includeContractors: e.target.checked })}
         />
       </div>
+      {confirmOpen && pendingChange ? (
+        <Modal
+          open
+          title="Confirm Pay Period Change"
+          subtitle="Changing the pay period affects this run's lines and figures. Confirm to continue."
+          onClose={() => {
+            setConfirmOpen(false);
+            setPendingChange(null);
+          }}
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setConfirmOpen(false);
+                  setPendingChange(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button onClick={applyPending}>Confirm Change</Button>
+            </>
+          }
+        >
+          <p className="text-sm text-text">
+            {pendingChange.payDate
+              ? `Pay date will change to ${dayText(pendingChange.payDate)}.`
+              : pendingChange.frequency
+                ? `Frequency will change to ${FREQUENCY_LABEL[pendingChange.frequency]}.`
+                : 'Confirm the change.'}
+          </p>
+        </Modal>
+      ) : null}
     </section>
   );
 }
