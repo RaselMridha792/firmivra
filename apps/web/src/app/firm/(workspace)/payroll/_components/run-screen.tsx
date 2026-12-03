@@ -242,6 +242,12 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           current={String(Math.min(5, Math.max(1, run?.step ?? 1)))}
           label="Payroll run steps"
           variant="wizard"
+          onStepClick={(stepId) => {
+            const step = Number(stepId);
+            if (!isNaN(step) && step >= 1 && step <= 5 && run?.step !== step) {
+              patch.mutate({ step }, { onSuccess: ok('Step updated.'), onError: fail });
+            }
+          }}
         />
       </section>
 

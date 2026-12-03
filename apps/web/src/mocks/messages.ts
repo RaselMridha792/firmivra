@@ -341,6 +341,7 @@ const addMessage = (
   sender: MessageSender,
   body: string,
   attachments: MessageAttachment[] = [],
+  channel?: Message['channel'],
 ): Message => {
   const m: Message = {
     id: id('0199b6e2', next()),
@@ -348,6 +349,7 @@ const addMessage = (
     direction: sender.kind === 'STAFF' ? 'FIRM_TO_CLIENT' : 'CLIENT_TO_FIRM',
     sender,
     body,
+    channel,
     readAt: null,
     attachments,
     createdAt: now(),
@@ -893,6 +895,7 @@ function createOutboundMock(role: MockFirmRole, me: { userId: string; name: stri
             sizeBytes: f.sizeBytes,
             status: f.status,
           })),
+          r.channel,
         );
         threadId = t.id;
       } else if (r.channel !== 'PORTAL') {
