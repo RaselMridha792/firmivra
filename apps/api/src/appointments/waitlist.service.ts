@@ -241,7 +241,9 @@ export class AppointmentWaitlistService {
   /** STAFF_APPROVAL: staff move the appointment to the requested time, checked again. */
   async approve(businessId: string, actor: FirmActor, id: string): Promise<WaitlistEntry> {
     const row = await this.move(businessId, id, { kind: 'STAFF', actor });
-    await this.notices.send('appointment.changed', businessId, row.appointmentId);
+    await this.notices.send('appointment.changed', businessId, row.appointmentId, {
+      noticeKind: 'RESCHEDULE',
+    });
     return toEntry(row);
   }
 
@@ -455,6 +457,7 @@ export class AppointmentWaitlistService {
       const row = await this.move(businessId, id, { kind: 'CLIENT', clientAccountId });
       await this.notices.send('appointment.changed', businessId, appointmentId, {
         clientAccountId,
+        noticeKind: 'RESCHEDULE',
       });
       return toMine(row);
     }

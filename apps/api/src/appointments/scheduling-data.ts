@@ -167,6 +167,7 @@ export function toAgendaItem(row: SchedulingRow): AgendaItem {
     id: row.id,
     startsAt: row.startsAt.toISOString(),
     endsAt: row.endsAt.toISOString(),
+    clientTimezone: row.timeZone,
     allDay: row.allDay,
     contact: contactOf(row),
     service: row.service ? { id: row.service.id, name: row.service.name } : null,
@@ -232,6 +233,7 @@ export function toRecord(
   timezone: string,
   history: AppointmentRecord['history'],
   sent: readonly SentNotice[] = [],
+  intakeWarning: AppointmentRecord['intakeWarning'] = null,
 ): AppointmentRecord {
   const series = row.series;
   const item = toAgendaItem(row);
@@ -251,6 +253,8 @@ export function toRecord(
   return {
     ...toAgendaItem(row),
     timezone: row.timeZone ?? timezone,
+    firmTimezone: timezone,
+    intakeWarning,
     internalNotes: row.internalNotes,
     clientInstructions: row.clientInstructions,
     attendees: row.attendees.map((a) => ({ id: a.clientId, name: a.client.displayName })),

@@ -207,6 +207,7 @@ function seed(empty: boolean): Store {
           id: uuid('0a10', i + 1),
           startsAt,
           endsAt: at(date, end),
+          clientTimezone: i === 0 ? 'America/Los_Angeles' : null,
           allDay: false,
           contact: c ?? {
             kind: 'CONTACT',
@@ -233,6 +234,8 @@ function seed(empty: boolean): Store {
           color: type?.color ?? null,
           internal,
           timezone: TZ,
+          firmTimezone: TZ,
+          intakeWarning: i === 1 ? 'FORM_ALREADY_OPEN' : null,
           internalNotes: i === 0 ? "Bring last year's return and the new 1099s." : null,
           clientInstructions:
             method === 'VIDEO' ? 'Join from a quiet place; the link works in any browser.' : null,
@@ -992,6 +995,7 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
         id: uuid('0a10', s.next++),
         startsAt: input.startsAt,
         endsAt: input.endsAt,
+        clientTimezone: null,
         allDay: input.allDay,
         contact,
         attendees: attendeesOf(input.attendeeClientIds).filter(
@@ -1010,6 +1014,8 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
         color: input.color ?? type.color,
         internal: false,
         timezone: input.timezone ?? TZ,
+        firmTimezone: TZ,
+        intakeWarning: null,
         internalNotes: input.internalNotes ?? null,
         clientInstructions: input.clientInstructions ?? null,
         // Review 2 (B9, B7).

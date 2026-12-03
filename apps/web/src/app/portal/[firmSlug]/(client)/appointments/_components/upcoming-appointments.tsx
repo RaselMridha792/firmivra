@@ -78,6 +78,7 @@ export function UpcomingAppointments({
   notice,
   onNotice,
   request,
+  focusedAppointmentId,
   onRequestDone,
   onViewAll,
   clientTimezone,
@@ -89,6 +90,7 @@ export function UpcomingAppointments({
   notice: Notice | null;
   onNotice: (notice: Notice | null) => void;
   request: ActionRequest | null;
+  focusedAppointmentId?: string;
   /** The row Quick Actions opened closed its panel, finished or failed. */
   onRequestDone: () => void;
   onViewAll: () => void;
@@ -134,6 +136,7 @@ export function UpcomingAppointments({
                   item={item}
                   waitlist={waitlist}
                   ask={item.id === request?.id ? request : null}
+                  focus={item.id === focusedAppointmentId}
                   onFinish={item.id === request?.id ? onRequestDone : undefined}
                   onNotice={onNotice}
                   clientTimezone={clientTimezone}
@@ -267,6 +270,7 @@ function Upcoming({
   item,
   waitlist,
   ask,
+  focus = false,
   onFinish,
   onNotice,
   onStale,
@@ -278,6 +282,7 @@ function Upcoming({
   waitlist: UseQueryResult<MyWaitlist>;
   /** Quick Actions asked for this row's Reschedule or Cancel: open it and bring it into view. */
   ask: ActionRequest | null;
+  focus?: boolean;
   /** Quick Actions' panel on this row closed, finished or failed. */
   onFinish?: () => void;
   onNotice: (notice: Notice | null) => void;
@@ -298,6 +303,9 @@ function Upcoming({
   useEffect(() => {
     if (askN !== undefined) rowRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, [askN]);
+  useEffect(() => {
+    if (focus) rowRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [focus]);
   const open = (next: Action) => {
     setAction(action === next ? null : next);
     if (action === next) onFinish?.();

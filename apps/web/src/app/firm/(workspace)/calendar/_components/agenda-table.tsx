@@ -18,11 +18,20 @@ export function agendaColumns(timeZone: string): Column<AgendaEntry>[] {
       id: 'when',
       label: 'Date & Time',
       cell: (a) => {
-        const [d, t] = dateAndTime(a.startsAt, timeZone);
+        const clientTimezone = a.restricted ? null : a.clientTimezone;
+        const appointmentTimezone = clientTimezone ?? timeZone;
+        const [d, t] = dateAndTime(a.startsAt, appointmentTimezone);
+        const [firmDate, firmTime] = dateAndTime(a.startsAt, timeZone);
+        const zonesDiffer = !!clientTimezone && clientTimezone !== timeZone;
         return (
           <span className="whitespace-nowrap">
             {d}
-            <span className="block">{t}</span>
+            <span className="block">{zonesDiffer ? `Client: ${t}` : t}</span>
+            {zonesDiffer ? (
+              <span className="block text-xs text-muted">
+                Firm: {firmDate}, {firmTime}
+              </span>
+            ) : null}
           </span>
         );
       },
