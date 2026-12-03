@@ -1058,8 +1058,8 @@ describe('confirmation (Review 2, row 8)', () => {
           data: expect.objectContaining({
             noticeKind: 'CONFIRMED',
             confirmAsk: false,
-            rescheduleLink: expect.any(String),
-            cancelLink: expect.any(String),
+            appointmentId: a.id,
+            link: expect.any(String),
           }),
         }),
       ]),
