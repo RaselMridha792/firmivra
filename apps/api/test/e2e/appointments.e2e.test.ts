@@ -2305,6 +2305,7 @@ describe('appointment audit and notices', () => {
       // Review 2 (B8): the confirmation it sent, for the notice history.
       'appointment.confirmation_sent',
       'appointment.rescheduled',
+      'appointment.notice_sent',
       'appointment.cancelled',
       'appointment.viewed',
     ]);
@@ -2315,7 +2316,13 @@ describe('appointment audit and notices', () => {
       from: { startsAt: at(17, '09:00'), endsAt: at(17, '09:30'), staffUserId: people.staffA.id },
       to: { startsAt: at(17, '10:00'), endsAt: at(17, '10:30'), staffUserId: people.staffA.id },
     });
-    expect(mine[3]?.metadata).toMatchObject({ to: null, reasonGiven: true });
+    expect(mine[3]?.metadata).toMatchObject({
+      kind: 'RESCHEDULE',
+      channels: ['EMAIL'],
+      delivered: true,
+      count: 1,
+    });
+    expect(mine[4]?.metadata).toMatchObject({ to: null, reasonGiven: true });
     expect(mine.every((r) => r.actorUserId === people.ownerA.id)).toBe(true);
     expect(
       rows.some((r) => r.action === 'appointments.listed' && r.actorUserId === people.staffA.id),
