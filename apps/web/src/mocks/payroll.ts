@@ -449,7 +449,7 @@ export function createPayrollMock({
     x.issues = next;
     for (const l of x.lines) {
       const hit = next.find((i) => i.workerId === l.worker.id && !i.resolvedAt);
-      if (l.status !== 'EXCLUDED' && l.status !== 'PENDING_CHANGE') {
+      if (l.status !== 'EXCLUDED' && l.status !== 'PENDING_CHANGE' && l.status !== 'ERROR') {
         l.status =
           hit?.severity === 'ERROR' ? 'ERROR' : hit?.severity === 'WARNING' ? 'WARNING' : 'READY';
       }

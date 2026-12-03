@@ -402,7 +402,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             'employees',
             FileText,
             'amber',
-            'Total Employees',
+            'Total Workers',
             k?.totalEmployees.value,
             k?.totalEmployees.changePercent,
           )}

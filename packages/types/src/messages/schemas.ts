@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MessageDirection, NoteVisibility } from '../db-enums.js';
+import { MessageChannel, MessageDirection, NoteVisibility } from '../db-enums.js';
 import { MemberRef } from '../clients/schemas.js';
 import { SearchText, text } from '../clients/text.js';
 import { MessageDelivery } from './email-choices.js';
@@ -91,6 +91,8 @@ export const Message = z.object({
   direction: MessageDirection,
   sender: MessageSender,
   body: z.string(),
+  /** How the message was delivered to the client: PORTAL, EMAIL or SMS. */
+  channel: MessageChannel.optional(),
   /**
    * The receiving side's read state. On the firm's own (FIRM_TO_CLIENT) messages this is the
    * read receipt: when the client read it. On the client's, when the firm read it.

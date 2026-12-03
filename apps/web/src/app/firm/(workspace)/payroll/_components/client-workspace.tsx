@@ -191,7 +191,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 {w ? (
                   <>
                     {w.industry ? <span>{w.industry}</span> : null}
-                    <span>{w.employeeCount ?? '—'} Employees</span>
+                    <span>{w.employeeCount ?? '—'} Workers</span>
                     <span>
                       {w.frequency
                         ? `${FREQUENCY_LABEL[w.frequency]} Payroll`
