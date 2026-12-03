@@ -8,6 +8,7 @@ import {
   DocumentFolder,
   type DocumentShare,
   type FirmDocument,
+  type FirmDocumentRequest,
   type LibraryDocument,
   UpdateDocumentShareRequest,
   ReviewDocumentRequest,
@@ -37,6 +38,8 @@ import { mockDelay } from '../lib/mock';
 import { clientFixtures } from './clients';
 import { mockDocumentLimitMb, setMockDocumentLimitMb, setMockDocumentRemoved } from './documents';
 import { SAMPLE_PDF_URL } from './esign-common';
+import { serviceMockClientIds } from './service-engagements';
+import { mockMe } from './appointments';
 import { teamFixtures } from './team';
 
 // Synthetic folders and the upload step of the firm's document library (R55 contract,
@@ -1084,7 +1087,42 @@ export function createDocumentLibraryMock(options: {
     },
     request: async (id) => {
       await mockDelay();
-      return detail(find(id));
+      try {
+        return detail(find(id));
+      } catch {
+        // Fall back to the documents mock's requests (e.g. payroll requests created by
+        // payrollRequestFixture, which live in a different id space than request packets).
+        for (const clientId of serviceMockClientIds()) {
+          try {
+            const list = await options.documents.requests(clientId, {});
+            const hit = (list as FirmDocumentRequest[]).find((r) => r.id === id);
+            if (hit) {
+              return {
+                ...structuredClone(hit),
+                id: hit.id,
+                templateId: null,
+                messageSubject: null,
+                messageBody: null,
+                notifyEmail: true,
+                notifyPortal: true,
+                notifySms: false,
+                reminderDaysBefore: null,
+                allowMultipleFiles: true,
+                allowClientComments: true,
+                requestedBy: hit.requestedBy ?? { userId: mockMe.userId, name: mockMe.name },
+                submittedAt: hit.status === 'SUBMITTED' ? hit.createdAt : null,
+                completedAt: hit.status === 'SUBMITTED' ? hit.createdAt : null,
+                cancelledAt: hit.status === 'CANCELLED' ? hit.createdAt : null,
+                checklist: [],
+                activity: [],
+              } as unknown as RequestPacketDetail;
+            }
+          } catch {
+            // Client not reachable: try the next one.
+          }
+        }
+        throw fail(404, 'NOT_FOUND', 'Not found');
+      }
     },
     createRequest: async (body) => {
       await mockDelay();

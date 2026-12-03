@@ -375,6 +375,8 @@ interface Spec {
   assignee: MemberRef;
   /** F01: false, no data has come from the provider yet (never synced). */
   synced?: false;
+  /** F04: a saved synthetic pay period on the QA client. */
+  nextPayrollOverride?: string;
 }
 const SPECS: Spec[] = [
   {
@@ -387,6 +389,8 @@ const SPECS: Spec[] = [
     run: 'inprogress',
     industry: 'Restaurant',
     assignee: KEVIN,
+    // F04: a saved synthetic pay period on the QA client, selectable on the Payroll task.
+    nextPayrollOverride: plus(today(), 14),
   },
   {
     name: 'Turner Group LLC',
@@ -592,7 +596,7 @@ export function seedStore(empty: boolean): Store {
       industry: s.industry,
       providerKey: s.provider,
       serviceSince: '2024-01-15',
-      nextPayrollOverride: null,
+      nextPayrollOverride: s.nextPayrollOverride ?? null,
       lastSyncedAt:
         hasProvider && s.synced !== false
           ? new Date(Date.now() - 6 * 3_600_000).toISOString()

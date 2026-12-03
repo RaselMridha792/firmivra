@@ -705,9 +705,10 @@ function Conversation({
               />
               <span className="mt-0.5 text-xs text-muted">
                 {m.sender.name} · {day(m.createdAt, timeZone)}
-                {/* MSG-F10: every conversation message is a portal message. */}
                 {' · '}
-                <span data-testid="message-channel">Portal</span>
+                <span data-testid="message-channel">
+                  {m.channel === 'EMAIL' ? 'Email' : m.channel === 'SMS' ? 'Text' : 'Portal'}
+                </span>
                 {/* MSG-F17: a portal message is delivered once posted; read when the client
                     opens it. */}
                 {mine ? (
