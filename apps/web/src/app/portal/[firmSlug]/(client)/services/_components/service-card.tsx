@@ -170,18 +170,19 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
         </Link>
       ) : null}
 
-      <div className="mt-auto flex gap-2">
+      {/* Bookkeeping Review 3: room for each label; the buttons stack when the card is narrow. */}
+      <div className="mt-auto flex flex-wrap gap-2">
         <Button
           aria-expanded={detailsOpen}
           aria-controls={'service-details-' + s.id}
-          className="min-h-10 min-w-0 flex-1 cursor-pointer whitespace-nowrap px-2 text-xs"
+          className="min-h-10 min-w-36 flex-1 cursor-pointer whitespace-nowrap px-4 text-sm"
           onClick={() => setDetailsOpen((open) => !open)}
         >
           View Details
         </Button>
         <Link
           href={'/' + slug + '/documents'}
-          className="inline-flex min-h-10 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-action bg-surface px-2 py-2 text-center text-xs font-semibold text-action hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          className="inline-flex min-h-10 min-w-36 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-action bg-surface px-4 py-2 text-center text-sm font-semibold text-action hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         >
           <FileText aria-hidden className="size-4" />
           Upload Documents

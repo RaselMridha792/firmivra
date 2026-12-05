@@ -39,7 +39,6 @@ import {
   UploadSimple,
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
-import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
 import { OriginLink } from '../../../../../components/origin-link';
 import { CatalogPlanSelect } from '../../../../../components/catalog-plan-select';
@@ -73,6 +72,7 @@ import {
   TERMS_TABS,
   type TermsTab,
 } from './terms-parts';
+import { LongText } from './long-text';
 
 const KEY = (id: string) => [...BK_KEY, 'terms', id];
 const managerRole = (role: string | undefined) => role === 'OWNER' || role === 'ADMIN';
@@ -162,15 +162,17 @@ export function TermsScreen({ id, initialTab }: { id: string; initialTab: TermsT
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-link">
-        <Link href="/bookkeeping">Bookkeeping</Link>
+        <OriginLink href="/bookkeeping">Bookkeeping</OriginLink>
         <span aria-hidden className="text-muted">
           ›
         </span>
-        <Link href="/bookkeeping">Clients</Link>
+        <OriginLink href="/bookkeeping/clients">Clients</OriginLink>
         <span aria-hidden className="text-muted">
           ›
         </span>
-        <Link href={`/bookkeeping/clients/${id}`}>{w?.client.displayName ?? 'Client'}</Link>
+        <OriginLink href={`/bookkeeping/clients/${id}`}>
+          {w?.client.displayName ?? 'Client'}
+        </OriginLink>
         <span aria-hidden className="text-muted">
           ›
         </span>
@@ -773,9 +775,10 @@ function TermsTabView({
               onChange={(e) => setF({ ...f, internalNotes: e.target.value || null })}
             />
           ) : (
-            <p className="text-sm whitespace-pre-wrap text-text">
-              {t.internalNotes ?? 'No notes on this version.'}
-            </p>
+            <LongText
+              text={t.internalNotes ?? 'No notes on this version.'}
+              className="text-sm whitespace-pre-wrap text-text"
+            />
           )}
         </Section>
       </aside>

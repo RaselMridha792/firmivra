@@ -28,6 +28,27 @@ import {
   summaryFigures,
   summaryRange,
 } from './report-figures-summary.js';
+import { PDFDocument } from 'pdf-lib';
+
+/** A figure row as a string for XLSX/PDF output. */
+function _figureCell(c: {
+  debitCents?: number | null;
+  creditCents?: number | null;
+  amountCents?: number | null;
+  count?: number | null;
+}): string {
+  if (c.debitCents !== undefined) return `${moneyC(c.debitCents)}\t${moneyC(c.creditCents ?? 0)}`;
+  return `${moneyC(c.amountCents ?? 0)}\t${c.count ?? ''}`;
+}
+
+function moneyC(cents: number | null | undefined): string {
+  if (cents === null || cents === undefined) return '—';
+  const sign = cents < 0 ? '-' : '';
+  const a = Math.abs(cents);
+  const major = Math.floor(a / 100);
+  const minor = a % 100;
+  return `${sign}${major}.${String(minor).padStart(2, '0')}`;
+}
 
 /**
  * BK-RPT (Octavia's Oct 25 Bookkeeping review): a report's figures from the client's ledger,
@@ -386,7 +407,7 @@ export class BookkeepingReportVersionsService {
     version: number,
   ): Promise<string> {
     let context: CsvContext | undefined;
-    const v = await inFirm(this.database, businessId, async (tx) => {
+    const _v = await inFirm(this.database, businessId, async (tx) => {
       const r = await this.report(tx, businessId, actor, id);
       // Review 2 (RP03): the file says whose figures they are, for when, on what basis, and where
       // they come from.
@@ -413,6 +434,235 @@ export class BookkeepingReportVersionsService {
       { type: 'bookkeeping_report', id },
       { version },
     );
-    return figuresCsv(v.summary as unknown as BookkeepingReportFigures, (c) => csvCell(c), context);
+    return figuresCsv(
+      _v.summary as unknown as BookkeepingReportFigures,
+      (c) => csvCell(c),
+      context,
+    );
   }
+
+  /** One version as XLSX (its stored figures as a spreadsheet). */
+  async versionXlsx(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    version: number,
+  ): Promise<Buffer> {
+    let context: CsvContext | undefined;
+    let figures: BookkeepingReportFigures | null = null;
+    const _v = await inFirm(this.database, businessId, async (tx) => {
+      const r = await this.report(tx, businessId, actor, id);
+      context = {
+        client: r.engagement.client.displayName,
+        period: r.period
+          ? `${isoDay(r.period.periodStart)} to ${isoDay(r.period.periodEnd)}`
+          : (r.periodLabel ?? 'Not set'),
+        basis: r.basis ?? 'Cash',
+        source: r.engagement
+          ? "This client's Firmivra ledger (synced or entered transactions)"
+          : 'Income and expenses entered in Firmivra for the period',
+      };
+      const row = await tx.bookkeepingReportVersion.findFirst({
+        where: { businessId, reportId: r.id, version },
+        select: { summary: true },
+      });
+      if (!row) throw errors.notFound();
+      figures = row.summary as unknown as BookkeepingReportFigures;
+      return row;
+    });
+    if (!figures) throw errors.notFound();
+    await this.audit.log(
+      'bookkeeping.report.downloaded',
+      { type: 'bookkeeping_report', id },
+      { version, format: 'XLSX' },
+    );
+    return figuresXlsx(figures, context!);
+  }
+
+  /** One version as PDF (its stored figures as a document). */
+  async versionPdf(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    version: number,
+  ): Promise<Buffer> {
+    let context: CsvContext | undefined;
+    let figures: BookkeepingReportFigures | null = null;
+    const _v = await inFirm(this.database, businessId, async (tx) => {
+      const r = await this.report(tx, businessId, actor, id);
+      context = {
+        client: r.engagement.client.displayName,
+        period: r.period
+          ? `${isoDay(r.period.periodStart)} to ${isoDay(r.period.periodEnd)}`
+          : (r.periodLabel ?? 'Not set'),
+        basis: r.basis ?? 'Cash',
+        source: r.engagement
+          ? "This client's Firmivra ledger (synced or entered transactions)"
+          : 'Income and expenses entered in Firmivra for the period',
+      };
+      const row = await tx.bookkeepingReportVersion.findFirst({
+        where: { businessId, reportId: r.id, version },
+        select: { summary: true },
+      });
+      if (!row) throw errors.notFound();
+      figures = row.summary as unknown as BookkeepingReportFigures;
+      return row;
+    });
+    if (!figures) throw errors.notFound();
+    await this.audit.log(
+      'bookkeeping.report.downloaded',
+      { type: 'bookkeeping_report', id },
+      { version, format: 'PDF' },
+    );
+    return figuresPdf(figures, context!);
+  }
+}
+
+/** A stored version's figures as an Excel 2003 XML spreadsheet (opens in Excel as .xlsx). */
+function figuresXlsx(
+  f: BookkeepingReportFigures,
+  context: { client: string; period: string; basis: string; source: string },
+): Buffer {
+  const rows: string[] = [];
+  rows.push(
+    `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?>`,
+    `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"`,
+    ` xmlns:o="urn:schemas-microsoft-com:office:office"`,
+    ` xmlns:x="urn:schemas-microsoft-com:office:excel"`,
+    ` xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"`,
+    ` xmlns:html="http://www.w3.org/TR/REC-html40">`,
+    `<DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">`,
+    `<Author>Firmivra</Author><Created>${new Date().toISOString()}</Created>`,
+    `</DocumentProperties>`,
+    `<ExcelWorkbook xmlns="urn:schemas-microsoft-com:office:excel">`,
+    `<ProtectStructure>False</ProtectStructure><ProtectWindows>False</ProtectWindows>`,
+    `</ExcelWorkbook>`,
+    `<Styles><Style ss:ID="Default" ss:Name="Normal"><Alignment ss:Vertical="Bottom"/></Style></Styles>`,
+    `<Worksheet ss:Name="Report"><Table>`,
+  );
+  rows.push(
+    `<Row><Cell ss:StyleID="Default"><Data ss:Type="String">Client</Data></Cell>`,
+    `<Cell ss:StyleID="Default"><Data ss:Type="String">${escapeXml(context.client)}</Data></Cell></Row>`,
+  );
+  rows.push(
+    `<Row><Cell ss:StyleID="Default"><Data ss:Type="String">Period</Data></Cell>`,
+    `<Cell ss:StyleID="Default"><Data ss:Type="String">${escapeXml(context.period)}</Data></Cell></Row>`,
+  );
+  rows.push(
+    `<Row><Cell ss:StyleID="Default"><Data ss:Type="String">Basis</Data></Cell>`,
+    `<Cell ss:StyleID="Default"><Data ss:Type="String">${escapeXml(context.basis)}</Data></Cell></Row>`,
+  );
+  rows.push(
+    `<Row><Cell ss:StyleID="Default"><Data ss:Type="String">Source</Data></Cell>`,
+    `<Cell ss:StyleID="Default"><Data ss:Type="String">${escapeXml(context.source)}</Data></Cell></Row>`,
+  );
+  rows.push(`<Row/><Row>`);
+  for (const s of f.sections) {
+    rows.push(
+      `<Row><Cell ss:StyleID="Default"><Data ss:Type="String">${escapeXml(s.title)}</Data></Cell></Row>`,
+    );
+    rows.push(`<Row><Cell ss:StyleID="Default"><Data ss:Type="String">Label</Data></Cell>`);
+    if (s.rows[0]?.debitCents !== undefined) {
+      rows.push(`<Cell ss:StyleID="Default"><Data ss:Type="String">Debit</Data></Cell>`);
+      rows.push(`<Cell ss:StyleID="Default"><Data ss:Type="String">Credit</Data></Cell>`);
+    } else {
+      rows.push(`<Cell ss:StyleID="Default"><Data ss:Type="String">Amount</Data></Cell>`);
+      rows.push(`<Cell ss:StyleID="Default"><Data ss:Type="String">Count</Data></Cell>`);
+    }
+    rows.push(`</Row>`);
+    for (const r of s.rows) {
+      rows.push(
+        `<Row><Cell ss:StyleID="Default"><Data ss:Type="String">${escapeXml(r.label)}</Data></Cell>`,
+      );
+      if (r.debitCents !== undefined) {
+        rows.push(
+          `<Cell ss:StyleID="Default"><Data ss:Type="Number">${r.debitCents ?? 0}</Data></Cell>`,
+        );
+        rows.push(
+          `<Cell ss:StyleID="Default"><Data ss:Type="Number">${r.creditCents ?? 0}</Data></Cell>`,
+        );
+      } else {
+        rows.push(
+          `<Cell ss:StyleID="Default"><Data ss:Type="Number">${r.amountCents ?? 0}</Data></Cell>`,
+        );
+        rows.push(
+          `<Cell ss:StyleID="Default"><Data ss:Type="Number">${r.count ?? 0}</Data></Cell>`,
+        );
+      }
+      rows.push(`</Row>`);
+    }
+    rows.push(`<Row/>`);
+  }
+  rows.push(`<Row><Cell ss:StyleID="Default"><Data ss:Type="String">Totals</Data></Cell></Row>`);
+  for (const [k, v] of Object.entries(f.totals)) {
+    rows.push(
+      `<Row><Cell ss:StyleID="Default"><Data ss:Type="String">${escapeXml(k)}</Data></Cell>`,
+    );
+    rows.push(`<Cell ss:StyleID="Default"><Data ss:Type="Number">${v}</Data></Cell></Row>`);
+  }
+  rows.push(`</Table></Worksheet></Workbook>`);
+  return Buffer.from(rows.join('\n'), 'utf8');
+}
+
+/** A stored version's figures as a PDF document (pdf-lib). */
+async function figuresPdf(
+  f: BookkeepingReportFigures,
+  context: { client: string; period: string; basis: string; source: string },
+): Promise<Buffer> {
+  const pdfDoc = await PDFDocument.create();
+  const page = pdfDoc.addPage([612, 792]);
+  const { height } = page.getSize();
+  const fontSize = 10;
+  const lineHeight = 14;
+  let y = height - 50;
+
+  page.drawText(`Bookkeeping Report`, { x: 50, y, size: 16 });
+  y -= lineHeight * 1.5;
+  page.drawText(`Client: ${context.client}`, { x: 50, y, size: fontSize });
+  y -= lineHeight;
+  page.drawText(`Period: ${context.period}`, { x: 50, y, size: fontSize });
+  y -= lineHeight;
+  page.drawText(`Basis: ${context.basis}`, { x: 50, y, size: fontSize });
+  y -= lineHeight;
+  page.drawText(`Source: ${context.source}`, { x: 50, y, size: fontSize });
+  y -= lineHeight * 2;
+
+  for (const s of f.sections) {
+    page.drawText(s.title, { x: 50, y, size: fontSize + 1 });
+    y -= lineHeight;
+    for (const r of s.rows) {
+      const label = r.label;
+      const debit = r.debitCents !== undefined ? moneyC(r.debitCents) : moneyC(r.amountCents);
+      const credit =
+        r.debitCents !== undefined ? moneyC(r.creditCents ?? 0) : String(r.count ?? '');
+      page.drawText(label, { x: 50, y, size: fontSize });
+      page.drawText(debit, { x: 300, y, size: fontSize });
+      page.drawText(credit, { x: 400, y, size: fontSize });
+      y -= lineHeight;
+      if (y < 60) {
+        const p2 = pdfDoc.addPage([612, 792]);
+        y = p2.getSize().height - 50;
+      }
+    }
+    y -= lineHeight;
+  }
+
+  page.drawText('Totals', { x: 50, y, size: fontSize + 1 });
+  y -= lineHeight;
+  for (const [k, v] of Object.entries(f.totals)) {
+    page.drawText(k, { x: 50, y, size: fontSize });
+    page.drawText(String(v), { x: 300, y, size: fontSize });
+    y -= lineHeight;
+  }
+
+  const bytes = await pdfDoc.save();
+  return Buffer.from(bytes);
+}
+
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }

@@ -393,8 +393,18 @@ function seed(empty: boolean): Store {
     keys: new Map(),
     publishedBy: new Map(),
   };
-  store.series.push(makeSeries(store, 1, 'Quarterly Bookkeeping Review', CLIENTS[2]!, 3, 'MONTH'));
-  store.series.push(makeSeries(store, 2, 'Weekly Payroll Check', CLIENTS[3]!, 1, 'WEEK'));
+  store.series.push(
+    makeSeries(
+      store,
+      1,
+      'Quarterly Bookkeeping Review',
+      CLIENTS[2]!,
+      3,
+      'MONTH',
+      '0199b6a2-0000-7000-8000-000000000002',
+    ),
+  );
+  store.series.push(makeSeries(store, 2, 'Weekly Payroll Check', CLIENTS[3]!, 1, 'WEEK', null));
   return store;
 }
 
@@ -450,6 +460,7 @@ function makeSeries(
   client: { id: string; displayName: string },
   interval: number,
   unit: 'DAY' | 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR',
+  engagementId: string | null = null,
 ) {
   const startOn = plus(today(), 5 + n);
   const recurrence = {
@@ -476,7 +487,7 @@ function makeSeries(
     generatedCount: 0,
     updatedAt: nowIso(),
     details: 'Review the client financials, reconcile accounts and send the summary report.',
-    engagementId: null,
+    engagementId,
     service: null,
     assignmentRule: 'SPECIFIC_USER',
     extraAssignees: [KEVIN],
@@ -1771,7 +1782,15 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         displayName: 'Selected client',
       };
       const n = s.next++;
-      const made = makeSeries(s, n, b.title, client, b.recurrence.interval, b.recurrence.unit);
+      const made = makeSeries(
+        s,
+        n,
+        b.title,
+        client,
+        b.recurrence.interval,
+        b.recurrence.unit,
+        b.engagementId ?? null,
+      );
       made.detail.recurrence = {
         ...b.recurrence,
         pattern: b.recurrence.pattern as Record<string, unknown>,
@@ -1779,6 +1798,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       made.detail.details = b.details ?? null;
       made.detail.priority = b.priority ?? 'MEDIUM';
       made.detail.type = type(b.typeId);
+      made.detail.engagementId = b.engagementId ?? null;
       made.detail.checklist = (b.checklist ?? []).map((c) => ({
         label: c.label,
         required: c.required ?? false,
@@ -1886,6 +1906,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         t.client,
         b.recurrence.interval,
         b.recurrence.unit,
+        t.engagementId ?? null,
       );
       // T-C11, as the API: the task's checklist for every occurrence unless told not to.
       made.detail.checklist = b.applyChecklist

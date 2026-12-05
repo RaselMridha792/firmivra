@@ -1,0 +1,99 @@
+// Octavia's Bookkeeping Review 3 (issue #65): D01/D02 the status chart counts the clients the
+// list shows on a status tab too (On Track narrowed the list to one row while the chart still
+// counted every client); long notes fold after about a paragraph with Read more / Show less; the
+// portal's service card buttons have room for their labels. Mock mode, as an Owner (and client
+// Jamie on the portal). Synthetic data only.
+import { expect, test } from '@playwright/test';
+
+const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+const app = `http://app.localhost:${port}`;
+const portal = `http://portal.localhost:${port}`;
+const GREEN = '0199c0f0-b100-7000-8000-000000000001';
+/** The status chart's centre figure: "N Clients". */
+const charted = async (page: import('@playwright/test').Page) =>
+  Number(/(\d+)\s*Clients/.exec(await page.getByTestId('status-chart').innerText())?.[1] ?? NaN);
+
+test('D01/D02: On Track narrows the list, the status chart and its legend together', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1536, height: 1200 });
+  await page.goto(`${app}/bookkeeping`);
+  await expect(page.getByTestId('bk-link').first()).toBeVisible({ timeout: 60_000 });
+  const everyone = await charted(page);
+  expect(everyone).toBeGreaterThan(1);
+
+  await page.getByRole('tab', { name: 'On Track' }).click();
+  await expect.poll(() => charted(page)).toBeLessThan(everyone);
+  const rows = await page.getByTestId('bk-link').count();
+  expect(await charted(page)).toBe(rows);
+  const legend = page.getByTestId('status-chart').getByRole('button');
+  await expect(legend.filter({ hasText: 'Needs Attention' })).toHaveCount(0);
+  await expect(legend.filter({ hasText: 'Overdue' })).toHaveCount(0);
+
+  await page.getByRole('tab', { name: 'All' }).first().click();
+  await expect.poll(() => charted(page)).toBe(everyone);
+});
+
+test('Long notes: a note longer than a paragraph folds with Read more / Show less', async ({
+  page,
+}) => {
+  await page.goto(`${app}/bookkeeping/clients/${GREEN}`);
+  const tabs = page.getByRole('tablist', { name: 'Client views' });
+  await tabs.getByRole('tab', { name: 'Notes' }).click({ timeout: 60_000 });
+  const notes = page.getByTestId('bk-notes');
+  await notes.getByRole('button', { name: 'Add Note' }).click();
+  const dialog = page.getByRole('dialog');
+  const long = Array.from(
+    { length: 7 },
+    (_, i) => `Fake sentence ${i + 1} about the November bank feed and its receipts.`,
+  ).join(' ');
+  await dialog.getByLabel('Note', { exact: true }).fill(long);
+  await dialog.getByRole('button', { name: /^(Save|Add) Note$/ }).click();
+
+  const item = notes.getByRole('listitem').filter({ hasText: 'Fake sentence 1 about' });
+  await expect(item).toBeVisible();
+  const more = item.getByRole('button', { name: 'Read more' });
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await expect(item).not.toContainText('Fake sentence 7');
+  await more.click();
+  await expect(item).toContainText('Fake sentence 7');
+  const less = item.getByRole('button', { name: 'Show less' });
+  await expect(less).toHaveAttribute('aria-expanded', 'true');
+  await less.click();
+  await expect(item).not.toContainText('Fake sentence 7');
+});
+
+test('Portal My Services: the card buttons keep their labels inside, also at 375 px', async ({
+  page,
+}) => {
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${portal}/lvp/services`);
+    const upload = page.getByRole('link', { name: 'Upload Documents' }).first();
+    await expect(upload).toBeVisible({ timeout: 60_000 });
+    // The label fits its button: nothing spills past the border.
+    expect(await upload.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const details = page.getByRole('button', { name: 'View Details' }).first();
+    expect(await details.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  }
+});
+
+test('N05: Recurring series shows clickable Bookkeeping engagement in Related To', async ({
+  page,
+}) => {
+  // The mock has a series with engagementId = BOOKKEEPING_ENGAGEMENT (0199b6a2-0000-7000-8000-000000000002)
+  // Series ID format: 0199c0f0-0b10-7000-8000-000000000001 (for n=1)
+  const SERIES_ID = '0199c0f0-0b10-7000-8000-000000000001';
+  await page.goto(`${app}/tasks/recurring/${SERIES_ID}`);
+  await expect(page.getByTestId('series-detail')).toBeVisible({ timeout: 60_000 });
+  const relatedTo = page.getByTestId('series-settings').getByRole('link', { name: 'Bookkeeping' });
+  await expect(relatedTo).toBeVisible();
+  // OriginLink adds ?from= parameter for exact-origin Back; check the base path
+  await expect(relatedTo).toHaveAttribute(
+    'href',
+    /^\/bookkeeping\/clients\/0199b6a2-0000-7000-8000-000000000002/,
+  );
+});

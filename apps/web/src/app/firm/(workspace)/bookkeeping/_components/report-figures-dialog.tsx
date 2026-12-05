@@ -64,7 +64,21 @@ function sourceText(f: BookkeepingReportFigures): string {
   return "Source: this client's Firmivra ledger (synced or entered transactions)";
 }
 
-function Figures({ f }: { f: BookkeepingReportFigures }) {
+/** Review 3 (RP01): the accounting basis in words. */
+function basisText(basis: 'CASH' | 'ACCRUAL' | null | undefined): string {
+  if (basis === 'ACCRUAL') return 'Accrual basis';
+  return 'Cash basis';
+}
+
+function Figures({
+  f,
+  clientName,
+  basis,
+}: {
+  f: BookkeepingReportFigures;
+  clientName: string;
+  basis: 'CASH' | 'ACCRUAL' | null | undefined;
+}) {
   return (
     <div className="flex flex-col gap-3 text-sm" data-testid="report-figures">
       {f.basisNote ? <p className="rounded-lg bg-info-soft p-2 text-info">{f.basisNote}</p> : null}
@@ -119,7 +133,7 @@ function Figures({ f }: { f: BookkeepingReportFigures }) {
         </p>
       )}
       <p className="text-xs text-muted" data-testid="report-source">
-        {sourceText(f)} · Cash basis
+        Client: {clientName} · {sourceText(f)} · {basisText(basis)}
       </p>
     </div>
   );
@@ -164,7 +178,9 @@ export function ReportFiguresDialog({
       open
       title={`${row.name}: Figures & Versions`}
       subtitle={
-        p?.period ? `${dayText(p.period.start)} – ${dayText(p.period.end)}` : row.periodLabel
+        p?.period
+          ? `${row.client.displayName} · ${dayText(p.period.start)} – ${dayText(p.period.end)}`
+          : `${row.client.displayName} · ${row.periodLabel}`
       }
       onClose={onClose}
       footer={
@@ -197,7 +213,11 @@ export function ReportFiguresDialog({
                 {p.missingStatements.join(', ')}: balances come from statements, never estimates.
               </p>
             ) : null}
-            <Figures f={p.figures} />
+            <Figures
+              f={p.figures}
+              clientName={row.client.displayName}
+              basis={row.basis ?? undefined}
+            />
           </>
         ) : null}
         {error ? (
@@ -226,6 +246,20 @@ export function ReportFiguresDialog({
                     download
                   >
                     Download CSV
+                  </a>
+                  <a
+                    href={`/api/v1/business/bookkeeping/reports/${row.id}/versions/${v.version}/xlsx`}
+                    className="font-medium text-link underline ml-2"
+                    download
+                  >
+                    Download Excel
+                  </a>
+                  <a
+                    href={`/api/v1/business/bookkeeping/reports/${row.id}/versions/${v.version}/pdf`}
+                    className="font-medium text-link underline ml-2"
+                    download
+                  >
+                    Download PDF
                   </a>
                 </li>
               ))}

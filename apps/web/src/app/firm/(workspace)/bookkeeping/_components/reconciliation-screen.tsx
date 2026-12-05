@@ -39,6 +39,7 @@ import {
 } from './bookkeeping-shared';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { ReasonDialog, cents, dollars } from './recon-parts';
+import { LongText } from './long-text';
 
 const KIND: Record<BookkeepingReconciliationItem['kind'], string> = {
   STANDARD: 'Standard',
@@ -688,7 +689,7 @@ function DiscrepancyNote({
           </Button>
         </div>
       ) : r.discrepancyNote ? (
-        <p className="whitespace-pre-line text-sm text-text">{r.discrepancyNote.text}</p>
+        <LongText text={r.discrepancyNote.text} className="whitespace-pre-line text-sm text-text" />
       ) : null}
       {r.discrepancyNote ? (
         <p className="mt-1 text-xs text-muted">

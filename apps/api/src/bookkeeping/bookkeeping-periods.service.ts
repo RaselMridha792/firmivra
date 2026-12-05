@@ -780,6 +780,17 @@ export class BookkeepingPeriodsService {
         data.discrepancyNote = note;
         data.discrepancyNoteBy = note ? actor.userId : null;
         data.discrepancyNoteAt = note ? new Date() : null;
+        // Review 3 (A01): log the discrepancy-note save in Client Activity with actor and timestamp,
+        // but never expose the note contents.
+        await addActivity(
+          tx,
+          businessId,
+          engagementId,
+          actor.userId,
+          'OTHER',
+          note ? 'Discrepancy note saved.' : 'Discrepancy note cleared.',
+          { reconciliationId: id },
+        );
       }
       // BK-R01: with ledger lines, the figures come from the lines cleared; none may fall after
       // a new statement end.
