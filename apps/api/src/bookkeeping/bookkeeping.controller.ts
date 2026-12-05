@@ -290,6 +290,17 @@ export class BookkeepingController {
     return this.clients.archive(tenant.businessId, actorOf(auth, tenant), id, body.reason);
   }
 
+  @Post('clients/:id/restore')
+  @Roles(...FIRM_MANAGERS)
+  @HttpCode(200)
+  restore(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+  ): Promise<BookkeepingClientWorkspace> {
+    return this.clients.restore(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
   @Post('clients/:id/assign')
   @Roles(...FIRM_MANAGERS)
   @HttpCode(200)

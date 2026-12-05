@@ -388,6 +388,8 @@ export const cases: CaseModule['cases'] = {
   // Not paused: found, then refused with a 409.
   [`POST ${BASE}/clients/:id/resume`]: { params: client, expect: 409 },
   [`POST ${BASE}/clients/:id/archive`]: { params: client },
+  // Restore is only meaningful after archive; in isolation no archive exists yet, so 404.
+  [`POST ${BASE}/clients/:id/restore`]: { params: client, expect: 404 },
   [`POST ${BASE}/clients/:id/assign`]: { params: client, bodyIds: { assignedUserId: 'adminUser' } },
   // Nothing connected: found, then refused with a 409.
   [`POST ${BASE}/clients/:id/sync`]: { params: client, expect: 409 },

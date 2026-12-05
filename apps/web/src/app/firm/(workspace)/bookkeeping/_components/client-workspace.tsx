@@ -330,7 +330,8 @@ export function ClientWorkspace({ id }: { id: string }) {
                     </p>
                     <button
                       type="button"
-                      className={`${outlined} min-h-9 w-fit`}
+                      disabled={swState?.label === 'Not authorized'}
+                      className={`${outlined} min-h-9 w-fit ${swState?.label === 'Not authorized' ? 'text-muted pointer-events-none' : ''}`}
                       onClick={() => void act(() => api.bookkeeping.sync(w.id), 'Sync requested.')}
                     >
                       <ArrowsClockwise aria-hidden weight="bold" className="size-4" /> Sync Now

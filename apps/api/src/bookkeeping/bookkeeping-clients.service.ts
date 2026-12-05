@@ -910,8 +910,14 @@ export class BookkeepingClientsService {
 
   // ---------- Service actions ----------
 
-  private lockFor(tx: TxClient, businessId: string, actor: BookkeepingActor, id: string) {
-    return lockProfile(tx, businessId, actor, id);
+  private lockFor(
+    tx: TxClient,
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    allowArchived = false,
+  ) {
+    return lockProfile(tx, businessId, actor, id, allowArchived);
   }
 
   async update(
@@ -1160,6 +1166,33 @@ export class BookkeepingClientsService {
       await this.audit.logIn(
         tx,
         'bookkeeping.client.archived',
+        { type: 'bookkeeping_client', id },
+        { clientId: p.engagement.clientId },
+      );
+    });
+    return this.get(businessId, actor, id, false);
+  }
+
+  async restore(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+  ): Promise<BookkeepingClientWorkspace> {
+    await inFirm(this.database, businessId, async (tx) => {
+      const p = await this.lockFor(tx, businessId, actor, id, true);
+      if (!p.archivedAt) throw errors.clientState('This bookkeeping client is not archived.');
+      await tx.bookkeepingProfile.update({ where: { id }, data: { archivedAt: null } });
+      await addActivity(
+        tx,
+        businessId,
+        p.engagementId,
+        actor.userId,
+        'OTHER',
+        'Restored from archive.',
+      );
+      await this.audit.logIn(
+        tx,
+        'bookkeeping.client.restored',
         { type: 'bookkeeping_client', id },
         { clientId: p.engagement.clientId },
       );
