@@ -54,6 +54,7 @@ import {
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
 import {
+  ChangesTab,
   DocumentsTab,
   EmployeesTab,
   FilingsTab,
@@ -84,6 +85,7 @@ const TABS = [
   { id: 'notes', label: 'Notes' },
   { id: 'communications', label: 'Communications' },
   { id: 'settings', label: 'Settings' },
+  { id: 'changes', label: 'What Changed' },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
@@ -337,6 +339,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
         {current === 'notes' ? <NotesTab id={id} notice={notice} /> : null}
         {current === 'communications' ? <CommunicationsTab clientId={w?.client.id} /> : null}
         {current === 'settings' && w ? <SettingsTab w={w} notice={notice} /> : null}
+        {current === 'changes' ? <ChangesTab id={id} /> : null}
         {adding ? (
           <WorkerDialog
             payrollClientId={id}
