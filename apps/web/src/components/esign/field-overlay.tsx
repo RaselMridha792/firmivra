@@ -106,6 +106,10 @@ export function FieldOverlay({
                 borderStyle: f.filled || shown ? 'solid' : 'dashed',
                 backgroundColor: washOf(colour),
                 color: colour,
+                // FS-N07: the current field sits above any neighbouring box (e.g. a mailing
+                // address next to initials and an acknowledgment checkbox), so it stays
+                // fully clickable even where the document's own boxes crowd together.
+                zIndex: active ? 2 : 1,
               }}
             >
               <span className="truncate px-1 font-medium">
