@@ -1180,7 +1180,7 @@ export class BookkeepingClientsService {
   ): Promise<BookkeepingClientWorkspace> {
     await inFirm(this.database, businessId, async (tx) => {
       const p = await this.lockFor(tx, businessId, actor, id, true);
-      if (!p.archivedAt) throw errors.clientState('This bookkeeping client is not archived.');
+      if (!p.archivedAt) throw errors.notFound();
       await tx.bookkeepingProfile.update({ where: { id }, data: { archivedAt: null } });
       await addActivity(
         tx,

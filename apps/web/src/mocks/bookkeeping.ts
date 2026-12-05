@@ -1696,8 +1696,7 @@ export function createBookkeepingMock({
       run(() => {
         manage();
         const c = findClient(cid);
-        if (!c.archived)
-          throw fail(409, 'NOT_ARCHIVED', 'This bookkeeping client is not archived.');
+        if (!c.archived) throw fail(404, 'NOT_FOUND', 'This bookkeeping client is not archived.');
         c.archived = false;
         log(c, 'OTHER', 'Bookkeeping client restored');
         return view(c);
