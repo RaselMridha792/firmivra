@@ -101,6 +101,11 @@ function StartForm({
   canListMembers: boolean;
 }) {
   const router = useRouter();
+  // FS-R33 / FS-D02: one entry, three clear ways to start. 'upload' means add files in the
+  // wizard, 'vault' picks one of this client's documents, 'template' copies a saved template.
+  const [source, setSource] = useState<'upload' | 'vault' | 'template'>(
+    fromTemplate ? 'template' : 'vault',
+  );
   const [templateId, setTemplateId] = useState(fromTemplate ?? '');
   const [roles, setRoles] = useState<Record<string, RoleDraft>>({});
   const [roleErrors, setRoleErrors] = useState<Record<string, string>>({});
@@ -120,7 +125,14 @@ function StartForm({
   });
   const [title, setTitle] = useState('');
   const [clientId, setClientId] = useState(fromClient ?? '');
+  // FS-R33: pick one of the client's documents when starting from the vault.
+  const [documentId, setDocumentId] = useState(fromDocument ?? '');
   const [engagementId, setEngagementId] = useState(fromEngagement ?? '');
+  const clientDocuments = useQuery({
+    queryKey: ['documents', clientId, 'esign-start'],
+    queryFn: () => api.documents.list(clientId, { limit: 100 }),
+    enabled: !!clientId && source === 'vault',
+  });
   const [titleError, setTitleError] = useState<string>();
   const services = useQuery({
     queryKey: ['engagements', clientId],
@@ -140,9 +152,10 @@ function StartForm({
     let r = made;
     // From Documents' Request e-sign: the chosen file is the request's first document. If it
     // can't be added, the wizard still opens, where Add from Documents is one step.
-    if (fromDocument) {
+    const startingDocument = fromDocument || (source === 'vault' ? documentId : '');
+    if (startingDocument) {
       try {
-        await api.esign.addFromVault(r.id, { documentId: fromDocument });
+        await api.esign.addFromVault(r.id, { documentId: startingDocument });
         r = await api.esign.get(r.id);
       } catch {
         // The draft stands without it.
@@ -219,7 +232,7 @@ function StartForm({
     setRoleErrors({});
     create.reset();
     use.reset();
-    if (templateId) return fromTemplateSubmit();
+    if (source === 'template' && templateId) return fromTemplateSubmit();
     const parsed = CreateEsignRequestBody.safeParse({
       title,
       source: fromClient && clientId === fromClient ? 'CLIENT_RECORD' : 'TAB',
@@ -247,32 +260,69 @@ function StartForm({
             submit();
           }}
         >
-          <Select
-            label="Start from"
-            value={templateId}
-            onChange={(e) => {
-              setTemplateId(e.target.value);
-              setRoles({});
-              setRoleErrors({});
-              use.reset();
-            }}
-            options={[
-              { value: '', label: 'My own documents' },
-              ...(templates.data?.items ?? []).map((t) => ({
-                value: t.id,
-                label: `Template: ${t.name}`,
-              })),
-              // A template from the link that the list doesn't offer (yet) still shows.
-              ...(templateId && !templates.data?.items.some((t) => t.id === templateId)
-                ? [
-                    {
-                      value: templateId,
-                      label: `Template: ${template.data?.name ?? (template.isError ? 'not available' : 'loading…')}`,
-                    },
-                  ]
-                : []),
-            ]}
-          />
+          {/* FS-R33 / FS-D02: one entry with three explicit ways to start. */}
+          <fieldset className="flex flex-col gap-1">
+            <legend className="text-sm font-medium text-text">Start from</legend>
+            <div className="flex flex-wrap gap-4" data-testid="esign-start-options">
+              {(
+                [
+                  ['upload', 'Upload Document'],
+                  ['vault', 'Choose from Documents'],
+                  ['template', 'Use Template'],
+                ] as const
+              ).map(([value, label]) => (
+                <label key={value} className="inline-flex items-center gap-2 text-sm text-heading">
+                  <input
+                    type="radio"
+                    name="esign-start"
+                    value={value}
+                    checked={source === value}
+                    onChange={() => {
+                      setSource(value);
+                      if (value !== 'template') setTemplateId('');
+                      setRoles({});
+                      setRoleErrors({});
+                      use.reset();
+                    }}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {source === 'template' && (
+            <Select
+              label="Template"
+              value={templateId}
+              onChange={(e) => {
+                setTemplateId(e.target.value);
+                setRoles({});
+                setRoleErrors({});
+                use.reset();
+              }}
+              options={[
+                { value: '', label: 'Choose a template…' },
+                ...(templates.data?.items ?? []).map((t) => ({ value: t.id, label: t.name })),
+                ...(templateId && !templates.data?.items.some((t) => t.id === templateId)
+                  ? [{ value: templateId, label: template.data?.name ?? 'not available' }]
+                  : []),
+              ]}
+            />
+          )}
+          {source === 'vault' && clientId && (
+            <Select
+              label="Client document"
+              value={documentId}
+              onChange={(e) => setDocumentId(e.target.value)}
+              options={[
+                { value: '', label: clientDocuments.isPending ? 'Loading…' : 'Choose a document…' },
+                ...(clientDocuments.data?.items ?? []).map((d) => ({
+                  value: d.id,
+                  label: d.fileName,
+                })),
+              ]}
+            />
+          )}
           <Input
             label={templateId ? 'Document name (optional)' : 'Document name'}
             placeholder={template.data?.name}

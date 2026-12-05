@@ -78,6 +78,8 @@ export const NotificationTargetKind = z.enum([
   'advisory_plan',
   /** CP-3d: a general announcement the firm published (Communications): the portal only. */
   'announcement',
+  /** Firm Sign Review 3 (FS-R31): a completed signature request, firm site only. */
+  'esign_request',
 ]);
 export type NotificationTargetKind = z.infer<typeof NotificationTargetKind>;
 
@@ -268,6 +270,12 @@ export const NOTIFICATION_EVENTS = {
    * and, where the firm leaves it to them, the client's own choice.
    */
   'announcement.published': { category: 'ANNOUNCEMENTS', kind: 'announcement', to: 'client' },
+
+  // ----- Firm Sign Review 3 (FS-R31 / FS-N10) -----
+  /** The last required signature was submitted: one dismissible bell item to authorized staff,
+   *  held in the bell with the request name, client and timestamp. Never on a partial signature.
+   */
+  'esign.completed': { category: 'SERVICES', kind: 'esign_request', to: 'staff' },
 } as const satisfies Record<
   string,
   {

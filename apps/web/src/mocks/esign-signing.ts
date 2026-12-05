@@ -40,11 +40,14 @@ import {
   UseEsignTemplateBody,
   ESIGN_CODE_MINUTES,
   ESIGN_CODE_TRIES,
+  NotificationItem,
+  NOTIFICATION_EVENTS,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { copy, DAY, ESIGN_OFF, fail, iso, LETTER, MINUTE, SAMPLE_PDF_URL } from './esign-common';
 import { clientFixtures } from './clients';
 import { mockBusiness } from './me';
+import { pushFirmNotification } from './notifications';
 import { mockUploadTicket } from './upload-ticket';
 
 /**
@@ -342,6 +345,20 @@ export function createSigningMock(firmSlug: string): SigningClient {
       });
       if (missing) throw fail(409, 'REQUIRED_FIELDS_MISSING', 'Fill in every required field');
       s.step = 'DONE';
+      // FS-R31 / FS-N10: only the last required signature fires the bell item, held for staff.
+      // The request's own id and client are the record; no partial signature reaches here.
+      const event = NOTIFICATION_EVENTS['esign.completed'];
+      pushFirmNotification(
+        NotificationItem.parse({
+          id: `0199b6e0-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+          category: event.category,
+          title: 'Signature request completed',
+          body: `${signerState(s).title} was signed by ${signerState(s).signerName}.`,
+          target: { kind: event.kind, id: uuid(0xc0), clientId: null },
+          readAt: null,
+          createdAt: new Date().toISOString(),
+        }),
+      );
       return signerState(s);
     },
     decline: async (body = {}) => {

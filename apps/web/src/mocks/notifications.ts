@@ -71,6 +71,18 @@ const numbered = (side: 'staff' | 'client', fixtures: Fixture[]): NotificationIt
 let firmFixtures: readonly NotificationItem[] | undefined;
 
 /**
+ * Firm Sign Review 3 (FS-R31): bell items created at runtime when the last required signature is
+ * submitted. Held here so the bell shows them after a reload or when another page opens it. They
+ * are dismissed only by the member, through markRead.
+ */
+const firmRuntime: NotificationItem[] = [];
+
+/** Add a bell item to the firm's notifications; used when a signature request completes. */
+export function pushFirmNotification(item: NotificationItem): void {
+  firmRuntime.unshift(copy(item));
+}
+
+/**
  * The signed-in member's notifications at the firm, newest first: three unread. All are about
  * client 1 (assigned to Sam Staff), so they fit every role.
  */
@@ -386,7 +398,7 @@ function createMock(
  */
 export function createNotificationsMock(): NotificationsClient {
   return createMock(() => ({
-    items: [...notificationFixtures()],
+    items: [...firmRuntime, ...notificationFixtures()],
     preferences: preferences(['EMAIL'], {}, 'staff'),
   }));
 }

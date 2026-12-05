@@ -93,6 +93,26 @@ export function DocumentList({
       </Button>
     ),
   };
+  // FS-011 / FS-R32: start a signature request from a file in the client's cabinet. Only a
+  // clean file can go into a request; the link carries this client and this document.
+  const signColumn: Column<FirmDocument> = {
+    id: 'sign',
+    className: 'w-24 lg:w-32',
+    label: 'Firm Sign',
+    cell: (row) =>
+      row.scanStatus === 'CLEAN' ? (
+        <OriginLink
+          href={`/firm-sign/new?clientId=${encodeURIComponent(row.clientId)}&documentId=${encodeURIComponent(row.id)}`}
+          className="inline-flex min-h-9 w-full items-center justify-center rounded-control border border-border bg-surface px-1 text-xs font-medium text-action hover:bg-canvas whitespace-nowrap"
+          data-testid="document-request-signature"
+          aria-label={`Request signature for ${row.fileName}`}
+        >
+          Request signature
+        </OriginLink>
+      ) : (
+        <span className="text-xs text-muted">—</span>
+      ),
+  };
   return (
     <div className="min-w-0 max-w-full space-y-4" data-testid="client-documents-list">
       {download.error ? (
@@ -120,6 +140,16 @@ export function DocumentList({
             <p className="text-sm text-muted">
               Date: <time dateTime={row.createdAt}>{dateText(row.createdAt)}</time>
             </p>
+            {row.scanStatus === 'CLEAN' && (
+              <OriginLink
+                href={`/firm-sign/new?clientId=${encodeURIComponent(row.clientId)}&documentId=${encodeURIComponent(row.id)}`}
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-control border border-border bg-surface px-3 text-sm font-medium text-action hover:bg-canvas"
+                data-testid="document-request-signature"
+                aria-label={`Request signature for ${row.fileName}`}
+              >
+                Request signature
+              </OriginLink>
+            )}
             <Button
               variant="secondary"
               className="w-full"
@@ -140,7 +170,7 @@ export function DocumentList({
         >
           <Table
             rows={rows}
-            columns={[...columns, actions]}
+            columns={[...columns, signColumn, actions]}
             rowKey={(row) => row.id}
             caption="Client documents"
             showPagination={false}

@@ -81,13 +81,33 @@ export function RequestsTable({
   detailed = false,
   compact = false,
 }: RequestsTableProps) {
-  const [filters, setFilters] = useState<RequestsFilters>({
+  // FS-R34 / FS-D03: keep the list's own filters when opening a request and coming back.
+  const storageKey = detailed ? 'firmivra-esign-request-filters' : null;
+  const saved = (): Partial<RequestsFilters> => {
+    if (!storageKey || typeof window === 'undefined') return {};
+    try {
+      const raw = sessionStorage.getItem(storageKey);
+      return raw ? (JSON.parse(raw) as Partial<RequestsFilters>) : {};
+    } catch {
+      return {};
+    }
+  };
+  const [filters, setFilters] = useState<RequestsFilters>(() => ({
     q: '',
     status: '',
     clientId: '',
     range: '30',
     ...initial,
-  });
+    ...saved(),
+  }));
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(filters));
+    } catch {
+      // Storage can be disabled; the list still works for this visit.
+    }
+  }, [filters, storageKey]);
   // The cursors of the pages before this one, for Previous. Any new filter starts at page 1.
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const cursor = cursors.at(-1);
@@ -97,7 +117,9 @@ export function RequestsTable({
     setCursors([undefined]);
   }
   // Typing waits a moment before it searches.
-  const [q, setQ] = useState(filters.q);
+  // FS-R34: q starts from the restored filters, so the visible box keeps its search after a
+  // return from a request's detail page. No effect needed: the value is already in state.
+  const [q, setQ] = useState(() => filters.q);
   useEffect(() => {
     const timer = setTimeout(() => {
       setFilters((f) => (f.q === q ? f : { ...f, q }));
