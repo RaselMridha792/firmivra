@@ -141,23 +141,6 @@ export const PayrollOverview = z.object({
     /** Clients in Action Required or Past Due, plus runs that need attention. */
     needAttention: PayrollKpi,
   }),
-  /**
-   * Needs Attention (Review 3): the firm's prioritized action view. One row per client or run
-   * that needs work, with its next action, who owns it, its cutoff and pay date. Sorted by cutoff.
-   */
-  attentionItems: z.array(
-    z.object({
-      id: z.string(),
-      clientName: z.string(),
-      clientId: z.uuid(),
-      nextAction: z.string(),
-      responsible: z.string().nullable(),
-      cutoff: CalendarDate.nullable(),
-      cutoffSource: z.enum(['FIRM', 'PROVIDER']),
-      payDate: CalendarDate.nullable(),
-      runId: z.uuid().nullable(),
-    }),
-  ),
   /** Every status but Archived, zero counts included, so the donut always has its legend. */
   statusBreakdown: z.object({
     total: z.number().int(),
