@@ -1455,6 +1455,7 @@ describe('connection health, one state for the label, the checks and the advice 
       statusReason?: string;
       lastCheckAt?: Date;
       disconnectedAt?: Date;
+      syncEveryMinutes?: number;
     },
     runs: { status: 'SUCCEEDED' | 'FAILED'; at: Date }[] = [],
   ) =>
@@ -1549,6 +1550,33 @@ describe('connection health, one state for the label, the checks and the advice 
     expect(healthy.checks.every((c) => c.state === 'OK')).toBe(true);
     expect(healthy.suggestions).toEqual([]);
   });
+
+  it('Review 3 (R01): an old successful sync is stale, never "Data syncing as expected"', async () => {
+    const now = Date.now();
+    const old = await health(
+      await make('quickbooks', { lastCheckAt: new Date(now - 60_000) }, [
+        { status: 'SUCCEEDED', at: new Date(now - 30 * DAY_MS) },
+      ]),
+    );
+    expect([old.state, old.ok]).toEqual(['STALE', false]);
+    const sync = checkOf(old, 'DATA_SYNC');
+    expect(sync.state).toBe('UNKNOWN');
+    expect(sync.label).toMatch(
+      /^Sync data is stale: the last successful sync was \d{4}-\d{2}-\d{2}$/,
+    );
+    expect(old.summary).toMatch(/^No recent sync/);
+    expect(old.suggestions[0]).toMatch(/Sync Now/);
+    // The last success stays apart from the last attempt.
+    expect(old.lastSuccessAt).not.toBeNull();
+    // Synced hourly: two days without a success is stale too.
+    const hourly = await health(
+      await make('calendly', { lastCheckAt: new Date(now - 60_000), syncEveryMinutes: 60 }, [
+        { status: 'SUCCEEDED', at: new Date(now - 2 * DAY_MS) },
+      ]),
+    );
+    expect(hourly.state).toBe('STALE');
+    expect(checkOf(hourly, 'DATA_SYNC').state).toBe('UNKNOWN');
+  });
 });
 
 describe('one environment at a time (Integrations Review Two I-R2-02)', () => {
@@ -1594,5 +1622,42 @@ describe('one environment at a time (Integrations Review Two I-R2-02)', () => {
       ),
     ) as Market;
     expect(card(sandbox).status).toBe('CONNECTED');
+  });
+});
+
+describe('Integrations Review 3 (R02): connected is not "actively syncing" without a sync', () => {
+  it('counts a connection as syncing only once a sync has finished', async () => {
+    type Summary = { connected: number; activelySyncing: number; paused: number };
+    const summary = async () =>
+      (
+        ok(await call('get', '/integrations', people.ownerB, undefined, 'b')) as {
+          summary: Summary;
+        }
+      ).summary;
+    const before = await summary();
+    const id = await inFirm(
+      'b',
+      async (tx) =>
+        (
+          await tx.integrationConnection.create({
+            data: {
+              businessId: firms.b,
+              provider: 'zoom',
+              environment: 'LIVE',
+              entities: ['contacts'],
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+    const fresh = await summary();
+    expect(fresh.connected).toBe(before.connected + 1);
+    expect(fresh.activelySyncing).toBe(before.activelySyncing);
+    await inFirm('b', (tx) =>
+      tx.integrationConnection.update({ where: { id }, data: { lastSyncAt: new Date() } }),
+    );
+    const synced = await summary();
+    expect(synced.activelySyncing).toBe(before.activelySyncing + 1);
+    expect(synced.activelySyncing).toBeLessThanOrEqual(synced.connected);
   });
 });

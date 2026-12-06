@@ -144,6 +144,8 @@ export function integrationOverviewFixture(
   return IntegrationsOverview.parse({
     summary: {
       connected,
+      // R02: every mock connection has a finished sync (lastSyncAt).
+      activelySyncing: connected,
       needsAttention: attention,
       available: scoped.filter((card) => card.status === 'AVAILABLE' && !card.provider.comingSoon)
         .length,

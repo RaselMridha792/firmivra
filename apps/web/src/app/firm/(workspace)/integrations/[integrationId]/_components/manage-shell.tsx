@@ -142,7 +142,14 @@ export function ManageHeader({
               ) : (
                 <Badge tone="neutral">Unavailable</Badge>
               )}
-              {detail?.environment === 'TEST' ? <Badge tone="warning">Test mode</Badge> : null}
+              {/* R04: Live or Test, always. */}
+              {detail ? (
+                detail.environment === 'TEST' ? (
+                  <Badge tone="warning">Test mode</Badge>
+                ) : (
+                  <Badge tone="success">Live mode</Badge>
+                )
+              ) : null}
             </div>
             <p className="mt-1 text-lg text-heading">
               {detail?.provider.summary ?? 'Connection details could not be loaded.'}
@@ -298,10 +305,20 @@ export function ManageTabsNav({
   );
 }
 
-export function Breadcrumb({ name }: { name: string | undefined }) {
+export function Breadcrumb({
+  name,
+  environment,
+}: {
+  name: string | undefined;
+  environment?: string | undefined;
+}) {
   return (
     <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
-      <Link href="/integrations" className="text-link">
+      {/* Integrations Review 3 (R04): back to the environment this connection is in. */}
+      <Link
+        href={environment === 'TEST' ? '/integrations?environment=TEST' : '/integrations'}
+        className="text-link"
+      >
         Integrations
       </Link>
       <ArrowRight aria-hidden className="size-4 text-muted" />
@@ -360,7 +377,7 @@ export function ManageShell({
   const detail = query.data ?? null;
   return (
     <div data-testid={testId} className="flex min-w-0 flex-col gap-4">
-      <Breadcrumb name={detail?.provider.name} />
+      <Breadcrumb name={detail?.provider.name} environment={detail?.environment} />
       {query.isError ? (
         <Notice
           tone="error"
