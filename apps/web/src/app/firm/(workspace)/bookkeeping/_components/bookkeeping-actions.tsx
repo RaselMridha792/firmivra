@@ -49,9 +49,18 @@ export { type Notice, useAct } from './use-act';
 type Row = Pick<BookkeepingClientRow, 'id' | 'engagementId' | 'status' | 'paused' | 'software'> & {
   client: { id: string; displayName: string };
   assignedTo?: BookkeepingClientRow['assignedTo'];
+  archived?: boolean;
 };
 type DialogName =
-  'status' | 'assign' | 'pause' | 'archive' | 'connection' | 'log' | 'sync' | 'complete';
+  | 'status'
+  | 'assign'
+  | 'pause'
+  | 'archive'
+  | 'restore'
+  | 'connection'
+  | 'log'
+  | 'sync'
+  | 'complete';
 
 function Shell({
   title,
@@ -577,12 +586,19 @@ export function ClientMenu({
           icon: CurrencyCircleDollar,
           onSelect: () => setServiceBilling('billing'),
         },
-        {
-          label: 'Archive Bookkeeping Client',
-          icon: Archive,
-          danger: true,
-          onSelect: () => setDialog('archive'),
-        },
+        // Review 3 (L02): Archive and Restore are mutually exclusive; only Owner can do either.
+        row.archived
+          ? {
+              label: 'Restore Bookkeeping Client',
+              icon: Play,
+              onSelect: () => setDialog('restore'),
+            }
+          : {
+              label: 'Archive Bookkeeping Client',
+              icon: Archive,
+              danger: true,
+              onSelect: () => setDialog('archive'),
+            },
       ]
     : [];
   const close = () => setDialog(undefined);
@@ -657,6 +673,18 @@ export function ClientMenu({
           required={false}
           work={(reason) => api.bookkeeping.archive(row.id, reason ? { reason } : {})}
           done="Archived."
+          onClose={close}
+          onNotice={onNotice}
+        />
+      ) : null}
+      {dialog === 'restore' ? (
+        <ReasonDialog
+          title="Restore Bookkeeping Client"
+          confirm="Restore"
+          row={row}
+          required={false}
+          work={() => api.bookkeeping.restore(row.id)}
+          done="Restored."
           onClose={close}
           onNotice={onNotice}
         />

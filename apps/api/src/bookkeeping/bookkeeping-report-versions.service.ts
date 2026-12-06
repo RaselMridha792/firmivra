@@ -10,7 +10,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { memberNames } from '../workspaces/common.js';
 import { type BookkeepingActor, reachEngagement } from './bookkeeping.mappers.js';
-import { csvCell, errors, inFirm, isoDay } from './bookkeeping.shared.js';
+import { csvCell, errors, inFirm, isoDay, REPORT_NAMES } from './bookkeeping.shared.js';
 import {
   type CsvContext,
   type EnteredFigures,
@@ -19,6 +19,7 @@ import {
   type FigureLine,
   type FigureReportType,
   figuresCsv,
+  totalLabel,
   reportFigures,
 } from './report-figures.js';
 import { type FigureContext, statementsMissing } from './report-figures-more.js';
@@ -28,6 +29,7 @@ import {
   summaryFigures,
   summaryRange,
 } from './report-figures-summary.js';
+import { toPdf, toXlsx } from '../reports/report-formats.js';
 
 /**
  * BK-RPT (Octavia's Oct 25 Bookkeeping review): a report's figures from the client's ledger,
@@ -378,6 +380,57 @@ export class BookkeepingReportVersionsService {
     });
   }
 
+  /**
+   * Review 3 (RP01, RP03): one version with what its files say about it: whose figures, for
+   * when (a Balance Sheet as of its period's end, the others for the period), on what basis and
+   * from which source. CSV, XLSX and PDF all use this, so they never disagree.
+   */
+  private async versionFor(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    version: number,
+  ) {
+    return inFirm(this.database, businessId, async (tx) => {
+      const r = await this.report(tx, businessId, actor, id);
+      const row = await tx.bookkeepingReportVersion.findFirst({
+        where: { businessId, reportId: r.id, version },
+        select: { summary: true, generatedAt: true },
+      });
+      if (!row) throw errors.notFound();
+      const figures = row.summary as unknown as BookkeepingReportFigures;
+      const asOf = r.reportType === 'BALANCE_SHEET';
+      const context: CsvContext = {
+        client: r.engagement.client.displayName,
+        period: r.period
+          ? asOf
+            ? `As of ${isoDay(r.period.periodEnd)}`
+            : `${isoDay(r.period.periodStart)} to ${isoDay(r.period.periodEnd)}`
+          : (r.periodLabel ?? 'Not set'),
+        // The stored figures are cash basis (BookkeepingReportFigures.basis); a report set to
+        // accrual says its figures are still cash, never an accrual it does not compute.
+        basis:
+          r.basis === 'ACCRUAL'
+            ? 'Cash (accrual was chosen; Firmivra figures are cash basis)'
+            : 'Cash',
+        source:
+          (figures as { source?: string }).source === 'MANUAL'
+            ? 'Income and expenses entered in Firmivra for the period (not the ledger)'
+            : "This client's Firmivra ledger (synced or entered transactions)",
+      };
+      return {
+        figures,
+        context,
+        title: `${r.engagement.client.displayName} - ${REPORT_NAMES[r.reportType]}`,
+        range: {
+          from: r.period ? isoDay(r.period.periodStart) : '',
+          to: r.period ? isoDay(r.period.periodEnd) : '',
+        },
+        generatedAt: row.generatedAt,
+      };
+    });
+  }
+
   /** One version as CSV (its stored figures: a version never changes). */
   async versionCsv(
     businessId: string,
@@ -385,34 +438,133 @@ export class BookkeepingReportVersionsService {
     id: string,
     version: number,
   ): Promise<string> {
-    let context: CsvContext | undefined;
-    const v = await inFirm(this.database, businessId, async (tx) => {
-      const r = await this.report(tx, businessId, actor, id);
-      // Review 2 (RP03): the file says whose figures they are, for when, on what basis, and where
-      // they come from.
-      context = {
-        client: r.engagement.client.displayName,
-        period: r.period
-          ? `${isoDay(r.period.periodStart)} to ${isoDay(r.period.periodEnd)}`
-          : (r.periodLabel ?? 'Not set'),
-        basis: 'Cash',
-        source: "This client's Firmivra ledger (synced or entered transactions)",
-      };
-      const row = await tx.bookkeepingReportVersion.findFirst({
-        where: { businessId, reportId: r.id, version },
-        select: { summary: true },
-      });
-      if (!row) throw errors.notFound();
-      // Review 2 (RP03): a P&L made from entered figures says so.
-      if ((row.summary as { source?: string } | null)?.source === 'MANUAL')
-        context.source = 'Income and expenses entered in Firmivra for the period (not the ledger)';
-      return row;
-    });
+    const v = await this.versionFor(businessId, actor, id, version);
     await this.audit.log(
       'bookkeeping.report.downloaded',
       { type: 'bookkeeping_report', id },
       { version },
     );
-    return figuresCsv(v.summary as unknown as BookkeepingReportFigures, (c) => csvCell(c), context);
+    return figuresCsv(v.figures, (c) => csvCell(c), v.context);
   }
+
+  /**
+   * Review 3 (RP02): one version as an Excel workbook (a real .xlsx, the Reports writer): the same
+   * lines as the CSV, money in dollars.
+   */
+  async versionXlsx(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    version: number,
+  ): Promise<Buffer> {
+    const v = await this.versionFor(businessId, actor, id, version);
+    await this.audit.log(
+      'bookkeeping.report.downloaded',
+      { type: 'bookkeeping_report', id },
+      { version, format: 'XLSX' },
+    );
+    return toXlsx(figuresTable(v.figures, v.context), v.title);
+  }
+
+  /** Review 3 (RP02): one version as a PDF (the Reports writer): the same lines as the CSV. */
+  async versionPdf(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    version: number,
+  ): Promise<Buffer> {
+    const v = await this.versionFor(businessId, actor, id, version);
+    await this.audit.log(
+      'bookkeeping.report.downloaded',
+      { type: 'bookkeeping_report', id },
+      { version, format: 'PDF' },
+    );
+    return toPdf(figuresTable(v.figures, v.context), {
+      title: v.title,
+      range: {
+        from: v.range.from,
+        to: v.range.to,
+        timezone: 'firm time',
+        label: v.context.period,
+      },
+      kpis: [],
+      generatedAt: v.generatedAt,
+    });
+  }
+}
+
+const FIGURE_COLUMNS = [
+  { key: 'section', label: 'Section', type: 'TEXT' },
+  { key: 'line', label: 'Line', type: 'TEXT' },
+  { key: 'debit', label: 'Debit', type: 'MONEY' },
+  { key: 'credit', label: 'Credit', type: 'MONEY' },
+  { key: 'amount', label: 'Amount', type: 'MONEY' },
+  { key: 'count', label: 'Count', type: 'NUMBER' },
+] as const;
+
+/**
+ * Review 3 (RP02): a version's figures as a table for the XLSX and PDF writers, line for line as
+ * figuresCsv: the context first, then each section's lines, the totals and the notes. Money stays
+ * in cents (the writers show dollars); a period with nothing recorded has no totals, not zeros.
+ */
+export function figuresTable(
+  f: BookkeepingReportFigures,
+  context: CsvContext,
+): Parameters<typeof toXlsx>[0] {
+  const empty =
+    f.lineCount === 0 && f.type !== 'BOOKKEEPING_STATUS' && f.type !== 'MISSING_DOCUMENTS';
+  const row = (
+    cells: Partial<Record<(typeof FIGURE_COLUMNS)[number]['key'], string | number>>,
+  ) => ({
+    cells: {
+      section: null,
+      line: null,
+      debit: null,
+      credit: null,
+      amount: null,
+      count: null,
+      ...cells,
+    },
+    links: [],
+  });
+  const all = [
+    row({ section: 'Client', line: context.client }),
+    row({ section: 'Period', line: context.period }),
+    row({ section: 'Basis', line: context.basis }),
+    row({ section: 'Source', line: context.source }),
+    row({
+      section: 'Data',
+      line: empty
+        ? 'Nothing is recorded for this period, so there are no totals (not verified zeros).'
+        : `${f.lineCount} recorded lines`,
+    }),
+    ...f.sections.flatMap((s) =>
+      s.rows.map((r) =>
+        row({
+          section: s.title,
+          line: r.label,
+          ...(r.debitCents !== undefined ? { debit: r.debitCents } : {}),
+          ...(r.creditCents !== undefined ? { credit: r.creditCents } : {}),
+          ...(r.amountCents !== undefined ? { amount: r.amountCents } : {}),
+          ...(r.count !== undefined ? { count: r.count } : {}),
+        }),
+      ),
+    ),
+    ...(empty
+      ? []
+      : Object.entries(f.totals).map(([k, v]) =>
+          row({
+            section: 'Total',
+            line: totalLabel(k),
+            ...(k.endsWith('Count') ? { count: v } : { amount: v }),
+          }),
+        )),
+    ...(f.basisNote ? [row({ section: 'Note', line: f.basisNote })] : []),
+    ...(f.notes ?? []).map((n) => row({ section: 'Note', line: n })),
+  ];
+  return {
+    columns: FIGURE_COLUMNS.map((c) => ({ ...c, locked: false, sortable: false })),
+    all,
+    totals: null,
+  };
 }

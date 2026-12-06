@@ -342,7 +342,11 @@ export type BookkeepingClientTab = z.infer<typeof BookkeepingClientTab>;
 
 export const BookkeepingClientSort = z.enum(['clientName', 'plan', 'status', 'nextReportDueOn']);
 
-/** GET /business/bookkeeping/clients (and /clients/export without the paging). Archived clients are left out. */
+/**
+ * GET /business/bookkeeping/clients (and /clients/export without the paging). Archived clients are
+ * left out, unless `archived=true` (Review 3, L02: Owner and Admin find an archived client to
+ * restore), which lists only the archived ones.
+ */
 export const BookkeepingClientsQuery = z.strictObject({
   tab: BookkeepingClientTab.optional().default('ALL'),
   /** On top of the tab; a tab and a different status together find nothing. */
@@ -355,6 +359,7 @@ export const BookkeepingClientsQuery = z.strictObject({
   software: z.union([BookkeepingProviderKey, z.literal('NOT_CONNECTED')]).optional(),
   assignedUserId: z.uuid().optional(),
   paused: z.enum(['true', 'false']).optional(),
+  archived: z.enum(['true', 'false']).optional(),
   reportDueFrom: CalendarDate.optional(),
   reportDueTo: CalendarDate.optional(),
   sort: BookkeepingClientSort.optional().default('clientName'),

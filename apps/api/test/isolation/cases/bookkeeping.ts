@@ -388,6 +388,8 @@ export const cases: CaseModule['cases'] = {
   // Not paused: found, then refused with a 409.
   [`POST ${BASE}/clients/:id/resume`]: { params: client, expect: 409 },
   [`POST ${BASE}/clients/:id/archive`]: { params: client },
+  // Not archived: found, then refused with a 409.
+  [`POST ${BASE}/clients/:id/restore`]: { params: client, expect: 409 },
   [`POST ${BASE}/clients/:id/assign`]: { params: client, bodyIds: { assignedUserId: 'adminUser' } },
   // Nothing connected: found, then refused with a 409.
   [`POST ${BASE}/clients/:id/sync`]: { params: client, expect: 409 },
@@ -493,6 +495,8 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/reports/:id/generate`]: { params: reportId, body: {}, expect: 409 },
   [`GET ${BASE}/reports/:id/versions`]: { params: reportId },
   [`GET ${BASE}/reports/:id/versions/:version/csv`]: { params: reportId, expect: 404 },
+  [`GET ${BASE}/reports/:id/versions/:version/xlsx`]: { params: reportId, expect: 404 },
+  [`GET ${BASE}/reports/:id/versions/:version/pdf`]: { params: reportId, expect: 404 },
   [`PATCH ${BASE}/reports/:id`]: { params: reportId, body: { basis: 'CASH' } },
   [`POST ${BASE}/reports/:id/start`]: { params: reportId },
   [`POST ${BASE}/reports/:id/submit-review`]: { params: { id: 'bookkeepingReportStarted' } },

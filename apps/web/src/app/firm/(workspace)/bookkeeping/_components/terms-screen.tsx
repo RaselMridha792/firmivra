@@ -40,12 +40,14 @@ import {
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { OriginLink } from '../../../../../components/origin-link';
 import { CatalogPlanSelect } from '../../../../../components/catalog-plan-select';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
 import { useFirmDocumentMaxBytes } from '../../../../../lib/document-limit';
 import { uploadFile } from '../../../../../lib/upload';
@@ -73,6 +75,7 @@ import {
   TERMS_TABS,
   type TermsTab,
 } from './terms-parts';
+import { LongText } from './long-text';
 
 const KEY = (id: string) => [...BK_KEY, 'terms', id];
 const managerRole = (role: string | undefined) => role === 'OWNER' || role === 'ADMIN';
@@ -125,6 +128,13 @@ function Section({
  */
 export function TermsScreen({ id, initialTab }: { id: string; initialTab: TermsTab }) {
   const [tab, setTab] = useState<TermsTab>(initialTab);
+  // Review 3 (N08): the breadcrumb goes back where staff came from: the client's workspace on the
+  // tab they left (Transactions…), or the Bookkeeping list with its filters; else the defaults.
+  const origin = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
+  const originPath = origin?.split(/[?#]/)[0];
+  const workspaceHref =
+    origin && originPath === `/bookkeeping/clients/${id}` ? origin : `/bookkeeping/clients/${id}`;
+  const listHref = origin && originPath === '/bookkeeping' ? origin : '/bookkeeping';
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice: Notice = (text, tone = 'success') => setMessage({ text, tone });
   const { role } = useFirm();
@@ -166,11 +176,13 @@ export function TermsScreen({ id, initialTab }: { id: string; initialTab: TermsT
         <span aria-hidden className="text-muted">
           ›
         </span>
-        <Link href="/bookkeeping">Clients</Link>
+        <Link href={listHref}>Clients</Link>
         <span aria-hidden className="text-muted">
           ›
         </span>
-        <Link href={`/bookkeeping/clients/${id}`}>{w?.client.displayName ?? 'Client'}</Link>
+        <Link href={workspaceHref} data-testid="terms-crumb-client">
+          {w?.client.displayName ?? 'Client'}
+        </Link>
         <span aria-hidden className="text-muted">
           ›
         </span>
@@ -773,9 +785,10 @@ function TermsTabView({
               onChange={(e) => setF({ ...f, internalNotes: e.target.value || null })}
             />
           ) : (
-            <p className="text-sm whitespace-pre-wrap text-text">
-              {t.internalNotes ?? 'No notes on this version.'}
-            </p>
+            <LongText
+              text={t.internalNotes ?? 'No notes on this version.'}
+              className="text-sm whitespace-pre-wrap text-text"
+            />
           )}
         </Section>
       </aside>

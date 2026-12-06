@@ -1,6 +1,7 @@
 import type { BookkeepingKpi, BookkeepingStatus } from '@firmivra/types';
 import { Badge, type KpiTrend } from '@firmivra/ui';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
+import { dayIn, reportDueLabel } from './report-due';
 
 /** Every query of the Bookkeeping module starts here: a change in one view refreshes the others. */
 export const BK_KEY = ['bookkeeping'] as const;
@@ -215,3 +216,24 @@ export const quiet = 'rounded-lg bg-canvas p-4 text-center text-sm text-muted';
 export const card = 'min-w-0 rounded-xl bg-surface p-4 shadow-md';
 export const linkBtn =
   'inline-flex items-center gap-1 whitespace-nowrap text-sm font-medium text-link';
+
+/**
+ * Bookkeeping Review 3 (report due status): the next report's due day, with "Due Today" (amber) on
+ * the day and "Overdue" (red) once it has passed, in the firm's time zone. No label until the time
+ * zone is known, so a label never shows for the wrong day.
+ */
+export function ReportDue({ dueOn }: { dueOn: string | null }) {
+  const timeZone = useFirmTimeZone();
+  if (!dueOn) return <>—</>;
+  const label = timeZone ? reportDueLabel(dueOn, dayIn(timeZone)) : null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {dayText(dueOn)}
+      {label ? (
+        <span data-testid="report-due-label">
+          <Badge tone={label.tone}>{label.text}</Badge>
+        </span>
+      ) : null}
+    </span>
+  );
+}

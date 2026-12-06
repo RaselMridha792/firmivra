@@ -41,6 +41,7 @@ import {
   primary,
   quiet,
   subtle,
+  ReportDue,
 } from './bookkeeping-shared';
 import { PeriodsTab, ReportsTab, SettingsTab } from './workspace-tabs';
 import { OriginLink } from '../../../../../components/origin-link';
@@ -155,6 +156,7 @@ export function ClientWorkspace({ id }: { id: string }) {
     software: sw ? { key: sw.provider, label: sw.label, status: sw.status } : null,
     client: { id: w.client.id, displayName: w.client.displayName },
     assignedTo: w.assignedTo,
+    archived: w.archived,
   };
 
   const accountCols: Column<BookkeepingClientWorkspace['accounts'][number]>[] = [
@@ -249,7 +251,7 @@ export function ClientWorkspace({ id }: { id: string }) {
               <span className="block text-muted">Next Report Due</span>
               <span className="flex items-center gap-1 font-semibold text-heading">
                 <CalendarBlank aria-hidden weight="fill" className="size-4 text-action" />{' '}
-                {w.nextReportDueOn ? dayText(w.nextReportDueOn) : '—'}
+                <ReportDue dueOn={w.nextReportDueOn} />
               </span>
             </div>
             <RequestDocumentsButton className={primary} />
@@ -261,6 +263,18 @@ export function ClientWorkspace({ id }: { id: string }) {
             tone={message.tone}
             onDismiss={() => setMessage(undefined)}
           />
+        ) : null}
+        {w.archived ? (
+          // Review 3 (L02): an archived client says so; Owner and Admin restore it from Client
+          // Actions, which keeps its Terms and history.
+          <p
+            role="status"
+            data-testid="bk-archived"
+            className="rounded-lg bg-warning-soft px-4 py-3 text-sm text-warning"
+          >
+            This bookkeeping client is archived. Its Terms and history are kept; restore it from
+            Client Actions to work on it again.
+          </p>
         ) : null}
 
         <div
@@ -329,7 +343,8 @@ export function ClientWorkspace({ id }: { id: string }) {
                     </p>
                     <button
                       type="button"
-                      className={`${outlined} min-h-9 w-fit`}
+                      disabled={swState?.label === 'Not authorized'}
+                      className={`${outlined} min-h-9 w-fit ${swState?.label === 'Not authorized' ? 'text-muted pointer-events-none' : ''}`}
                       onClick={() => void act(() => api.bookkeeping.sync(w.id), 'Sync requested.')}
                     >
                       <ArrowsClockwise aria-hidden weight="bold" className="size-4" /> Sync Now
