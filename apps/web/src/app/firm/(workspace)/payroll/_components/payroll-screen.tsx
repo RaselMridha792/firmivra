@@ -136,11 +136,17 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const [search, setSearch] = useState(initial.q);
   const [page, setPage] = useState(pageOf(initial.page));
   const [sort, setSort] = useState<Pick<PayrollClientsQuery, 'sort' | 'direction'>>({
-    // Review 3: the Upcoming view starts by soonest pay date, like the card below it.
-    sort:
-      PayrollClientsQuery.shape.sort.safeParse(initial.sort).data ??
-      (initial.tab === 'UPCOMING' ? 'nextPayrollOn' : 'clientName'),
-    direction: PayrollClientsQuery.shape.direction.safeParse(initial.dir).data ?? 'asc',
+    // Review 3: the Upcoming view starts by soonest pay date, like the card below it. readListQuery
+    // fills in the default 'clientName' even when the address has no sort, so use whether the
+    // parameter is really present: a direct load of ?tab=UPCOMING must still be date-ascending.
+    sort: params.has('sort')
+      ? (PayrollClientsQuery.shape.sort.safeParse(initial.sort).data ?? 'clientName')
+      : initial.tab === 'UPCOMING'
+        ? 'nextPayrollOn'
+        : 'clientName',
+    direction: params.has('dir')
+      ? (PayrollClientsQuery.shape.direction.safeParse(initial.dir).data ?? 'asc')
+      : 'asc',
   });
   // SH8: a Payroll Status row filters the same list: a view tab, or On Hold through the status
   // filter; the period stays.
