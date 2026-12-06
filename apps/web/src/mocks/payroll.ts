@@ -578,7 +578,12 @@ export function createPayrollMock({
           .map((c) => ({ c, s: schedule(c) }))
           .filter(
             (x): x is { c: Rec; s: { on: string; source: 'provider' | 'schedule' } } =>
-              x.s.on !== null,
+              // Review 3: only future payroll dates, on the same rule as the Upcoming tab.
+              // A past-due run's pay date is still in the past, so Jordan Services and any
+              // other past-due record must not appear in the upcoming card or list.
+              x.s.on !== null &&
+              daysBetween(today(), x.s.on) >= 0 &&
+              daysBetween(today(), x.s.on) <= 14,
           )
           .sort((a, b) => a.s.on.localeCompare(b.s.on))
           .slice(0, 5);
