@@ -153,9 +153,11 @@ const signerFields = (): SignerField[] => {
     ...extra,
   });
   return [
-    f(1, 'INITIALS', 0, 0.9),
+    // FS-N07: job title, the acknowledgment checkbox and initials have their own rows, far
+    // enough apart that a neighbouring box never covers another on a phone or a desktop.
+    f(1, 'INITIALS', 0, 0.82),
     f(2, 'TEXT', 0, 0.5, { label: 'Your job title' }),
-    f(3, 'CHECKBOX', 0, 0.6, { label: 'I have read the engagement terms' }),
+    f(3, 'CHECKBOX', 0, 0.64, { label: 'I have read the engagement terms' }),
     f(4, 'PRINTED_NAME', 1, 0.7, { value: 'Jamie Sample' }),
     f(5, 'SIGNATURE', 1, 0.78),
     f(6, 'DATE_SIGNED', 1, 0.86),
