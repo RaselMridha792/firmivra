@@ -1,0 +1,84 @@
+// Octavia's Integrations Review 3 (issue #68): R02 the Connected card says how many tools a
+// finished sync shows are syncing; R04 every connection says Live or Test and the breadcrumb goes
+// back to that environment; R12 Disconnect says what stops and what stays. Mock mode, as an
+// Owner. Synthetic data only.
+import { expect, test, type Page } from '@playwright/test';
+import { IntegrationEnvironment, IntegrationTab } from '@firmivra/types';
+import { integrationOverviewFixture } from '../../src/mocks/integrations';
+import {
+  integrationManageFixture,
+  MANAGE_INTEGRATION_ID,
+} from '../../src/mocks/integrations-manage';
+
+const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+const app = `http://app.localhost:${port}`;
+
+async function mockConnection(page: Page, environment: 'LIVE' | 'TEST' = 'LIVE') {
+  await page.route(
+    `**/api/v1/business/integrations/connections/${MANAGE_INTEGRATION_ID}**`,
+    (route) => route.fulfill({ json: { ...integrationManageFixture(), environment } }),
+  );
+}
+
+/** The overview API, served by route as the other Integrations specs do. */
+async function mockOverview(page: Page) {
+  await page.route('**/api/v1/business/integrations**', (route) => {
+    const u = new URL(route.request().url());
+    const result = integrationOverviewFixture({
+      tab: IntegrationTab.parse(u.searchParams.get('tab') ?? 'all'),
+      environment: IntegrationEnvironment.parse(u.searchParams.get('environment') ?? 'LIVE'),
+      search: '',
+    });
+    if (u.pathname.endsWith('/activity'))
+      return route.fulfill({
+        json: { items: result.recent, page: 1, pageSize: 25, total: result.recent.length },
+      });
+    return route.fulfill({ json: result });
+  });
+}
+
+test('R02 and R04: the Connected card says what syncs, and each connection says Live', async ({
+  page,
+}) => {
+  await mockOverview(page);
+  await page.goto(`${app}/integrations`);
+  const connected = page.getByRole('region', { name: 'Integration summary' });
+  await expect(connected).toContainText(/\d+ actively syncing|None has synced yet/, {
+    timeout: 60_000,
+  });
+  await expect(connected).not.toContainText('Tools actively syncing');
+  const cards = page.getByTestId('integration-card');
+  const live = cards.filter({ has: page.getByTestId('live-badge') });
+  await expect(live.first()).toBeVisible();
+  await expect(live.first().getByTestId('test-badge')).toHaveCount(0);
+});
+
+test('R04: a Test connection says Test mode, and its breadcrumb returns to Test', async ({
+  page,
+}) => {
+  await mockConnection(page, 'TEST');
+  await page.goto(`${app}/integrations/${MANAGE_INTEGRATION_ID}`);
+  await expect(page.getByText('Test mode')).toBeVisible({ timeout: 60_000 });
+  await expect(
+    page
+      .getByRole('navigation', { name: 'Breadcrumb' })
+      .getByRole('link', { name: 'Integrations' }),
+  ).toHaveAttribute('href', '/integrations?environment=TEST');
+});
+
+test('R04 and R12: a Live connection says Live mode; Disconnect says what stops and stays', async ({
+  page,
+}) => {
+  await mockConnection(page, 'LIVE');
+  await page.goto(`${app}/integrations/${MANAGE_INTEGRATION_ID}`);
+  await expect(page.getByText('Live mode')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByTestId('disconnect-stops')).toContainText(
+    'The automatic sync (every 60 minutes) and Sync Now stop.',
+  );
+  await expect(dialog.getByTestId('disconnect-stops')).toContainText('These objects stop syncing:');
+  await expect(dialog.getByTestId('disconnect-outcome')).toContainText('Records already imported');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+});

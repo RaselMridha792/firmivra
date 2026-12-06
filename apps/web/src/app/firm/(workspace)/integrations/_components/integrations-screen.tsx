@@ -135,6 +135,8 @@ export function IntegrationsScreen({
   // Status panels stay inside the complete frame; a failed request never replaces the page.
   const data = overview.isError || overview.isPending ? undefined : overview.data;
   const summary = data?.summary;
+  // Integrations Review 3 (R02): the Connected counter and tab count what the Connected tab lists.
+  const connectedShown = (summary?.connected ?? 0) + (summary?.paused ?? 0);
   const mappingConnection = data?.items.flatMap((item) => item.connections)[0];
   const mappingHref = mappingConnection
     ? `/integrations/${mappingConnection.id}/data-mapping`
@@ -207,8 +209,16 @@ export function IntegrationsScreen({
           <SummaryCard
             icon={Plug}
             label="Connected"
-            value={summary?.connected ?? 0}
-            note="Tools actively syncing"
+            // Integrations Review 3 (R02): the same tools the Connected tab lists (paused too).
+            value={connectedShown}
+            // R02: only tools a finished sync shows are called syncing.
+            note={
+              summary?.activelySyncing
+                ? `${summary.activelySyncing} actively syncing`
+                : summary?.connected
+                  ? 'None has synced yet'
+                  : 'Nothing connected yet'
+            }
             tone="green"
           />
           <SummaryCard
@@ -245,7 +255,7 @@ export function IntegrationsScreen({
               onChange={(id) => setTab(id as IntegrationTab)}
               items={[
                 { id: 'all', label: `All Integrations (${summary?.total ?? 0})` },
-                { id: 'connected', label: `Connected (${summary?.connected ?? 0})` },
+                { id: 'connected', label: `Connected (${connectedShown})` },
                 {
                   // IN-Y01: every provider not connected, ready or not (Ready to Connect is the card).
                   id: 'available',

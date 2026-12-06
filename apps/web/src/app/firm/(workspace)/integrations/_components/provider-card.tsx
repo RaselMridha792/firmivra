@@ -93,9 +93,14 @@ export function ProviderCard({ item, canManage }: { item: IntegrationCard; canMa
         <ProviderLogo name={item.provider.name} />
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-bold text-heading">{item.provider.name}</h2>
+          {/* Integrations Review 3 (R04): every connection card says Live or Test. */}
           {item.connections.some((c) => c.environment === 'TEST') ? (
             <span data-testid="test-badge" className="ml-1">
               <Badge tone="warning">Test</Badge>
+            </span>
+          ) : item.connections.length ? (
+            <span data-testid="live-badge" className="ml-1">
+              <Badge tone="success">Live</Badge>
             </span>
           ) : null}
           <Badge tone={unavailable ? 'neutral' : tones[item.status]} dot>

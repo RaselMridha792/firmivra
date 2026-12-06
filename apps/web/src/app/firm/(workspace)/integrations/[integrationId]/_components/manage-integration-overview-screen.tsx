@@ -165,6 +165,26 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
               </>
             }
           >
+            {/* Integrations Review 3 (R12): what stops, then what stays, before it happens. */}
+            <p className="text-sm font-semibold text-heading">What stops</p>
+            <ul
+              className="mb-3 list-disc space-y-1 pl-5 text-sm text-muted"
+              data-testid="disconnect-stops"
+            >
+              <li>
+                {data.syncMode === 'AUTO' && data.syncEveryMinutes
+                  ? `The automatic sync (every ${data.syncEveryMinutes} minutes) and Sync Now stop.`
+                  : 'Sync Now and any scheduled sync stop.'}
+              </li>
+              {data.entities.length ? (
+                <li>
+                  These objects stop syncing:{' '}
+                  {data.entities.map((e) => e.charAt(0).toUpperCase() + e.slice(1)).join(', ')}.
+                </li>
+              ) : null}
+              <li>Firmivra can no longer read or write this {data.provider.name} account.</li>
+            </ul>
+            <p className="text-sm font-semibold text-heading">What stays</p>
             {/* IN-Y17: what happens, before it happens (the default retention). */}
             <ul
               className="list-disc space-y-1 pl-5 text-sm text-muted"
@@ -213,7 +233,7 @@ function OverviewFrame({
 }) {
   return (
     <div data-testid="manage-integration-overview" className="flex min-w-0 flex-col gap-4">
-      <Breadcrumb name={detail?.provider.name} />
+      <Breadcrumb name={detail?.provider.name} environment={detail?.environment} />
       {notice}
       <ManageHeader integrationId={integrationId} detail={detail} busy={busy} onSync={onSync} />
       <ManageTabsNav integrationId={integrationId} current="" />

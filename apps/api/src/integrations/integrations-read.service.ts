@@ -126,6 +126,15 @@ export class IntegrationsReadService {
       const visibleIds = visible.map((c) => c.id);
       const summary = {
         connected: all.filter((c) => c.status === 'CONNECTED' || c.status === 'SYNCING').length,
+        // Integrations Review 3 (R02): of those, the ones a finished sync shows are syncing; a tool
+        // is never "actively syncing" before a sync shows it.
+        activelySyncing: new Set(
+          visible
+            .filter(
+              (c) => (c.status === 'CONNECTED' || c.status === 'SYNCING') && c.lastSyncAt !== null,
+            )
+            .map((c) => c.provider),
+        ).size,
         needsAttention: all.filter((c) => c.status === 'NEEDS_ATTENTION').length,
         // IN-Y01: Ready to connect counts only what the firm can connect now; a provider that is
         // not enabled yet is counted apart, never as ready.
@@ -546,6 +555,14 @@ export class IntegrationsReadService {
     // API, recent errors and permissions are unknown, never passed; a finished sync shows only that
     // data syncs (DATA_SYNC). The page's "Last checked" is the same test time.
     const checkedAt = c.lastCheckAt;
+    // Integrations Review 3 (R01): a sync that succeeded long ago is no evidence that data syncs now.
+    // Fresh means within three of the connection's sync intervals (at least a day), or a week for
+    // one synced by hand; older is stale, said as such, never "syncing as expected".
+    const freshFor = c.syncEveryMinutes
+      ? Math.max(3 * c.syncEveryMinutes * 60_000, DAY)
+      : STALE_AFTER_MS;
+    const lastOkAt = lastOk?.finishedAt ?? null;
+    const syncStale = !!lastOkAt && Date.now() - lastOkAt.getTime() > freshFor;
     const known = checkedAt !== null && !disconnected;
     type CheckState = 'OK' | 'FAIL' | 'UNKNOWN';
     const LABEL: Record<IntegrationHealthCheck['key'], Record<CheckState, string>> = {
@@ -562,7 +579,9 @@ export class IntegrationsReadService {
       DATA_SYNC: {
         OK: 'Data syncing as expected',
         FAIL: 'Data sync is failing',
-        UNKNOWN: 'No sync has finished yet',
+        UNKNOWN: syncStale
+          ? `Sync data is stale: the last successful sync was ${lastOkAt!.toISOString().slice(0, 10)}`
+          : 'No sync has finished yet',
       },
       RECENT_ERRORS: {
         OK: 'No recent errors',
@@ -603,7 +622,7 @@ export class IntegrationsReadService {
         'DATA_SYNC',
         last?.status === 'FAILED' || reason === 'sync_failed'
           ? 'FAIL'
-          : last && !disconnected
+          : lastOkAt && !syncStale && !disconnected
             ? 'OK'
             : 'UNKNOWN',
         'The last sync failed',
@@ -624,18 +643,22 @@ export class IntegrationsReadService {
       ? 'DISCONNECTED'
       : failing
         ? 'FAILING'
-        : !checkedAt
-          ? 'UNKNOWN'
-          : Date.now() - checkedAt.getTime() > STALE_AFTER_MS
-            ? 'STALE'
-            : 'HEALTHY';
+        : syncStale
+          ? 'STALE'
+          : !checkedAt
+            ? 'UNKNOWN'
+            : Date.now() - checkedAt.getTime() > STALE_AFTER_MS
+              ? 'STALE'
+              : 'HEALTHY';
     const suggestions =
       state === 'DISCONNECTED'
         ? ['Reconnect this integration to sync again.']
         : state === 'UNKNOWN'
           ? ['Run a connection test to check it.']
           : state === 'STALE'
-            ? ['Run a connection test to check it again.']
+            ? syncStale
+              ? ['Run Sync Now to bring the data up to date, then check Sync History.']
+              : ['Run a connection test to check it again.']
             : state === 'HEALTHY'
               ? []
               : [
@@ -657,7 +680,9 @@ export class IntegrationsReadService {
     const summary = {
       HEALTHY: 'Connection is active and working properly.',
       UNKNOWN: 'No connection test has run yet: run one to check the connection.',
-      STALE: `Last checked over a week ago: run a connection test to check it again.`,
+      STALE: syncStale
+        ? `No recent sync: the last successful sync was ${lastOkAt!.toISOString().slice(0, 10)}.`
+        : `Last checked over a week ago: run a connection test to check it again.`,
       DISCONNECTED: 'This integration is disconnected. Reconnect it to sync again.',
       FAILING: reasonInfo(c.statusReason)?.message ?? 'This connection needs attention.',
     }[state];

@@ -270,8 +270,10 @@ export const IntegrationsQuery = z.strictObject({
 export type IntegrationsQuery = z.input<typeof IntegrationsQuery>;
 
 export const IntegrationSummary = z.object({
-  /** Connected and actively syncing (CONNECTED or SYNCING). */
+  /** Connected (CONNECTED or SYNCING); the Connected tab lists these and the paused ones. */
   connected: z.number().int(),
+  /** R02: of those, the ones a finished sync shows are syncing (never one that has not synced). */
+  activelySyncing: z.number().int().default(0),
   needsAttention: z.number().int(),
   /** IN-Y01: Ready to connect: not connected, and connectable now (not "coming soon"). */
   available: z.number().int(),
