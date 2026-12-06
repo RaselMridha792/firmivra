@@ -298,7 +298,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     },
     {
       id: 'employees',
-      label: 'Employees',
+      label: 'Workers',
       sortable: true,
       cell: (r) => (r.employeeCount === null ? '—' : r.employeeCount),
     },
