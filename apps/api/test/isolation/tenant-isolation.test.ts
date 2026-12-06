@@ -121,7 +121,7 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
   {
     param: 'version',
     value: '1',
-    routes: /\/bookkeeping\/reports\/:id\/versions\/:version\/csv$/,
+    routes: /\/bookkeeping\/reports\/:id\/versions\/:version\/(csv|xlsx|pdf)$/,
   },
   // Each automation rule record has a version 1 (cases/automations.ts).
   { param: 'version', value: '1', routes: /\/automations\/rules\/:id\/versions\/:version$/ },
