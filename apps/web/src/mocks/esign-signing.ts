@@ -40,11 +40,14 @@ import {
   UseEsignTemplateBody,
   ESIGN_CODE_MINUTES,
   ESIGN_CODE_TRIES,
+  NotificationItem,
+  NOTIFICATION_EVENTS,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { copy, DAY, ESIGN_OFF, fail, iso, LETTER, MINUTE, SAMPLE_PDF_URL } from './esign-common';
 import { clientFixtures } from './clients';
 import { mockBusiness } from './me';
+import { pushFirmNotification } from './notifications';
 import { mockUploadTicket } from './upload-ticket';
 
 /**
@@ -150,9 +153,11 @@ const signerFields = (): SignerField[] => {
     ...extra,
   });
   return [
-    f(1, 'INITIALS', 0, 0.9),
+    // FS-N07: job title, the acknowledgment checkbox and initials have their own rows, far
+    // enough apart that a neighbouring box never covers another on a phone or a desktop.
+    f(1, 'INITIALS', 0, 0.82),
     f(2, 'TEXT', 0, 0.5, { label: 'Your job title' }),
-    f(3, 'CHECKBOX', 0, 0.6, { label: 'I have read the engagement terms' }),
+    f(3, 'CHECKBOX', 0, 0.64, { label: 'I have read the engagement terms' }),
     f(4, 'PRINTED_NAME', 1, 0.7, { value: 'Jamie Sample' }),
     f(5, 'SIGNATURE', 1, 0.78),
     f(6, 'DATE_SIGNED', 1, 0.86),
@@ -342,6 +347,20 @@ export function createSigningMock(firmSlug: string): SigningClient {
       });
       if (missing) throw fail(409, 'REQUIRED_FIELDS_MISSING', 'Fill in every required field');
       s.step = 'DONE';
+      // FS-R31 / FS-N10: only the last required signature fires the bell item, held for staff.
+      // The request's own id and client are the record; no partial signature reaches here.
+      const event = NOTIFICATION_EVENTS['esign.completed'];
+      pushFirmNotification(
+        NotificationItem.parse({
+          id: `0199b6e0-0000-7000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`,
+          category: event.category,
+          title: 'Signature request completed',
+          body: `${signerState(s).title} was signed by ${signerState(s).signerName}.`,
+          target: { kind: event.kind, id: uuid(0xc0), clientId: null },
+          readAt: null,
+          createdAt: new Date().toISOString(),
+        }),
+      );
       return signerState(s);
     },
     decline: async (body = {}) => {

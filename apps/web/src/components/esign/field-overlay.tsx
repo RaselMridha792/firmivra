@@ -93,7 +93,7 @@ export function FieldOverlay({
               data-filled={f.filled || undefined}
               data-active={active || undefined}
               aria-label={label}
-              className={`@container absolute flex min-w-0 items-start overflow-hidden rounded-control border-2 text-left text-xs leading-tight ${
+              className={`@container absolute m-px flex min-w-0 items-start overflow-hidden rounded-control border-2 p-1 text-left text-xs leading-tight sm:m-0.5 sm:p-1.5 ${
                 active ? 'outline-2 outline-offset-2 outline-focus' : ''
               } ${others ? 'opacity-40' : ''}`}
               // Where the field sits and whose it is: data from the request, not design values.
@@ -106,6 +106,10 @@ export function FieldOverlay({
                 borderStyle: f.filled || shown ? 'solid' : 'dashed',
                 backgroundColor: washOf(colour),
                 color: colour,
+                // FS-N07: keep every box clickable even where the document's own fields crowd;
+                // the active one is raised so it is never hidden behind a neighbour.
+                pointerEvents: 'auto',
+                zIndex: active ? 3 : 1,
               }}
             >
               <span className="truncate px-1 font-medium">

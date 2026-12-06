@@ -77,6 +77,9 @@ function activityIcon(item: NotificationItem): { glyph: ActivityGlyph; color: st
     case 'tax_plan':
     case 'advisory_plan':
       return { glyph: 'service', color: 'text-firm-text' };
+    // A completed signature request is the firm's: never in the portal.
+    case 'esign_request':
+      return { glyph: 'service', color: 'text-firm-text' };
     // 'bookkeeping_client' (BK-CP3: a client's answer to its terms) is the firm's: never here.
     case 'client_account':
     case 'membership':
