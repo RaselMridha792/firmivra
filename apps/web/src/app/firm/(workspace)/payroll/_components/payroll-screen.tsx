@@ -136,7 +136,10 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const [search, setSearch] = useState(initial.q);
   const [page, setPage] = useState(pageOf(initial.page));
   const [sort, setSort] = useState<Pick<PayrollClientsQuery, 'sort' | 'direction'>>({
-    sort: PayrollClientsQuery.shape.sort.safeParse(initial.sort).data ?? 'clientName',
+    // Review 3: the Upcoming view starts by soonest pay date, like the card below it.
+    sort:
+      PayrollClientsQuery.shape.sort.safeParse(initial.sort).data ??
+      (initial.tab === 'UPCOMING' ? 'nextPayrollOn' : 'clientName'),
     direction: PayrollClientsQuery.shape.direction.safeParse(initial.dir).data ?? 'asc',
   });
   // SH8: a Payroll Status row filters the same list: a view tab, or On Hold through the status
@@ -204,6 +207,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   };
   const choose = (next: PayrollClientTab) => {
     setTab(next);
+    // Review 3: the Upcoming view is ordered by soonest pay date, matching the card below.
+    if (next === 'UPCOMING') setSort({ sort: 'nextPayrollOn', direction: 'asc' });
     // Review 2 (F06): a status tab replaces the Status filter (On Hold from the chart included).
     if (isStatusTab(next) && filters.status) setFilters((f) => ({ ...f, status: '' }));
     setPage(1);
