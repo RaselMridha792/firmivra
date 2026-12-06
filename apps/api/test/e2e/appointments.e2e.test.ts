@@ -18,6 +18,7 @@ import {
   Appointment,
   AppointmentDetail,
   AppointmentList,
+  AppointmentRecord,
   AppointmentType,
   AppointmentTypeList,
   Availability,
@@ -153,6 +154,8 @@ const book = async (body: object, who: Who = people.ownerA) =>
   exact(Appointment, await call('post', '/appointments', who, body), 201);
 const detail = async (id: string, who: Who = people.ownerA) =>
   exact(AppointmentDetail, await call('get', `/appointments/${id}`, who));
+const record = async (id: string, who: Who = people.ownerA) =>
+  exact(AppointmentRecord, await call('get', `/appointments/${id}/record`, who));
 /**
  * A scheduled appointment written straight to the database: booking through the API comes in
  * part B. The database's own rules (no double booking, no blocked time) still apply.
@@ -1496,6 +1499,16 @@ describe('changes and their history', () => {
         await call('post', `/appointments/${missed.id}/no-show`, people.adminA, {}),
       ).status,
     ).toBe('NO_SHOW');
+    expect((await record(done.id)).notices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'COMPLETED', channel: 'EMAIL', status: 'FAILED' }),
+      ]),
+    );
+    expect((await record(missed.id)).notices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'NO_SHOW', channel: 'EMAIL', status: 'FAILED' }),
+      ]),
+    );
     // No body at all reads as no reason.
     const res = await request(app.getHttpServer())
       .post(`/api/v1/business/appointments/${dropped.id}/cancel`)
@@ -2292,6 +2305,7 @@ describe('appointment audit and notices', () => {
       // Review 2 (B8): the confirmation it sent, for the notice history.
       'appointment.confirmation_sent',
       'appointment.rescheduled',
+      'appointment.notice_sent',
       'appointment.cancelled',
       'appointment.viewed',
     ]);
@@ -2302,7 +2316,13 @@ describe('appointment audit and notices', () => {
       from: { startsAt: at(17, '09:00'), endsAt: at(17, '09:30'), staffUserId: people.staffA.id },
       to: { startsAt: at(17, '10:00'), endsAt: at(17, '10:30'), staffUserId: people.staffA.id },
     });
-    expect(mine[3]?.metadata).toMatchObject({ to: null, reasonGiven: true });
+    expect(mine[3]?.metadata).toMatchObject({
+      kind: 'RESCHEDULE',
+      channels: ['EMAIL'],
+      delivered: true,
+      count: 1,
+    });
+    expect(mine[4]?.metadata).toMatchObject({ to: null, reasonGiven: true });
     expect(mine.every((r) => r.actorUserId === people.ownerA.id)).toBe(true);
     expect(
       rows.some((r) => r.action === 'appointments.listed' && r.actorUserId === people.staffA.id),
@@ -2348,6 +2368,12 @@ describe('appointment audit and notices', () => {
     await call('post', `/appointments/${a.id}/reschedule`, people.ownerA, {
       startsAt: at(18, '10:00'),
     });
+    const rescheduled = await record(a.id);
+    expect(rescheduled.notices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'RESCHEDULE', channel: 'EMAIL', status: 'SENT' }),
+      ]),
+    );
     await call('post', `/appointments/${a.id}/cancel`, people.ownerA, {
       reason: 'The office is closed that day.',
     });
@@ -2387,6 +2413,7 @@ describe('appointment audit and notices', () => {
       businessId: ids.firmA,
       recipient: { clientAccountId: expect.any(String) },
       data: {
+        noticeKind: 'RESCHEDULE',
         name: names.clientA,
         title: review.name,
         startsAt: new Date(at(18, '10:00')),
