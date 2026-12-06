@@ -401,7 +401,8 @@ export class BookkeepingClientsService {
     withTab: boolean,
   ): Prisma.BookkeepingProfileWhereInput {
     const and: Prisma.BookkeepingProfileWhereInput[] = [
-      { businessId, archivedAt: null },
+      // Review 3 (L02): `archived=true` lists only the archived clients, to restore one.
+      { businessId, archivedAt: q.archived === 'true' ? { not: null } : null },
       { engagement: reachEngagement(actor) },
     ];
     const today = toDay(todayOf(now));
@@ -1180,7 +1181,8 @@ export class BookkeepingClientsService {
   ): Promise<BookkeepingClientWorkspace> {
     await inFirm(this.database, businessId, async (tx) => {
       const p = await this.lockFor(tx, businessId, actor, id, true);
-      if (!p.archivedAt) throw errors.notFound();
+      // L02: a client that is not archived has nothing to restore: found, then refused.
+      if (!p.archivedAt) throw errors.clientState('This bookkeeping client is not archived.');
       await tx.bookkeepingProfile.update({ where: { id }, data: { archivedAt: null } });
       await addActivity(
         tx,

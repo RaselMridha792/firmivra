@@ -886,7 +886,6 @@ export class BookkeepingController {
   @Access('BOOKKEEPING', 'EXPORT')
   @Header('Cache-Control', 'no-store')
   @Header('Content-Disposition', 'attachment; filename="bookkeeping-report.xlsx"')
-  @Header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   async reportVersionXlsx(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -902,7 +901,6 @@ export class BookkeepingController {
   @Access('BOOKKEEPING', 'EXPORT')
   @Header('Cache-Control', 'no-store')
   @Header('Content-Disposition', 'attachment; filename="bookkeeping-report.pdf"')
-  @Header('Content-Type', 'application/pdf')
   async reportVersionPdf(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,

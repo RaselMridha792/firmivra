@@ -39,12 +39,15 @@ import {
   UploadSimple,
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { OriginLink } from '../../../../../components/origin-link';
 import { CatalogPlanSelect } from '../../../../../components/catalog-plan-select';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
 import { useFirmDocumentMaxBytes } from '../../../../../lib/document-limit';
 import { uploadFile } from '../../../../../lib/upload';
@@ -125,6 +128,13 @@ function Section({
  */
 export function TermsScreen({ id, initialTab }: { id: string; initialTab: TermsTab }) {
   const [tab, setTab] = useState<TermsTab>(initialTab);
+  // Review 3 (N08): the breadcrumb goes back where staff came from: the client's workspace on the
+  // tab they left (Transactions…), or the Bookkeeping list with its filters; else the defaults.
+  const origin = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
+  const originPath = origin?.split(/[?#]/)[0];
+  const workspaceHref =
+    origin && originPath === `/bookkeeping/clients/${id}` ? origin : `/bookkeeping/clients/${id}`;
+  const listHref = origin && originPath === '/bookkeeping' ? origin : '/bookkeeping';
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice: Notice = (text, tone = 'success') => setMessage({ text, tone });
   const { role } = useFirm();
@@ -162,17 +172,17 @@ export function TermsScreen({ id, initialTab }: { id: string; initialTab: TermsT
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-link">
-        <OriginLink href="/bookkeeping">Bookkeeping</OriginLink>
+        <Link href="/bookkeeping">Bookkeeping</Link>
         <span aria-hidden className="text-muted">
           ›
         </span>
-        <OriginLink href="/bookkeeping/clients">Clients</OriginLink>
+        <Link href={listHref}>Clients</Link>
         <span aria-hidden className="text-muted">
           ›
         </span>
-        <OriginLink href={`/bookkeeping/clients/${id}`}>
+        <Link href={workspaceHref} data-testid="terms-crumb-client">
           {w?.client.displayName ?? 'Client'}
-        </OriginLink>
+        </Link>
         <span aria-hidden className="text-muted">
           ›
         </span>

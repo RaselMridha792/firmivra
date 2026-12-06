@@ -97,3 +97,70 @@ test('N05: Recurring series shows clickable Bookkeeping engagement in Related To
     /^\/bookkeeping\/clients\/0199b6a2-0000-7000-8000-000000000002/,
   );
 });
+
+test('N08: from Transactions, the Terms breadcrumb returns to Transactions with the client', async ({
+  page,
+}) => {
+  await page.goto(`${app}/bookkeeping/clients/${GREEN}`);
+  const tabs = page.getByRole('tablist', { name: 'Client views' });
+  await tabs.getByRole('tab', { name: 'Transactions' }).click({ timeout: 60_000 });
+  await expect(page).toHaveURL(/[?&]tab=transactions/);
+  await tabs.getByRole('tab', { name: 'Terms' }).click();
+  await expect(page).toHaveURL(/\/bookkeeping\/clients\/[0-9a-f-]{36}\/terms/);
+  const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
+  // "Clients" opens the Bookkeeping client list, never a missing page.
+  await expect(crumbs.getByRole('link', { name: 'Clients' })).toHaveAttribute(
+    'href',
+    /^\/bookkeeping(\?|$)/,
+  );
+  await page.getByTestId('terms-crumb-client').click();
+  await expect(page).toHaveURL(new RegExp(`/bookkeeping/clients/${GREEN}\\?tab=transactions`));
+  await expect(tabs.getByRole('tab', { name: 'Transactions' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+});
+
+test('L02: an archived client says so, Owner restores it, and the list can show archived ones', async ({
+  page,
+}) => {
+  await page.goto(`${app}/bookkeeping/clients/${GREEN}`);
+  await page.getByRole('button', { name: /^Actions for Green Leaf/ }).click({ timeout: 60_000 });
+  await page.getByRole('menuitem', { name: 'Archive Bookkeeping Client' }).click();
+  const archive = page.getByRole('dialog', { name: 'Archive Bookkeeping Client' });
+  await archive.getByLabel(/Reason/).fill('Fake: left the firm');
+  await archive.getByRole('button', { name: 'Archive' }).click();
+  await expect(page.getByTestId('bk-archived')).toBeVisible();
+
+  // The list leaves it out until Show Archived Clients, which offers Restore on its row. (In-app
+  // links, not a reload: the mock keeps its changes only while the page lives.)
+  await page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('link', { name: 'Bookkeeping' })
+    .click();
+  await expect(page.getByTestId('bk-link').first()).toBeVisible({ timeout: 60_000 });
+  const name = 'Green Leaf';
+  await expect(page.getByTestId('bk-link').filter({ hasText: name })).toHaveCount(0);
+  await page.getByTestId('bk-show-archived').click();
+  await expect(page).toHaveURL(/[?&]archived=1/);
+  const row = page.getByRole('row').filter({ hasText: name });
+  await expect(row).toHaveCount(1);
+  await row
+    .getByRole('button', { name: /actions/i })
+    .first()
+    .click();
+  await page.getByRole('menuitem', { name: 'Restore Bookkeeping Client' }).click();
+  await page
+    .getByRole('dialog', { name: 'Restore Bookkeeping Client' })
+    .getByRole('button', { name: 'Restore' })
+    .click();
+  await expect(page.getByText('Restored.')).toBeVisible();
+  await page.getByTestId('bk-show-archived').click();
+  await expect(page.getByTestId('bk-link').filter({ hasText: name })).toHaveCount(1);
+
+  await page.getByTestId('bk-link').filter({ hasText: name }).click();
+  await expect(page.getByRole('button', { name: /^Actions for Green Leaf/ })).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(page.getByTestId('bk-archived')).toHaveCount(0);
+});

@@ -156,6 +156,7 @@ export function ClientWorkspace({ id }: { id: string }) {
     software: sw ? { key: sw.provider, label: sw.label, status: sw.status } : null,
     client: { id: w.client.id, displayName: w.client.displayName },
     assignedTo: w.assignedTo,
+    archived: w.archived,
   };
 
   const accountCols: Column<BookkeepingClientWorkspace['accounts'][number]>[] = [
@@ -262,6 +263,18 @@ export function ClientWorkspace({ id }: { id: string }) {
             tone={message.tone}
             onDismiss={() => setMessage(undefined)}
           />
+        ) : null}
+        {w.archived ? (
+          // Review 3 (L02): an archived client says so; Owner and Admin restore it from Client
+          // Actions, which keeps its Terms and history.
+          <p
+            role="status"
+            data-testid="bk-archived"
+            className="rounded-lg bg-warning-soft px-4 py-3 text-sm text-warning"
+          >
+            This bookkeeping client is archived. Its Terms and history are kept; restore it from
+            Client Actions to work on it again.
+          </p>
         ) : null}
 
         <div

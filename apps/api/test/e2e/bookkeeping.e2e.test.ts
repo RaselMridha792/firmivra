@@ -5,6 +5,7 @@
 // them; firm B never reads or changes firm A's books, and every action writes an audit row.
 // Synthetic data only.
 import { createHash, randomUUID } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -118,6 +119,37 @@ async function call(
 const codeOf = (res: Response) => (res.body as { error?: { code: string } }).error?.code;
 const expectError = (res: Response, status: number, code: string) =>
   expect([res.status, codeOf(res)], JSON.stringify(res.body)).toEqual([status, code]);
+
+/** A file response's bytes (XLSX, PDF), as the browser receives them. */
+async function download(path: string, who: Who): Promise<Response & { body: Buffer }> {
+  return (await request(app.getHttpServer())
+    .get(`/api/v1/business/bookkeeping${path}`)
+    .set('x-business-id', ids.firmA)
+    .set('x-forwarded-for', viewer())
+    .set('authorization', `Bearer ${await tokenFor(who.email)}`)
+    .buffer(true)
+    .parse((res, done) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => done(null, Buffer.concat(chunks)));
+    })) as Response & { body: Buffer };
+}
+
+/** The entries of a zip (an XLSX), inflated: name to text. */
+function unzip(bytes: Buffer): Map<string, string> {
+  const out = new Map<string, string>();
+  let at = 0;
+  while (bytes.readUInt32LE(at) === 0x04034b50) {
+    const size = bytes.readUInt32LE(at + 18);
+    const nameLength = bytes.readUInt16LE(at + 26);
+    const extra = bytes.readUInt16LE(at + 28);
+    const name = bytes.subarray(at + 30, at + 30 + nameLength).toString('utf8');
+    const start = at + 30 + nameLength + extra;
+    out.set(name, inflateRawSync(bytes.subarray(start, start + size)).toString('utf8'));
+    at = start + size;
+  }
+  return out;
+}
 
 /** Parses with the contract and refuses anything the response has beyond it. */
 function exact<S extends z.ZodType>(schema: S, res: Response, status = 200): z.output<S> {
@@ -1112,6 +1144,35 @@ describe('the client workspace and its service actions', () => {
         'bookkeeping.client.assigned',
         'bookkeeping.client.archived',
       ]),
+    );
+    // Review 3 (L02): Staff cannot restore; the Owner restores, it is listed again, and its
+    // history keeps the archive reason. A client not archived has nothing to restore.
+    expectError(await call('post', `/clients/${bk}/restore`, people.staffA, {}), 403, 'FORBIDDEN');
+    const restored = exact(
+      BookkeepingClientWorkspace,
+      await call('post', `/clients/${bk}/restore`, people.ownerA, {}),
+    );
+    expect(restored.archived).toBe(false);
+    expect(
+      exact(
+        BookkeepingClientPage,
+        await call('get', '/clients?pageSize=100', people.ownerA),
+      ).items.map((r) => r.id),
+    ).toContain(bk);
+    expectError(
+      await call('post', `/clients/${bk}/restore`, people.ownerA, {}),
+      409,
+      'CLIENT_STATE',
+    );
+    expect(await auditActions(bk)).toContain('bookkeeping.client.restored');
+    const history = await asOwner(ids.firmA, (tx) =>
+      tx.bookkeepingActivity.findMany({
+        where: { engagementId: restored.engagementId },
+        select: { summary: true },
+      }),
+    );
+    expect(history.map((h) => h.summary)).toEqual(
+      expect.arrayContaining(['Archived: Left the firm', 'Restored from archive.']),
     );
   });
 
@@ -2373,6 +2434,20 @@ describe('reconciliations', () => {
     );
     expect(logged.length).toBeGreaterThan(0);
     expect(JSON.stringify(logged)).not.toMatch(/deposit in transit/);
+    // Review 3 (A01): Client Activity says a note was saved, by whom and when, never its text.
+    const activity = await asOwner(ids.firmA, (tx) =>
+      tx.bookkeepingActivity.findMany({
+        where: { summary: { startsWith: 'Discrepancy note' } },
+        select: { summary: true, details: true, actorUserId: true, createdAt: true },
+      }),
+    );
+    const saved = activity.filter(
+      (a) => (a.details as { reconciliationId?: string } | null)?.reconciliationId === r.id,
+    );
+    expect(saved.map((a) => a.summary)).toContain('Discrepancy note saved.');
+    expect(saved[0]?.actorUserId).toBe(people.staffA.id);
+    expect(saved[0]?.createdAt).toBeInstanceOf(Date);
+    expect(JSON.stringify(activity)).not.toMatch(/deposit in transit/);
     await call('post', `/reconciliations/${r.id}/reopen`, people.ownerA, { reason: 'Fake: redo' });
     const cleared = exact(
       BookkeepingReconciliation,
@@ -3317,6 +3392,41 @@ describe('report figures and versions (BK-RPT part 1)', () => {
     expect(file.text).toContain('Total,Net income,,,900.00,');
     expectError(
       await call('get', `/reports/${r.id}/versions/9/csv`, people.ownerA),
+      404,
+      'NOT_FOUND',
+    );
+    // Review 3 (RP02): the same version as a real Excel workbook and a PDF, money in dollars,
+    // with the client, period, basis and source (RP01, RP03).
+    const book = await download(`/reports/${r.id}/versions/1/xlsx`, people.ownerA);
+    expect(book.status).toBe(200);
+    expect(book.headers['content-type']).toMatch(/spreadsheetml/);
+    const parts = unzip(book.body);
+    expect([...parts.keys()]).toEqual(
+      expect.arrayContaining([
+        '[Content_Types].xml',
+        'xl/workbook.xml',
+        'xl/worksheets/sheet1.xml',
+      ]),
+    );
+    const sheet = parts.get('xl/worksheets/sheet1.xml')!;
+    for (const text of [
+      'Client',
+      'Period',
+      'Basis',
+      'Cash',
+      'Source',
+      `Fake Fees ${tag}`,
+      'Net income',
+    ])
+      expect(sheet).toContain(text);
+    expect(sheet).toContain('<v>1200</v>'); // $1,200.00, not 120000 cents
+    expect(sheet).toContain('<v>900</v>');
+    const pdf = await download(`/reports/${r.id}/versions/1/pdf`, people.ownerA);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers['content-type']).toContain('application/pdf');
+    expect(pdf.body.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    expectError(
+      await call('get', `/reports/${r.id}/versions/9/xlsx`, people.ownerA),
       404,
       'NOT_FOUND',
     );
