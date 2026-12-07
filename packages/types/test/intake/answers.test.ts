@@ -26,6 +26,7 @@ const ZWSP = String.fromCharCode(0x200b);
 
 /** A complete Annual Tax for a single filer with a personal return and no dependents. */
 const complete = {
+  taxYear: 2025,
   firstName: 'Avery',
   lastName: 'Example',
   dateOfBirth: '1985-04-12',
@@ -44,6 +45,7 @@ const complete = {
   hasDependents: false,
   socialSecurityCard: { notAvailable: true, reason: 'Ordered a replacement card.' },
   certifyDocuments: true,
+  documentsAccountedFor: true,
   paymentPreference: 'PAY_AFTER',
 };
 const submit = (answers: Record<string, unknown>, uploads: Record<string, number> = {}) =>
@@ -301,6 +303,9 @@ describe('checkIntakeAnswers: submit', () => {
     expect(messages(result)).toEqual([
       ['dependents.0.dateOfBirth', 'This is required'],
       ['dependents.0.relationship', 'This is required'],
+      // Intake Review 3 AT: each dependent says how long they lived with you and who else could claim them.
+      ['dependents.0.monthsLivedWithYou', 'This is required'],
+      ['dependents.0.otherCanClaim', 'This is required'],
       ['governmentId', "Upload a file or tell us why you don't have it"],
       ['socialSecurityCard', "Tell us why you don't have this document"],
       ['dependentDocuments', "Upload a file or tell us why you don't have it"],

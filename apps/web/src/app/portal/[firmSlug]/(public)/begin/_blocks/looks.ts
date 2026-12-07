@@ -55,7 +55,7 @@ const ANNUAL_TAX: FormLook = {
   panels: {
     personal: {
       icon: User,
-      rows: ['dateOfBirth phone'],
+      rows: ['taxYear:5', 'dateOfBirth phone', 'occupation employer'],
       labels: { name: 'Full Legal Name' },
       boxed: { returnTypes: BriefcaseBusiness },
     },
@@ -79,6 +79,8 @@ const ANNUAL_TAX: FormLook = {
           rows: [
             'name:8 dateOfBirth:4',
             'relationship:7 ssn:5',
+            'monthsLivedWithYou',
+            'otherCanClaim',
             'livesWithYou+fullTimeStudent+disabled+childTaxCredit',
           ],
         },
