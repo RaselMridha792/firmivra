@@ -14,11 +14,13 @@ test("the Timezone select shows the client's own zone", async ({ page }) => {
   await expect(select).toHaveValue('Asia/Dhaka', { timeout: 60_000 });
   await expect(select.locator('option:checked')).toHaveText('Dhaka (Asia/Dhaka)');
 
-  // Choosing a listed zone still works and is kept after a reload.
+  // Choosing a listed zone still works and is kept after a reload; the client's own zone stays
+  // in the list, so they can go back to it.
   await select.selectOption('America/Chicago');
   await expect(select).toHaveValue('America/Chicago');
   await page.reload();
-  await expect(page.locator('#portal-timezone-select').first()).toHaveValue('America/Chicago', {
-    timeout: 60_000,
-  });
+  const again = page.locator('#portal-timezone-select').first();
+  await expect(again).toHaveValue('America/Chicago', { timeout: 60_000 });
+  await again.selectOption('Asia/Dhaka');
+  await expect(again).toHaveValue('Asia/Dhaka');
 });
