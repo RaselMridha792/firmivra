@@ -43,9 +43,16 @@ function NoteForm({ slug, note }: { slug: string; note: MyNote | null }) {
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    // Client Portal Review 3 R11: an empty or unfinished reminder time is asked for in plain words
+    // (it reached the API's check as "Invalid ISO datetime").
+    const at = remindAt ? new Date(remindAt) : null;
+    if (remind && (!at || Number.isNaN(at.getTime()))) {
+      setIssue('Pick the date and time for your reminder');
+      return;
+    }
     const parsed = SaveMyNoteRequest.safeParse({
       body,
-      remindAt: remind ? (remindAt ? new Date(remindAt).toISOString() : '') : null,
+      remindAt: remind && at ? at.toISOString() : null,
     });
     if (!parsed.success) {
       setIssue(parsed.error.issues[0]?.message ?? 'Check the note');

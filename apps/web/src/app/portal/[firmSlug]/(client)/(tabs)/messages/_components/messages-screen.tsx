@@ -3,7 +3,7 @@
 import type { MyMessageThread } from '@firmivra/types';
 import { Button, type Column, Input, Table } from '@firmivra/ui';
 import { ArrowRight, Eye, Mail, MessageSquareText, Send } from 'lucide-react';
-import { useParams } from 'next/navigation';
+import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
@@ -30,7 +30,20 @@ export function MessagesScreen() {
   const { business } = usePortal();
   const [filter, setFilter] = useState<Filter>('all');
   const [search, setSearch] = useState('');
-  const [openId, setOpenId] = useState<string | null>(null);
+  // Client Portal Review 3 R11: a notification's link (`?thread=`) opens that conversation.
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const [openId, setOpenId] = useState<string | null>(() => searchParams.get('thread'));
+  const closeThread = () => {
+    setOpenId(null);
+    if (searchParams.has('thread')) router.replace(pathname, { scroll: false });
+  };
+  const filtered = filter !== 'all' || search.trim() !== '';
+  const clearFilters = () => {
+    setFilter('all');
+    setSearch('');
+  };
   const [composing, setComposing] = useState(false);
   const canMessage = useMessagesAllowed(slug);
   const term = useDeferredValue(search.trim());
@@ -123,6 +136,11 @@ export function MessagesScreen() {
               </Button>
             ))}
           </div>
+          {filtered ? (
+            <Button variant="ghost" className="text-action! underline" onClick={clearFilters}>
+              Clear filters
+            </Button>
+          ) : null}
           <div className="ml-auto w-full md:w-64">
             <Input
               label="Search"
@@ -141,13 +159,17 @@ export function MessagesScreen() {
               columns={columns}
               rowKey={(t) => t.id}
               pageSize={10}
-              emptyTitle="No messages"
-              emptyText="Conversations with your firm will appear here."
+              emptyTitle={filtered ? 'No messages match' : 'No messages'}
+              emptyText={
+                filtered
+                  ? 'No conversation matches this filter or search. Clear filters to see them all.'
+                  : 'Conversations with your firm will appear here.'
+              }
             />
           )}
         </PageState>
       </div>
-      <ThreadDialog slug={slug} threadId={openId} onClose={() => setOpenId(null)} />
+      <ThreadDialog slug={slug} threadId={openId} onClose={closeThread} />
       <NewMessageDialog
         slug={slug}
         open={composing}
