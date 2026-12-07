@@ -174,7 +174,7 @@ function SetupForm({
             ? 'Connecting saves your choices. Nothing is sent until the endpoint and events are set and one of those events happens.'
             : `${builtIn ? 'Connecting saves your choices' : `After you ${provider.authMethod === 'API_KEY' ? 'enter the key' : 'authorize'}, Firmivra saves your choices`}${
                 (draft.testAfterConnect ?? true) ? ' and runs a connection test (no data)' : ''
-              }. The first sync runs ${settings.syncMode === 'AUTO' ? 'at its scheduled time' : 'when you choose Sync Now'}.`,
+              }. No data moves yet: you review and start the first sync with Run First Sync${settings.syncMode === 'AUTO' ? ', and the schedule starts after it' : ''}.`,
       }
     : null;
   const review = () => {
@@ -780,7 +780,7 @@ function connectCopy(
 
 /**
  * I-R2-07: what completing setup really does. Connecting saves the choices and, when asked, runs a
- * connection test (no data); the first sync is the schedule's or Sync Now's.
+ * connection test (no data); the first sync runs only from Run First Sync (R05).
  */
 function completeCopy(p: { provider: string; authMethod: string } | undefined): string {
   if (p?.provider === 'custom_api')
@@ -789,7 +789,8 @@ function completeCopy(p: { provider: string; authMethod: string } | undefined): 
     p?.authMethod === 'NONE'
       ? 'Connecting saves your choices'
       : 'After you authorize, Firmivra saves your choices';
-  return `${saved} and can run a connection test. The first sync runs at its scheduled time, or when you choose Sync Now.`;
+  // Integrations Review 3 (R05): connecting moves no data; the first sync is started on purpose.
+  return `${saved} and can run a connection test. No data moves until you review and start the first sync with Run First Sync; any schedule starts after it.`;
 }
 
 const API_FACTS: readonly (readonly [string, string])[] = [

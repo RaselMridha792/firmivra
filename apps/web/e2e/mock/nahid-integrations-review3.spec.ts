@@ -145,3 +145,48 @@ test.describe('R09: Help opens on hover, on keyboard focus (no Enter) and on a t
     });
   });
 });
+
+test('R05: a never-synced connection reviews its first sync and starts it only on confirmation', async ({
+  page,
+}) => {
+  const fresh = integrationManageFixture();
+  const never = {
+    ...fresh,
+    lastSyncAt: null,
+    nextSyncAt: null,
+    health: { ...fresh.health, lastSuccessAt: null, lastAttemptAt: null },
+  };
+  let syncs = 0;
+  await page.route(
+    `**/api/v1/business/integrations/connections/${MANAGE_INTEGRATION_ID}**`,
+    (route) => {
+      if (route.request().url().endsWith('/sync')) {
+        syncs += 1;
+        return route.fulfill({ json: fresh.recentRuns[0] });
+      }
+      return route.fulfill({ json: never });
+    },
+  );
+  await page.goto(`${app}/integrations/${MANAGE_INTEGRATION_ID}`);
+  const run = page.getByRole('button', { name: 'Run First Sync' }).first();
+  await expect(run).toBeVisible({ timeout: 60_000 });
+  await run.click();
+  const dialog = page.getByRole('dialog', { name: 'Run First Sync' });
+  const facts = dialog.getByTestId('first-sync-facts');
+  for (const label of [
+    'Environment',
+    'Source',
+    'Destination',
+    'Objects',
+    'Direction',
+    'Schedule after this sync',
+  ])
+    await expect(facts).toContainText(label);
+  await expect(dialog.getByTestId('first-sync-impact')).toContainText(/nothing is deleted/i);
+  // Cancel starts nothing.
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(syncs).toBe(0);
+  await run.click();
+  await dialog.getByTestId('first-sync-start').click();
+  await expect.poll(() => syncs).toBe(1);
+});

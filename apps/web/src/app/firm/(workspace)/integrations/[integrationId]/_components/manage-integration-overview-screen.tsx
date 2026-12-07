@@ -8,6 +8,7 @@ import {
 import { Button, Card, Modal } from '@firmivra/ui';
 import { useState, type ReactNode } from 'react';
 import { PageState } from '../../../../../../components/page-state';
+import { useFirstSync } from './first-sync-review';
 import { api } from '../../../../../../lib/api';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import {
@@ -47,6 +48,8 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
       api.integrations.updateSettings(integrationId, body),
     { invalidate: ['integrations', 'connection', integrationId] },
   );
+  // Integrations Review 3 (R05): the first sync starts only from its review.
+  const first = useFirstSync(query.data, () => sync.mutate(undefined));
   const test = useApiMutation(() => api.integrations.test(integrationId), {
     invalidate: ['integrations', 'connection', integrationId],
   });
@@ -111,7 +114,7 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
                   : values.filter((item) => item !== key);
               })
             }
-            onSync={() => sync.mutate(undefined)}
+            onSync={first.onSync}
             onPause={() => pause.mutate(data.paused)}
             onSettings={(body) => save.mutate(body)}
             onSave={() => save.mutate({ entities: selected })}
@@ -143,6 +146,7 @@ export function ManageIntegrationOverviewScreen({ integrationId }: { integration
               ) : null
             }
           />
+          {first.dialog}
           <Modal
             open={disconnectOpen}
             title={`Disconnect ${data.provider.name}?`}

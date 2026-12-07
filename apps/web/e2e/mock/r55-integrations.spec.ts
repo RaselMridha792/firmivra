@@ -315,7 +315,8 @@ test('a provider sign-in setup says what connecting really does: a test, then th
   await page.goto(app('/integrations/microsoft365/connect'));
   const complete = page.getByTestId('setup-complete');
   await expect(complete).toContainText(
-    'The first sync runs at its scheduled time, or when you choose Sync Now.',
+    // Integrations Review 3 (R05).
+    'No data moves until you review and start the first sync with Run First Sync',
     { timeout: 60_000 },
   );
   await expect(complete).not.toContainText('starts the initial sync');

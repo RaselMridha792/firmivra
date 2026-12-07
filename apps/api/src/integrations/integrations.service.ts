@@ -381,7 +381,9 @@ export class IntegrationsService {
           connectedAt: new Date(),
           connectedByUserId: userId,
           disconnectedAt: null,
-          nextSyncAt: nextSyncOf(s.syncMode, s.syncEveryMinutes),
+          // Integrations Review 3 (R05): connecting never queues a sync. The schedule starts after
+          // the first sync, which staff run on purpose from its review (Run First Sync).
+          nextSyncAt: null,
         };
         const saved = connectionId
           ? await tx.integrationConnection.update({ where: { id }, data })
@@ -552,8 +554,11 @@ export class IntegrationsService {
           syncMode: merged.syncMode,
           syncEveryMinutes: merged.syncEveryMinutes,
           settings: { ...previous, options: merged.options } as Prisma.InputJsonObject,
+          // R05: saving settings never queues a first sync; a schedule runs only once one has.
           nextSyncAt:
-            c.status === 'PAUSED' ? null : nextSyncOf(merged.syncMode, merged.syncEveryMinutes),
+            c.status === 'PAUSED' || !c.lastSyncAt
+              ? null
+              : nextSyncOf(merged.syncMode, merged.syncEveryMinutes),
         },
       });
       await this.audit.logIn(
@@ -762,7 +767,11 @@ export class IntegrationsService {
         where: { id },
         data: pause
           ? { status: 'PAUSED', nextSyncAt: null }
-          : { status: 'CONNECTED', nextSyncAt: nextSyncOf(c.syncMode, c.syncEveryMinutes) },
+          : {
+              status: 'CONNECTED',
+              // R05: resuming one that never synced queues nothing; Run First Sync starts it.
+              nextSyncAt: c.lastSyncAt ? nextSyncOf(c.syncMode, c.syncEveryMinutes) : null,
+            },
       });
       await this.audit.logIn(
         tx,

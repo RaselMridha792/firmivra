@@ -557,6 +557,13 @@ describe('connecting', () => {
       connectedByUserId: people.ownerA.id,
     });
     expect(c.entities).toEqual(['invoices', 'customers']);
+    // Integrations Review 3 (R05): connecting queues no sync, not even on an hourly schedule.
+    expect([c.nextSyncAt, c.lastSyncAt]).toEqual([null, null]);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.integrationSyncRun.count({ where: { connectionId: c.id, entity: { notIn: ['test'] } } }),
+      ),
+    ).toBe(0);
     // The database holds a NAME for the secret, never the secret.
     expect(c.secretRef).toBe(`firmivra/tenant/${firms.a}/integrations/${c.id}`);
     expect(JSON.stringify(c)).not.toContain(SECRET);
@@ -657,7 +664,8 @@ describe('settings', () => {
       direction: 'IMPORT',
       syncMode: 'AUTO',
     });
-    expect(saved.nextSyncAt).not.toBeNull();
+    // Integrations Review 3 (R05): saving settings queues no first sync; Run First Sync does.
+    expect(saved.nextSyncAt).toBeNull();
     const manual = IntegrationConnectionDetail.parse(ok(await patch({ syncMode: 'MANUAL' })));
     expect(manual).toMatchObject({ syncMode: 'MANUAL', syncEveryMinutes: null, nextSyncAt: null });
     ok(
