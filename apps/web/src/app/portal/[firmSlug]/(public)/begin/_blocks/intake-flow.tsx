@@ -30,7 +30,7 @@ import { refreshSession } from '../../../../../../lib/session';
 import { uploadFile } from '../../../../../../lib/upload';
 import { startFrameBridge } from '../../../../../../lib/frame-bridge';
 import { usePortal } from '../../../layout';
-import { IntakeStepper, SectionPanel } from './form-blocks';
+import { IntakeStepper, SectionPanel, StepLine, stepperHint } from './form-blocks';
 import {
   AgreementPanel,
   type AgreementState,
@@ -64,7 +64,7 @@ export const draftKey = (slug: string, form: IntakeFormKey) => [
 ];
 
 /** The service's form as its mockups head it: the title with its last two words in orange. */
-function FormHeader({
+export function FormHeader({
   title,
   subtitle,
   titleBreak = false,
@@ -164,7 +164,7 @@ function FormHeader({
 }
 
 /** A step's navy band: its number in an accent circle, its title and its subtitle. */
-function StepBanner({
+export function StepBanner({
   number,
   title,
   subtitle,
@@ -971,6 +971,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
             the step is its heading. */}
         {step.subtitle &&
           !look.stepperHints &&
+          !look.allBanners &&
           !look.hero &&
           !(step.review && look.reviewHeading) &&
           !step.sections.some((s) => look.panels[s.key]?.intro) && (
@@ -983,6 +984,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
               <p className="text-sm">{fill(step.subtitle)}</p>
             </div>
           )}
+        {look.stepLine && (
+          <StepLine number={stepNumber} total={definition.steps.length} title={fill(step.title)} />
+        )}
       </FormHeader>
       {/* Every step of the form, as the mockups number them; one the answers leave out is marked. */}
       <IntakeStepper
@@ -990,7 +994,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
           id: i + 1,
           label: fill(s.title),
           skipped: !shown.steps.has(s.key),
-          hint: look.stepperHints?.[s.key],
+          hint: stepperHint(look, s, fill),
         }))}
         current={definition.steps.findIndex((s) => s.key === step.key) + 1}
         boxed={look.stepperBox}
@@ -999,7 +1003,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
           if (target && shown.steps.has(target.key)) void jump(target.key);
         }}
       />
-      {look.banners?.includes(step.key) && (
+      {(look.allBanners || look.banners?.includes(step.key)) && (
         <StepBanner
           number={stepNumber}
           title={fill(step.title)}

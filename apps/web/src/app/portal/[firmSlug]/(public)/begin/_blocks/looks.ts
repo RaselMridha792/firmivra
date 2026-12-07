@@ -796,4 +796,47 @@ const LOOKS: Partial<Record<IntakeFormKey, FormLook>> = {
   PAYROLL,
 };
 
-export const formLook = (form: IntakeFormKey): FormLook => LOOKS[form] ?? NO_LOOK;
+/** The Payroll form's review panels' titles, which every form's final page now uses. */
+const PAYROLL_REVIEW_TITLES = PAYROLL.review!.titles!;
+
+/**
+ * Intake Forms Review 3 SH-03 and SH-04: every form takes the Payroll form's header and its
+ * review and sign page, in its own words. The header: the form's name ("· ANNUAL TAX ·" over
+ * "Intake Form"), "Step X of Y: {step}", the stepper with each step's line under it and the
+ * current step lit, then the step's navy banner. The last page: the answers as rows that open
+ * (Edit on each), the uploaded files, then the service agreement, its acknowledgments and the
+ * signature on the right. A form's own panels, rows and notes stay as they are.
+ */
+export function payrollFrame(look: FormLook): FormLook {
+  if (look === NO_LOOK) return look;
+  const review = look.review ?? {};
+  // The Payroll header replaces a hero header (Tax Planning's title set left).
+  const own: FormLook = { ...look };
+  delete own.hero;
+  delete own.heroTail;
+  return {
+    ...own,
+    eyebrow: true,
+    stepLine: true,
+    allBanners: true,
+    stepperHintsFromSubtitles: true,
+    reviewHeading: false,
+    titleBreak: false,
+    stepperBox: false,
+    agreementTitle: look.agreementTitle ?? PAYROLL.agreementTitle,
+    review: {
+      ...(review.rows ? { rows: review.rows } : {}),
+      ...(review.notes ? { notes: review.notes } : {}),
+      ...(review.icons ? { icons: review.icons } : {}),
+      ...(review.skipSteps ? { skipSteps: review.skipSteps } : {}),
+      collapsed: true,
+      agreementRight: true,
+      titles: { ...PAYROLL_REVIEW_TITLES, ...review.titles },
+    },
+  };
+}
+
+export const formLook = (form: IntakeFormKey): FormLook => {
+  const look = LOOKS[form];
+  return look ? payrollFrame(look) : NO_LOOK;
+};
