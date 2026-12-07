@@ -274,6 +274,8 @@ describe('notification links', () => {
     expect(notificationLink(target('announcement'), firm)).toBeNull();
     // Intake Forms Review Two (ACCESS-01): the exact form sent, not the forms list.
     expect(notificationLink(target('intake'), portal)).toBe(`/lvp/intake/${id}`);
+    // Client Portal Review 3 R11: a message opens that conversation.
+    expect(notificationLink(target('message_thread'), portal)).toBe(`/lvp/messages?thread=${id}`);
   });
 
   it('gives no link where the site has no page, or the target is not one', () => {

@@ -87,6 +87,8 @@ export function notificationLink(target: unknown, where: NotificationSite): stri
     // An intake opens that exact form, the version sent (Intake Forms Review Two, ACCESS-01); its
     // page checks the client's access again.
     if (kind === 'intake') return `/${slug.data}/intake/${id}`;
+    // Client Portal Review 3 R11: a message opens that conversation, not the list.
+    if (kind === 'message_thread') return `/${slug.data}/messages?thread=${id}`;
     const page = PORTAL[kind];
     return page ? `/${slug.data}${page}` : null;
   }
