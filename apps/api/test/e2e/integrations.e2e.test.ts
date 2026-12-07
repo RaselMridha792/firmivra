@@ -1669,3 +1669,69 @@ describe('Integrations Review 3 (R02): connected is not "actively syncing" witho
     expect(synced.activelySyncing).toBeLessThanOrEqual(synced.connected);
   });
 });
+
+describe('Integrations Review 3 (R08): Manage Integrations per staff member', () => {
+  it('Staff start without it; the Owner turns it on and off for one employee', async () => {
+    // Its own live connection (an earlier test disconnects QuickBooks).
+    const c = await inFirm('a', (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.a,
+          provider: 'calendly',
+          environment: 'LIVE',
+          entities: ['events'],
+          direction: 'IMPORT',
+        },
+        select: { id: true },
+      }),
+    );
+    const staffMember = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: people.staffA.id },
+        select: { id: true },
+      }),
+    );
+    // Staff Management gives View with Manage (PERMISSION_NEEDS_VIEW), as its grid does.
+    type Mode = 'ALLOW' | 'DENY' | 'INHERIT';
+    const grant = (manage: Mode, view: Mode = manage === 'DENY' ? 'ALLOW' : manage) =>
+      call('patch', `/staff/${staffMember.id}/permissions`, people.ownerA, {
+        overrides: [
+          { module: 'INTEGRATIONS', capability: 'VIEW', mode: view },
+          { module: 'INTEGRATIONS', capability: 'MANAGE', mode: manage },
+        ],
+        acknowledgeEscalation: true,
+      });
+    const manageFlag = async () =>
+      IntegrationsOverview.parse(ok(await call('get', '/integrations', people.staffA))).canManage;
+    const settings = () =>
+      call('patch', `/integrations/connections/${c.id}/settings`, people.staffA, {
+        syncMode: 'MANUAL',
+      });
+
+    // Off by default: Staff see, but cannot change.
+    expect(await manageFlag()).toBe(false);
+    expectError(await settings(), 403, 'FORBIDDEN');
+
+    // The Owner allows Manage Integrations for this employee only.
+    ok(await grant('ALLOW'));
+    expect(await manageFlag()).toBe(true);
+    expect(
+      IntegrationConnectionDetail.parse(
+        ok(await call('get', `/integrations/connections/${c.id}`, people.staffA)),
+      ).canManage,
+    ).toBe(true);
+    ok(await settings());
+
+    // Taken away again: refused at once.
+    ok(await grant('DENY'));
+    expect(await manageFlag()).toBe(false);
+    expectError(await settings(), 403, 'FORBIDDEN');
+    ok(await grant('INHERIT'));
+    expectError(await settings(), 403, 'FORBIDDEN');
+
+    // Owner and Admin keep it whatever the grid says.
+    expect(
+      IntegrationsOverview.parse(ok(await call('get', '/integrations', people.ownerA))).canManage,
+    ).toBe(true);
+  });
+});

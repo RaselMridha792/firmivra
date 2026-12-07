@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   IntegrationConnectionDetail,
@@ -12,6 +12,7 @@ import type {
   IntegrationTestResult,
 } from '@firmivra/types';
 import { z } from 'zod';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { type PoolSecrets, Sealer } from '../auth/sealed.js';
 import type { TenantContext } from '../common/request-context.js';
@@ -23,7 +24,7 @@ import {
   type ConnectionRow,
   integrationErrors,
   reasonInfo,
-  requireManage,
+  requireManageAs,
   toRun,
   toSummary,
 } from './integrations.common.js';
@@ -115,6 +116,7 @@ export class IntegrationsService {
     private readonly reader: IntegrationsReadService,
     private readonly audit: AuditService,
     private readonly states: IntegrationStateTokens,
+    @Optional() private readonly grants?: PermissionGrantsService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -134,7 +136,7 @@ export class IntegrationsService {
     key: string,
     body: Connect,
   ): Promise<ConnectOutcome> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const provider = this.registry.get(key);
     if (!provider) throw notFound();
     const adapter = this.registry.adapter(key);
@@ -175,7 +177,7 @@ export class IntegrationsService {
     id: string,
     body: Reconnect,
   ): Promise<ConnectOutcome> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const c = await this.inFirm(businessId, (tx) =>
       tx.integrationConnection.findFirst({ where: { businessId, id } }),
     );
@@ -520,7 +522,7 @@ export class IntegrationsService {
     id: string,
     body: Settings,
   ): Promise<IntegrationConnectionDetail> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     await this.inFirm(businessId, async (tx) => {
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
       const provider = c ? this.registry.get(c.provider) : undefined;
@@ -575,7 +577,7 @@ export class IntegrationsService {
         { businessId, actorUserId: userId },
       );
     });
-    return this.reader.connection(businessId, tenant, id);
+    return this.reader.connection(businessId, tenant, id, userId);
   }
 
   // ---------- Sync, pause, resume ----------
@@ -587,7 +589,7 @@ export class IntegrationsService {
     id: string,
     body: Sync,
   ): Promise<IntegrationSyncRun> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const { run, provider, entities } = await this.inFirm(businessId, async (tx) => {
       // The connection row is the lock: two Sync Now clicks queue one run set.
       await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
@@ -755,7 +757,7 @@ export class IntegrationsService {
     id: string,
     pause: boolean,
   ): Promise<IntegrationConnectionSummary> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const row = await this.inFirm(businessId, async (tx) => {
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
       if (!c) throw notFound();
@@ -793,7 +795,7 @@ export class IntegrationsService {
     userId: string,
     id: string,
   ): Promise<IntegrationTestResult> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     return this.runTest(businessId, userId, id);
   }
 
@@ -899,7 +901,7 @@ export class IntegrationsService {
     userId: string,
     id: string,
   ): Promise<IntegrationConnectionSummary> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const c = await this.inFirm(businessId, (tx) =>
       tx.integrationConnection.findFirst({ where: { businessId, id } }),
     );
@@ -946,7 +948,7 @@ export class IntegrationsService {
     id: string,
     body: Mappings,
   ): Promise<IntegrationMappings> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     return this.inFirm(businessId, async (tx) => {
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
       const provider = c ? this.registry.get(c.provider) : undefined;
@@ -1007,7 +1009,7 @@ export class IntegrationsService {
     userId: string,
     body: NewRequest,
   ): Promise<IntegrationRequestRow> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const row = await this.inFirm(businessId, async (tx) => {
       const created = await tx.integrationRequest.create({
         data: {

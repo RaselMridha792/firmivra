@@ -92,10 +92,11 @@ export class IntegrationsController {
 
   @Get()
   overview(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Query(new ZodValidationPipe(IntegrationsQueryInput)) q: Out<typeof IntegrationsQueryInput>,
   ): Promise<IntegrationsOverview> {
-    return this.reader.overview(tenant.businessId, tenant, q);
+    return this.reader.overview(tenant.businessId, tenant, q, auth.userId);
   }
 
   @Get('activity')
@@ -123,10 +124,11 @@ export class IntegrationsController {
 
   @Get('providers/:provider')
   provider(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('provider', providerPipe) provider: string,
   ): Promise<IntegrationProviderDetail> {
-    return this.reader.providerDetail(tenant.businessId, tenant, provider);
+    return this.reader.providerDetail(tenant.businessId, tenant, provider, auth.userId);
   }
 
   @Post('providers/:provider/connect')
@@ -163,10 +165,11 @@ export class IntegrationsController {
 
   @Get('connections/:id')
   connection(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
   ): Promise<IntegrationConnectionDetail> {
-    return this.reader.connection(tenant.businessId, tenant, id);
+    return this.reader.connection(tenant.businessId, tenant, id, auth.userId);
   }
 
   @Patch('connections/:id/settings')
