@@ -1,11 +1,10 @@
 'use client';
 
-import { type MyProfile, UpdateMyProfileRequest } from '@firmivra/types';
+import { type MyProfile, PASSWORD_RULES, UpdateMyProfileRequest, US_STATES } from '@firmivra/types';
 import { Button, Card, Input, Select } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   AlertCircle,
-  EyeOff,
   FileText,
   Lock,
   LockKeyhole,
@@ -158,24 +157,28 @@ function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile
                       error={errors.phone?.message}
                       {...form.register('phone')}
                     />
-                    <div className="grid grid-cols-3 gap-2">
-                      <Input
-                        label="City"
-                        autoComplete="address-level2"
-                        {...form.register('address.city')}
-                      />
-                      <Input
-                        label="State"
-                        autoComplete="address-level1"
-                        {...form.register('address.state')}
-                      />
-                      <Input
-                        label="ZIP Code"
-                        autoComplete="postal-code"
-                        error={errors.address?.postalCode?.message}
-                        {...form.register('address.postalCode')}
-                      />
-                    </div>
+                    {/* Client Portal Review 3 R15: City on its own line, then State and ZIP, so
+                        no value is cut off in the half-width column. */}
+                    <Input
+                      label="City"
+                      autoComplete="address-level2"
+                      {...form.register('address.city')}
+                    />
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Select
+                      label="State"
+                      autoComplete="address-level1"
+                      options={stateOptions(p.address.state)}
+                      {...form.register('address.state')}
+                    />
+                    <Input
+                      label="ZIP Code"
+                      autoComplete="postal-code"
+                      inputMode="numeric"
+                      error={errors.address?.postalCode?.message}
+                      {...form.register('address.postalCode')}
+                    />
                   </div>
                   {save.isError && (
                     <p role="alert" className="text-sm text-danger">
@@ -270,9 +273,19 @@ function LoginSecurityCard({ slug }: { slug: string }) {
         title="Login & Security"
         subtitle="Update your password and security settings."
       />
-      <VisualPasswordField label="Current Password" placeholder="Enter your current password" />
-      <VisualPasswordField label="New Password" placeholder="Enter your new password" />
-      <VisualPasswordField label="Confirm New Password" placeholder="Confirm your new password" />
+      {/* Client Portal Review 3 R15: what Update Password really does, and the real rules (the
+          look-alike password boxes could not be typed in). */}
+      <p className="text-sm text-text">
+        We&apos;ll email you a secure link. Open it to choose a new password.
+      </p>
+      <div className="text-sm text-text">
+        <p className="font-medium">Your new password needs:</p>
+        <ul className="mt-1 list-disc pl-5">
+          {PASSWORD_RULES.map((rule) => (
+            <li key={rule.id}>{rule.label}</li>
+          ))}
+        </ul>
+      </div>
       <Link
         className="inline-flex min-h-11 items-center justify-center rounded-control bg-firm-button px-4 py-2 text-sm font-medium text-on-firm-button hover:bg-firm-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-firm-primary"
         href={`/${slug}/forgot-password`}
@@ -283,16 +296,15 @@ function LoginSecurityCard({ slug }: { slug: string }) {
   );
 }
 
-function VisualPasswordField({ label, placeholder }: { label: string; placeholder: string }) {
-  return (
-    <div className="grid gap-1 text-sm">
-      <span className="font-medium text-text">{label}</span>
-      <span className="flex min-h-11 items-center justify-between gap-2 rounded-control border border-border bg-surface px-3 py-2 text-base text-muted">
-        {placeholder}
-        <EyeOff aria-hidden className="size-4 shrink-0 text-firm-text" />
-      </span>
-    </div>
-  );
+/** The 50 states and DC by name; a saved value not in the list stays a choice so it is kept. */
+function stateOptions(saved: string | null | undefined) {
+  const options = [
+    { value: '', label: 'Select a state' },
+    ...Object.entries(US_STATES).map(([value, label]) => ({ value, label })),
+  ];
+  return saved && !options.some((o) => o.value === saved)
+    ? [...options, { value: saved, label: saved }]
+    : options;
 }
 
 function SectionHeading({
