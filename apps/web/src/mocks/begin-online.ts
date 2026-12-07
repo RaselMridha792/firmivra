@@ -309,7 +309,13 @@ export function createBeginOnlineMock(
     forms: async () => {
       await mockDelay();
       firm();
+      // A spec limits the firm's online forms with sessionStorage 'firmivra-mock:begin-forms': a
+      // comma list of form keys, or empty for a firm with none (as Test Firm B on dev).
+      const limit =
+        typeof window === 'undefined' ? null : sessionStorage.getItem('firmivra-mock:begin-forms');
+      const allowed = limit === null ? null : new Set(limit.split(',').filter(Boolean));
       return BEGIN_ONLINE_FORM_ORDER.flatMap((form) => {
+        if (allowed && !allowed.has(form)) return [];
         const definition = INTAKE_FORMS[form];
         return definition ? [{ form, title: definition.title, version: definition.version }] : [];
       });
