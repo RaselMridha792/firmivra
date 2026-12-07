@@ -10,7 +10,8 @@ import {
 } from '@firmivra/types';
 import { Button, Card, Checkbox, Input, Radio, Select } from '@firmivra/ui';
 import { useParams } from 'next/navigation';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { BackToCalculators } from './back-to-calculators';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -72,7 +73,7 @@ const NOTICES = {
   MFS_STANDARD_NOT_ALLOWED:
     'Your spouse itemizes, so the standard deduction is $0 for you. Choose Itemized Deduction and enter your estimate.',
   ITEMIZED_BELOW_STANDARD:
-    'Your itemized deductions are less than the standard deduction you would get. The amount you entered was used.',
+    'Your itemized deductions are less than the standard deduction, so the standard deduction was used.',
 } as const;
 
 /**
@@ -86,6 +87,7 @@ export function TaxBracketScreen({ publicPage = false }: { publicPage?: boolean 
   );
   return (
     <div className="flex flex-col gap-6">
+      <BackToCalculators slug={slug} publicPage={publicPage} />
       <PortalPageHeader
         title="Tax Bracket Calculator"
         subtitle={`Estimate your ${CURRENT_TAX_YEAR} federal income tax before credits.`}
@@ -116,6 +118,12 @@ function Calculator({ disclaimer }: { disclaimer: string }) {
     setResult(estimateTaxBracket(parsed.data));
     setHasCalculated(true);
   }
+  // Client Portal Review 3 R14: once calculated, the result follows every valid change.
+  const live = useMemo(() => {
+    if (!hasCalculated) return null;
+    const parsed = TaxBracketInput.safeParse(inputFor(form));
+    return parsed.success ? estimateTaxBracket(parsed.data) : null;
+  }, [form, hasCalculated]);
 
   return (
     <div className="grid gap-6 lg:grid-cols-2">
@@ -250,7 +258,7 @@ function Calculator({ disclaimer }: { disclaimer: string }) {
         </form>
       </Card>
       <div className="flex flex-col gap-6">
-        <Results result={result} showBreakdown={hasCalculated} />
+        <Results result={live ?? result} showBreakdown={hasCalculated} />
         {!hasCalculated ? <BracketChart form={form} /> : null}
         <p className="text-sm text-text">{disclaimer}</p>
       </div>

@@ -50,9 +50,15 @@ export type QuarterlySteadyInput = z.input<typeof QuarterlySteadyInput>;
  * - MFS_STANDARD_NOT_ALLOWED: MFS and the spouse itemizes: the standard deduction is $0.
  * - BUSINESS_LOSS_NOT_USED: expenses above receipts count as no business income and no loss.
  * - NOT_INCLUDED: credits, QBI, Schedule 1-A deductions and other taxes are not in the estimate.
+ * - STANDARD_LARGER: itemized deductions chosen, but the standard deduction is larger, so it was
+ *   used (Client Portal Review 3 R14, as the tax return calculator does).
  */
 export type QuarterlySteadyNotice =
-  'NO_PAYMENT_REQUIRED' | 'MFS_STANDARD_NOT_ALLOWED' | 'BUSINESS_LOSS_NOT_USED' | 'NOT_INCLUDED';
+  | 'NO_PAYMENT_REQUIRED'
+  | 'MFS_STANDARD_NOT_ALLOWED'
+  | 'BUSINESS_LOSS_NOT_USED'
+  | 'NOT_INCLUDED'
+  | 'STANDARD_LARGER';
 
 /** Every amount is cents rounded to whole dollars; the guide's letters are in the comments. */
 export interface QuarterlySteadyResult {
@@ -102,12 +108,12 @@ export function estimateQuarterlySteady(
   const standardAllowed = !(status === 'MARRIED_SEPARATE' && input.mfsSpouseItemizes);
   if (!standardAllowed && input.deductionType === 'STANDARD')
     notices.push('MFS_STANDARD_NOT_ALLOWED');
-  const deduction =
-    input.deductionType === 'STANDARD'
-      ? standardAllowed
-        ? c.standardDeductionCents[status]
-        : 0
-      : toCents(input.itemizedDeductions);
+  const standard = standardAllowed ? c.standardDeductionCents[status] : 0;
+  const itemized = toCents(input.itemizedDeductions);
+  // Client Portal Review 3 R14: itemizing never gives a smaller deduction than the standard one.
+  const standardLarger = input.deductionType === 'ITEMIZED' && standard > itemized;
+  if (standardLarger) notices.push('STANDARD_LARGER');
+  const deduction = input.deductionType === 'STANDARD' || standardLarger ? standard : itemized;
   const taxableIncome = minusFloor0(agi, deduction);
   const incomeTax = progressiveTax(taxableIncome, c.brackets[status], c.taxRounding).totalCents;
 

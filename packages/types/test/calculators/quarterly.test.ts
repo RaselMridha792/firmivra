@@ -116,6 +116,28 @@ describe('Quarterly estimate, income fairly steady', () => {
     expect(r.notices).toContain('MFS_STANDARD_NOT_ALLOWED');
   });
 
+  it('uses the standard deduction when it is larger than the itemized amount (R14)', () => {
+    // Client Portal Review 3 R14: Single, $60,000 wages, $5,000 itemized against the $16,100
+    // standard deduction: the standard one is used, so $43,900 is taxable.
+    const small = estimateQuarterlySteady({
+      filingStatus: 'SINGLE',
+      wages: 60_000,
+      deductionType: 'ITEMIZED',
+      itemizedDeductions: 5_000,
+    });
+    expect(small.taxableIncome).toBe($(43_900));
+    expect(small.notices).toContain('STANDARD_LARGER');
+    // A larger itemized amount is used as entered.
+    const large = estimateQuarterlySteady({
+      filingStatus: 'SINGLE',
+      wages: 60_000,
+      deductionType: 'ITEMIZED',
+      itemizedDeductions: 20_000,
+    });
+    expect(large.taxableIncome).toBe($(40_000));
+    expect(large.notices).not.toContain('STANDARD_LARGER');
+  });
+
   it('refuses bad input', () => {
     expect(() => estimateQuarterlySteady({ filingStatus: 'SINGLE', wages: -1 })).toThrow();
     expect(() => estimateQuarterlySteady({ filingStatus: 'SINGLE', wages: 1.234 })).toThrow();
