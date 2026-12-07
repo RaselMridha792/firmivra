@@ -11,13 +11,14 @@ import {
   Info,
   Trash2,
 } from 'lucide-react';
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
+import { usePagedRows, useListParams } from '../../../_components/list-state';
 import { useMessagesAllowed } from '../../../_components/my-contact';
 import { NewMessageDialog } from '../../messages/_components/thread-dialogs';
 import { DocumentRequests } from './document-requests';
@@ -37,13 +38,20 @@ const SOURCES: { id: Source; label: string }[] = [
  */
 export function DocumentsScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
-  const router = useRouter();
   const { business } = usePortal();
   const source: Source = useSearchParams().get('source') === 'firm' ? 'FIRM' : 'MINE';
   const firm = source === 'FIRM';
-  const [categoryId, setCategoryId] = useState('');
-  const [year, setYear] = useState('');
-  const [search, setSearch] = useState('');
+  // Client Portal Review 3 R02: the filters, search and page are in the address, so Back keeps them.
+  const list$ = useListParams();
+  const categoryId = list$.get('category');
+  const year = list$.get('year');
+  const [search, setSearch] = useState(() => list$.get('q'));
+  const changeSearch = (value: string) => {
+    setSearch(value);
+    list$.set({ q: value.trim() ? value : null, page: null });
+  };
+  const setCategoryId = (value: string) => list$.set({ category: value, page: null });
+  const setYear = (value: string) => list$.set({ year: value, page: null });
   const [uploading, setUploading] = useState<{ preset?: Preset } | null>(null);
   const [uploaded, setUploaded] = useState<string | null>(null);
   const term = useDeferredValue(search.trim());
@@ -54,10 +62,8 @@ export function DocumentsScreen() {
   const list = useApiQuery(['my-documents', slug, source, query, term], () =>
     api.myDocuments(slug).list({ ...query, source, search: term || undefined, limit: 100 }),
   );
-  const choose = (next: Source) => {
-    setYear('');
-    router.replace(next === 'FIRM' ? `/${slug}/documents?source=firm` : `/${slug}/documents`);
-  };
+  const choose = (next: Source) =>
+    list$.set({ source: next === 'FIRM' ? 'firm' : null, year: null, page: null });
   return (
     <Card className="grid min-w-0 grid-cols-1 gap-4">
       <header className="grid gap-4 md:grid-cols-3">
@@ -147,7 +153,7 @@ export function DocumentsScreen() {
           placeholder="Search documents…"
           maxLength={100}
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => changeSearch(e.target.value)}
           className="focus:outline-firm-primary!"
         />
       </div>
@@ -264,6 +270,8 @@ export function DocumentTable({
       ),
     },
   ];
+  // Client Portal Review 3 R02: the page and sort are in the address, so Back keeps them.
+  const paged = usePagedRows(rows, columns);
   return (
     <>
       {requested ? (
@@ -290,10 +298,11 @@ export function DocumentTable({
       ) : null}
       <Table
         caption={firm ? 'Documents shared by the firm' : 'My uploaded documents'}
-        rows={rows}
+        rows={paged.rows}
         columns={columns}
         rowKey={(d) => d.id}
-        pageSize={10}
+        pageSize={paged.pageSize}
+        server={paged.server}
         tableClassName="[&_button]:text-firm-text [&_th]:px-3 [&_th]:py-2 [&_td]:px-3 [&_td]:py-2"
         emptyTitle="No documents yet"
         emptyText={
