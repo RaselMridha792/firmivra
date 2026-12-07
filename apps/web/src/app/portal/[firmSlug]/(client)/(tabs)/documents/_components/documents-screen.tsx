@@ -2,14 +2,24 @@
 
 import { DOCUMENT_ERRORS, type MyDocument, PORTAL_BLOCKED_TEXT } from '@firmivra/types';
 import { Badge, Button, Card, type Column, Input, Select, Table } from '@firmivra/ui';
-import { CloudUpload, Download, FileImage, FileSpreadsheet, FileText, Info } from 'lucide-react';
+import {
+  CloudUpload,
+  Download,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
+  Info,
+  Trash2,
+} from 'lucide-react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { useDeferredValue, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
+import { useMessagesAllowed } from '../../../_components/my-contact';
+import { NewMessageDialog } from '../../messages/_components/thread-dialogs';
 import { DocumentRequests } from './document-requests';
 import { type Preset, UploadDialog } from './upload-dialog';
 
@@ -165,6 +175,21 @@ export function DocumentTable({
   rows: MyDocument[];
   firm: boolean;
 }) {
+  const { business } = usePortal();
+  const canMessage = useMessagesAllowed(slug);
+  // R06: the client never deletes a file itself; it asks the firm in a message.
+  const [deleting, setDeleting] = useState<MyDocument | null>(null);
+  const [requested, setRequested] = useState<string | null>(null);
+  const draft = useMemo(
+    () =>
+      deleting
+        ? {
+            subject: `Request to delete ${deleting.fileName}`.slice(0, 200),
+            body: `Please delete the document "${deleting.fileName}" (${deleting.service.title}, uploaded ${day.format(new Date(deleting.uploadedAt))}) from my account.`,
+          }
+        : undefined,
+    [deleting],
+  );
   const download = useApiMutation(async (id: string) => {
     const link = await api.myDocuments(slug).download(id);
     window.location.assign(link.url);
@@ -175,7 +200,23 @@ export function DocumentTable({
       label: 'File Name',
       sortable: true,
       sortValue: (d) => d.fileName.toLowerCase(),
-      cell: (d) => <FileNameWithIcon fileName={d.fileName} />,
+      cell: (d) => (
+        <span className="grid min-w-48 gap-1">
+          <FileNameWithIcon fileName={d.fileName} />
+          <span className="text-xs text-muted">
+            {d.source === 'FIRM'
+              ? `Shared by ${business.name}`
+              : d.uploadedBy
+                ? `Uploaded by ${d.uploadedBy.name}`
+                : 'Uploaded by you'}
+          </span>
+        </span>
+      ),
+    },
+    {
+      id: 'service',
+      label: 'Service',
+      cell: (d) => <span className="block min-w-32">{d.service.title}</span>,
     },
     { id: 'category', label: 'Category', cell: (d) => d.category?.name ?? 'Uncategorized' },
     {
@@ -189,26 +230,59 @@ export function DocumentTable({
     {
       id: 'actions',
       label: 'Actions',
-      cell: (d) =>
-        d.status === 'READY' ? (
-          <Button
-            variant="ghost"
-            className="text-action! underline"
-            disabled={download.isPending}
-            onClick={() => download.mutate(d.id)}
-            aria-label={`Download ${d.fileName}`}
-          >
-            <Download aria-hidden className="size-4" /> Download
-          </Button>
-        ) : d.status === 'CHECKING' ? (
-          <Badge tone="info">Checking…</Badge>
-        ) : (
-          <span className="text-sm text-danger">{PORTAL_BLOCKED_TEXT[d.source]}</span>
-        ),
+      cell: (d) => (
+        <span className="flex min-w-40 flex-wrap items-center gap-x-3 gap-y-1">
+          {d.status === 'READY' ? (
+            <Button
+              variant="ghost"
+              className="whitespace-nowrap text-action! underline"
+              disabled={download.isPending}
+              onClick={() => download.mutate(d.id)}
+              aria-label={`Download ${d.fileName}`}
+            >
+              <Download aria-hidden className="size-4" /> Download
+            </Button>
+          ) : d.status === 'CHECKING' ? (
+            <Badge tone="info">Checking…</Badge>
+          ) : (
+            <span className="text-sm text-danger">{PORTAL_BLOCKED_TEXT[d.source]}</span>
+          )}
+          {d.source === 'MINE' && canMessage ? (
+            <Button
+              variant="ghost"
+              className="whitespace-nowrap text-action! underline"
+              onClick={() => {
+                setRequested(null);
+                setDeleting(d);
+              }}
+              aria-label={`Request deletion of ${d.fileName}`}
+            >
+              <Trash2 aria-hidden className="size-4" /> Request Deletion
+            </Button>
+          ) : null}
+        </span>
+      ),
     },
   ];
   return (
     <>
+      {requested ? (
+        <p role="status" className="rounded-card bg-success-soft p-3 text-sm text-success">
+          Your request to delete {requested} was sent to {business.name}. You&apos;ll see their
+          answer in Messages.
+        </p>
+      ) : null}
+      <NewMessageDialog
+        slug={slug}
+        title="Request Deletion"
+        open={deleting !== null}
+        draft={draft}
+        onClose={() => setDeleting(null)}
+        onSent={() => {
+          setRequested(deleting?.fileName ?? null);
+          setDeleting(null);
+        }}
+      />
       {download.isError ? (
         <p role="alert" className="text-sm text-danger">
           {errorMessage(download.error, DOCUMENT_ERRORS)}

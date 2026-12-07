@@ -164,29 +164,40 @@ function ReplyForm({ slug, threadId }: { slug: string; threadId: string }) {
   );
 }
 
-/** "Send a Message": a new thread to the firm. */
+/**
+ * "Send a Message": a new thread to the firm. `draft` fills the subject and message each time it
+ * opens (R06: "Request Deletion" of a document); the client can still change both.
+ */
 export function NewMessageDialog({
   slug,
   open,
   onClose,
   onSent,
+  draft,
+  title = 'Send a Message',
 }: {
   slug: string;
   open: boolean;
   onClose: () => void;
   onSent: (threadId: string) => void;
+  draft?: CreateMyMessageThreadRequest;
+  title?: string;
 }) {
   const form = useForm<CreateMyMessageThreadRequest>({
     resolver: zodResolver(CreateMyMessageThreadRequest),
-    defaultValues: { subject: '', body: '' },
+    defaultValues: draft ?? { subject: '', body: '' },
   });
+  const { reset } = form;
+  useEffect(() => {
+    if (open && draft) reset(draft);
+  }, [open, draft, reset]);
   const create = useApiMutation(
     (body: CreateMyMessageThreadRequest) => api.myMessages(slug).create(body),
     { invalidate: ['my-messages', slug] },
   );
   const errors = form.formState.errors;
   return (
-    <Modal open={open} title="Send a Message" onClose={onClose}>
+    <Modal open={open} title={title} onClose={onClose}>
       <form
         noValidate
         className="grid max-w-modal gap-4"
