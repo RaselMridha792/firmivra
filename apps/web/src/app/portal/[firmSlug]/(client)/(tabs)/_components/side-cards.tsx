@@ -76,6 +76,11 @@ function LinkCard({
   );
 }
 
+/** R02: booking opens at once (no type chosen yet). */
+const bookHref = (slug: string) => `/${slug}/appointments?book=new`;
+/** R02: that exact appointment, picked out on the Appointments page. */
+const viewHref = (slug: string, id: string) => `/${slug}/appointments?action=view&id=${id}`;
+
 /** Need Help's buttons, as Contact Information allows (Send a Message also needs Messages on). */
 function HelpButtons({
   slug,
@@ -95,7 +100,7 @@ function HelpButtons({
         </ButtonLink>
       ) : null}
       {booking ? (
-        <ButtonLink href={`/${slug}/appointments`} className="cursor-pointer">
+        <ButtonLink href={bookHref(slug)} className="cursor-pointer">
           Book Appointment
         </ButtonLink>
       ) : null}
@@ -166,7 +171,7 @@ function MessagesRightColumn({ slug, place }: { slug: string; place: Announcemen
       <LinkCard
         icon={CalendarDays}
         title="Upcoming Appointment"
-        href={`/${slug}/appointments`}
+        href={next ? viewHref(slug, next.id) : bookHref(slug)}
         action={next ? 'View Appointment' : 'Schedule Now'}
         blueAccent
       >
@@ -221,7 +226,7 @@ function DefaultRightColumn({
       <LinkCard
         icon={CalendarDays}
         title="Upcoming Appointment"
-        href={`/${slug}/appointments`}
+        href={next ? viewHref(slug, next.id) : bookHref(slug)}
         action={next ? 'View Appointment' : 'Schedule Now'}
         blueAccent={blueAccents}
         compactIcon={showInvoiceInfo}
@@ -319,7 +324,7 @@ function ImportantInfoCard() {
 
 const quickLinks = (slug: string): [LucideIcon, string, string, string][] => [
   [CloudUpload, 'Upload Documents', 'Securely upload your tax documents.', `/${slug}/documents`],
-  [CalendarDays, 'Schedule an Appointment', 'Book a time with our team.', `/${slug}/appointments`],
+  [CalendarDays, 'Schedule an Appointment', 'Book a time with our team.', bookHref(slug)],
   [Mail, 'Send a Message', 'Get answers to your questions.', `/${slug}/messages`],
   [UserRound, 'Update My Profile', 'Keep your information current.', `/${slug}/profile`],
 ];
@@ -347,7 +352,7 @@ export function QuickLinks({
         }
       >
         {quickLinks(slug)
-          .filter(([, , , href]) => tabOn(href.split('/')[2] ?? ''))
+          .filter(([, , , href]) => tabOn(href.split(/[/?]/)[2] ?? ''))
           .map(([Icon, title, description, href]) => (
             <li key={title}>
               <Link

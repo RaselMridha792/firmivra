@@ -61,7 +61,12 @@ export function AppointmentsScreen({
     typeId?: string;
     packageId?: string;
   } | null>(() =>
-    linked ? { typeId: linked, packageId: typeIdOf(packageId) ?? undefined } : null,
+    linked
+      ? { typeId: linked, packageId: typeIdOf(packageId) ?? undefined }
+      : // R02: `?book=new` (Home's Schedule Now and Book Appointment) opens booking with no type.
+        book === 'new'
+        ? {}
+        : null,
   );
   const [history, setHistory] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
