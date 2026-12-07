@@ -110,3 +110,38 @@ test('R03: setup Cancel drops unsaved choices; Save as Draft keeps them, labelle
   await expect(page.getByRole('checkbox').first()).toBeChecked({ checked: !was });
   await expect(draft).toContainText('Draft');
 });
+
+test.describe('R09: Help opens on hover, on keyboard focus (no Enter) and on a tap', () => {
+  test('hover and keyboard focus', async ({ page }) => {
+    await mockOverview(page);
+    await page.goto(`${app}/integrations`);
+    const help = page.getByRole('button', { name: /^About / }).first();
+    await expect(help).toBeVisible({ timeout: 60_000 });
+    const tip = page.getByTestId('help-tip');
+    // Mouse: hovering shows it, moving away hides it.
+    await help.hover();
+    await expect(tip).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(tip).toHaveCount(0);
+    // Keyboard: focus alone shows it (no Enter); Escape closes it; the name stays descriptive.
+    await help.focus();
+    await expect(tip).toBeVisible();
+    await expect(help).toHaveAccessibleName(/^About .+/);
+    await page.keyboard.press('Escape');
+    await expect(tip).toHaveCount(0);
+  });
+
+  test.describe('on a phone', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+    test('a tap opens it and a second tap closes it', async ({ page }) => {
+      await mockOverview(page);
+      await page.goto(`${app}/integrations`);
+      const help = page.getByRole('button', { name: /^About / }).first();
+      await expect(help).toBeVisible({ timeout: 60_000 });
+      await help.tap();
+      await expect(page.getByTestId('help-tip')).toBeVisible();
+      await help.tap();
+      await expect(page.getByTestId('help-tip')).toHaveCount(0);
+    });
+  });
+});
