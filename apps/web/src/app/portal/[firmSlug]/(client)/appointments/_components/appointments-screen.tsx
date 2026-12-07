@@ -28,7 +28,19 @@ import {
  * appointments, and Quick Actions. Booking happens in the "Schedule an Appointment" modal;
  * each upcoming row's menu reschedules or cancels it until the cutoff.
  */
-export function AppointmentsScreen({ book, packageId }: { book?: string; packageId?: string }) {
+type EmailAction = 'view' | 'confirm' | 'reschedule' | 'cancel';
+
+export function AppointmentsScreen({
+  book,
+  packageId,
+  emailAction,
+  appointmentId,
+}: {
+  book?: string;
+  packageId?: string;
+  emailAction?: EmailAction;
+  appointmentId?: string;
+}) {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
   const router = useRouter();
   // A booking link's type (Review 2, row 3): booking opens on it once, naming the package whose
@@ -54,6 +66,8 @@ export function AppointmentsScreen({ book, packageId }: { book?: string; package
   const [history, setHistory] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [request, setRequest] = useState<ActionRequest | null>(null);
+  const [focusedAppointmentId, setFocusedAppointmentId] = useState<string>();
+  const emailLinkHandledRef = useRef(false);
   // Counts every Quick Actions ask, so a repeat ask on the same row opens it again.
   const asksRef = useRef(0);
 
@@ -64,6 +78,34 @@ export function AppointmentsScreen({ book, packageId }: { book?: string; package
     clearBooking(slug);
     router.replace(`/${slug}/appointments`, { scroll: false });
   }, [book, slug, router]);
+
+  // R07: email actions open the exact row named in the link, after the signed-in user's list loads.
+  // The API list is scoped to this client, so an id from another account can never select a row.
+  useEffect(() => {
+    if (emailLinkHandledRef.current || !emailAction || !appointmentId || !upcoming.data) return;
+    emailLinkHandledRef.current = true;
+    const target = upcoming.data.find((item) => item.id === appointmentId);
+    if (!target) return;
+    if (emailAction === 'reschedule' || emailAction === 'cancel') {
+      asksRef.current += 1;
+      setRequest({ kind: emailAction, id: target.id, n: asksRef.current });
+    } else {
+      setFocusedAppointmentId(target.id);
+    }
+    router.replace(`/${slug}/appointments`, { scroll: false });
+  }, [appointmentId, emailAction, upcoming.data, slug, router]);
+
+  const missingEmailAppointment =
+    emailAction &&
+    appointmentId &&
+    upcoming.data &&
+    !upcoming.data.some((item) => item.id === appointmentId);
+  const visibleNotice = missingEmailAppointment
+    ? {
+        text: 'This appointment is not available in your upcoming list. Contact the firm for help.',
+        failed: true,
+      }
+    : notice;
 
   const ask = (kind: ActionRequest['kind']) => {
     // Pin the row once, by id: after a cancel the list changes, and nothing else may open.
@@ -118,9 +160,10 @@ export function AppointmentsScreen({ book, packageId }: { book?: string; package
             slug={slug}
             upcoming={upcoming}
             past={past}
-            notice={notice}
+            notice={visibleNotice}
             onNotice={setNotice}
             request={request}
+            focusedAppointmentId={focusedAppointmentId}
             onRequestDone={() => setRequest(null)}
             onViewAll={() => setHistory(true)}
             clientTimezone={clientTimezone}

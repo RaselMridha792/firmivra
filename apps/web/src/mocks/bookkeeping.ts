@@ -1341,28 +1341,31 @@ export function createBookkeepingMock({
   /** The list's filters, without its tab (as the API's where() without the tab). */
   const filtered = (query: Omit<BookkeepingClientsQuery, 'tab'>) => {
     const term = query.search?.toLowerCase();
-    return clients
-      .filter((c) => !c.archived)
-      .filter(
-        (c) =>
-          (!term ||
-            `${c.client.displayName} ${c.client.clientNumber}`.toLowerCase().includes(term)) &&
-          (!query.clientType || c.client.accountType === query.clientType) &&
-          (!query.plan || c.plan === query.plan) &&
-          (!query.assignedUserId || c.assignedTo?.userId === query.assignedUserId) &&
-          (!query.paused || String(c.paused) === query.paused) &&
-          (!query.status || c.status === query.status),
-      )
-      .filter((c) => {
-        if (!query.software) return true;
-        const sw = c.connections.find((k) => k.status !== 'DISCONNECTED');
-        return query.software === 'NOT_CONNECTED' ? !sw : sw?.provider === query.software;
-      })
-      .filter(
-        (c) =>
-          (!query.reportDueFrom || (c.nextReportDueOn ?? '') >= query.reportDueFrom) &&
-          (!query.reportDueTo || (!!c.nextReportDueOn && c.nextReportDueOn <= query.reportDueTo)),
-      );
+    return (
+      clients
+        // Review 3 (L02): `archived=true` lists only the archived clients.
+        .filter((c) => (query.archived === 'true' ? c.archived : !c.archived))
+        .filter(
+          (c) =>
+            (!term ||
+              `${c.client.displayName} ${c.client.clientNumber}`.toLowerCase().includes(term)) &&
+            (!query.clientType || c.client.accountType === query.clientType) &&
+            (!query.plan || c.plan === query.plan) &&
+            (!query.assignedUserId || c.assignedTo?.userId === query.assignedUserId) &&
+            (!query.paused || String(c.paused) === query.paused) &&
+            (!query.status || c.status === query.status),
+        )
+        .filter((c) => {
+          if (!query.software) return true;
+          const sw = c.connections.find((k) => k.status !== 'DISCONNECTED');
+          return query.software === 'NOT_CONNECTED' ? !sw : sw?.provider === query.software;
+        })
+        .filter(
+          (c) =>
+            (!query.reportDueFrom || (c.nextReportDueOn ?? '') >= query.reportDueFrom) &&
+            (!query.reportDueTo || (!!c.nextReportDueOn && c.nextReportDueOn <= query.reportDueTo)),
+        )
+    );
   };
   // Review 2 (D01): ACTIVE and UPCOMING leave paused clients out, as the API does.
   const tabOf = (c: Ws, t: string) =>
@@ -1535,12 +1538,10 @@ export function createBookkeepingMock({
           page: query.page,
           pageSize: query.pageSize,
           tabCounts,
-          // The chart's cohort: the selected cohort tab (or every client) under the filters.
+          // Review 3 (D01, D02): the chart counts exactly the rows the list shows (any tab).
           cohortStatus: (() => {
-            const cohort = ['ACTIVE', 'UPCOMING'].includes(query.tab) ? query.tab : 'ALL';
             const counts = new Map<string, number>();
-            for (const c of base.filter((x) => tabOf(x, cohort)))
-              counts.set(c.status, (counts.get(c.status) ?? 0) + 1);
+            for (const c of rows) counts.set(c.status, (counts.get(c.status) ?? 0) + 1);
             return [...counts].map(([status, count]) => ({ status, count }));
           })(),
         } as never;
@@ -1692,6 +1693,16 @@ export function createBookkeepingMock({
         const c = findClient(cid);
         c.archived = true;
         log(c, 'ARCHIVE', 'Bookkeeping client archived');
+        return view(c);
+      }),
+    restore: (cid) =>
+      run(() => {
+        manage();
+        const c = findClient(cid);
+        if (!c.archived)
+          throw fail(409, 'CLIENT_STATE', 'This bookkeeping client is not archived.');
+        c.archived = false;
+        log(c, 'OTHER', 'Bookkeeping client restored');
         return view(c);
       }),
     assign: (cid, body) =>

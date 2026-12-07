@@ -989,7 +989,7 @@ export function createEsignMock(
     createUpload: async (requestId, body) => {
       await on();
       if (!EsignContentType.safeParse(body.contentType).success) {
-        throw fail(400, 'FILE_TYPE_NOT_ALLOWED', 'Only PDF, JPG and PNG files');
+        throw fail(400, 'FILE_TYPE_NOT_ALLOWED', 'Only PDF, JPG, PNG and Word files');
       }
       const input = parseInput(CreateEsignUploadBody, body);
       const r = draft(requestId);

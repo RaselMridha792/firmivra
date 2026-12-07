@@ -1029,3 +1029,90 @@ export function SettingsTab({ w, notice }: { w: PayrollClientWorkspace; notice: 
     </div>
   );
 }
+
+/** What Changed: the full change history of this payroll client — who changed what, when and why. */
+export function ChangesTab({ id }: { id: string }) {
+  const [page, setPage] = useState(1);
+  const changes = useApiQuery([...PAYROLL_KEY, 'changes', id, page], () =>
+    api.payroll.changes(id, { page, pageSize: 20 }),
+  );
+  const items = changes.data?.items ?? [];
+  return (
+    <section className={card} aria-label="What Changed" data-testid="tab-changes">
+      <h2 className="mb-4 font-display text-lg font-bold text-heading">What Changed</h2>
+      {items.length === 0 ? (
+        <p className={quiet}>
+          {empty(
+            changes.isPending,
+            changes.isError,
+            'No changes yet.',
+            'Change history is not available right now.',
+          )}
+        </p>
+      ) : (
+        <div className="relative">
+          <Table
+            rows={items}
+            columns={[
+              {
+                id: 'changedAt',
+                label: 'When',
+                cell: (c) => <span className="text-sm text-text">{stamp(c.changedAt)}</span>,
+              },
+              {
+                id: 'changedBy',
+                label: 'By',
+                cell: (c) => <span className="text-sm text-text">{c.changedBy?.name ?? '—'}</span>,
+              },
+              {
+                id: 'field',
+                label: 'Field',
+                cell: (c) => <span className="font-semibold text-link">{c.field}</span>,
+              },
+              {
+                id: 'oldValue',
+                label: 'Before',
+                cell: (c) => <span className="text-sm text-muted">{c.oldValue ?? '—'}</span>,
+              },
+              {
+                id: 'newValue',
+                label: 'After',
+                cell: (c) => (
+                  <span className="font-semibold text-heading">{c.newValue ?? '—'}</span>
+                ),
+              },
+              {
+                id: 'reason',
+                label: 'Reason',
+                cell: (c) => <span className="text-sm text-text">{c.reason ?? '—'}</span>,
+              },
+            ]}
+            rowKey={(c) => c.id}
+            caption="Change history"
+            dense
+            noun="changes"
+            pageSize={20}
+            loading={changes.isPending}
+            keepHeaderWhenEmpty
+            emptyTitle={changes.isError ? 'Changes are not available' : 'No changes yet.'}
+            emptyText={
+              changes.isError
+                ? 'We could not load the changes. Try again in a moment.'
+                : 'No changes have been made to this payroll client yet.'
+            }
+            server={{
+              page: changes.data?.page ?? 1,
+              total: changes.data?.total ?? 0,
+              hasNext: (changes.data?.page ?? 1) * 20 < (changes.data?.total ?? 0),
+              hasPrevious: (changes.data?.page ?? 1) > 1,
+              onNext: () => setPage(page + 1),
+              onPrevious: () => setPage(Math.max(1, page - 1)),
+              onPage: (n: number) => setPage(n),
+              onSort: () => undefined,
+            }}
+          />
+        </div>
+      )}
+    </section>
+  );
+}

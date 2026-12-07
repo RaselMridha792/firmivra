@@ -103,6 +103,37 @@ test('Quick Actions cancel opens only the soonest appointment, once', async ({ p
   await expect(page.getByLabel('Reason (optional)')).toHaveCount(0);
 });
 
+test('R07: an appointment email cancel link opens only the named booking', async ({ page }) => {
+  const id = '0199b6c3-0000-7000-8000-000000000002';
+  await page.goto(portal(`/lvp/appointments?action=cancel&id=${id}`));
+  const appointments = page.getByTestId('my-appointment');
+  await expect(appointments).toHaveCount(2);
+  const target = appointments.filter({ hasText: '2:00 PM' });
+  await expect(target.getByText('Cancelling appointment:')).toBeVisible();
+  await expect(target.getByLabel('Reason (optional)')).toBeVisible();
+  await expect(target.getByRole('button', { name: 'Cancel this appointment' })).toBeVisible();
+  await expect(
+    appointments.filter({ hasText: '10:00 AM' }).getByLabel('Reason (optional)'),
+  ).toHaveCount(0);
+  await expect(page.getByText('Your appointment was cancelled.')).toHaveCount(0);
+  await expect(page).toHaveURL(portal('/lvp/appointments'));
+});
+
+test('R07: an appointment email confirm link opens the exact confirmation prompt', async ({
+  page,
+}) => {
+  const id = '0199b6c3-0000-7000-8000-000000000002';
+  await page.goto(portal(`/lvp/appointments?action=confirm&id=${id}`));
+  const appointments = page.getByTestId('my-appointment');
+  const target = appointments.filter({ hasText: '2:00 PM' });
+  await expect(target.getByRole('button', { name: 'Confirm Appointment' })).toBeVisible();
+  await expect(
+    appointments
+      .filter({ hasText: '10:00 AM' })
+      .getByRole('button', { name: 'Confirm Appointment' }),
+  ).toHaveCount(0);
+});
+
 test('the row menu keeps focus, and Quick Actions reschedule opens the soonest appointment', async ({
   page,
 }) => {

@@ -170,6 +170,8 @@ export function createBookkeepingClient(request: ApiRequest) {
         `${client(id)}/archive`,
         post(parseInput(BookkeepingReasonRequest, body)),
       ),
+    restore: async (id: string): Promise<BookkeepingClientWorkspace> =>
+      request(BookkeepingClientWorkspace, `${client(id)}/restore`, post({})),
     assign: async (
       id: string,
       body: BookkeepingAssignRequest,

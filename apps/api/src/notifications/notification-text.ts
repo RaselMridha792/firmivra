@@ -173,6 +173,11 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'New announcement',
     body: text(p, 'title') ?? 'Your firm posted an announcement.',
   }),
+  // Firm Sign Review 3 (FS-R31): the last required signature, not a partial one.
+  'esign.completed': (p) => ({
+    title: 'Signature request completed',
+    body: `${text(p, 'title') ?? 'A document'} was signed${p['signerName'] ? ` by ${text(p, 'signerName')}` : ''}.`,
+  }),
   'tax-return.status-changed': (p) => {
     const year = p['taxYear'];
     const form = text(p, 'formType');

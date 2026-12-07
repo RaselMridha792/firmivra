@@ -34,6 +34,8 @@ const FIRM: Record<NotificationTargetKind, ((clientId: string) => string) | stri
   advisory_plan: null,
   // CP-3d: announcements are the portal's.
   announcement: null,
+  // Firm Sign Review 3: the request detail page, by its own id (below).
+  esign_request: null,
 };
 
 /** Portal pages, by kind, after `/{firmSlug}`. */
@@ -65,6 +67,8 @@ const PORTAL: Record<NotificationTargetKind, string | null> = {
   advisory_plan: null,
   // CP-3d: the Announcements page, where every live one shows in full.
   announcement: '/announcements',
+  // A completed request is the firm's; the portal has no page for this kind.
+  esign_request: null,
 };
 
 /**
@@ -104,6 +108,8 @@ export function notificationLink(target: unknown, where: NotificationSite): stri
   if (kind === 'advisory_plan') return `/business-advisory/plans/${id}/edit/review`;
   // T-D15: a series that failed to make a task opens its overview.
   if (kind === 'task_series') return `/tasks/recurring/${id}`;
+  // FS-R31: a completed signature request opens that request's detail page.
+  if (kind === 'esign_request') return `/firm-sign/requests/${id}`;
   const page = FIRM[kind];
   if (typeof page !== 'function') return page;
   return clientId ? page(clientId) : null;

@@ -54,6 +54,7 @@ import {
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
 import {
+  ChangesTab,
   DocumentsTab,
   EmployeesTab,
   FilingsTab,
@@ -84,6 +85,7 @@ const TABS = [
   { id: 'notes', label: 'Notes' },
   { id: 'communications', label: 'Communications' },
   { id: 'settings', label: 'Settings' },
+  { id: 'changes', label: 'What Changed' },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
@@ -337,6 +339,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
         {current === 'notes' ? <NotesTab id={id} notice={notice} /> : null}
         {current === 'communications' ? <CommunicationsTab clientId={w?.client.id} /> : null}
         {current === 'settings' && w ? <SettingsTab w={w} notice={notice} /> : null}
+        {current === 'changes' ? <ChangesTab id={id} /> : null}
         {adding ? (
           <WorkerDialog
             payrollClientId={id}
@@ -511,7 +514,7 @@ function Overview({
             <p className={quiet}>{note}</p>
           )}
         </Stat>
-        <Stat icon={Users} title="Total Employees" testId="stat-employees">
+        <Stat icon={Users} title="Total Workers" testId="stat-employees">
           {w ? (
             <>
               <p className="font-display text-3xl font-bold text-heading">
@@ -855,6 +858,11 @@ function OverviewDocuments({
   const files = useApiQuery([...PAYROLL_KEY, 'documents', clientId ?? ''], async () =>
     clientId ? api.documents.list(clientId) : { items: [] },
   );
+  // F02: name the request a file answered, with a link to that exact request.
+  const requests = useApiQuery([...PAYROLL_KEY, 'document-requests', clientId ?? ''], async () =>
+    clientId ? api.documents.requests(clientId) : [],
+  );
+  const titleOf = new Map((requests.data ?? []).map((r) => [r.id, r.title]));
   const rows = (files.data?.items ?? []).slice(0, 5);
   return (
     <section className={card} data-testid="panel-documents" aria-label="Documents">
@@ -882,7 +890,20 @@ function OverviewDocuments({
               key={d.id}
               className="flex items-center justify-between gap-2 border-t border-divider py-2 text-sm first:border-t-0"
             >
-              <span className="min-w-0 truncate text-heading">{d.fileName}</span>
+              <span className="min-w-0 truncate text-heading">
+                {d.fileName}
+                {d.requestId ? (
+                  <span className="block truncate text-xs text-text">
+                    For request:{' '}
+                    <OriginLink
+                      href={`/documents/requests/${d.requestId}`}
+                      className="font-medium text-link hover:underline"
+                    >
+                      {titleOf.get(d.requestId) ?? 'Open the request'}
+                    </OriginLink>
+                  </span>
+                ) : null}
+              </span>
               <span className="shrink-0 text-xs text-muted">
                 {dayText(d.createdAt.slice(0, 10))}
               </span>

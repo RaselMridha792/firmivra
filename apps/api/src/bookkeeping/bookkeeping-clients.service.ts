@@ -401,7 +401,8 @@ export class BookkeepingClientsService {
     withTab: boolean,
   ): Prisma.BookkeepingProfileWhereInput {
     const and: Prisma.BookkeepingProfileWhereInput[] = [
-      { businessId, archivedAt: null },
+      // Review 3 (L02): `archived=true` lists only the archived clients, to restore one.
+      { businessId, archivedAt: q.archived === 'true' ? { not: null } : null },
       { engagement: reachEngagement(actor) },
     ];
     const today = toDay(todayOf(now));
@@ -499,9 +500,9 @@ export class BookkeepingClientsService {
           nextReportDueOn: { gte: today, lte: addDays(today, settings.upcomingReportDays) },
           pausedAt: null,
         };
-        // Review 2 (D01, D02): the chart counts the selected cohort under the same filters.
-        const cohort: Prisma.BookkeepingProfileWhereInput =
-          q.tab === 'ACTIVE' ? ACTIVE_COHORT : q.tab === 'UPCOMING' ? upcomingWhere : {};
+        // Review 3 (D01, D02): the chart counts exactly the clients the list shows: its tab (a
+        // status tab such as On Track too, not only Active and Upcoming), its Status filter and
+        // the other filters.
         const [rows, total, counts, upcoming, active, cohortCounts] = await Promise.all([
           tx.bookkeepingProfile.findMany({
             where,
@@ -517,11 +518,7 @@ export class BookkeepingClientsService {
             },
           }),
           tx.bookkeepingProfile.count({ where: { AND: [base, ACTIVE_COHORT] } }),
-          tx.bookkeepingProfile.groupBy({
-            by: ['status'],
-            where: { AND: [base, cohort] },
-            _count: { _all: true },
-          }),
+          tx.bookkeepingProfile.groupBy({ by: ['status'], where, _count: { _all: true } }),
         ]);
         const names = await memberNames(
           tx,
@@ -914,8 +911,14 @@ export class BookkeepingClientsService {
 
   // ---------- Service actions ----------
 
-  private lockFor(tx: TxClient, businessId: string, actor: BookkeepingActor, id: string) {
-    return lockProfile(tx, businessId, actor, id);
+  private lockFor(
+    tx: TxClient,
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    allowArchived = false,
+  ) {
+    return lockProfile(tx, businessId, actor, id, allowArchived);
   }
 
   async update(
@@ -1164,6 +1167,34 @@ export class BookkeepingClientsService {
       await this.audit.logIn(
         tx,
         'bookkeeping.client.archived',
+        { type: 'bookkeeping_client', id },
+        { clientId: p.engagement.clientId },
+      );
+    });
+    return this.get(businessId, actor, id, false);
+  }
+
+  async restore(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+  ): Promise<BookkeepingClientWorkspace> {
+    await inFirm(this.database, businessId, async (tx) => {
+      const p = await this.lockFor(tx, businessId, actor, id, true);
+      // L02: a client that is not archived has nothing to restore: found, then refused.
+      if (!p.archivedAt) throw errors.clientState('This bookkeeping client is not archived.');
+      await tx.bookkeepingProfile.update({ where: { id }, data: { archivedAt: null } });
+      await addActivity(
+        tx,
+        businessId,
+        p.engagementId,
+        actor.userId,
+        'OTHER',
+        'Restored from archive.',
+      );
+      await this.audit.logIn(
+        tx,
+        'bookkeeping.client.restored',
         { type: 'bookkeeping_client', id },
         { clientId: p.engagement.clientId },
       );

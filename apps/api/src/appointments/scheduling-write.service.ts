@@ -186,6 +186,7 @@ export class SchedulingWriteService {
       await firmTimeZone(tx, businessId),
       await this.history.events(tx, businessId, row),
       await this.history.sentNotices(tx, businessId, row),
+      await this.history.intakeWarning(tx, businessId, row),
     );
   }
 
@@ -237,7 +238,7 @@ export class SchedulingWriteService {
       actor.userId,
       body.related?.intakeFormId,
     );
-    if (body.sendConfirmation || (form && 'intakeId' in form)) {
+    if (body.sendConfirmation || form) {
       return this.inFirm(businessId, (tx) => this.recordIn(tx, businessId, actor, created.firstId));
     }
     return created.record;
@@ -1023,13 +1024,17 @@ export class SchedulingWriteService {
         return {
           record: await this.recordIn(tx, businessId, actor, id),
           notify: notify ? kept : [],
+          rescheduled: moved,
           added,
         };
       },
       checked,
     );
     if (outcome.notify.length > 0) {
-      await this.notices.send('appointment.changed', businessId, id, { clientIds: outcome.notify });
+      await this.notices.send('appointment.changed', businessId, id, {
+        clientIds: outcome.notify,
+        ...(outcome.rescheduled ? { noticeKind: 'RESCHEDULE' as const } : {}),
+      });
     }
     if (outcome.added.length > 0) {
       await this.notices.send('appointment.booked', businessId, id, { clientIds: outcome.added });

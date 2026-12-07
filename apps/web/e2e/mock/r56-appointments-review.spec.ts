@@ -316,6 +316,33 @@ test('A9: a type names its intake form; the appointment sends it and shows it wa
   await expect(page.getByTestId('send-intake')).toHaveCount(0);
 });
 
+test('R09: an automatic intake skip explains the reason and next step', async ({ page }) => {
+  await page.goto(app('/calendar/0199c0b0-0a10-7000-8000-000000000002'));
+  const warning = page.getByTestId('intake-warning');
+  await expect(warning).toBeVisible({ timeout: 60_000 });
+  await expect(warning).toContainText('already has this form open');
+  await expect(warning).toContainText('no duplicate was created');
+});
+
+test('R12: appointment list and detail show client and firm time when zones differ', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-11-29T12:00:00-05:00'));
+  await page.goto(app('/calendar/list'));
+  const row = page.getByRole('row').filter({
+    has: page.getByRole('link', { name: 'Avery Lawson' }),
+  });
+  await expect(row).toContainText('Client:');
+  await expect(row).toContainText('Firm:');
+
+  await page.goto(app('/calendar/0199c0b0-0a10-7000-8000-000000000001'));
+  const summary = page.getByTestId('detail-summary');
+  await expect(summary).toContainText('Client time');
+  await expect(summary).toContainText('America/Los_Angeles');
+  await expect(summary).toContainText('Firm time');
+  await expect(summary).toContainText('America/New_York');
+});
+
 test('Review 2 (Save as Draft): a draft keeps the form, reopens from Your saved drafts, and goes with the booking', async ({
   page,
 }) => {

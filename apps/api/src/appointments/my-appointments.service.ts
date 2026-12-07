@@ -471,7 +471,10 @@ export class MyAppointmentsService {
       return { before: current, after: updated };
     });
     if (!after) return toMine(before, Date.now(), withClient(before).clientId);
-    await this.notices.send('appointment.changed', businessId, after.id, { clientAccountId });
+    await this.notices.send('appointment.changed', businessId, after.id, {
+      clientAccountId,
+      noticeKind: 'RESCHEDULE',
+    });
     return toMine(after, Date.now(), withClient(after).clientId);
   }
 
@@ -501,6 +504,10 @@ export class MyAppointmentsService {
         { type: 'appointment', id: row.id },
         { by: 'CLIENT', clientId: row.clientId },
       );
+      await this.notices.send('appointment.booked', businessId, row.id, {
+        clientAccountId,
+        noticeKind: 'CONFIRMED',
+      });
     }
     return toMine(row, Date.now(), withClient(row).clientId);
   }

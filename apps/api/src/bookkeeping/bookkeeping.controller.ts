@@ -116,6 +116,13 @@ const reportId = pipe(BookkeepingReportId);
 const csv = (text: string) =>
   new StreamableFile(Buffer.from(text, 'utf8'), { type: 'text/csv; charset=utf-8' });
 
+const xlsx = (bytes: Buffer) =>
+  new StreamableFile(bytes, {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+
+const pdf = (bytes: Buffer) => new StreamableFile(bytes, { type: 'application/pdf' });
+
 /**
  * The firm's bookkeeping work (contract in packages/types/src/bookkeeping). Everyone with the
  * permission grid's BOOKKEEPING view reads and prepares; Owner and Admin add clients, change
@@ -281,6 +288,17 @@ export class BookkeepingController {
     @Body(pipe(BookkeepingReasonRequest)) body: z.output<typeof BookkeepingReasonRequest>,
   ): Promise<BookkeepingClientWorkspace> {
     return this.clients.archive(tenant.businessId, actorOf(auth, tenant), id, body.reason);
+  }
+
+  @Post('clients/:id/restore')
+  @Roles(...FIRM_MANAGERS)
+  @HttpCode(200)
+  restore(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+  ): Promise<BookkeepingClientWorkspace> {
+    return this.clients.restore(tenant.businessId, actorOf(auth, tenant), id);
   }
 
   @Post('clients/:id/assign')
@@ -861,6 +879,36 @@ export class BookkeepingController {
   ): Promise<StreamableFile> {
     return csv(
       await this.versions.versionCsv(tenant.businessId, actorOf(auth, tenant), id, version),
+    );
+  }
+
+  @Get('reports/:id/versions/:version/xlsx')
+  @Access('BOOKKEEPING', 'EXPORT')
+  @Header('Cache-Control', 'no-store')
+  @Header('Content-Disposition', 'attachment; filename="bookkeeping-report.xlsx"')
+  async reportVersionXlsx(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Param('version', pipe(z.coerce.number().int().min(1).max(100_000))) version: number,
+  ): Promise<StreamableFile> {
+    return xlsx(
+      await this.versions.versionXlsx(tenant.businessId, actorOf(auth, tenant), id, version),
+    );
+  }
+
+  @Get('reports/:id/versions/:version/pdf')
+  @Access('BOOKKEEPING', 'EXPORT')
+  @Header('Cache-Control', 'no-store')
+  @Header('Content-Disposition', 'attachment; filename="bookkeeping-report.pdf"')
+  async reportVersionPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Param('version', pipe(z.coerce.number().int().min(1).max(100_000))) version: number,
+  ): Promise<StreamableFile> {
+    return pdf(
+      await this.versions.versionPdf(tenant.businessId, actorOf(auth, tenant), id, version),
     );
   }
 

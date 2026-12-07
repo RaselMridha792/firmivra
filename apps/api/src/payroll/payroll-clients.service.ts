@@ -240,7 +240,6 @@ export class PayrollClientsService {
         g.lastSyncedAt = c.lastSyncedAt;
       providerGroups.set(c.providerKey, g);
     }
-
     return {
       period: { key: q.period, from: range.from, to: range.to },
       kpis: {
@@ -262,6 +261,27 @@ export class PayrollClientsService {
         },
         needAttention: { value: needAttention, previous: null, changePercent: null },
       },
+      // Review 3: one row per client that needs work, cut off first. A firm-set next payroll
+      // date is a firm deadline; otherwise the provider's pay date is the cutoff.
+      attentionItems: active
+        .filter((c) => c.status === 'ACTION_REQUIRED' || c.status === 'PAST_DUE')
+        .map((c) => {
+          return {
+            id: c.id,
+            clientId: c.id,
+            clientName: c.client?.displayName ?? 'Client',
+            nextAction:
+              c.status === 'PAST_DUE'
+                ? 'Review past-due payroll and confirm a new pay date'
+                : 'Resolve the provider’s attention request',
+            responsible: null,
+            cutoff: day(c.nextPayrollOn) ?? null,
+            cutoffSource: 'PROVIDER' as const,
+            payDate: day(c.nextPayrollOn) ?? null,
+            runId: null,
+          };
+        })
+        .sort((a, b) => (a.cutoff ?? '9999').localeCompare(b.cutoff ?? '9999')),
       statusBreakdown: {
         total: result.clients.length,
         items: statuses.map((status) => ({

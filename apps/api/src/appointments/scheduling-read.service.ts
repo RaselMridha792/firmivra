@@ -454,6 +454,7 @@ export class SchedulingReadService {
         await firmTimeZone(tx, businessId),
         await this.history.events(tx, businessId, row),
         await this.history.sentNotices(tx, businessId, row),
+        await this.history.intakeWarning(tx, businessId, row),
       );
       // P4-2: whether this member may convert the lead (Convert to New client when completing).
       if (record.contact.kind === 'LEAD' && row.lead)

@@ -518,6 +518,32 @@ export function createPayrollMock({
         const gross = (r: Run) => figuresOf(r).grossCents;
         const attention = (cs: Rec[]) =>
           cs.filter((c) => c.status === 'ACTION_REQUIRED' || c.status === 'PAST_DUE').length;
+        // Review 3: the prioritized action view's rows, built from the same clients and runs
+        // that make up the count, then cut off first so the most urgent work is on top.
+        const attentionItems = clients
+          .filter((c) => c.status === 'ACTION_REQUIRED' || c.status === 'PAST_DUE')
+          .map((c) => {
+            const run = c.runs.find((r) => r.status === 'NEEDS_ATTENTION');
+            const firmCutoff = c.nextPayrollOverride;
+            const providerCutoff = run?.payDate ?? schedule(c).on;
+            const cutoffSource: 'FIRM' | 'PROVIDER' = firmCutoff ? 'FIRM' : 'PROVIDER';
+            const cutoff = firmCutoff ?? providerCutoff ?? null;
+            return {
+              id: c.id,
+              clientId: c.id,
+              clientName: c.client.displayName,
+              nextAction:
+                c.status === 'PAST_DUE'
+                  ? 'Review past-due payroll and confirm a new pay date'
+                  : 'Resolve the provider’s attention request',
+              responsible: c.assignedTo?.name ?? null,
+              cutoff,
+              cutoffSource,
+              payDate: run?.payDate ?? schedule(c).on ?? null,
+              runId: run?.id ?? null,
+            };
+          })
+          .sort((a, b) => (a.cutoff ?? '9999').localeCompare(b.cutoff ?? '9999'));
         const total = clients.filter((c) => c.status !== 'ON_HOLD');
         const byStatus = [
           'ON_TRACK',
@@ -552,7 +578,12 @@ export function createPayrollMock({
           .map((c) => ({ c, s: schedule(c) }))
           .filter(
             (x): x is { c: Rec; s: { on: string; source: 'provider' | 'schedule' } } =>
-              x.s.on !== null,
+              // Review 3: only future payroll dates, on the same rule as the Upcoming tab.
+              // A past-due run's pay date is still in the past, so Jordan Services and any
+              // other past-due record must not appear in the upcoming card or list.
+              x.s.on !== null &&
+              daysBetween(today(), x.s.on) >= 0 &&
+              daysBetween(today(), x.s.on) <= 14,
           )
           .sort((a, b) => a.s.on.localeCompare(b.s.on))
           .slice(0, 5);
@@ -568,6 +599,7 @@ export function createPayrollMock({
             runs: kpi(cur.length, prev.length || null),
             needAttention: kpi(attention(clients), null),
           },
+          attentionItems,
           statusBreakdown: {
             total: total.length,
             items: byStatus.map((status) => ({

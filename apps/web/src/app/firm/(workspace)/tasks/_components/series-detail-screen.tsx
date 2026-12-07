@@ -192,6 +192,21 @@ export function SeriesDetailScreen({ id }: { id: string }) {
                     s.assignedTo ? shortName(s.assignedTo.name) : "The client's team",
                   ],
                   ['Also assigned', s.extraAssignees.map((a) => a.name).join(', ') || '—'],
+                  // Review 3 (N05): show the engagement if the series has one.
+                  ...(s.engagementId
+                    ? [
+                        [
+                          'Related To',
+                          <OriginLink
+                            key="engagement"
+                            href={`/bookkeeping/clients/${s.engagementId}`}
+                            className="font-medium text-link hover:underline"
+                          >
+                            Bookkeeping
+                          </OriginLink>,
+                        ],
+                      ]
+                    : []),
                   ['Starts', dayText(s.recurrence.startOn)],
                   [
                     'Ends',
@@ -212,7 +227,7 @@ export function SeriesDetailScreen({ id }: { id: string }) {
                         : 'Previous business day',
                   ],
                   ['Made so far', String(s.generatedCount)],
-                ] as [string, string][]
+                ] as [string, ReactNode][]
               ).map(([k, v]) => (
                 <div key={k} className="contents">
                   <dt className="text-text">{k}</dt>

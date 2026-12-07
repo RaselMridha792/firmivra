@@ -790,6 +790,7 @@ describe('send a form', () => {
       ok(await schedule({ kind: 'CLIENT', id: made.client }, 3)),
     );
     expect(again.related.intakeForm).toBeNull();
+    expect(again.intakeWarning).toBe('FORM_ALREADY_OPEN');
     expect(await notSent(again.id)).toEqual([{ metadata: { reason: 'FORM_ALREADY_OPEN' } }]);
 
     // Completed: the appointment records it.

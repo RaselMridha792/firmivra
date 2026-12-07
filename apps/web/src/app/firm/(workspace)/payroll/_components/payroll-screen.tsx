@@ -3,6 +3,7 @@
 import {
   type PayrollClientRow,
   type PayrollClientStatus,
+  type PayrollOverview,
   PayrollClientsQuery,
   PayrollClientTab,
   PayrollOverviewPeriod,
@@ -135,8 +136,17 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const [search, setSearch] = useState(initial.q);
   const [page, setPage] = useState(pageOf(initial.page));
   const [sort, setSort] = useState<Pick<PayrollClientsQuery, 'sort' | 'direction'>>({
-    sort: PayrollClientsQuery.shape.sort.safeParse(initial.sort).data ?? 'clientName',
-    direction: PayrollClientsQuery.shape.direction.safeParse(initial.dir).data ?? 'asc',
+    // Review 3: the Upcoming view starts by soonest pay date, like the card below it. readListQuery
+    // fills in the default 'clientName' even when the address has no sort, so use whether the
+    // parameter is really present: a direct load of ?tab=UPCOMING must still be date-ascending.
+    sort: params.has('sort')
+      ? (PayrollClientsQuery.shape.sort.safeParse(initial.sort).data ?? 'clientName')
+      : initial.tab === 'UPCOMING'
+        ? 'nextPayrollOn'
+        : 'clientName',
+    direction: params.has('dir')
+      ? (PayrollClientsQuery.shape.direction.safeParse(initial.dir).data ?? 'asc')
+      : 'asc',
   });
   // SH8: a Payroll Status row filters the same list: a view tab, or On Hold through the status
   // filter; the period stays.
@@ -168,7 +178,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   }, [period, tab, search, page, sort, filters]);
   const [selected, setSelected] = useState<string[]>([]);
   const [dialog, setDialog] = useState<
-    'settings' | 'add' | 'connect' | 'reports' | 'assign' | undefined
+    'settings' | 'add' | 'connect' | 'reports' | 'assign' | 'attention' | undefined
   >();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const term = useDeferredValue(search.trim());
@@ -203,6 +213,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   };
   const choose = (next: PayrollClientTab) => {
     setTab(next);
+    // Review 3: the Upcoming view is ordered by soonest pay date, matching the card below.
+    if (next === 'UPCOMING') setSort({ sort: 'nextPayrollOn', direction: 'asc' });
     // Review 2 (F06): a status tab replaces the Status filter (On Hold from the chart included).
     if (isStatusTab(next) && filters.status) setFilters((f) => ({ ...f, status: '' }));
     setPage(1);
@@ -232,6 +244,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     value: string | number | undefined,
     change: number | null | undefined,
     goodWhenDown = false,
+    onClick?: () => void,
   ) => (
     <li key={id} data-testid={`kpi-${id}`}>
       <KpiCard
@@ -240,6 +253,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
         value={value ?? '–'}
         label={label}
         loading={overview.isPending}
+        {...(onClick ? { onClick, actionLabel: `Open ${label}` } : {})}
         {...(change !== null && change !== undefined
           ? {
               trend: {
@@ -284,7 +298,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     },
     {
       id: 'employees',
-      label: 'Employees',
+      label: 'Workers',
       sortable: true,
       cell: (r) => (r.employeeCount === null ? '—' : r.employeeCount),
     },
@@ -415,6 +429,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             k?.needAttention.value,
             k?.needAttention.changePercent,
             true,
+            () => setDialog('attention'),
           )}
         </ul>
 
@@ -733,6 +748,16 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
               setDialog(undefined);
               setSelected([]);
               notice(text, 'success');
+            }}
+          />
+        ) : null}
+        {dialog === 'attention' ? (
+          <AttentionDialog
+            items={overview.data?.attentionItems ?? []}
+            onClose={() => setDialog(undefined)}
+            onOpen={(clientId) => {
+              setDialog(undefined);
+              router.push(`/payroll/clients/${clientId}`);
             }}
           />
         ) : null}
@@ -1073,6 +1098,99 @@ function BulkAssignDialog({
           {errorMessage(send.error, PAYROLL_ERRORS)}
         </p>
       ) : null}
+    </Modal>
+  );
+}
+
+/** Needs Attention (Review 3): the prioritized action view, sorted by cutoff. */
+function AttentionDialog({
+  items,
+  onClose,
+  onOpen,
+}: {
+  items: NonNullable<PayrollOverview['attentionItems']>;
+  onClose: () => void;
+  onOpen: (clientId: string) => void;
+}) {
+  const columns: Column<(typeof items)[number]>[] = [
+    {
+      id: 'client',
+      label: 'Company / Client',
+      cell: (i) => (
+        <button
+          type="button"
+          className="font-semibold text-link hover:underline"
+          onClick={() => onOpen(i.clientId)}
+        >
+          {i.clientName}
+        </button>
+      ),
+    },
+    {
+      id: 'action',
+      label: 'Next Action',
+      cell: (i) => <span className="text-sm text-text">{i.nextAction}</span>,
+    },
+    {
+      id: 'responsible',
+      label: 'Responsible',
+      cell: (i) => <span className="text-sm text-text">{i.responsible ?? '—'}</span>,
+    },
+    {
+      id: 'cutoff',
+      label: 'Next Cutoff',
+      cell: (i) => (
+        <span className="flex flex-col text-sm text-text">
+          {i.cutoff ? dayText(i.cutoff) : '—'}
+          <span className="text-xs text-muted">
+            {i.cutoffSource === 'FIRM' ? 'Firm-set deadline' : 'Provider cutoff'}
+          </span>
+        </span>
+      ),
+    },
+    {
+      id: 'payDate',
+      label: 'Pay Date',
+      cell: (i) => (
+        <span className="text-sm text-text">{i.payDate ? dayText(i.payDate) : '—'}</span>
+      ),
+    },
+  ];
+  return (
+    <Modal
+      open
+      title="Items Need Attention"
+      subtitle="Prioritized by cutoff. Firm-set deadlines and provider cutoffs are labelled."
+      onClose={onClose}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div data-testid="attention-view" className="relative">
+        <Table
+          rows={items}
+          columns={columns}
+          rowKey={(i) => i.id}
+          caption="Prioritized attention items"
+          dense
+          noun="items"
+          loading={false}
+          keepHeaderWhenEmpty
+          emptyTitle="Nothing needs attention"
+          emptyText="No clients or runs are waiting for action."
+          server={{
+            page: 1,
+            total: items.length,
+            hasNext: false,
+            hasPrevious: false,
+            onNext: () => undefined,
+            onPrevious: () => undefined,
+            onSort: () => undefined,
+          }}
+        />
+      </div>
     </Modal>
   );
 }

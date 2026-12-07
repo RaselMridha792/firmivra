@@ -624,8 +624,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       d,
       b,
       o,
-      (firm) => `Your appointment with ${firm} is booked.`,
-      (firm) => `Your appointment with ${firm} is booked`,
+      (firm) =>
+        field(d, 'noticeKind') === 'CONFIRMED'
+          ? `Your appointment with ${firm} has been confirmed.`
+          : `Your appointment with ${firm} is booked.`,
+      (firm) =>
+        field(d, 'noticeKind') === 'CONFIRMED'
+          ? `Appointment Confirmed with ${firm}`
+          : `Your appointment with ${firm} is booked`,
     ),
 
   'appointment.changed': (d, b, o) =>
@@ -633,8 +639,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       d,
       b,
       o,
-      (firm) => `Your appointment with ${firm} has changed. This is the new time:`,
-      (firm) => `Your appointment with ${firm} has changed`,
+      (firm) =>
+        field(d, 'noticeKind') === 'RESCHEDULE'
+          ? `Your appointment with ${firm} has been rescheduled. This is the new time:`
+          : `Your appointment with ${firm} has changed. This is the new time:`,
+      (firm) =>
+        field(d, 'noticeKind') === 'RESCHEDULE'
+          ? `Appointment Rescheduled with ${firm}`
+          : `Your appointment with ${firm} has changed`,
     ),
 
   'appointment.reminder': (d, b, o) =>

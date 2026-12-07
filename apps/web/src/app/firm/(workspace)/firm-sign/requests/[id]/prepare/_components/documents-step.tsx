@@ -34,6 +34,15 @@ const SCAN: Record<EsignDocument['scanStatus'], [string, string]> = {
   INFECTED: ['Blocked: remove it and upload another copy', 'text-danger'],
   FAILED: ['Could not be checked: remove it and upload it again', 'text-danger'],
 };
+/** FS-C04: a Word file's page count/status while it is being converted to PDF. */
+const isWord = (d: EsignDocument) =>
+  d.contentType !== 'application/pdf' && !d.contentType.startsWith('image/');
+const conversion = (d: EsignDocument) =>
+  isWord(d) && d.scanStatus === 'PENDING'
+    ? 'Converting to PDF…'
+    : isWord(d)
+      ? 'Converted to PDF'
+      : null;
 
 /** Step 1: the files to sign, uploaded or copied from the client's documents. */
 export function DocumentsStep({ r }: { r: EsignRequestDetail }) {
@@ -47,8 +56,9 @@ export function DocumentsStep({ r }: { r: EsignRequestDetail }) {
       <Card className="flex flex-col gap-4">
         <h2 className="font-display text-2xl text-heading">Documents</h2>
         <p className="text-sm text-muted">
-          PDF, JPG or PNG, up to {UPLOAD_LIMITS.maxBytes / 1024 / 1024} MB each and{' '}
-          {ESIGN_MAX_PAGES} pages in all. Files are checked for viruses before they can be sent.
+          PDF, JPG, PNG or Word (DOCX/DOC), up to {UPLOAD_LIMITS.maxBytes / 1024 / 1024} MB each and{' '}
+          {ESIGN_MAX_PAGES} pages in all. Word files are converted to PDF; files are checked for
+          viruses before they can be sent.
         </p>
         <Upload r={r} />
         {r.client && <FromClient r={r} client={r.client} />}
@@ -71,6 +81,11 @@ export function DocumentsStep({ r }: { r: EsignRequestDetail }) {
                     </span>
                   </span>
                   <span className={`text-sm ${tone}`}>{label}</span>
+                  {conversion(d) && (
+                    <span className="text-xs text-muted" data-testid="doc-conversion">
+                      {conversion(d)}
+                    </span>
+                  )}
                   <Button
                     variant="ghost"
                     aria-label={`Remove ${d.fileName}`}
