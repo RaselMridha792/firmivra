@@ -9,6 +9,7 @@ import {
   integrationManageFixture,
   MANAGE_INTEGRATION_ID,
 } from '../../src/mocks/integrations-manage';
+import { setupFixture } from '../../src/mocks/integrations-connect';
 
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const app = `http://app.localhost:${port}`;
@@ -81,4 +82,31 @@ test('R04 and R12: a Live connection says Live mode; Disconnect says what stops 
   await expect(dialog.getByTestId('disconnect-outcome')).toContainText('Records already imported');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toHaveCount(0);
+});
+
+test('R03: setup Cancel drops unsaved choices; Save as Draft keeps them, labelled Draft', async ({
+  page,
+}) => {
+  // The setup API, served by route as the other setup specs do.
+  await page.route('**/api/v1/business/integrations/**', (route) =>
+    route.fulfill({ json: setupFixture('data') }),
+  );
+  await page.goto(`${app}/integrations/microsoft365/connect`);
+  const draft = page.getByTestId('setup-draft-label');
+  const save = page.getByTestId('setup-save-draft');
+  await expect(save).toBeVisible({ timeout: 60_000 });
+  await expect(draft).toHaveCount(0);
+  const boxes = page.getByRole('checkbox');
+  const first = boxes.first();
+  const was = await first.isChecked();
+  await first.click();
+  await page.getByTestId('setup-cancel').click();
+  await page.goto(`${app}/integrations/microsoft365/connect`);
+  await expect(page.getByRole('checkbox').first()).toBeChecked({ checked: was });
+  await expect(draft).toHaveCount(0);
+  await page.getByRole('checkbox').first().click();
+  await page.getByTestId('setup-save-draft').click();
+  await page.goto(`${app}/integrations/microsoft365/connect`);
+  await expect(page.getByRole('checkbox').first()).toBeChecked({ checked: !was });
+  await expect(draft).toContainText('Draft');
 });

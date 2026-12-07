@@ -39,6 +39,9 @@ import {
   defaultSettings,
   directionLabels,
   steps,
+  cancelSetupDraft,
+  saveSetupDraft,
+  useSavedDraftAt,
   useSetupDraft,
   type WizardStep,
 } from './setup-shared';
@@ -104,9 +107,10 @@ function SetupForm({
   const { firm } = useFirm();
   const router = useRouter();
   const params = useSearchParams();
-  const [draft, setDraft] = useSetupDraft(
-    `integration-setup:${firm.id}:${me.user.id}:${providerKey}`,
-  );
+  const draftKey = `integration-setup:${firm.id}:${me.user.id}:${providerKey}`;
+  const [draft, setDraft] = useSetupDraft(draftKey);
+  // Integrations Review 3 (R03): only Save as Draft keeps choices; Cancel drops unsaved ones.
+  const savedAt = useSavedDraftAt(draftKey);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState('');
   const [leaving, setLeaving] = useState(false);
@@ -269,6 +273,11 @@ function SetupForm({
               <Badge tone={connection ? 'success' : 'neutral'} dot>
                 {connection ? 'Connected' : 'Not Connected'}
               </Badge>
+              {savedAt && !connection ? (
+                <span data-testid="setup-draft-label">
+                  <Badge tone="warning">Draft</Badge>
+                </span>
+              ) : null}
             </div>
             <p className="mt-1 text-base text-text">
               {provider?.description ?? 'Provider details are unavailable.'}
@@ -672,12 +681,30 @@ function SetupForm({
                 </p>
               ) : null}
               <div className="grid gap-3 sm:grid-cols-2">
-                <Link
-                  href={from ?? '/integrations/marketplace'}
-                  className="inline-flex min-h-11 items-center justify-center rounded-control border border-action px-4 py-2 text-sm font-semibold text-action hover:bg-accent-soft"
+                <Button
+                  variant="secondary"
+                  data-testid="setup-cancel"
+                  onClick={() => {
+                    cancelSetupDraft(draftKey);
+                    setLocalError('');
+                    connect.reset();
+                    router.push(from ?? '/integrations/marketplace');
+                  }}
                 >
                   Cancel
-                </Link>
+                </Button>
+                <Button
+                  variant="outline"
+                  className="sm:col-span-2"
+                  data-testid="setup-save-draft"
+                  disabled={!editable}
+                  onClick={() => {
+                    saveSetupDraft(draftKey);
+                    router.push(from ?? '/integrations/marketplace');
+                  }}
+                >
+                  Save as Draft
+                </Button>
                 <Button disabled={blocked || !directionValid} onClick={review}>
                   {busy ? 'Connecting…' : 'Connect & Continue'}
                   <ArrowRight weight="fill" className="size-4" />
