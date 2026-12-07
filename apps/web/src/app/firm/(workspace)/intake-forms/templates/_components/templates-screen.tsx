@@ -169,7 +169,8 @@ export function TemplatesScreen() {
   const create = useApiMutation(
     (service: NewTemplateService) =>
       api.intakeForms.createForm({
-        name: 'Untitled Form Template',
+        // R03: named for its service, never "Untitled".
+        name: `${service.name} Form Template`.slice(0, 120),
         category: service.category,
         serviceId: service.id,
         isTemplate: true,
