@@ -1,0 +1,129 @@
+import type {
+  MyAppointment,
+  MyDocumentRequest,
+  MyIntakeListItem,
+  MyInvoice,
+  MyMessageThread,
+  MyRequestPacketRow,
+} from '@firmivra/types';
+import { describe, expect, it } from 'vitest';
+import { attentionItems, daysUntil, localToday } from './attention';
+
+const TODAY = '2026-12-07';
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+const invoice = (n: number, over: Partial<MyInvoice>): MyInvoice =>
+  ({
+    id: id(n),
+    number: `INV-${n}`,
+    title: `Invoice ${n}`,
+    status: 'PENDING',
+    balanceDueCents: 1000,
+    dueOn: null,
+    overdue: false,
+    canPay: true,
+    currency: 'usd',
+    ...over,
+  }) as MyInvoice;
+
+const empty = {
+  slug: 'test-firm-b',
+  invoices: [] as MyInvoice[],
+  requests: [] as MyDocumentRequest[],
+  packets: [] as MyRequestPacketRow[],
+  intakes: [] as MyIntakeListItem[],
+  appointments: [] as MyAppointment[],
+  threads: [] as MyMessageThread[],
+};
+
+describe('Needs Your Attention on the portal Home (Client Portal Review 3 R01)', () => {
+  it('counts days between calendar dates', () => {
+    expect(daysUntil('2026-12-08', TODAY)).toBe(1);
+    expect(daysUntil('2026-12-07', TODAY)).toBe(0);
+    expect(daysUntil('2026-12-01', TODAY)).toBe(-6);
+    expect(localToday(new Date(2026, 0, 5, 23, 30))).toBe('2026-01-05');
+  });
+
+  it('puts overdue items first, then those due within a day, then later ones, then undated', () => {
+    const items = attentionItems(
+      {
+        ...empty,
+        invoices: [
+          invoice(1, { dueOn: '2026-12-20' }),
+          invoice(2, { dueOn: '2026-12-08' }),
+          invoice(3, { dueOn: '2026-11-30', overdue: true }),
+        ],
+        threads: [{ id: id(9), subject: 'Question', unreadCount: 2 } as MyMessageThread],
+        intakes: [
+          {
+            id: id(7),
+            title: 'Payroll Services Intake Form',
+            status: 'IN_PROGRESS',
+            dueOn: '2026-12-07',
+          } as MyIntakeListItem,
+        ],
+      },
+      TODAY,
+    );
+    expect(items.map((i) => i.key)).toEqual([
+      `invoice:${id(3)}`,
+      `intake:${id(7)}`,
+      `invoice:${id(2)}`,
+      `invoice:${id(1)}`,
+      `thread:${id(9)}`,
+    ]);
+  });
+
+  it('opens the exact item: the invoice, the intake form, the request packet', () => {
+    const items = attentionItems(
+      {
+        ...empty,
+        invoices: [invoice(1, {})],
+        intakes: [{ id: id(2), title: 'Form', status: 'SENT', dueOn: null } as MyIntakeListItem],
+        packets: [
+          {
+            id: id(3),
+            reference: 'DR-0004',
+            title: 'Tax documents',
+            status: 'OPEN',
+            dueOn: null,
+            overdue: false,
+          } as MyRequestPacketRow,
+        ],
+      },
+      TODAY,
+    );
+    expect(items.map((i) => i.href)).toEqual([
+      `/test-firm-b/invoices/${id(1)}`,
+      `/test-firm-b/requests/${id(3)}`,
+      `/test-firm-b/intake/${id(2)}`,
+    ]);
+  });
+
+  it('leaves out what needs nothing: paid, canceled and upcoming invoices, submitted forms', () => {
+    const items = attentionItems(
+      {
+        ...empty,
+        invoices: [
+          invoice(1, { status: 'PAID', balanceDueCents: 0 }),
+          invoice(2, { status: 'CANCELED' }),
+          invoice(3, { status: 'UPCOMING' }),
+        ],
+        intakes: [
+          { id: id(4), title: 'Form', status: 'SUBMITTED', dueOn: null } as MyIntakeListItem,
+        ],
+        requests: [
+          {
+            id: id(5),
+            title: 'W-2',
+            status: 'ACCEPTED',
+            dueOn: null,
+            packet: null,
+          } as MyDocumentRequest,
+        ],
+      },
+      TODAY,
+    );
+    expect(items).toEqual([]);
+  });
+});

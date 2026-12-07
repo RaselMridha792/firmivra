@@ -29,6 +29,7 @@ import { useState } from 'react';
 import { api } from '../../../../../../../lib/api';
 import { documentMaxBytes } from '../../../../../../../lib/document-limit';
 import { errorMessage } from '../../../../../../../lib/errors';
+import { openLinkInNewTab } from '../../../../../../../lib/open-link';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { checkUploadBatch, uploadFile } from '../../../../../../../lib/upload';
 import { usePortal } from '../../../../layout';
@@ -127,7 +128,10 @@ export function PacketScreen() {
   const submit = useApiMutation(() => api.myDocuments(slug).submitPacket(packetId), {
     invalidate: ['my-documents', slug],
   });
-  const download = useApiMutation((id: string) => api.myDocuments(slug).download(id));
+  // R07: the tab opens on the click, so the browser does not block it.
+  const download = useApiMutation((id: string) =>
+    openLinkInNewTab(() => api.myDocuments(slug).download(id)),
+  );
 
   const send = (item: MyRequestPacketItem, files: File[]) => {
     setNotice(null);
@@ -145,7 +149,6 @@ export function PacketScreen() {
   };
   const view = (id: string) =>
     download.mutate(id, {
-      onSuccess: (link) => window.open(link.url, '_blank', 'noopener'),
       onError: (e) => setNotice({ tone: 'error', text: errorMessage(e, DOCUMENT_ERRORS) }),
     });
 
@@ -526,20 +529,22 @@ export function PacketScreen() {
           ) : null}
         </div>
         <div className="flex gap-3">
-          <Button
-            variant="secondary"
-            disabled={!p}
-            onClick={() =>
-              setNotice({
-                tone: 'ok',
-                text: 'Your progress is saved: each upload is kept as soon as it finishes.',
-              })
-            }
-          >
-            <span className="inline-flex items-center gap-2 text-action">
-              <Save aria-hidden className="size-4" /> Save Progress
-            </span>
-          </Button>
+          {/* R07: only an open request has progress to save (none once submitted or complete). */}
+          {p && p.status === 'OPEN' && p.view !== 'EXPIRED' ? (
+            <Button
+              variant="secondary"
+              onClick={() =>
+                setNotice({
+                  tone: 'ok',
+                  text: 'Your progress is saved: each upload is kept as soon as it finishes.',
+                })
+              }
+            >
+              <span className="inline-flex items-center gap-2 text-action">
+                <Save aria-hidden className="size-4" /> Save Progress
+              </span>
+            </Button>
+          ) : null}
           <Button
             className="bg-firm-button! hover:bg-firm-button-hover!"
             disabled={!p?.canSubmit || submit.isPending}
@@ -607,6 +612,12 @@ function ItemRow({
             ? `${newest.fileName} · ${size(newest.sizeBytes)}${item.files.length > 1 ? ` · ${item.files.length} files` : ''}`
             : (item.statusNote ?? item.instructions ?? '')}
         </p>
+        {/* R07: the firm's reason for a new file shows beside the file it asked to replace. */}
+        {newest && item.status === 'REJECTED' && item.statusNote ? (
+          <p className="text-sm break-words text-danger" data-testid="item-reason">
+            Your firm asked for a new file: {item.statusNote}
+          </p>
+        ) : null}
       </div>
       <div className="flex flex-col items-start gap-2 sm:items-end">
         <Badge tone={tone}>{label}</Badge>

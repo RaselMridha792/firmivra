@@ -8,6 +8,7 @@ import { useParams } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '../../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../../lib/errors';
+import { openLinkInNewTab } from '../../../../../../../../lib/open-link';
 import { useApiMutation, useApiQuery } from '../../../../../../../../lib/query';
 import { MY_TASK_LABELS, MY_TASK_TONES, taskDue } from '../../../../_components/my-task-shared';
 
@@ -19,7 +20,10 @@ import { MY_TASK_LABELS, MY_TASK_TONES, taskDue } from '../../../../_components/
 export function TaskScreen() {
   const { firmSlug: slug, taskId } = useParams<{ firmSlug: string; taskId: string }>();
   const task = useApiQuery(['my-tasks', slug, taskId], () => api.myTasks(slug).get(taskId));
-  const download = useApiMutation((id: string) => api.myDocuments(slug).download(id));
+  // Client Portal Review 3 R07: the tab opens on the click, so the browser does not block it.
+  const download = useApiMutation((id: string) =>
+    openLinkInNewTab(() => api.myDocuments(slug).download(id)),
+  );
   const [problem, setProblem] = useState<string | null>(null);
   const t = task.data;
   const back = `/${slug}/documents`;
@@ -43,7 +47,6 @@ export function TaskScreen() {
   const open = (id: string) => {
     setProblem(null);
     download.mutate(id, {
-      onSuccess: (link) => window.open(link.url, '_blank', 'noopener'),
       onError: (e) => setProblem(errorMessage(e, DOCUMENT_ERRORS)),
     });
   };

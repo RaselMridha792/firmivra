@@ -95,7 +95,7 @@ function HelpButtons({
         </ButtonLink>
       ) : null}
       {booking ? (
-        <ButtonLink href={`/${slug}/appointments`} className="cursor-pointer">
+        <ButtonLink href={`/${slug}/appointments?book=new`} className="cursor-pointer">
           Book Appointment
         </ButtonLink>
       ) : null}
@@ -166,7 +166,11 @@ function MessagesRightColumn({ slug, place }: { slug: string; place: Announcemen
       <LinkCard
         icon={CalendarDays}
         title="Upcoming Appointment"
-        href={`/${slug}/appointments`}
+        href={
+          next
+            ? `/${slug}/appointments?action=view&id=${next.id}`
+            : `/${slug}/appointments?book=new`
+        }
         action={next ? 'View Appointment' : 'Schedule Now'}
         blueAccent
       >
@@ -221,7 +225,11 @@ function DefaultRightColumn({
       <LinkCard
         icon={CalendarDays}
         title="Upcoming Appointment"
-        href={`/${slug}/appointments`}
+        href={
+          next
+            ? `/${slug}/appointments?action=view&id=${next.id}`
+            : `/${slug}/appointments?book=new`
+        }
         action={next ? 'View Appointment' : 'Schedule Now'}
         blueAccent={blueAccents}
         compactIcon={showInvoiceInfo}
@@ -319,7 +327,12 @@ function ImportantInfoCard() {
 
 const quickLinks = (slug: string): [LucideIcon, string, string, string][] => [
   [CloudUpload, 'Upload Documents', 'Securely upload your tax documents.', `/${slug}/documents`],
-  [CalendarDays, 'Schedule an Appointment', 'Book a time with our team.', `/${slug}/appointments`],
+  [
+    CalendarDays,
+    'Schedule an Appointment',
+    'Book a time with our team.',
+    `/${slug}/appointments?book=new`,
+  ],
   [Mail, 'Send a Message', 'Get answers to your questions.', `/${slug}/messages`],
   [UserRound, 'Update My Profile', 'Keep your information current.', `/${slug}/profile`],
 ];
