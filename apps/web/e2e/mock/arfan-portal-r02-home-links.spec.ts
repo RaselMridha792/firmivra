@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-// Client Portal Review 3, R02 (links): Home's prompts open the exact thing. Book Appointment and
+// Client Portal Review 3, R02 (links): Home's and the Intake tab's prompts open the exact thing. Book Appointment and
 // Schedule Now open booking at once; View Appointment opens that appointment; Get Started opens
 // the open form the firm sent. Mock mode, synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
@@ -28,7 +28,7 @@ test('R02: the appointment card links to that appointment, or to booking', async
 });
 
 test('R02: Get Started opens the open form, not the list', async ({ page }) => {
-  await page.goto(portal('/lvp/home'));
+  await page.goto(portal('/lvp/intake'));
   const sent = page.getByTestId('sent-intakes');
   const start = page.getByRole('link', { name: /Get Started/ });
   await expect(start).toBeVisible({ timeout: 60_000 });

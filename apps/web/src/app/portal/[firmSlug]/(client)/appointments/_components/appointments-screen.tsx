@@ -63,7 +63,7 @@ export function AppointmentsScreen({
   } | null>(() =>
     linked
       ? { typeId: linked, packageId: typeIdOf(packageId) ?? undefined }
-      : // R02: `?book=new` (Home's Schedule Now and Book Appointment) opens booking with no type.
+      : // Client Portal Review 3 R02: Schedule on Home (`?book=new`) opens booking itself.
         book === 'new'
         ? {}
         : null,

@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
-import { IntakeCards } from '../intake/_components/intake-cards';
+import { HomeScreen } from './_components/home-screen';
 
 export const metadata: Metadata = { title: 'Home' };
 
 /**
- * Home (Octavia's Client Portal review, Nov 18): its own address, the My Client Portal view with
- * its first tab, Intake Form, open. While the address is /home, only Home is lit in the menu.
+ * Home (Client Portal Review 3 R01): the client's dashboard, Needs Your Attention first, then the
+ * Invoices, Documents, Appointments, Messages and Intake Forms cards. Intake Forms has its own
+ * tab; while the address is /home, only Home is lit in the menu and no folder tab is.
  */
 export default function PortalHomePage() {
-  return <IntakeCards />;
+  return <HomeScreen />;
 }

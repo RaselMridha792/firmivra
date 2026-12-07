@@ -47,6 +47,7 @@ import {
   allAnswers,
   checkFirmFileSize,
   clearHidden,
+  isAddedReview,
   issueKey,
   screenValues,
   type ScreenValue,
@@ -54,6 +55,7 @@ import {
   saveIssues,
   stepAnswers,
   stepIssues,
+  withReviewStep,
 } from './intake-values';
 
 export const draftKey = (slug: string, form: IntakeFormKey) => [
@@ -671,7 +673,10 @@ function StartForm({
 }
 
 function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }) {
-  const { definition, form } = draft;
+  const { form } = draft;
+  // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
+  // reaches the review, the agreement and Submit.
+  const definition = useMemo(() => withReviewStep(draft.definition), [draft.definition]);
   const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -745,7 +750,11 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     client.agreements(form),
   );
   const submit = useApiMutation((signature: IntakeSignatureInput) =>
-    client.submit(form, { answers: stepAnswers(step, values, shown.fields), signature }),
+    client.submit(form, {
+      // The added review step has no answers: the form's last step was saved by Continue.
+      answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
+      signature,
+    }),
   );
   const resumeLink = useApiMutation(() => client.emailResumeLink({ email: draft.contact.email }));
 
@@ -775,6 +784,8 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
       showIssues(issues);
       return false;
     }
+    // The added review step has nothing of its own to save.
+    if (isAddedReview(step)) return true;
     try {
       await save.mutateAsync(step.key);
       // What the save cleared (a hidden field, a row's hidden field) is cleared on screen too.

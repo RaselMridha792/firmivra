@@ -7,6 +7,8 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
+import { openLinkInNewTab } from '../../../../../../../lib/open-link';
+import { FirmLogo } from '../../../_components/firm-logo';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
 import {
@@ -57,6 +59,10 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
     <Card className="grid min-w-0 gap-6">
       <header className="flex flex-wrap items-start gap-4">
         <div className="flex-1">
+          {/* Client Portal Review 3 R10: the firm's logo heads its invoice. */}
+          <div className="mb-2 text-lg font-bold text-firm-text" data-testid="invoice-firm-logo">
+            <FirmLogo className="h-14 w-auto max-w-full object-contain" />
+          </div>
           <p className="text-sm text-muted">{business.name}</p>
           <h1 className="font-display text-3xl font-bold text-heading">Invoice {i.number}</h1>
           <p className="text-text">{i.title}</p>
@@ -119,10 +125,9 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
                     type="button"
                     className="text-link underline"
                     onClick={() =>
-                      void api
-                        .myDocuments(slug)
-                        .download(a.documentId)
-                        .then((link) => window.open(link.url, '_blank', 'noopener'))
+                      void openLinkInNewTab(() =>
+                        api.myDocuments(slug).download(a.documentId),
+                      ).catch(() => undefined)
                     }
                   >
                     {a.fileName}

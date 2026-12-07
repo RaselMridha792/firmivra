@@ -38,6 +38,11 @@ export const day = (date: string) =>
 /** The client's status, or "Processing" while Stripe confirms a payment. */
 export function InvoiceStatus({ invoice }: { invoice: MyInvoice }) {
   if (invoice.paymentProcessing) return <Badge tone="info">Processing</Badge>;
+  // Client Portal Review 3 R10: an invoice past its due date is Overdue here too, as My Services
+  // says, not Due Soon.
+  if (invoice.overdue && invoice.status !== 'PAID' && invoice.status !== 'CANCELED') {
+    return <Badge tone="danger">Overdue</Badge>;
+  }
   return <Badge tone={TONE[invoice.status]}>{MY_INVOICE_STATUS_LABELS[invoice.status]}</Badge>;
 }
 

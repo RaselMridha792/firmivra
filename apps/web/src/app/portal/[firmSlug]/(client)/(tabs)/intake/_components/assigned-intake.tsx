@@ -41,6 +41,7 @@ import {
   allAnswers,
   checkFirmFileSize,
   clearHidden,
+  isAddedReview,
   issueKey,
   saveIssues,
   screenValues,
@@ -48,6 +49,7 @@ import {
   type ScreenValues,
   stepAnswers,
   stepIssues,
+  withReviewStep,
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
 import { usePortal } from '../../../../layout';
@@ -278,7 +280,9 @@ function IntakeFlow({
   intake: FlowIntake;
   source: IntakeSource;
 }) {
-  const { definition } = intake;
+  // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
+  // reaches the review, the agreement and Submit Intake Form.
+  const definition = useMemo(() => withReviewStep(intake.definition), [intake.definition]);
   const queryClient = useQueryClient();
   const fill = useFill(intake.taxYear);
   const { business } = usePortal();
@@ -337,7 +341,8 @@ function IntakeFlow({
   const [consentError, setConsentError] = useState('');
   const submit = useApiMutation((signature: IntakeSignatureInput) =>
     source.submit({
-      answers: stepAnswers(step, values, shown.fields),
+      // The added review step has no answers: its form's last step was saved by Continue.
+      answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
       signature,
       ...(intake.consentRequired ? { consent: true as const } : {}),
     }),
@@ -368,6 +373,8 @@ function IntakeFlow({
       showIssues(issues);
       return false;
     }
+    // The added review step has nothing of its own to save.
+    if (isAddedReview(step)) return true;
     try {
       await save.mutateAsync(step.key);
       setValues((v) => clearHidden(definition, step, v));
