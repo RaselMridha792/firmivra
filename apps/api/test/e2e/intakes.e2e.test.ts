@@ -1195,6 +1195,8 @@ describe('portal: submit', () => {
     await file(intake.id, 'governmentId');
     // Single now: the spouse's ID slot is hidden, so its file leaves the form on submit.
     await save(intake.id, 'personal', {
+      // Intake Review 3 AT: the tax year is required.
+      taxYear: 2025,
       firstName: 'One',
       lastName: 'Sample',
       dateOfBirth: '1985-04-12',
@@ -1215,6 +1217,8 @@ describe('portal: submit', () => {
     await save(intake.id, 'documents', {
       socialSecurityCard: { notAvailable: true, reason: 'Ordered a replacement card.' },
       certifyDocuments: true,
+      // Intake Review 3 AT: the documents step ends with this acknowledgement.
+      documentsAccountedFor: true,
     });
     await save(intake.id, 'review', { paymentPreference: 'PAY_AFTER' });
     sent.spouseId = spouseId;
