@@ -220,6 +220,11 @@ export function TimezoneSelector({
       short: getZoneName(firmTimezone),
     });
   }
+  // Client Portal Review 3 R16: the client's own zone (e.g. Asia/Dhaka) is listed too, so the
+  // select shows the zone the times are in, not the first option.
+  if (value && !options.some((o) => o.value === value)) {
+    options.push({ value, label: `${getZoneName(value)} (${value})`, short: getZoneName(value) });
+  }
 
   return (
     <div className={`flex items-center gap-2 text-sm ${className}`} data-testid="timezone-selector">
