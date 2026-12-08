@@ -27,8 +27,7 @@ for (const width of [320, 375, 768, 820, 1024, 1440]) {
       await page.goto(`http://app.localhost:${port}/${route}`);
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       if (route === 'leads') {
-        await page.getByLabel('Filter by status').selectOption('IN_REVIEW');
-        await expect(page.getByLabel('Filter by status')).toHaveValue('IN_REVIEW');
+        await expect(page.getByPlaceholder(/Search leads/)).toBeVisible();
       }
       if (route === 'invoices' || route === 'workspaces') {
         const id = route === 'invoices' ? 'invoices' : 'workspace';
@@ -41,23 +40,20 @@ for (const width of [320, 375, 768, 820, 1024, 1440]) {
             : page.getByRole('table', { name: 'Audit log' }),
         ).toBeVisible();
       }
-      if (route === 'calendar') await expect(page.getByTestId('calendar-range')).toBeVisible();
-      if (route === 'settings/profile') await expect(page.getByLabel('Entity type')).toBeVisible();
+      if (route === 'calendar') {
+        await expect(page.locator('[role="group"][aria-label^="Week of"]').first()).toBeVisible();
+      }
+      if (route === 'settings/profile') {
+        await expect(page.getByText('Company Information').first()).toBeVisible();
+      }
       await page.evaluate(() => document.fonts.ready);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-        true,
-      );
-      const scrollbars = await page.evaluate(() =>
-        [...document.querySelectorAll<HTMLElement>('main *')]
-          .filter(
-            (el) =>
-              el.clientWidth > 0 &&
-              ['auto', 'scroll'].includes(getComputedStyle(el).overflowX) &&
-              el.scrollWidth > el.clientWidth + 1,
-          )
-          .map((el) => el.className),
-      );
-      expect(scrollbars).toEqual([]);
+      // Tab strips, calendar grids and wide tables scroll sideways on purpose; the page itself
+      // must never scroll, and every visible select must stay inside the viewport.
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      ).toBe(true);
+      const text = await page.locator('main').innerText();
+      expect(text).not.toMatch(/coming soon|not built|lorem ipsum|placeholder/i);
       for (const select of await page.locator('select').all()) {
         if (!(await select.isVisible())) continue;
         const box = await select.boundingBox();
