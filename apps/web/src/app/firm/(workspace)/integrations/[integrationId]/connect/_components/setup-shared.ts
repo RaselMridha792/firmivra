@@ -96,3 +96,47 @@ export const directionLabels = {
   EXPORT: 'Export to provider',
   TWO_WAY: 'Two-way sync',
 };
+
+/**
+ * Integrations Review 3 (R03): only Save as Draft keeps setup choices. It stores a snapshot beside
+ * the working draft (`<key>:saved`, with when); Cancel puts the working draft back to that
+ * snapshot, or clears it when there is none, so reopening never brings back unsaved entries.
+ */
+const savedKey = (key: string) => `${key}:saved`;
+function write(key: string, value: string | null) {
+  if (value === null) memory.delete(key);
+  else memory.set(key, value);
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {
+    /* Memory still holds it for this tab. */
+  }
+}
+export function saveSetupDraft(key: string): void {
+  write(savedKey(key), JSON.stringify({ draft: read(key), at: new Date().toISOString() }));
+  window.dispatchEvent(new Event(event));
+}
+export function cancelSetupDraft(key: string): void {
+  let saved: string | null;
+  try {
+    saved = (JSON.parse(read(savedKey(key))) as { draft?: string }).draft ?? null;
+  } catch {
+    saved = null;
+  }
+  write(key, saved);
+  window.dispatchEvent(new Event(event));
+}
+/** When the draft was saved with Save as Draft, or null when it never was. */
+export function useSavedDraftAt(key: string): string | null {
+  const raw = useSyncExternalStore(
+    subscribe,
+    () => read(savedKey(key)),
+    () => '',
+  );
+  try {
+    return (JSON.parse(raw) as { at?: string }).at ?? null;
+  } catch {
+    return null;
+  }
+}

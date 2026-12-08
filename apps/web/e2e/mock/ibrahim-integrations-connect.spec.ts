@@ -164,7 +164,8 @@ test('I-UA06: Connect first shows a review; Back keeps the choices and sends not
   await expect(facts).toContainText('DestinationMicrosoft 365');
   await expect(facts).toContainText('ScheduleEvery 30 minutes');
   await expect(facts).toContainText('runs a connection test (no data)');
-  await expect(facts).toContainText('The first sync runs at its scheduled time.');
+  // Integrations Review 3 (R05): connecting moves no data; the first sync is started on purpose.
+  await expect(facts).toContainText('you review and start the first sync with Run First Sync');
   await review.getByRole('button', { name: 'Back' }).click();
   await expect(review).toBeHidden();
   expect(attempts).toBe(0);

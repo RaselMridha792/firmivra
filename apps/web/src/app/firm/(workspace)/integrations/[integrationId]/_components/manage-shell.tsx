@@ -21,6 +21,7 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
+import { syncLabel, useFirstSync } from './first-sync-review';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
@@ -228,7 +229,7 @@ export function ManageHeader({
                   onClick={onSync}
                 >
                   <ArrowsClockwise aria-hidden weight="bold" className="size-5" />
-                  {detail?.syncing ? 'Syncing…' : 'Sync Now'}
+                  {syncLabel(detail)}
                 </Button>
               </div>
               <div className="flex items-center border-l border-divider px-1">
@@ -375,6 +376,8 @@ export function ManageShell({
     invalidate: ['integrations'],
   });
   const detail = query.data ?? null;
+  // Integrations Review 3 (R05): the first sync starts only from its review.
+  const first = useFirstSync(detail, () => sync.mutate(undefined));
   return (
     <div data-testid={testId} className="flex min-w-0 flex-col gap-4">
       <Breadcrumb name={detail?.provider.name} environment={detail?.environment} />
@@ -398,8 +401,9 @@ export function ManageShell({
         integrationId={integrationId}
         detail={detail}
         busy={sync.isPending}
-        onSync={() => sync.mutate(undefined)}
+        onSync={first.onSync}
       />
+      {first.dialog}
       <ManageTabsNav integrationId={integrationId} current={current} />
       {children(detail)}
     </div>

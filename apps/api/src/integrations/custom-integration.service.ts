@@ -1,8 +1,9 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type { CustomIntegrationConfig, CustomIntegrationTestResult } from '@firmivra/types';
 import type { z } from 'zod';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { ENV } from '../config/config.module.js';
@@ -10,7 +11,7 @@ import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { notFound } from '../workspaces/common.js';
 import { CUSTOM_EVENTS } from './catalog.js';
-import { integrationErrors, requireManage } from './integrations.common.js';
+import { integrationErrors, requireManageAs } from './integrations.common.js';
 import type { RotateBody, SaveCustomBody } from './integrations-input.js';
 import { checkWebhookUrl, OUTBOUND_HTTP, type OutboundHttp } from './safe-http.js';
 import { SECRET_STORE, type SecretStore, secretRefOf } from './secret-store.js';
@@ -54,6 +55,7 @@ export class CustomIntegrationService {
     @Inject(SECRET_STORE) private readonly secrets: SecretStore,
     @Inject(OUTBOUND_HTTP) private readonly http: OutboundHttp,
     private readonly audit: AuditService,
+    @Optional() private readonly grants?: PermissionGrantsService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -109,7 +111,7 @@ export class CustomIntegrationService {
     id: string,
     body: Save,
   ): Promise<CustomIntegrationConfig> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const config = await this.inFirm(businessId, async (tx) => {
       const c = await this.load(tx, businessId, id);
       if (c.status === 'DISCONNECTED') throw integrationErrors.notConnected();
@@ -168,7 +170,7 @@ export class CustomIntegrationService {
     id: string,
     body: Rotate,
   ): Promise<CustomIntegrationConfig> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const c = await this.inFirm(businessId, (tx) => this.load(tx, businessId, id));
     if (c.status === 'DISCONNECTED') throw integrationErrors.notConnected();
     const ref = secretRefOf(businessId, id);
@@ -200,7 +202,7 @@ export class CustomIntegrationService {
     userId: string,
     id: string,
   ): Promise<CustomIntegrationTestResult> {
-    requireManage(tenant);
+    await requireManageAs(this.grants, tenant, userId);
     const c = await this.inFirm(businessId, (tx) => this.load(tx, businessId, id));
     if (c.status === 'DISCONNECTED') throw integrationErrors.notConnected();
     const s = this.storedOf(c.settings);

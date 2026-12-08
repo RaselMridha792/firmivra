@@ -1,8 +1,8 @@
 'use client';
 
 import { CreateIntegrationRequest } from '@firmivra/types';
-import { Button, Input, Modal, Select, Textarea } from '@firmivra/ui';
-import { useState } from 'react';
+import { Badge, Button, Input, Modal, Select, Textarea } from '@firmivra/ui';
+import { useEffect, useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import { useFirm } from '../../../../../../components/firm-context';
@@ -18,55 +18,66 @@ import {
 } from '../../_components/requests-shared';
 import { categoryOptions } from './marketplace-shared';
 
+const BLANK: CreateIntegrationRequest = {
+  providerName: '',
+  websiteUrl: '',
+  category: null,
+  connectTo: '',
+  businessReason: '',
+};
+
+/** Integrations Review 3 (R03): the draft kept by Save as Draft, for this firm and member only. */
+function readSaved(key: string): CreateIntegrationRequest | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = CreateIntegrationRequest.partial().safeParse(JSON.parse(raw));
+    return parsed.success ? { ...BLANK, ...parsed.data } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function RequestIntegrationModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { firm } = useFirm();
   const { me } = useMe();
+  const draftKey = `integration-request-draft:${firm.id}:${me.user.id}`;
+  // Read once when the page mounts; Save as Draft and a submitted request change it.
+  const [saved, setSaved] = useState<CreateIntegrationRequest | null>(() => readSaved(draftKey));
   const form = useForm<
     CreateIntegrationRequest,
     unknown,
     ReturnType<typeof CreateIntegrationRequest.parse>
   >({
     resolver: zodResolver(CreateIntegrationRequest),
-    defaultValues: {
-      providerName: '',
-      websiteUrl: '',
-      category: null,
-      connectTo: '',
-      businessReason: '',
-    },
+    defaultValues: BLANK,
   });
   const create = useApiMutation(
     (body: CreateIntegrationRequest) => api.integrations.request(body),
     { invalidate: ['integration-requests'] },
   );
-  // IN-Y05: Cancel on a started request asks Keep draft or Discard; Escape or the close button
-  // keep the draft (it is still there when the modal opens again).
-  const [asking, setAsking] = useState(false);
+  // Integrations Review 3 (R03): Cancel, the close button and Escape keep nothing unsaved and no
+  // earlier errors: the form goes back to the saved draft, or blank. Only Save as Draft keeps
+  // entries, labelled Draft when the modal opens again.
+  useEffect(() => {
+    if (open) form.reset(saved ?? BLANK);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once each time it opens
+  }, [open]);
   function close() {
-    setAsking(false);
-    onClose();
-    if (create.isSuccess) {
-      form.reset();
-      create.reset();
-    } else {
-      // I-R2-08: a kept draft comes back without the last attempt's errors (they show again only
-      // when it is submitted).
-      form.clearErrors();
-      if (create.isError) create.reset();
-    }
-  }
-  function cancel() {
-    // Anything typed or chosen is a started request.
-    const started = Object.values(form.getValues()).some((v) =>
-      typeof v === 'string' ? v.trim() !== '' : v != null,
-    );
-    if (started && !create.isSuccess) setAsking(true);
-    else close();
-  }
-  function discard() {
-    form.reset();
+    form.reset(create.isSuccess ? BLANK : (saved ?? BLANK));
     create.reset();
-    close();
+    onClose();
+  }
+  function saveDraft() {
+    const values = form.getValues();
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify(values));
+    } catch {
+      /* Not kept beyond this page. */
+    }
+    setSaved(values);
+    form.clearErrors();
+    onClose();
   }
   return (
     <Modal
@@ -114,9 +125,26 @@ export function RequestIntegrationModal({ open, onClose }: { open: boolean; onCl
       ) : (
         <form
           noValidate
-          onSubmit={form.handleSubmit((body) => create.mutate(body))}
+          onSubmit={form.handleSubmit((body) =>
+            create.mutate(body, {
+              onSuccess: () => {
+                try {
+                  sessionStorage.removeItem(draftKey);
+                } catch {
+                  /* Nothing kept. */
+                }
+                setSaved(null);
+              },
+            }),
+          )}
           className="space-y-4"
         >
+          {saved ? (
+            <p data-testid="request-draft-label" className="flex items-center gap-2 text-sm">
+              <Badge tone="warning">Draft</Badge>
+              <span className="text-muted">Your saved draft. Submit it when it is ready.</span>
+            </p>
+          ) : null}
           <div className="rounded-lg bg-info-soft p-3 text-sm">
             <p className="font-semibold text-heading">Requested by</p>
             <p>
@@ -167,24 +195,12 @@ export function RequestIntegrationModal({ open, onClose }: { open: boolean; onCl
               {errorMessage(create.error)}
             </p>
           ) : null}
-          {asking ? (
-            <div
-              role="alertdialog"
-              aria-label="Keep this request as a draft?"
-              className="flex flex-wrap items-center justify-end gap-3 rounded-lg bg-subtle p-3 text-sm"
-            >
-              <span className="mr-auto text-heading">Keep this request as a draft?</span>
-              <Button variant="secondary" onClick={close}>
-                Keep draft
-              </Button>
-              <Button variant="outline" onClick={discard}>
-                Discard
-              </Button>
-            </div>
-          ) : null}
           <div className="flex flex-wrap justify-end gap-3">
-            <Button variant="secondary" onClick={cancel}>
+            <Button variant="secondary" onClick={close}>
               Cancel
+            </Button>
+            <Button variant="outline" onClick={saveDraft} disabled={create.isPending}>
+              Save as Draft
             </Button>
             <Button type="submit" disabled={create.isPending}>
               {create.isPending ? 'Submitting...' : 'Submit request'}

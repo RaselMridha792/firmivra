@@ -68,7 +68,8 @@ test('Overview: View details, then Cancel returns to the same search (IN-F02 A)'
       `/integrations/microsoft365/connect?from=${encodeURIComponent('/integrations?search=Microsoft')}`,
     ),
   );
-  await page.getByRole('link', { name: 'Cancel' }).click();
+  // Integrations Review 3 (R03): Cancel is a button that also drops unsaved choices.
+  await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page).toHaveURL(/\/integrations\?search=Microsoft$/);
   await expect(page.getByLabel('Search integrations')).toHaveValue('Microsoft');
 });
@@ -189,7 +190,9 @@ test('a provider that cannot connect yet says how close it is and who acts next 
   await expect(facts).toContainText('Who acts next:Firmivra.');
 });
 
-test('Cancel on a started request asks Keep draft or Discard; Escape keeps it (IN-Y05)', async ({
+// Integrations Review 3 (R03) replaces IN-Y05's Keep draft / Discard: Cancel, Escape and the close
+// button keep nothing unsaved; only Save as Draft keeps entries, labelled Draft.
+test('Cancel and Escape keep nothing unsaved; Save as Draft keeps it, labelled Draft (R03)', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -200,19 +203,24 @@ test('Cancel on a started request asks Keep draft or Discard; Escape keeps it (I
   const name = page.getByLabel('Provider / software name');
   await name.fill('Synthetic Ledger');
   await page.getByRole('button', { name: 'Cancel' }).click();
-  const ask = page.getByRole('alertdialog', { name: 'Keep this request as a draft?' });
-  await expect(ask).toBeVisible();
-  await page.screenshot({ path: 'e2e/mock/r55-screenshots/integrations/request-keep-draft.png' });
-  await ask.getByRole('button', { name: 'Keep draft' }).click();
-  await open.click();
-  await expect(name).toHaveValue('Synthetic Ledger');
-  await page.keyboard.press('Escape');
-  await open.click();
-  await expect(name).toHaveValue('Synthetic Ledger');
-  await page.getByRole('button', { name: 'Cancel' }).click();
-  await page.getByRole('button', { name: 'Discard' }).click();
   await open.click();
   await expect(name).toHaveValue('');
+  await expect(page.getByTestId('request-draft-label')).toHaveCount(0);
+  await name.fill('Synthetic Ledger');
+  await page.keyboard.press('Escape');
+  await open.click();
+  await expect(name).toHaveValue('');
+  // Save as Draft keeps it; later edits that are cancelled go back to the saved draft.
+  await name.fill('Synthetic Ledger');
+  await page.getByRole('button', { name: 'Save as Draft' }).click();
+  await open.click();
+  await expect(name).toHaveValue('Synthetic Ledger');
+  await expect(page.getByTestId('request-draft-label')).toContainText('Draft');
+  await page.screenshot({ path: 'e2e/mock/r55-screenshots/integrations/request-keep-draft.png' });
+  await name.fill('Synthetic Ledger changed');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await open.click();
+  await expect(name).toHaveValue('Synthetic Ledger');
 });
 
 test('Disconnect says what happens before it happens (IN-Y17)', async ({ page }) => {
@@ -307,7 +315,8 @@ test('a provider sign-in setup says what connecting really does: a test, then th
   await page.goto(app('/integrations/microsoft365/connect'));
   const complete = page.getByTestId('setup-complete');
   await expect(complete).toContainText(
-    'The first sync runs at its scheduled time, or when you choose Sync Now.',
+    // Integrations Review 3 (R05).
+    'No data moves until you review and start the first sync with Run First Sync',
     { timeout: 60_000 },
   );
   await expect(complete).not.toContainText('starts the initial sync');
