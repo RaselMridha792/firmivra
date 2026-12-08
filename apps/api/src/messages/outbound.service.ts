@@ -1358,10 +1358,12 @@ export class OutboundMessagesService {
         );
         return { ok: false as const, code: 'send_failed' };
       });
-      // A client's portal message, or the copy of a lead's email or text in the lead's own thread.
+      // A client's message in their portal conversation (sent as a portal message, or as an
+      // email whose notice links to it: Payroll Review 3 F05 labels it by this delivery's
+      // channel), or the copy of a lead's email or text in the lead's own thread.
       const messageId = !outcome.ok
         ? undefined
-        : m.channel === 'PORTAL'
+        : m.channel === 'PORTAL' || p.kind === 'CLIENT'
           ? outcome.messageId
           : p.kind === 'LEAD'
             ? await this.inFirm(businessId, (tx) =>
