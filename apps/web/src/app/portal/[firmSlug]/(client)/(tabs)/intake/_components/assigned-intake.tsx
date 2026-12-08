@@ -44,6 +44,7 @@ import { IntakeReview, UploadedFiles } from '../../../../(public)/begin/_blocks/
 import { StepSections } from '../../../../(public)/begin/_blocks/intake-step';
 import {
   allAnswers,
+  answeredTaxYear,
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
@@ -289,12 +290,12 @@ function IntakeFlow({
   // reaches the review, the agreement and Submit Intake Form.
   const definition = useMemo(() => withReviewStep(intake.definition), [intake.definition]);
   const queryClient = useQueryClient();
-  const fill = useFill(intake.taxYear);
   const { business } = usePortal();
   const look = formLook(intake.form);
   const [values, setValues] = useState<ScreenValues>(() =>
     screenValues(definition, intake.answers),
   );
+  const fill = useFill(answeredTaxYear(values) ?? intake.taxYear);
   const [uploads, setUploads] = useState<IntakeUpload[]>(intake.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');

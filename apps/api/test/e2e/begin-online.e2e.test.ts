@@ -1196,6 +1196,8 @@ describe('Begin Online: an expired draft (R0 refuses new data)', () => {
 describe('Begin Online submit', () => {
   /** A complete Annual Tax (single filer, personal return), as in the contract's tests. */
   const complete: Record<string, unknown> = {
+    // Intake Review 3 AT: the tax year is required.
+    taxYear: 2025,
     firstName: 'Avery',
     lastName: 'Example',
     dateOfBirth: '1985-04-12',
@@ -1214,6 +1216,8 @@ describe('Begin Online submit', () => {
     hasDependents: false,
     socialSecurityCard: { notAvailable: true, reason: 'Ordered a replacement card.' },
     certifyDocuments: true,
+    // Intake Review 3 AT: the documents step ends with this acknowledgement.
+    documentsAccountedFor: true,
     paymentPreference: 'PAY_AFTER',
   };
   /** The complete answers of one step. */

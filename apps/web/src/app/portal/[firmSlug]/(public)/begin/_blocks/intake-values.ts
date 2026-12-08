@@ -328,3 +328,13 @@ export function checkFirmFileSize(file: { size: number }, maxFileSizeMb: number)
     ]);
   }
 }
+
+/**
+ * Intake Review 3 AT and QT: the tax year the person chose on the form, once it is a whole year,
+ * so "{taxYear}" says their year on every later step (otherwise the firm's default year).
+ */
+export function answeredTaxYear(values: ScreenValues): number | undefined {
+  const raw = values['taxYear'];
+  const year = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  return Number.isInteger(year) && year >= 1900 && year <= 2100 ? year : undefined;
+}

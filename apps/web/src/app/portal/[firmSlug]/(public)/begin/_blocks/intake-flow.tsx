@@ -45,6 +45,7 @@ import { formLook } from './looks';
 import { myAppointmentsKey } from '../../../(client)/appointments/_components/shared';
 import {
   allAnswers,
+  answeredTaxYear,
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
@@ -680,8 +681,8 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
   const router = useRouter();
   const queryClient = useQueryClient();
-  const fill = useFill(draft.taxYear);
   const [values, setValues] = useState<ScreenValues>(() => screenValues(definition, draft.answers));
+  const fill = useFill(answeredTaxYear(values) ?? draft.taxYear);
   const [uploads, setUploads] = useState<IntakeUpload[]>(draft.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
