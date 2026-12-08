@@ -170,6 +170,12 @@ export interface FormLook {
   stepperBox?: boolean;
   /** With a hero: the title's last two words as a spaced line under the rest ("INTAKE FORM"). */
   heroTail?: boolean;
+  /** Intake Review 3 SH-03: "Step X of Y: {step}" under the form's name. */
+  stepLine?: boolean;
+  /** Intake Review 3 SH-03: every step opens with its navy banner (as `banners` lists them). */
+  allBanners?: boolean;
+  /** Intake Review 3 SH-03: a step with no line of its own in `stepperHints` shows its subtitle. */
+  stepperHintsFromSubtitles?: boolean;
 }
 
 export const NO_LOOK: FormLook = { panels: {} };
