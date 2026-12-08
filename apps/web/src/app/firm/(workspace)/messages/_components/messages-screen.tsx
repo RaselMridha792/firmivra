@@ -710,10 +710,15 @@ function Conversation({
                   {m.channel === 'EMAIL' ? 'Email' : m.channel === 'SMS' ? 'Text' : 'Portal'}
                 </span>
                 {/* MSG-F17: a portal message is delivered once posted; read when the client
-                    opens it. */}
+                    opens it. Payroll Review 3 (F05): an email or text shows its own delivery
+                    state (Queued, Sent, Delivered, Not delivered…). */}
                 {mine ? (
                   <span data-testid="message-delivery">
-                    {m.readAt ? ` · Read ${day(m.readAt, timeZone)}` : ' · Delivered'}
+                    {m.readAt
+                      ? ` · Read ${day(m.readAt, timeZone)}`
+                      : m.channel && m.channel !== 'PORTAL' && m.deliveryStatus
+                        ? ` · ${DELIVERY[m.deliveryStatus]}`
+                        : ' · Delivered'}
                   </span>
                 ) : null}
               </span>

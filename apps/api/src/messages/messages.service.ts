@@ -107,10 +107,13 @@ const messageSelect = {
       },
     },
   },
-  // MSG-F12: the files New Message sent with it, through the delivery that wrote it.
+  // MSG-F12: the files New Message sent with it, through the delivery that wrote it. Payroll
+  // Review 3 (F05): that delivery's channel and state, so an email send is labeled Email.
   outboundRecipients: {
     take: 1,
     select: {
+      channel: true,
+      status: true,
       outbound: {
         select: {
           files: {
@@ -424,12 +427,17 @@ export class MessagesService {
   }
 
   private toMessage(people: People, m: MessageRow): Message {
+    // Payroll Review 3 (F05): a message New Message delivered by email or text says so, with
+    // that delivery's state; one posted in the portal leaves both out (the screen says Portal).
+    const delivery = m.outboundRecipients[0];
     return {
       id: m.id,
       threadId: m.threadId,
       direction: m.direction,
       sender: this.sender(people, m.senderUserId, m.direction),
       body: m.body,
+      ...(delivery ? { channel: delivery.channel } : {}),
+      ...(delivery && delivery.channel !== 'PORTAL' ? { deliveryStatus: delivery.status } : {}),
       readAt: m.readAt?.toISOString() ?? null,
       attachments: [...m.attachments.map((a) => attachment(a.document)), ...sentFiles(m)],
       createdAt: m.createdAt.toISOString(),

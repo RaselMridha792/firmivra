@@ -337,8 +337,15 @@ describe('MSG-F09, F14: drafts, sending once, schedules', () => {
         'get',
         `/clients/${ids.one}/message-threads?search=${encodeURIComponent(`Portal ${run}`)}`,
       ),
-    ).body as { items: unknown[] };
+    ).body as { items: { id: string }[] };
     expect(threads.items).toHaveLength(1);
+    // Payroll Review 3 (F05): a portal message says Portal and has no email delivery state.
+    const detail = ok(await call('get', `/message-threads/${threads.items[0]!.id}`)).body as {
+      messages: { body: string; channel?: string; deliveryStatus?: string }[];
+    };
+    const posted = detail.messages.find((m) => m.body.includes(`Portal ${run}`));
+    expect(posted?.channel).toBe('PORTAL');
+    expect(posted).not.toHaveProperty('deliveryStatus');
   });
 
   it("a client's email is the notice with the portal link, never the text; a lead's email carries it", async () => {
@@ -367,6 +374,21 @@ describe('MSG-F09, F14: drafts, sending once, schedules', () => {
     expect(JSON.stringify(toLead[0]?.data)).toContain(`Secret text ${run}`);
     // The portal login's own notice email was not sent twice.
     expect(outbox.filter((m) => m.to === people.portalOne.email)).toHaveLength(0);
+    // Payroll Review 3 (F05): the firm's conversation labels this send Email, with its state,
+    // not "Portal - Delivered".
+    const threads = ok(
+      await call(
+        'get',
+        `/clients/${ids.one}/message-threads?search=${encodeURIComponent(`Secret text ${run}`)}`,
+      ),
+    ).body as { items: { id: string }[] };
+    expect(threads.items).toHaveLength(1);
+    const detail = ok(await call('get', `/message-threads/${threads.items[0]!.id}`)).body as {
+      messages: { body: string; channel?: string; deliveryStatus?: string }[];
+    };
+    const emailed = detail.messages.find((m) => m.body.includes(`Secret text ${run}`));
+    expect(emailed?.channel).toBe('EMAIL');
+    expect(['QUEUED', 'SENT', 'DELIVERED', 'READ']).toContain(emailed?.deliveryStatus);
   });
 
   it('refuses what cannot go: no one who can receive, an email with no subject, a past schedule', async () => {
