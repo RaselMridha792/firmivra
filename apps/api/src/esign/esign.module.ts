@@ -4,6 +4,7 @@ import { PortalInfoModule } from '../client-auth/portal-info.controller.js';
 import { ScanRouterModule } from '../storage/scan-queue/scan-router.js';
 import { FieldEncryptionModule } from '../field-encryption/field-encryption.service.js';
 import { ModulesModule } from '../common/modules/requires-module.js';
+import { NotificationsModule } from '../notifications/notifications.controller.js';
 import { EsignBulkController } from './bulk/bulk.controller.js';
 import { EsignBulkJob } from './bulk/bulk.job.js';
 import { BULK_REPOSITORY } from './bulk/bulk.repository.js';
@@ -86,6 +87,8 @@ import { EsignSignerService } from './signer/signer.service.js';
     FieldEncryptionModule,
     // The scan results router (global in the app; named here so this module also stands alone).
     ScanRouterModule,
+    // FS-R31: the completion's in-app alert to the firm's staff.
+    NotificationsModule,
   ],
   controllers: [
     EsignStatusController,

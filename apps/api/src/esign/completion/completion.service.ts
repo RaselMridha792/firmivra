@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ESIGN_COPY_LINK_DAYS } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import { ENV } from '../../config/config.module.js';
 import type { Env } from '../../config/env.js';
+import { Notifier } from '../../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../../notify/notify.types.js';
 import { readBudget } from '../../storage/read-budget.js';
 import { safeTimeZone } from '../engine/certificate.js';
@@ -64,6 +65,8 @@ export class EsignCompletionService {
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Inject(ENV) private readonly env: Pick<Env, 'PORTAL_BASE_URL'>,
+    // FS-R31 / FS-N10: the firm's in-app alert when the last required signature is in.
+    @Optional() @Inject(Notifier) private readonly notifier?: Pick<Notifier, 'notify'>,
   ) {}
 
   /** Completes the request if it is due; never throws. */
@@ -151,10 +154,34 @@ export class EsignCompletionService {
     const ids = { clientId: q.clientId, engagementId: q.engagementId, ...result };
     const entity = { type: 'esign_request', id };
     await this.audit.log('esign.request_completed', entity, ids, { businessId });
+    await this.bell(businessId, id);
     for (const [i, n] of notices.entries()) {
       if (result.emailIds[i]) await this.email(businessId, result.emailIds[i], q, n);
     }
     return 'COMPLETED';
+  }
+
+  /**
+   * FS-R31 / FS-N10 (Firm Sign Review 3): one in-app alert to the firm's staff once the last
+   * required signature is in, never at Partially Signed (this runs only after the first
+   * `complete` write lands). The fixed event key keeps a retried run from writing a second bell
+   * item; the item shows the request's title and client and opens the request. Best effort: a
+   * failure is logged by id and error name and never undoes the completion.
+   */
+  private async bell(businessId: string, id: string) {
+    if (!this.notifier) return;
+    try {
+      const out = await this.notifier.notify({
+        businessId,
+        event: 'esign.completed',
+        recordId: id,
+        actorUserId: null,
+        eventKey: `esign.completed:${id}`,
+      });
+      if (out.failed) this.logger.warn(`esign.completed alert for ${id} not written`);
+    } catch (error) {
+      this.logger.warn(`esign.completed alert for ${id} failed (${errorName(error)})`);
+    }
   }
 
   /**
