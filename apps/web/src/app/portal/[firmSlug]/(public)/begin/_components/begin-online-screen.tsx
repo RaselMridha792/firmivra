@@ -1,56 +1,12 @@
-import { BEGIN_ONLINE_SERVICES, type IntakeFormKey } from '@firmivra/types';
-import { Card, PageContainer } from '@firmivra/ui';
+import { PageContainer } from '@firmivra/ui';
 import * as Icons from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import hero from './begin-hero.png';
 import styles from './begin-online.module.css';
+import { BeginServices } from './begin-services';
 import scaleStyles from '../_blocks/intake-scale.module.css';
-
-// The cards' order, descriptions and icons; the path, title, tagline and button come from the
-// contract (BEGIN_ONLINE_SERVICES), so the screen and the API name each service the same way.
-const cards = [
-  {
-    form: 'ANNUAL_TAX',
-    description: 'Complete your tax intake form to get started with your TAX_YEAR tax return.',
-    icon: Icons.FilePenLine,
-  },
-  {
-    form: 'BOOKKEEPING',
-    description: 'Complete the bookkeeping intake form so we can set up your customized solution.',
-    icon: Icons.Calculator,
-  },
-  {
-    form: 'PAYROLL',
-    description:
-      'Complete the payroll intake form to get started with your payroll setup or support.',
-    icon: Icons.UsersRound,
-  },
-  {
-    form: 'BUSINESS_DEVELOPMENT',
-    description:
-      'Complete the business development intake form to tell us about your goals and how we can help.',
-    icon: Icons.ChartNoAxesCombined,
-  },
-  {
-    form: 'QUARTERLY_TAX',
-    description:
-      'Complete the quarterly tax intake form for your business so we can prepare and file your quarterly taxes.',
-    icon: Icons.CalendarDays,
-  },
-  {
-    form: 'TAX_PLANNING',
-    description:
-      'Tell us about your goals so we can create a personalized tax planning strategy for you or your business.',
-    icon: Icons.Lightbulb,
-  },
-] as const satisfies readonly { form: IntakeFormKey; description: string; icon: unknown }[];
-
-const services = cards.map(({ form, description, icon }) => {
-  const s = BEGIN_ONLINE_SERVICES[form];
-  return { slug: s.path, title: s.title, subtitle: s.tagline, button: s.button, description, icon };
-});
 
 const steps = [
   {
@@ -169,37 +125,7 @@ export function BeginOnlineScreen({ firmSlug, taxYear }: { firmSlug: string; tax
               your information.
             </p>
           </div>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {services.map(({ slug, title, subtitle, description, button, icon: Icon }, index) => (
-              <Card
-                key={slug}
-                data-testid={`service-${slug}`}
-                className={`flex min-w-0 flex-col items-center rounded-lg border-accent/15! p-2! text-center shadow-none! ${styles.service}`}
-              >
-                <div
-                  aria-hidden="true"
-                  className="mb-1 flex size-16 items-center justify-center rounded-full border border-accent/15 bg-accent-soft"
-                >
-                  <Icon className="size-11" strokeWidth={2} />
-                </div>
-                <h3 className="font-display text-xl leading-tight font-bold tracking-tight">
-                  {title}
-                </h3>
-                <p className="text-sm leading-tight">{subtitle}</p>
-                <p className="mb-2 text-sm leading-tight">
-                  {description.replace('TAX_YEAR', String(taxYear))}
-                </p>
-                <Link
-                  href={`/${firmSlug}/begin/${slug}`}
-                  data-testid={`intake-${slug}`}
-                  className={`mt-auto flex min-h-11 w-full items-center justify-center gap-2 rounded-control px-2 py-2 text-sm font-semibold text-on-action transition-colors ${index % 2 ? styles.darkAction : styles.action}`}
-                >
-                  {button}
-                  <Icons.ArrowRight aria-hidden="true" className="size-5 shrink-0" />
-                </Link>
-              </Card>
-            ))}
-          </div>
+          <BeginServices firmSlug={firmSlug} taxYear={taxYear} />
         </PageContainer>
       </section>
 
