@@ -135,7 +135,9 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
     setActiveKey(c.key);
     setFocusKey(c.key);
   };
-  function add(type: EsignFieldType) {
+  // FS-007: dedicated tools for a signer's title and a timestamp. Both are TEXT fields with a
+  // preset label, so no new field type (or database enum change) is needed.
+  function add(type: EsignFieldType, label = '') {
     const size = DEFAULT_SIZE[type];
     const onPage = fields.filter((f) => f.pageIndex === page).length;
     const f: FieldDraft = {
@@ -147,7 +149,7 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
       y: Math.min(0.1 + (onPage % 12) * 0.07, 1 - size.h),
       ...size,
       required: owner !== SENDER && type !== 'CHECKBOX',
-      label: '',
+      label,
       mergeKey: null,
       value: '',
       options:
@@ -209,6 +211,22 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
               {FIELD_TYPE_LABELS[type]}
             </Button>
           ))}
+          <Button
+            variant="secondary"
+            data-testid="field-title-tool"
+            disabled={!ready || save.isPending || owner === SENDER}
+            onClick={() => add('TEXT', 'Title')}
+          >
+            Title
+          </Button>
+          <Button
+            variant="secondary"
+            data-testid="field-timestamp-tool"
+            disabled={!ready || save.isPending || owner === SENDER}
+            onClick={() => add('TEXT', 'Timestamp')}
+          >
+            Timestamp
+          </Button>
         </div>
         <p className="text-sm text-muted">
           New fields go on Page {page + 1}. Click a page, or Tab to it, to choose it.
