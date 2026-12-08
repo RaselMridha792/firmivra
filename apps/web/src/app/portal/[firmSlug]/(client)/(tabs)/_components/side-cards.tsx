@@ -360,7 +360,7 @@ export function QuickLinks({
         }
       >
         {quickLinks(slug)
-          .filter(([, , , href]) => tabOn(href.split('/')[2] ?? ''))
+          .filter(([, , , href]) => tabOn(href.split(/[/?]/)[2] ?? ''))
           .map(([Icon, title, description, href]) => (
             <li key={title}>
               <Link

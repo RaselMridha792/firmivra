@@ -98,7 +98,8 @@ test('the portal’s Need Help card shows only what the firm switched on', async
   await expect(side.getByTestId('local-contact')).toHaveCount(0);
   await expect(side.getByRole('link', { name: 'Book Appointment' })).toHaveAttribute(
     'href',
-    '/lvp/appointments',
+    // Client Portal Review 3, R02: it opens booking at once.
+    '/lvp/appointments?book=new',
   );
   await side.screenshot({ path: `${shots}/portal-switched.png` });
 
