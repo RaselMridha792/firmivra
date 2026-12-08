@@ -211,8 +211,15 @@ function PublishedForms({ slug }: { slug: string }) {
   );
 }
 
-/** Static, display-only panels from the Intake tab mockup; they do not add page actions or data flow. */
+/** The panels from the Intake tab mockup; Get Started opens the open form when there is one. */
 function IntakeOverview({ slug }: { slug: string }) {
+  // R02: "Get Started" opens the first form the firm sent that is still open, not the list.
+  const sent = useApiQuery(['portal', slug, 'intakes', 'list'], () => api.myIntakes(slug).list());
+  const open = sent.data?.find((i) =>
+    (INTAKE_EDITABLE_STATUSES as readonly string[]).includes(i.status),
+  );
+  const hrefOf = (path: string) =>
+    path === 'intake' && open ? `/${slug}/intake/${open.id}` : `/${slug}/${path}`;
   return (
     <div className="grid gap-4 xl:grid-cols-2 2xl:grid-cols-4">
       <Card className="min-w-0 p-4! 2xl:col-span-2">
@@ -237,7 +244,7 @@ function IntakeOverview({ slug }: { slug: string }) {
                 {title}
               </span>
               <Link
-                href={`/${slug}/${path}`}
+                href={hrefOf(path)}
                 className="inline-flex items-center gap-1 text-xs text-firm-accent underline"
               >
                 {action} <ArrowRight aria-hidden className="size-3" />

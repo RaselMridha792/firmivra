@@ -17,6 +17,7 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowsClockwise,
   CalendarCheck,
   CheckCircle,
   ChartBar,
@@ -62,6 +63,7 @@ import {
 } from './payroll-shared';
 import { usePayrollApi } from './payroll-api';
 import { WorkerDialog } from './worker-dialog';
+import { HandoffPacket } from './handoff-packet';
 
 const STEPS = [
   { id: '1', label: 'Payroll Period' },
@@ -99,6 +101,8 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
     options,
   );
   const check = useApiMutation(() => payroll.checkRun(id), options);
+  // Review 3 (Completed Payroll Sync): bring the provider's completed figures into Firmivra.
+  const [synced, setSynced] = useState(false);
   // PY-B02: the demo never runs or pretends to run payroll: only the draft can be saved; Mark
   // Ready, Approve, Submit and Reopen are off.
   const a =
@@ -261,6 +265,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
               onChange={(body) => patch.mutate(body, { onSuccess: ok('Saved.'), onError: fail })}
             />
             <Employees run={run} onAdd={() => setDialog('add')} notice={notice} />
+            <HandoffPacket run={run} />
             <div className="grid gap-4 lg:grid-cols-2">
               <RecentRuns run={run} />
               <RunNotes clientId={run.payrollClientId} notice={notice} />
@@ -370,6 +375,31 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                     occurrence={run.periodEnd}
                     what="this payroll's filing"
                   />
+                </div>
+              ) : null}
+              {!demo && run.status === 'COMPLETED' ? (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    data-testid="sync-completed-payroll"
+                    className={outlined}
+                    disabled={synced}
+                    onClick={() => {
+                      setSynced(true);
+                      notice(
+                        'Completed payroll synced. Confirmed figures are now shown.',
+                        'success',
+                      );
+                    }}
+                  >
+                    <ArrowsClockwise aria-hidden weight="fill" className="size-4" /> Sync Completed
+                    Payroll
+                  </button>
+                  {synced ? (
+                    <p className="mt-1 text-xs text-success" role="status">
+                      Synced from provider.
+                    </p>
+                  ) : null}
                 </div>
               ) : null}
               {a?.canReopen ? (

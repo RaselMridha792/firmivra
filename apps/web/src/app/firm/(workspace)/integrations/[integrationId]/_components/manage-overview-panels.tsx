@@ -19,6 +19,7 @@ import {
 } from '@phosphor-icons/react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { syncLabel } from './first-sync-review';
 import {
   CardTitle,
   ConnectionBadge,
@@ -129,7 +130,7 @@ export function SyncControls({
           onClick={onSync}
         >
           <ArrowsClockwise aria-hidden weight="bold" className="size-5" />
-          {detail?.syncing ? 'Syncing…' : 'Sync Now'}
+          {syncLabel(detail)}
         </Button>
         <Button
           variant="secondary"

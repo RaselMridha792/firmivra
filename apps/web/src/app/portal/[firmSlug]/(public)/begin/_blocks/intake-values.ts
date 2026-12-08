@@ -227,6 +227,32 @@ export function clearHidden(
   return out;
 }
 
+/** The key of the review step the screen adds to a form that has none (never sent to the API). */
+export const ADDED_REVIEW_KEY = 'reviewAndSubmitScreen';
+
+/**
+ * Client Portal Review 3 R03: a form made in the form builder has no review step (each of its
+ * steps is `review: false`), so Continue on its last step saved and then had nowhere to go: no
+ * review, no agreement, no Submit Intake Form. Such a form gets a "Review and Submit" step of the
+ * screen's own at the end. It has no fields, is never saved as a step, and the submit sends no
+ * answers for it (the last real step was saved by its Continue).
+ */
+export function withReviewStep(definition: IntakeFormDefinition): IntakeFormDefinition {
+  const last = definition?.steps?.at(-1);
+  if (!last || last.review) return definition;
+  const review: IntakeStep = {
+    key: ADDED_REVIEW_KEY,
+    title: 'Review and Submit',
+    review: true,
+    sections: [],
+  };
+  return { ...definition, steps: [...definition.steps, review] };
+}
+
+/** The review step the screen added (no fields, nothing to save). */
+export const isAddedReview = (step: Pick<IntakeStep, 'key'> | undefined) =>
+  step?.key === ADDED_REVIEW_KEY;
+
 /** Every answer of the form, for the condition checks and the submit check. */
 export function allAnswers(definition: IntakeFormDefinition, values: ScreenValues) {
   const out: Record<string, unknown> = {};
@@ -301,4 +327,14 @@ export function checkFirmFileSize(file: { size: number }, maxFileSizeMb: number)
       { path: 'sizeBytes', message: problem },
     ]);
   }
+}
+
+/**
+ * Intake Review 3 AT and QT: the tax year the person chose on the form, once it is a whole year,
+ * so "{taxYear}" says their year on every later step (otherwise the firm's default year).
+ */
+export function answeredTaxYear(values: ScreenValues): number | undefined {
+  const raw = values['taxYear'];
+  const year = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  return Number.isInteger(year) && year >= 1900 && year <= 2100 ? year : undefined;
 }

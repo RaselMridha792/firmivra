@@ -13,6 +13,7 @@ import type {
   IntegrationSyncRun,
 } from '@firmivra/types';
 import type { TenantContext } from '../common/request-context.js';
+import type { PermissionGrantsService } from '../roles/permission-grants.service.js';
 
 const refusal = (code: IntegrationErrorCode, message: string) =>
   new ConflictException({ code, message });
@@ -67,6 +68,32 @@ export function canManageIntegrations(tenant: TenantContext | undefined): boolea
 /** 403 unless the caller may manage integrations. */
 export function requireManage(tenant: TenantContext | undefined): void {
   if (!canManageIntegrations(tenant)) throw integrationErrors.forbidden();
+}
+
+/**
+ * Integrations Review 3 (R08): Owner and Admin always manage integrations. Anyone else manages
+ * them only when the firm gave it: their own Integrations > Manage in Staff Management first,
+ * else their custom role's or role's grid. Staff have it off by default (a sensitive module).
+ */
+export async function canManageIntegrationsAs(
+  grants: PermissionGrantsService | undefined,
+  tenant: TenantContext | undefined,
+  userId: string | undefined,
+): Promise<boolean> {
+  if (canManageIntegrations(tenant)) return true;
+  if (tenant?.kind !== 'staff' || !grants || !userId) return false;
+  const own = await grants.memberCell(tenant.businessId, userId, 'INTEGRATIONS', 'MANAGE');
+  if (own !== undefined) return own;
+  return grants.canTenant(tenant, 'INTEGRATIONS', 'MANAGE');
+}
+
+/** R08: 403 unless the caller may manage integrations (their role, or the firm's grant). */
+export async function requireManageAs(
+  grants: PermissionGrantsService | undefined,
+  tenant: TenantContext | undefined,
+  userId: string,
+): Promise<void> {
+  if (!(await canManageIntegrationsAs(grants, tenant, userId))) throw integrationErrors.forbidden();
 }
 
 /**

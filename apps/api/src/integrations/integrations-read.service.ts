@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   IntegrationActivity,
@@ -27,7 +28,7 @@ import {
   type ConnectionRow,
   cardAction,
   cardStatus,
-  canManageIntegrations,
+  canManageIntegrationsAs,
   connectionTypeOf,
   guidanceFor,
   maskLast4,
@@ -93,6 +94,7 @@ export class IntegrationsReadService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly registry: ProviderRegistry,
+    @Optional() private readonly grants?: PermissionGrantsService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -101,7 +103,12 @@ export class IntegrationsReadService {
 
   // ---------- Main page ----------
 
-  overview(businessId: string, tenant: TenantContext, q: Overview): Promise<IntegrationsOverview> {
+  overview(
+    businessId: string,
+    tenant: TenantContext,
+    q: Overview,
+    userId?: string,
+  ): Promise<IntegrationsOverview> {
     return this.inFirm(businessId, async (tx) => {
       const connections = (await tx.integrationConnection.findMany({
         where: { businessId, environment: q.environment },
@@ -224,7 +231,7 @@ export class IntegrationsReadService {
           mappedFields: m._count._all,
         })),
         recent: recent.items.slice(0, 10),
-        canManage: canManageIntegrations(tenant),
+        canManage: await canManageIntegrationsAs(this.grants, tenant, userId),
       };
     });
   }
@@ -412,6 +419,7 @@ export class IntegrationsReadService {
     businessId: string,
     tenant: TenantContext,
     key: string,
+    userId?: string,
   ): Promise<IntegrationProviderDetail> {
     const provider = this.registry.get(key);
     if (!provider) throw notFound();
@@ -423,7 +431,7 @@ export class IntegrationsReadService {
       return {
         provider,
         connections: connections.map(toSummary),
-        canManage: canManageIntegrations(tenant),
+        canManage: await canManageIntegrationsAs(this.grants, tenant, userId),
       };
     });
   }
@@ -432,6 +440,7 @@ export class IntegrationsReadService {
     businessId: string,
     tenant: TenantContext,
     id: string,
+    userId?: string,
   ): Promise<IntegrationConnectionDetail> {
     return this.inFirm(businessId, async (tx) => {
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
@@ -477,7 +486,7 @@ export class IntegrationsReadService {
         health,
         recentRuns: runs.map((r) => toRun(r, provider, names)),
         mappingPreview: mappings.map((m) => this.pairOf(provider, m)),
-        canManage: canManageIntegrations(tenant),
+        canManage: await canManageIntegrationsAs(this.grants, tenant, userId),
       };
     });
   }

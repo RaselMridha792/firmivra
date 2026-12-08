@@ -180,6 +180,16 @@ export function getStoredTimezone(slug: string, defaultTz: string): string {
   }
 }
 
+/** The browser's time zone, or '' on the server or when it can't be read. */
+function browserZone(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    return '';
+  }
+}
+
 export function setStoredTimezone(slug: string, tz: string): void {
   if (typeof window === 'undefined') return;
   try {
@@ -219,6 +229,18 @@ export function TimezoneSelector({
       label: `${getZoneName(firmTimezone)} (${firmTimezone})`,
       short: getZoneName(firmTimezone),
     });
+  }
+  // Client Portal Review 3 R16: the zone in use and the browser's own zone (e.g. Asia/Dhaka) are
+  // listed too, so the select shows the zone the times are in, not the first option, and the
+  // client can pick their own zone again after choosing another.
+  for (const zone of [value, browserZone()]) {
+    if (zone && !options.some((o) => o.value === zone)) {
+      options.push({
+        value: zone,
+        label: `${getZoneName(zone)} (${zone})`,
+        short: getZoneName(zone),
+      });
+    }
   }
 
   return (

@@ -61,7 +61,12 @@ export function AppointmentsScreen({
     typeId?: string;
     packageId?: string;
   } | null>(() =>
-    linked ? { typeId: linked, packageId: typeIdOf(packageId) ?? undefined } : null,
+    linked
+      ? { typeId: linked, packageId: typeIdOf(packageId) ?? undefined }
+      : // Client Portal Review 3 R02: Schedule on Home (`?book=new`) opens booking itself.
+        book === 'new'
+        ? {}
+        : null,
   );
   const [history, setHistory] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);

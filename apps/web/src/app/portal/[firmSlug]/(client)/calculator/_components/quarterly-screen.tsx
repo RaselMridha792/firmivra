@@ -11,7 +11,8 @@ import {
 import { Button, Card, Checkbox, Input, Radio, Select } from '@firmivra/ui';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { BackToCalculators } from './back-to-calculators';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -33,6 +34,8 @@ const NOTICES: Record<QuarterlySteadyNotice, string> = {
     'You are expected to owe less than $1,000 after withholding, so no estimated payment is required.',
   MFS_STANDARD_NOT_ALLOWED:
     'Your spouse itemizes, so the standard deduction is $0 for you. Choose Itemized Deduction and enter your estimate.',
+  STANDARD_LARGER:
+    'Your itemized deductions are less than the standard deduction, so the standard deduction was used.',
   BUSINESS_LOSS_NOT_USED:
     'Your business expenses are more than your business income. The estimate counts this as no business income.',
 };
@@ -105,6 +108,7 @@ export function QuarterlyScreen({ publicPage = false }: { publicPage?: boolean }
   );
   return (
     <div className="flex flex-col gap-6">
+      <BackToCalculators slug={slug} publicPage={publicPage} />
       <PortalPageHeader title={`${CURRENT_TAX_YEAR} Quarterly Estimated Tax Calculator`} />
       <PageState query={calculator}>
         {(c) => <Calculator disclaimer={c.disclaimer} slug={slug} publicPage={publicPage} />}
@@ -138,6 +142,12 @@ function Calculator({
     setError(null);
     setResult(estimateQuarterlySteady(parsed.data));
   }
+  // Client Portal Review 3 R14: the estimate follows every change while the inputs are valid.
+  const live = useMemo(() => {
+    const parsed = QuarterlySteadyInput.safeParse(inputFor(form));
+    return parsed.success ? estimateQuarterlySteady(parsed.data) : null;
+  }, [form]);
+  const shown = live ?? result;
 
   const money = (key: keyof Form, label: string, hint?: string) => (
     <div>
@@ -243,7 +253,7 @@ function Calculator({
       </Card>
       <div className="flex flex-col gap-6">
         <Card title="Your estimate" data-testid="quarterly-result">
-          {result.notices.map((n) => (
+          {shown.notices.map((n) => (
             <p key={n} role="status" className="mb-3 text-sm text-text">
               {NOTICES[n]}
             </p>
@@ -251,8 +261,8 @@ function Calculator({
           <dl className="flex flex-col gap-2">
             {(
               [
-                ['Suggested Estimated Payment', result.suggestedPayment],
-                ['Safe-Harbor Estimated Payment', result.safeHarborPayment],
+                ['Suggested Estimated Payment', shown.suggestedPayment],
+                ['Safe-Harbor Estimated Payment', shown.safeHarborPayment],
               ] as const
             ).map(([label, value]) => (
               <div key={label} className="flex justify-between gap-4 text-sm">
@@ -264,7 +274,7 @@ function Calculator({
           <p className="mt-4 text-xs text-muted">
             Payments are due in four installments for the year (April 15, June 15, September 15 and
             January 15). Your projected {CURRENT_TAX_YEAR} tax is{' '}
-            {formatCents(result.projectedTotalTax)}.
+            {formatCents(shown.projectedTotalTax)}.
           </p>
           <Link
             href={publicPage ? `/${slug}/begin` : `/${slug}/appointments`}

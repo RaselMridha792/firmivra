@@ -99,6 +99,11 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
         'quarterly',
         'Quarterly Tax Information',
         [
+          // Intake Review 3 QT: the tax year is asked on Step 1, with the quarters.
+          f.year('taxYear', 'Tax Year', {
+            ...R,
+            help: 'The year these quarterly payments are for.',
+          }),
           f.checkboxes(
             'quarters',
             'Which quarter(s) are you filing for? (Select all that apply)',
@@ -192,7 +197,8 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
 
     step(
       'taxesIncome',
-      'Taxes & Income',
+      // Intake Review 3 QT: the step names as the review lists them (Step 2 of 4: Taxes and Income).
+      'Taxes and Income',
       [
         section('filingPeriod', 'Filing Period', [
           f.date('taxYearStart', 'Start date of your current tax year', R),
@@ -429,7 +435,7 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
 
     step(
       'review',
-      'Review & Submit',
+      'Review and Submit',
       [
         section('additionalDocuments', 'Upload Additional Supporting Documents (Optional)', [
           f.upload('additionalDocuments', 'Additional Supporting Documents (Optional)', {

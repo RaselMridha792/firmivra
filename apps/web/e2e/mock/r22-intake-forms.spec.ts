@@ -139,7 +139,7 @@ for (const f of FORMS) {
     await page.getByLabel('Full Name *', { exact: true }).fill('Avery Example');
     await page.getByLabel('Signature (type your full name) *').fill('Avery Exampel');
     await page.getByTestId('intake-next').click();
-    await expect(page.getByText('Type your name exactly as printed.')).toBeVisible();
+    await expect(page.getByText('Type your name exactly as printed.').first()).toBeVisible();
     await page.getByLabel('Signature (type your full name) *').fill('Avery Example');
     await page.getByTestId('intake-next').click();
     await expect(page).toHaveURL(`${origin}/lvp/begin/done?form=${f.path}`, { timeout: 20_000 });

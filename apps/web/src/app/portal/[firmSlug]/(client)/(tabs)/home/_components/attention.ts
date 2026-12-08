@@ -1,0 +1,170 @@
+import type {
+  MyAppointment,
+  MyDocumentRequest,
+  MyIntakeListItem,
+  MyInvoice,
+  MyMessageThread,
+  MyRequestPacketRow,
+} from '@firmivra/types';
+
+/** One line of Needs Your Attention: what it is, where it opens, and when it is due. */
+export interface AttentionItem {
+  key: string;
+  title: string;
+  detail: string;
+  href: string;
+  action: string;
+  /** A calendar date (YYYY-MM-DD), or null when the item has none. */
+  dueOn: string | null;
+  overdue: boolean;
+}
+
+export interface AttentionSources {
+  slug: string;
+  invoices: readonly MyInvoice[];
+  requests: readonly MyDocumentRequest[];
+  packets: readonly MyRequestPacketRow[];
+  intakes: readonly MyIntakeListItem[];
+  appointments: readonly MyAppointment[];
+  threads: readonly MyMessageThread[];
+}
+
+/** Today's date where the person is (toISOString would give tomorrow late in the US evening). */
+export function localToday(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Whole days from `today` to `date` (both YYYY-MM-DD); negative once it has passed. */
+export function daysUntil(date: string, today: string): number {
+  const at = (s: string) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+  return Math.round((at(date.slice(0, 10)) - at(today)) / 86_400_000);
+}
+
+const INTAKE_OPEN: ReadonlySet<string> = new Set(['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION']);
+
+/**
+ * Where an item stands for the order: 0 overdue, 1 due within a day, 2 due later, 3 no due date.
+ * Client Portal Review 3 R01: overdue and due-within-a-day items come first.
+ */
+function urgency(item: AttentionItem, today: string): number {
+  if (item.overdue) return 0;
+  if (!item.dueOn) return 3;
+  const days = daysUntil(item.dueOn, today);
+  if (days < 0) return 0;
+  if (days <= 1) return 1;
+  return 2;
+}
+
+/**
+ * Every open thing the client has to act on, most urgent first: unpaid invoices, documents the
+ * firm asked for (a request packet opens itself), intake forms to fill in or correct,
+ * appointments to confirm and unread messages. Each opens the exact item where the portal has a
+ * page for it.
+ */
+export function attentionItems(sources: AttentionSources, today: string): AttentionItem[] {
+  const { slug } = sources;
+  const items: AttentionItem[] = [];
+
+  for (const i of sources.invoices) {
+    if (i.status === 'PAID' || i.status === 'CANCELED' || i.balanceDueCents <= 0) continue;
+    if (i.status === 'UPCOMING') continue;
+    items.push({
+      key: `invoice:${i.id}`,
+      title: `Invoice ${i.number}`,
+      detail: i.title,
+      href: `/${slug}/invoices/${i.id}`,
+      action: i.canPay ? 'Pay Now' : 'View',
+      dueOn: i.dueOn,
+      overdue: i.overdue,
+    });
+  }
+
+  for (const p of sources.packets) {
+    if (p.status !== 'OPEN') continue;
+    items.push({
+      key: `packet:${p.id}`,
+      title: `${p.reference}: ${p.title}`,
+      detail: 'Documents requested by your firm',
+      href: `/${slug}/requests/${p.id}`,
+      action: 'Upload',
+      dueOn: p.dueOn,
+      overdue: p.overdue,
+    });
+  }
+
+  for (const r of sources.requests) {
+    // A packet's items show as their packet.
+    if (r.packet) continue;
+    if (r.status !== 'REQUESTED' && r.status !== 'REJECTED') continue;
+    items.push({
+      key: `request:${r.id}`,
+      title: r.title,
+      detail:
+        r.status === 'REJECTED'
+          ? 'Your firm asked for a new file'
+          : 'Document requested by your firm',
+      href: `/${slug}/documents`,
+      action: 'Upload',
+      dueOn: r.dueOn,
+      overdue: false,
+    });
+  }
+
+  for (const f of sources.intakes) {
+    if (!INTAKE_OPEN.has(f.status)) continue;
+    items.push({
+      key: `intake:${f.id}`,
+      title: f.title,
+      detail:
+        f.status === 'NEEDS_CORRECTION'
+          ? 'Your firm asked for changes'
+          : f.status === 'IN_PROGRESS'
+            ? 'Intake form started, not submitted yet'
+            : 'Intake form to fill in',
+      href: `/${slug}/intake/${f.id}`,
+      action: f.status === 'SENT' ? 'Start' : 'Continue',
+      dueOn: f.dueOn,
+      overdue: false,
+    });
+  }
+
+  for (const a of sources.appointments) {
+    if (a.status !== 'SCHEDULED' || !a.needsConfirmation) continue;
+    items.push({
+      key: `appointment:${a.id}`,
+      title: `Confirm your ${a.type?.name ?? 'appointment'}`,
+      detail: `With ${a.staffName}`,
+      href: `/${slug}/appointments?action=view&id=${a.id}`,
+      action: 'View',
+      dueOn: a.startsAt.slice(0, 10),
+      overdue: false,
+    });
+  }
+
+  for (const t of sources.threads) {
+    if (t.unreadCount <= 0) continue;
+    items.push({
+      key: `thread:${t.id}`,
+      title: t.subject,
+      detail: `${t.unreadCount} unread ${t.unreadCount === 1 ? 'message' : 'messages'}`,
+      href: `/${slug}/messages`,
+      action: 'Read',
+      dueOn: null,
+      overdue: false,
+    });
+  }
+
+  return items
+    .map((item, n) => ({ item, n, u: urgency(item, today) }))
+    .sort(
+      (a, b) =>
+        a.u - b.u ||
+        (a.item.dueOn ?? '').localeCompare(b.item.dueOn ?? '') ||
+        // Same urgency and date: the order they were gathered in.
+        a.n - b.n,
+    )
+    .map((x) => x.item);
+}

@@ -27,6 +27,20 @@ import {
   usePay,
 } from './invoice-parts';
 
+/** "Overdue" is not an API status (it is Due Soon past its due date), so it is filtered here. */
+const OVERDUE = 'OVERDUE';
+
+/**
+ * Client Portal Review 3 R10: each Status choice lists only the rows that show that status. An
+ * overdue invoice shows "Overdue" (InvoiceStatus), so it is under Overdue, not Due Soon.
+ */
+function shown(rows: MyInvoice[], status: string): MyInvoice[] {
+  const late = (i: MyInvoice) => i.overdue && i.status !== 'PAID' && i.status !== 'CANCELED';
+  if (status === OVERDUE) return rows.filter(late);
+  if (status === 'DUE_SOON') return rows.filter((i) => !late(i));
+  return rows;
+}
+
 const VIEWS: [MyInvoiceView, string][] = [
   ['ALL', 'All Invoices'],
   ['DUE', 'Due Invoices'],
@@ -50,7 +64,7 @@ export function InvoicesScreen() {
   const term = useDeferredValue(search.trim());
   const query = {
     view,
-    status: status ? MyInvoiceStatus.parse(status) : undefined,
+    status: status && status !== OVERDUE ? MyInvoiceStatus.parse(status) : undefined,
     search: term || undefined,
     limit: 100,
   };
@@ -106,6 +120,7 @@ export function InvoicesScreen() {
               value: s,
               label: MY_INVOICE_STATUS_LABELS[s],
             })),
+            { value: OVERDUE, label: 'Overdue' },
           ]}
         />
         <Input
@@ -139,9 +154,14 @@ export function InvoicesScreen() {
                 shows as Processing for a few days until your bank completes it.
               </p>
             ) : null}
-            <InvoiceTable slug={slug} section="CURRENT" rows={data.items} pay={pay} />
+            <InvoiceTable
+              slug={slug}
+              section="CURRENT"
+              rows={shown(data.items, status)}
+              pay={pay}
+            />
             <h2 className="font-display text-2xl font-bold text-heading">Past Invoices</h2>
-            <InvoiceTable slug={slug} section="PAST" rows={data.items} pay={pay} />
+            <InvoiceTable slug={slug} section="PAST" rows={shown(data.items, status)} pay={pay} />
           </>
         )}
       </PageState>

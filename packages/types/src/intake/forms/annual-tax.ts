@@ -47,10 +47,18 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
         'personal',
         'Personal & Filing Information',
         [
+          // Intake Review 3 AT: the tax year first; the form says it everywhere after.
+          f.year('taxYear', 'Tax Year You Are Filing For', {
+            ...R,
+            help: 'The year of the return we are preparing, e.g. last year.',
+          }),
           ...fullName('', R),
           f.date('dateOfBirth', 'Date of Birth', { ...R, past: true }),
           f.phone('phone', 'Phone Number', R),
           f.email('email', 'Email Address', R),
+          // Intake Review 3 AT: the primary taxpayer's employer, as the spouse already has.
+          f.text('occupation', 'Occupation', { placeholder: 'Occupation or job title' }),
+          f.text('employer', 'Employer Name', { placeholder: 'Employer name' }),
           f.ssn('ssn', 'Social Security Number (SSN)', R),
           ...address('', 'Physical Address', R),
           f.radio('filingStatus', 'Filing Status', opts(FILING_STATUSES), R),
@@ -75,8 +83,10 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
             opts({
               US_CITIZEN: 'U.S. Citizen',
               PERMANENT_RESIDENT: 'Permanent Resident (Green Card)',
+              US_RESIDENT_FOR_TAX: 'U.S. resident for tax purposes',
               NON_RESIDENT_ALIEN: 'Non-Resident Alien',
               OTHER: 'Other',
+              NOT_SURE: 'Not sure, please review',
             }),
             R,
           ),
@@ -130,6 +140,22 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
               R,
             ),
             f.ssn('ssn', 'SSN (if applicable)'),
+            // Intake Review 3 AT: months lived with you and whether anyone else could claim them.
+            f.select(
+              'monthsLivedWithYou',
+              'During the tax year, how many months did this dependent live with you?',
+              [
+                ...Array.from({ length: 13 }, (_, n) => ({ value: String(n), label: String(n) })),
+                { value: 'NOT_SURE', label: 'Not sure' },
+              ],
+              R,
+            ),
+            f.radio(
+              'otherCanClaim',
+              'Could anyone else claim this person?',
+              opts({ YES: 'Yes', NO: 'No', NOT_SURE: 'Not sure' }),
+              R,
+            ),
             f.checkbox('livesWithYou', 'Lives with you'),
             f.checkbox('fullTimeStudent', 'Full-time student'),
             f.checkbox('disabled', 'Disabled'),
@@ -497,6 +523,12 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
           f.checkbox(
             'certifyDocuments',
             'Yes, I certify that I have uploaded all required documents and that the information provided is true and accurate to the best of my knowledge. I understand that failure to provide the required documents may delay the preparation of my tax return.',
+            R,
+          ),
+          // Intake Review 3 AT: the documents step ends with this acknowledgement.
+          f.checkbox(
+            'documentsAccountedFor',
+            'I uploaded the requested documents or identified the missing items and explained why.',
             R,
           ),
         ]),

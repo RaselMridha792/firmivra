@@ -19,6 +19,7 @@ import { errorMessage } from '../../../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../../../lib/query';
 import { uploadFile } from '../../../../../../../../lib/upload';
 import { closeThumbFile } from '../../../../../../../../components/esign/page-thumb';
+import { AuthoringScanTools } from './authoring-scan-tools';
 import { PagePlan } from './page-plan';
 import { NextStepLink } from './next-step-link';
 import { requestKey } from './steps';
@@ -53,6 +54,7 @@ export function DocumentsStep({ r }: { r: EsignRequestDetail }) {
   const ready = r.documents.length > 0 && r.documents.every((d) => d.scanStatus === 'CLEAN');
   return (
     <div className="flex flex-col gap-6">
+      <AuthoringScanTools />
       <Card className="flex flex-col gap-4">
         <h2 className="font-display text-2xl text-heading">Documents</h2>
         <p className="text-sm text-muted">

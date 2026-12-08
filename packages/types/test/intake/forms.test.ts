@@ -41,6 +41,7 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     businessStructure: 'LLC_SINGLE_MEMBER',
     hasPartners: false,
     productsOrServices: 'Office cleaning',
+    taxYear: 2026,
     quarters: ['Q1'],
     firstTimeQuarterly: true,
     paidEstimated: false,

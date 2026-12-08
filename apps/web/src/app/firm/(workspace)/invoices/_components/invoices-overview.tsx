@@ -448,16 +448,19 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
           </ul>
           <div className="min-w-0 flex-1">
             <ul
-              className="flex h-40 items-end gap-1 border-b border-divider"
+              className="flex h-40 items-end gap-0.5 border-b border-divider sm:gap-1"
               role="img"
               aria-label={`Invoice activity, ${span}`}
             >
               {data.map((d, i) => (
-                <li key={months[i]} className="flex h-full flex-1 items-end justify-center gap-px">
+                <li
+                  key={months[i]}
+                  className="flex h-full min-w-0 flex-1 items-end justify-center gap-px"
+                >
                   {SERIES.map((s) => (
                     <span
                       key={s.key}
-                      className={`w-1.5 rounded-t-sm ${s.bar}`}
+                      className={`w-1 rounded-t-sm sm:w-1.5 ${s.bar}`}
                       style={{ height: `${(d[s.key] / top) * 100}%` }}
                       title={`${monthLabel(months[i]!)} ${s.label}: ${money(d[s.key])}`}
                     />

@@ -557,6 +557,13 @@ describe('connecting', () => {
       connectedByUserId: people.ownerA.id,
     });
     expect(c.entities).toEqual(['invoices', 'customers']);
+    // Integrations Review 3 (R05): connecting queues no sync, not even on an hourly schedule.
+    expect([c.nextSyncAt, c.lastSyncAt]).toEqual([null, null]);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.integrationSyncRun.count({ where: { connectionId: c.id, entity: { notIn: ['test'] } } }),
+      ),
+    ).toBe(0);
     // The database holds a NAME for the secret, never the secret.
     expect(c.secretRef).toBe(`firmivra/tenant/${firms.a}/integrations/${c.id}`);
     expect(JSON.stringify(c)).not.toContain(SECRET);
@@ -657,7 +664,8 @@ describe('settings', () => {
       direction: 'IMPORT',
       syncMode: 'AUTO',
     });
-    expect(saved.nextSyncAt).not.toBeNull();
+    // Integrations Review 3 (R05): saving settings queues no first sync; Run First Sync does.
+    expect(saved.nextSyncAt).toBeNull();
     const manual = IntegrationConnectionDetail.parse(ok(await patch({ syncMode: 'MANUAL' })));
     expect(manual).toMatchObject({ syncMode: 'MANUAL', syncEveryMinutes: null, nextSyncAt: null });
     ok(
@@ -1659,5 +1667,71 @@ describe('Integrations Review 3 (R02): connected is not "actively syncing" witho
     const synced = await summary();
     expect(synced.activelySyncing).toBe(before.activelySyncing + 1);
     expect(synced.activelySyncing).toBeLessThanOrEqual(synced.connected);
+  });
+});
+
+describe('Integrations Review 3 (R08): Manage Integrations per staff member', () => {
+  it('Staff start without it; the Owner turns it on and off for one employee', async () => {
+    // Its own live connection (an earlier test disconnects QuickBooks).
+    const c = await inFirm('a', (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.a,
+          provider: 'calendly',
+          environment: 'LIVE',
+          entities: ['events'],
+          direction: 'IMPORT',
+        },
+        select: { id: true },
+      }),
+    );
+    const staffMember = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: people.staffA.id },
+        select: { id: true },
+      }),
+    );
+    // Staff Management gives View with Manage (PERMISSION_NEEDS_VIEW), as its grid does.
+    type Mode = 'ALLOW' | 'DENY' | 'INHERIT';
+    const grant = (manage: Mode, view: Mode = manage === 'DENY' ? 'ALLOW' : manage) =>
+      call('patch', `/staff/${staffMember.id}/permissions`, people.ownerA, {
+        overrides: [
+          { module: 'INTEGRATIONS', capability: 'VIEW', mode: view },
+          { module: 'INTEGRATIONS', capability: 'MANAGE', mode: manage },
+        ],
+        acknowledgeEscalation: true,
+      });
+    const manageFlag = async () =>
+      IntegrationsOverview.parse(ok(await call('get', '/integrations', people.staffA))).canManage;
+    const settings = () =>
+      call('patch', `/integrations/connections/${c.id}/settings`, people.staffA, {
+        syncMode: 'MANUAL',
+      });
+
+    // Off by default: Staff see, but cannot change.
+    expect(await manageFlag()).toBe(false);
+    expectError(await settings(), 403, 'FORBIDDEN');
+
+    // The Owner allows Manage Integrations for this employee only.
+    ok(await grant('ALLOW'));
+    expect(await manageFlag()).toBe(true);
+    expect(
+      IntegrationConnectionDetail.parse(
+        ok(await call('get', `/integrations/connections/${c.id}`, people.staffA)),
+      ).canManage,
+    ).toBe(true);
+    ok(await settings());
+
+    // Taken away again: refused at once.
+    ok(await grant('DENY'));
+    expect(await manageFlag()).toBe(false);
+    expectError(await settings(), 403, 'FORBIDDEN');
+    ok(await grant('INHERIT'));
+    expectError(await settings(), 403, 'FORBIDDEN');
+
+    // Owner and Admin keep it whatever the grid says.
+    expect(
+      IntegrationsOverview.parse(ok(await call('get', '/integrations', people.ownerA))).canManage,
+    ).toBe(true);
   });
 });

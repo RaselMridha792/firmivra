@@ -4,6 +4,7 @@ import { ApiRequestError, type BusinessSummary } from '@firmivra/types';
 import {
   Calculator,
   CalendarDays,
+  CircleHelp,
   LogOut,
   ChartColumn,
   PenLine,
@@ -25,6 +26,7 @@ import lvpLogo from './_components/lvp-logo.png';
 import { usePortal } from '../layout';
 import { PortalFooter } from '../(public)/_components/portal-footer';
 import { taglineWords } from '../(public)/_components/tagline';
+import { HelpDialog } from './_components/help-dialog';
 import { PortalBell } from './_components/portal-bell';
 import { menuState } from './_components/portal-menu';
 import { usePortalTabs } from './_components/portal-tabs';
@@ -160,6 +162,7 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
     (page) => pathname === `/${slug}/${page}`,
   );
   const [drawer, setDrawer] = useState(false);
+  const [help, setHelp] = useState(false);
   // A failed check only hides the menu line.
   const signatures = useApiQuery(['my-signatures-status', slug], () =>
     api.mySignatures(slug).status(),
@@ -222,6 +225,18 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
         );
       })}
       <hr className="my-4 border-navigation-hover" />
+      {/* Client Portal Review 3 R13: Help sits with Log Out on every page. */}
+      <Button
+        variant="ghost"
+        className="justify-start gap-4 px-4 text-base! text-on-firm-sidebar hover:text-firm-text"
+        onClick={() => {
+          setDrawer(false);
+          setHelp(true);
+        }}
+      >
+        <CircleHelp aria-hidden className="size-6" />
+        Help
+      </Button>
       <Button
         variant="ghost"
         className="justify-start gap-4 px-4 text-base! text-on-firm-sidebar hover:text-firm-text"
@@ -295,6 +310,7 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
         <Modal open={drawer} title="Portal menu" onClose={() => setDrawer(false)}>
           {menu(true)}
         </Modal>
+        <HelpDialog slug={business.slug} open={help} onClose={() => setHelp(false)} />
       </div>
     </div>
   );

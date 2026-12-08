@@ -1,6 +1,13 @@
 import { ApiRequestError } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
-import { checkFirmFileSize, firmFileSize } from './intake-values';
+import type { IntakeFormDefinition, IntakeStep } from '@firmivra/types';
+import {
+  ADDED_REVIEW_KEY,
+  checkFirmFileSize,
+  firmFileSize,
+  isAddedReview,
+  withReviewStep,
+} from './intake-values';
 
 const MB = 1024 * 1024;
 
@@ -30,5 +37,39 @@ describe("the firm's file size limit on Begin Online's upload fields (I10)", () 
       details: [{ path: 'sizeBytes', message: 'Files can be at most 10 MB' }],
     });
     expect(() => checkFirmFileSize({ size: 3 * MB }, 2)).toThrow('Files can be at most 2 MB');
+  });
+});
+
+describe('a form with no review step of its own (Client Portal Review 3 R03)', () => {
+  const step = (key: string, review: boolean): IntakeStep =>
+    ({
+      key,
+      title: key,
+      review,
+      sections: [
+        {
+          key: `${key}Part`,
+          title: 'Part',
+          fields: [{ type: 'text', key: `${key}Name`, label: 'Name' }],
+        },
+      ],
+    }) as IntakeStep;
+  const form = (steps: IntakeStep[]) =>
+    ({ key: 'PAYROLL', version: 1, title: 'Form', steps }) as IntakeFormDefinition;
+
+  it('gets a Review and Submit step at the end, so Continue reaches Submit', () => {
+    const out = withReviewStep(form([step('about', false)]));
+    expect(out.steps.map((s) => [s.key, s.review])).toEqual([
+      ['about', false],
+      [ADDED_REVIEW_KEY, true],
+    ]);
+    expect(out.steps.at(-1)?.title).toBe('Review and Submit');
+    expect(isAddedReview(out.steps.at(-1))).toBe(true);
+    expect(isAddedReview(out.steps[0])).toBe(false);
+  });
+
+  it('leaves a form that ends on its own review step as it is', () => {
+    const own = form([step('about', false), step('review', true)]);
+    expect(withReviewStep(own)).toBe(own);
   });
 });

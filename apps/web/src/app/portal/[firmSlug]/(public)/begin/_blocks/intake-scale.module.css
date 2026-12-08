@@ -36,11 +36,10 @@
   line-height: var(--text-sm--line-height);
 }
 
-.scale > div,
-.scale .frame {
-  width: calc(100% - var(--space-8));
-  max-width: none;
-  padding-inline: 0;
+/* Client Portal Review 3: the form lines up with the site header and footer (PageContainer's
+   width and side padding), so nothing reaches past the logo or the Schedule button. */
+.frame {
+  min-width: 0;
 }
 
 .scale
@@ -169,13 +168,6 @@
 
 .scale [aria-label='Intake progress'] [aria-hidden='true'] {
   top: calc(var(--intake-control) / 2);
-}
-
-@media (width >= 64rem) {
-  .scale > div,
-  .scale .frame {
-    width: min(calc(100% - var(--space-8)), clamp(0px, calc(87.5vw - var(--space-5)), 85rem));
-  }
 }
 
 @media (width < 64rem) {

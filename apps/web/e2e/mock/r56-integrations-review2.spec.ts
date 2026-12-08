@@ -49,14 +49,14 @@ test('I-R2-08: a request dialog closed and opened again shows no errors from the
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await open();
   await expect(name).not.toHaveAttribute('aria-invalid', 'true');
-  // A started draft with a bad website: Keep draft keeps what was typed, not the error.
+  // A started draft with a bad website: Save as Draft (Review 3, R03) keeps what was typed, not
+  // the error.
   await name.fill('Example CRM (fake)');
   const website = dialog.getByLabel('Website URL (optional)');
   await website.fill('not-a-url');
   await dialog.getByRole('button', { name: 'Submit request' }).click();
   await expect(website).toHaveAttribute('aria-invalid', 'true');
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await page.getByRole('button', { name: 'Keep draft' }).click();
+  await dialog.getByRole('button', { name: 'Save as Draft' }).click();
   await open();
   await expect(name).toHaveValue('Example CRM (fake)');
   await expect(website).not.toHaveAttribute('aria-invalid', 'true');

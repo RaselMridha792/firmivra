@@ -1,0 +1,67 @@
+// Intake Forms Review 3 SH-03: every Begin Online form uses the Payroll header: the service as a
+// spaced eyebrow over "Intake Form", "Step X of Y: {step}" under it, a line under each step in the
+// stepper, and the step's navy banner. Mock mode. Synthetic data only.
+import { expect, test, type Page } from '@playwright/test';
+
+test.describe.configure({ timeout: 180_000 });
+
+const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+const origin = `http://portal.localhost:${port}`;
+
+const FORMS = [
+  'annual-tax',
+  'quarterly-tax',
+  'bookkeeping',
+  'payroll',
+  'tax-planning',
+  'business-development',
+] as const;
+
+async function start(page: Page, path: string) {
+  await page.goto(`${origin}/lvp/begin/${path}`);
+  await page.getByLabel('First Name *').fill('Avery');
+  await page.getByLabel('Last Name *').fill('Example');
+  await page.getByLabel('Email Address *').fill('avery@example.test');
+  await page.getByRole('button', { name: 'Start My Form' }).click();
+  await expect(page.locator('[aria-current="step"]')).toContainText(/./, { timeout: 60_000 });
+}
+
+for (const path of FORMS) {
+  test(`${path}: the Payroll header on its first step`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await start(page, path);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Intake Form');
+    const line = page.getByTestId('step-line');
+    await expect(line).toHaveText(/^Step 1 of \d: .+/);
+    const total = Number((await line.textContent())!.match(/of (\d)/)![1]);
+    expect(total).toBeGreaterThanOrEqual(3);
+    await page.screenshot({ path: `test-results/review3-header-${path}.png`, fullPage: false });
+  });
+}
+
+test('the header has no sideways scroll at phone width', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await start(page, 'annual-tax');
+  await expect(page.getByTestId('step-line')).toBeVisible();
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+});
+
+test('a form the firm sent has the same header in the portal', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/lvp/intake`);
+  const row = page
+    .getByTestId('sent-intakes')
+    .getByRole('listitem')
+    .filter({ hasText: 'Not Started' })
+    .first();
+  await row.getByRole('link', { name: /Open form/ }).click();
+  const form = page.getByTestId('assigned-intake');
+  await expect(form.getByRole('heading', { level: 1 })).toContainText('Intake Form', {
+    timeout: 60_000,
+  });
+  await expect(form.getByTestId('step-line')).toHaveText(/^Step 1 of \d: .+/);
+  await page.screenshot({ path: 'test-results/review3-header-portal.png' });
+});

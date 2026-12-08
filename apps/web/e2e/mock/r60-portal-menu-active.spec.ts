@@ -33,12 +33,12 @@ test('every menu line is lit on its own page, and only it', async ({ page }) => 
     await expect(page).toHaveURL(portal(href), { timeout: 60_000 });
     await litIs(page, href);
   }
-  // Home shows the My Client Portal view with its Intake Form tab open.
+  // Client Portal Review 3 R01: Home is the client's dashboard, Needs Your Attention first; no
+  // folder tab is lit there.
+  await expect(page.getByTestId('home-attention')).toBeVisible({ timeout: 60_000 });
   await expect(
-    page
-      .getByRole('navigation', { name: 'Portal folders' })
-      .getByRole('link', { name: 'Intake Form' }),
-  ).toHaveAttribute('aria-current', 'page');
+    page.getByRole('navigation', { name: 'Portal folders' }).locator('[aria-current="page"]'),
+  ).toHaveCount(0);
 });
 
 test('a sub-page keeps its line lit, and the tab pages keep Home', async ({ page }) => {

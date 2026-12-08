@@ -3,6 +3,8 @@
 import { Button, Card, Checkbox, Input, Radio } from '@firmivra/ui';
 import { ArrowRight, ChevronDown, Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
+import type { IntakeStep } from '@firmivra/types';
+import type { FormLook } from './intake-layout';
 
 export const compactInput = 'min-h-11 w-full px-2! py-1! text-sm! sm:min-h-7';
 
@@ -429,4 +431,38 @@ export function ContinueButton({ label = 'Continue' }: { label?: string }) {
       <ArrowRight aria-hidden="true" className="size-4" />
     </Button>
   );
+}
+
+/**
+ * Intake Forms Review 3 SH-03: "Step 2 of 4: Taxes and Income" under the form's name, counting the
+ * steps this person sees (a step the answers leave out is not counted).
+ */
+export function StepLine({
+  number,
+  total,
+  title,
+}: {
+  number: number;
+  total: number;
+  title: string;
+}) {
+  return (
+    <p
+      className="mt-2 font-display text-xl leading-tight font-bold text-heading"
+      data-testid="step-line"
+    >
+      Step {number} of {total}: {title}
+    </p>
+  );
+}
+
+/** The line under a step's name in the stepper: the form's own, else its subtitle (SH-03). */
+export function stepperHint(
+  look: Pick<FormLook, 'stepperHints' | 'stepperHintsFromSubtitles'>,
+  step: Pick<IntakeStep, 'key' | 'subtitle'>,
+  fill: (text: string) => string,
+): string | undefined {
+  const own = look.stepperHints?.[step.key];
+  if (own) return own;
+  return look.stepperHintsFromSubtitles && step.subtitle ? fill(step.subtitle) : undefined;
 }

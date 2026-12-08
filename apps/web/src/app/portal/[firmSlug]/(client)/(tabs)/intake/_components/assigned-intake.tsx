@@ -27,7 +27,12 @@ import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { uploadFile } from '../../../../../../../lib/upload';
-import { IntakeStepper } from '../../../../(public)/begin/_blocks/form-blocks';
+import {
+  IntakeStepper,
+  StepLine,
+  stepperHint,
+} from '../../../../(public)/begin/_blocks/form-blocks';
+import { FormHeader, StepBanner } from '../../../../(public)/begin/_blocks/intake-flow';
 import {
   AgreementPanel,
   type AgreementState,
@@ -39,8 +44,10 @@ import { IntakeReview, UploadedFiles } from '../../../../(public)/begin/_blocks/
 import { StepSections } from '../../../../(public)/begin/_blocks/intake-step';
 import {
   allAnswers,
+  answeredTaxYear,
   checkFirmFileSize,
   clearHidden,
+  isAddedReview,
   issueKey,
   saveIssues,
   screenValues,
@@ -48,6 +55,7 @@ import {
   type ScreenValues,
   stepAnswers,
   stepIssues,
+  withReviewStep,
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
 import { usePortal } from '../../../../layout';
@@ -278,14 +286,16 @@ function IntakeFlow({
   intake: FlowIntake;
   source: IntakeSource;
 }) {
-  const { definition } = intake;
+  // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
+  // reaches the review, the agreement and Submit Intake Form.
+  const definition = useMemo(() => withReviewStep(intake.definition), [intake.definition]);
   const queryClient = useQueryClient();
-  const fill = useFill(intake.taxYear);
   const { business } = usePortal();
   const look = formLook(intake.form);
   const [values, setValues] = useState<ScreenValues>(() =>
     screenValues(definition, intake.answers),
   );
+  const fill = useFill(answeredTaxYear(values) ?? intake.taxYear);
   const [uploads, setUploads] = useState<IntakeUpload[]>(intake.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
@@ -308,6 +318,7 @@ function IntakeFlow({
     steps.findIndex((s) => s.key === stepKey),
   );
   const step = steps[index]!;
+  const stepNumber = definition.steps.findIndex((s) => s.key === step.key) + 1;
 
   // A file being checked turns READY or BLOCKED in a few seconds: ask again until none is.
   const checking = uploads.some((u) => u.status === 'CHECKING');
@@ -337,7 +348,8 @@ function IntakeFlow({
   const [consentError, setConsentError] = useState('');
   const submit = useApiMutation((signature: IntakeSignatureInput) =>
     source.submit({
-      answers: stepAnswers(step, values, shown.fields),
+      // The added review step has no answers: its form's last step was saved by Continue.
+      answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
       signature,
       ...(intake.consentRequired ? { consent: true as const } : {}),
     }),
@@ -368,6 +380,8 @@ function IntakeFlow({
       showIssues(issues);
       return false;
     }
+    // The added review step has nothing of its own to save.
+    if (isAddedReview(step)) return true;
     try {
       await save.mutateAsync(step.key);
       setValues((v) => clearHidden(definition, step, v));
@@ -507,13 +521,18 @@ function IntakeFlow({
   return (
     <div ref={topRef} tabIndex={-1} className="grid min-w-0 gap-3 outline-none">
       {source.back}
-      <header className="grid gap-1">
-        <h1 className="font-display text-3xl font-bold text-heading">{fill(definition.title)}</h1>
-        {definition.subtitle ? <p className="text-text">{fill(definition.subtitle)}</p> : null}
+      {/* Intake Forms Review 3 SH-03: the Payroll header on every form, as in Begin Online. */}
+      <FormHeader
+        title={fill(definition.title)}
+        subtitle={definition.subtitle ? fill(definition.subtitle) : undefined}
+        eyebrow
+        tagline={look.tagline}
+      >
+        <StepLine number={stepNumber} total={definition.steps.length} title={fill(step.title)} />
         {intake.dueOn ? (
-          <p className="text-sm text-muted">Please complete it by {day(intake.dueOn)}.</p>
+          <p className="mt-1 text-sm text-muted">Please complete it by {day(intake.dueOn)}.</p>
         ) : null}
-      </header>
+      </FormHeader>
       {intake.correction ? (
         <p
           role="status"
@@ -528,14 +547,20 @@ function IntakeFlow({
             id: i + 1,
             label: fill(s.title),
             skipped: !shown.steps.has(s.key),
+            hint: stepperHint(look, s, fill),
           }))}
-          current={definition.steps.findIndex((s) => s.key === step.key) + 1}
+          current={stepNumber}
           onEdit={(n) => {
             const target = definition.steps[n - 1];
             if (target && shown.steps.has(target.key)) void jump(target.key);
           }}
         />
       )}
+      <StepBanner
+        number={stepNumber}
+        title={fill(step.title)}
+        subtitle={step.subtitle ? fill(step.subtitle) : undefined}
+      />
       {!definition || !definition.steps?.length ? (
         <p role="alert" className="rounded-control border border-danger bg-danger-soft p-3 text-sm">
           This form can&apos;t be submitted online yet. Your answers are saved: please message your

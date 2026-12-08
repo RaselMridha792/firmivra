@@ -256,6 +256,13 @@ export function IntakeReview({
   );
   if (look.review?.collapsed) {
     const titles = look.review.titles;
+    // Client Portal Review 3 R03: the look's rows name the built-in form's sections. A form made
+    // in the form builder has its own sections, so its answers are listed step by step instead.
+    const lookRows = look.review.rows?.some((row) =>
+      steps.some((st) => st.sections.some((s) => row.sections.includes(s.key))),
+    )
+      ? look.review.rows
+      : undefined;
     return (
       <div className="grid content-start gap-3" data-testid="intake-review">
         <SectionPanel
@@ -268,7 +275,7 @@ export function IntakeReview({
         >
           <div className="grid gap-2">
             {(
-              look.review.rows ??
+              lookRows ??
               steps.map((step) => ({ title: '', sections: step.sections.map((s) => s.key) }))
             ).map((row) => {
               const step = steps.find((st) => st.sections.some((s) => s.key === row.sections[0]));
@@ -280,8 +287,8 @@ export function IntakeReview({
                 <StepRow
                   key={row.sections.join('|')}
                   title={row.title || fill(step.title)}
-                  note={look.review?.rows ? undefined : look.review?.notes?.[step.key]}
-                  icon={look.review?.rows ? undefined : look.review?.icons?.[step.key]}
+                  note={lookRows ? undefined : look.review?.notes?.[step.key]}
+                  icon={lookRows ? undefined : look.review?.icons?.[step.key]}
                   onEdit={() => onEdit(step.key)}
                   rows={lineRows(
                     sections.flatMap((s) =>

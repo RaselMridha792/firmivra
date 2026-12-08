@@ -20,7 +20,15 @@ import { Button, Input, PageContainer } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, CheckCircle, LockKeyhole, Save } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -30,7 +38,7 @@ import { refreshSession } from '../../../../../../lib/session';
 import { uploadFile } from '../../../../../../lib/upload';
 import { startFrameBridge } from '../../../../../../lib/frame-bridge';
 import { usePortal } from '../../../layout';
-import { IntakeStepper, SectionPanel } from './form-blocks';
+import { IntakeStepper, SectionPanel, StepLine, stepperHint } from './form-blocks';
 import {
   AgreementPanel,
   type AgreementState,
@@ -45,8 +53,10 @@ import { formLook } from './looks';
 import { myAppointmentsKey } from '../../../(client)/appointments/_components/shared';
 import {
   allAnswers,
+  answeredTaxYear,
   checkFirmFileSize,
   clearHidden,
+  isAddedReview,
   issueKey,
   screenValues,
   type ScreenValue,
@@ -54,6 +64,7 @@ import {
   saveIssues,
   stepAnswers,
   stepIssues,
+  withReviewStep,
 } from './intake-values';
 
 export const draftKey = (slug: string, form: IntakeFormKey) => [
@@ -64,7 +75,7 @@ export const draftKey = (slug: string, form: IntakeFormKey) => [
 ];
 
 /** The service's form as its mockups head it: the title with its last two words in orange. */
-function FormHeader({
+export function FormHeader({
   title,
   subtitle,
   titleBreak = false,
@@ -164,7 +175,7 @@ function FormHeader({
 }
 
 /** A step's navy band: its number in an accent circle, its title and its subtitle. */
-function StepBanner({
+export function StepBanner({
   number,
   title,
   subtitle,
@@ -303,6 +314,16 @@ function PublicIntakeFrameBridge() {
   return null;
 }
 
+/** Whether this page is inside another page's frame (a firm's embed); a foreign top counts. */
+function inFrame() {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+const noChange = () => () => {};
+
 /** This browser's client session at the firm, refreshed once as the portal's pages do. */
 async function clientSession(slug: string) {
   const auth = portalAuth(slug);
@@ -324,7 +345,11 @@ function SignedInStart({ firmSlug, token }: { firmSlug: string; token: string })
   const router = useRouter();
   const me = useApiQuery(['portal-me', firmSlug, 'share'], () => clientSession(firmSlug));
   const start = useApiMutation(() => api.myIntakes(firmSlug).startShared(token));
-  if (me.data?.clientAccounts[0]?.status !== 'ACTIVE') return null;
+  // R03: the visitor may fill the public form here instead; and a form embedded on the firm's
+  // website never shows it (that page is the firm's, whoever is signed in on this browser).
+  const [dismissed, setDismissed] = useState(false);
+  const framed = useSyncExternalStore(noChange, inFrame, () => true);
+  if (dismissed || framed || me.data?.clientAccounts[0]?.status !== 'ACTIVE') return null;
   return (
     <div
       data-testid="share-signed-in"
@@ -342,6 +367,9 @@ function SignedInStart({ firmSlug, token }: { firmSlug: string; token: string })
         }
       >
         Open in My Portal
+      </Button>
+      <Button variant="secondary" onClick={() => setDismissed(true)}>
+        Fill It Here
       </Button>
       {start.isError ? (
         <p role="alert" className="w-full text-sm text-danger">
@@ -671,12 +699,15 @@ function StartForm({
 }
 
 function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }) {
-  const { definition, form } = draft;
+  const { form } = draft;
+  // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
+  // reaches the review, the agreement and Submit.
+  const definition = useMemo(() => withReviewStep(draft.definition), [draft.definition]);
   const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
   const router = useRouter();
   const queryClient = useQueryClient();
-  const fill = useFill(draft.taxYear);
   const [values, setValues] = useState<ScreenValues>(() => screenValues(definition, draft.answers));
+  const fill = useFill(answeredTaxYear(values) ?? draft.taxYear);
   const [uploads, setUploads] = useState<IntakeUpload[]>(draft.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
@@ -745,7 +776,11 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     client.agreements(form),
   );
   const submit = useApiMutation((signature: IntakeSignatureInput) =>
-    client.submit(form, { answers: stepAnswers(step, values, shown.fields), signature }),
+    client.submit(form, {
+      // The added review step has no answers: the form's last step was saved by Continue.
+      answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
+      signature,
+    }),
   );
   const resumeLink = useApiMutation(() => client.emailResumeLink({ email: draft.contact.email }));
 
@@ -775,6 +810,8 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
       showIssues(issues);
       return false;
     }
+    // The added review step has nothing of its own to save.
+    if (isAddedReview(step)) return true;
     try {
       await save.mutateAsync(step.key);
       // What the save cleared (a hidden field, a row's hidden field) is cleared on screen too.
@@ -971,6 +1008,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
             the step is its heading. */}
         {step.subtitle &&
           !look.stepperHints &&
+          !look.allBanners &&
           !look.hero &&
           !(step.review && look.reviewHeading) &&
           !step.sections.some((s) => look.panels[s.key]?.intro) && (
@@ -983,6 +1021,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
               <p className="text-sm">{fill(step.subtitle)}</p>
             </div>
           )}
+        {look.stepLine && (
+          <StepLine number={stepNumber} total={definition.steps.length} title={fill(step.title)} />
+        )}
       </FormHeader>
       {/* Every step of the form, as the mockups number them; one the answers leave out is marked. */}
       <IntakeStepper
@@ -990,7 +1031,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
           id: i + 1,
           label: fill(s.title),
           skipped: !shown.steps.has(s.key),
-          hint: look.stepperHints?.[s.key],
+          hint: stepperHint(look, s, fill),
         }))}
         current={definition.steps.findIndex((s) => s.key === step.key) + 1}
         boxed={look.stepperBox}
@@ -999,7 +1040,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
           if (target && shown.steps.has(target.key)) void jump(target.key);
         }}
       />
-      {look.banners?.includes(step.key) && (
+      {(look.allBanners || look.banners?.includes(step.key)) && (
         <StepBanner
           number={stepNumber}
           title={fill(step.title)}
