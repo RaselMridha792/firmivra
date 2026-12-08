@@ -11,6 +11,7 @@ import {
 import { Button, Card, Checkbox, Input, Radio, Select } from '@firmivra/ui';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import { BackToCalculators } from './back-to-calculators';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -92,6 +93,7 @@ export function TaxReturnScreen({ publicPage = false }: { publicPage?: boolean }
   );
   return (
     <div className="flex flex-col gap-6">
+      <BackToCalculators slug={slug} publicPage={publicPage} />
       <PortalPageHeader
         title={`${CURRENT_TAX_YEAR} Federal Tax Return Estimator`}
         subtitle="A quick estimate of your refund or amount due."
