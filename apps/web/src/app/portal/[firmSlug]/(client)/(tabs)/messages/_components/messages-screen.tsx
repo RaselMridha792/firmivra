@@ -3,7 +3,7 @@
 import type { MyMessageThread } from '@firmivra/types';
 import { Button, type Column, Input, Table } from '@firmivra/ui';
 import { ArrowRight, Eye, Mail, MessageSquareText, Send } from 'lucide-react';
-import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
@@ -11,10 +11,12 @@ import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
 import { fromLabel, when } from './message-parts';
 import { NewMessageDialog, ThreadDialog } from './thread-dialogs';
+import { usePagedRows, useListParams } from '../../../_components/list-state';
 import { useMessagesAllowed } from '../../../_components/my-contact';
 import styles from './messages-screen.module.css';
 
-type Filter = 'all' | 'from-firm' | 'sent';
+const FILTERS = ['all', 'from-firm', 'sent'] as const;
+type Filter = (typeof FILTERS)[number];
 const sidebarBlueButton =
   'bg-firm-button! text-on-firm-button! hover:bg-firm-button-hover! focus-visible:outline-firm-primary enabled:cursor-pointer';
 const secondaryBlueButton =
@@ -28,21 +30,27 @@ const secondaryBlueButton =
 export function MessagesScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
   const { business } = usePortal();
-  const [filter, setFilter] = useState<Filter>('all');
-  const [search, setSearch] = useState('');
+  // Client Portal Review 3 R02: the filter, search and page are in the address, so Back keeps them.
+  const list$ = useListParams();
+  const filter: Filter = FILTERS.find((f) => f === list$.get('show')) ?? 'all';
+  const setFilter = (value: Filter) =>
+    list$.set({ show: value === 'all' ? null : value, page: null });
+  const [search, setSearch] = useState(() => list$.get('q'));
+  const changeSearch = (value: string) => {
+    setSearch(value);
+    list$.set({ q: value.trim() ? value : null, page: null });
+  };
   // Client Portal Review 3 R11: a notification's link (`?thread=`) opens that conversation.
   const searchParams = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
   const [openId, setOpenId] = useState<string | null>(() => searchParams.get('thread'));
   const closeThread = () => {
     setOpenId(null);
-    if (searchParams.has('thread')) router.replace(pathname, { scroll: false });
+    if (searchParams.has('thread')) list$.set({ thread: null });
   };
   const filtered = filter !== 'all' || search.trim() !== '';
   const clearFilters = () => {
-    setFilter('all');
     setSearch('');
+    list$.set({ show: null, q: null, page: null });
   };
   const [composing, setComposing] = useState(false);
   const canMessage = useMessagesAllowed(slug);
@@ -100,6 +108,8 @@ export function MessagesScreen() {
       ),
     },
   ];
+  // Client Portal Review 3 R02: the page is in the address too.
+  const paged = usePagedRows(list.data?.items ?? [], columns);
   return (
     <div className={`${styles.messagesPage} grid min-w-0 grid-cols-1 gap-4`}>
       <div className="grid min-w-0 grid-cols-1 gap-4 rounded-card bg-surface p-4 md:p-6">
@@ -147,7 +157,7 @@ export function MessagesScreen() {
               type="search"
               placeholder="Search messages…"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => changeSearch(e.target.value)}
             />
           </div>
         </div>
@@ -155,10 +165,11 @@ export function MessagesScreen() {
           {(data) => (
             <Table
               caption="Messages"
-              rows={data.items}
+              rows={data.items.length ? paged.rows : data.items}
               columns={columns}
               rowKey={(t) => t.id}
-              pageSize={10}
+              pageSize={paged.pageSize}
+              server={paged.server}
               emptyTitle={filtered ? 'No messages match' : 'No messages'}
               emptyText={
                 filtered
