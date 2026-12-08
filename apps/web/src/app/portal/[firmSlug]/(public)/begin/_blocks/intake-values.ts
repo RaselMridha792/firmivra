@@ -227,6 +227,32 @@ export function clearHidden(
   return out;
 }
 
+/** The key of the review step the screen adds to a form that has none (never sent to the API). */
+export const ADDED_REVIEW_KEY = 'reviewAndSubmitScreen';
+
+/**
+ * Client Portal Review 3 R03: a form made in the form builder has no review step (each of its
+ * steps is `review: false`), so Continue on its last step saved and then had nowhere to go: no
+ * review, no agreement, no Submit Intake Form. Such a form gets a "Review and Submit" step of the
+ * screen's own at the end. It has no fields, is never saved as a step, and the submit sends no
+ * answers for it (the last real step was saved by its Continue).
+ */
+export function withReviewStep(definition: IntakeFormDefinition): IntakeFormDefinition {
+  const last = definition?.steps?.at(-1);
+  if (!last || last.review) return definition;
+  const review: IntakeStep = {
+    key: ADDED_REVIEW_KEY,
+    title: 'Review and Submit',
+    review: true,
+    sections: [],
+  };
+  return { ...definition, steps: [...definition.steps, review] };
+}
+
+/** The review step the screen added (no fields, nothing to save). */
+export const isAddedReview = (step: Pick<IntakeStep, 'key'> | undefined) =>
+  step?.key === ADDED_REVIEW_KEY;
+
 /** Every answer of the form, for the condition checks and the submit check. */
 export function allAnswers(definition: IntakeFormDefinition, values: ScreenValues) {
   const out: Record<string, unknown> = {};

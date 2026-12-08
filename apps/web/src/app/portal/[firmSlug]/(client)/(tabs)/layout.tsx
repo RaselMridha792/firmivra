@@ -25,10 +25,9 @@ export default function TabsLayout({ children }: { children: ReactNode }) {
   // CP-5b, CP-5c: the firm's order and names for the six tabs.
   const menu = usePortalMenu(firmSlug);
   const shownTabs = menu.items.filter(([, path]) => tabOn(path));
-  // Home (/home) is the My Client Portal view with its first tab, Intake Form, open.
-  const onHome = isActive(pathname, `/${firmSlug}/home`);
-  const tabActive = (path: string) =>
-    isActive(pathname, `/${firmSlug}/${path}`) || (path === 'intake' && onHome);
+  // Client Portal Review 3 R01: Home (/home) is the client's dashboard, so no folder tab is lit
+  // there (Intake Forms has its own tab and its own card on Home).
+  const tabActive = (path: string) => isActive(pathname, `/${firmSlug}/${path}`);
   // A switch turned off, not the portal type: the Business page tells a Personal client itself.
   const hidden = menu.items.find(([, path]) => menu.firmOff(path) && tabActive(path));
   const intakeActive = tabActive('intake');
