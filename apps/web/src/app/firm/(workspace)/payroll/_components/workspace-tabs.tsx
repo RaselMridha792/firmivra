@@ -35,7 +35,7 @@ import {
   subtle,
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
-import { ReportPublishDraft } from './report-publish-draft';
+import { RosterImport } from './roster-import';
 import { OriginLink } from '../../../../../components/origin-link';
 import { useServiceDocuments } from '../../../../../components/service-documents';
 import { ServiceTasks } from '../../tasks/_components/service-tasks';
@@ -68,9 +68,6 @@ export function EmployeesTab({
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<PayrollWorker>();
-  // Review 3 (Worker Setup & Hours): roster import from the connected provider is a mock-only
-  // action here; the imported workers show their onboarding status in the table below.
-  const [imported, setImported] = useState<string[]>([]);
   const list = useApiQuery([...PAYROLL_KEY, 'workers', id, tab, search, page], () =>
     api.payroll.workers(id, {
       tab,
@@ -166,28 +163,9 @@ export function EmployeesTab({
           <button type="button" className={outlined} onClick={() => onAdd('CONTRACTOR')}>
             <Plus aria-hidden weight="bold" className="size-4" /> Add Contractor
           </button>
-          <button
-            type="button"
-            className={outlined}
-            data-testid="import-roster"
-            onClick={() => {
-              setImported(['Bailey Sample', 'Casey Sample']);
-              notice('Roster import queued: 2 new hires pending setup.', 'success');
-            }}
-          >
-            Import roster
-          </button>
+          <RosterImport id={id} />
         </div>
       </div>
-      {imported.length > 0 ? (
-        <div className="mb-3 flex flex-wrap gap-2" data-testid="roster-onboarding">
-          {imported.map((name) => (
-            <Badge key={name} tone="neutral">
-              {name} · Pending Setup
-            </Badge>
-          ))}
-        </div>
-      ) : null}
       <div className="relative">
         <Table
           rows={list.data?.items ?? []}
@@ -453,7 +431,6 @@ export function ReportsTab({ id }: { id: string }) {
   ];
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="tab-reports">
-      <ReportPublishDraft clientId={id} />
       <section className={card} aria-label="Reports">
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="font-display text-lg font-bold text-heading">Payroll Reports</h2>

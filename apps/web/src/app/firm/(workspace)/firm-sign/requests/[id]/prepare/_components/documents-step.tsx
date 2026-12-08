@@ -54,7 +54,7 @@ export function DocumentsStep({ r }: { r: EsignRequestDetail }) {
   const ready = r.documents.length > 0 && r.documents.every((d) => d.scanStatus === 'CLEAN');
   return (
     <div className="flex flex-col gap-6">
-      <AuthoringScanTools />
+      <AuthoringScanTools r={r} />
       <Card className="flex flex-col gap-4">
         <h2 className="font-display text-2xl text-heading">Documents</h2>
         <p className="text-sm text-muted">

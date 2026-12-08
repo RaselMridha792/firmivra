@@ -101,8 +101,11 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
     options,
   );
   const check = useApiMutation(() => payroll.checkRun(id), options);
-  // Review 3 (Completed Payroll Sync): bring the provider's completed figures into Firmivra.
-  const [synced, setSynced] = useState(false);
+  // Review 3 (Completed Payroll Sync): asks the client's connected provider for its completed
+  // figures (POST /payroll/clients/:id/sync). The API refuses with PROVIDER_NOT_CONNECTED when no
+  // provider is connected; the screen never reports a sync that did not happen.
+  const sync = useApiMutation((clientId: string) => payroll.sync(clientId), options);
+  const [syncAskedAt, setSyncAskedAt] = useState<string | null>(null);
   // PY-B02: the demo never runs or pretends to run payroll: only the draft can be saved; Mark
   // Ready, Approve, Submit and Reopen are off.
   const a =
@@ -383,23 +386,30 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                     type="button"
                     data-testid="sync-completed-payroll"
                     className={outlined}
-                    disabled={synced}
-                    onClick={() => {
-                      setSynced(true);
-                      notice(
-                        'Completed payroll synced. Confirmed figures are now shown.',
-                        'success',
-                      );
-                    }}
+                    disabled={sync.isPending || !run.provider?.connected}
+                    onClick={() =>
+                      sync.mutate(run.payrollClientId, {
+                        onSuccess: (r) => {
+                          setSyncAskedAt(r.requestedAt);
+                          notice(
+                            'Sync requested. The confirmed figures show here once the provider sends them.',
+                            'success',
+                          );
+                        },
+                        onError: fail,
+                      })
+                    }
                   >
-                    <ArrowsClockwise aria-hidden weight="fill" className="size-4" /> Sync Completed
-                    Payroll
+                    <ArrowsClockwise aria-hidden weight="fill" className="size-4" />{' '}
+                    {sync.isPending ? 'Requesting sync…' : 'Sync Completed Payroll'}
                   </button>
-                  {synced ? (
-                    <p className="mt-1 text-xs text-success" role="status">
-                      Synced from provider.
-                    </p>
-                  ) : null}
+                  <p className="mt-1 text-xs text-muted" role="status" data-testid="sync-note">
+                    {syncAskedAt
+                      ? `Sync requested ${stamp(syncAskedAt)}. Syncing sends nothing to the client.`
+                      : run.provider?.connected
+                        ? `Brings ${run.provider.label}'s confirmed figures for this run into Firmivra. Nothing is sent to the client.`
+                        : 'Connect this client’s payroll provider in Integrations to sync completed payroll.'}
+                  </p>
                 </div>
               ) : null}
               {a?.canReopen ? (
