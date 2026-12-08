@@ -109,7 +109,7 @@ export function DonutChart({
       ? emptyText
       : segments.map((s) => `${s.label}: ${s.value} (${percentOf(s.value, sum)})`).join(', '));
   return (
-    <figure className="flex flex-wrap items-center gap-6">
+    <figure className="flex max-w-full flex-wrap items-center gap-6">
       <div className={`relative shrink-0 ${sizes[size]}`}>
         <svg viewBox="0 0 100 100" role="img" aria-label={summary} className="size-full -rotate-90">
           <circle
@@ -148,12 +148,12 @@ export function DonutChart({
         </div>
       </div>
       {legend && !empty ? (
-        <ul className="flex min-w-0 flex-1 flex-col gap-3">
+        <ul className="flex min-w-44 flex-1 flex-col gap-3">
           {segments.map((s) => (
-            <li key={s.label} className="flex items-center gap-3 text-sm text-text">
+            <li key={s.label} className="flex min-w-0 items-center gap-3 text-sm text-text">
               <span aria-hidden className={`size-3 shrink-0 rounded-full ${dots[s.tone]}`} />
-              <span className="flex-1">{s.label}</span>
-              <span className="tabular-nums">
+              <span className="min-w-0 flex-1 truncate">{s.label}</span>
+              <span className="shrink-0 tabular-nums">
                 {s.value}
                 {showPercent ? ` (${percentOf(s.value, sum)})` : null}
               </span>
