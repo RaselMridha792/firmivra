@@ -79,7 +79,8 @@ export const WORKER_STATUS_LABEL = {
   ACTIVE: 'Active',
   ON_LEAVE: 'On Leave',
   INACTIVE: 'Inactive',
-  PENDING_SETUP: 'Pending Setup',
+  // Review 3 (Flow-N6): a worker stays Onboarding Pending until the provider confirms readiness.
+  PENDING_SETUP: 'Onboarding Pending',
 } as const;
 
 /** The chart colour of each client status (the kit's chart tones). */
