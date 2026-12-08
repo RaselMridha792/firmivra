@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { ESIGN_COPY_LINK_DAYS } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import { ENV } from '../../config/config.module.js';
@@ -65,9 +66,21 @@ export class EsignCompletionService {
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Inject(ENV) private readonly env: Pick<Env, 'PORTAL_BASE_URL'>,
-    // FS-R31 / FS-N10: the firm's in-app alert when the last required signature is in.
+    // FS-R31 / FS-N10: the firm's in-app alert when the last required signature is in. Given
+    // directly in unit tests; in the app it is looked up in the app's graph (notifierOf), so this
+    // module still stands alone without importing NotificationsModule's config.
     @Optional() @Inject(Notifier) private readonly notifier?: Pick<Notifier, 'notify'>,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  private notifierOf(): Pick<Notifier, 'notify'> | undefined {
+    if (this.notifier) return this.notifier;
+    try {
+      return this.moduleRef?.get(Notifier, { strict: false });
+    } catch {
+      return undefined;
+    }
+  }
 
   /** Completes the request if it is due; never throws. */
   async complete(businessId: string, requestId: string): Promise<CompletionOutcome> {
@@ -169,9 +182,10 @@ export class EsignCompletionService {
    * failure is logged by id and error name and never undoes the completion.
    */
   private async bell(businessId: string, id: string) {
-    if (!this.notifier) return;
+    const notifier = this.notifierOf();
+    if (!notifier) return;
     try {
-      const out = await this.notifier.notify({
+      const out = await notifier.notify({
         businessId,
         event: 'esign.completed',
         recordId: id,
