@@ -586,9 +586,13 @@ export function IntakeFormsScreen({
       templateId?: string;
       category: FormCategory;
       serviceId?: string;
+      /** R03: the template's or the service's name, so the client never sees "Untitled". */
+      name?: string;
     }) =>
       api.intakeForms.createForm({
-        name: input.isTemplate ? 'Untitled Form Template' : 'Untitled Intake Form',
+        name:
+          input.name?.trim().slice(0, 120) ||
+          (input.isTemplate ? 'Untitled Form Template' : 'Untitled Intake Form'),
         category: input.category,
         ...(input.serviceId ? { serviceId: input.serviceId } : {}),
         description: null,
@@ -734,10 +738,11 @@ export function IntakeFormsScreen({
     templateId: string | undefined,
     category: FormCategory,
     serviceId?: string,
+    name?: string,
   ) {
     setNotice(null);
     createDraft.mutate(
-      { isTemplate, templateId, category, serviceId },
+      { isTemplate, templateId, category, serviceId, name },
       {
         onSuccess: (form) => router.push(`/intake-forms/builder/${form.id}`),
         onError: (error) => setNotice({ message: errorMessage(error), tone: 'error' }),
@@ -1058,7 +1063,7 @@ export function IntakeFormsScreen({
                 templates={items}
                 loading={templates.isFetching && !templates.isPending}
                 onCreateFromTemplate={(form) =>
-                  startCreate(false, form.id, form.category, form.service?.id)
+                  startCreate(false, form.id, form.category, form.service?.id, form.name)
                 }
                 onCreateTemplate={() => openCreate('template')}
               />
@@ -1093,7 +1098,13 @@ export function IntakeFormsScreen({
           busy={createDraft.isPending}
           onClose={() => setCreating(null)}
           onCreate={(service) =>
-            startCreate(creating === 'template', undefined, service.category, service.id)
+            startCreate(
+              creating === 'template',
+              undefined,
+              service.category,
+              service.id,
+              `${service.name} ${creating === 'template' ? 'Form Template' : 'Intake Form'}`,
+            )
           }
         />
       ) : null}

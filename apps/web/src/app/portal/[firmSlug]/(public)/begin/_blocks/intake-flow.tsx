@@ -20,7 +20,15 @@ import { Button, Input, PageContainer } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, CheckCircle, LockKeyhole, Save } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -306,6 +314,16 @@ function PublicIntakeFrameBridge() {
   return null;
 }
 
+/** Whether this page is inside another page's frame (a firm's embed); a foreign top counts. */
+function inFrame() {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+const noChange = () => () => {};
+
 /** This browser's client session at the firm, refreshed once as the portal's pages do. */
 async function clientSession(slug: string) {
   const auth = portalAuth(slug);
@@ -327,7 +345,11 @@ function SignedInStart({ firmSlug, token }: { firmSlug: string; token: string })
   const router = useRouter();
   const me = useApiQuery(['portal-me', firmSlug, 'share'], () => clientSession(firmSlug));
   const start = useApiMutation(() => api.myIntakes(firmSlug).startShared(token));
-  if (me.data?.clientAccounts[0]?.status !== 'ACTIVE') return null;
+  // R03: the visitor may fill the public form here instead; and a form embedded on the firm's
+  // website never shows it (that page is the firm's, whoever is signed in on this browser).
+  const [dismissed, setDismissed] = useState(false);
+  const framed = useSyncExternalStore(noChange, inFrame, () => true);
+  if (dismissed || framed || me.data?.clientAccounts[0]?.status !== 'ACTIVE') return null;
   return (
     <div
       data-testid="share-signed-in"
@@ -345,6 +367,9 @@ function SignedInStart({ firmSlug, token }: { firmSlug: string; token: string })
         }
       >
         Open in My Portal
+      </Button>
+      <Button variant="secondary" onClick={() => setDismissed(true)}>
+        Fill It Here
       </Button>
       {start.isError ? (
         <p role="alert" className="w-full text-sm text-danger">
