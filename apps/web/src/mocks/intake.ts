@@ -35,6 +35,7 @@ import {
   restoreMaskedNumbers,
   SaveIntakeStepRequest,
   type ScanStatus,
+  PortalSubmitIntakeRequest,
   SubmitIntakeRequest,
   type UploadTicket,
 } from '@firmivra/types';
@@ -250,9 +251,12 @@ const postgresNameKey = (value: string) =>
  */
 export function checkMockSignature(
   block: IntakeAgreementBlock,
-  signature: ReturnType<typeof SubmitIntakeRequest.parse>['signature'],
+  maybe: ReturnType<typeof SubmitIntakeRequest.parse>['signature'] | undefined,
   where: 'begin' | 'portal',
 ) {
+  // As the API: a submit that must be signed and came without a signature is 400.
+  if (!maybe) throw fail(400, 'SIGNATURE_REQUIRED', 'Sign the agreement to submit this form.');
+  const signature = maybe;
   if (where === 'portal' && signature.acceptLegal != null) {
     throw fail(400, 'VALIDATION_FAILED', 'signature.acceptLegal: Not accepted here');
   }
@@ -847,7 +851,7 @@ export function createMyIntakesMock(
     submit: async (id, body) => {
       await mockDelay();
       const iid = parseInput(IntakeId, id);
-      const { answers, signature, consent } = parseInput(SubmitIntakeRequest, body);
+      const { answers, signature, consent } = parseInput(PortalSubmitIntakeRequest, body);
       firm();
       const row = changeable(find(iid));
       const form = definition(row);
@@ -858,11 +862,11 @@ export function createMyIntakesMock(
       }
       const kept = keptFiles(form, row.answers, row.files);
       const clean = answersOrFail(form, row.answers, { mode: 'submit', uploads: slotCounts(kept) });
-      checkMockSignature(
-        mockSubmitBlock(firmSlug, row.item.form, 'portal', clean),
-        signature,
-        'portal',
-      );
+      // Intake Forms Review 3 (R3/Appt-R10), as the API: a form with no agreement published is
+      // submitted without a signature; one with an agreement is signed and checked.
+      const block = mockSubmitBlock(firmSlug, row.item.form, 'portal', clean);
+      const unsigned = !block.ready && !signature;
+      if (!unsigned) checkMockSignature(block, signature, 'portal');
       // As the API, in one transaction: the files of hidden slots leave the intake (they stay in
       // My Documents) while it is still open, then the version is locked with the answers of the
       // shown fields only, the status changes and the note is cleared.
@@ -875,7 +879,10 @@ export function createMyIntakesMock(
         correction: null,
         updatedAt: now(),
       };
-      row.signature = { printedName: signature.signer.printedName, signedAt: now() };
+      row.signature =
+        unsigned || !signature
+          ? null
+          : { printedName: signature.signer.printedName, signedAt: now() };
       for (const entry of appointmentIntakes().values()) {
         if (entry.id === row.item.id) {
           entry.completed = true;

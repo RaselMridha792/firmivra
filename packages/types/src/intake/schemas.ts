@@ -109,6 +109,18 @@ export const SubmitIntakeRequest = z.strictObject({
 export type SubmitIntakeRequest = z.input<typeof SubmitIntakeRequest>;
 
 /**
+ * The portal intake's submit (POST /portal/{slug}/me/intakes/{id}/submit). As SubmitIntakeRequest,
+ * except that `signature` is left out when the form's agreement block says
+ * `signatureRequired: false` (Intake Forms Review 3, R3/Appt-R10: no agreement to sign). A submit
+ * that needs one and has none answers 400 SIGNATURE_REQUIRED. Begin Online and a lead's link
+ * always sign (their Terms and Privacy acceptance is part of the signature).
+ */
+export const PortalSubmitIntakeRequest = SubmitIntakeRequest.extend({
+  signature: IntakeSignatureInput.optional(),
+});
+export type PortalSubmitIntakeRequest = z.input<typeof PortalSubmitIntakeRequest>;
+
+/**
  * A file in an upload slot. CHECKING: the malware scan is running. READY: stored and clean.
  * BLOCKED: it couldn't be checked; show `PORTAL_BLOCKED_TEXT.MINE` (never that it failed a malware
  * scan) and let the person remove it and upload it again. On submit only a CHECKING or READY file

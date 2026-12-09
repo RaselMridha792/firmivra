@@ -38,6 +38,8 @@ export interface DraftSettings {
   requireAllQuestions: boolean;
   allowFileUploads: boolean;
   requireSignature: boolean;
+  /** Intake Forms Review 3 (R3/Appt-R10): "No agreement for this form". */
+  noAgreement: boolean;
   showProgressBar: boolean;
   expires: boolean;
   expiresAfterDays: number;
@@ -100,6 +102,7 @@ export function fromDetail(form: IntakeFormDetail): FormDraft {
       requireAllQuestions: form.settings.requireAllQuestions,
       allowFileUploads: form.settings.allowFileUploads,
       requireSignature: form.settings.requireSignature,
+      noAgreement: form.settings.noAgreement ?? false,
       showProgressBar: form.settings.showProgressBar,
       expires: form.settings.expiresAfterDays !== null,
       expiresAfterDays: form.settings.expiresAfterDays ?? DEFAULT_EXPIRY_DAYS,
@@ -146,6 +149,7 @@ export function toRequest(d: FormDraft): SaveIntakeFormRequest {
       requireAllQuestions: d.settings.requireAllQuestions,
       allowFileUploads: d.settings.allowFileUploads,
       requireSignature: d.settings.requireSignature,
+      noAgreement: d.settings.noAgreement,
       showProgressBar: d.settings.showProgressBar,
       expiresAfterDays: d.settings.expires ? d.settings.expiresAfterDays : null,
       successMessage: d.settings.successMessage,

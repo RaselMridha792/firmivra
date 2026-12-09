@@ -38,7 +38,12 @@ import {
 } from '../intake-workspace/submitted-notice.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
-import { requireFirmWideAgreement } from './intake-agreement.js';
+import { currentAgreements } from '../agreements/agreements.service.js';
+import {
+  portalSignatureRequired,
+  requireFirmWideAgreement,
+  signatureMissing,
+} from './intake-agreement.js';
 import { activateNewClient } from '../clients/client-activation.js';
 import { intakeFileSizeMb } from './intake-file-size.js';
 import {
@@ -693,13 +698,13 @@ export class IntakesService {
     login: { userId: string; clientAccountId: string },
     body: {
       answers?: IntakeAnswersInput;
-      signature: z.output<typeof IntakeSignatureInput>;
+      signature?: z.output<typeof IntakeSignatureInput>;
       consent?: true;
     },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
   ): Promise<MyIntake> {
-    if (body.signature.acceptLegal) {
+    if (body.signature?.acceptLegal) {
       throw new BadRequestException({
         code: 'VALIDATION_FAILED',
         message: 'A portal intake takes no Terms and Privacy acceptance',
@@ -736,7 +741,7 @@ export class IntakesService {
     who: PortalClient,
     id: string,
     login: { userId: string; clientAccountId: string },
-    body: { signature: z.output<typeof IntakeSignatureInput>; consent?: true },
+    body: { signature?: z.output<typeof IntakeSignatureInput>; consent?: true },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
   ): Promise<MyIntake> {
@@ -774,7 +779,19 @@ export class IntakesService {
       const same = (a: SlotFile[], b: SlotFile[]) => key(a) === key(b);
       if (JSON.stringify(current.answers) !== JSON.stringify(draft.answers)) throw changed();
       if (!same(files, before.files)) throw changed();
-      await requireFirmWideAgreement(tx, businessId);
+      // Intake Forms Review 3 (R3/Appt-R10): signed only when an agreement applies (see
+      // portalSignatureRequired); a form with none is submitted without a signature.
+      const signed = await portalSignatureRequired(
+        tx,
+        businessId,
+        (await currentAgreements(tx, service.id)).ready,
+        before.row.form.definition,
+      );
+      const signature = body.signature;
+      if (signed && !signature) throw signatureMissing();
+      // A signature that was sent is always checked in full (nothing published to sign: 409).
+      const signing = signed || signature !== undefined;
+      if (signing) await requireFirmWideAgreement(tx, businessId);
       if (hidden.length > 0) {
         await tx.document.updateMany({
           where: { businessId, id: { in: hidden.map((f) => f.id) } },
@@ -782,14 +799,21 @@ export class IntakesService {
         });
       }
       const ids = { businessId, intakeId: id, submissionId: draft.id };
-      await lockVersion(tx, ids, answers, login.userId, () =>
-        signer.sign(tx, {
-          ...ids,
-          serviceId: service.id,
-          signer: { kind: 'client', clientAccountId: login.clientAccountId },
-          signature: body.signature,
-          ...source,
-        }),
+      await lockVersion(
+        tx,
+        ids,
+        answers,
+        login.userId,
+        signing && signature
+          ? () =>
+              signer.sign(tx, {
+                ...ids,
+                serviceId: service.id,
+                signer: { kind: 'client', clientAccountId: login.clientAccountId },
+                signature,
+                ...source,
+              })
+          : null,
       );
       return this.myIntake(tx, businessId, await this.row(tx, businessId, who, id), who);
     });

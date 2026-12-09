@@ -13,7 +13,7 @@ import {
   type MyIntake,
   type SaveIntakeStepRequest,
   shownIntakeKeys,
-  type SubmitIntakeRequest,
+  type PortalSubmitIntakeRequest,
   UPLOAD_LIMITS,
   type UploadTicket,
 } from '@firmivra/types';
@@ -99,7 +99,7 @@ export interface IntakeSource {
   key: readonly unknown[];
   get: () => Promise<FlowIntake>;
   saveStep: (step: string, body: SaveIntakeStepRequest) => Promise<unknown>;
-  submit: (body: SubmitIntakeRequest) => Promise<FlowIntake>;
+  submit: (body: PortalSubmitIntakeRequest) => Promise<FlowIntake>;
   agreementsKey: readonly unknown[];
   agreements: () => Promise<IntakeAgreementBlock>;
   createUpload: (body: CreateIntakeUploadRequest) => Promise<UploadTicket>;
@@ -259,6 +259,21 @@ function ReadOnlyIntake({
             </Link>{' '}
             and ask them to send it again.
           </span>
+        ) : (['SUBMITTED', 'UNDER_REVIEW', 'COMPLETED'] as (string | undefined)[]).includes(
+            intake.status,
+          ) ? (
+          // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement is submitted unsigned.
+          <span data-testid="intake-completion">
+            {intake.completion?.message ? (
+              <span className="block font-semibold">{intake.completion.message}</span>
+            ) : null}
+            Submitted. Your firm has it; they will tell you if anything needs changing.
+            {intake.completion?.submissionId ? (
+              <span className="block font-semibold" data-testid="submission-id">
+                Submission ID {intake.completion.submissionId}
+              </span>
+            ) : null}
+          </span>
         ) : (
           'You can read this form, but only the person it was sent to can fill it in.'
         )}
@@ -346,11 +361,13 @@ function IntakeFlow({
   // Review Two row 21: the firm's consent checkbox, when Intake Form Settings asks for one.
   const [consent, setConsent] = useState(false);
   const [consentError, setConsentError] = useState('');
-  const submit = useApiMutation((signature: IntakeSignatureInput) =>
+  // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement to sign is sent without one.
+  const unsigned = agreements.data?.signatureRequired === false;
+  const submit = useApiMutation((signature: IntakeSignatureInput | undefined) =>
     source.submit({
       // The added review step has no answers: its form's last step was saved by Continue.
       answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
-      signature,
+      ...(signature ? { signature } : {}),
       ...(intake.consentRequired ? { consent: true as const } : {}),
     }),
   );
@@ -436,23 +453,11 @@ function IntakeFlow({
         return;
       }
     }
-    let signed: { signature: IntakeSignatureInput } | { error: string };
-    if (agreements.data) {
+    let signed: { signature: IntakeSignatureInput | undefined } | { error: string };
+    if (unsigned) {
+      signed = { signature: undefined };
+    } else if (agreements.data) {
       signed = agreementSignature(agreements.data, agreement);
-    } else if (agreements.isError || agreements.data === null) {
-      signed = {
-        signature: {
-          agreements: [],
-          acknowledgments: [],
-          acceptLegal: null,
-          signer: {
-            printedName: agreement.printedName,
-            method: 'TYPED',
-            typedSignature: agreement.typedSignature,
-          },
-          title: agreement.title.trim() || null,
-        },
-      };
     } else {
       setAgreementError("The agreement couldn't be loaded. Please try again.");
       void agreements.refetch();
@@ -615,17 +620,24 @@ function IntakeFlow({
         </div>
         {step.review ? (
           <div className="mt-3">
-            <AgreementPanel
-              firmSlug={slug}
-              block={agreements.data}
-              failed={agreements.isError}
-              onRetry={() => void agreements.refetch()}
-              form={intake.form}
-              value={agreement}
-              onChange={setAgreement}
-              error={agreementError}
-              title={look.agreementTitle}
-            />
+            {unsigned ? null : (
+              <AgreementPanel
+                firmSlug={slug}
+                block={agreements.data}
+                failed={agreements.isError}
+                onRetry={() => void agreements.refetch()}
+                form={intake.form}
+                value={agreement}
+                onChange={setAgreement}
+                error={agreementError}
+                title={look.agreementTitle}
+              />
+            )}
+            {unsigned && agreementError ? (
+              <p role="alert" className="text-sm text-danger">
+                {agreementError}
+              </p>
+            ) : null}
             {intake.consentRequired ? (
               <div className="mt-3 grid gap-1" data-testid="intake-consent">
                 <Checkbox

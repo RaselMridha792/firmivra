@@ -67,7 +67,20 @@ const tabs: { id: AssignedFormTab; label: string }[] = [
   { id: 'submitted', label: 'Submitted' },
   { id: 'completed', label: 'Completed' },
   { id: 'expired', label: 'Expired' },
+  // Intake Forms Review 3 (IF-N5): the staff queue, with each form's next action.
+  { id: 'needs_attention', label: 'Needs Attention' },
+  // Intake Forms Review 3 (R2-24c): archived client requests, each with Restore.
+  { id: 'archived', label: 'Archived' },
 ];
+
+/** IF-N5: what staff do next with a form in the Needs Attention queue. */
+export function nextAction(row: { status: string; dueOn: string | null }): string {
+  if (row.status === 'SUBMITTED') return 'Review the submission';
+  if (row.status === 'UNDER_REVIEW') return 'Finish the review';
+  if (row.status === 'NEEDS_CORRECTION') return 'Waiting on the client to resubmit';
+  if (['SENT', 'IN_PROGRESS'].includes(row.status) && row.dueOn) return 'Follow up: past due';
+  return '—';
+}
 
 const metrics = [
   { key: 'total', label: 'Total Forms', icon: FileText, tone: 'red', positive: true },
@@ -689,6 +702,20 @@ export function IntakeFormsScreen({
         <Badge tone={statusTones[row.status]}>{INTAKE_STATUS_LABELS[row.status]}</Badge>
       ),
     },
+    ...(tab === 'needs_attention'
+      ? [
+          {
+            id: 'nextAction',
+            label: 'Next Action',
+            className: 'min-w-36',
+            cell: (row: AssignedFormRow) => (
+              <span className="text-sm font-medium text-heading" data-testid="next-action">
+                {nextAction(row)}
+              </span>
+            ),
+          },
+        ]
+      : []),
     {
       id: 'sentAt',
       label: 'Date Sent',

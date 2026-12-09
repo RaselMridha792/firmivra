@@ -30,6 +30,7 @@ import { EsignPrepareService } from '../../src/esign/requests/prepare.service.js
 import { EsignRequestsService } from '../../src/esign/requests/requests.service.js';
 import { EsignSendService } from '../../src/esign/requests/send.service.js';
 import { EsignSignerService } from '../../src/esign/signer/signer.service.js';
+import type { NotifyEventInput, NotifyResult } from '../../src/notifications/notifier.js';
 import type { NotifyMessage, NotifyService } from '../../src/notify/notify.types.js';
 import { png } from './esign-engine-fixtures.js';
 import {
@@ -493,6 +494,85 @@ describe('completion from the last finish', () => {
     expect(await status(w.a, id2)).toBe('COMPLETED');
     const page = pdf.finalized[1]!.signaturePages[0]!;
     expect([page.typed, page.signaturePng]).toEqual(['Fake Typed', undefined]);
+  });
+
+  it('FS-R31: one staff alert when the last signature is in, never again on a retry', async () => {
+    const alerts: NotifyEventInput[] = [];
+    const notifier = {
+      notify: (input: NotifyEventInput): Promise<NotifyResult> => {
+        alerts.push(input);
+        return Promise.resolve({ written: 1 });
+      },
+    };
+    const env = { PORTAL_BASE_URL: `${PORTAL}/` };
+    const withBell = new EsignCompletionService(
+      ...([
+        repo,
+        w.repo,
+        w.directory,
+        pdf,
+        w.store,
+        tokens,
+        notify,
+        w.audit,
+        env,
+        notifier,
+      ] as const),
+    );
+    const id = await allSigned(w.a);
+    expect(await withBell.complete(w.a, id)).toBe('COMPLETED');
+    expect(await withBell.complete(w.a, id)).toBe('ALREADY');
+    expect(alerts).toEqual([
+      {
+        businessId: w.a,
+        event: 'esign.completed',
+        recordId: id,
+        actorUserId: null,
+        eventKey: `esign.completed:${id}`,
+      },
+    ]);
+  });
+
+  it('FS-R31: no alert while a signer is still open; a failed alert never undoes completion', async () => {
+    const alerts: NotifyEventInput[] = [];
+    const notifier = {
+      notify: (input: NotifyEventInput): Promise<NotifyResult> => {
+        alerts.push(input);
+        return Promise.reject(new Error('database down'));
+      },
+    };
+    const env = { PORTAL_BASE_URL: `${PORTAL}/` };
+    const withBell = new EsignCompletionService(
+      ...([
+        repo,
+        w.repo,
+        w.directory,
+        pdf,
+        w.store,
+        tokens,
+        notify,
+        w.audit,
+        env,
+        notifier,
+      ] as const),
+    );
+    const one = person();
+    const two = person();
+    const open = await sent(
+      w.a,
+      [one, two],
+      [field(one.id, 'SIGNATURE'), field(two.id, 'SIGNATURE')],
+    );
+    await sign(w.a, open, one, true);
+    expect(await withBell.complete(w.a, open)).toBe('NOT_DUE');
+    expect(alerts).toEqual([]);
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const done = await allSigned(w.a);
+    expect(await withBell.complete(w.a, done)).toBe('COMPLETED');
+    expect(await status(w.a, done)).toBe('COMPLETED');
+    expect(alerts.map((a) => a.recordId)).toEqual([done]);
+    expect(warn.mock.calls.flat().join(' ')).toContain(`esign.completed alert for ${done} failed`);
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('database down');
   });
 
   it('not due: an open signer, another status, or no such request', async () => {

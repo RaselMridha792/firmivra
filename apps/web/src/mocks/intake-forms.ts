@@ -966,6 +966,16 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       event(r, 'ARCHIVED', 'Form archived');
       return copy(r);
     },
+    // Intake Forms Review 3 (R2-24c), as the API: the same record back, by its own facts.
+    restore: async (id) => {
+      await mockDelay();
+      const r = find(id);
+      if (r.status === 'ARCHIVED') {
+        setStatus(r, r.submittedAt ? 'SUBMITTED' : 'SENT');
+        event(r, 'RESTORED' as never, 'Form restored');
+      }
+      return copy(r);
+    },
     exportPdf: async (id) => {
       await mockDelay();
       const r = find(id);

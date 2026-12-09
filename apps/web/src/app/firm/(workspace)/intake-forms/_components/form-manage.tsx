@@ -23,7 +23,7 @@ import {
  * permitted. Duplicate copies the exact version the form was sent with into a new draft to edit;
  * the form and its answers stay as they are. History is unchanged.
  */
-export type ManageAction = 'assign' | 'extend' | 'duplicate' | 'archive';
+export type ManageAction = 'assign' | 'extend' | 'duplicate' | 'archive' | 'restore';
 
 const EXTENDABLE: readonly IntakeStatus[] = ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION', 'EXPIRED'];
 
@@ -33,7 +33,8 @@ export function manageItems(
   manager: boolean,
   open: (action: ManageAction) => void,
 ): ActionMenuItem[] {
-  if (row.status === 'ARCHIVED') return [];
+  // Intake Forms Review 3 (R2-24c): an archived form can be restored, as the same record.
+  if (row.status === 'ARCHIVED') return [{ label: 'Restore', onSelect: () => open('restore') }];
   return [
     ...(manager ? [{ label: 'Assign Staff', onSelect: () => open('assign') }] : []),
     ...(EXTENDABLE.includes(row.status)
@@ -69,6 +70,7 @@ export function ManageDialog({
   if (action === 'extend') return <ExtendDialog row={row} onClose={onClose} notify={notify} />;
   if (action === 'duplicate')
     return <DuplicateDialog row={row} onClose={onClose} notify={notify} />;
+  if (action === 'restore') return <RestoreDialog row={row} onClose={onClose} notify={notify} />;
   return <ArchiveDialog row={row} onClose={onClose} notify={notify} />;
 }
 
@@ -243,6 +245,43 @@ function DuplicateDialog({ row, onClose, notify }: DialogProps) {
     >
       <p className="text-sm text-text" data-testid="duplicate-dialog">
         {row.form.name}
+      </p>
+    </Modal>
+  );
+}
+
+function RestoreDialog({ row, onClose, notify }: DialogProps) {
+  const restore = useApiMutation(() => api.intakeForms.restore(row.id), { invalidate: KEYS });
+  return (
+    <Modal
+      open
+      title="Restore this form?"
+      subtitle={`${row.form.name} for ${row.recipient.name} comes back with its ID, answers, files and history. No copy is made.`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Keep it archived
+          </Button>
+          <Button
+            disabled={restore.isPending}
+            onClick={() =>
+              restore.mutate(undefined, {
+                onSuccess: () => {
+                  notify('Form restored.');
+                  onClose();
+                },
+                onError: (e) => notify(errorMessage(e), 'error'),
+              })
+            }
+          >
+            Restore
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm text-text" data-testid="restore-dialog">
+        It returns to the list for its status (for example Submitted, or In Progress).
       </p>
     </Modal>
   );

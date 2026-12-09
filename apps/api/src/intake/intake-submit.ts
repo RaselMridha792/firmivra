@@ -72,25 +72,28 @@ export async function lockVersion(
   ids: { businessId: string; intakeId: string; submissionId: string },
   answers: Values,
   submittedByUserId: string | null,
-  sign: () => Promise<SignedBy>,
+  // Intake Forms Review 3 (R3/Appt-R10): null when the form is submitted without a signature.
+  sign: (() => Promise<SignedBy>) | null,
 ): Promise<void> {
   await tx.intakeSubmission.update({
     where: { id: ids.submissionId },
     data: { answers: answers as Prisma.InputJsonValue },
   });
-  const signed = await sign().catch((error: unknown) => {
-    throw signingRefusal(error) ?? error;
-  });
+  const signed = sign
+    ? await sign().catch((error: unknown) => {
+        throw signingRefusal(error) ?? error;
+      })
+    : null;
   await tx.intakeSubmission.update({
     where: { id: ids.submissionId },
     data: {
       // The database sets its own time; the column only has to be set.
       submittedAt: new Date(),
       submittedByUserId,
-      signerName: signed.name,
-      signedAt: signed.signedAt,
-      signerIp: signed.ip,
-      signerUserAgent: signed.userAgent,
+      signerName: signed?.name ?? null,
+      signedAt: signed?.signedAt ?? null,
+      signerIp: signed?.ip ?? null,
+      signerUserAgent: signed?.userAgent ?? null,
     },
   });
   await tx.intake.update({

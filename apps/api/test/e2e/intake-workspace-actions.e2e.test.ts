@@ -1178,6 +1178,21 @@ describe('one form', () => {
       'INVALID_STATUS',
     );
   });
+
+  it('Intake Forms Review 3 (R2-24c): Restore brings the same archived record back, once', async () => {
+    // Archived by the test above.
+    const restored = AssignedFormRecord.parse(
+      ok(await call('post', `/intakes/${ids.emailed}/restore`, ownerA)),
+    );
+    // The same record (its id), back in an open status by its own facts, not a copy.
+    expect(restored.id).toBe(ids.emailed);
+    expect(['SENT', 'IN_PROGRESS', 'EXPIRED', 'SUBMITTED']).toContain(restored.status);
+    ok(await call('post', `/intakes/${ids.emailed}/restore`, ownerA));
+    expect(await auditCount('intake.restored', ids.emailed!)).toBe(1);
+    // It can be archived again, and that is in its history too.
+    ok(await call('post', `/intakes/${ids.emailed}/archive`, ownerA));
+    expect(await auditCount('intake.archived', ids.emailed!)).toBe(2);
+  });
 });
 
 const sections = [

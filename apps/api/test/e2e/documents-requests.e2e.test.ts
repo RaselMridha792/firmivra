@@ -651,6 +651,14 @@ describe('a file that answers a request item', () => {
     });
     const shared = await call('get', `/documents/${ids.shared}/details`, ownerA);
     expect((shared.body as { request: unknown }).request).toBeNull();
+    // Payroll Review 3 (F02): the client's request list names each item's packet, so a file's
+    // "For request" link opens the request page (/documents/requests/{packetId}), not the item.
+    const listed = await call('get', `/clients/${ids.c1}/document-requests`, ownerA);
+    expect(listed.status, JSON.stringify(listed.body)).toBe(200);
+    const row = (listed.body as { items: { id: string; packetId?: string | null }[] }).items.find(
+      (r) => r.id === item.id,
+    );
+    expect(row?.packetId).toBe(ids.packet);
   });
 });
 
