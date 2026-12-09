@@ -93,6 +93,12 @@ export const AssignedFormTab = z.enum([
   'open',
   /** Archived forms, outside "all" (Client Portal module item 1): listed only on their own. */
   'archived',
+  /**
+   * Intake Forms Review 3 (IF-N5): the staff queue. Submissions awaiting review (Submitted),
+   * revisions waiting on the client (Needs Correction), and requests past their due date (Sent or
+   * In Progress, due before today). Each form once.
+   */
+  'needs_attention',
 ]);
 export type AssignedFormTab = z.infer<typeof AssignedFormTab>;
 
