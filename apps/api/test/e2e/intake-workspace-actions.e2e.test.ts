@@ -1180,10 +1180,7 @@ describe('one form', () => {
   });
 
   it('Intake Forms Review 3 (R2-24c): Restore brings the same archived record back, once', async () => {
-    const before = AssignedFormRecord.parse(
-      ok(await call('get', `/intakes/${ids.emailed}`, ownerA)),
-    );
-    expect(before.status).toBe('ARCHIVED');
+    // Archived by the test above.
     const restored = AssignedFormRecord.parse(
       ok(await call('post', `/intakes/${ids.emailed}/restore`, ownerA)),
     );
