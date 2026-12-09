@@ -219,6 +219,13 @@ export const FormSettingsInput = z.strictObject({
   requireAllQuestions: z.boolean().optional(),
   allowFileUploads: z.boolean().optional(),
   requireSignature: z.boolean().optional(),
+  /**
+   * Intake Forms Review 3 (R3/Appt-R10): "No agreement for this form". On, a client submits this
+   * form without signing (unless the firm's Require Signature setting is on). Off, the client
+   * signs the firm-wide and this service's published agreements, and submits without signing only
+   * when none is published.
+   */
+  noAgreement: z.boolean().optional(),
   showProgressBar: z.boolean().optional(),
   /** Days after sending; null = no expiration. */
   expiresAfterDays: z.number().int().min(1).max(365).nullable().optional(),
@@ -230,6 +237,8 @@ export const FormSettings = z.object({
   requireAllQuestions: z.boolean(),
   allowFileUploads: z.boolean(),
   requireSignature: z.boolean(),
+  /** R3/Appt-R10: the form needs no agreement signature (see FormSettingsInput). */
+  noAgreement: z.boolean().optional(),
   showProgressBar: z.boolean(),
   expiresAfterDays: z.number().int().nullable(),
   successMessage: z.string().nullable(),

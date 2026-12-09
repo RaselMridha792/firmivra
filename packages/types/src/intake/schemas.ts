@@ -97,7 +97,12 @@ export type SavedIntakeStep = z.infer<typeof SavedIntakeStep>;
  */
 export const SubmitIntakeRequest = z.strictObject({
   answers: IntakeAnswersInput.optional(),
-  signature: IntakeSignatureInput,
+  /**
+   * Required, except on a portal intake whose agreement block says `signatureRequired: false`
+   * (Intake Forms Review 3, R3/Appt-R10): there it is left out. A submit that needs one and has
+   * none answers 400 SIGNATURE_REQUIRED.
+   */
+  signature: IntakeSignatureInput.optional(),
   /**
    * Review Two row 21: the recipient ticked the firm's consent checkbox (Intake Form Settings >
    * Consent checkbox required; `consentRequired` of MyIntake and LinkIntake). A portal intake or a

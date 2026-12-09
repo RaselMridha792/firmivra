@@ -69,6 +69,8 @@ const SWITCHES: { key: Switch; label: string }[] = [
   { key: 'requireAllQuestions', label: 'Require all questions to be completed' },
   { key: 'allowFileUploads', label: 'Allow file uploads' },
   { key: 'requireSignature', label: 'Require e-signature' },
+  // Intake Forms Review 3 (R3/Appt-R10): clients submit this form without signing an agreement.
+  { key: 'noAgreement', label: 'No agreement for this form' },
   { key: 'showProgressBar', label: 'Show progress bar' },
   { key: 'expires', label: 'Set expiration date' },
 ];

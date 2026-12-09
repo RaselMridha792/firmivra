@@ -8,7 +8,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
-import { requireFirmWideAgreement } from '../intake/intake-agreement.js';
+import { requireFirmWideAgreement, signatureMissing } from '../intake/intake-agreement.js';
 import { lockVersion, prepareSubmit, type SlotFile } from '../intake/intake-submit.js';
 import type { IntakeSigner } from '../intake/intake-signing.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
@@ -59,7 +59,7 @@ export class DraftSubmitService {
     slug: string,
     path: string,
     req: Request,
-    body: { answers?: IntakeAnswersInput; signature: z.output<typeof IntakeSignatureInput> },
+    body: { answers?: IntakeAnswersInput; signature?: z.output<typeof IntakeSignatureInput> },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
   ): Promise<BeginSubmitted> {
@@ -103,6 +103,9 @@ export class DraftSubmitService {
         ) {
           throw changed();
         }
+        // Begin Online is always signed (the lead's Terms and Privacy acceptance is part of it).
+        const signature = body.signature;
+        if (!signature) throw signatureMissing();
         // Nothing to sign: 409 NO_INTAKE_AGREEMENT before any file or version changes.
         await requireFirmWideAgreement(tx, businessId);
         // The agreements signed are those of the draft's own service, as the review step's block
@@ -131,7 +134,7 @@ export class DraftSubmitService {
             ...ids,
             serviceId: service.id,
             signer: { kind: 'lead', leadId, email: lead.email },
-            signature: body.signature,
+            signature,
             ...source,
           }),
         );

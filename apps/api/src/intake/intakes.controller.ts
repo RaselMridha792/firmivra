@@ -86,7 +86,7 @@ const uploadIdPipe = new ZodValidationPipe(IntakeUploadId);
 const stepPipe = new ZodValidationPipe(IntakeKey);
 /** Contract B's body; a portal signature carries no Terms and Privacy acceptance. */
 const submitPipe = new ZodValidationPipe(
-  SubmitIntakeRequest.refine((b) => b.signature.acceptLegal == null, {
+  SubmitIntakeRequest.refine((b) => b.signature?.acceptLegal == null, {
     path: ['signature', 'acceptLegal'],
     message: 'A portal intake takes no Terms and Privacy acceptance',
   }),

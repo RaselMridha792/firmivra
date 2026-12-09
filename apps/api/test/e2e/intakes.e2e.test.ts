@@ -1272,11 +1272,59 @@ describe('portal: submit', () => {
     await publishFirmWide();
   });
 
+  it('R3/Appt-R10: the block says whether the submit is signed (firm setting, agreements)', async () => {
+    const { intakeId } = sent;
+    const block = async () =>
+      (
+        await request(app.getHttpServer())
+          .get(`/api/v1/portal/${ids.slugA}/intake-agreements/${intakeId}/agreements`)
+          .set('authorization', `Bearer ${await tokenFor(people.one.email)}`)
+          .expect(200)
+      ).body as { ready: boolean; signatureRequired?: boolean };
+    const setRequire = (on: boolean) =>
+      inFirm((tx) =>
+        tx.intakeSettings.upsert({
+          where: { businessId: ids.firmA },
+          create: { businessId: ids.firmA, requireSignature: on },
+          update: { requireSignature: on },
+        }),
+      );
+    const before = await inFirm((tx) =>
+      tx.intakeSettings.findUnique({ where: { businessId: ids.firmA } }),
+    );
+    // A published firm-wide agreement: always signed.
+    await setRequire(false);
+    expect(await block()).toMatchObject({ ready: true, signatureRequired: true });
+    // None published and Require Signature off: submitted without signing, no empty signature.
+    await inFirm((tx) =>
+      tx.firmAgreement.updateMany({
+        where: { businessId: ids.firmA, scope: 'ALL_INTAKES', archivedAt: null },
+        data: { archivedAt: new Date() },
+      }),
+    );
+    expect(await block()).toMatchObject({ ready: false, signatureRequired: false });
+    // Require Signature on: signed (and the submit says nothing is published to sign).
+    await setRequire(true);
+    expect(await block()).toMatchObject({ ready: false, signatureRequired: true });
+    await inFirm(async (tx) => {
+      if (before) {
+        await tx.intakeSettings.update({
+          where: { businessId: ids.firmA },
+          data: { requireSignature: before.requireSignature },
+        });
+      } else {
+        await tx.intakeSettings.deleteMany({ where: { businessId: ids.firmA } });
+      }
+    });
+    await publishFirmWide();
+  });
+
   it('refuses a body without a signature, and a portal signature with Terms and Privacy', async () => {
     const { intakeId } = sent;
     const missing = await submit(intakeId, {});
     expect(missing.status).toBe(400);
-    expect(codeOf(missing)).toBe('VALIDATION_FAILED');
+    // Intake Forms Review 3: a form with a published agreement must be signed.
+    expect(codeOf(missing)).toBe('SIGNATURE_REQUIRED');
     const legal = await submit(intakeId, {
       signature: { ...signature(), acceptLegal: { termsVersion: 1, privacyVersion: 1 } },
     });
