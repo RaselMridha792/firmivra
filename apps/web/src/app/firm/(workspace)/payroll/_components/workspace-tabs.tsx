@@ -5,6 +5,7 @@ import type {
   PayrollClientWorkspace,
   PayrollFiling,
   PayrollReport,
+  PayrollRunLine,
   PayrollRunRow,
   PayrollWorker,
   PayrollWorkerTab,
@@ -28,6 +29,7 @@ import {
   card,
   dayText,
   money,
+  RUN_STATUS_LABEL,
   outlined,
   periodText,
   quiet,
@@ -36,6 +38,7 @@ import {
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
 import { RosterImport } from './roster-import';
+import { compareRuns, pickRuns } from './run-compare';
 import { OriginLink } from '../../../../../components/origin-link';
 import { useServiceDocuments } from '../../../../../components/service-documents';
 import { ServiceTasks } from '../../tasks/_components/service-tasks';
@@ -1040,6 +1043,92 @@ export function SettingsTab({ w, notice }: { w: PayrollClientWorkspace; notice: 
   );
 }
 
+/** Every line of a run (pages of 100). */
+async function allRunLines(runId: string): Promise<PayrollRunLine[]> {
+  const lines: PayrollRunLine[] = [];
+  for (let page = 1; page <= 50; page += 1) {
+    const list = await api.payroll.runLines(runId, { page, pageSize: 100 });
+    lines.push(...list.items);
+    if (lines.length >= list.total || list.items.length === 0) break;
+  }
+  return lines;
+}
+
+/**
+ * Payroll Review 3 (Flow-N2): the run being prepared against the last completed regular run, before
+ * the provider's final approval, with what to look at; or that no comparable run exists yet.
+ */
+function RunComparisonCard({ id }: { id: string }) {
+  const runs = useApiQuery([...PAYROLL_KEY, 'compare', 'runs', id], () =>
+    api.payroll.clientRuns(id, { pageSize: 100 }),
+  );
+  const { current, previous } = pickRuns(runs.data?.items ?? []);
+  const compared = useApiQuery(
+    [...PAYROLL_KEY, 'compare', current?.id ?? '', previous?.id ?? ''],
+    async () =>
+      current && previous
+        ? compareRuns(await allRunLines(current.id), await allRunLines(previous.id))
+        : null,
+  );
+  const c = compared.data;
+  const flags = c
+    ? [
+        ...c.added.map((n) => `Added: ${n}`),
+        ...c.removed.map((n) => `Removed: ${n}`),
+        ...c.rates.map((r) => `Pay rate changed for ${r.name}: ${money(r.from)} to ${money(r.to)}`),
+        ...c.bonuses.map((b) => `Bonus or other earnings for ${b.name}: ${money(b.cents)}`),
+        ...c.hours.map((h) => `Unusual hours for ${h.name}: ${h.from} to ${h.to}`),
+        ...(c.total.unusual && c.total.change !== null
+          ? [
+              `Total pay ${c.total.change > 0 ? 'up' : 'down'} ${Math.round(Math.abs(c.total.change) * 100)}%: ${money(c.total.from)} to ${money(c.total.to)}`,
+            ]
+          : []),
+      ]
+    : [];
+  return (
+    <section
+      className={card}
+      aria-label="Compared with the last completed run"
+      data-testid="run-comparison"
+    >
+      <h2 className="mb-1 font-display text-lg font-bold text-heading">
+        Compared with the last completed run
+      </h2>
+      {runs.isPending || compared.isPending ? (
+        <p className={quiet}>Loading…</p>
+      ) : !current ? (
+        <p className={quiet}>No payroll run is being prepared right now.</p>
+      ) : !previous ? (
+        <p className={quiet} data-testid="no-comparable-run">
+          No comparable run yet: this client has no completed regular run before{' '}
+          {periodText(current.periodStart, current.periodEnd)}.
+        </p>
+      ) : (
+        <>
+          <p className="mb-3 text-sm text-muted">
+            {periodText(current.periodStart, current.periodEnd)} ({RUN_STATUS_LABEL[current.status]}
+            ) against {periodText(previous.periodStart, previous.periodEnd)} (Completed). Check
+            these before the provider&apos;s final approval.
+          </p>
+          {flags.length ? (
+            <ul className="flex flex-col gap-1 text-sm text-heading" data-testid="comparison-flags">
+              {flags.map((f) => (
+                <li key={f} className="rounded-lg bg-warning-soft px-3 py-2">
+                  {f}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-success" data-testid="comparison-same">
+              Nothing unusual: the same workers, rates and hours, and a similar total.
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 /** What Changed: the full change history of this payroll client — who changed what, when and why. */
 export function ChangesTab({ id }: { id: string }) {
   const [page, setPage] = useState(1);
@@ -1048,81 +1137,86 @@ export function ChangesTab({ id }: { id: string }) {
   );
   const items = changes.data?.items ?? [];
   return (
-    <section className={card} aria-label="What Changed" data-testid="tab-changes">
-      <h2 className="mb-4 font-display text-lg font-bold text-heading">What Changed</h2>
-      {items.length === 0 ? (
-        <p className={quiet}>
-          {empty(
-            changes.isPending,
-            changes.isError,
-            'No changes yet.',
-            'Change history is not available right now.',
-          )}
-        </p>
-      ) : (
-        <div className="relative">
-          <Table
-            rows={items}
-            columns={[
-              {
-                id: 'changedAt',
-                label: 'When',
-                cell: (c) => <span className="text-sm text-text">{stamp(c.changedAt)}</span>,
-              },
-              {
-                id: 'changedBy',
-                label: 'By',
-                cell: (c) => <span className="text-sm text-text">{c.changedBy?.name ?? '—'}</span>,
-              },
-              {
-                id: 'field',
-                label: 'Field',
-                cell: (c) => <span className="font-semibold text-link">{c.field}</span>,
-              },
-              {
-                id: 'oldValue',
-                label: 'Before',
-                cell: (c) => <span className="text-sm text-muted">{c.oldValue ?? '—'}</span>,
-              },
-              {
-                id: 'newValue',
-                label: 'After',
-                cell: (c) => (
-                  <span className="font-semibold text-heading">{c.newValue ?? '—'}</span>
-                ),
-              },
-              {
-                id: 'reason',
-                label: 'Reason',
-                cell: (c) => <span className="text-sm text-text">{c.reason ?? '—'}</span>,
-              },
-            ]}
-            rowKey={(c) => c.id}
-            caption="Change history"
-            dense
-            noun="changes"
-            pageSize={20}
-            loading={changes.isPending}
-            keepHeaderWhenEmpty
-            emptyTitle={changes.isError ? 'Changes are not available' : 'No changes yet.'}
-            emptyText={
-              changes.isError
-                ? 'We could not load the changes. Try again in a moment.'
-                : 'No changes have been made to this payroll client yet.'
-            }
-            server={{
-              page: changes.data?.page ?? 1,
-              total: changes.data?.total ?? 0,
-              hasNext: (changes.data?.page ?? 1) * 20 < (changes.data?.total ?? 0),
-              hasPrevious: (changes.data?.page ?? 1) > 1,
-              onNext: () => setPage(page + 1),
-              onPrevious: () => setPage(Math.max(1, page - 1)),
-              onPage: (n: number) => setPage(n),
-              onSort: () => undefined,
-            }}
-          />
-        </div>
-      )}
-    </section>
+    <div className="flex min-w-0 flex-col gap-4">
+      <RunComparisonCard id={id} />
+      <section className={card} aria-label="What Changed" data-testid="tab-changes">
+        <h2 className="mb-4 font-display text-lg font-bold text-heading">Change history</h2>
+        {items.length === 0 ? (
+          <p className={quiet}>
+            {empty(
+              changes.isPending,
+              changes.isError,
+              'No changes yet.',
+              'Change history is not available right now.',
+            )}
+          </p>
+        ) : (
+          <div className="relative">
+            <Table
+              rows={items}
+              columns={[
+                {
+                  id: 'changedAt',
+                  label: 'When',
+                  cell: (c) => <span className="text-sm text-text">{stamp(c.changedAt)}</span>,
+                },
+                {
+                  id: 'changedBy',
+                  label: 'By',
+                  cell: (c) => (
+                    <span className="text-sm text-text">{c.changedBy?.name ?? '—'}</span>
+                  ),
+                },
+                {
+                  id: 'field',
+                  label: 'Field',
+                  cell: (c) => <span className="font-semibold text-link">{c.field}</span>,
+                },
+                {
+                  id: 'oldValue',
+                  label: 'Before',
+                  cell: (c) => <span className="text-sm text-muted">{c.oldValue ?? '—'}</span>,
+                },
+                {
+                  id: 'newValue',
+                  label: 'After',
+                  cell: (c) => (
+                    <span className="font-semibold text-heading">{c.newValue ?? '—'}</span>
+                  ),
+                },
+                {
+                  id: 'reason',
+                  label: 'Reason',
+                  cell: (c) => <span className="text-sm text-text">{c.reason ?? '—'}</span>,
+                },
+              ]}
+              rowKey={(c) => c.id}
+              caption="Change history"
+              dense
+              noun="changes"
+              pageSize={20}
+              loading={changes.isPending}
+              keepHeaderWhenEmpty
+              emptyTitle={changes.isError ? 'Changes are not available' : 'No changes yet.'}
+              emptyText={
+                changes.isError
+                  ? 'We could not load the changes. Try again in a moment.'
+                  : 'No changes have been made to this payroll client yet.'
+              }
+              server={{
+                page: changes.data?.page ?? 1,
+                total: changes.data?.total ?? 0,
+                hasNext: (changes.data?.page ?? 1) * 20 < (changes.data?.total ?? 0),
+                hasPrevious: (changes.data?.page ?? 1) > 1,
+                onNext: () => setPage(page + 1),
+                onPrevious: () => setPage(Math.max(1, page - 1)),
+                onPage: (n: number) => setPage(n),
+                onSort: () => undefined,
+              }}
+            />
+          </div>
+        )}
+      </section>
+    </div>
   );
 }
