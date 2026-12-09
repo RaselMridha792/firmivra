@@ -51,6 +51,7 @@ import {
 } from './template-dialogs';
 import { INTAKE_KEY, LIBRARY_KEY, LoadFailed, Quiet, TAB_CATEGORIES } from './template-look';
 import { TemplatePreview } from './template-preview';
+import { useManager } from '../../_components/form-manage';
 import { RecentlyUsed, TemplateCategories, TemplatesProTip } from './template-side';
 
 type Sort = NonNullable<IntakeFormsQuery['sort']>;
@@ -134,6 +135,7 @@ export function TemplatesScreen() {
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [draft, setDraft] = useState<Filters>(NO_FILTERS);
+  const manager = useManager();
   const [preview, setPreview] = useState<IntakeFormListItem | null>(null);
   const [archiving, setArchiving] = useState<IntakeFormListItem | null>(null);
   const [linking, setLinking] = useState<IntakeFormListItem | null>(null);
@@ -299,6 +301,16 @@ export function TemplatesScreen() {
         }
         actions={
           <>
+            {/* Intake Forms Review 3 (R2-18c): the templates' history, for Owners and Admins. */}
+            {manager ? (
+              <Link
+                href="/intake-forms/templates/history"
+                className="inline-flex min-h-10 items-center gap-2 rounded-control border border-divider bg-surface px-4 py-2 text-sm font-medium text-heading hover:bg-canvas"
+                data-testid="template-history-link"
+              >
+                History
+              </Link>
+            ) : null}
             <Button variant="outline" onClick={() => setImporting(true)}>
               <UploadSimple aria-hidden weight="fill" className="size-5" />
               Import Template
