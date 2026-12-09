@@ -623,6 +623,14 @@ export function DocumentsTab({
     async () => (clientId ? api.documents.requests(clientId, scope) : []),
   );
   const titleOf = new Map((requests.data ?? []).map((r) => [r.id, r.title]));
+  // Payroll Review 3 (F02): the link opens the request (packet) the file answered, as the
+  // Requests page knows it; a single item of its own opens the client's Documents.
+  const hrefOf = (requestId: string) => {
+    const packetId = (requests.data ?? []).find((r) => r.id === requestId)?.packetId;
+    return packetId
+      ? `/documents/requests/${packetId}`
+      : `/clients/${clientId}/documents?request=${requestId}`;
+  };
   const rows = docs.data?.items ?? [];
   return (
     <section className={card} aria-label="Documents" data-testid="tab-documents">
@@ -665,7 +673,7 @@ export function DocumentsTab({
                   <p className="text-xs text-text">
                     For request:{' '}
                     <OriginLink
-                      href={`/documents/requests/${d.requestId}`}
+                      href={hrefOf(d.requestId)}
                       className="font-medium text-link hover:underline"
                     >
                       {titleOf.get(d.requestId) ?? 'Open the request'}
