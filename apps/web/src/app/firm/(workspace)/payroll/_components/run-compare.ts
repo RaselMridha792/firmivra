@@ -44,6 +44,12 @@ export interface RunComparison {
 }
 
 const pct = (from: number, to: number) => (from === 0 ? null : (to - from) / from);
+/**
+ * The rate a run actually paid: regular pay per hour (a line names the worker's current rate, the
+ * same in every run), else the worker's rate when the line has no hours.
+ */
+const paidRate = (l: PayrollRunLine): number | null =>
+  l.hours > 0 ? Math.round(l.regularPayCents / l.hours) : (l.worker.rateCents ?? null);
 
 export function compareRuns(current: PayrollRunLine[], previous: PayrollRunLine[]): RunComparison {
   const before = new Map(previous.map((l) => [l.worker.id, l]));
@@ -60,9 +66,9 @@ export function compareRuns(current: PayrollRunLine[], previous: PayrollRunLine[
         bonuses.push({ name: l.worker.displayName, cents: l.otherEarningsCents, before: 0 });
       continue;
     }
-    if ((p.worker.rateCents ?? null) !== (l.worker.rateCents ?? null)) {
-      rates.push({ name: l.worker.displayName, from: p.worker.rateCents, to: l.worker.rateCents });
-    }
+    const was = paidRate(p);
+    const is = paidRate(l);
+    if (was !== is) rates.push({ name: l.worker.displayName, from: was, to: is });
     if (l.otherEarningsCents > p.otherEarningsCents) {
       bonuses.push({
         name: l.worker.displayName,
