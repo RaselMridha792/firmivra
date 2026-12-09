@@ -384,6 +384,11 @@ export const FirmDocumentRequest = z.object({
   clientId: z.uuid(),
   service: ServiceRef,
   category: Ref.nullable(),
+  /**
+   * Payroll Review 3 (F02): the request (packet) this checklist item belongs to, which the firm's
+   * request page opens (/documents/requests/{packetId}); null for a single item of its own.
+   */
+  packetId: z.uuid().nullable().optional(),
   title: z.string(),
   /** Shown to the client. */
   instructions: z.string().nullable(),

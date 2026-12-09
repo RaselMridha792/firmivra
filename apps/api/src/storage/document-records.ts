@@ -380,6 +380,8 @@ export function toFirmRequest(row: RequestRow, people: People): FirmDocumentRequ
     statusNote: row.statusNote,
     taxYear: row.taxYear,
     taxReturn: returnOf(row),
+    // Payroll Review 3 (F02): the request page opens the packet, not the item.
+    packetId: row.packet?.id ?? null,
     documents: row.documents.map((d) => ({
       id: d.id,
       fileName: d.fileName,
