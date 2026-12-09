@@ -52,6 +52,7 @@ import {
   timeText,
 } from './task-shared';
 import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { recurringHref, relatedChoice, splitRelated } from './new-task-href';
 
 /** The page Create Task was opened from (SH1), if any. */
@@ -180,6 +181,17 @@ function Form({
 }) {
   const router = useRouter();
   const editing = !!task;
+  // Bookkeeping Review 3 (task past due dates): a new task is due today or later, in the firm's
+  // time zone (the API refuses an earlier day too); an edit may keep an earlier one.
+  const firmZone = useFirmTimeZone();
+  const today = firmZone
+    ? new Intl.DateTimeFormat('en-CA', {
+        timeZone: firmZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date())
+    : null;
   const seed: Seed | undefined =
     task ?? (draft ? { ...draft, engagementId: draft.engagement?.id ?? null } : undefined);
   const { members } = useMembers();
@@ -687,6 +699,8 @@ function Form({
       e['related'] = 'Type the custom note, or choose a record';
     if (!assignee && !byTeam) e['assignee'] = 'Choose who it is assigned to';
     if (!dueOn) e['due'] = 'Choose a due date';
+    else if (!editing && today && dueOn < today)
+      e['due'] = 'The due date is in the past: choose today or a later day';
     if (startOn && dueOn && startOn > dueOn) e['due'] = 'The due date is before the start';
     if (remind && reminders.length > 0) {
       const problem = reminderProblem(reminders, dueOn && !allDay ? dueTime : null);
@@ -1135,7 +1149,10 @@ function Form({
                   id="tf-due"
                   type="date"
                   className={field}
-                  min={startOn || undefined}
+                  min={
+                    (!editing && today && (!startOn || startOn < today) ? today : startOn) ||
+                    undefined
+                  }
                   value={dueOn}
                   onChange={(e) => setDueOn(e.target.value)}
                 />

@@ -315,7 +315,7 @@ export function BookkeepingScreen({
       id: 'status',
       label: 'Status',
       sortable: true,
-      cell: (r) => <StatusPill status={r.status} reason={r.statusReason} />,
+      cell: (r) => <StatusPill status={r.status} reason={r.statusReason} clientId={r.client.id} />,
     },
     {
       id: 'synced',
