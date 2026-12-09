@@ -347,7 +347,12 @@ function FormFacts({ formId }: { formId: string | undefined }) {
   const agreements = useApiQuery(['intake-forms', 'send', 'agreements'], () =>
     api.agreements.list(),
   );
+  const settings = useApiQuery(['intake-forms', 'send', 'settings'], () =>
+    api.intakeForms.settings(),
+  );
   if (!formId) return null;
+  // As the API decides it (portalSignatureRequired): the firm's Require Signature setting wins.
+  const firmRequires = settings.data?.general.requireSignature ?? true;
   const f = form.data;
   const serviceId = f?.service?.id ?? null;
   const signed = (agreements.data?.items ?? []).filter(
@@ -357,13 +362,22 @@ function FormFacts({ formId }: { formId: string | undefined }) {
       (a.scope === 'ALL_INTAKES' || (serviceId !== null && a.service?.id === serviceId)),
   );
   const firmWide = signed.some((a) => a.scope === 'ALL_INTAKES');
-  const agreementText = !f
-    ? 'Loading…'
-    : f.settings.noAgreement
-      ? 'No agreement for this form'
-      : firmWide
-        ? signed.map((a) => `${a.current!.title} (version ${a.current!.version})`).join('; ')
-        : 'None published: the client submits without signing';
+  const listed = signed
+    .map((a) => `${a.current!.title} (version ${a.current!.version})`)
+    .join('; ');
+  // Intake Forms Review 3 / Appointments R10: staff are warned when signing is required but no
+  // agreement is published (the client could not submit).
+  const blocked = !!f && firmRequires && !firmWide;
+  const agreementText =
+    !f || !settings.data
+      ? 'Loading…'
+      : blocked
+        ? 'None published, and the firm requires a signature: the client cannot submit until an agreement is published (Settings › Agreements) or Require Signature is turned off.'
+        : firmWide && (firmRequires || !f.settings.noAgreement)
+          ? listed
+          : f.settings.noAgreement
+            ? 'No agreement for this form'
+            : 'None published: the client submits without signing';
   return (
     <>
       <Row label="Form Version">
@@ -374,7 +388,12 @@ function FormFacts({ formId }: { formId: string | undefined }) {
             : `Version ${f.version} (not published)`}
       </Row>
       <Row label="Agreement">
-        <span data-testid="send-summary-agreement">{agreementText}</span>
+        <span
+          data-testid="send-summary-agreement"
+          className={blocked ? 'font-medium text-danger' : undefined}
+        >
+          {agreementText}
+        </span>
       </Row>
     </>
   );
