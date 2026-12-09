@@ -349,7 +349,27 @@ function SignedInStart({ firmSlug, token }: { firmSlug: string; token: string })
   // website never shows it (that page is the firm's, whoever is signed in on this browser).
   const [dismissed, setDismissed] = useState(false);
   const framed = useSyncExternalStore(noChange, inFrame, () => true);
-  if (dismissed || framed || me.data?.clientAccounts[0]?.status !== 'ACTIVE') return null;
+  if (dismissed || framed || me.isPending) return null;
+  // Intake Forms Review 3 (IF-N1): a signed-out visitor is never told they are signed in; they get
+  // an optional sign-in, and the public form stays theirs to fill and submit.
+  if (me.data?.clientAccounts[0]?.status !== 'ACTIVE') {
+    return (
+      <p data-testid="share-signed-out" className="mx-auto mb-3 max-w-2xl text-sm text-muted">
+        Already a client?{' '}
+        <button
+          type="button"
+          className="font-medium text-link underline"
+          onClick={() => {
+            const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+            router.push(`/${firmSlug}/sign-in?next=${encodeURIComponent(here)}`);
+          }}
+        >
+          Sign in to my client portal
+        </button>{' '}
+        (optional). You can also fill this form here without an account.
+      </p>
+    );
+  }
   return (
     <div
       data-testid="share-signed-in"
