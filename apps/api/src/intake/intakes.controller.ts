@@ -436,6 +436,17 @@ export class IntakesController {
     return this.records.archive(tenant, auth.userId, id);
   }
 
+  // Intake Forms Review 3 (R2-24c): an archived form back, as the same record.
+  @Post(':id/restore')
+  @HttpCode(200)
+  restore(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<AssignedFormRecord> {
+    return this.records.restore(tenant, auth.userId, id);
+  }
+
   @Get(':id/pdf')
   pdf(
     @CurrentAuth() auth: AuthContext,

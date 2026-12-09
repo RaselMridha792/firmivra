@@ -69,6 +69,8 @@ const tabs: { id: AssignedFormTab; label: string }[] = [
   { id: 'expired', label: 'Expired' },
   // Intake Forms Review 3 (IF-N5): the staff queue, with each form's next action.
   { id: 'needs_attention', label: 'Needs Attention' },
+  // Intake Forms Review 3 (R2-24c): archived client requests, each with Restore.
+  { id: 'archived', label: 'Archived' },
 ];
 
 /** IF-N5: what staff do next with a form in the Needs Attention queue. */

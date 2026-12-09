@@ -175,6 +175,8 @@ export const cases: CaseModule['cases'] = {
   'POST /api/v1/business/intakes/:id/resend': { params: { id: 'intake' } },
   'POST /api/v1/business/intakes/:id/remind': { params: { id: 'intake' } },
   'POST /api/v1/business/intakes/:id/archive': { params: { id: 'intake' } },
+  // Intake Forms Review 3 (R2-24c): Restore an archived form.
+  'POST /api/v1/business/intakes/:id/restore': { params: { id: 'intake' } },
   // No file store in tests: the PDF cannot be saved, so it is refused after the form is found.
   'GET /api/v1/business/intakes/:id/pdf': { params: { id: 'intake' }, expect: 503 },
 };
