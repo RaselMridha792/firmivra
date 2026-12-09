@@ -587,10 +587,13 @@ export class IntakeRecordService {
     let url: string;
     try {
       await this.files.put(key, bytes, 'application/pdf');
+      // Intake Forms Review 3 (R2-USABILITY-04): shown in the tab Export PDF opens; as an
+      // attachment the tab only downloaded the file and stayed blank.
       url = await this.files.presignDownload({
         key,
         fileName: `${name}.pdf`,
         contentType: 'application/pdf',
+        disposition: 'inline',
       });
     } catch {
       throw new HttpException(

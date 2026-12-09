@@ -35,6 +35,7 @@ import {
   restoreMaskedNumbers,
   SaveIntakeStepRequest,
   type ScanStatus,
+  PortalSubmitIntakeRequest,
   SubmitIntakeRequest,
   type UploadTicket,
 } from '@firmivra/types';
@@ -250,7 +251,7 @@ const postgresNameKey = (value: string) =>
  */
 export function checkMockSignature(
   block: IntakeAgreementBlock,
-  maybe: ReturnType<typeof SubmitIntakeRequest.parse>['signature'],
+  maybe: ReturnType<typeof SubmitIntakeRequest.parse>['signature'] | undefined,
   where: 'begin' | 'portal',
 ) {
   // As the API: a submit that must be signed and came without a signature is 400.
@@ -850,7 +851,7 @@ export function createMyIntakesMock(
     submit: async (id, body) => {
       await mockDelay();
       const iid = parseInput(IntakeId, id);
-      const { answers, signature, consent } = parseInput(SubmitIntakeRequest, body);
+      const { answers, signature, consent } = parseInput(PortalSubmitIntakeRequest, body);
       firm();
       const row = changeable(find(iid));
       const form = definition(row);

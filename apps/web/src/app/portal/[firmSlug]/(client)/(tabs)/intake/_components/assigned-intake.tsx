@@ -13,7 +13,7 @@ import {
   type MyIntake,
   type SaveIntakeStepRequest,
   shownIntakeKeys,
-  type SubmitIntakeRequest,
+  type PortalSubmitIntakeRequest,
   UPLOAD_LIMITS,
   type UploadTicket,
 } from '@firmivra/types';
@@ -99,7 +99,7 @@ export interface IntakeSource {
   key: readonly unknown[];
   get: () => Promise<FlowIntake>;
   saveStep: (step: string, body: SaveIntakeStepRequest) => Promise<unknown>;
-  submit: (body: SubmitIntakeRequest) => Promise<FlowIntake>;
+  submit: (body: PortalSubmitIntakeRequest) => Promise<FlowIntake>;
   agreementsKey: readonly unknown[];
   agreements: () => Promise<IntakeAgreementBlock>;
   createUpload: (body: CreateIntakeUploadRequest) => Promise<UploadTicket>;

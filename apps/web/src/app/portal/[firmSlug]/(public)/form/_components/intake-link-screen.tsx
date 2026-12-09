@@ -106,7 +106,11 @@ function LinkForm({ firmSlug }: { firmSlug: string }) {
       key: linkKey(firmSlug),
       get: () => client.get(),
       saveStep: (step, body) => client.saveStep(step, body),
-      submit: (body) => client.submit(body),
+      // A lead's link always signs (its block never says signatureRequired: false).
+      submit: ({ signature, ...rest }) =>
+        signature
+          ? client.submit({ ...rest, signature })
+          : Promise.reject(new Error('Sign the agreement to submit this form.')),
       agreementsKey: [...linkKey(firmSlug), 'agreements'],
       agreements: () => client.agreements(),
       // Leads item n: files in the form's upload fields, through this link's cookie.
