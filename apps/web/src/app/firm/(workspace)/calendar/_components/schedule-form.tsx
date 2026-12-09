@@ -766,6 +766,9 @@ function MyDrafts({ types }: { types: SchedulingOptions['types'] }) {
         {items.map((d) => (
           <li key={d.id} className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-text">
+              {/* Payroll Review 3 (F11): which client the draft is for, so it can be found again. */}
+              <span className="font-medium text-heading">{d.contact?.name ?? 'No client yet'}</span>
+              {' · '}
               {typeName(d.data['typeId'])} · saved{' '}
               {new Date(d.updatedAt).toLocaleString('en-US', {
                 month: 'short',

@@ -43,6 +43,7 @@ import {
   WORKER_STATUS_LABEL,
   WORKER_TYPE_LABEL,
   card,
+  stamp,
   dayText,
   initials,
   linkBtn,
@@ -314,6 +315,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
           ))}
         </nav>
 
+        {current === 'overview' && w ? <AppointmentDrafts clientId={w.client.id} /> : null}
         {current === 'overview' ? (
           <Overview
             w={w}
@@ -995,4 +997,42 @@ function scheduleOf(w: PayrollClientWorkspace): { on: string | null; text: strin
   const list =
     missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0];
   return { on: null, text: `To see the schedule, ${list}.` };
+}
+
+/**
+ * Payroll Review 3 (F11): the appointment drafts this member saved for this client (Schedule
+ * Appointment from here, then Save as Draft), each reopened in the form. A draft that saved is
+ * listed here, so staff can tell before trying again.
+ */
+function AppointmentDrafts({ clientId }: { clientId: string }) {
+  const drafts = useApiQuery([...PAYROLL_KEY, 'appointment-drafts', clientId], () =>
+    api.scheduling.drafts(),
+  );
+  const mine = (drafts.data ?? []).filter((d) => d.contact?.id === clientId);
+  if (!mine.length) return null;
+  return (
+    <section
+      className={card}
+      aria-label="Appointment drafts"
+      data-testid="payroll-appointment-drafts"
+    >
+      <h2 className="mb-2 font-display text-lg font-bold text-heading">Saved appointment drafts</h2>
+      <p className="mb-2 text-sm text-muted">
+        Nothing is booked or sent until a draft is scheduled.
+      </p>
+      <ul className="flex flex-col gap-1 text-sm">
+        {mine.map((d) => (
+          <li key={d.id} className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-text">Saved {stamp(d.updatedAt)}</span>
+            <Link
+              href={`/calendar/new?draft=${d.id}`}
+              className="font-semibold text-link hover:underline"
+            >
+              Reopen draft
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
