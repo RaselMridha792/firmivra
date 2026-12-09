@@ -540,11 +540,17 @@ export function TemplatesScreen() {
         onClose={() => setArchiving(null)}
         onConfirm={archiveTemplate}
       />
-      <ImportTemplateDialog
-        open={importing}
-        onClose={() => setImporting(false)}
-        onCreate={createTemplate}
-      />
+      {importing ? (
+        <ImportTemplateDialog
+          open
+          library={library}
+          onClose={() => setImporting(false)}
+          onImported={(form) => {
+            setImporting(false);
+            router.push(`/intake-forms/builder/${form.id}`);
+          }}
+        />
+      ) : null}
       {creating ? (
         <CreateTemplateDialog
           library={library}
