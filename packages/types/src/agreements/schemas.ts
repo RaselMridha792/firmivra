@@ -274,6 +274,12 @@ export type IntakeAgreement = z.infer<typeof IntakeAgreement>;
 export const IntakeAgreementBlock = z.object({
   ready: z.boolean(),
   agreements: z.array(IntakeAgreement),
+  /**
+   * Intake Forms Review 3 (R3/Appt-R10), portal intakes: whether the submit is signed. False: the
+   * form has no agreement to sign (none published, or "No agreement for this form"), so the review
+   * step shows no signature and the submit sends none. Left out (Begin Online, a lead's link): true.
+   */
+  signatureRequired: z.boolean().optional(),
   legal: z
     .object({
       terms: z.object({ version: VersionNumber }),

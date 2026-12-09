@@ -30,7 +30,7 @@ import { intakeUpload, LEAD_FILE_FIELDS } from '../begin-online/begin-online.ser
 import { hashToken } from '../begin-online/drafts.js';
 import { ticketKeys } from '../begin-online/upload-tickets.js';
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
-import { requireFirmWideAgreement } from '../intake/intake-agreement.js';
+import { requireFirmWideAgreement, signatureMissing } from '../intake/intake-agreement.js';
 import { intakeFileSizeMb } from '../intake/intake-file-size.js';
 import {
   consentEvidence,
@@ -329,7 +329,7 @@ export class IntakeLinkService {
     req: Request,
     body: {
       answers?: IntakeAnswersInput;
-      signature: z.output<typeof IntakeSignatureInput>;
+      signature?: z.output<typeof IntakeSignatureInput>;
       consent?: true;
     },
     signer: IntakeSigner,
@@ -361,7 +361,7 @@ export class IntakeLinkService {
   private async submitOnce(
     firm: Firm,
     claim: LinkClaim,
-    body: { signature: z.output<typeof IntakeSignatureInput>; consent?: true },
+    body: { signature?: z.output<typeof IntakeSignatureInput>; consent?: true },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
   ): Promise<LinkIntake> {
@@ -392,6 +392,9 @@ export class IntakeLinkService {
       if (sameFiles(await slotFiles(tx, businessId, id)) !== sameFiles(filesBefore)) {
         throw changed();
       }
+      // A lead's link is always signed: its Terms and Privacy acceptance is part of the signature.
+      const signature = body.signature;
+      if (!signature) throw signatureMissing();
       await requireFirmWideAgreement(tx, businessId);
       // Files in slots the answers hide leave the form (a link file never moves): deleted while
       // the intake is still open, their objects after commit.
@@ -423,7 +426,7 @@ export class IntakeLinkService {
           ...ids,
           serviceId: row.form.serviceId,
           signer: { kind: 'lead', leadId: row.leadId!, email: row.lead!.email },
-          signature: body.signature,
+          signature,
           ...source,
         }),
       );

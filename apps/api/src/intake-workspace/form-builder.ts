@@ -39,6 +39,8 @@ export interface FormSettingsStored {
   requireAllQuestions?: boolean;
   allowFileUploads?: boolean;
   requireSignature?: boolean;
+  /** Intake Forms Review 3 (R3/Appt-R10): "No agreement for this form". */
+  noAgreement?: boolean;
   showProgressBar?: boolean;
   expiresAfterDays?: number | null;
   successMessage?: string | null;

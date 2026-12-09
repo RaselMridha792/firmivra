@@ -345,7 +345,10 @@ describe("a lead's secure intake link", () => {
     );
     expect(notices).toHaveLength(1);
     expect(notices[0]!.data).toMatchObject({ formTitle: 'Tax Planning Intake' });
-    expect(String((notices[0]!.data as { link: string }).link)).toMatch(/\/intake-forms$/);
+    // IF-N2: the exact record, behind sign-in.
+    expect(String((notices[0]!.data as { link: string }).link)).toMatch(
+      new RegExp(`/intake-forms/${id}$`),
+    );
     const stored = await inFirmA((tx) =>
       tx.intake.findUniqueOrThrow({
         where: { id },

@@ -31,7 +31,7 @@ import {
   type SavedIntakeStep,
   SaveIntakeStepRequest,
   SendIntakeRequest,
-  SubmitIntakeRequest,
+  PortalSubmitIntakeRequest,
   type UploadTicket,
   type AssignedFormPage,
   type AssignedFormRecord,
@@ -86,7 +86,7 @@ const uploadIdPipe = new ZodValidationPipe(IntakeUploadId);
 const stepPipe = new ZodValidationPipe(IntakeKey);
 /** Contract B's body; a portal signature carries no Terms and Privacy acceptance. */
 const submitPipe = new ZodValidationPipe(
-  SubmitIntakeRequest.refine((b) => b.signature.acceptLegal == null, {
+  PortalSubmitIntakeRequest.refine((b) => b.signature?.acceptLegal == null, {
     path: ['signature', 'acceptLegal'],
     message: 'A portal intake takes no Terms and Privacy acceptance',
   }),
@@ -164,7 +164,7 @@ export class MyIntakesController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
-    @Body(submitPipe) body: z.output<typeof SubmitIntakeRequest>,
+    @Body(submitPipe) body: z.output<typeof PortalSubmitIntakeRequest>,
   ): Promise<MyIntake> {
     const who = await this.uploader(auth, tenant);
     const store = requestContext.getStore();
@@ -434,6 +434,17 @@ export class IntakesController {
     @Param('id', idPipe) id: string,
   ): Promise<AssignedFormRecord> {
     return this.records.archive(tenant, auth.userId, id);
+  }
+
+  // Intake Forms Review 3 (R2-24c): an archived form back, as the same record.
+  @Post(':id/restore')
+  @HttpCode(200)
+  restore(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<AssignedFormRecord> {
+    return this.records.restore(tenant, auth.userId, id);
   }
 
   @Get(':id/pdf')
