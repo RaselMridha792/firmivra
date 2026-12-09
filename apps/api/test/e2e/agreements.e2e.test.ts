@@ -470,7 +470,8 @@ describe('firm agreements', () => {
     expect(res.status).toBe(200);
     const mine = IntakeAgreementBlock.parse(res.body);
     const begin = IntakeAgreementBlock.parse((await block(firms.a.slug, 'BOOKKEEPING')).body);
-    expect(mine).toEqual({ ...begin, legal: null });
+    // Intake Forms Review 3 (R3/Appt-R10): the portal block also says whether it is signed.
+    expect(mine).toEqual({ ...begin, legal: null, signatureRequired: true });
     expect(begin.legal).not.toBeNull();
     const own2 = await myBlock(firms.a.slug, intakeA2, people.clientA2);
     expect(own2.status).toBe(200);

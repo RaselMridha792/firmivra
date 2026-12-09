@@ -1277,7 +1277,7 @@ describe('portal: submit', () => {
     const block = async () =>
       (
         await request(app.getHttpServer())
-          .get(`/api/v1/portal/${ids.slugA}/intake-agreements/${intakeId}/agreements`)
+          .get(`/api/v1/portal/${ids.slugA}/me/intakes/${intakeId}/agreements`)
           .set('authorization', `Bearer ${await tokenFor(people.one.email)}`)
           .expect(200)
       ).body as { ready: boolean; signatureRequired?: boolean };
@@ -1543,7 +1543,8 @@ describe('portal: submit', () => {
     for (const n of notices) {
       expect(n.businessId).toBe(ids.firmA);
       expect(Object.keys(n.data).sort()).toEqual(['formTitle', 'link']);
-      expect((n.data as { link: string }).link).toMatch(/\/intake-forms$/);
+      // IF-N2: the exact record (behind sign-in), never answers.
+      expect((n.data as { link: string }).link).toMatch(/\/intake-forms\/[0-9a-f-]{36}$/);
       expect(JSON.stringify(n.data)).not.toMatch(/One|Sample|3456/);
     }
     expect(codeOf(await confirming)).toBe('INTAKE_LOCKED');
