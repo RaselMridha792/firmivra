@@ -112,6 +112,9 @@ export function createIntakeFormsClient(request: ApiRequest) {
       ),
     archive: async (id: string): Promise<AssignedFormRecord> =>
       request(AssignedFormRecord, `${intake(id)}/archive`, post()),
+    /** Intake Forms Review 3 (R2-24c): an archived form back, as the same record. */
+    restore: async (id: string): Promise<AssignedFormRecord> =>
+      request(AssignedFormRecord, `${intake(id)}/restore`, post()),
     /** Export PDF: a short-lived link to the submission as a PDF. */
     exportPdf: async (id: string): Promise<FormFileLink> =>
       request(FormFileLink, `${intake(id)}/pdf`),

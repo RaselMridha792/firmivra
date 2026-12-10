@@ -129,7 +129,8 @@ describe('api.myIntakes(firmSlug)', () => {
       () => api.saveStep(id, 'personal', { answers: {}, businessId: id } as never),
       () => api.submit(id, { answers: {}, signature, businessId: id } as never),
       () => api.submit(id, { answers: { comments: 1 }, signature, agreementText: 'x' } as never),
-      () => api.submit(id, { answers: {} } as never),
+      // A portal submit may leave the signature out (Intake Forms Review 3, R3/Appt-R10).
+      () => api.submit(id, { answers: {}, signature: { agreements: [] } } as never),
       () => api.saveStep(id, 'personal', { answers: { ssn: { last4: '12345' } } }),
       () => api.createUpload(id, { slot: 'governmentId', ...facts, fileName: 'id.exe' }),
       () => api.createUpload(id, { slot: 'governmentId', ...facts, fileName: `id${RLO}fdp.pdf` }),

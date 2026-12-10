@@ -58,7 +58,9 @@ export async function sendSubmittedNotice(
       },
     );
     if (emails.length === 0) return;
-    const link = `${deps.env.APP_BASE_URL.replace(/\/+$/, '')}/intake-forms`;
+    // Intake Forms Review 3 (IF-N2): the exact record, behind Firmivra sign-in (the app opens it
+    // only for staff who may see it); the email itself carries no answers, files or no-login link.
+    const link = `${deps.env.APP_BASE_URL.replace(/\/+$/, '')}/intake-forms/${intakeId}`;
     const results = await Promise.allSettled(
       emails.map((to) =>
         deps.notify.send({

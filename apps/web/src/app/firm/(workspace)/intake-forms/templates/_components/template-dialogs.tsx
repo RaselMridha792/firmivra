@@ -1,11 +1,30 @@
 'use client';
 
-import { FORM_CATEGORY_LABELS, type FormCategory, type IntakeFormListItem } from '@firmivra/types';
-import { Button, Modal, Select, Skeleton } from '@firmivra/ui';
+import {
+  FORM_CATEGORY_LABELS,
+  type FormCategory,
+  type IntakeFormDetail,
+  type IntakeFormListItem,
+  QuestionType,
+  type SaveIntakeFormRequest,
+} from '@firmivra/types';
+import { Button, Input, Modal, Select, Skeleton } from '@firmivra/ui';
 import type { UseQueryResult } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import { api } from '../../../../../../lib/api';
+import { errorMessage } from '../../../../../../lib/errors';
+import { useApiMutation } from '../../../../../../lib/query';
 import { LoadFailed, Quiet } from './template-look';
+import {
+  type ImportRow,
+  SUPPORTED,
+  TEMPLATE_CSV,
+  TYPE_LABELS,
+  readTemplateCsv,
+  rowProblem,
+  toSections,
+} from './template-import';
 
 /** A service a new template can be for, with the category its forms show under. */
 export interface NewTemplateService {
@@ -105,40 +124,212 @@ export function CreateTemplateDialog({
 }
 
 /**
- * Import Template is in the design, but the guide (Frame 4) leaves its file types and field
- * mapping to be confirmed: the button explains that instead of calling an API that doesn't exist.
+ * Intake Forms Review 3 (R2-24c "Import Template"): a CSV of questions (see template-import.ts)
+ * becomes a draft template for a chosen service. The preview shows every row, lets a wrong type
+ * be corrected, and says why a row is left out; saving makes a DRAFT only (never published or
+ * sent) and opens it in the builder. Any other file type is refused with the reason.
  */
 export function ImportTemplateDialog({
   open,
+  library,
   onClose,
-  onCreate,
+  onImported,
 }: {
   open: boolean;
+  library: UseQueryResult<IntakeFormListItem[]>;
   onClose: () => void;
-  onCreate: () => void;
+  onImported: (form: IntakeFormDetail) => void;
 }) {
+  const services = [
+    ...new Map(
+      (library.data ?? [])
+        .filter((form) => form.service && form.status !== 'RETIRED')
+        .map((form) => [
+          form.service!.id,
+          { id: form.service!.id, name: form.service!.name, category: form.category },
+        ]),
+    ).values(),
+  ].sort((a, b) => a.name.localeCompare(b.name));
+  const fileId = useId();
+  const [serviceId, setServiceId] = useState('');
+  const [name, setName] = useState('');
+  const [rows, setRows] = useState<ImportRow[]>([]);
+  const [fileError, setFileError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const save = useApiMutation((body: SaveIntakeFormRequest) => api.intakeForms.createForm(body), {
+    invalidate: ['intake-forms'],
+  });
+  const service = services.find((s) => s.id === serviceId);
+  const ready = rows.filter((r) => !rowProblem(r));
+  const built = toSections(rows);
+
+  async function read(file: File) {
+    setRows([]);
+    setFileError('');
+    setSaveError('');
+    if (!/\.csv$/i.test(file.name)) {
+      setFileError(
+        `${file.name} can't be imported: use ${SUPPORTED}. PDF, Word and other files can't be read into questions; copy their questions into the CSV instead.`,
+      );
+      return;
+    }
+    const out = readTemplateCsv(await file.text());
+    if (out.error) setFileError(out.error);
+    setRows(out.rows);
+    if (!name) setName(file.name.replace(/\.csv$/i, '').slice(0, 120));
+  }
+
+  function fix(line: number, type: string) {
+    const picked = QuestionType.safeParse(type);
+    setRows((all) =>
+      all.map((r) => (r.line === line ? { ...r, type: picked.success ? picked.data : null } : r)),
+    );
+  }
+
+  function submit() {
+    if (!service || !name.trim() || built.error || built.sections.length === 0) return;
+    setSaveError('');
+    save.mutate(
+      {
+        name: name.trim().slice(0, 120),
+        category: service.category,
+        serviceId: service.id,
+        isTemplate: true,
+        startFrom: { kind: 'SCRATCH' },
+        sections: built.sections,
+      },
+      { onSuccess: onImported, onError: (e) => setSaveError(errorMessage(e)) },
+    );
+  }
+
+  const template = `data:text/csv;charset=utf-8,${encodeURIComponent(TEMPLATE_CSV)}`;
   return (
     <Modal
       open={open}
       title="Import Template"
+      subtitle="Turn a CSV of questions into a draft template. Nothing is published or sent."
       onClose={onClose}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
-            Close
+            Cancel
           </Button>
-          <Button onClick={onCreate}>Create Template</Button>
+          <Button
+            disabled={
+              !service || !name.trim() || ready.length === 0 || !!built.error || save.isPending
+            }
+            onClick={submit}
+            data-testid="import-save"
+          >
+            Save as draft template
+          </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-2 text-sm">
+      <div className="flex flex-col gap-3 text-sm" data-testid="import-template">
         <p className="text-text">
-          Importing a template from a file is not available yet: the file types and how their fields
-          become questions are still being decided.
+          Supported: {SUPPORTED}, with the columns Section, Question and Type, and optionally
+          Required (yes/no), Options (choices separated by |) and Help.{' '}
+          <a
+            className="font-medium text-link underline"
+            href={template}
+            download="template-import-sample.csv"
+          >
+            Download a sample
+          </a>
         </p>
-        <p className="text-muted">
-          You can create a template, or duplicate one from the library and change it.
-        </p>
+        <Select
+          label="Service"
+          value={serviceId}
+          onChange={(e) => setServiceId(e.target.value)}
+          options={[
+            { value: '', label: 'Choose the service' },
+            ...services.map((s) => ({
+              value: s.id,
+              label: `${s.name} (${FORM_CATEGORY_LABELS[s.category]})`,
+            })),
+          ]}
+        />
+        <Input
+          label="Template name"
+          value={name}
+          maxLength={120}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <label htmlFor={fileId} className="flex flex-col gap-1 font-medium text-heading">
+          File
+          <input
+            id={fileId}
+            type="file"
+            accept=".csv,text/csv"
+            data-testid="import-file"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void read(file);
+              e.target.value = '';
+            }}
+          />
+        </label>
+        {fileError ? (
+          <p role="alert" className="text-danger" data-testid="import-file-error">
+            {fileError}
+          </p>
+        ) : null}
+        {rows.length ? (
+          <div className="flex flex-col gap-2" data-testid="import-preview">
+            <p className="text-heading">
+              {ready.length} of {rows.length} questions ready
+              {rows.length > ready.length ? '; fix the others below, or they are left out.' : '.'}
+            </p>
+            <ul className="max-h-72 overflow-auto rounded-lg border border-divider">
+              {rows.map((r) => {
+                const problem = rowProblem(r);
+                return (
+                  <li
+                    key={r.line}
+                    className="flex flex-col gap-1 border-b border-divider px-3 py-2 last:border-b-0"
+                  >
+                    <span className="font-medium text-heading">
+                      Row {r.line}: {r.section || '(no section)'} › {r.label || '(no question)'}
+                    </span>
+                    <span className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label={`Type for row ${r.line}`}
+                        className="rounded border border-divider bg-surface px-2 py-1 text-sm"
+                        value={r.type ?? ''}
+                        onChange={(e) => fix(r.line, e.target.value)}
+                      >
+                        <option value="">Choose a type</option>
+                        {Object.entries(TYPE_LABELS).map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                      {r.required ? <span className="text-muted">Required</span> : null}
+                      {r.options.length ? (
+                        <span className="text-muted">{r.options.length} choices</span>
+                      ) : null}
+                    </span>
+                    <span className={problem ? 'text-danger' : 'text-success'}>
+                      {problem ?? 'Ready'}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {built.error ? (
+              <p role="alert" className="text-danger">
+                {built.error}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        {saveError ? (
+          <p role="alert" className="text-danger">
+            {saveError}
+          </p>
+        ) : null}
       </div>
     </Modal>
   );

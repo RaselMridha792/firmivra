@@ -25,6 +25,7 @@ import {
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ButtonLink } from '../../../../(public)/_components/button-link';
+import { cardAction } from './card-action';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
@@ -40,6 +41,9 @@ const CARD_ICONS: Record<IntakeFormKey, { icon: LucideIcon; tint: PortalTint }> 
 };
 
 const primaryButton = 'min-h-9! px-2! py-1! text-xs! bg-firm-button! hover:bg-firm-button-hover!';
+// IF-N3: a submitted form's View Submission is a quiet, outlined action.
+const quietButton =
+  'min-h-9! px-2! py-1! text-xs! bg-surface! text-firm-text! border! border-folder-border! hover:bg-folder-surface!';
 
 const nextSteps: { icon: LucideIcon; title: string; action: string; path: string }[] = [
   { icon: FileText, title: 'Complete Intake Form', action: 'Get Started', path: 'intake' },
@@ -90,6 +94,9 @@ export function IntakeCards() {
   );
 }
 
+const stampDay = (iso: string) =>
+  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
 const dueDay = (iso: string) =>
   new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', {
     month: 'short',
@@ -109,27 +116,46 @@ function SentForms({ slug }: { slug: string }) {
     <Card className="grid min-w-0 gap-3" data-testid="sent-intakes">
       <h2 className="font-display text-2xl font-bold text-heading">Forms from your firm</h2>
       <ul className="grid gap-2">
-        {items.map((item) => (
-          <li
-            key={item.id}
-            className="flex flex-wrap items-center gap-3 rounded-card border border-folder-border bg-surface p-3"
-          >
-            <FileText aria-hidden className="size-5 shrink-0 text-firm-text" />
-            <span className="min-w-0 flex-1">
-              <span className="block font-semibold text-heading">{item.title}</span>
-              <span className="block text-sm text-muted">
-                {item.service.title} · {INTAKE_STATUS_LABELS[item.status]}
-                {item.dueOn ? ` · Due ${dueDay(item.dueOn)}` : ''}
+        {items.map((item) => {
+          const action = cardAction(item.status, item.version);
+          const submitted =
+            item.submittedAt && ['SUBMITTED', 'UNDER_REVIEW', 'COMPLETED'].includes(item.status);
+          return (
+            <li
+              key={item.id}
+              className="flex flex-wrap items-center gap-3 rounded-card border border-folder-border bg-surface p-3"
+              data-testid="sent-intake"
+            >
+              <FileText aria-hidden className="size-5 shrink-0 text-firm-text" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold text-heading">{item.title}</span>
+                <span className="block text-sm text-muted">
+                  {item.service.title} ·{' '}
+                  {submitted
+                    ? `Submitted ${stampDay(item.submittedAt!)}`
+                    : INTAKE_STATUS_LABELS[item.status]}
+                  {item.dueOn && !submitted ? ` · Due ${dueDay(item.dueOn)}` : ''}
+                </span>
+                {item.status === 'NEEDS_CORRECTION' && item.correction ? (
+                  <span
+                    className="mt-1 block text-sm text-text"
+                    data-testid="revision-instructions"
+                  >
+                    <strong>What to change:</strong> {item.correction.note}
+                  </span>
+                ) : null}
               </span>
-            </span>
-            <ButtonLink href={`/${slug}/intake/${item.id}`} className={primaryButton}>
-              {(INTAKE_EDITABLE_STATUSES as readonly string[]).includes(item.status)
-                ? 'Open form'
-                : 'View'}
-              <ArrowRight aria-hidden className="size-4" />
-            </ButtonLink>
-          </li>
-        ))}
+              <ButtonLink
+                href={`/${slug}/intake/${item.id}`}
+                className={action.tone === 'primary' ? primaryButton : quietButton}
+                aria-label={`${action.label}: ${item.title}`}
+              >
+                {action.label}
+                <ArrowRight aria-hidden className="size-4" />
+              </ButtonLink>
+            </li>
+          );
+        })}
       </ul>
     </Card>
   );

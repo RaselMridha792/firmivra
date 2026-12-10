@@ -5,7 +5,9 @@ import type { z } from 'zod';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import type { AssignedFormsQ } from './workspace-input.js';
-import { day, iso, reachOf, TAB_STATUSES } from './workspace.common.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
+import { dayIn } from './intake-expiry.js';
+import { day, iso, needsAttention, reachOf, TAB_STATUSES } from './workspace.common.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -143,6 +145,10 @@ export class IntakeWorkspaceService {
           { businessId: tenant.businessId, status: { in: TAB_STATUSES[q.tab] } },
           reachOf(tenant, userId),
         ];
+        if (q.tab === 'needs_attention') {
+          const zone = await firmTimeZone(tx, tenant.businessId);
+          and.push(needsAttention(dayIn(new Date(), zone)));
+        }
         if (q.assignedUserId) and.push({ assignedUserId: q.assignedUserId });
         // The row's form id: its template, or the form itself when it has none (toRow).
         if (q.formId)

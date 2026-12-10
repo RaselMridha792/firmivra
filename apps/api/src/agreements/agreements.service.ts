@@ -1,3 +1,4 @@
+import { portalSignatureRequired } from '../intake/intake-agreement.js';
 import {
   BadRequestException,
   ConflictException,
@@ -443,10 +444,18 @@ export class AgreementsService {
       if (!account?.clientId) throw notFound();
       const intake = await tx.intake.findFirst({
         where: { id: intakeId, engagement: { clientId: account.clientId }, sentAt: { not: null } },
-        select: { form: { select: { serviceId: true } } },
+        select: { form: { select: { serviceId: true, definition: true } } },
       });
       if (!intake) throw notFound();
-      return currentAgreements(tx, intake.form.serviceId);
+      const current = await currentAgreements(tx, intake.form.serviceId);
+      // Intake Forms Review 3 (R3/Appt-R10): whether the review step asks for a signature.
+      const signatureRequired = await portalSignatureRequired(
+        tx,
+        businessId,
+        current.ready,
+        intake.form.definition,
+      );
+      return { ...current, signatureRequired };
     });
     await this.audit.log('portal.intake_agreements_viewed', { type: 'intake', id: intakeId });
     const { versionIds: _ids, ...shown } = block;

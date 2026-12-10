@@ -548,6 +548,54 @@ export class IntakeRecordService {
   }
 
   /**
+   * POST /business/intakes/{id}/restore (Intake Forms Review 3, R2-24c "Archived intake library
+   * and Restore"): the same record back, never a copy, with its ID, answers, files and history.
+   * Its status is the one its own facts give: Completed once completed, Needs Correction while a
+   * correction note is open, Submitted once a version was submitted, Expired past its expiry,
+   * In Progress once answered, else Sent. Archiving and restoring are both in its history.
+   */
+  async restore(tenant: TenantContext, userId: string, id: string): Promise<AssignedFormRecord> {
+    const restored = await this.inFirm(tenant, async (tx) => {
+      const row = await this.find(tx, tenant, userId, id, true);
+      if (row.status !== 'ARCHIVED') return null;
+      const facts = await tx.intake.findUniqueOrThrow({
+        where: { id: row.id },
+        select: {
+          completedAt: true,
+          correctionNote: true,
+          expiresAt: true,
+          submissions: {
+            orderBy: { version: 'desc' },
+            take: 1,
+            select: { submittedAt: true, answers: true },
+          },
+        },
+      });
+      const last = facts.submissions[0];
+      const answered =
+        !!last?.answers &&
+        typeof last.answers === 'object' &&
+        Object.keys(last.answers as object).length > 0;
+      const status: IntakeStatus = facts.completedAt
+        ? 'COMPLETED'
+        : facts.correctionNote
+          ? 'NEEDS_CORRECTION'
+          : last?.submittedAt
+            ? 'SUBMITTED'
+            : facts.expiresAt && facts.expiresAt.getTime() <= Date.now()
+              ? 'EXPIRED'
+              : answered
+                ? 'IN_PROGRESS'
+                : 'SENT';
+      await tx.intake.update({ where: { id: row.id }, data: { status } });
+      return status;
+    });
+    if (restored)
+      await this.audit.log('intake.restored', { type: 'intake', id }, { status: restored });
+    return this.load(tenant, userId, id);
+  }
+
+  /**
    * GET /business/intakes/{id}/pdf: the answers as a PDF (SSN and EIN as their last four), kept
    * under the firm's reports prefix and reached by a 5-minute link.
    */
@@ -587,10 +635,13 @@ export class IntakeRecordService {
     let url: string;
     try {
       await this.files.put(key, bytes, 'application/pdf');
+      // Intake Forms Review 3 (R2-USABILITY-04): shown in the tab Export PDF opens; as an
+      // attachment the tab only downloaded the file and stayed blank.
       url = await this.files.presignDownload({
         key,
         fileName: `${name}.pdf`,
         contentType: 'application/pdf',
+        disposition: 'inline',
       });
     } catch {
       throw new HttpException(

@@ -934,9 +934,10 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     blocks: [
       text('Hello,'),
       text(
-        `A client submitted ${required(d, 'formTitle')} to ${b.name}. The answers stay in Firmivra; this email has none of them.`,
+        `A client submitted ${required(d, 'formTitle')} to ${b.name}. The answers and files stay in Firmivra; this email has none of them.`,
       ),
-      button('Open Intake Forms', link(d, 'link', o)),
+      button('Sign in to view the submission', link(d, 'link', o)),
+      small('The link asks you to sign in to Firmivra and opens only for staff who may see it.'),
       text(`${b.name} added your address to its intake form notifications.`),
     ],
   }),

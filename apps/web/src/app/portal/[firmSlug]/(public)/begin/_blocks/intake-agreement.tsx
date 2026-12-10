@@ -51,7 +51,9 @@ export function agreementSignature(
   block: IntakeAgreementBlock,
   a: AgreementState,
 ): { signature: IntakeSignatureInput } | { error: string } {
-  if (!block.ready && block.agreements.length > 0)
+  // Intake Forms Review 3 (R3/Appt-R10): nothing published to sign is never sent as an empty
+  // signature (the API refused it with "Sign the agreement first").
+  if (!block.ready || block.agreements.length === 0)
     return { error: "This form can't be signed right now. Please contact the firm." };
   const missing = block.agreements.some((g) =>
     g.acknowledgments.some((k) => k.required && !a.ticked.includes(tickKey(g, k.key))),
@@ -224,11 +226,14 @@ export function AgreementPanel({
       </SectionPanel>
     );
   }
-  if (!block.ready && block.agreements.length > 0) {
+  // Intake Forms Review 3 (R3/Appt-R10): with no published agreement, never signature fields
+  // without an agreement to read.
+  if (!block.ready || block.agreements.length === 0) {
     return (
       <SectionPanel title={title} className="mt-3">
-        <p role="alert" className="text-sm text-danger">
-          This form isn&apos;t available yet. Your answers are saved: please contact the firm.
+        <p role="alert" className="text-sm text-danger" data-testid="agreement-not-ready">
+          This form can&apos;t be signed yet: the firm hasn&apos;t published its agreement. Your
+          answers are saved; please contact the firm.
         </p>
       </SectionPanel>
     );

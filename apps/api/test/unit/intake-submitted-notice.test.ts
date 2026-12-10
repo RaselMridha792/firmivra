@@ -39,7 +39,8 @@ describe('sendSubmittedNotice', () => {
       businessId,
       data: {
         formTitle: 'Synthetic intake',
-        link: 'https://app.example.test/intake-forms',
+        // Intake Forms Review 3 (IF-N2): the exact record, behind sign-in.
+        link: `https://app.example.test/intake-forms/${intakeId}`,
       },
     });
   });
