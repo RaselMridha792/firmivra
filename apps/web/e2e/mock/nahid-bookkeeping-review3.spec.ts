@@ -164,3 +164,24 @@ test('L02: an archived client says so, Owner restores it, and the list can show 
   });
   await expect(page.getByTestId('bk-archived')).toHaveCount(0);
 });
+
+test('Missing Documents: the tag opens the client’s open document requests, and Back returns', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${app}/bookkeeping`);
+  await expect(page.getByTestId('bk-link').first()).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('tab', { name: /^Missing Documents/ }).click();
+  const tag = page.getByTestId('missing-documents-link').first();
+  await expect(tag).toBeVisible();
+  const list = page.url();
+  await tag.click();
+  await expect(page).toHaveURL(/\/clients\/[0-9a-f-]{36}\/documents\?requests=open/);
+  const requests = page.getByTestId('document-requests');
+  await expect(requests).toBeVisible();
+  await expect(requests.getByTestId('requests-open-only')).toContainText(/open/i);
+  await requests.getByRole('button', { name: 'Show all requests' }).click();
+  await expect(requests.getByTestId('requests-open-only')).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(list);
+});

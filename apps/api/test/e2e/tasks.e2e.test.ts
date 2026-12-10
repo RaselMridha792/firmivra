@@ -437,13 +437,13 @@ describe('create and update', () => {
       clientId: clients.c3,
       title: 'Lifecycle',
       details: 'Line one\nLine two',
-      dueOn: '2026-11-20',
+      dueOn: '2031-11-20',
     });
     expect(t).toMatchObject({
       kind: 'GENERAL',
       status: 'OPEN',
       details: 'Line one\nLine two',
-      dueOn: '2026-11-20',
+      dueOn: '2031-11-20',
       completedAt: null,
     });
     const done = await update(t.id, { status: 'DONE' });
@@ -568,11 +568,11 @@ describe('create and update', () => {
 describe('the list', () => {
   it('open tasks first by due date (none last), then the rest by last change, paged', async () => {
     const c = clients.c4;
-    const late = await create({ clientId: c, title: 'Due Nov 3', dueOn: '2026-11-03' });
+    const late = await create({ clientId: c, title: 'Due Nov 3', dueOn: '2031-11-03' });
     const none = await create({ clientId: c, title: 'No date' });
-    const early = await create({ clientId: c, title: 'Due Nov 1', dueOn: '2026-11-01' });
-    const middle = await create({ clientId: c, title: 'Due Nov 2', dueOn: '2026-11-02' });
-    const doneFirst = await create({ clientId: c, title: 'Closed first', dueOn: '2026-10-01' });
+    const early = await create({ clientId: c, title: 'Due Nov 1', dueOn: '2031-11-01' });
+    const middle = await create({ clientId: c, title: 'Due Nov 2', dueOn: '2031-11-02' });
+    const doneFirst = await create({ clientId: c, title: 'Closed first', dueOn: '2031-10-01' });
     const doneLast = await create({ clientId: c, title: 'Closed last' });
     await update(doneFirst.id, { status: 'DONE' });
     await update(doneLast.id, { status: 'CANCELLED' });
@@ -620,7 +620,7 @@ describe('audit', () => {
       clientId: clients.c3,
       title: `${marker} title`,
       details: `${marker} details`,
-      dueOn: '2026-12-01',
+      dueOn: '2031-12-01',
       assignedUserId: people.adminA.id,
     });
     // An upper-case id in the URL reaches the task; the audit row still has the stored id.
