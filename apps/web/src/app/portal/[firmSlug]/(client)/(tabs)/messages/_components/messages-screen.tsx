@@ -1,10 +1,10 @@
 'use client';
 
-import type { MyMessageThread } from '@firmivra/types';
+import type { CreateMyMessageThreadRequest, MyMessageThread } from '@firmivra/types';
 import { Button, type Column, Input, Table } from '@firmivra/ui';
 import { ArrowRight, Eye, Mail, MessageSquareText, Send } from 'lucide-react';
-import { useParams, useSearchParams } from 'next/navigation';
-import { useDeferredValue, useState } from 'react';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
@@ -29,6 +29,7 @@ const secondaryBlueButton =
  */
 export function MessagesScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
+  const router = useRouter();
   const { business } = usePortal();
   // Client Portal Review 3 R02: the filter, search and page are in the address, so Back keeps them.
   const list$ = useListParams();
@@ -42,6 +43,18 @@ export function MessagesScreen() {
   };
   // Client Portal Review 3 R11: a notification's link (`?thread=`) opens that conversation.
   const searchParams = useSearchParams();
+  const askPackage = searchParams.get('askPackage');
+  const packageName = searchParams.get('packageName')?.slice(0, 120) ?? 'this package';
+  const packageDraft = useMemo<CreateMyMessageThreadRequest | undefined>(
+    () =>
+      askPackage
+        ? {
+            subject: `Question about ${packageName}`,
+            body: `I'm interested in ${packageName}. Could you tell me more?`,
+          }
+        : undefined,
+    [askPackage, packageName],
+  );
   const [openId, setOpenId] = useState<string | null>(() => searchParams.get('thread'));
   const closeThread = () => {
     setOpenId(null);
@@ -52,7 +65,11 @@ export function MessagesScreen() {
     setSearch('');
     list$.set({ show: null, q: null, page: null });
   };
-  const [composing, setComposing] = useState(false);
+  const [composing, setComposing] = useState(() => Boolean(searchParams.get('askPackage')));
+  const closeCompose = () => {
+    setComposing(false);
+    if (searchParams.has('askPackage')) router.replace(`/${slug}/messages`);
+  };
   const canMessage = useMessagesAllowed(slug);
   const term = useDeferredValue(search.trim());
   const list = useApiQuery(['my-messages', slug, 'list', filter, term], () =>
@@ -184,9 +201,12 @@ export function MessagesScreen() {
       <NewMessageDialog
         slug={slug}
         open={composing}
-        onClose={() => setComposing(false)}
+        onClose={closeCompose}
+        draft={packageDraft}
+        title={packageDraft ? 'Ask About This Package' : undefined}
         onSent={(id) => {
           setComposing(false);
+          if (searchParams.has('askPackage')) router.replace(`/${slug}/messages`);
           setOpenId(id);
         }}
       />

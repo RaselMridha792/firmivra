@@ -11,10 +11,30 @@ const portal = (path: string) => `http://portal.localhost:${port}${path}`;
 const PACKAGE = '0199c0e0-0f00-7000-8000-000000000001';
 const HIDDEN = '0199c0e0-0f00-7000-8000-000000000002';
 const GONE = '0199c0e0-0f00-7000-8000-000000000003';
+const BOOKABLE = '0199c0e0-0f00-7000-8000-000000000004';
+const BOOKING_TYPE = '0199c0e0-0a00-7000-8000-000000000001';
 
 async function servePackages(page: Page) {
   await page.route('**/api/v1/portal/lvp/packages/**', (route) => {
     const id = new URL(route.request().url()).pathname.split('/').pop();
+    if (id === BOOKABLE)
+      return route.fulfill({
+        json: {
+          id,
+          state: 'LIVE',
+          details: {
+            name: 'Bookable Package (fake)',
+            shortDescription: 'A bookable sample package.',
+            category: 'Business Tax',
+            packagePriceCents: 120_000,
+            savingsCents: 30_000,
+            included: [{ name: 'Business tax return' }],
+            notIncluded: [],
+            addOns: [],
+            bookingTypeId: BOOKING_TYPE,
+          },
+        },
+      });
     if (id === PACKAGE)
       return route.fulfill({
         json: {
@@ -74,10 +94,21 @@ test('SP-1: a live package’s page shows what it includes and does not, its pri
   ]);
   await expect(page.getByTestId('package-add-ons')).toContainText('Rush filing');
   await expect(page.getByTestId('package-add-ons')).toContainText('+ $75.00');
-  await expect(view.getByRole('link', { name: 'Sign In to Get Started' })).toHaveAttribute(
+  await expect(view.getByRole('link', { name: 'Ask About This Package' })).toHaveAttribute(
     'href',
-    '/lvp/sign-in',
+    new RegExp(`^/lvp/messages\\?askPackage=${PACKAGE}&packageName=`),
   );
+});
+
+test('SP-1: a priced, bookable package opens its booking flow with the package attached', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await servePackages(page);
+  await page.goto(portal(`/lvp/packages/${BOOKABLE}`));
+  const link = page.getByRole('link', { name: 'Book This Package' });
+  await expect(link).toBeVisible({ timeout: 60_000 });
+  await expect(link).toHaveAttribute('href', `/lvp/book/${BOOKING_TYPE}?package=${BOOKABLE}`);
 });
 
 test('SP-1: a package not shown online, or no package, is refused with the firm’s contact', async ({

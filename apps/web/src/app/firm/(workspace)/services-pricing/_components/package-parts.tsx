@@ -4,6 +4,8 @@ import { CheckCircle, Eye, PlusCircle, Warning } from '@phosphor-icons/react';
 import type { PackagePricing } from '@firmivra/types';
 import { Badge, Button, Checkbox, Modal } from '@firmivra/ui';
 import { useState, type ReactNode } from 'react';
+import { api } from '../../../../../lib/api';
+import { useApiQuery } from '../../../../../lib/query';
 import { IconTile, money } from './catalog-shared';
 
 export interface PreviewData {
@@ -16,6 +18,13 @@ export interface PreviewData {
   addOns: { name: string; priceCents: number; description?: string | null }[];
   /** "Allow Client to Add Optional Add-Ons": the full page lets the client tick them. */
   allowClientAddOns?: boolean;
+  /** The selected booking type is currently bookable by clients. */
+  bookable?: boolean;
+}
+
+export function usePackageBookable(bookingTypeId: string | null | undefined): boolean {
+  const types = useApiQuery(['appointment-types', 'active'], () => api.appointmentTypes.list());
+  return !!types.data?.find((type) => type.id === bookingTypeId)?.clientBookable;
 }
 
 /** The package as a client sees it: name, price, what is included and the optional add-ons. Never the internal notes. */
@@ -24,6 +33,7 @@ export function PackagePreview({ data }: { data: PreviewData }) {
     <div
       className="rounded-xl border border-divider bg-surface p-4"
       data-testid="package-client-preview"
+      id="package-client-preview"
     >
       <div className="flex items-start gap-3">
         <IconTile icon={data.icon} size="lg" />
@@ -69,7 +79,7 @@ export function PackagePreview({ data }: { data: PreviewData }) {
         </ul>
       )}
       <span className="mt-4 flex min-h-11 items-center justify-center rounded-control bg-action text-base font-medium text-on-action">
-        Get Started
+        {data.bookable ? 'Book This Package' : 'Ask About This Package'}
       </span>
     </div>
   );
@@ -161,7 +171,7 @@ function FullPage({ data }: { data: PreviewData }) {
       ) : null}
       {/* Drawn as clients see it; checkout is not part of this staff preview. */}
       <span className="flex min-h-11 items-center justify-center rounded-control bg-action text-base font-medium text-on-action">
-        Get Started
+        {data.bookable ? 'Book This Package' : 'Ask About This Package'}
       </span>
     </div>
   );
@@ -178,7 +188,7 @@ export function ViewFullPage({ data }: { data: PreviewData }) {
         onClick={() => setOpen(true)}
       >
         <Eye aria-hidden weight="fill" className="size-4" />
-        View Full Page
+        Preview as Client
       </Button>
       <Modal open={open} title="Package Preview (Client View)" onClose={() => setOpen(false)}>
         {open ? <FullPage data={data} /> : null}

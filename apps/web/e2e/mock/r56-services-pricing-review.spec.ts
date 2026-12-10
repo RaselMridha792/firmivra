@@ -90,8 +90,8 @@ test('S10: promotion errors are on their fields, with the rule, and the first is
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Promotion name').fill('Review promo');
   await dialog.getByLabel('Percent off').fill('101');
-  await dialog.getByLabel('Starts on (optional)').fill('2026-11-10');
-  await dialog.getByLabel('Ends on (optional)').fill('2026-11-01');
+  await dialog.getByLabel('Starts on (date and time, optional)').fill('2026-11-10T09:00');
+  await dialog.getByLabel('Ends on (date and time, optional)').fill('2026-11-01T09:00');
   await dialog.getByRole('button', { name: 'Save as Draft' }).click();
 
   await expect(dialog.getByTestId('promotion-errors')).toContainText(
@@ -99,11 +99,14 @@ test('S10: promotion errors are on their fields, with the rule, and the first is
   );
   await expect(dialog.getByLabel('Percent off')).toHaveAttribute('aria-invalid', 'true');
   await expect(dialog.getByText('A percentage discount is 1 to 100%.')).toBeVisible();
-  await expect(dialog.getByLabel('Ends on (optional)')).toHaveAttribute('aria-invalid', 'true');
+  await expect(dialog.getByLabel('Ends on (date and time, optional)')).toHaveAttribute(
+    'aria-invalid',
+    'true',
+  );
   await expect(dialog.getByLabel('Percent off')).toBeFocused();
 
   await dialog.getByLabel('Percent off').fill('-10');
-  await dialog.getByLabel('Ends on (optional)').fill('2026-11-20');
+  await dialog.getByLabel('Ends on (date and time, optional)').fill('2026-11-20T09:00');
   await dialog.getByRole('button', { name: 'Save as Draft' }).click();
   await expect(dialog.getByText(/Negative or zero discounts are not allowed/)).toBeVisible();
   await expect(dialog.getByTestId('promotion-errors')).toContainText('Discount.');
@@ -174,11 +177,14 @@ test('S7: Not Included is on the client full page; internal notes never are', as
   );
 });
 
-test('S8: View Full Page on the package page and in its editor; ticked add-ons add up', async ({
+test('S8: Preview as Client on the package page and in its editor; ticked add-ons add up', async ({
   page,
 }) => {
   await page.goto(app(firstPackage));
-  await page.getByTestId('detail-preview').getByRole('button', { name: 'View Full Page' }).click();
+  await page
+    .getByTestId('detail-preview')
+    .getByRole('button', { name: 'Preview as Client' })
+    .click();
   const full = page.getByRole('dialog').getByTestId('package-full-preview');
   await expect(full).toContainText('Small Business Tax Bundle');
   await expect(full).not.toContainText('Targeted for new business clients.');
@@ -192,7 +198,7 @@ test('S8: View Full Page on the package page and in its editor; ticked add-ons a
   await page.goto(app(`${firstPackage}/edit`));
   const preview = page.getByTestId('builder-preview');
   await expect(preview).toContainText('Small Business Tax Bundle', { timeout: 60_000 });
-  await preview.getByRole('button', { name: 'View Full Page' }).click();
+  await preview.getByRole('button', { name: 'Preview as Client' }).click();
   await expect(page.getByRole('dialog').getByTestId('package-full-preview')).toContainText(
     'Small Business Tax Bundle',
   );

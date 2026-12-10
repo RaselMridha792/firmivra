@@ -13,6 +13,7 @@ import {
   Copy,
   Cube,
   DotsThreeVertical,
+  DownloadSimple,
   Eye,
   FileText,
   FolderOpen,
@@ -48,9 +49,12 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { pageOf, readListQuery, writeListQuery } from '../../../../../lib/list-query';
 import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
+import { useFirm } from '../../../../../components/firm-context';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 import {
   CATALOG_ERRORS,
+  exportServicesCsv,
   recurringPrice,
   rowActivationGap,
   STATUS_LABEL,
@@ -211,14 +215,6 @@ function priceLabel(row: CatalogServiceRow) {
   }
 }
 
-function updatedDate(value: string) {
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(new Date(value));
-}
-
 function ServiceMetrics({
   summary,
 }: {
@@ -309,6 +305,10 @@ function ServiceUsageDialog({
                 <dd className="font-semibold">{data.appointmentTypes}</dd>
               </div>
               <div>
+                <dt className="text-muted">Upcoming appointments</dt>
+                <dd className="font-semibold">{data.appointments}</dd>
+              </div>
+              <div>
                 <dt className="text-muted">Automations</dt>
                 <dd className="font-semibold">{data.automations}</dd>
               </div>
@@ -330,6 +330,8 @@ const SORTS: SortKey[] = ['name', 'category', 'price', 'status', 'updated'];
 const isSort = (value: string): value is SortKey => (SORTS as string[]).includes(value);
 
 export function ServicesPricingScreen() {
+  const timeZone = useFirmZone();
+  const { role } = useFirm();
   const router = useRouter();
   const open = useOriginNavigate();
   const params = useSearchParams();
@@ -367,6 +369,7 @@ export function ServicesPricingScreen() {
     action: ServiceChange;
   } | null>(null);
   const [notice, setNotice] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   const summary = useApiQuery([...CATALOG_KEY, 'summary'], () => api.servicesPricing.summary());
   const categories = useApiQuery([...CATALOG_KEY, 'categories'], () =>
@@ -460,7 +463,7 @@ export function ServicesPricingScreen() {
       cell: (row) => (
         <div className="whitespace-nowrap">
           <time className="text-sm" dateTime={row.updatedAt}>
-            {updatedDate(row.updatedAt)}
+            {zonedWhen(row.updatedAt, timeZone)}
           </time>
           <p className="mt-0.5 text-xs text-muted">by {row.updatedBy || 'Team Member'}</p>
         </div>
@@ -566,7 +569,16 @@ export function ServicesPricingScreen() {
               danger: true,
             },
           ]),
-      { label: 'Delete', icon: Trash, onSelect: () => setDeleteTarget(row), danger: true },
+      {
+        label: 'Delete',
+        icon: Trash,
+        disabled:
+          row.deletable === false
+            ? 'This service has been used before. Deactivate it instead.'
+            : undefined,
+        onSelect: () => setDeleteTarget(row),
+        danger: true,
+      },
     ];
 
     return (
@@ -683,6 +695,28 @@ export function ServicesPricingScreen() {
               ]}
               className="min-h-10 text-sm sm:w-48"
             />
+            {role === 'OWNER' ? (
+              <Button
+                variant="outline"
+                disabled={exporting}
+                onClick={() => {
+                  setExporting(true);
+                  void exportServicesCsv({
+                    status: view,
+                    search: search || undefined,
+                    categoryId: categoryId || undefined,
+                    sort: sort.id as SortKey,
+                    direction: sort.descending ? 'desc' : 'asc',
+                  })
+                    .then(() => setNotice('Filtered services exported to CSV.'))
+                    .catch((error: unknown) => setNotice(errorMessage(error, CATALOG_ERRORS)))
+                    .finally(() => setExporting(false));
+                }}
+              >
+                <DownloadSimple aria-hidden weight="bold" className="size-4" />
+                {exporting ? 'Exporting…' : 'Export CSV'}
+              </Button>
+            ) : null}
           </div>
         </div>
 
@@ -848,7 +882,7 @@ export function ServicesPricingScreen() {
             </Button>
             <Button
               className="bg-danger text-on-action hover:bg-danger"
-              disabled={remove.isPending}
+              disabled={remove.isPending || deleteTarget?.deletable === false}
               onClick={() => {
                 if (!deleteTarget) return;
                 remove.mutate(deleteTarget.id, {
@@ -868,6 +902,11 @@ export function ServicesPricingScreen() {
           Delete <span className="font-semibold">{deleteTarget?.name}</span>? This action cannot be
           undone.
         </p>
+        {deleteTarget?.deletable === false ? (
+          <p className="mt-3 text-sm text-danger">
+            This service has been used before. Deactivate it instead.
+          </p>
+        ) : null}
       </Modal>
     </div>
   );

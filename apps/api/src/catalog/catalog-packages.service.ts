@@ -10,6 +10,7 @@ import type {
   PublicPackage,
   ServicePackage,
   ServicePackageRow,
+  ServicePackageUsage,
   UpdateServicePackageRequest,
 } from '@firmivra/types';
 import { publicButtonCode, publicItemUrl } from '@firmivra/types';
@@ -38,6 +39,9 @@ import {
 type CreateBody = z.output<typeof CreateServicePackageRequest>;
 type UpdateBody = z.output<typeof UpdateServicePackageRequest>;
 type PackageStatusFilter = NonNullable<CatalogPackagesQuery['status']>;
+
+const jsonObject = (value: Prisma.JsonValue | null | undefined): Prisma.JsonObject | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 
 /** Which packages a status shows (S4); `live` is every package not archived. */
 const PACKAGE_WHERE: Record<PackageStatusFilter | 'live', Prisma.ServicePackageWhereInput> = {
@@ -194,6 +198,62 @@ export class CatalogPackagesService {
     });
     if (!p) throw errors.notFound();
     return toServicePackage(p);
+  }
+
+  /** Upcoming bookings and direct automation references for the package change confirmation. */
+  async usage(businessId: string, id: string): Promise<ServicePackageUsage> {
+    const db = this.tenantPrisma.db;
+    const p = await db.servicePackage.findFirst({
+      where: { businessId, id },
+      select: {
+        appointmentTypeId: true,
+        appointmentType: { select: { name: true } },
+        items: { select: { service: { select: { id: true, name: true } } } },
+      },
+    });
+    if (!p) throw errors.notFound();
+    const appointmentWhere = p.appointmentTypeId
+      ? {
+          businessId,
+          typeId: p.appointmentTypeId,
+          status: 'SCHEDULED' as const,
+          startsAt: { gte: new Date() },
+        }
+      : null;
+    const [upcomingAppointments, appointmentRows, rules] = await Promise.all([
+      appointmentWhere ? db.appointment.count({ where: appointmentWhere }) : Promise.resolve(0),
+      appointmentWhere
+        ? db.appointment.findMany({
+            where: appointmentWhere,
+            select: { id: true, startsAt: true },
+            orderBy: { startsAt: 'asc' },
+            take: 20,
+          })
+        : Promise.resolve([]),
+      db.automationRule.findMany({
+        where: { businessId, archivedAt: null },
+        select: { name: true, currentVersion: { select: { actions: true } } },
+      }),
+    ]);
+    const affectedAutomations = rules.filter((rule) => {
+      const actions = rule.currentVersion?.actions;
+      return (
+        Array.isArray(actions) &&
+        actions.some((action) => jsonObject(jsonObject(action)?.config)?.packageId === id)
+      );
+    });
+    const automations = affectedAutomations.length;
+    return {
+      services: p.items.map((item) => item.service),
+      bookingTypeName: p.appointmentType?.name ?? null,
+      upcomingAppointments,
+      automations,
+      appointmentTimes: appointmentRows.map((appointment) => ({
+        id: appointment.id,
+        startsAt: iso(appointment.startsAt),
+      })),
+      automationNames: affectedAutomations.map((rule) => rule.name),
+    };
   }
 
   /**

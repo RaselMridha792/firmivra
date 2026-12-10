@@ -1,4 +1,10 @@
-import type { BillingFrequency, CatalogStatus, PricingType } from '@firmivra/types';
+import type {
+  BillingFrequency,
+  CatalogServiceRow,
+  CatalogServicesQuery,
+  CatalogStatus,
+  PricingType,
+} from '@firmivra/types';
 import {
   BookOpen,
   Briefcase,
@@ -15,6 +21,7 @@ import {
   type Icon,
 } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
+import { api } from '../../../../../lib/api';
 
 export const CATALOG_KEY = ['services-pricing'] as const;
 
@@ -84,7 +91,7 @@ export const PRICING_LABEL: Record<PricingType, string> = {
 
 /**
  * Services & Pricing Review Two R4: one wording for a recurring price everywhere (list, editors,
- * previews): "$100.00 / month".
+ * previews): "$100.00 per month".
  */
 export const PER_CADENCE: Record<BillingFrequency, string> = {
   ONE_TIME: 'one time',
@@ -96,7 +103,48 @@ export const PER_CADENCE: Record<BillingFrequency, string> = {
   ANNUAL: 'year',
 };
 export const recurringPrice = (amount: string, frequency: BillingFrequency | null | undefined) =>
-  `${amount} / ${PER_CADENCE[frequency ?? 'MONTHLY']}`;
+  `${amount} per ${PER_CADENCE[frequency ?? 'MONTHLY']}`;
+
+type ServiceExportFilters = Pick<
+  CatalogServicesQuery,
+  'status' | 'search' | 'categoryId' | 'pricingType' | 'sort' | 'direction'
+>;
+
+/** Download every row that matches the current catalog filters, not only the visible page. */
+export async function exportServicesCsv(filters: ServiceExportFilters): Promise<void> {
+  const rows: CatalogServiceRow[] = [];
+  let page = 1;
+  while (true) {
+    const result = await api.servicesPricing.services({ ...filters, page, pageSize: 100 });
+    if (!result.items.length) break;
+    rows.push(...result.items);
+    if (rows.length >= result.total) break;
+    page += 1;
+  }
+
+  const cell = (value: string) => {
+    const safe = /^[=+@\-\t\r]/.test(value) ? `'${value}` : value;
+    return `"${safe.replaceAll('"', '""')}"`;
+  };
+  const lines = [
+    ['Name', 'Category', 'Price', 'Pricing Type', 'Billing Frequency', 'Status'],
+    ...rows.map((row) => [
+      row.name,
+      row.category?.name ?? '',
+      row.price.type === 'CUSTOM_QUOTE' ? 'Quote required' : money(row.price.amountCents),
+      PRICING_LABEL[row.price.type],
+      row.price.type === 'RECURRING' && row.price.frequency ? PER_CADENCE[row.price.frequency] : '',
+      STATUS_LABEL[row.status],
+    ]),
+  ];
+  const csv = lines.map((line) => line.map(cell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'services.csv';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
 
 export const tone = (value: string | null | undefined) =>
   (['info', 'purple', 'success', 'warning', 'danger', 'neutral'] as const).find(

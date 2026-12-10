@@ -74,6 +74,7 @@ export function PackageDetailScreen({ id }: { id: string }) {
       .filter((a) => a.offered)
       .map((a) => ({ name: a.name, priceCents: a.priceCents, description: a.description })),
     allowClientAddOns: p?.allowClientAddOns ?? false,
+    bookable: !!p?.bookingType?.bookable && p?.packagePriceCents !== null,
   };
   const btn =
     'inline-flex min-h-10 items-center gap-2 rounded-control border border-border bg-surface px-4 text-sm font-medium text-text hover:bg-canvas disabled:opacity-50';
@@ -83,6 +84,7 @@ export function PackageDetailScreen({ id }: { id: string }) {
       {asking && p ? (
         <PackageChangeConfirm
           name={p.name}
+          packageId={p.id}
           action="deactivate"
           pending={deactivate.isPending}
           onCancel={() => setAsking(false)}
