@@ -368,11 +368,37 @@ function payrollRequestFixture(f: Readonly<Fixtures>): {
   return { document, request };
 }
 
+/**
+ * Bookkeeping Review 3 (firm document preview): a statement on the first bookkeeping client's
+ * engagement (the bookkeeping mock's ids), so its Overview lists a recent document whose View
+ * opens the preview. Kept out of documentFixtures(), as the payroll file is.
+ */
+function bookkeepingDocumentFixture(f: Readonly<Fixtures>): FirmDocument {
+  return {
+    ...structuredClone(f.documents[0]!),
+    id: docId(91),
+    clientId: '0199c0f0-b050-7000-8000-000000000001',
+    service: { id: '0199c0f0-b400-7000-8000-000000000001', title: 'Bookkeeping' },
+    category: null,
+    requestId: null,
+    direction: 'CLIENT_TO_FIRM',
+    fileName: 'Fake_Bank_Statement_November.pdf',
+    taxYear: null,
+    scanStatus: 'CLEAN',
+    uploadedBy: { name: 'Mock client', byClient: true },
+    createdAt: at(5),
+  };
+}
+
 /** In-memory state shared by one mock client: documents, requests and pending uploads. */
 function store() {
   const f = documentFixtures();
   const payroll = payrollRequestFixture(f);
-  let documents = [...structuredClone(f.documents), payroll.document];
+  let documents = [
+    ...structuredClone(f.documents),
+    payroll.document,
+    bookkeepingDocumentFixture(f),
+  ];
   let requests = [...structuredClone(f.requests), payroll.request];
   const categories = structuredClone(f.categories);
   const pending = new Map<string, { clientId: string; body: Record<string, unknown> }>();

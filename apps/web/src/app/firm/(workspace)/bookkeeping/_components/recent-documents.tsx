@@ -100,8 +100,10 @@ function Preview({ doc, onDownload }: { doc: FirmDocument; onDownload: () => voi
       </p>
     );
   return (
-    <div className="h-[60vh] min-h-0" data-testid="document-preview">
-      <DocumentViewer doc={lib.data} onDownload={onDownload} />
+    // Bookkeeping Review 3: the viewer fills this box, so the file details below never sit on
+    // the canvas or its toolbar, on a short screen too.
+    <div className="h-[60vh] min-h-72" data-testid="document-preview">
+      <DocumentViewer doc={lib.data} onDownload={onDownload} fill />
     </div>
   );
 }
