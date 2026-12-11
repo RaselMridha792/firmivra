@@ -41,6 +41,9 @@ const MESSAGES: Record<string, string> = {
   BAD_REQUEST: 'Something in this request is not right. Check it and try again.',
   UNPROCESSABLE: "This can't be done right now. Check the details and try again.",
   CONFLICT: 'This was changed somewhere else. Reload and try again.',
+  // R03: a form still called "Untitled Intake Form"
+  FORM_UNTITLED:
+    'Give this form its own name first. Clients never see a form called "Untitled Intake Form".',
   // Limits and failures
   RATE_LIMITED: 'Too many attempts. Wait a few minutes and try again.',
   ORIGIN_NOT_ALLOWED: 'Something went wrong. Reload the page and try again.',

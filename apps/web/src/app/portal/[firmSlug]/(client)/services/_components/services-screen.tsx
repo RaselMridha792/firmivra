@@ -30,8 +30,9 @@ import {
   usePay,
 } from '../../(tabs)/invoices/_components/invoice-parts';
 import { ServiceCard } from './service-card';
+import { type ServiceGroup, serviceGroupOf, servicesUnderWay } from './service-groups';
 
-type Group = 'active' | 'recurring' | 'completed' | 'cancelled';
+type Group = ServiceGroup;
 const GROUPS: [Group, string, string][] = [
   ['active', 'Active Services', 'No active services right now.'],
   ['recurring', 'Recurring', 'No recurring services.'],
@@ -43,14 +44,7 @@ const QUICK_LINKS = [
   { label: 'Schedule an Appointment', path: 'appointments', icon: CalendarDays },
   { label: 'View Invoices & Payments', path: 'invoices', icon: Receipt },
 ];
-const groupOf = (s: MyService): Group =>
-  s.status === 'COMPLETED'
-    ? 'completed'
-    : s.status === 'CANCELLED'
-      ? 'cancelled'
-      : s.recurring
-        ? 'recurring'
-        : 'active';
+const groupOf = serviceGroupOf;
 const serviceActivityDate = (s: MyService) => s.cancelledAt ?? s.cancelRequestedAt ?? '';
 const dateLabel = (value: string) => {
   const options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' };
@@ -137,9 +131,7 @@ export function ServicesScreen() {
       </header>
       <PageState query={services}>
         {(items) => {
-          const milestones = items.filter(
-            (s) => s.stage && s.status !== 'COMPLETED' && s.status !== 'CANCELLED',
-          );
+          const milestones = servicesUnderWay(items);
 
           return (
             <div className="grid gap-5">

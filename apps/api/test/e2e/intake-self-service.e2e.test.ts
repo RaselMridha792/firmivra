@@ -334,3 +334,43 @@ describe('forms published in the client portal (ACCESS-02 part B)', () => {
     expect(file).toMatchObject({ slot: 'incomeDocuments', fileName: 'income-synthetic.pdf' });
   });
 });
+
+describe('R03: a client never sees "Untitled Intake Form"', () => {
+  it('a portal form still named by the placeholder shows its built-in title everywhere', async () => {
+    const ANNUAL = INTAKE_FORMS.ANNUAL_TAX!;
+    const templateId = await inFirmA(async (tx) => {
+      const A = { businessId: ids.firmA! };
+      const service = await tx.service.create({
+        data: { ...A, kind: 'ANNUAL_TAX', name: `Annual ${run}`, status: 'ACTIVE' },
+      });
+      const t = await tx.intakeTemplate.create({
+        data: { ...A, serviceId: service.id, portalPublished: true },
+      });
+      // Published before the builder refused the placeholder (as on dev).
+      await tx.intakeForm.create({
+        data: {
+          ...A,
+          serviceId: service.id,
+          templateId: t.id,
+          version: 1,
+          title: 'Untitled Intake Form',
+          definition: { ...ANNUAL, title: 'Untitled Intake Form' } as object,
+          status: 'PUBLISHED',
+          publishedAt: new Date(),
+        },
+      });
+      return t.id;
+    });
+    const card = (await forms(people.one)).find((f) => f.templateId === templateId)!;
+    expect(card.title).toBe(ANNUAL.title);
+    const started = MyIntake.parse(
+      ok(await portal('post', `/intake-forms/${templateId}/start`, people.one)),
+    );
+    expect([started.title, started.definition.title]).toEqual([ANNUAL.title, ANNUAL.title]);
+    const listed = (
+      ok(await portal('get', '/intakes', people.one)) as { items: { id: string; title: string }[] }
+    ).items.find((i) => i.id === started.id)!;
+    expect(listed.title).toBe(ANNUAL.title);
+    expect(JSON.stringify([card, started, listed])).not.toMatch(/untitled/i);
+  });
+});

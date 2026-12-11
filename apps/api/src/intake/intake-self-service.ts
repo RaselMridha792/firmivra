@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import {
+  clientFormTitle,
   INTAKE_LINK_ERRORS,
   IntakeFormKey,
   type IntakeStatus,
@@ -102,7 +103,7 @@ export class IntakeSelfService {
         return [
           PortalIntakeForm.parse({
             templateId: t.id,
-            title: live.title,
+            title: clientFormTitle(live.title, form.data),
             form: form.data,
             serviceName: t.service.name,
             intakeId: open.find((i) => i.form.templateId === t.id)?.id ?? null,
