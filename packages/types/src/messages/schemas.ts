@@ -193,12 +193,29 @@ export const CreateMessageThreadRequest = z.strictObject({
 });
 export type CreateMessageThreadRequest = z.input<typeof CreateMessageThreadRequest>;
 
-/** POST /portal/{slug}/me/messages/{id}/messages: the client's reply. */
-export const SendMessageRequest = z.strictObject({ body: MessageBody });
-export type SendMessageRequest = z.input<typeof SendMessageRequest>;
-
 /** The most files one reply carries (MSG-F12). */
 export const MESSAGE_ATTACHMENTS_MAX = 10;
+
+/**
+ * Files on a message: ids of the thread client's documents, each once (MSG-F12; R11 on the
+ * client's side too).
+ */
+export const MessageDocumentIds = z
+  .array(z.uuid())
+  .max(MESSAGE_ATTACHMENTS_MAX, `Attach up to ${MESSAGE_ATTACHMENTS_MAX} files`)
+  .refine((ids) => new Set(ids.map((i) => i.toLowerCase())).size === ids.length, {
+    message: 'Attach each file once',
+  });
+
+/**
+ * POST /portal/{slug}/me/messages/{id}/messages: the client's reply. R11: with up to 10 secure
+ * attachments: documents the client can see in My Documents (their own uploads, or shared).
+ */
+export const SendMessageRequest = z.strictObject({
+  body: MessageBody,
+  documentIds: MessageDocumentIds.optional(),
+});
+export type SendMessageRequest = z.input<typeof SendMessageRequest>;
 
 /**
  * POST /business/message-threads/{id}/messages: the firm's reply, with up to 10 of the thread
@@ -221,13 +238,7 @@ export const SendFirmMessageRequest = z
   .strictObject({
     /** M22: may be left out when files are attached (the message then says what was sent). */
     body: MessageBody.optional(),
-    documentIds: z
-      .array(z.uuid())
-      .max(MESSAGE_ATTACHMENTS_MAX, `Attach up to ${MESSAGE_ATTACHMENTS_MAX} files`)
-      .refine((ids) => new Set(ids.map((i) => i.toLowerCase())).size === ids.length, {
-        message: 'Attach each file once',
-      })
-      .optional(),
+    documentIds: MessageDocumentIds.optional(),
     /** Tax Returns Review 2 (Messaging): this send's email choices (see MessageDelivery). */
     delivery: MessageDelivery.optional(),
   })
@@ -444,10 +455,11 @@ export const MyMessageThreadList = z.object({
 });
 export type MyMessageThreadList = z.infer<typeof MyMessageThreadList>;
 
-/** POST /portal/{slug}/me/messages: "Send a Message" to the firm. */
+/** POST /portal/{slug}/me/messages: "Send a Message" to the firm (R11: with secure files too). */
 export const CreateMyMessageThreadRequest = z.strictObject({
   subject: Subject,
   body: MessageBody,
+  documentIds: MessageDocumentIds.optional(),
 });
 export type CreateMyMessageThreadRequest = z.input<typeof CreateMyMessageThreadRequest>;
 

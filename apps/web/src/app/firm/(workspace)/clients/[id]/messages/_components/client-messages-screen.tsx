@@ -15,6 +15,8 @@ import { NotesCard } from './notes-card';
 import { NewThreadDialog, ThreadDialog } from './thread-dialogs';
 import { when } from './parts';
 
+const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** F10: one client's messages and internal notes, styled after Messages and notes.png. */
 export function ClientMessagesScreen() {
   const { id } = useParams<{ id: string }>();
@@ -24,7 +26,9 @@ export function ClientMessagesScreen() {
   const [typed, setTyped] = useState('');
   const [search, setSearch] = useState('');
   const [cursors, setCursors] = useState<string[]>([]);
-  const [open, setOpen] = useState<string | null>(null);
+  // R11: a notice email's ?thread= opens that thread.
+  const linked = useSearchParams().get('thread') ?? '';
+  const [open, setOpen] = useState<string | null>(THREAD_ID.test(linked) ? linked : null);
   const [composing, setComposing] = useState(false);
   // Clients Review 2 (§23): Internal Notes can be hidden to give Messages the width.
   const [notesOpen, setNotesOpen] = useState(true);

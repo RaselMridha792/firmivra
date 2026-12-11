@@ -8,7 +8,7 @@ import {
 } from '@firmivra/types';
 import { Button, Input, Modal } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { MessageFiles } from '../../../../../../../components/message-files';
 import { PageState } from '../../../../../../../components/page-state';
@@ -16,7 +16,10 @@ import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
+import { ATTACH_ERRORS, AttachFiles } from './attach-files';
+import { draftKey, draftStore, type MessageDraft, readDraft } from './message-draft';
 import { fromLabel, textareaClass, when } from './message-parts';
+import { useMessageDraft } from './use-message-draft';
 
 /** One thread: its messages, oldest first. Opening it marks the firm's messages read. */
 export function ThreadDialog({
@@ -124,10 +127,17 @@ function Messages({ thread, slug }: { thread: MyMessageThreadDetail; slug: strin
   );
 }
 
+/** R11: the reply is kept until it is sent (closing the conversation or a failed send loses nothing). */
 function ReplyForm({ slug, threadId }: { slug: string; threadId: string }) {
+  const [kept] = useState(() => readDraft(draftStore(), draftKey(slug, threadId)));
   const form = useForm<SendMessageRequest>({
     resolver: zodResolver(SendMessageRequest),
-    defaultValues: { body: '' },
+    defaultValues: { body: kept?.body ?? '' },
+  });
+  const [files, setFiles] = useState<MessageDraft['files']>(kept?.files ?? []);
+  const draft = useMessageDraft(draftKey(slug, threadId), {
+    body: form.watch('body') ?? '',
+    files,
   });
   const reply = useApiMutation(
     (body: SendMessageRequest) => api.myMessages(slug).reply(threadId, body),
@@ -138,19 +148,35 @@ function ReplyForm({ slug, threadId }: { slug: string; threadId: string }) {
       noValidate
       className="grid gap-2"
       onSubmit={form.handleSubmit((body) =>
-        reply.mutate(body, { onSuccess: () => form.reset({ body: '' }) }),
+        reply.mutate(
+          { body: body.body, ...(files.length ? { documentIds: files.map((f) => f.id) } : {}) },
+          {
+            onSuccess: () => {
+              draft.clear();
+              setFiles([]);
+              form.reset({ body: '' });
+            },
+          },
+        ),
       )}
     >
       <label className="grid gap-1 text-sm font-medium text-text">
         Reply
         <textarea rows={3} className={textareaClass} {...form.register('body')} />
       </label>
+      {draft.restored ? (
+        <p role="status" className="text-xs text-muted">
+          Your unsent reply was kept. Send it when you&apos;re ready.
+        </p>
+      ) : null}
       {form.formState.errors.body ? (
         <p className="text-sm text-danger">{form.formState.errors.body.message}</p>
       ) : null}
+      <AttachFiles slug={slug} files={files} onChange={setFiles} disabled={reply.isPending} />
       {reply.isError ? (
         <p role="alert" className="text-sm text-danger">
-          {errorMessage(reply.error, MESSAGE_ERRORS)}
+          {errorMessage(reply.error, { ...ATTACH_ERRORS, ...MESSAGE_ERRORS })} Your reply is still
+          here.
         </p>
       ) : null}
       <Button
@@ -183,61 +209,102 @@ export function NewMessageDialog({
   draft?: CreateMyMessageThreadRequest;
   title?: string;
 }) {
+  return (
+    <Modal open={open} title={title} onClose={onClose}>
+      {/* Made each time it opens, so a filled draft or a kept one starts the form afresh. */}
+      {open ? (
+        <NewMessageForm
+          slug={slug}
+          onClose={onClose}
+          onSent={onSent}
+          {...(draft ? { draft } : {})}
+        />
+      ) : null}
+    </Modal>
+  );
+}
+
+/** R11: a new message is kept until it is sent; one the screen fills (draft) is not. */
+function NewMessageForm({
+  slug,
+  onClose,
+  onSent,
+  draft,
+}: {
+  slug: string;
+  onClose: () => void;
+  onSent: (threadId: string) => void;
+  draft?: CreateMyMessageThreadRequest;
+}) {
+  const key = draft ? null : draftKey(slug, null);
+  const [saved] = useState(() => (key ? readDraft(draftStore(), key) : null));
   const form = useForm<CreateMyMessageThreadRequest>({
     resolver: zodResolver(CreateMyMessageThreadRequest),
-    defaultValues: draft ?? { subject: '', body: '' },
+    defaultValues: draft ?? { subject: saved?.subject ?? '', body: saved?.body ?? '' },
   });
-  const { reset } = form;
-  useEffect(() => {
-    if (open && draft) reset(draft);
-  }, [open, draft, reset]);
+  const [files, setFiles] = useState<MessageDraft['files']>(saved?.files ?? []);
+  const kept = useMessageDraft(key, {
+    subject: form.watch('subject') ?? '',
+    body: form.watch('body') ?? '',
+    files,
+  });
   const create = useApiMutation(
     (body: CreateMyMessageThreadRequest) => api.myMessages(slug).create(body),
     { invalidate: ['my-messages', slug] },
   );
   const errors = form.formState.errors;
   return (
-    <Modal open={open} title={title} onClose={onClose}>
-      <form
-        noValidate
-        className="grid max-w-modal gap-4"
-        onSubmit={form.handleSubmit((body) =>
-          create.mutate(body, {
+    <form
+      noValidate
+      className="grid max-w-modal gap-4"
+      onSubmit={form.handleSubmit((body) =>
+        create.mutate(
+          { ...body, ...(files.length ? { documentIds: files.map((f) => f.id) } : {}) },
+          {
             onSuccess: (t) => {
-              form.reset();
+              kept.clear();
+              setFiles([]);
+              form.reset({ subject: '', body: '' });
               onSent(t.id);
             },
-          }),
-        )}
-      >
-        <Input label="Subject" error={errors.subject?.message} {...form.register('subject')} />
-        <label className="grid gap-1 text-sm font-medium text-text">
-          Message
-          <textarea rows={6} className={textareaClass} {...form.register('body')} />
-        </label>
-        {errors.body ? <p className="text-sm text-danger">{errors.body.message}</p> : null}
-        {create.isError ? (
-          <p role="alert" className="text-sm text-danger">
-            {errorMessage(create.error, MESSAGE_ERRORS)}
-          </p>
-        ) : null}
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="submit"
-            className="bg-firm-button! text-on-firm-button! hover:bg-firm-button-hover! focus-visible:outline-firm-primary enabled:cursor-pointer"
-            disabled={create.isPending}
-          >
-            Send Message
-          </Button>
-          <Button
-            variant="secondary"
-            className="border-folder-border! text-firm-text! hover:bg-folder-surface! enabled:cursor-pointer"
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
-        </div>
-      </form>
-    </Modal>
+          },
+        ),
+      )}
+    >
+      <Input label="Subject" error={errors.subject?.message} {...form.register('subject')} />
+      <label className="grid gap-1 text-sm font-medium text-text">
+        Message
+        <textarea rows={6} className={textareaClass} {...form.register('body')} />
+      </label>
+      {errors.body ? <p className="text-sm text-danger">{errors.body.message}</p> : null}
+      {kept.restored ? (
+        <p role="status" className="text-xs text-muted">
+          Your unsent message was kept. Send it when you&apos;re ready.
+        </p>
+      ) : null}
+      <AttachFiles slug={slug} files={files} onChange={setFiles} disabled={create.isPending} />
+      {create.isError ? (
+        <p role="alert" className="text-sm text-danger">
+          {errorMessage(create.error, { ...ATTACH_ERRORS, ...MESSAGE_ERRORS })} Your message is
+          still here.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="submit"
+          className="bg-firm-button! text-on-firm-button! hover:bg-firm-button-hover! focus-visible:outline-firm-primary enabled:cursor-pointer"
+          disabled={create.isPending}
+        >
+          Send Message
+        </Button>
+        <Button
+          variant="secondary"
+          className="border-folder-border! text-firm-text! hover:bg-folder-surface! enabled:cursor-pointer"
+          onClick={onClose}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
   );
 }

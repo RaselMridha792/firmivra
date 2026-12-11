@@ -1517,7 +1517,11 @@ export class OutboundMessagesService {
             businessId,
             data: {
               name: p.name,
-              link: linkOn(this.env.PORTAL_BASE_URL, `/${encodeURIComponent(slug)}/messages`),
+              // R11: the exact thread, not the Messages list.
+              link: linkOn(
+                this.env.PORTAL_BASE_URL,
+                `/${encodeURIComponent(slug)}/messages?thread=${encodeURIComponent(thread.id)}`,
+              ),
             },
           });
         } catch (error) {

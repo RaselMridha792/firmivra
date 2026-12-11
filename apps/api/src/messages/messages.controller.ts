@@ -341,7 +341,13 @@ export class MyMessagesController {
     @Param('id', idPipe) id: string,
     @Body(sendPipe) body: z.output<typeof SendMessageRequest>,
   ): Promise<MyMessage> {
-    return this.messages.myReply(tenant.businessId, accountOf(tenant), id, body.body);
+    return this.messages.myReply(
+      tenant.businessId,
+      accountOf(tenant),
+      id,
+      body.body,
+      body.documentIds ?? [],
+    );
   }
 
   @Post(':id/read')

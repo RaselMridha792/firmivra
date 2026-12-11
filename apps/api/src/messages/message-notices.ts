@@ -141,7 +141,9 @@ export class MessageNotices {
       });
       if (!business) return;
       const slug = encodeURIComponent(business.slug);
-      link = linkOn(this.env.PORTAL_BASE_URL, `/${slug}/messages`);
+      // R11: the email opens the exact thread, as the bell notice does.
+      const thread = encodeURIComponent(m.threadId);
+      link = linkOn(this.env.PORTAL_BASE_URL, `/${slug}/messages?thread=${thread}`);
       const logins = await db.clientAccount.findMany({
         where: { businessId: m.businessId, clientId, portalRole: 'PRIMARY', status: 'ACTIVE' },
         select: { id: true, email: true, user: { select: { name: true } } },
@@ -150,7 +152,10 @@ export class MessageNotices {
         recipients.push({ to: l.email, name: l.user.name, recipient: { clientAccountId: l.id } });
       }
     } else {
-      link = linkOn(this.env.APP_BASE_URL, `/clients/${clientId}/messages`);
+      link = linkOn(
+        this.env.APP_BASE_URL,
+        `/clients/${clientId}/messages?thread=${encodeURIComponent(m.threadId)}`,
+      );
       const assigned = client.assignedUserId;
       const members = await db.membership.findMany({
         where: {
