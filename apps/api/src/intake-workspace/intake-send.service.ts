@@ -924,6 +924,8 @@ export class IntakeSendService {
           : await this.assigneeFor(tx, businessId, body.assignedUserId, [], to);
       // A9: a draft keeps an appointment only of its client, as sending checks.
       if (body.appointmentId) await this.appointmentOf(tx, businessId, to, body.appointmentId);
+      // Tax Returns Review 3 Missing 05: and a tax return only of its client, as sending checks.
+      if (body.taxReturnId) await this.returnOf(tx, businessId, to, body.taxReturnId);
       const dueOn =
         body.dueOn === undefined ? (prior['dueOn'] as string | null | undefined) : body.dueOn;
       const timeZone = await firmTimeZone(tx, businessId);

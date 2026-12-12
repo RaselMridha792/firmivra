@@ -77,6 +77,8 @@ const sendIds = {
   assignedUserId: 'adminUser',
   // A9: the client's appointment the form is for.
   appointmentId: 'appointment',
+  // Tax Returns Review 3 Missing 05: the client's tax return the form is for.
+  taxReturnId: 'taxReturn',
 };
 const sendFields = {
   recipient: { kind: 'CLIENT', id: PLACEHOLDER },
@@ -84,6 +86,7 @@ const sendFields = {
   engagementId: PLACEHOLDER,
   assignedUserId: PLACEHOLDER,
   appointmentId: PLACEHOLDER,
+  taxReturnId: PLACEHOLDER,
   channel: 'PORTAL',
   subject: 'Fake subject',
   message: 'Fake message',
