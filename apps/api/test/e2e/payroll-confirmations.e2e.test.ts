@@ -419,4 +419,40 @@ describe('Flow-N3: the client confirms each pay period', () => {
       );
     }
   });
+
+  it('a removed payroll asks no more: its periods leave the portal and cannot be answered', async () => {
+    // A run of its own on the same payroll (the others are answered by now).
+    const later = await inFirm('a', async (tx) => {
+      const r = await tx.payrollRun.findFirstOrThrow({ where: { id: runs.working } });
+      return (
+        await tx.payrollRun.create({
+          data: {
+            businessId: r.businessId,
+            payrollClientId: r.payrollClientId,
+            periodStart: new Date('2035-01-01T00:00:00.000Z'),
+            periodEnd: new Date('2035-01-15T00:00:00.000Z'),
+            payDate: new Date('2035-01-19T00:00:00.000Z'),
+            frequency: 'SEMI_MONTHLY',
+            status: 'IN_PROGRESS',
+          },
+        })
+      ).id;
+    });
+    const open = await asked(later);
+    expect((await mine(clientA)).map((c) => c.id)).toContain(open.id);
+    await inFirm('a', (tx) =>
+      tx.payrollClient.updateMany({
+        where: { businessId: firms.a.id, runs: { some: { id: later } } },
+        data: { status: 'ARCHIVED', archivedAt: new Date() },
+      }),
+    );
+    expect((await mine(clientA)).map((c) => c.id)).not.toContain(open.id);
+    expectError(
+      await portal('post', `/${open.id}`, clientA, { answer: 'NO_CHANGES' }),
+      404,
+      'NOT_FOUND',
+    );
+    // The firm still reads it on the run, Awaiting.
+    expect((await seen(later))?.status).toBe('AWAITING');
+  });
 });
