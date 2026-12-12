@@ -1219,12 +1219,12 @@ model Membership {
   agreementFiles             FirmAgreementFile[]
   agreementVersions          FirmAgreementVersion[]
   taskCollaborations         TaskAssignee[]
-  acknowledgementsReceived TaskAcknowledgement[] @relation("TaskAcknowledgementAssignee")
-  acknowledgementsRecorded TaskAcknowledgement[] @relation("TaskAcknowledgementRecorder")
-  taskCommentsAuthored     TaskComment[]         @relation("TaskCommentAuthor")
-  checklistAssigned        TaskChecklistItem[]
-  taskTemplates            TaskTemplate[]
-  taskSeries               TaskSeries[]
+  acknowledgementsReceived   TaskAcknowledgement[]      @relation("TaskAcknowledgementAssignee")
+  acknowledgementsRecorded   TaskAcknowledgement[]      @relation("TaskAcknowledgementRecorder")
+  taskCommentsAuthored       TaskComment[]              @relation("TaskCommentAuthor")
+  checklistAssigned          TaskChecklistItem[]
+  taskTemplates              TaskTemplate[]
+  taskSeries                 TaskSeries[]
 
   // Offline payments this member recorded or voided.
   offlinePaymentsRecorded OfflinePayment[] @relation("OfflinePaymentRecordedBy")
@@ -2578,8 +2578,8 @@ model PlatformPayment {
   createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  invoice PlatformInvoice  @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
-  refunds PlatformRefund[]
+  invoice         PlatformInvoice          @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
+  refunds         PlatformRefund[]
   paymentAttempts PlatformPaymentAttempt[]
   disputes        PlatformDispute[]
 
@@ -5087,19 +5087,19 @@ model CalculatorDefinition {
 /// find which firm an account belongs to. Payments run only on this account, and webhook events
 /// are accepted only from it.
 model StripeAccount {
-  id               String                 @id @default(uuid(7)) @db.Uuid
-  businessId       String                 @unique @map("business_id") @db.Uuid
+  id                String                 @id @default(uuid(7)) @db.Uuid
+  businessId        String                 @unique @map("business_id") @db.Uuid
   /// acct_...
-  accountId        String                 @unique @map("account_id")
-  onboardingStatus StripeOnboardingStatus @default(PENDING) @map("onboarding_status")
-  chargesEnabled   Boolean                @default(false) @map("charges_enabled")
-  payoutsEnabled   Boolean                @default(false) @map("payouts_enabled")
+  accountId         String                 @unique @map("account_id")
+  onboardingStatus  StripeOnboardingStatus @default(PENDING) @map("onboarding_status")
+  chargesEnabled    Boolean                @default(false) @map("charges_enabled")
+  payoutsEnabled    Boolean                @default(false) @map("payouts_enabled")
   /// R55 (IP-041): Stripe has turned on ACH bank payments for this account. Written only by the
   /// platform-scope writer (onboarding, sync, account.updated).
-  achPaymentsActive Boolean               @default(false) @map("ach_payments_active")
-  detailsSubmitted Boolean                @default(false) @map("details_submitted")
-  createdAt        DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
+  achPaymentsActive Boolean                @default(false) @map("ach_payments_active")
+  detailsSubmitted  Boolean                @default(false) @map("details_submitted")
+  createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   business Business @relation(fields: [businessId], references: [id])
 
@@ -8442,16 +8442,17 @@ model PayrollClient {
   createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  client     Client                 @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
-  engagement Engagement             @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
-  connection IntegrationConnection? @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
-  changes    PayrollClientChange[]
-  activities PayrollActivity[]
-  workers    PayrollWorker[]
-  runs       PayrollRun[]
-  filings    PayrollFiling[]
-  reports    PayrollReport[]
-  yearEnds   PayrollYearEnd[]
+  client        Client                      @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+  engagement    Engagement                  @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
+  connection    IntegrationConnection?      @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  changes       PayrollClientChange[]
+  activities    PayrollActivity[]
+  workers       PayrollWorker[]
+  runs          PayrollRun[]
+  filings       PayrollFiling[]
+  reports       PayrollReport[]
+  confirmations PayrollPeriodConfirmation[]
+  yearEnds      PayrollYearEnd[]
 
   @@unique([businessId, id])
   @@unique([businessId, engagementId])
@@ -8637,10 +8638,12 @@ model PayrollRun {
   createdAt             DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  payrollClient PayrollClient     @relation(fields: [businessId, payrollClientId], references: [businessId, id], onDelete: Restrict)
+  payrollClient PayrollClient              @relation(fields: [businessId, payrollClientId], references: [businessId, id], onDelete: Restrict)
   lines         PayrollRunLine[]
   issues        PayrollRunIssue[]
   reports       PayrollReport[]
+  /// Payroll Review 3 (Flow-N3): the client's confirmation of this period, once asked.
+  confirmation  PayrollPeriodConfirmation?
 
   @@unique([businessId, id])
   @@unique([payrollClientId, periodStart, periodEnd])
@@ -8755,6 +8758,13 @@ enum PayrollReportKind {
   OTHER
 }
 
+/// Payroll Review 3 (Flow-N3): the client's answer for a pay period; Awaiting until they answer.
+enum PayrollConfirmationStatus {
+  AWAITING
+  NO_CHANGES
+  CHANGES_SUBMITTED
+}
+
 enum PayrollYearEndStatus {
   NOT_STARTED
   IN_PROGRESS
@@ -8828,6 +8838,33 @@ model PayrollReport {
   @@unique([payrollClientId, kind, periodStart, periodEnd, version])
   @@index([businessId, payrollClientId, kind])
   @@map("payroll_reports")
+}
+
+/// Payroll Review 3 (Flow-N3): the client's confirmation of one pay period (one per run). The firm
+/// asks; the client's main portal login answers No Changes or Submit Changes (with what changed).
+/// The answer is final (payroll_period_confirmations_rules); no payroll is approved or sent here.
+model PayrollPeriodConfirmation {
+  id                         String                    @id @default(uuid(7)) @db.Uuid
+  businessId                 String                    @map("business_id") @db.Uuid
+  payrollClientId            String                    @map("payroll_client_id") @db.Uuid
+  runId                      String                    @map("run_id") @db.Uuid
+  status                     PayrollConfirmationStatus @default(AWAITING)
+  changesNote                String?                   @map("changes_note")
+  requestedByUserId          String                    @map("requested_by_user_id") @db.Uuid
+  requestedAt                DateTime                  @default(now()) @map("requested_at") @db.Timestamptz(3)
+  respondedByClientAccountId String?                   @map("responded_by_client_account_id") @db.Uuid
+  respondedByName            String?                   @map("responded_by_name")
+  respondedAt                DateTime?                 @map("responded_at") @db.Timestamptz(3)
+  createdAt                  DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                  DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  payrollClient PayrollClient @relation(fields: [businessId, payrollClientId], references: [businessId, id], onDelete: Restrict)
+  run           PayrollRun    @relation(fields: [businessId, runId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, runId])
+  @@unique([businessId, id])
+  @@index([businessId, payrollClientId, status])
+  @@map("payroll_period_confirmations")
 }
 
 /// A client's year-end payroll workflow for one tax year: worker review, missing information,
@@ -15443,28 +15480,28 @@ enum ComplianceTaskDueSync {
 /// What the firm knows about a client for compliance applicability. One row per client; every fact
 /// is optional and unset means unknown.
 model ClientComplianceFacts {
-  businessId                 String                            @map("business_id") @db.Uuid
-  clientId                   String                            @map("client_id") @db.Uuid
-  fiscalYearEndMonth         Int?                              @map("fiscal_year_end_month")
-  fiscalYearEndDay           Int?                              @map("fiscal_year_end_day")
-  taxClassification          ComplianceTaxClassification?      @map("tax_classification")
+  businessId                  String                            @map("business_id") @db.Uuid
+  clientId                    String                            @map("client_id") @db.Uuid
+  fiscalYearEndMonth          Int?                              @map("fiscal_year_end_month")
+  fiscalYearEndDay            Int?                              @map("fiscal_year_end_day")
+  taxClassification           ComplianceTaxClassification?      @map("tax_classification")
   /// Elections in force, as keys (e.g. "s_corp_2553", "entity_classification_8832").
-  elections                  String[]                          @default([])
-  isPayrollEmployer          Boolean?                          @map("is_payroll_employer")
-  payrollDepositSchedule     CompliancePayrollDepositSchedule? @map("payroll_deposit_schedule")
+  elections                   String[]                          @default([])
+  isPayrollEmployer           Boolean?                          @map("is_payroll_employer")
+  payrollDepositSchedule      CompliancePayrollDepositSchedule? @map("payroll_deposit_schedule")
   /// Two-letter state codes where the client has payroll.
-  payrollStates              String[]                          @default([]) @map("payroll_states")
-  isSalesTaxRegistered       Boolean?                          @map("is_sales_tax_registered")
+  payrollStates               String[]                          @default([]) @map("payroll_states")
+  isSalesTaxRegistered        Boolean?                          @map("is_sales_tax_registered")
   priorYearTaxLiabilityCents  Int?                              @map("prior_year_tax_liability_cents")
   priorYearTaxYear            Int?                              @map("prior_year_tax_year")
   priorYearTaxLiabilitySource String?                           @map("prior_year_tax_liability_source")
   priorYearTaxLiabilityAsOf   DateTime?                         @map("prior_year_tax_liability_as_of") @db.Timestamptz(3)
   notes                       String?
-  verifiedAt                 DateTime?                         @map("verified_at") @db.Timestamptz(3)
-  verifiedByUserId           String?                           @map("verified_by_user_id") @db.Uuid
-  updatedByUserId            String?                           @map("updated_by_user_id") @db.Uuid
-  createdAt                  DateTime                          @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt                  DateTime                          @updatedAt @map("updated_at") @db.Timestamptz(3)
+  verifiedAt                  DateTime?                         @map("verified_at") @db.Timestamptz(3)
+  verifiedByUserId            String?                           @map("verified_by_user_id") @db.Uuid
+  updatedByUserId             String?                           @map("updated_by_user_id") @db.Uuid
+  createdAt                   DateTime                          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                   DateTime                          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   client Client @relation("ClientComplianceFacts", fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
 

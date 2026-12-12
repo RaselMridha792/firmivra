@@ -72,7 +72,14 @@ export const PROVIDERS: Record<string, string> = {
   onpay: 'OnPay',
 };
 export const providerRef = (key: string | null) =>
-  key ? { key, label: PROVIDERS[key] ?? key, connected: true } : null;
+  key ? { key, label: PROVIDERS[key] ?? key, connected: true, syncable: true } : null;
+
+/**
+ * Payroll Review 3 Flow-N7, as on dev and LVP: Gusto is connected (seeded) but Firmivra has no
+ * connector that syncs it, so it is connected and never syncable. The other mock providers stand
+ * for a provider whose connector exists.
+ */
+export const NO_CONNECTOR: readonly string[] = ['gusto'];
 
 const KEVIN: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000001', name: 'Kevin Martin' };
 const ALICIA: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000002', name: 'Alicia Park' };

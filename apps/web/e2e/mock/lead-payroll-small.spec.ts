@@ -28,6 +28,23 @@ test('B02: the run steps are buttons both ways and say where you are', async ({ 
   await expect(position).toHaveText(new RegExp(`^Step ${now} of 5: `));
 });
 
+test('B02: the demo opens a readable sample report of its own lines', async ({ page }) => {
+  await page.goto(`${base}/runs/demo`);
+  await expect(page.getByTestId('demo-banner')).toBeVisible();
+  await page.getByRole('button', { name: 'Preview Payroll Reports' }).click();
+  const report = page.getByTestId('demo-report');
+  await expect(
+    page.getByRole('dialog', { name: /Sample Payroll Register \(demo\)/ }),
+  ).toBeVisible();
+  for (const name of ['Alex Rivera (sample)', 'Jordan Lee (sample)', 'Sam Patel (sample)'])
+    await expect(report.getByRole('cell', { name })).toBeVisible();
+  await expect(report.getByText('Gross Payroll')).toBeVisible();
+  await expect(report.getByText(/Nothing is saved, filed or sent/)).toBeVisible();
+  await page.getByRole('button', { name: 'Close' }).last().click();
+  await expect(report).toHaveCount(0);
+  await expect(page).toHaveURL(/\/payroll\/runs\/demo$/);
+});
+
 test('B02: a stepper without navigation has no buttons', async ({ page }) => {
   await page.goto(`http://app.localhost:${port}/messages/bulk`);
   const steps = page.getByRole('list', { name: 'Bulk message steps' });

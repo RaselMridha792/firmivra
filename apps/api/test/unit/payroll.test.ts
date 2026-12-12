@@ -230,13 +230,27 @@ describe('providers and sync status', () => {
     expect(providerLabel('gusto')).toBe('Gusto');
     expect(providerLabel('some_new_one')).toBe('some_new_one');
     expect(providerLabel(null)).toBe('Not connected');
-    expect(providerRef(null, null)).toBeNull();
-    expect(providerRef('adp', { status: 'CONNECTED' })).toEqual({
+    const none = () => false;
+    expect(providerRef(null, null, none)).toBeNull();
+    expect(providerRef('adp', { status: 'CONNECTED', provider: 'adp' }, none)).toEqual({
       key: 'adp',
       label: 'ADP',
       connected: true,
+      syncable: false,
     });
-    expect(providerRef('adp', { status: 'EXPIRED' })?.connected).toBe(false);
+    expect(providerRef('adp', { status: 'EXPIRED', provider: 'adp' }, none)?.connected).toBe(false);
+  });
+
+  // Payroll Review 3 Flow-N7: connected is not syncable without a connector that syncs.
+  it('is syncable only when live and a connector syncs the provider', () => {
+    const adp = (provider: string) => provider === 'adp';
+    expect(providerRef('adp', { status: 'CONNECTED', provider: 'adp' }, adp)?.syncable).toBe(true);
+    expect(providerRef('adp', { status: 'SYNCING', provider: 'adp' }, adp)?.syncable).toBe(true);
+    expect(providerRef('adp', { status: 'PAUSED', provider: 'adp' }, adp)?.syncable).toBe(false);
+    expect(providerRef('gusto', { status: 'CONNECTED', provider: 'gusto' }, adp)?.syncable).toBe(
+      false,
+    );
+    expect(providerRef('gusto', null, adp)?.syncable).toBe(false);
   });
 
   it("is never synced without a connection, stale after the firm's hours", () => {

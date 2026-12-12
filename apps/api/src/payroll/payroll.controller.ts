@@ -47,6 +47,7 @@ import {
   type PayrollReportPublished,
   PayrollReportsQuery,
   type PayrollRun,
+  type PayrollRunConfirmation,
   PayrollRunId,
   type PayrollRunPage,
   PayrollRunsQuery,
@@ -81,6 +82,7 @@ import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { actorOf } from '../workspaces/common.js';
 import { PayrollClientsService } from './payroll-clients.service.js';
+import { PayrollConfirmationsService } from './payroll-confirmations.service.js';
 import { PayrollRecordsService } from './payroll-records.service.js';
 import { PayrollRunsService } from './payroll-runs.service.js';
 import { PayrollWorkersService } from './payroll-workers.service.js';
@@ -111,6 +113,7 @@ export class PayrollController {
     private readonly workers: PayrollWorkersService,
     private readonly runs: PayrollRunsService,
     private readonly records: PayrollRecordsService,
+    private readonly confirmations: PayrollConfirmationsService,
   ) {}
 
   // ---------- Overview, settings ----------
@@ -541,6 +544,31 @@ export class PayrollController {
     @Body(pipe(ReopenPayrollRunRequest)) body: z.output<typeof ReopenPayrollRunRequest>,
   ): Promise<PayrollRun> {
     return this.runs.reopen(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  /** Flow-N3: the client's confirmation of the run's pay period (null before the firm asks). */
+  @Get('runs/:id/confirmation')
+  async confirmation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+  ): Promise<PayrollRunConfirmation> {
+    return {
+      confirmation: await this.confirmations.get(tenant.businessId, actorOf(auth, tenant), id),
+    };
+  }
+
+  /** Ask the client to confirm the pay period in the portal: Awaiting until a login answers. */
+  @Post('runs/:id/confirmation')
+  @HttpCode(200)
+  async requestConfirmation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+  ): Promise<PayrollRunConfirmation> {
+    return {
+      confirmation: await this.confirmations.request(tenant.businessId, actorOf(auth, tenant), id),
+    };
   }
 
   // ---------- Filings, reports, year-end ----------

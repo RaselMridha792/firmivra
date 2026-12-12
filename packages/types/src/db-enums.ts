@@ -1531,6 +1531,10 @@ export const PayrollReportKind = z.enum([
 ]);
 export type PayrollReportKind = z.infer<typeof PayrollReportKind>;
 
+/** Payroll Review 3 (Flow-N3): the client's answer for a pay period; Awaiting until they answer. */
+export const PayrollConfirmationStatus = z.enum(['AWAITING', 'NO_CHANGES', 'CHANGES_SUBMITTED']);
+export type PayrollConfirmationStatus = z.infer<typeof PayrollConfirmationStatus>;
+
 export const PayrollYearEndStatus = z.enum([
   'NOT_STARTED',
   'IN_PROGRESS',

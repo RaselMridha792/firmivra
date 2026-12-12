@@ -30,6 +30,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { activateNewClient } from '../clients/client-activation.js';
 import { DATABASE } from '../database/database.module.js';
 import { IntegrationsService } from '../integrations/integrations.service.js';
+import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { checkAssignee, isUniqueViolation, lockClient, memberNames } from '../workspaces/common.js';
 import {
   clientRefSelect,
@@ -54,6 +55,7 @@ import {
   errors,
   inFirm,
   isLiveConnection,
+  isSyncable,
   LIVE_CONNECTION_STATUSES,
   periodRange,
   providerLabel,
@@ -178,7 +180,7 @@ const listSelect = {
   lastSyncedAt: true,
   assignedUserId: true,
   client: { select: clientRefSelect },
-  connection: { select: { status: true } },
+  connection: { select: { status: true, provider: true } },
 } satisfies Prisma.PayrollClientSelect;
 
 /**
@@ -193,7 +195,11 @@ export class PayrollClientsService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly integrations: IntegrationsService,
+    private readonly registry: ProviderRegistry,
   ) {}
+
+  /** Flow-N7: Firmivra has a connector that syncs this provider. */
+  private readonly canSync = (provider: string) => !!this.registry.adapter(provider)?.sync;
 
   // ---------- Overview ----------
 
@@ -219,7 +225,7 @@ export class PayrollClientsService {
           employeeCount: true,
           nextPayrollOn: true,
           client: { select: { displayName: true } },
-          connection: { select: { status: true } },
+          connection: { select: { status: true, provider: true } },
           // F01: each provider's newest sync, for the providers panel.
           lastSyncedAt: true,
         },
@@ -304,16 +310,18 @@ export class PayrollClientsService {
     }
     const providerGroups = new Map<
       string | null,
-      { count: number; connected: boolean; lastSyncedAt: Date | null }
+      { count: number; connected: boolean; syncable: boolean; lastSyncedAt: Date | null }
     >();
     for (const c of active) {
       const g = providerGroups.get(c.providerKey) ?? {
         count: 0,
         connected: false,
+        syncable: false,
         lastSyncedAt: null,
       };
       g.count += 1;
       g.connected ||= isLiveConnection(c.connection);
+      g.syncable ||= isSyncable(c.connection, this.canSync);
       if (c.lastSyncedAt && (!g.lastSyncedAt || c.lastSyncedAt > g.lastSyncedAt))
         g.lastSyncedAt = c.lastSyncedAt;
       providerGroups.set(c.providerKey, g);
@@ -364,6 +372,7 @@ export class PayrollClientsService {
           label: providerLabel(key),
           clientCount: g.count,
           connected: g.connected,
+          syncable: g.syncable,
           lastSyncedAt: g.connected && g.lastSyncedAt ? g.lastSyncedAt.toISOString() : null,
         }))
         .sort((a, b) => b.clientCount - a.clientCount || a.label.localeCompare(b.label)),
@@ -491,7 +500,7 @@ export class PayrollClientsService {
       id: r.id,
       client: toClientRef(r.client),
       engagementId: r.engagementId,
-      provider: providerRef(r.providerKey, r.connection),
+      provider: providerRef(r.providerKey, r.connection, this.canSync),
       frequency: r.frequency,
       employeeCount: r.employeeCount,
       status: r.status,
@@ -753,7 +762,7 @@ export class PayrollClientsService {
         where: { AND: [{ businessId, id }, reachWhere(actor)] },
         include: {
           client: { select: clientRefSelect },
-          connection: { select: { status: true } },
+          connection: { select: { status: true, provider: true } },
           engagement: { select: { package: true, catalogServiceId: true } },
         },
       });
@@ -828,7 +837,7 @@ export class PayrollClientsService {
       status: pc.status,
       frequency: pc.frequency,
       industry: pc.industry,
-      provider: providerRef(pc.providerKey, pc.connection),
+      provider: providerRef(pc.providerKey, pc.connection, this.canSync),
       serviceSince: day(pc.serviceSince),
       nextPayrollOn: day(pc.nextPayrollOn),
       nextPayrollSource:

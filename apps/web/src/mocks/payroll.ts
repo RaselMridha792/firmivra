@@ -12,6 +12,7 @@ import {
   type PayrollClientTab,
   type PayrollClientWorkspace,
   type PayrollIssue,
+  type PayrollPeriodConfirmation,
   PayrollIssuesQuery,
   PayrollLinesQuery,
   PayrollListQuery,
@@ -55,6 +56,7 @@ import {
   iso,
   linesFor,
   memberOf,
+  NO_CONNECTOR,
   nowIso,
   periodAt,
   PROVIDERS,
@@ -141,6 +143,8 @@ export function createPayrollMock({
     if (!r) throw fail(404, 'NOT_FOUND', 'That payroll client was not found.');
     return r;
   };
+  // Flow-N3: a run's pay-period confirmation, as the API keeps it (one per run, answered once).
+  const confirmations = new Map<string, PayrollPeriodConfirmation>();
   const runOf = (runId: string) => {
     for (const c of store.clients) {
       const r = c.runs.find((x) => x.id === runId);
@@ -181,9 +185,13 @@ export function createPayrollMock({
   // synced.
   const authorized = (key: string | null) =>
     key !== null && store.authorizedProviders.includes(key);
+  // Flow-N7, as the API: connected and a connector syncs it (Gusto has none, as on dev).
+  const syncable = (key: string | null) => authorized(key) && !NO_CONNECTOR.includes(key!);
   const providerOf = (r: Rec) => {
     const ref = providerRef(r.providerKey);
-    return ref && { ...ref, connected: authorized(r.providerKey) };
+    return (
+      ref && { ...ref, connected: authorized(r.providerKey), syncable: syncable(r.providerKey) }
+    );
   };
   const syncOf = (r: Rec): PayrollClientRow['syncStatus'] => {
     if (!r.providerKey) return 'NOT_CONNECTED';
@@ -649,6 +657,7 @@ export function createPayrollMock({
             label: key ? (PROVIDERS[key] ?? key) : 'Not connected',
             clientCount: v.clients,
             connected: authorized(key),
+            syncable: syncable(key),
             // F01: the newest sync of the provider's clients.
             lastSyncedAt: authorized(key)
               ? (clients
@@ -885,6 +894,33 @@ export function createPayrollMock({
         const query = parseInput(PayrollListQuery, q);
         return page(rec(clientId).changes, query);
       }),
+    confirmation: (runId) =>
+      run(() => {
+        runOf(runId);
+        return confirmations.get(runId) ?? null;
+      }),
+    requestConfirmation: (runId) =>
+      run(() => {
+        const { rec: r, run: x } = runOf(runId);
+        if (confirmations.has(runId))
+          throw fail(409, 'CONFIRMATION_EXISTS', 'The client was already asked about this period.');
+        const made: PayrollPeriodConfirmation = {
+          id: id('c0f1'),
+          runId,
+          payrollClientId: r.id,
+          periodStart: x.periodStart,
+          periodEnd: x.periodEnd,
+          payDate: x.payDate,
+          status: 'AWAITING',
+          changesNote: null,
+          requestedAt: nowIso(),
+          requestedBy: mockMe,
+          respondedByName: null,
+          respondedAt: null,
+        };
+        confirmations.set(runId, made);
+        return made;
+      }),
     sync: (clientId) =>
       run(() => {
         const r = rec(clientId);
@@ -895,13 +931,17 @@ export function createPayrollMock({
             'PROVIDER_NOT_CONNECTED',
             'Connect the payroll provider in Integrations first.',
           );
-        // Flow-N7, as the API: no payroll provider has an adapter that syncs yet, so the sync is
-        // refused and nothing reads as synced.
-        throw fail(
-          409,
-          'NOT_SUPPORTED',
-          `${providerOf(r)?.label ?? 'This provider'} has nothing to sync`,
-        );
+        // Flow-N7, as the API: a provider with no connector that syncs it (Gusto) is refused and
+        // nothing reads as synced.
+        if (!syncable(r.providerKey))
+          throw fail(
+            409,
+            'NOT_SUPPORTED',
+            `${providerOf(r)?.label ?? 'This provider'} has nothing to sync`,
+          );
+        // One whose connector exists queues a sync; the mock has no provider to answer it, so
+        // nothing changes here (no figures and no "last sync" appear).
+        return { queued: true as const, requestedAt: nowIso(), syncRunId: uuid('5e00', 1) };
       }),
     activities: (clientId, q = {}) =>
       run(() => {

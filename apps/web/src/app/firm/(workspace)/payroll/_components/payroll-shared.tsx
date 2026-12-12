@@ -335,12 +335,26 @@ export const stampOf = (iso: string) =>
     minute: '2-digit',
   });
 
+/**
+ * Flow-N7: why no sync of this client's completed payroll can start, or null when one can. A
+ * connection on file with no connector that syncs is honest about it rather than offering a sync.
+ */
+export function syncBlockedReason(provider: PayrollClientWorkspace['provider']): string | null {
+  if (!provider) return 'Choose this client’s payroll provider first.';
+  if (!provider.connected) return `Connect ${provider.label} in Integrations first.`;
+  if (!provider.syncable) return `Firmivra can't sync ${provider.label} yet (no connector).`;
+  return null;
+}
+
 /** F01: the client's provider in the shared words, with a failed last attempt apart. */
 export function providerState(w: PayrollClientWorkspace) {
   const facts = {
     chosen: !!w.provider,
     authorized: !!w.provider?.connected,
     lastSyncedAt: w.lastSyncedAt,
+    // Flow-N7: connected but no connector that syncs it reads as such, never "waiting".
+    syncable: !!w.provider?.syncable,
+    ...(w.provider ? { name: w.provider.label } : {}),
   };
   const state = payrollConnectionState(facts);
   const failedAt =
@@ -356,7 +370,9 @@ export function providerState(w: PayrollClientWorkspace) {
         ? 'warning'
         : state === 'WAITING_FIRST_SYNC'
           ? 'info'
-          : 'neutral') as 'success' | 'warning' | 'info' | 'neutral',
+          : state === 'NO_CONNECTOR'
+            ? 'warning'
+            : 'neutral') as 'success' | 'warning' | 'info' | 'neutral',
     failedAt,
   };
 }

@@ -56,6 +56,7 @@ import {
   UpdatePayrollWorkerRequest,
   PayrollIssue,
 } from './schemas.js';
+import { payrollConfirmationRoutes } from './confirmations.js';
 
 const BASE = '/business/payroll';
 const client = (id: string) => `${BASE}/clients/${parseInput(PayrollClientId, id)}`;
@@ -291,6 +292,9 @@ export function createPayrollClient(request: ApiRequest, download?: ApiDownload)
         method: 'PUT',
         body: parseInput(SavePayrollYearEndRequest, body),
       }),
+
+    // Flow-N3: the client's pay-period confirmation on a run.
+    ...payrollConfirmationRoutes(request),
 
     // Settings
     settings: async (): Promise<PayrollSettings> => request(PayrollSettings, `${BASE}/settings`),

@@ -21,6 +21,7 @@ import type {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
+import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { isUniqueViolation, memberNames } from '../workspaces/common.js';
 import {
   clientRefSelect,
@@ -158,7 +159,11 @@ export class PayrollRunsService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
+    private readonly registry: ProviderRegistry,
   ) {}
+
+  /** Flow-N7: Firmivra has a connector that syncs this provider. */
+  private readonly canSync = (provider: string) => !!this.registry.adapter(provider)?.sync;
 
   // ---------- Lists ----------
 
@@ -312,7 +317,7 @@ export class PayrollRunsService {
               providerKey: true,
               clientId: true,
               client: { select: clientRefSelect },
-              connection: { select: { status: true } },
+              connection: { select: { status: true, provider: true } },
             },
           },
         },
@@ -362,7 +367,11 @@ export class PayrollRunsService {
       id: run.id,
       payrollClientId: run.payrollClientId,
       client,
-      provider: providerRef(run.payrollClient.providerKey, run.payrollClient.connection),
+      provider: providerRef(
+        run.payrollClient.providerKey,
+        run.payrollClient.connection,
+        this.canSync,
+      ),
       periodStart: day(run.periodStart) as string,
       periodEnd: day(run.periodEnd) as string,
       payDate: day(run.payDate) as string,

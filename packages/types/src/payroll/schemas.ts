@@ -79,6 +79,12 @@ export const PayrollProviderRef = z.object({
   label: z.string(),
   /** An Integrations connection exists for the provider and is CONNECTED. */
   connected: z.boolean(),
+  /**
+   * Payroll Review 3 Flow-N7: connected AND Firmivra has a connector that can sync this provider.
+   * A connection on file with no connector (seeded, or before the connector ships) is connected
+   * but not syncable: nothing can be synced from it, so no screen offers or promises a sync.
+   */
+  syncable: z.boolean(),
 });
 export type PayrollProviderRef = z.infer<typeof PayrollProviderRef>;
 
@@ -176,6 +182,8 @@ export const PayrollOverview = z.object({
       label: z.string(),
       clientCount: z.number().int(),
       connected: z.boolean(),
+      /** Flow-N7: Firmivra has a connector that syncs this provider (see PayrollProviderRef). */
+      syncable: z.boolean(),
       /** F01: the newest successful sync of the provider's clients; null when none yet. */
       lastSyncedAt: DateTime.nullable(),
     }),

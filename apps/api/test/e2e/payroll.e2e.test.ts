@@ -461,7 +461,7 @@ describe('adding payroll clients', () => {
       status: 'NOT_STARTED',
       frequency: 'BIWEEKLY',
       industry: 'Restaurant',
-      provider: { key: 'gusto', label: 'Gusto', connected: false },
+      provider: { key: 'gusto', label: 'Gusto', connected: false, syncable: false },
       syncStatus: 'NOT_CONNECTED',
       employeeCount: null,
       nextPayrollOn: null,
@@ -639,7 +639,7 @@ describe('the list, the overview and the exports with data', () => {
       frequency: 'WEEKLY',
       employeeCount: 25,
       nextPayrollSource: 'schedule',
-      provider: { key: 'adp', label: 'ADP', connected: false },
+      provider: { key: 'adp', label: 'ADP', connected: false, syncable: false },
       syncStatus: 'NOT_CONNECTED',
     });
 
@@ -705,12 +705,13 @@ describe('the list, the overview and the exports with data', () => {
         .sort(),
     ).toEqual(['adp', 'gusto', 'paychex']);
     // Review 2 (F01): chosen for a client is not authorized; none has an Integrations connection.
-    expect(o.providers.filter((p) => p.key).every((p) => !p.connected)).toBe(true);
+    expect(o.providers.filter((p) => p.key).every((p) => !p.connected && !p.syncable)).toBe(true);
     // A client with no provider is listed as not connected, with no label of a provider.
     expect(o.providers.find((p) => p.key === null)).toMatchObject({
       label: 'Not connected',
       clientCount: 1,
       connected: false,
+      syncable: false,
     });
     expect(o.upcomingRuns).toEqual([
       {
@@ -1050,11 +1051,68 @@ describe('the workspace and its service actions', () => {
       await call('patch', `/clients/${pcId}`, people.ownerA, { providerKey: 'gusto' }),
     );
     expect(pc.provider?.connected).toBe(true);
+    // Flow-N7 follow-up: live, and a connector syncs Gusto (the fake adapter), so it is syncable.
+    expect(pc.provider?.syncable).toBe(true);
     expect(pc.syncStatus).toBe('NEVER');
     // Review 2 (F01): the overview's providers panel counts it authorized now, and only it.
     const overview = exact(PayrollOverview, await call('get', '/overview', people.ownerA));
-    expect(overview.providers.find((p) => p.key === 'gusto')?.connected).toBe(true);
-    expect(overview.providers.find((p) => p.key === 'adp')?.connected).toBe(false);
+    expect(overview.providers.find((p) => p.key === 'gusto')).toMatchObject({
+      connected: true,
+      syncable: true,
+    });
+    expect(overview.providers.find((p) => p.key === 'adp')).toMatchObject({
+      connected: false,
+      syncable: false,
+    });
+    // A live connection with no connector for its provider (ADP has no adapter) is connected but
+    // not syncable, in the workspace, the list and the providers panel alike. Linked straight in
+    // the database, as the demo seeds link theirs.
+    const adp = await asOwner(ids.firmA, async (tx) => {
+      const c = await tx.integrationConnection.create({
+        data: {
+          businessId: ids.firmA,
+          provider: 'adp',
+          status: 'CONNECTED',
+          secretRef: `fake/adp/${run}`,
+        },
+      });
+      await tx.payrollClient.updateMany({
+        where: { businessId: ids.firmA, providerKey: 'adp' },
+        data: { connectionId: c.id },
+      });
+      return c;
+    });
+    try {
+      const listed = exact(
+        PayrollClientPage,
+        await call('get', '/clients?pageSize=100', people.ownerA),
+      );
+      const onAdp = listed.items.find((i) => i.provider?.key === 'adp');
+      expect(onAdp?.provider).toMatchObject({ connected: true, syncable: false });
+      const workspace = exact(
+        PayrollClientWorkspace,
+        await call('get', `/clients/${onAdp?.id}`, people.ownerA),
+      );
+      expect(workspace.provider).toEqual({
+        key: 'adp',
+        label: 'ADP',
+        connected: true,
+        syncable: false,
+      });
+      expect(
+        exact(PayrollOverview, await call('get', '/overview', people.ownerA)).providers.find(
+          (p) => p.key === 'adp',
+        ),
+      ).toMatchObject({ connected: true, syncable: false });
+    } finally {
+      await asOwner(ids.firmA, async (tx) => {
+        await tx.payrollClient.updateMany({
+          where: { connectionId: adp.id },
+          data: { connectionId: null },
+        });
+        await tx.integrationConnection.delete({ where: { id: adp.id } });
+      });
+    }
     // Flow-N7: the sync is real. It queues an Integrations sync run for payroll and the adapter
     // runs it; held open, a second request is refused rather than queued twice.
     let release = () => {};
@@ -1109,6 +1167,11 @@ describe('the workspace and its service actions', () => {
     delete gusto.sync;
     try {
       expectError(await call('post', `/clients/${pcId}/sync`, people.staffA), 409, 'NOT_SUPPORTED');
+      // ...and the client says so: connected, but not syncable.
+      expect(
+        exact(PayrollClientWorkspace, await call('get', `/clients/${pcId}`, people.staffA))
+          .provider,
+      ).toMatchObject({ connected: true, syncable: false });
     } finally {
       gusto.sync = sync;
     }

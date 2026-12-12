@@ -4,10 +4,12 @@ import { NotificationsModule } from '../notifications/notifications.controller.j
 import { ReportsModule } from '../reports/reports.module.js';
 import { DOCUMENTS_CONFIG, loadDocumentsConfig } from '../storage/config.js';
 import { PayrollClientsService } from './payroll-clients.service.js';
+import { PayrollConfirmationsService } from './payroll-confirmations.service.js';
 import { PayrollRecordsService } from './payroll-records.service.js';
 import { PayrollRunsService } from './payroll-runs.service.js';
 import { PayrollWorkersService } from './payroll-workers.service.js';
 import { PayrollController } from './payroll.controller.js';
+import { MyPayrollConfirmationsController } from './my-payroll-confirmations.controller.js';
 
 /** The firm's payroll tracking (contract in packages/types/src/payroll). */
 @Module({
@@ -15,13 +17,14 @@ import { PayrollController } from './payroll.controller.js';
   // a generated report's PDF goes to the documents bucket (ReportsModule's store) and its
   // publish notifies the client (Notifier).
   imports: [IntegrationsModule, NotificationsModule, ReportsModule],
-  controllers: [PayrollController],
+  controllers: [PayrollController, MyPayrollConfirmationsController],
   providers: [
     { provide: DOCUMENTS_CONFIG, useFactory: () => loadDocumentsConfig() },
     PayrollClientsService,
     PayrollWorkersService,
     PayrollRunsService,
     PayrollRecordsService,
+    PayrollConfirmationsService,
   ],
 })
 export class PayrollModule {}
