@@ -224,6 +224,7 @@ export function IssuesPanel({ detail, onNotice }: { detail: TaxReturnDetail; onN
   const errors = (q.data ?? []).filter((i) => !i.resolvedAt && i.severity === 'ERROR').length;
   return (
     <Panel
+      id="validation-issues"
       title="Validation Issues"
       icon={WarningOctagon}
       testId="validation-issues"

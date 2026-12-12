@@ -55,6 +55,7 @@ import {
   nowLocal,
   toIso,
 } from './tr-shared';
+import { readAmount, roundingHint } from './amount-input';
 
 /** A panel of Frame 2's tabs and Frame 3: a white card with its title row. */
 export function Panel({
@@ -1066,6 +1067,10 @@ export function EfilePanel({ detail, onNotice }: { detail: TaxReturnDetail; onNo
   const hasErrors =
     detail.blockers.includes('VALIDATION_ERRORS') ||
     detail.blockers.includes('VALIDATION_ISSUES_OPEN');
+  // Review 3 F20/F25: what holds the filing, named, so staff know what to resolve.
+  const issues = usePart(detail.id, 'issues', () => api.taxReturnWorkspace.issues(detail.id));
+  const openErrors = (issues.data ?? []).filter((i) => i.severity === 'ERROR' && !i.resolvedAt);
+  const holdReason = 'Resolve the open validation errors first (see the note above)';
   const sent = filings.some((f) => f.status !== 'NOT_FILED');
   const transmitted = ['TRANSMITTED', 'ACCEPTED', 'REJECTED', 'CLOSED'].includes(
     detail.workflowStatus,
@@ -1115,7 +1120,9 @@ export function EfilePanel({ detail, onNotice }: { detail: TaxReturnDetail; onNo
             Jurisdictions
           </button>
           <Button
+            {...(hasErrors ? { title: holdReason } : {})}
             disabled={
+              hasErrors ||
               !ready ||
               !filings.some(
                 (f) =>
@@ -1146,6 +1153,37 @@ export function EfilePanel({ detail, onNotice }: { detail: TaxReturnDetail; onNo
           <span className="text-sm text-text">{banner.text}</span>
         </span>
       </div>
+      {hasErrors ? (
+        <div
+          className="mt-2 rounded-lg border border-danger bg-danger-soft px-3 py-2 text-sm"
+          role="alert"
+          data-testid="filing-on-hold"
+        >
+          <p className="font-semibold text-danger">
+            Filing is on hold: no transmission, retransmission or paper filing can be recorded yet.
+          </p>
+          <ul className="mt-1 list-disc pl-5 text-text">
+            {openErrors.map((i) => (
+              <li key={i.id}>
+                Open error: {i.note.length > 90 ? `${i.note.slice(0, 90)}…` : i.note}
+                {i.responsible ? ` (${i.responsible.name} resolves it)` : ' (nobody assigned)'}
+              </li>
+            ))}
+            {detail.blockers.includes('VALIDATION_ISSUES_OPEN') && !openErrors.length ? (
+              <li>An open error in Validation Issues.</li>
+            ) : null}
+            {detail.blockers.includes('VALIDATION_ERRORS') ? (
+              <li>A Final Validation line reads Error. Correct it or mark it Valid.</li>
+            ) : null}
+          </ul>
+          <a
+            className="mt-1 inline-block font-semibold text-link underline"
+            href="#validation-issues"
+          >
+            Go to Validation Issues
+          </a>
+        </div>
+      ) : null}
       {/* AU-F31 (#1264) on the return: the authority's answer, confirmed once for its tax year
           while Manual Event Confirmation is on. It records the fact; the status stays as it is. */}
       {transmitted ? (
@@ -1259,7 +1297,7 @@ export function EfilePanel({ detail, onNotice }: { detail: TaxReturnDetail; onNo
                       type="button"
                       className={textButton}
                       disabled={hasErrors}
-                      title={hasErrors ? 'Resolve open validation errors first' : undefined}
+                      title={hasErrors ? holdReason : undefined}
                       onClick={() => setRecord(f)}
                     >
                       {last ? 'Record Retransmission' : 'Record Transmission'}
@@ -1270,7 +1308,7 @@ export function EfilePanel({ detail, onNotice }: { detail: TaxReturnDetail; onNo
                       type="button"
                       className={textButton}
                       disabled={hasErrors}
-                      title={hasErrors ? 'Resolve open validation errors first' : undefined}
+                      title={hasErrors ? holdReason : undefined}
                       onClick={() => setPaper(f)}
                     >
                       Record Paper Filing
@@ -1779,8 +1817,10 @@ function AmountDialog({
   const [amount, setAmount] = useState(start === null ? '' : String(start / 100));
   const [status, setStatus] = useState(filing.amountStatus ?? 'ESTIMATED');
   const [source, setSource] = useState<TaxAmountSource | ''>(filing.amountSource ?? '');
-  const cents = amount.trim() === '' ? null : Math.round(Number(amount) * 100);
-  const bad = cents !== null && (!Number.isFinite(cents) || cents < 0);
+  // Review 3 F29: read as the firm keeps amounts; Save sends what was typed and the API rounds.
+  const typed = readAmount(amount, detail.amountRounding);
+  const cents = typed.cents;
+  const bad = typed.error !== null;
   return (
     <Dialog
       title={`${filing.amountStatus ? 'Edit' : 'Add'} ${jurisdiction(filing.jurisdiction)} Amount`}
@@ -1816,8 +1856,14 @@ function AmountDialog({
         inputMode="decimal"
         value={amount}
         onChange={(e) => setAmount(e.target.value)}
-        {...(bad ? { error: 'Enter an amount of zero or more' } : {})}
+        {...(typed.error ? { error: typed.error } : {})}
       />
+      <p className="-mt-2 text-xs text-muted" data-testid="amount-rounding">
+        {roundingHint(detail.amountRounding)}
+        {typed.saves !== null && typed.saves !== typed.cents
+          ? ` Saved as $${(typed.saves / 100).toLocaleString('en-US')}.`
+          : ''}
+      </p>
       <Select
         label="Status"
         value={status}
@@ -1849,7 +1895,7 @@ function AmountDialog({
           />
           <AmountCard
             title="New"
-            cents={bad ? null : cents}
+            cents={bad ? null : typed.saves}
             due={kind === 'due'}
             status={cents === null ? null : status}
             source={source || null}

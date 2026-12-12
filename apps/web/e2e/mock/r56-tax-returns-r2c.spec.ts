@@ -27,7 +27,15 @@ test('F03: Create Task from a return names that exact return, and the task keeps
   await page.getByLabel('Assigned to').selectOption({ index: 1 });
   await page.locator('#tf-due').fill('2027-03-02');
   await page.getByRole('button', { name: 'Save Task' }).click();
-  // Saved, the task opens with that return among what it is related to, linking to it.
+  // Saved, Save goes back to the return it was opened from, as Cancel does (Bookkeeping Review 2
+  // N05); the task is in the return's Upcoming Tasks and opens with that return among what it is
+  // related to, linking to it.
+  await expect(page).toHaveURL(new RegExp(`/tax-returns/${returnId}([?]|$)`), { timeout: 60_000 });
+  await page
+    .getByTestId('upcoming-tasks')
+    .getByRole('link', { name: 'Fix the return (fake)' })
+    .first()
+    .click({ timeout: 60_000 });
   await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}/, { timeout: 60_000 });
   const link = page.getByRole('link', { name: /^Tax return \d{4}/ });
   await expect(link).toBeVisible({ timeout: 60_000 });

@@ -53,6 +53,7 @@ import {
   returnTitle,
 } from '../../../_components/tr-shared';
 import { UnavailableReturn } from '../../../_components/unavailable';
+import { useKeepFrom, useListHref } from '../../_components/return-workspace';
 import {
   NotesPanel,
   ReturnDocumentsPanel,
@@ -83,12 +84,15 @@ export function ReviewScreen({ returnId }: { returnId: string }) {
   );
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice: Notice = (text, tone) => setMessage({ text, tone });
+  // Review 3 F03: the list as it was left (its filters, sort and page), and Back to Return keeps it.
+  const list = useListHref();
+  const withFrom = useKeepFrom();
   const r = q.data;
   if (q.isError || !r) {
     return (
       <div className="flex flex-col gap-4" data-testid="review-screen">
         <nav aria-label="Breadcrumb" className="text-sm">
-          <Link href="/tax-returns" className="text-link hover:underline">
+          <Link href={list} className="text-link hover:underline">
             Tax Returns
           </Link>
         </nav>
@@ -98,9 +102,9 @@ export function ReviewScreen({ returnId }: { returnId: string }) {
           <div className={`${card} h-32 animate-pulse`} aria-label="Loading" />
         )}
         <div>
-          <OriginLink href="/tax-returns" className={outlined}>
+          <Link href={list} className={outlined}>
             <ArrowLeft aria-hidden weight="bold" className="size-5" /> Back to Returns
-          </OriginLink>
+          </Link>
         </div>
       </div>
     );
@@ -111,9 +115,9 @@ export function ReviewScreen({ returnId }: { returnId: string }) {
       <nav aria-label="Breadcrumb" className="text-sm">
         <ol className="flex flex-wrap items-center gap-2">
           <li>
-            <OriginLink href="/tax-returns" className="text-link hover:underline">
+            <Link href={list} className="text-link hover:underline">
               Tax Returns
-            </OriginLink>
+            </Link>
           </li>
           <li aria-hidden>›</li>
           <li>
@@ -123,7 +127,7 @@ export function ReviewScreen({ returnId }: { returnId: string }) {
           </li>
           <li aria-hidden>›</li>
           <li>
-            <Link href={`/tax-returns/${r.id}`} className="text-link hover:underline">
+            <Link href={withFrom(`/tax-returns/${r.id}`)} className="text-link hover:underline">
               {title}
             </Link>
           </li>
@@ -359,6 +363,7 @@ function ReturnDetails({ detail, onNotice }: { detail: TaxReturnDetail; onNotice
 
 /** Back to Return, Client Portal, Send Message, Create Task, More Actions, Mark as Ready to File. */
 function ReviewActions({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: Notice }) {
+  const withFrom = useKeepFrom();
   const act = useAct(onNotice);
   const router = useRouter();
   const [back, setBack] = useState(false);
@@ -380,7 +385,7 @@ function ReviewActions({ detail, onNotice }: { detail: TaxReturnDetail; onNotice
       className="flex flex-wrap items-center justify-between gap-3 border-t border-divider pt-4"
       data-testid="review-actions"
     >
-      <Link href={`/tax-returns/${detail.id}`} className={button}>
+      <Link href={withFrom(`/tax-returns/${detail.id}`)} className={button}>
         <ArrowLeft aria-hidden weight="bold" className="size-5" /> Back to Return
       </Link>
       <div className="flex flex-wrap items-center gap-3">

@@ -36,8 +36,16 @@ test('Change Status to Rejected records the rejection of the waiting transmissio
   await dialog.getByLabel('Rejecting agency').fill('');
   await expect(record).toBeDisabled();
   await dialog.getByLabel('Rejecting agency').fill('IRS');
+  // Review 3 Missing 07: staff-only by default; switched on, the return stays Rejected and the
+  // client is told in their portal.
+  const note = dialog.getByTestId('notify-rejection-note');
+  await expect(note).toContainText('Off (staff-only)');
+  await dialog.getByRole('switch', { name: 'Notify client of rejection' }).click();
+  await expect(note).toContainText('On: the return shows Rejected');
   await record.click();
-  await expect(page.getByText('Rejection recorded. Moved to Rejected.')).toBeVisible();
+  await expect(
+    page.getByText('Rejection recorded. The client was notified in their portal.'),
+  ).toBeVisible();
   await expect(dialog).toHaveCount(0);
 
   // Review 2 (TX-F24): the rejection made its corrective task, shown on the E-File tab (opened

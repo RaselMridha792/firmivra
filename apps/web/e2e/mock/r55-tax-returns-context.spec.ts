@@ -71,12 +71,12 @@ test('Full Review Signatures: View / Send opens Firm Sign on the client and the 
   expect(engagementId).toMatch(/^[0-9a-f-]{36}$/);
 
   await send.click();
-  await expect(page).toHaveURL(
-    /\/firm-sign\/new\?clientId=[0-9a-f-]+&engagementId=[0-9a-f-]+&from=/,
-    {
-      timeout: 60_000,
-    },
-  );
+  await expect(page).toHaveURL(/\/firm-sign\/new\?/, { timeout: 60_000 });
+  // The client, the service and the way back, in any order.
+  const opened = new URL(page.url()).searchParams;
+  expect(opened.get('clientId')).toBe(clientId);
+  expect(opened.get('engagementId')).toBe(engagementId);
+  expect(opened.get('from')).toBeTruthy();
   const client = page.getByLabel('Client', { exact: true });
   await expect(client).toHaveValue(clientId!, { timeout: 60_000 });
   await expect(client.locator('option:checked')).toHaveText('Morgan Testwell');
@@ -102,7 +102,8 @@ test('Send an Intake Form from a return presets its client, carries the return a
     .getByTestId('return-link')
     .click({ timeout: 60_000 });
   await page.getByRole('tab', { name: 'Intake & Documents' }).click({ timeout: 60_000 });
-  await expect(page).toHaveURL(/\?tab=documents$/);
+  // Review 3 F03: the tab keeps the way back to the list (from=).
+  await expect(page).toHaveURL(/\?tab=documents(&from=[^&]+)?$/);
   const returnUrl = page.url();
   const returnId = new URL(returnUrl).pathname.split('/')[2]!;
   const send = page.getByTestId('intake-form').getByRole('link', { name: 'Send an Intake Form' });

@@ -12,4 +12,11 @@ export const RETURNS_VIEW = {
   q: '',
   archived: '',
   page: '1',
+  /** Review 3 F03: the queue pill, sort, page size and Last Updated range come Back too. */
+  queue: 'all',
+  sort: 'updated',
+  desc: '1',
+  size: '10',
+  updatedFrom: '',
+  updatedTo: '',
 };
