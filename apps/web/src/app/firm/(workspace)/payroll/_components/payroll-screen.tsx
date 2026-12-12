@@ -298,9 +298,15 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     },
     {
       id: 'employees',
-      label: 'Workers',
+      // Review 3 UX04: the count the payroll provider reported; not synced is not 0.
+      label: 'Workers (provider count)',
       sortable: true,
-      cell: (r) => (r.employeeCount === null ? '—' : r.employeeCount),
+      cell: (r) =>
+        r.employeeCount === null ? (
+          <span className="text-xs text-muted">Not synced yet</span>
+        ) : (
+          r.employeeCount
+        ),
     },
     {
       id: 'status',
@@ -416,7 +422,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             'employees',
             FileText,
             'amber',
-            'Total Workers',
+            // Review 3 UX04: the sum of what each active client's provider reported.
+            'Workers (provider count)',
             k?.totalEmployees.value,
             k?.totalEmployees.changePercent,
           )}
