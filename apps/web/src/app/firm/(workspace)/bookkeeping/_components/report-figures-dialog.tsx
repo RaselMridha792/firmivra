@@ -70,7 +70,7 @@ function basisText(basis: 'CASH' | 'ACCRUAL' | null | undefined): string {
   return 'Cash basis';
 }
 
-function Figures({
+export function Figures({
   f,
   clientName,
   basis,

@@ -263,6 +263,47 @@ const pnlType = (t: string) =>
   t === 'PROFIT_LOSS' || t === 'QUARTERLY_REVIEW' || t === 'YEAR_TO_DATE_SUMMARY';
 const PNL_SOURCE_REASON =
   "Choose where this client's P&L comes from first, in the client's Settings: the connected accounting software (QuickBooks...) or figures entered in Firmivra from what the client provides. The two are never added together.";
+/** Review 2 (RP03): a P&L entered in Firmivra is its period's income and expenses, as the API makes it. */
+function enteredPnl(
+  basis: 'CASH' | 'ACCRUAL' | null,
+  incomeCents: number,
+  expensesCents: number,
+): BookkeepingReportFigures {
+  return {
+    type: 'PROFIT_LOSS',
+    basis: 'CASH',
+    basisNote:
+      basis === 'ACCRUAL'
+        ? 'Shown as entered: the income and expenses were entered for the period, not worked out from invoices and bills.'
+        : null,
+    notes: [
+      "Made in Firmivra from the income and expenses entered for the period. The ledger's transactions are not added in, so nothing is counted twice.",
+    ],
+    sections: [
+      {
+        title: 'Income',
+        rows: [{ label: 'Income (entered)', amountCents: incomeCents }],
+        totalCents: incomeCents,
+      },
+      { title: 'Cost of Goods Sold', rows: [], totalCents: 0 },
+      {
+        title: 'Expenses',
+        rows: [{ label: 'Expenses (entered)', amountCents: expensesCents }],
+        totalCents: expensesCents,
+      },
+    ],
+    totals: {
+      incomeCents,
+      costOfGoodsCents: 0,
+      expensesCents,
+      netIncomeCents: incomeCents - expensesCents,
+    },
+    lineCount: 1,
+    source: 'MANUAL',
+  };
+}
+const ENTER_FIGURES_REASON =
+  "Enter the period's income and expenses first: this client's P&L is made in Firmivra from the figures the client provides, so there is nothing to show yet.";
 /** Synthetic figures for the types BK-RPT works out; null for the rest. */
 function mockFigures(type: string): BookkeepingReportFigures | null {
   const base = {
@@ -2492,6 +2533,30 @@ export function createBookkeepingMock({
             figures: null,
             missingStatements: [],
           };
+        }
+        // A P&L entered in Firmivra: its period's figures, or a reason until they are entered.
+        const own = r.periodId ? periods.get(r.periodId) : undefined;
+        if (
+          r.reportType === 'PROFIT_LOSS' &&
+          findClient(r.bookkeepingClientId).pnlSource === 'MANUAL' &&
+          own
+        ) {
+          const range = { start: own.periodStart, end: own.periodEnd };
+          return own.incomeCents === null || own.expensesCents === null
+            ? {
+                supported: false,
+                reason: ENTER_FIGURES_REASON,
+                period: range,
+                figures: null,
+                missingStatements: [],
+              }
+            : {
+                supported: true,
+                reason: null,
+                period: range,
+                figures: enteredPnl(r.basis, own.incomeCents, own.expensesCents),
+                missingStatements: [],
+              };
         }
         const figures = mockFigures(r.reportType);
         return figures
