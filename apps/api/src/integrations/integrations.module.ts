@@ -9,6 +9,7 @@ import {
   IntegrationsController,
 } from './integrations.controller.js';
 import { IntegrationsReadService } from './integrations-read.service.js';
+import { IntegrationSyncJob } from './integration-sync.job.js';
 import { IntegrationsService, IntegrationStateTokens } from './integrations.service.js';
 import { INTEGRATION_ADAPTERS } from './provider-adapter.js';
 import { ProviderRegistry } from './provider-registry.js';
@@ -22,7 +23,8 @@ import { createSecretStore, SECRET_STORE } from './secret-store.js';
  * integration not listed, and Custom API & Webhooks. Provider logic lives in adapters registered
  * under INTEGRATION_ADAPTERS (none yet for outside providers: they answer 409 COMING_SOON).
  * Exports ProviderRegistry and IntegrationsReadService for the modules that read provider
- * readiness (Communications senders, Automations checks).
+ * readiness (Communications senders, Automations checks), and IntegrationsService for Payroll's
+ * Sync Completed Payroll (Payroll Review 3 Flow-N7).
  */
 @Module({
   controllers: [
@@ -35,6 +37,8 @@ import { createSecretStore, SECRET_STORE } from './secret-store.js';
     IntegrationsReadService,
     IntegrationsService,
     CustomIntegrationService,
+    // Payroll Review 3 Flow-N7: connections on automatic sync are synced when their time comes.
+    IntegrationSyncJob,
     // Provider adapters (none yet for outside providers); tests and later modules supply them.
     { provide: INTEGRATION_ADAPTERS, useValue: [] },
     { provide: SECRET_STORE, useFactory: () => createSecretStore() },
@@ -45,6 +49,6 @@ import { createSecretStore, SECRET_STORE } from './secret-store.js';
       useFactory: (env: Env) => new IntegrationStateTokens(poolSecrets(env)),
     },
   ],
-  exports: [ProviderRegistry, IntegrationsReadService],
+  exports: [ProviderRegistry, IntegrationsReadService, IntegrationsService],
 })
 export class IntegrationsModule {}

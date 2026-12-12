@@ -176,6 +176,7 @@ export const cases: CaseModule['cases'] = {
 
   // ---------- Packages ----------
   [`GET ${BASE}/packages/:id`]: { params: { id: 'catalogPackage' } },
+  [`GET ${BASE}/packages/:id/usage`]: { params: { id: 'catalogPackage' } },
   // SP-1 (S12): the package's public link.
   [`GET ${BASE}/packages/:id/public-link`]: { params: { id: 'catalogPackage' } },
   [`POST ${BASE}/packages/:id/activate`]: { params: { id: 'catalogPackage' } },

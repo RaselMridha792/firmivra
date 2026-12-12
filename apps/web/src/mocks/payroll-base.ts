@@ -136,6 +136,7 @@ export interface Store {
   settings: {
     defaultAssignee: MemberRef | null;
     reminderDaysBefore: number;
+    submitDaysBefore: number;
     staleAfterHours: number;
     updatedAt: string | null;
   };
@@ -358,6 +359,8 @@ export function rowOf(rec: Rec, run: Run): PayrollRunRow {
     totalCostCents: f.totalCostCents,
     grossCents: f.grossCents,
     providerStatus: run.providerStatus,
+    // As the API: confirmed figures, or a provider confirmation recorded on submit (Flow-N7).
+    providerConfirmed: f.confirmed || run.providerConfirmation !== null,
   };
 }
 
@@ -472,6 +475,7 @@ export function seedStore(empty: boolean): Store {
     settings: {
       defaultAssignee: null,
       reminderDaysBefore: 3,
+      submitDaysBefore: 2,
       staleAfterHours: 48,
       updatedAt: null,
     },

@@ -1,7 +1,8 @@
 'use client';
 import { DOCUMENT_ERRORS, type FirmDocumentRequest } from '@firmivra/types';
 import { Badge, Button, Card, Modal, Table, type Column } from '@firmivra/ui';
-import { type ReactNode, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { type ReactNode, useEffect, useState } from 'react';
 import { OriginLink } from '../../../../../../../components/origin-link';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
@@ -42,12 +43,33 @@ function RequestStatus({ row }: { row: FirmDocumentRequest }) {
   );
 }
 
+/** Requests still waiting on the client: what Bookkeeping counts as Missing Documents. */
+const isOpen = (row: FirmDocumentRequest) =>
+  row.status === 'REQUESTED' || row.status === 'REJECTED';
+
 export function RequestList({ clientId }: { clientId: string }) {
+  // Bookkeeping Review 3 (missing documents): its Missing Documents tag opens these requests
+  // already narrowed to the open ones (?requests=open), scrolled into view; Show all widens it.
+  const [openOnly, setOpenOnly] = useState(useSearchParams().get('requests') === 'open');
+  useEffect(() => {
+    if (window.location.hash === '#document-requests')
+      document.getElementById('document-requests')?.scrollIntoView({ block: 'start' });
+  }, []);
   const requests = useApiQuery(['document-requests', clientId], () =>
     api.documents.requests(clientId),
   );
   const [missing, setMissing] = useState<string>();
   const [viewing, setViewing] = useState<FirmDocumentRequest>();
+  // Payroll Review 3 F02: a file's "For request" link (?request={id}) opens that exact request:
+  // its section scrolls into view and its details open, once the list has loaded.
+  const asked = useSearchParams().get('request');
+  const [askedClosed, setAskedClosed] = useState(false);
+  const askedRow = asked && !askedClosed ? requests.data?.find((r) => r.id === asked) : undefined;
+  const shown = viewing ?? askedRow;
+  const askedId = askedRow?.id;
+  useEffect(() => {
+    if (askedId) document.getElementById('document-requests')?.scrollIntoView({ block: 'start' });
+  }, [askedId]);
   const accept = useApiMutation((id: string) => api.documents.acceptRequest(id), {
     invalidate: ['document-requests', clientId],
   });
@@ -132,7 +154,7 @@ export function RequestList({ clientId }: { clientId: string }) {
     { id: 'actions', label: 'Actions', cell: actions },
   ];
   return (
-    <section className="min-w-0 space-y-4" data-testid="document-requests">
+    <section id="document-requests" className="min-w-0 space-y-4" data-testid="document-requests">
       {/* A section of the tab, under its title; Request a document is the tab's primary (P4-7). */}
       <h3 className="text-lg font-semibold text-heading">Document requests</h3>
       {accept.error || cancel.error ? (
@@ -140,39 +162,54 @@ export function RequestList({ clientId }: { clientId: string }) {
           {errorMessage(accept.error ?? cancel.error, DOCUMENT_ERRORS)}
         </p>
       ) : null}
+      {openOnly && requests.data ? (
+        <p className="flex flex-wrap items-center gap-2 text-sm" data-testid="requests-open-only">
+          <span className="text-muted">
+            {requests.data.filter(isOpen).length
+              ? `Showing ${requests.data.filter(isOpen).length} open ${requests.data.filter(isOpen).length === 1 ? 'request' : 'requests'} (requested or sent back), the ones Bookkeeping counts as missing.`
+              : 'No open requests: nothing is waiting on the client right now.'}
+          </span>
+          <Button variant="ghost" onClick={() => setOpenOnly(false)}>
+            Show all requests
+          </Button>
+        </p>
+      ) : null}
       <PageState query={requests} empty="No document requests yet.">
-        {(rows) => (
-          <>
-            <div className="space-y-4 md:hidden" data-testid="requests-mobile-cards">
-              {rows.map((row) => (
-                <Card key={row.id} className="min-w-0 space-y-3" data-testid="request-card">
-                  <h3 className="font-bold text-heading wrap-anywhere">{row.title}</h3>
-                  <p className="text-sm text-muted wrap-anywhere">
-                    {row.service.title}
-                    <TaxYear row={row} />
-                  </p>
-                  <RequestStatus row={row} />
-                  <p className="text-sm text-muted">
-                    Due date: {row.dueOn ? dateText(`${row.dueOn}T12:00:00`) : '\u2014'}
-                  </p>
-                  {actions(row)}
-                </Card>
-              ))}
-            </div>
-            <div
-              className="hidden min-w-0 md:block [&_table]:table-fixed [&_td]:px-2 [&_th]:px-2"
-              data-testid="requests-desktop-table"
-            >
-              <Table
-                rows={rows}
-                columns={columns}
-                rowKey={(row) => row.id}
-                caption="Document requests"
-                pageSize={rows.length}
-              />
-            </div>
-          </>
-        )}
+        {(all) => {
+          const rows = openOnly ? all.filter(isOpen) : all;
+          return (
+            <>
+              <div className="space-y-4 md:hidden" data-testid="requests-mobile-cards">
+                {rows.map((row) => (
+                  <Card key={row.id} className="min-w-0 space-y-3" data-testid="request-card">
+                    <h3 className="font-bold text-heading wrap-anywhere">{row.title}</h3>
+                    <p className="text-sm text-muted wrap-anywhere">
+                      {row.service.title}
+                      <TaxYear row={row} />
+                    </p>
+                    <RequestStatus row={row} />
+                    <p className="text-sm text-muted">
+                      Due date: {row.dueOn ? dateText(`${row.dueOn}T12:00:00`) : '\u2014'}
+                    </p>
+                    {actions(row)}
+                  </Card>
+                ))}
+              </div>
+              <div
+                className="hidden min-w-0 md:block [&_table]:table-fixed [&_td]:px-2 [&_th]:px-2"
+                data-testid="requests-desktop-table"
+              >
+                <Table
+                  rows={rows}
+                  columns={columns}
+                  rowKey={(row) => row.id}
+                  caption="Document requests"
+                  pageSize={rows.length}
+                />
+              </div>
+            </>
+          );
+        }}
       </PageState>
       {missing ? (
         <MarkMissingForm
@@ -181,7 +218,15 @@ export function RequestList({ clientId }: { clientId: string }) {
           onClose={() => setMissing(undefined)}
         />
       ) : null}
-      {viewing ? <RequestDetails row={viewing} onClose={() => setViewing(undefined)} /> : null}
+      {shown ? (
+        <RequestDetails
+          row={shown}
+          onClose={() => {
+            setViewing(undefined);
+            setAskedClosed(true);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

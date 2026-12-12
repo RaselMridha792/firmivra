@@ -4,8 +4,7 @@ import type { CatalogStatus } from '@firmivra/types';
 import { ChecklistCard } from '@firmivra/ui';
 import { ListChecks } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { api } from '../../../../../lib/api';
-import { useApiQuery } from '../../../../../lib/query';
+import { usePackageBookable } from './package-parts';
 
 export interface PackageReadinessInput {
   name: string;
@@ -55,9 +54,8 @@ function stateText(p: PackageReadinessInput): string {
  */
 export function PackageReadiness({ input }: { input: PackageReadinessInput }) {
   const p = input;
-  // The same list (and cache) as the Booking Type select: is the chosen type booked online?
-  const types = useApiQuery(['appointment-types', 'active'], () => api.appointmentTypes.list());
-  const bookable = !!types.data?.find((t) => t.id === p.bookingTypeId)?.clientBookable;
+  const bookable = usePackageBookable(p.bookingTypeId);
+  const canBook = bookable && p.priced;
   const items = [
     {
       id: 'details',
@@ -112,6 +110,14 @@ export function PackageReadiness({ input }: { input: PackageReadinessInput }) {
           </>
         ) : null}
         .
+      </p>
+      <p className="rounded-lg bg-canvas p-3 text-sm text-text" data-testid="package-cta-summary">
+        {canBook
+          ? 'Clients choose “Book This Package” to open online booking for the selected appointment type.'
+          : 'Clients choose “Ask About This Package” to message your firm.'}{' '}
+        <Link href="#package-client-preview" className="font-semibold text-link">
+          Preview as Client
+        </Link>
       </p>
     </div>
   );

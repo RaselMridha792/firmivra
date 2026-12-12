@@ -23,7 +23,7 @@ import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { PageState } from '../../../../../../../components/page-state';
 import { CATALOG_ICONS, IconTile, money, tone } from '../../../_components/catalog-shared';
-import { ViewFullPage } from '../../../_components/package-parts';
+import { usePackageBookable, ViewFullPage } from '../../../_components/package-parts';
 
 export function Panel({
   title,
@@ -217,6 +217,7 @@ export function PackagePreview({
   value: CreateServicePackageRequest;
   selected: CatalogServiceRow[];
 }) {
+  const bookable = usePackageBookable(value.appointmentTypeId ?? null);
   const meta = value.icon ? CATALOG_ICONS[value.icon] : undefined;
   const Glyph = meta?.glyph ?? Cube;
   const offered = (value.addOns ?? []).filter((a) => a.offered && a.name.trim());
@@ -241,6 +242,8 @@ export function PackagePreview({
               priceCents: a.priceCents,
               description: a.description || null,
             })),
+            bookable:
+              bookable && value.packagePriceCents !== null && value.packagePriceCents !== undefined,
             allowClientAddOns: value.allowClientAddOns ?? false,
           }}
         />
@@ -303,7 +306,7 @@ export function PackagePreview({
           className="w-full"
           title="Client checkout is not part of this staff preview"
         >
-          Get Started
+          {bookable ? 'Book This Package' : 'Ask About This Package'}
         </Button>
       </Card>
     </Panel>

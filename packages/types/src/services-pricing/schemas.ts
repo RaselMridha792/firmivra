@@ -94,6 +94,8 @@ export const CatalogServiceRow = z.object({
    * so a module's plan choice lists its own services (Payroll, Bookkeeping: SH9).
    */
   kind: ServiceKind,
+  /** False when any current or historical record links to this service. */
+  deletable: z.boolean().optional(),
   updatedAt: DateTime,
   updatedBy: z.string().nullable(),
 });
@@ -285,7 +287,12 @@ export const ServiceUsage = z.object({
   activeEngagements: z.number().int(),
   openInvoices: z.number().int(),
   appointmentTypes: z.number().int(),
+  appointments: z.number().int().default(0),
+  appointmentTimes: z
+    .array(z.object({ id: z.uuid(), startsAt: DateTime, typeName: z.string().nullable() }))
+    .default([]),
   automations: z.number().int(),
+  automationNames: z.array(z.string()).default([]),
   /** False when anything ever used it: Delete is refused, Archive instead. */
   deletable: z.boolean(),
 });
@@ -445,6 +452,17 @@ export const ServicePackage = ServicePackageRow.extend({
 });
 export type ServicePackage = z.infer<typeof ServicePackage>;
 
+/** Live references to consider before a package is deactivated or archived. */
+export const ServicePackageUsage = z.object({
+  services: z.array(z.object({ id: z.uuid(), name: z.string() })).default([]),
+  bookingTypeName: z.string().nullable().default(null),
+  upcomingAppointments: z.number().int().default(0),
+  appointmentTimes: z.array(z.object({ id: z.uuid(), startsAt: DateTime })).default([]),
+  automations: z.number().int().default(0),
+  automationNames: z.array(z.string()).default([]),
+});
+export type ServicePackageUsage = z.infer<typeof ServicePackageUsage>;
+
 const packageFields = {
   name: text(120),
   categoryId: z.uuid(),
@@ -536,6 +554,9 @@ export const Promotion = z.object({
   value: z.number().int(),
   appliesTo: z.enum(['ALL', 'CATEGORIES', 'SERVICES', 'PACKAGES']),
   targetIds: z.array(z.uuid()),
+  /** Exact start/end instants in addition to the legacy calendar-day fields. */
+  startsAt: DateTime.nullable().optional(),
+  endsAt: DateTime.nullable().optional(),
   startsOn: CalendarDate.nullable(),
   endsOn: CalendarDate.nullable(),
   eligibility: z.enum(['ALL_CLIENTS', 'NEW_CLIENTS', 'EXISTING_CLIENTS']),
@@ -557,6 +578,8 @@ export const SavePromotionRequest = z
     value: z.number().int().positive(),
     appliesTo: z.enum(['ALL', 'CATEGORIES', 'SERVICES', 'PACKAGES']),
     targetIds: z.array(z.uuid()).max(100).default([]),
+    startsAt: DateTime.nullable().optional(),
+    endsAt: DateTime.nullable().optional(),
     startsOn: CalendarDate.nullable().optional(),
     endsOn: CalendarDate.nullable().optional(),
     eligibility: z.enum(['ALL_CLIENTS', 'NEW_CLIENTS', 'EXISTING_CLIENTS']).default('ALL_CLIENTS'),
@@ -577,6 +600,10 @@ export const SavePromotionRequest = z
   .refine((p) => !p.startsOn || !p.endsOn || p.startsOn <= p.endsOn, {
     message: 'End after the start',
     path: ['endsOn'],
+  })
+  .refine((p) => !p.startsAt || !p.endsAt || p.startsAt <= p.endsAt, {
+    message: 'End after the start',
+    path: ['endsAt'],
   });
 export type SavePromotionRequest = z.input<typeof SavePromotionRequest>;
 

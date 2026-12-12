@@ -113,6 +113,14 @@ const ok = (res: Response, status = 200) => {
 const detail = (res: Response, status = 200): TaskDetail => TaskDetail.parse(ok(res, status));
 const create = (body: object, who: Who = people.ownerA, firm: 'a' | 'b' | 'c' = 'a') =>
   call('post', '/tasks', who, body, firm).then((r) => detail(r, 201));
+/**
+ * Bookkeeping Review 3: a new task cannot be due before today, so a test that needs an overdue
+ * task makes it, then moves its due day back in the database.
+ */
+const backdate = (id: string, day: string, firm: 'a' | 'b' | 'c' = 'a') =>
+  inFirm(firm, (tx) => tx.task.updateMany({ where: { id }, data: { dueOn: new Date(day) } }));
+const day = (offset: number) =>
+  new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
 const get = (id: string, who: Who = people.ownerA) =>
   call('get', `/tasks/${id}`, who).then((r) => detail(r));
 const patch = (id: string, body: object, who: Who = people.ownerA) =>
@@ -944,14 +952,32 @@ describe('overview, summary and calendar', () => {
     expect(await found(`${word} a_b`)).toEqual([under.id]);
   });
 
+  it('Bookkeeping Review 3: a new task is due today or later, in the firm’s days', async () => {
+    const res = await call('post', '/tasks', people.ownerA, {
+      clientId: clients.c1,
+      title: 'Fake: due two days ago',
+      dueOn: day(-2),
+    });
+    expect([
+      res.status,
+      (res.body as { error?: { code: string; details?: { path: string }[] } }).error?.details?.[0]
+        ?.path,
+    ]).toEqual([400, 'dueOn']);
+    const later = await create({ clientId: clients.c1, title: 'Fake: due later', dueOn: day(2) });
+    expect(later.dueOn).toBe(day(2));
+    // An edit may still move a task's day back (only a new task is checked).
+    expect((await patch(later.id, { dueOn: day(-5), version: later.version })).dueOn).toBe(day(-5));
+  });
+
   it('filters, sorts, searches and pages the table', async () => {
     const word = `Over${randomUUID().slice(0, 6)}`;
     const mk = (title: string, body: object = {}, who: Who = people.ownerA) =>
       create({ clientId: clients.c1, title: `${word} ${title}`, ...body }, who);
-    await mk('late', { dueOn: '2020-01-01', priority: 'HIGH' });
+    await backdate((await mk('late', { priority: 'HIGH' })).id, '2020-01-01');
     await mk('soon', { dueOn: '2099-01-01', priority: 'LOW' });
     await mk('undated', { priority: 'MEDIUM', assignedUserId: people.staffA.id });
-    const finished = await mk('finished', { dueOn: '2020-02-02' });
+    const finished = await mk('finished');
+    await backdate(finished.id, '2020-02-02');
     await act(finished.id, 'complete');
     const dropped = await mk('dropped');
     await act(dropped.id, 'cancel');
@@ -1040,7 +1066,11 @@ describe('overview, summary and calendar', () => {
     });
     await make('Pending');
     await make('Working', { progress: 'IN_PROGRESS' });
-    await make('Late', { dueOn: '2020-01-01', assignedUserId: people.ownerC.id });
+    await backdate(
+      (await make('Late', { assignedUserId: people.ownerC.id })).id,
+      '2020-01-01',
+      'c',
+    );
     const done = await make('Done');
     await call('post', `/tasks/${done.id}/complete`, people.ownerC, undefined, 'c');
     const gone = await make('Cancelled');

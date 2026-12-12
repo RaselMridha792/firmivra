@@ -138,26 +138,12 @@ export const PayrollOverview = z.object({
     totalEmployees: PayrollKpi,
     /** Runs with a pay date in the period. */
     runs: PayrollKpi,
-    /** Clients in Action Required or Past Due, plus runs that need attention. */
+    /**
+     * Payroll Review 3 Flow-N1: the clients that need attention (Action Required, Past Due, or a
+     * run that needs attention), the same clients as the list's Needs Attention tab.
+     */
     needAttention: PayrollKpi,
   }),
-  /**
-   * Needs Attention (Review 3): the firm's prioritized action view. One row per client or run
-   * that needs work, with its next action, who owns it, its cutoff and pay date. Sorted by cutoff.
-   */
-  attentionItems: z.array(
-    z.object({
-      id: z.string(),
-      clientName: z.string(),
-      clientId: z.uuid(),
-      nextAction: z.string(),
-      responsible: z.string().nullable(),
-      cutoff: CalendarDate.nullable(),
-      cutoffSource: z.enum(['FIRM', 'PROVIDER']),
-      payDate: CalendarDate.nullable(),
-      runId: z.uuid().nullable(),
-    }),
-  ),
   /** Every status but Archived, zero counts included, so the donut always has its legend. */
   statusBreakdown: z.object({
     total: z.number().int(),
@@ -214,6 +200,11 @@ export const PayrollClientTab = z.enum([
   'NOT_STARTED',
   /** Clients with a next payroll date today or later, soonest first. */
   'UPCOMING',
+  /**
+   * Payroll Review 3 Flow-N1: Action Required, Past Due, or a run that needs attention; by
+   * default soonest cutoff first. Every other filter and the role's reach still apply.
+   */
+  'NEEDS_ATTENTION',
 ]);
 export type PayrollClientTab = z.infer<typeof PayrollClientTab>;
 
@@ -225,6 +216,8 @@ export const PayrollClientSort = z.enum([
   'status',
   'nextPayrollOn',
   'lastRunOn',
+  /** Flow-N1: the next cutoff (the pay date less the firm's submit days), no date last. */
+  'cutoff',
 ]);
 
 /** GET /business/payroll/clients (and /export, which ignores page and pageSize). */
@@ -241,7 +234,8 @@ export const PayrollClientsQuery = z.strictObject({
   /** Client name, email or client number (CL-10001). */
   search: SearchText.optional(),
   /** Archived clients show only when asked for (status=ARCHIVED). */
-  sort: PayrollClientSort.optional().default('clientName'),
+  /** Default: the cutoff on the Needs Attention tab, else the client name. */
+  sort: PayrollClientSort.optional(),
   direction: Direction.optional().default('asc'),
   ...pageQuery(10),
 });
@@ -262,6 +256,20 @@ export const PayrollClientRow = z.object({
   syncStatus: PayrollSyncStatus,
   lastSyncedAt: DateTime.nullable(),
   assignedTo: MemberRef.nullable(),
+  /** Flow-N1: who owns the next step: the assigned member, else the firm's default assignee. */
+  responsible: MemberRef.nullable(),
+  /**
+   * Flow-N1: what the client needs next, for a client that needs attention (Action Required,
+   * Past Due, or a run that needs attention); null for every other client.
+   */
+  nextAction: z.string().nullable(),
+  /** Flow-N1: the date the run must reach the provider by; null with no next payroll date. */
+  cutoff: CalendarDate.nullable(),
+  /**
+   * FIRM: the firm's own deadline (the pay date less its "submit days before" setting).
+   * PROVIDER: a cutoff the provider reported (no provider reports one yet).
+   */
+  cutoffSource: z.enum(['FIRM', 'PROVIDER']).nullable(),
 });
 export type PayrollClientRow = z.infer<typeof PayrollClientRow>;
 
@@ -325,6 +333,12 @@ export const PayrollRunRow = z.object({
   totalCostCents: Int.nullable(),
   grossCents: Int.nullable(),
   providerStatus: z.string().nullable(),
+  /**
+   * Payroll Review 3 Flow-N7: the provider confirmed this run (its figures, or a provider
+   * confirmation was recorded). With the status it gives the provider state: Draft, Sent to
+   * provider, Provider-confirmed.
+   */
+  providerConfirmed: z.boolean().optional(),
 });
 export type PayrollRunRow = z.infer<typeof PayrollRunRow>;
 
@@ -442,8 +456,18 @@ export const PayrollPlanRequest = z
   );
 export type PayrollPlanRequest = z.input<typeof PayrollPlanRequest>;
 
-/** POST /clients/{id}/sync: queued, not run. 409 PROVIDER_NOT_CONNECTED without a connection. */
-export const PayrollSyncQueued = z.object({ queued: z.literal(true), requestedAt: DateTime });
+/**
+ * POST /clients/{id}/sync (Payroll Review 3 Flow-N7): starts the connection's real sync of its
+ * payroll runs through the provider's adapter (202; its result is the connection's sync history).
+ * 409 PROVIDER_NOT_CONNECTED without a connection; the Integrations codes NOT_SUPPORTED (the
+ * provider has no adapter that syncs yet), SYNC_IN_PROGRESS and NOT_CONNECTED otherwise.
+ */
+export const PayrollSyncQueued = z.object({
+  queued: z.literal(true),
+  requestedAt: DateTime,
+  /** The sync run started (Integrations history). */
+  syncRunId: z.uuid(),
+});
 export type PayrollSyncQueued = z.infer<typeof PayrollSyncQueued>;
 
 // ---------- Service history and activities ----------
@@ -935,6 +959,8 @@ export type SavePayrollYearEndRequest = z.input<typeof SavePayrollYearEndRequest
 export const PayrollSettings = z.object({
   defaultAssignee: MemberRef.nullable(),
   reminderDaysBefore: z.number().int(),
+  /** Flow-N1: runs go to the provider this many days before the pay date (the firm's cutoff). */
+  submitDaysBefore: z.number().int(),
   staleAfterHours: z.number().int(),
   updatedAt: DateTime.nullable(),
 });
@@ -944,6 +970,8 @@ export const SavePayrollSettingsRequest = z.strictObject({
   defaultAssigneeId: z.uuid().nullable(),
   reminderDaysBefore: z.number().int().min(0).max(30),
   staleAfterHours: z.number().int().min(1).max(720),
+  /** Left out: unchanged. */
+  submitDaysBefore: z.number().int().min(0).max(14).optional(),
 });
 export type SavePayrollSettingsRequest = z.input<typeof SavePayrollSettingsRequest>;
 

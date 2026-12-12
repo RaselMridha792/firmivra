@@ -37,6 +37,7 @@ import {
   ServiceCategoryId,
   type ServiceCategoryList,
   type ServicePackage,
+  type ServicePackageUsage,
   ServicePackageId,
   type ServicePackageList,
   type ServiceUsage,
@@ -289,6 +290,14 @@ export class CatalogPackagesController {
     @Param('id', packageId) id: string,
   ): Promise<ServicePackage> {
     return this.packages.get(tenant.businessId, id);
+  }
+
+  @Get(':id/usage')
+  usage(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', packageId) id: string,
+  ): Promise<ServicePackageUsage> {
+    return this.packages.usage(tenant.businessId, id);
   }
 
   /** SP-1 (S12): the package's public link and button code, whatever its state. */

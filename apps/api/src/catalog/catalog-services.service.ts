@@ -38,6 +38,27 @@ const rowInclude = {
   updatedBy: { select: { user: { select: { name: true } } } },
   // The list's price is the service's total: ADDITIVE line items add to the base (S6).
   lineItems: { select: { quantity: true, rateCents: true } },
+  _count: {
+    select: {
+      engagements: true,
+      invoiceLines: true,
+      recurringLines: true,
+      promotionTargets: true,
+      appointmentTypes: true,
+      appointments: true,
+      intakeForms: true,
+      intakeTemplates: true,
+      agreements: true,
+      leads: true,
+      leadServices: true,
+      tasks: true,
+      taskTemplates: true,
+      taskSeries: true,
+      advisoryServices: true,
+      linkedAddOns: true,
+      packageItems: true,
+    },
+  },
 } satisfies Prisma.ServiceInclude;
 
 const detailInclude = {
@@ -59,9 +80,21 @@ const row = (s: RowShape) => ({
   price: priceOf(s),
   status: statusOf(s),
   kind: s.kind,
+  deletable: Object.values(s._count).every((count) => count === 0),
   updatedAt: iso(s.updatedAt),
   updatedBy: s.updatedBy?.user.name ?? null,
 });
+
+const jsonObject = (value: Prisma.JsonValue | null | undefined): Prisma.JsonObject | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+
+function serviceIdsInActions(actions: Prisma.JsonValue | null | undefined): string[] {
+  if (!Array.isArray(actions)) return [];
+  return actions.flatMap((action) => {
+    const serviceId = jsonObject(jsonObject(action)?.config)?.serviceId;
+    return typeof serviceId === 'string' ? [serviceId] : [];
+  });
+}
 
 export function toCatalogService(s: DetailShape): CatalogService {
   const lineItems = s.lineItems.map((l) => ({
@@ -180,7 +213,7 @@ export class CatalogServicesService {
         : {}),
     };
     const db = this.tenantPrisma.db;
-    const [items, total] = await Promise.all([
+    const [items, total, rules] = await Promise.all([
       db.service.findMany({
         where,
         include: rowInclude,
@@ -189,8 +222,23 @@ export class CatalogServicesService {
         take: q.pageSize,
       }),
       db.service.count({ where }),
+      db.automationRule.findMany({
+        where: { businessId },
+        select: { currentVersion: { select: { actions: true } } },
+      }),
     ]);
-    return { items: items.map(row), total, page: q.page, pageSize: q.pageSize };
+    const servicesInAutomation = new Set(
+      rules.flatMap((rule) => serviceIdsInActions(rule.currentVersion?.actions)),
+    );
+    return {
+      items: items.map((service) => ({
+        ...row(service),
+        deletable: row(service).deletable && !servicesInAutomation.has(service.id),
+      })),
+      total,
+      page: q.page,
+      pageSize: q.pageSize,
+    };
   }
 
   async get(businessId: string, id: string): Promise<CatalogService> {
@@ -500,16 +548,45 @@ export class CatalogServicesService {
       },
     });
     if (!s) throw errors.notFound();
-    const [activeEngagements, openInvoices] = await Promise.all([
-      db.engagement.count({
-        // N8-23: a requested (pending) service is not counted as in use.
-        where: { businessId, serviceId: id, status: 'ACTIVE' },
-      }),
-      db.invoice.count({
-        where: { businessId, status: 'OPEN', lines: { some: { serviceId: id } } },
-      }),
-    ]);
+    const appointmentWhere = {
+      businessId,
+      serviceId: id,
+      status: 'SCHEDULED' as const,
+      startsAt: { gte: new Date() },
+    };
+    const [activeEngagements, openInvoices, appointments, appointmentRows, rules] =
+      await Promise.all([
+        db.engagement.count({
+          // N8-23: a requested (pending) service is not counted as in use.
+          where: { businessId, serviceId: id, status: 'ACTIVE' },
+        }),
+        db.invoice.count({
+          where: { businessId, status: 'OPEN', lines: { some: { serviceId: id } } },
+        }),
+        db.appointment.count({ where: appointmentWhere }),
+        db.appointment.findMany({
+          where: appointmentWhere,
+          select: { id: true, startsAt: true, type: { select: { name: true } } },
+          orderBy: { startsAt: 'asc' },
+          take: 20,
+        }),
+        db.automationRule.findMany({
+          where: { businessId },
+          select: {
+            name: true,
+            archivedAt: true,
+            currentVersion: { select: { actions: true } },
+          },
+        }),
+      ]);
+    const affectedAutomations = rules.filter(
+      (rule) => !rule.archivedAt && serviceIdsInActions(rule.currentVersion?.actions).includes(id),
+    );
+    const automations = affectedAutomations.length;
     const ever = Object.values(s._count).some((n) => n > 0) || s.packageItems.length > 0;
+    const everInAutomation = rules.some((rule) =>
+      serviceIdsInActions(rule.currentVersion?.actions).includes(id),
+    );
     return {
       packages: s.packageItems.map((i) => ({
         id: i.package.id,
@@ -519,9 +596,15 @@ export class CatalogServicesService {
       activeEngagements,
       openInvoices,
       appointmentTypes: s._count.appointmentTypes,
-      // The firm's automations are not built yet.
-      automations: 0,
-      deletable: !ever,
+      appointments,
+      appointmentTimes: appointmentRows.map((appointment) => ({
+        id: appointment.id,
+        startsAt: iso(appointment.startsAt),
+        typeName: appointment.type?.name ?? null,
+      })),
+      automations,
+      automationNames: affectedAutomations.map((rule) => rule.name),
+      deletable: !ever && !everInAutomation,
     };
   }
 

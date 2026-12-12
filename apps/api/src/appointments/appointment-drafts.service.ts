@@ -50,8 +50,20 @@ export class AppointmentDraftsService {
         take: 50,
       }),
     );
+    // Payroll R3 F11: the list names each draft's client too (the Schedule form's "My drafts" and a
+    // client's Overview read it), resolved in one query as get() resolves one.
+    const contacts = await this.inFirm(businessId, (tx) =>
+      this.contactsOf(
+        tx,
+        businessId,
+        actor,
+        rows.map((r) => r.data),
+      ),
+    );
     const name = await this.nameOf(businessId, actor);
-    return { items: rows.map((r) => toDraft(r, name, null)) };
+    return {
+      items: rows.map((r) => toDraft(r, name, contacts.get(namedClientId(r.data) ?? '') ?? null)),
+    };
   }
 
   /** One of the member's drafts, with its client as the form shows it (to reopen it). */
@@ -102,12 +114,24 @@ export class AppointmentDraftsService {
     actor: FirmActor,
     data: Prisma.JsonValue,
   ): Promise<AppointmentContact | null> {
-    const named = (data as { contact?: { kind?: string; id?: string } } | null)?.contact;
-    if (named?.kind !== 'CLIENT' || !named.id) return null;
-    const c = await tx.client.findFirst({
+    const id = namedClientId(data);
+    if (!id) return null;
+    return (await this.contactsOf(tx, businessId, actor, [data])).get(id) ?? null;
+  }
+
+  /** The clients the drafts name (active, in the member's reach), by id. */
+  private async contactsOf(
+    tx: TxClient,
+    businessId: string,
+    actor: FirmActor,
+    datas: Prisma.JsonValue[],
+  ): Promise<Map<string, AppointmentContact>> {
+    const ids = [...new Set(datas.map(namedClientId).filter((v): v is string => v !== null))];
+    if (ids.length === 0) return new Map();
+    const rows = await tx.client.findMany({
       where: {
         businessId,
-        id: named.id,
+        id: { in: ids },
         archivedAt: null,
         ...(actor.role === 'STAFF' ? { assignedUserId: actor.userId } : {}),
       },
@@ -120,17 +144,21 @@ export class AppointmentDraftsService {
         profile: { select: { businessName: true } },
       },
     });
-    if (!c) return null;
-    return {
-      kind: 'CLIENT',
-      id: c.id,
-      name: c.displayName,
-      businessName:
-        c.profile?.businessName ?? (c.accountType === 'BUSINESS' ? c.displayName : null),
-      email: c.email,
-      phone: c.phone,
-      clientType: c.accountType,
-    };
+    return new Map(
+      rows.map((c) => [
+        c.id,
+        {
+          kind: 'CLIENT' as const,
+          id: c.id,
+          name: c.displayName,
+          businessName:
+            c.profile?.businessName ?? (c.accountType === 'BUSINESS' ? c.displayName : null),
+          email: c.email,
+          phone: c.phone,
+          clientType: c.accountType,
+        },
+      ]),
+    );
   }
 
   async create(businessId: string, actor: FirmActor, body: Draft): Promise<AppointmentDraft> {
@@ -257,6 +285,13 @@ function sized(body: Draft): Prisma.InputJsonObject {
     throw errors.unsupported('This draft is too large to save. Shorten the notes and try again.');
   }
   return data;
+}
+
+/** The client id a draft's form names (lower-cased), or null when it names none. */
+function namedClientId(data: Prisma.JsonValue): string | null {
+  const named = (data as { contact?: { kind?: string; id?: string } } | null)?.contact;
+  if (named?.kind !== 'CLIENT' || typeof named.id !== 'string' || !UUID.test(named.id)) return null;
+  return named.id.toLowerCase();
 }
 
 function toDraft(

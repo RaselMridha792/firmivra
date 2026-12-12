@@ -43,6 +43,12 @@ import {
   type AdapterCheck,
   type ProviderAdapter,
 } from '../../src/integrations/provider-adapter.js';
+import {
+  INTEGRATION_SYNC_LOCK_KEY,
+  IntegrationSyncJob,
+} from '../../src/integrations/integration-sync.job.js';
+import { IntegrationsService } from '../../src/integrations/integrations.service.js';
+import { ProviderRegistry } from '../../src/integrations/provider-registry.js';
 import { OUTBOUND_HTTP, type OutboundHttp } from '../../src/integrations/safe-http.js';
 import { MemorySecretStore, SECRET_STORE } from '../../src/integrations/secret-store.js';
 
@@ -1733,5 +1739,162 @@ describe('Integrations Review 3 (R08): Manage Integrations per staff member', ()
     expect(
       IntegrationsOverview.parse(ok(await call('get', '/integrations', people.ownerA))).canManage,
     ).toBe(true);
+  });
+});
+
+describe('automatic sync (Payroll Review 3 Flow-N7): the scheduler syncs what is due, nothing else', () => {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  let firmC = '';
+  const inC = <T>(work: Parameters<typeof runInScope<T>>[2]) =>
+    asOwner({ kind: 'business', businessId: firmC }, work);
+  const job = () => app.get(IntegrationSyncJob);
+  const runJob = () => job().run({ businessIds: [firmC], wait: true });
+
+  beforeAll(async () => {
+    // A firm of its own, so the earlier tests' connections do not matter.
+    firmC = await asOwner({ kind: 'platform' }, async (tx) => {
+      const slug = `r55i-c-${run}`;
+      return (
+        await tx.business.create({
+          data: { slug, name: `Firm ${slug}`, status: 'ACTIVE' },
+          select: { id: true },
+        })
+      ).id;
+    });
+  });
+
+  it('payroll connections start manual; the others keep a schedule', () => {
+    const integrations = app.get(IntegrationsService);
+    const registry = app.get(ProviderRegistry);
+    expect(integrations.resolveSettings(registry.get('payroll_providers')!, {}).syncMode).toBe(
+      'MANUAL',
+    );
+    expect(integrations.resolveSettings(registry.get('quickbooks')!, {}).syncMode).toBe('AUTO');
+    expect(
+      integrations.resolveSettings(registry.get('payroll_providers')!, {
+        syncMode: 'AUTO',
+        syncEveryMinutes: 60,
+      }),
+    ).toMatchObject({ syncMode: 'AUTO', syncEveryMinutes: 60 });
+  });
+
+  it('syncs an AUTO connection when it is due, as an automatic run; skips manual, paused, never-synced, busy and adapter-less ones', async () => {
+    Object.assign(behavior, { syncGate: null, syncError: null, syncFailed: 0 });
+    const due = await inC((tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firmC,
+          provider: 'quickbooks',
+          environment: 'LIVE',
+          entities: ['invoices'],
+          direction: 'IMPORT',
+          syncMode: 'AUTO',
+          syncEveryMinutes: 60,
+          lastSyncAt: ago(120),
+          nextSyncAt: ago(1),
+        },
+      }),
+    );
+    // TextMagic's adapter has no sync: it is never picked, due or not.
+    await inC((tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firmC,
+          provider: 'textmagic',
+          environment: 'LIVE',
+          entities: [],
+          syncMode: 'AUTO',
+          syncEveryMinutes: 60,
+          lastSyncAt: ago(120),
+          nextSyncAt: ago(1),
+        },
+      }),
+    );
+
+    expect(await runJob()).toEqual({ skipped: false, queued: 1 });
+    const runs = await inC((tx) =>
+      tx.integrationSyncRun.findMany({ where: { connectionId: due.id } }),
+    );
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      entity: 'invoices',
+      manual: false,
+      requestedByUserId: null,
+      status: 'SUCCEEDED',
+      recordCount: 42,
+    });
+    const after = await inC((tx) =>
+      tx.integrationConnection.findUniqueOrThrow({ where: { id: due.id } }),
+    );
+    expect(after.status).toBe('CONNECTED');
+    expect(after.lastSyncAt!.getTime()).toBeGreaterThan(ago(1).getTime());
+    expect(after.nextSyncAt!.getTime()).toBeGreaterThan(Date.now());
+    const audit = await inC((tx) =>
+      tx.auditLog.findMany({ where: { entityId: due.id, action: 'integration.sync_scheduled' } }),
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.actorUserId).toBeNull();
+    // Not due again until its next sync time.
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+
+    const setDue = (data: object) =>
+      inC((tx) =>
+        tx.integrationConnection.update({
+          where: { id: due.id },
+          data: {
+            status: 'CONNECTED',
+            statusReason: null,
+            syncMode: 'AUTO',
+            nextSyncAt: ago(1),
+            ...data,
+          },
+        }),
+      );
+    // Manual (Auto-sync Completed Payrolls off): staff sync by hand, the scheduler never does.
+    await setDue({ syncMode: 'MANUAL', syncEveryMinutes: null });
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    // Paused, or needing attention.
+    await setDue({ syncEveryMinutes: 60, status: 'PAUSED' });
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    await setDue({ status: 'NEEDS_ATTENTION', statusReason: 'authorization_expired' });
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    // R05: nothing before the first sync (no next sync time yet).
+    await setDue({ nextSyncAt: null });
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    // A run already queued: no second one.
+    await setDue({});
+    const busy = await inC((tx) =>
+      tx.integrationSyncRun.create({
+        data: { businessId: firmC, connectionId: due.id, entity: 'invoices', status: 'QUEUED' },
+      }),
+    );
+    expect(await runJob()).toEqual({ skipped: false, queued: 0 });
+    await inC((tx) =>
+      tx.integrationSyncRun.update({
+        where: { id: busy.id },
+        data: { status: 'FAILED', errorCode: 'sync_failed', finishedAt: new Date() },
+      }),
+    );
+    expect(
+      await inC((tx) => tx.integrationSyncRun.count({ where: { connectionId: due.id } })),
+    ).toBe(2);
+    // Due again with nothing in the way: synced.
+    expect(await runJob()).toEqual({ skipped: false, queued: 1 });
+    expect(
+      await inC((tx) =>
+        tx.integrationSyncRun.count({
+          where: { connectionId: due.id, status: 'SUCCEEDED', manual: false },
+        }),
+      ),
+    ).toBe(2);
+  });
+
+  it('one API task at a time: a run that cannot take the lock skips', async () => {
+    await asOwner({ kind: 'platform' }, async (tx) => {
+      const [row] = await tx.$queryRaw<{ locked: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(${INTEGRATION_SYNC_LOCK_KEY}::bigint) AS locked`;
+      expect(row?.locked).toBe(true);
+      expect(await runJob()).toEqual({ skipped: true });
+    });
   });
 });

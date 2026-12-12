@@ -176,6 +176,7 @@ export function PackagesScreen() {
       {confirming ? (
         <PackageChangeConfirm
           name={confirming.row.name}
+          packageId={confirming.row.id}
           action={confirming.action}
           pending={archive.isPending || deactivate.isPending}
           onCancel={() => setConfirming(null)}
