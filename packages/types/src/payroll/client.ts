@@ -1,4 +1,4 @@
-import { type ApiRequest, parseInput, toQuery } from '../client.js';
+import { type ApiDownload, type ApiFile, type ApiRequest, parseInput, toQuery } from '../client.js';
 import {
   AddPayrollClientRequest,
   AddPayrollReportRequest,
@@ -34,6 +34,7 @@ import {
   PayrollRemoveServiceRequest,
   PayrollReport,
   PayrollReportList,
+  PayrollReportPublished,
   PayrollReportsQuery,
   PayrollRun,
   PayrollRunId,
@@ -60,6 +61,7 @@ import {
   UpdatePayrollWorkerRequest,
   PayrollIssue,
 } from './schemas.js';
+import { payrollConfirmationRoutes } from './confirmations.js';
 
 const BASE = '/business/payroll';
 const client = (id: string) => `${BASE}/clients/${parseInput(PayrollClientId, id)}`;
@@ -74,7 +76,7 @@ const post = (body?: unknown) => ({ method: 'POST', ...(body === undefined ? {} 
  * anything is sent. CSV exports (`GET /business/payroll/clients/export` and
  * `GET /business/payroll/runs/{id}/export`) are downloads: open them as a link, not through here.
  */
-export function createPayrollClient(request: ApiRequest) {
+export function createPayrollClient(request: ApiRequest, download?: ApiDownload) {
   return {
     overview: async (query: PayrollOverviewQuery = {}): Promise<PayrollOverview> =>
       request(
@@ -289,6 +291,24 @@ export function createPayrollClient(request: ApiRequest) {
         `${client(id)}/reports`,
         post(parseInput(AddPayrollReportRequest, body)),
       ),
+    /** Flow-N8: Generate Payroll Report from a completed, provider-confirmed run (a DRAFT). */
+    generateReport: async (runId: string): Promise<PayrollReport> =>
+      request(PayrollReport, `${run(runId)}/report`, post({})),
+    /** Flow-N8: Publish Report to Client (portal plus one secure-link email). */
+    publishReport: async (reportId: string): Promise<PayrollReportPublished> =>
+      request(
+        PayrollReportPublished,
+        `${BASE}/reports/${encodeURIComponent(reportId)}/publish`,
+        post({}),
+      ),
+    /** Flow-N8: the report's run lines and totals as a CSV, fetched with the session. */
+    exportReport: async (reportId: string): Promise<ApiFile> => {
+      if (!download) throw new Error('This client cannot download files');
+      return download(
+        `${BASE}/reports/${encodeURIComponent(reportId)}/export`,
+        'payroll-report.csv',
+      );
+    },
     yearEnd: async (id: string, query: PayrollYearEndQuery = {}): Promise<PayrollYearEnd> =>
       request(
         PayrollYearEnd,
@@ -303,6 +323,9 @@ export function createPayrollClient(request: ApiRequest) {
         method: 'PUT',
         body: parseInput(SavePayrollYearEndRequest, body),
       }),
+
+    // Flow-N3: the client's pay-period confirmation on a run.
+    ...payrollConfirmationRoutes(request),
 
     // Settings
     settings: async (): Promise<PayrollSettings> => request(PayrollSettings, `${BASE}/settings`),

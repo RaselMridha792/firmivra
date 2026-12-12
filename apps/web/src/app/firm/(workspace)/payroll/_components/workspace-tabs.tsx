@@ -17,6 +17,7 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { exportFailure, saveFile } from '../../../../../lib/save-file';
 import {
   FREQUENCY_LABEL,
   FREQUENCY_OPTIONS,
@@ -420,12 +421,24 @@ const YEAR_STEPS = {
   CLIENT_DELIVERY: 'Client delivery',
 } as const;
 
+const SOURCE_LABEL: Record<PayrollReport['source'], string> = {
+  provider: 'Provider',
+  import: 'Import',
+  generated: 'Generated',
+};
+
 /** Reports: the report library and the year-end checklist. */
 export function ReportsTab({ id }: { id: string }) {
   const [page, setPage] = useState(1);
   const [adding, setAdding] = useState(false);
+  // Payroll Review 3 Flow-N8: the draft being published, and what the last action did.
+  const [publishing, setPublishing] = useState<PayrollReport | null>(null);
+  const [done, setDone] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
   const list = useApiQuery([...PAYROLL_KEY, 'reports', id, page], () =>
     api.payroll.reports(id, { page, pageSize: 10 }),
+  );
+  const exporter = useApiMutation(async (reportId: string) =>
+    saveFile(await api.payroll.exportReport(reportId)),
   );
   const columns: Column<PayrollReport>[] = [
     {
@@ -435,8 +448,26 @@ export function ReportsTab({ id }: { id: string }) {
     },
     { id: 'period', label: 'Period', cell: (r) => periodText(r.periodStart, r.periodEnd) },
     { id: 'ver', label: 'Version', cell: (r) => `v${r.version}` },
-    { id: 'src', label: 'Source', cell: (r) => (r.source === 'provider' ? 'Provider' : 'Import') },
-    { id: 'pulled', label: 'Pulled', cell: (r) => stamp(r.pulledAt) },
+    { id: 'src', label: 'Source', cell: (r) => SOURCE_LABEL[r.source] },
+    { id: 'pulled', label: 'Pulled', cell: (r) => stamp(r.generatedAt ?? r.pulledAt) },
+    // Flow-N8: Draft is the firm's only; Published is in the client's portal.
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (r) => (
+        <div className="flex flex-col items-start gap-1" data-testid="report-status">
+          <Badge tone={r.status === 'PUBLISHED' ? 'success' : 'neutral'}>
+            {r.status === 'PUBLISHED' ? 'Published' : 'Draft'}
+          </Badge>
+          {r.status === 'PUBLISHED' && r.publishedAt ? (
+            <span className="text-xs text-muted">
+              {stamp(r.publishedAt)}
+              {r.publishedBy ? ` by ${r.publishedBy.name}` : ''}
+            </span>
+          ) : null}
+        </div>
+      ),
+    },
     // Review 2 (B01): the attached file by name, with View and Download.
     {
       id: 'file',
@@ -457,9 +488,58 @@ export function ReportsTab({ id }: { id: string }) {
           <span className="text-muted">No file</span>
         ),
     },
+    {
+      id: 'actions',
+      label: 'Actions',
+      cell: (r) => (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {r.runId ? (
+            <button
+              type="button"
+              className={outlined}
+              data-testid="report-export-csv"
+              aria-label={`Export ${KIND_LABEL[r.kind]} v${r.version} as CSV`}
+              disabled={exporter.isPending}
+              onClick={() =>
+                exporter.mutate(r.id, {
+                  onError: (e) =>
+                    setDone({ text: exportFailure(e, PAYROLL_ERRORS), tone: 'error' }),
+                })
+              }
+            >
+              Export CSV
+            </button>
+          ) : null}
+          {r.status === 'DRAFT' && r.documentId ? (
+            <button
+              type="button"
+              className={outlined}
+              data-testid="report-publish"
+              onClick={() => {
+                setDone(null);
+                setPublishing(r);
+              }}
+            >
+              Publish Report to Client
+            </button>
+          ) : null}
+        </div>
+      ),
+    },
   ];
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="tab-reports">
+      {done ? (
+        <p
+          role={done.tone === 'error' ? 'alert' : 'status'}
+          data-testid="report-notice"
+          className={`rounded-control px-3 py-2 text-sm ${
+            done.tone === 'error' ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success'
+          }`}
+        >
+          {done.text}
+        </p>
+      ) : null}
       <section className={card} aria-label="Reports">
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="font-display text-lg font-bold text-heading">Payroll Reports</h2>
@@ -498,7 +578,94 @@ export function ReportsTab({ id }: { id: string }) {
       </section>
       <YearEnd id={id} />
       {adding ? <AddReportDialog id={id} onClose={() => setAdding(false)} /> : null}
+      {publishing ? (
+        <PublishReportDialog
+          report={publishing}
+          onClose={() => setPublishing(null)}
+          onDone={(text, tone) => {
+            setPublishing(null);
+            setDone({ text, tone });
+          }}
+        />
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * Payroll Review 3 Flow-N8: Publish Report to Client, after saying exactly what the client gets:
+ * the report in their portal's documents and one email with a secure portal link (no amounts,
+ * no worker names, no attachment). The screen says whether the email went out.
+ */
+function PublishReportDialog({
+  report,
+  onClose,
+  onDone,
+}: {
+  report: PayrollReport;
+  onClose: () => void;
+  onDone: (text: string, tone: 'success' | 'error') => void;
+}) {
+  const send = useApiMutation(() => api.payroll.publishReport(report.id), {
+    invalidate: [...PAYROLL_KEY],
+  });
+  const name = `${KIND_LABEL[report.kind]}, ${periodText(report.periodStart, report.periodEnd)} (v${report.version})`;
+  return (
+    <Modal
+      open
+      title="Publish Report to Client"
+      subtitle={name}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={send.isPending}>
+            Cancel
+          </Button>
+          <Button
+            data-testid="confirm-publish-report"
+            disabled={send.isPending}
+            onClick={() =>
+              send.mutate(undefined, {
+                onSuccess: (r) =>
+                  onDone(
+                    r.emailed
+                      ? 'Report published. The client was emailed a secure link to their portal.'
+                      : 'Report published to the client’s portal. No email went out: the client has no active portal login.',
+                    'success',
+                  ),
+              })
+            }
+          >
+            {send.isPending ? 'Publishing…' : 'Publish Report'}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 text-sm text-text" data-testid="publish-report-dialog">
+        <p>The client gets:</p>
+        <ul className="list-disc pl-5">
+          <li>
+            This report (
+            <span className="font-medium text-heading">
+              {report.fileName ?? 'the attached file'}
+            </span>
+            ) in their client portal, under Documents.
+          </li>
+          <li>
+            One email to their portal login with a secure link to the portal. The email has no
+            amounts, no worker names and no attachment.
+          </li>
+        </ul>
+        <p className="text-muted">
+          Publishing can’t be undone. The report then shows as Published.
+        </p>
+        {send.isError ? (
+          <p role="alert" className="text-danger">
+            {errorMessage(send.error, PAYROLL_ERRORS)}
+          </p>
+        ) : null}
+      </div>
+    </Modal>
   );
 }
 

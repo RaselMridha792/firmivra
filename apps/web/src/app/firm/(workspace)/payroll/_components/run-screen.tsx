@@ -65,6 +65,7 @@ import {
 import { usePayrollApi } from './payroll-api';
 import { WorkerDialog } from './worker-dialog';
 import { HandoffPacket } from './handoff-packet';
+import { ClientConfirmation } from './client-confirmation';
 
 const STEPS = [
   { id: '1', label: 'Payroll Period' },
@@ -89,7 +90,9 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   const run = runQ.data;
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
-  const [dialog, setDialog] = useState<'submit' | 'reopen' | 'taxes' | 'add' | undefined>();
+  const [dialog, setDialog] = useState<
+    'submit' | 'reopen' | 'taxes' | 'add' | 'report' | undefined
+  >();
   const options = { invalidate: [...PAYROLL_KEY] };
   const fail = (e: unknown) => notice(errorMessage(e, PAYROLL_ERRORS), 'error');
   const ok = (text: string) => () => notice(text, 'success');
@@ -108,6 +111,10 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   // screen never reports a sync that did not start.
   const sync = useApiMutation((clientId: string) => payroll.sync(clientId), options);
   const [syncAskedAt, setSyncAskedAt] = useState<string | null>(null);
+  // Payroll Review 3 Flow-N8: Generate Payroll Report, from a completed run the provider
+  // confirmed (as provider-state.ts reads it); the API refuses any other with RUN_NOT_CONFIRMED.
+  const report = useApiMutation(() => payroll.generateReport(id), options);
+  const [generated, setGenerated] = useState<{ version: number } | null>(null);
   // PY-B02: the demo never runs or pretends to run payroll: only the draft can be saved; Mark
   // Ready, Approve, Submit and Reopen are off.
   const a =
@@ -289,6 +296,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           </div>
           <aside className="flex min-w-0 flex-col gap-4" aria-label="Summary">
             <Summary run={run} demo={demo} onTaxes={() => setDialog('taxes')} />
+            {demo ? null : <ClientConfirmation runId={run.id} notice={notice} />}
             <Exceptions
               run={run}
               onCheck={() =>
@@ -309,12 +317,22 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 >
                   <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save Draft
                 </button>
-                <Link
-                  href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
-                  className={outlined}
-                >
-                  <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll Reports
-                </Link>
+                {demo ? (
+                  // PY-B02: the demo's client is synthetic, so its report opens here, from the
+                  // demo's own lines, instead of a client page that does not exist.
+                  <button type="button" className={outlined} onClick={() => setDialog('report')}>
+                    <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll
+                    Reports
+                  </button>
+                ) : (
+                  <Link
+                    href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
+                    className={outlined}
+                  >
+                    <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll
+                    Reports
+                  </Link>
+                )}
                 <button
                   type="button"
                   className={outlined}
@@ -427,6 +445,25 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                   </p>
                 </div>
               ) : null}
+              {!demo ? (
+                <GenerateReport
+                  run={run}
+                  pending={report.isPending}
+                  generated={generated}
+                  onGenerate={() =>
+                    report.mutate(undefined, {
+                      onSuccess: (r) => {
+                        setGenerated({ version: r.version });
+                        notice(
+                          `Payroll report generated as a draft (v${r.version}). The client sees nothing until you publish it from the Reports tab.`,
+                          'success',
+                        );
+                      },
+                      onError: fail,
+                    })
+                  }
+                />
+              ) : null}
               {a?.canReopen ? (
                 <button
                   type="button"
@@ -479,6 +516,9 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           }}
         />
       ) : null}
+      {run && demo && dialog === 'report' ? (
+        <SampleReport run={run} onClose={() => setDialog(undefined)} />
+      ) : null}
       {run && dialog === 'add' ? (
         <WorkerDialog
           payrollClientId={run.payrollClientId}
@@ -497,6 +537,59 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
             setDialog(undefined);
           }}
         />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Payroll Review 3 Flow-N8: "Generate Payroll Report" on a completed, provider-confirmed run;
+ * disabled with the reason otherwise. It makes a draft only: nothing reaches the client.
+ */
+function GenerateReport({
+  run,
+  pending,
+  generated,
+  onGenerate,
+}: {
+  run: PayrollRun;
+  pending: boolean;
+  generated: { version: number } | null;
+  onGenerate: () => void;
+}) {
+  const confirmed = run.figures.confirmed || run.providerConfirmation !== null;
+  const ready = run.status === 'COMPLETED' && confirmed;
+  const reason =
+    run.status !== 'COMPLETED'
+      ? 'Available once the run is completed.'
+      : !confirmed
+        ? 'Available once the provider confirms this run’s results.'
+        : null;
+  return (
+    <div className="mt-3">
+      <button
+        type="button"
+        data-testid="generate-payroll-report"
+        className={outlined}
+        disabled={!ready || pending}
+        aria-describedby="generate-report-note"
+        onClick={onGenerate}
+      >
+        <FileText aria-hidden weight="fill" className="size-4" />{' '}
+        {pending ? 'Generating…' : 'Generate Payroll Report'}
+      </button>
+      <p id="generate-report-note" className="mt-1 text-xs text-muted" role="status">
+        {reason ??
+          'Makes a draft staff-review report from the provider-confirmed results. The client sees nothing until you publish it.'}
+      </p>
+      {generated ? (
+        <Link
+          href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
+          className="mt-1 inline-flex text-sm font-medium text-link"
+          data-testid="open-reports"
+        >
+          Open the Reports tab (v{generated.version})
+        </Link>
       ) : null}
     </div>
   );
@@ -1031,6 +1124,72 @@ function Summary({
             : 'A preview from the lines above. Taxes are as entered or the provider’s, not calculated by Firmivra.'}
       </p>
     </section>
+  );
+}
+
+/**
+ * PY-B02 (Payroll Review 3): the demo's readable sample report, a payroll register of the demo's
+ * own lines and the run's preview totals. Sample figures only; nothing is saved, filed or sent.
+ */
+function SampleReport({ run, onClose }: { run: PayrollRun; onClose: () => void }) {
+  const payroll = usePayrollApi();
+  const list = useApiQuery([...PAYROLL_KEY, 'lines', run.id, 'report'], () =>
+    payroll.runLines(run.id, { tab: 'ALL', page: 1, pageSize: 100 }),
+  );
+  const lines = list.data?.items ?? [];
+  const f = run.figures;
+  const columns: Column<PayrollRunLine>[] = [
+    { id: 'name', label: 'Worker', cell: (l) => l.worker.displayName },
+    { id: 'type', label: 'Type', cell: (l) => WORKER_TYPE_LABEL[l.worker.workerType] },
+    { id: 'hours', label: 'Hours', cell: (l) => l.hours.toFixed(2) },
+    {
+      id: 'gross',
+      label: 'Gross Pay',
+      cell: (l) => money(l.regularPayCents + l.overtimePayCents + l.otherEarningsCents),
+    },
+    { id: 'ded', label: 'Deductions', cell: (l) => `-${money(l.deductionsCents)}` },
+    { id: 'total', label: 'Total Pay', cell: (l) => money(l.totalPayCents) },
+  ];
+  return (
+    <Modal
+      open
+      title="Sample Payroll Register (demo)"
+      subtitle={`${run.client.displayName} · ${periodText(run.periodStart, run.periodEnd)} · Pay date ${dayText(run.payDate)}`}
+      onClose={onClose}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div data-testid="demo-report">
+        <p className="mb-3 text-sm text-muted">
+          Sample figures from this demo run. Nothing is saved, filed or sent, and no payroll is
+          processed.
+        </p>
+        <Table
+          rows={lines}
+          columns={columns}
+          rowKey={(l) => l.id}
+          caption="Sample payroll register"
+          dense
+          noun="workers"
+          pageSize={100}
+          loading={list.isPending}
+        />
+        {f.grossCents === null ? null : (
+          <dl className="mt-3">
+            <SumRow k="Workers in this run" v={String(f.employeeCount ?? '—')} />
+            <SumRow k="Gross Payroll" v={money(f.grossCents)} bold />
+            <SumRow k="Employee Taxes (sample rate)" v={`-${money(f.employeeTaxesCents)}`} />
+            <SumRow k="Employee Deductions" v={`-${money(f.deductionsCents)}`} />
+            <SumRow k="Net Payroll" v={money(f.netCents)} tone="green" />
+            <SumRow k="Total Employer Costs" v={money(f.employerCostsCents)} />
+            <SumRow k="Total Payroll Cost" v={money(f.totalCostCents)} tone="blue" />
+          </dl>
+        )}
+      </div>
+    </Modal>
   );
 }
 

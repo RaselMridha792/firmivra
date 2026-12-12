@@ -62,6 +62,7 @@ import {
   createMyInvoicesClient,
   createMyMessagesClient,
   createMyNotesClient,
+  createMyPayrollConfirmationsClient,
   createMyAnnouncementsClient,
   createMyNotificationsClient,
   createMyProfileClient,
@@ -152,7 +153,12 @@ import { createClientsMock } from '../mocks/clients';
 import { createTagsMock } from '../mocks/tags';
 import { createContentMock, myContentMock } from '../mocks/content';
 import { createDocumentLibraryMock } from '../mocks/document-library';
-import { createDocumentsMock, myDocumentsMock } from '../mocks/documents';
+import {
+  addMockGeneratedDocument,
+  createDocumentsMock,
+  myDocumentsMock,
+  shareMockGeneratedDocument,
+} from '../mocks/documents';
 import {
   createEsignMock,
   createSigningMock,
@@ -183,6 +189,7 @@ import {
   myNotesMock,
 } from '../mocks/messages';
 import { createNotificationsMock, myNotificationsMock } from '../mocks/notifications';
+import { myPayrollConfirmationsMock } from '../mocks/payroll-confirmations';
 import { createStaffPhoneMock } from '../mocks/staff-phone';
 import { createStaffProfileMock } from '../mocks/staff-profile';
 import { createPaymentsSetupMock, MOCK_PAYMENTS_STAGE } from '../mocks/payments-setup';
@@ -554,10 +561,14 @@ export const api = {
           empty: mockedEmpty('payroll'),
           // Review 2 (B01): a report names the file uploaded through the documents mock.
           ...(documentsMock
-            ? { documentName: async (id: string) => (await documentsMock.get(id)).fileName }
+            ? {
+                documentName: async (id: string) => (await documentsMock.get(id)).fileName,
+                // Flow-N8: a generated report's file, filed and shared in the documents mock.
+                files: { add: addMockGeneratedDocument, share: shareMockGeneratedDocument },
+              }
             : {}),
         })
-      : createPayrollClient(request),
+      : createPayrollClient(request, download),
   /**
    * Compliance & Deadlines (R57): deadlines, calendars, recurrences, rules, logs, settings. Mock:
    * NEXT_PUBLIC_API_MOCK=compliance (mocks/compliance.ts, R56).
@@ -856,4 +867,12 @@ export const api = {
   /** Messages (R20): the signed-in login's private note and its reminder, per firm (portal). */
   myNotes: (firmSlug: string) =>
     dev && mocked('myNotes') ? myNotesMock(firmSlug) : createMyNotesClient(request, firmSlug),
+  /**
+   * Payroll Review 3 Flow-N3: the signed-in client's pay periods to confirm (No Changes or Submit
+   * Changes), per firm (portal). Mock: NEXT_PUBLIC_API_MOCK=myPayrollConfirmations.
+   */
+  myPayrollConfirmations: (firmSlug: string) =>
+    dev && mocked('myPayrollConfirmations')
+      ? myPayrollConfirmationsMock(firmSlug)
+      : createMyPayrollConfirmationsClient(request, firmSlug),
 };

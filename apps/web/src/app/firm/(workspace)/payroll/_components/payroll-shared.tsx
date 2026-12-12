@@ -267,6 +267,14 @@ export const PAYROLL_ERRORS: Record<string, string> = {
   SYNC_IN_PROGRESS: 'A sync with this provider is already running. Try again when it finishes.',
   NOT_CONNECTED: 'The provider connection needs attention. Reconnect it in Integrations first.',
   INVALID_CONFIGURATION: 'Payroll runs are switched off for this connection in Integrations.',
+  // Payroll Review 3 Flow-N8: Generate Payroll Report and Publish Report to Client.
+  RUN_NOT_CONFIRMED:
+    'Generate the payroll report once the run is completed and confirmed by the provider.',
+  REPORT_PUBLISHED: 'This report is already published to the client. Nothing was sent again.',
+  REPORT_NO_FILE:
+    'This report’s file can’t be published yet: it has no file, it is still being checked, or it is in a firm-only folder.',
+  REPORT_NO_RUN: 'This report is not of a payroll run, so it has no lines to export.',
+  FILE_STORE_UNAVAILABLE: 'The report could not be saved. Try again shortly.',
 };
 
 export const field =

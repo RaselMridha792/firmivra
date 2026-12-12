@@ -13,6 +13,7 @@ import {
   type PayrollClientTab,
   type PayrollClientWorkspace,
   type PayrollIssue,
+  type PayrollPeriodConfirmation,
   PayrollIssuesQuery,
   PayrollLinesQuery,
   PayrollListQuery,
@@ -22,6 +23,7 @@ import {
   PayrollRunsQuery,
   PayrollWorkersQuery,
   PayrollYearEndQuery,
+  type PayrollReport,
   type PayrollRun,
   type PayrollWorker,
   type PayrollYearEnd,
@@ -50,6 +52,7 @@ import {
   type Rec,
   type Run,
   copy,
+  DRAFT_REPORT,
   daysBetween,
   fail,
   figuresOf,
@@ -127,6 +130,7 @@ export function createPayrollMock({
   role = 'OWNER',
   empty = false,
   documentName,
+  files,
 }: Options = {}): PayrollClient {
   const store = seedStore(empty);
   const id = (block: string) => uuid(block, store.next++);
@@ -142,6 +146,8 @@ export function createPayrollMock({
     if (!r) throw fail(404, 'NOT_FOUND', 'That payroll client was not found.');
     return r;
   };
+  // Flow-N3: a run's pay-period confirmation, as the API keeps it (one per run, answered once).
+  const confirmations = new Map<string, PayrollPeriodConfirmation>();
   const runOf = (runId: string) => {
     for (const c of store.clients) {
       const r = c.runs.find((x) => x.id === runId);
@@ -909,6 +915,33 @@ export function createPayrollMock({
         const query = parseInput(PayrollListQuery, q);
         return page(rec(clientId).changes, query);
       }),
+    confirmation: (runId) =>
+      run(() => {
+        runOf(runId);
+        return confirmations.get(runId) ?? null;
+      }),
+    requestConfirmation: (runId) =>
+      run(() => {
+        const { rec: r, run: x } = runOf(runId);
+        if (confirmations.has(runId))
+          throw fail(409, 'CONFIRMATION_EXISTS', 'The client was already asked about this period.');
+        const made: PayrollPeriodConfirmation = {
+          id: id('c0f1'),
+          runId,
+          payrollClientId: r.id,
+          periodStart: x.periodStart,
+          periodEnd: x.periodEnd,
+          payDate: x.payDate,
+          status: 'AWAITING',
+          changesNote: null,
+          requestedAt: nowIso(),
+          requestedBy: mockMe,
+          respondedByName: null,
+          respondedAt: null,
+        };
+        confirmations.set(runId, made);
+        return made;
+      }),
     sync: (clientId) =>
       run(() => {
         const r = rec(clientId);
@@ -1421,11 +1454,109 @@ export function createPayrollMock({
           source: 'import' as const,
           pulledAt: nowIso(),
           requestedBy: mockMe,
+          ...DRAFT_REPORT,
         };
         r.reports.unshift(report);
         return report;
       });
     },
+    // Payroll Review 3 Flow-N8, as the API: a DRAFT Payroll Register of a completed,
+    // provider-confirmed run, its file filed for the firm only.
+    generateReport: (runId) =>
+      run(() => {
+        const { rec: r, run: x } = runOf(runId);
+        if (
+          x.status !== 'COMPLETED' ||
+          !(figuresOf(x).confirmed || x.providerConfirmation !== null)
+        ) {
+          throw fail(
+            409,
+            'RUN_NOT_CONFIRMED',
+            'Generate the payroll report once the run is completed and confirmed by the provider',
+          );
+        }
+        const version =
+          r.reports.filter(
+            (p) =>
+              p.kind === 'REGISTER' &&
+              p.periodStart === x.periodStart &&
+              p.periodEnd === x.periodEnd,
+          ).length + 1;
+        const fileName = `Payroll Report ${x.periodStart} to ${x.periodEnd}${version > 1 ? ` v${version}` : ''}.pdf`;
+        const documentId =
+          files?.add({ clientId: r.client.id, serviceId: r.engagementId, fileName }) ?? id('9d90');
+        const at = nowIso();
+        const report: PayrollReport = {
+          id: id('9f10'),
+          kind: 'REGISTER',
+          runId: x.id,
+          periodStart: x.periodStart,
+          periodEnd: x.periodEnd,
+          version,
+          documentId,
+          fileName,
+          source: 'generated',
+          pulledAt: at,
+          requestedBy: mockMe,
+          status: 'DRAFT',
+          generatedAt: at,
+          generatedBy: mockMe,
+          publishedAt: null,
+          publishedBy: null,
+        };
+        r.reports.unshift(report);
+        return report;
+      }),
+    // Flow-N8: once; the file is shared with the client and one secure-link email goes out.
+    publishReport: (reportId) =>
+      run(() => {
+        const report = store.clients.flatMap((c) => c.reports).find((p) => p.id === reportId);
+        if (!report) throw fail(404, 'NOT_FOUND', 'That report was not found.');
+        if (report.status === 'PUBLISHED')
+          throw fail(409, 'REPORT_PUBLISHED', 'This report is already published to the client');
+        if (!report.documentId)
+          throw fail(409, 'REPORT_NO_FILE', 'This report has no file to publish');
+        files?.share(report.documentId);
+        Object.assign(report, { status: 'PUBLISHED', publishedAt: nowIso(), publishedBy: mockMe });
+        return { report, emailed: true };
+      }),
+    exportReport: (reportId) =>
+      run(() => {
+        const report = store.clients.flatMap((c) => c.reports).find((p) => p.id === reportId);
+        if (!report) throw fail(404, 'NOT_FOUND', 'That report was not found.');
+        if (!report.runId)
+          throw fail(
+            409,
+            'REPORT_NO_RUN',
+            'This report is not of a payroll run, so it has no lines to export',
+          );
+        const { run: x } = runOf(report.runId);
+        const usd = (c: number) => (c / 100).toFixed(2);
+        const rows = [
+          'Pay period start,Pay period end,Pay date',
+          `${x.periodStart},${x.periodEnd},${x.payDate}`,
+          'Worker,Type,Hours,Regular pay,Overtime,Other earnings,Deductions,Total pay',
+          ...x.lines
+            .filter((l) => l.status !== 'EXCLUDED')
+            .map((l) =>
+              [
+                `"${l.worker.displayName.replaceAll('"', '""')}"`,
+                l.worker.workerType,
+                l.hours,
+                usd(l.regularPayCents),
+                usd(l.overtimePayCents),
+                usd(l.otherEarningsCents),
+                usd(l.deductionsCents),
+                usd(l.totalPayCents),
+              ].join(','),
+            ),
+        ];
+        return {
+          name: 'payroll-report.csv',
+          type: 'text/csv; charset=utf-8',
+          text: `${rows.join('\r\n')}\r\n`,
+        };
+      }),
     yearEnd: (clientId, q = {}) =>
       run(() => {
         const query = parseInput(PayrollYearEndQuery, q);

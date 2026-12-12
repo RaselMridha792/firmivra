@@ -144,10 +144,46 @@ export const records: CaseModule['records'] = {
     },
   },
   payrollRun: run('IN_PROGRESS'),
+  /** Flow-N8: a draft report of the run, with no file (so its publish is refused with a 409). */
+  payrollReport: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      const { periodStart, periodEnd } = nextPeriod();
+      const row = await tx.payrollReport.create({
+        data: {
+          businessId,
+          payrollClientId: await get('payrollClient'),
+          runId: await get('payrollRun'),
+          kind: 'REGISTER',
+          periodStart,
+          periodEnd,
+          source: 'import',
+        },
+      });
+      return row.id;
+    },
+  },
   payrollRunReady: run('READY_FOR_REVIEW'),
   payrollRunApproved: run('APPROVED'),
   payrollRunSubmitted: run('SUBMITTED'),
   payrollRunReopen: run('READY_FOR_REVIEW'),
+  /** Flow-N3: client X is asked to confirm a run's pay period (its own run, Awaiting). */
+  payrollConfirmation: {
+    clientPrivate: true,
+    async create(ctx) {
+      const { tx, businessId, owner, get } = ctx;
+      const runId = await run('READY_FOR_REVIEW').create(ctx);
+      const row = await tx.payrollPeriodConfirmation.create({
+        data: {
+          businessId,
+          payrollClientId: await get('payrollClient'),
+          runId,
+          requestedByUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
   payrollRunIssue: {
     clientPrivate: true,
     async create({ tx, businessId, get }) {
@@ -221,6 +257,11 @@ export const cases: CaseModule['cases'] = {
     body: { exceptionsNote: 'Fake note' },
   },
   [`GET ${BASE}/clients/:id/reports`]: { params: { id: 'payrollClient' } },
+  // Flow-N8: an open run is found, then refused (RUN_NOT_CONFIRMED); a report with no file is
+  // found, then refused (REPORT_NO_FILE); its run's lines export.
+  [`POST ${BASE}/runs/:id/report`]: { params: { id: 'payrollRun' }, expect: 409 },
+  [`POST ${BASE}/reports/:id/publish`]: { params: { id: 'payrollReport' }, expect: 409 },
+  [`GET ${BASE}/reports/:id/export`]: { params: { id: 'payrollReport' } },
   [`POST ${BASE}/clients/:id/reports`]: {
     params: { id: 'payrollClient' },
     bodyIds: { documentId: 'document', runId: 'payrollRun' },
@@ -288,6 +329,14 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/runs/:id/reopen`]: {
     params: { id: 'payrollRunReopen' },
     body: { reason: 'Fake reason' },
+  },
+
+  // ---------- Flow-N3: the client's pay-period confirmation ----------
+  [`GET ${BASE}/runs/:id/confirmation`]: { params: { id: 'payrollRun' } },
+  [`POST ${BASE}/runs/:id/confirmation`]: { params: { id: 'payrollRun' } },
+  'POST /api/v1/portal/:firmSlug/me/payroll-confirmations/:id': {
+    params: { id: 'payrollConfirmation' },
+    body: { answer: 'NO_CHANGES' },
   },
 
   // ---------- Settings ----------

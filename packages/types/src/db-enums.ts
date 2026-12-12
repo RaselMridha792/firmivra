@@ -1517,6 +1517,10 @@ export type PayrollFilingStatus = z.infer<typeof PayrollFilingStatus>;
 export const PayrollPaymentStatus = z.enum(['SCHEDULED', 'PAID', 'FAILED', 'UNKNOWN']);
 export type PayrollPaymentStatus = z.infer<typeof PayrollPaymentStatus>;
 
+/** Payroll Review 3 Flow-N8: a payroll report is the firm's (DRAFT) until it is published to the client's portal (PUBLISHED), once; a published report is never taken back to draft. */
+export const PayrollReportStatus = z.enum(['DRAFT', 'PUBLISHED']);
+export type PayrollReportStatus = z.infer<typeof PayrollReportStatus>;
+
 export const PayrollReportKind = z.enum([
   'REGISTER',
   'EARNINGS',

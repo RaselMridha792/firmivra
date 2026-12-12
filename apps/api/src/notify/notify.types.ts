@@ -220,6 +220,12 @@ export interface NotifyTemplates {
    * portal link to My Services. Never the report's title, figures or file.
    */
   'report.published': IgnoredFirmName & { name: string; title: string; link: string };
+  /**
+   * Payroll Review 3 Flow-N8: the firm published a payroll report to the client's portal. The
+   * client's name and the portal link only: never an amount, a worker's name, the report's
+   * period or file, and never an attachment.
+   */
+  'payroll-report.published': IgnoredFirmName & { name: string; link: string };
 
   // ----- Announcements (CP-3d) -----
   /**
@@ -436,6 +442,7 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'document.requested': 'email',
   'document.requested-sms': 'sms',
   'report.published': 'email',
+  'payroll-report.published': 'email',
   'announcement.published': 'email',
   'announcement.published-sms': 'sms',
   'appointment.booked': 'email',
@@ -509,6 +516,7 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'document.requested': 'firm',
   'document.requested-sms': 'firm',
   'report.published': 'firm',
+  'payroll-report.published': 'firm',
   'announcement.published': 'firm',
   'announcement.published-sms': 'firm',
   'appointment.booked': 'firm',
@@ -622,6 +630,7 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'document.requested': 'DOCUMENTS',
   'document.requested-sms': 'DOCUMENTS',
   'report.published': 'SERVICES',
+  'payroll-report.published': 'DOCUMENTS',
   'announcement.published': 'ANNOUNCEMENTS',
   'announcement.published-sms': 'ANNOUNCEMENTS',
   'appointment.booked': 'APPOINTMENTS',

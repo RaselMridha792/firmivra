@@ -48,8 +48,10 @@ import {
   PayrollRemoveServiceRequest,
   type PayrollReport,
   type PayrollReportList,
+  type PayrollReportPublished,
   PayrollReportsQuery,
   type PayrollRun,
+  type PayrollRunConfirmation,
   PayrollRunId,
   type PayrollRunPage,
   PayrollRunsQuery,
@@ -85,6 +87,7 @@ import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { actorOf } from '../workspaces/common.js';
 import { PayrollClientsService } from './payroll-clients.service.js';
+import { PayrollConfirmationsService } from './payroll-confirmations.service.js';
 import { PayrollLocationsService } from './payroll-locations.service.js';
 import { PayrollRecordsService } from './payroll-records.service.js';
 import { PayrollRunsService } from './payroll-runs.service.js';
@@ -95,6 +98,7 @@ const clientId = pipe(PayrollClientId);
 const runId = pipe(PayrollRunId);
 const workerId = pipe(PayrollWorkerId);
 const issueId = pipe(PayrollIssueId);
+const reportId = pipe(PayrollClientId);
 const locationId = pipe(PayrollLocationId);
 
 const csv = (text: string) =>
@@ -116,6 +120,7 @@ export class PayrollController {
     private readonly workers: PayrollWorkersService,
     private readonly runs: PayrollRunsService,
     private readonly records: PayrollRecordsService,
+    private readonly confirmations: PayrollConfirmationsService,
     private readonly locations: PayrollLocationsService,
   ) {}
 
@@ -595,6 +600,31 @@ export class PayrollController {
     return this.runs.reopen(tenant.businessId, actorOf(auth, tenant), id, body);
   }
 
+  /** Flow-N3: the client's confirmation of the run's pay period (null before the firm asks). */
+  @Get('runs/:id/confirmation')
+  async confirmation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+  ): Promise<PayrollRunConfirmation> {
+    return {
+      confirmation: await this.confirmations.get(tenant.businessId, actorOf(auth, tenant), id),
+    };
+  }
+
+  /** Ask the client to confirm the pay period in the portal: Awaiting until a login answers. */
+  @Post('runs/:id/confirmation')
+  @HttpCode(200)
+  async requestConfirmation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+  ): Promise<PayrollRunConfirmation> {
+    return {
+      confirmation: await this.confirmations.request(tenant.businessId, actorOf(auth, tenant), id),
+    };
+  }
+
   // ---------- Filings, reports, year-end ----------
 
   @Get('clients/:id/filings')
@@ -625,6 +655,43 @@ export class PayrollController {
     @Body(pipe(AddPayrollReportRequest)) body: z.output<typeof AddPayrollReportRequest>,
   ): Promise<PayrollReport> {
     return this.records.addReport(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  /**
+   * Payroll Review 3 Flow-N8, Generate Payroll Report: a DRAFT report of a completed,
+   * provider-confirmed run (409 RUN_NOT_CONFIRMED otherwise), as Add Report's reach.
+   */
+  @Post('runs/:id/report')
+  generateReport(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+  ): Promise<PayrollReport> {
+    return this.records.generateReport(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** Flow-N8, Publish Report to Client: the portal and one secure-link email, once. */
+  @Post('reports/:id/publish')
+  @HttpCode(200)
+  publishReport(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+  ): Promise<PayrollReportPublished> {
+    return this.records.publishReport(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** Flow-N8: the report's run lines and totals as a CSV (needs the grid's EXPORT). Audited. */
+  @Get('reports/:id/export')
+  @Access('PAYROLL', 'EXPORT')
+  @Header('Cache-Control', 'no-store')
+  @Header('Content-Disposition', 'attachment; filename="payroll-report.csv"')
+  async exportReport(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+  ): Promise<StreamableFile> {
+    return csv(await this.records.exportReport(tenant.businessId, actorOf(auth, tenant), id));
   }
 
   @Get('clients/:id/year-end')
