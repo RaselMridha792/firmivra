@@ -33,6 +33,8 @@ function NoteForm({ slug, note }: { slug: string; note: MyNote | null }) {
   const [remind, setRemind] = useState(pending !== null);
   const [remindAt, setRemindAt] = useState(() => (pending ? toLocalInput(new Date(pending)) : ''));
   const [issue, setIssue] = useState<string | null>(null);
+  // The earliest time the picker offers: when the form opened (the save checks it again).
+  const [earliest] = useState(() => toLocalInput(new Date()));
   const save = useApiMutation((input: SaveMyNoteRequest) => api.myNotes(slug).save(input), {
     invalidate: ['my-notes', slug],
   });
@@ -76,7 +78,7 @@ function NoteForm({ slug, note }: { slug: string; note: MyNote | null }) {
         <Input
           label="Remind me on"
           type="datetime-local"
-          min={toLocalInput(new Date())}
+          min={earliest}
           max={REMINDER_MAX}
           value={remindAt}
           onChange={(e) => setRemindAt(e.target.value)}
