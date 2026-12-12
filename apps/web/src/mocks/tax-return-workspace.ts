@@ -473,6 +473,9 @@ function filing(id: string, jurisdiction: string, r: Stored, k: number): TaxRetu
     amountSource: sent ? 'TAX_SOFTWARE' : 'STAFF_ESTIMATE',
     amountVersion: 1,
     mailTrackingNumber: null,
+    extensionFiledOn: null,
+    extendedDueOn: null,
+    extensionConfirmation: null,
     attempts: sent
       ? [
           {
@@ -785,6 +788,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       preparer: r.preparer,
       reviewer: r.reviewer,
       dueOn: r.dueOn,
+      extendedDueOn: r.extendedDueOn ?? null,
       amendsReturnId: r.amendsReturnId,
       estimate: r.estimate ? { ...r.estimate, overdue } : null,
       archivedAt: r.archivedAt,
@@ -1105,6 +1109,9 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
               amountSource: null,
               amountVersion: null,
               mailTrackingNumber: null,
+              extensionFiledOn: null,
+              extendedDueOn: null,
+              extensionConfirmation: null,
               attempts: [],
             })),
         checklist: [],
@@ -1281,9 +1288,30 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       if ((r.dueOn && b.extendedDueOn <= r.dueOn) || b.extendedDueOn <= b.extensionFiledOn) {
         throw fail(400, 'VALIDATION_FAILED', 'The extended deadline must be after the due date');
       }
-      r.extensionFiledOn = b.extensionFiledOn;
-      r.extendedDueOn = b.extendedDueOn;
-      touch(r, 'UPDATED', `Extension recorded: due ${b.extendedDueOn}`);
+      // Review 3 Correction-N1: the jurisdiction's own, on its filing; the federal one is also the
+      // return's deadline.
+      const jurisdiction = b.jurisdiction ?? 'US';
+      const filing = r.filings.find((f) => f.jurisdiction === jurisdiction);
+      if (!filing && jurisdiction !== 'US') {
+        throw fail(400, 'VALIDATION_FAILED', `${jurisdiction} is not one of this return's filings`);
+      }
+      const confirmation = b.confirmationNumber ?? null;
+      if (filing) {
+        filing.extensionFiledOn = b.extensionFiledOn;
+        filing.extendedDueOn = b.extendedDueOn;
+        filing.extensionConfirmation = confirmation;
+      }
+      if (jurisdiction === 'US') {
+        r.extensionFiledOn = b.extensionFiledOn;
+        r.extendedDueOn = b.extendedDueOn;
+      }
+      touch(
+        r,
+        'UPDATED',
+        `Extension recorded (${jurisdiction}): due ${b.extendedDueOn}${
+          confirmation ? ` (confirmation ${confirmation})` : ''
+        }`,
+      );
       return toDetail(r);
     },
     updateDetails: async (id, body) => {
@@ -1432,6 +1460,9 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
               amountSource: null,
               amountVersion: null,
               mailTrackingNumber: null,
+              extensionFiledOn: null,
+              extendedDueOn: null,
+              extensionConfirmation: null,
               attempts: [],
             };
       });

@@ -3,11 +3,10 @@
 import { INTAKE_STATUS_LABELS, type IntakeSummary, type TaxReturnDetail } from '@firmivra/types';
 import { Badge, Textarea } from '@firmivra/ui';
 import { ClipboardText } from '@phosphor-icons/react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { OriginLink } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
-import { useApiQuery } from '../../../../../../lib/query';
 import { Dialog, useAct, useManager, type Notice } from '../../_components/return-actions';
 import { Panel, textButton } from '../../_components/review-panels';
 import { TR_KEY, quiet } from '../../_components/tr-shared';
@@ -25,10 +24,13 @@ const TONE: Partial<Record<IntakeSummary['status'], 'success' | 'warning' | 'inf
 };
 
 /**
- * Intake Form (Octavia's TX-F11): the client's intake forms for this return, matched by the
- * return's engagement or by its tax year, never a fixed year. Open shows every submitted answer,
- * with Back to this tab (SH1's OriginLink); Request Correction sends the form back to the client
- * (Owner and Admin). An intake stays an intake: it is never turned into an uploaded document.
+ * Intake Form (Octavia's TX-F11): the client's intake forms for this return. Review 3 Missing 05:
+ * the forms linked to this return first (sent from it, or linked at their first submission), with
+ * when the first submission reached it; then the client's unlinked forms of the return's
+ * engagement or tax year, never a fixed year, and never a form linked to another return. Open
+ * shows every submitted answer, with Back to this tab (SH1's OriginLink); Request Correction sends
+ * the form back to the client (Owner and Admin). An intake stays an intake: it is never turned
+ * into an uploaded document.
  */
 export function IntakeFormCard({
   detail,
@@ -39,14 +41,22 @@ export function IntakeFormCard({
 }) {
   const manager = useManager();
   const [correcting, setCorrecting] = useState<IntakeSummary | null>(null);
-  const q = useApiQuery([...TR_KEY, 'intakes', detail.client.id], () =>
-    api.intakes.listForClient(detail.client.id),
-  );
-  const forms = (q.data ?? []).filter(
-    (i) =>
-      i.status !== 'ARCHIVED' &&
-      (i.engagement.id === detail.engagement?.id || i.engagement.taxYear === detail.taxYear),
-  );
+  // Review 3 Missing 05: read again whenever the card opens, so a form just sent from this return
+  // (Send an Intake Form, then Back) shows at once rather than after the cache's 30 seconds.
+  const q = useQuery({
+    queryKey: [...TR_KEY, 'intakes', detail.client.id],
+    queryFn: () => api.intakes.listForClient(detail.client.id),
+    refetchOnMount: 'always',
+  });
+  const live = (q.data ?? []).filter((i) => i.status !== 'ARCHIVED');
+  const forms = [
+    ...live.filter((i) => i.taxReturn?.id === detail.id),
+    ...live.filter(
+      (i) =>
+        !i.taxReturn &&
+        (i.engagement.id === detail.engagement?.id || i.engagement.taxYear === detail.taxYear),
+    ),
+  ];
   return (
     <Panel title="Intake Form" icon={ClipboardText} testId="intake-form">
       {q.isError ? (
@@ -62,7 +72,7 @@ export function IntakeFormCard({
           <OriginLink
             href={`/intake-forms/send?clientId=${detail.client.id}${
               detail.engagement ? `&engagementId=${detail.engagement.id}` : ''
-            }`}
+            }&taxReturnId=${detail.id}`}
             className={textButton}
           >
             Send an Intake Form
@@ -81,6 +91,13 @@ export function IntakeFormCard({
                 {i.submittedAt ? ` · submitted ${onDay(i.submittedAt)}` : ''}
                 {i.version > 1 ? ` · version ${i.version}` : ''}
               </p>
+              {i.taxReturn?.id === detail.id ? (
+                <p className="text-sm text-muted" data-testid="intake-return-link">
+                  {i.returnReceivedAt
+                    ? `Received on this return ${onDay(i.returnReceivedAt)}`
+                    : 'Linked to this return: not submitted yet'}
+                </p>
+              ) : null}
               {i.status === 'NEEDS_CORRECTION' && i.correctionNote ? (
                 <p className="text-sm text-text wrap-anywhere">
                   Correction requested: “{i.correctionNote}”

@@ -1165,6 +1165,25 @@ describe('portal: submit', () => {
   const signaturesOf = (intakeId: string) =>
     inFirm((tx) => tx.intakeSignature.count({ where: { intakeId } }));
   const sent = { intakeId: '', spouseId: '' };
+  // Tax Returns Review 3 Missing 05: client One's annual return of the engagement submitted here.
+  let submitReturn = '';
+  beforeAll(async () => {
+    submitReturn = await inFirm((tx) =>
+      tx.taxReturn
+        .create({
+          data: {
+            businessId: ids.firmA,
+            clientId: ids.clientOne,
+            engagementId: ids.submitTax,
+            taxYear: 2025,
+            filingType: 'INDIVIDUAL',
+            formType: '1040',
+          },
+          select: { id: true },
+        })
+        .then((r) => r.id),
+    );
+  });
 
   it('checks the whole form; without a published firm-wide agreement 409 NO_INTAKE_AGREEMENT, nothing changed', async () => {
     const intake = await send(ids.submitTax);
@@ -1584,5 +1603,65 @@ describe('portal: submit', () => {
     expect(
       codeOf(await portal('put', `/${intake.id}/steps/review`, people.one, { answers: {} })),
     ).toBe('INTAKE_LOCKED');
+  });
+
+  it("Missing 05: the submit linked the intake to its engagement's return and received it there once; the next version does not again", async () => {
+    const { intakeId } = sent;
+    const link = () =>
+      inFirm((tx) =>
+        tx.intake.findUniqueOrThrow({
+          where: { id: intakeId },
+          select: { taxReturnId: true, returnReceivedAt: true },
+        }),
+      );
+    const receipts = () =>
+      inFirm((tx) =>
+        tx.auditLog.findMany({
+          where: {
+            businessId: ids.firmA,
+            entityType: 'tax_return',
+            entityId: submitReturn,
+            action: 'tax_return.intake_received',
+          },
+          select: { metadata: true },
+        }),
+      );
+    const notices = () =>
+      inFirm((tx) =>
+        tx.notification.findMany({
+          where: { businessId: ids.firmA, eventKey: `tax-return:${submitReturn}:intake-received` },
+          select: { recipientUserId: true },
+        }),
+      );
+    const first = await link();
+    expect(first.taxReturnId).toBe(submitReturn);
+    expect(first.returnReceivedAt).not.toBeNull();
+    const audit = await receipts();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.metadata).toMatchObject({ intakeId, version: 1, linkedAt: 'submit' });
+    const told = await notices();
+    expect(told.length).toBeGreaterThan(0);
+    expect(told.map((n) => n.recipientUserId)).toContain(people.one.id);
+    // The firm's list says which return, and when it reached it.
+    const listed = IntakeList.parse(
+      ok(await firm('get', `/clients/${ids.clientOne}/intakes`, people.owner)).body,
+    ).items.find((i) => i.id === intakeId);
+    expect(listed).toMatchObject({
+      taxReturn: { id: submitReturn, taxYear: 2025, formType: '1040' },
+      returnReceivedAt: first.returnReceivedAt!.toISOString(),
+    });
+
+    // A correction, then version 2 submitted: the return keeps the first day, nothing new is sent.
+    view(
+      await firm('post', `/intakes/${intakeId}/request-correction`, people.owner, {
+        note: 'Please add the second W-2 (fake).',
+      }),
+    );
+    const again = await submit(intakeId);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(mine(again)).toMatchObject({ status: 'SUBMITTED', version: 2 });
+    expect(await link()).toEqual(first);
+    expect(await receipts()).toHaveLength(1);
+    expect(await notices()).toHaveLength(told.length);
   });
 });

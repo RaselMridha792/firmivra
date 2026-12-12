@@ -609,6 +609,7 @@ function Conversation({
   const send = async () => {
     // M22: files may go without text (the message then says what was sent).
     if (!body.trim() && files.length === 0) return;
+    if (choices.problem(files)) return;
     setBusy(true);
     try {
       await api.messages.send(thread.id, {
@@ -738,8 +739,19 @@ function Conversation({
         files={files}
         onRemove={(id) => setFiles((list) => list.filter((f) => f.documentId !== id))}
       />
-      {/* Tax Returns Review 2 (Messaging): this reply's email to the client. */}
-      <EmailChoices choices={choices} clientName={thread.client.displayName} compact />
+      {/* Tax Returns Review 2 (Messaging): this reply's email to the client. Review 3 F05: with
+          the files chosen, for the protected PDFs. */}
+      <EmailChoices
+        choices={choices}
+        clientName={thread.client.displayName}
+        files={files}
+        compact
+      />
+      {choices.problem(files) ? (
+        <p className="text-xs text-danger" role="status" data-testid="protected-pdf-problem">
+          {choices.problem(files)}
+        </p>
+      ) : null}
       <form
         className="flex items-end gap-2"
         onSubmit={(e) => {
@@ -768,7 +780,7 @@ function Conversation({
         <button
           type="submit"
           aria-label="Send message"
-          disabled={busy || (!body.trim() && files.length === 0)}
+          disabled={busy || (!body.trim() && files.length === 0) || !!choices.problem(files)}
           className="flex size-12 shrink-0 items-center justify-center rounded-control bg-gold text-on-action disabled:opacity-50"
         >
           <PaperPlaneRight aria-hidden weight="fill" className="size-5" />

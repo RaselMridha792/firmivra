@@ -48,6 +48,21 @@ export const IntakeSummary = z.object({
   correctionRequestedAt: DateTime.nullable(),
   /** When the last submitted version was sent, if any. */
   submittedAt: DateTime.nullable(),
+  /**
+   * Tax Returns Review 3 Missing 05: the client's tax return this intake is for, linked when it
+   * was sent from the return or at its first submission (the engagement's annual return, else the
+   * one of its tax year, when there is exactly one). Null: not linked.
+   */
+  taxReturn: z
+    .object({ id: z.uuid(), taxYear: z.number().int(), formType: z.string().nullable() })
+    .nullable()
+    .default(null),
+  /**
+   * When the first submission reached that return (its "intake received" step: the return's
+   * history and the client's notice). Set once: a draft save never sets it, a later version never
+   * sets it again.
+   */
+  returnReceivedAt: DateTime.nullable().default(null),
   createdAt: DateTime,
   updatedAt: DateTime,
 });

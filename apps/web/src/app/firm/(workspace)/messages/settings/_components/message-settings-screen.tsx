@@ -4,6 +4,7 @@ import {
   MESSAGE_ATTACHMENT_TYPES,
   MESSAGE_BODY_EMAIL_WARNING,
   type MessageAttachmentType,
+  protectedPdfNote,
   type MessageSettings,
   type UpdateMessageSettingsRequest,
 } from '@firmivra/types';
@@ -71,6 +72,7 @@ const draftOf = (s: MessageSettings): Draft => ({
   bulkRequiresManager: s.bulkRequiresManager,
   clientEmailIncludesBody: s.clientEmailIncludesBody,
   clientEmailIncludesDocuments: s.clientEmailIncludesDocuments,
+  clientEmailAttachesDocuments: s.clientEmailAttachesDocuments,
 });
 
 /** The fields that differ from what was loaded: the PATCH sends only those. */
@@ -312,10 +314,34 @@ export function MessageSettingsScreen() {
             ) : null}
             <Switch
               label="Link the message's documents"
-              hint="Only as links that open after signing in to the portal; never the files."
+              hint="As links that open after signing in to the portal."
               checked={draft.clientEmailIncludesDocuments}
-              onChange={(v) => set({ clientEmailIncludesDocuments: v })}
+              onChange={(v) =>
+                // Review 3 F05: the protected PDFs go only with their links.
+                set(
+                  v
+                    ? { clientEmailIncludesDocuments: true }
+                    : { clientEmailIncludesDocuments: false, clientEmailAttachesDocuments: false },
+                )
+              }
             />
+            {draft.clientEmailIncludesDocuments ? (
+              <Switch
+                label="Also attach PDFs, password protected"
+                hint="Off unless you choose it: the portal stays the default. Staff type a password with each message."
+                checked={draft.clientEmailAttachesDocuments}
+                onChange={(v) => set({ clientEmailAttachesDocuments: v })}
+              />
+            ) : null}
+            {draft.clientEmailIncludesDocuments && draft.clientEmailAttachesDocuments ? (
+              <p
+                className="rounded-lg bg-info-soft p-3 text-sm text-heading"
+                role="note"
+                data-testid="protected-pdf-note"
+              >
+                {protectedPdfNote(draft.attachmentMaxMb)}
+              </p>
+            ) : null}
           </SettingsCard>
 
           <SettingsCard

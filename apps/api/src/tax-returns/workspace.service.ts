@@ -942,11 +942,38 @@ export class TaxReturnWorkspaceService {
       if (body.extendedDueOn <= body.extensionFiledOn) {
         throw invalid('The extended deadline is after the day it was filed', 'extendedDueOn');
       }
+      // Review 3 Correction-N1: the extension is the jurisdiction's (federal when not named), kept
+      // on its filing with the agency's confirmation number. The federal one is also the return's
+      // deadline (the queues and the deadline card); a state's never moves the return's dates.
+      // A return with no filings yet (an estimate) keeps the federal one on the return only.
+      const jurisdiction = body.jurisdiction ?? 'US';
+      const filing = await tx.taxReturnFiling.findFirst({
+        where: { businessId, taxReturnId: id, jurisdiction },
+        select: { id: true, extendedDueOn: true },
+      });
+      if (!filing && jurisdiction !== 'US') {
+        throw invalid(`${jurisdiction} is not one of this return's filings`, 'jurisdiction');
+      }
+      const confirmation = body.confirmationNumber ?? null;
+      if (filing) {
+        await tx.taxReturnFiling.update({
+          where: { id: filing.id },
+          data: {
+            extensionFiledOn: toDay(body.extensionFiledOn),
+            extendedDueOn: toDay(body.extendedDueOn),
+            extensionConfirmation: confirmation,
+          },
+        });
+      }
       await tx.taxReturn.update({
         where: { id },
         data: {
-          extensionFiledOn: toDay(body.extensionFiledOn),
-          extendedDueOn: toDay(body.extendedDueOn),
+          ...(jurisdiction === 'US'
+            ? {
+                extensionFiledOn: toDay(body.extensionFiledOn),
+                extendedDueOn: toDay(body.extendedDueOn),
+              }
+            : {}),
           updatedByUserId: userId,
         },
       });
@@ -955,10 +982,12 @@ export class TaxReturnWorkspaceService {
         'tax_return.extension_recorded',
         { type: 'tax_return', id },
         {
+          jurisdiction,
           extensionFiledOn: body.extensionFiledOn,
           extendedDueOn: body.extendedDueOn,
+          confirmationNumber: confirmation,
           dueOn: due,
-          replaced: r.extendedDueOn !== null,
+          replaced: filing ? filing.extendedDueOn !== null : r.extendedDueOn !== null,
         },
         { businessId },
       );
@@ -1182,6 +1211,8 @@ export class TaxReturnWorkspaceService {
       // F16 (R61's live check): the year correction and a recorded extension show here too.
       'tax_return.tax_year_corrected': ['UPDATED', 'Tax year corrected'],
       'tax_return.extension_recorded': ['FILING', 'Extension recorded'],
+      // Review 3 Missing 05: the client's intake form reached this return (once).
+      'tax_return.intake_received': ['DOCUMENT', 'Intake form received'],
     };
     const ISSUE: Record<string, string> = {
       raised: 'Validation issue raised',
@@ -1223,7 +1254,13 @@ export class TaxReturnWorkspaceService {
           k = ['VALIDATION', ISSUE[a] ?? k[1]];
         }
         // F16: which years, and the new deadline (both are the firm's own dates, never content).
-        const m = (l.metadata ?? {}) as { from?: unknown; to?: unknown; extendedDueOn?: unknown };
+        const m = (l.metadata ?? {}) as {
+          from?: unknown;
+          to?: unknown;
+          extendedDueOn?: unknown;
+          jurisdiction?: unknown;
+          confirmationNumber?: unknown;
+        };
         if (
           l.action === 'tax_return.tax_year_corrected' &&
           typeof m.from === 'number' &&
@@ -1232,7 +1269,12 @@ export class TaxReturnWorkspaceService {
           k = ['UPDATED', `Tax year corrected from ${m.from} to ${m.to}`];
         }
         if (l.action === 'tax_return.extension_recorded' && typeof m.extendedDueOn === 'string') {
-          k = ['FILING', `Extension recorded: due ${m.extendedDueOn}`];
+          const where = typeof m.jurisdiction === 'string' ? ` (${m.jurisdiction})` : '';
+          const conf =
+            typeof m.confirmationNumber === 'string'
+              ? ` (confirmation ${m.confirmationNumber})`
+              : '';
+          k = ['FILING', `Extension recorded${where}: due ${m.extendedDueOn}${conf}`];
         }
         return [
           {

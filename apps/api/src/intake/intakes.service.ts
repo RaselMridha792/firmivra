@@ -106,6 +106,9 @@ const summarySelect = {
   updatedAt: true,
   // Intake Review 2 23-g: the Submission ID on the done screen.
   referenceNumber: true,
+  // Tax Returns Review 3 Missing 05: the return it is for, and when it reached it.
+  returnReceivedAt: true,
+  taxReturn: { select: { id: true, taxYear: true, formType: true } },
   form: { select: { version: true, title: true, definition: true } },
   engagement: {
     select: {
@@ -194,6 +197,8 @@ function toSummary(
     correctionNote: row.correctionNote,
     correctionRequestedAt: iso(row.correctionRequestedAt),
     submittedAt: iso(sent?.submittedAt ?? null),
+    taxReturn: row.taxReturn,
+    returnReceivedAt: iso(row.returnReceivedAt),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -817,7 +822,16 @@ export class IntakesService {
               })
           : null,
       );
-      return this.myIntake(tx, businessId, await this.row(tx, businessId, who, id), who);
+      // Tax Returns Review 3 Missing 05: with the submission, its return (linked and received
+      // once), so the answer already shows it and a later read does not differ.
+      const received = await this.receiveOnReturn(tx, businessId, id, draft.version);
+      const view = await this.myIntake(
+        tx,
+        businessId,
+        await this.row(tx, businessId, who, id),
+        who,
+      );
+      return { view, received };
     });
     await this.audit.log(
       'intake.submitted',
@@ -845,7 +859,91 @@ export class IntakesService {
     await sendClientConfirmation(deps, businessId, id, account?.email ?? null);
     // Intake Review 2 23-c to 23-f: the firm's Automation Rules (a follow-up task), once per form.
     await this.automations.afterSubmit(businessId, id);
-    return intake;
+    // Tax Returns Review 3 Missing 05: the client's notice that their return has the intake, once.
+    if (intake.received) await this.tellReceived(businessId, intake.received);
+    return intake.view;
+  }
+
+  /**
+   * Tax Returns Review 3 Missing 05, in the submission's own transaction (the intake row already
+   * locked): the client's tax return the intake is for. One not linked yet (not sent from a
+   * return) is linked to its engagement's annual return, else to the one of the engagement's tax
+   * year: exactly one, not archived, the same client; otherwise it stays unlinked. The first
+   * submission that reaches the return marks it received, once (intakes.return_received_at) and
+   * writes the return's history; a step save never comes here, and a later version finds it
+   * already received. Returns the return to notify, or null.
+   */
+  private async receiveOnReturn(
+    tx: TxClient,
+    businessId: string,
+    id: string,
+    version: number,
+  ): Promise<string | null> {
+    const intake = await tx.intake.findFirst({
+      where: { businessId, id },
+      select: {
+        taxReturnId: true,
+        returnReceivedAt: true,
+        form: { select: { title: true } },
+        engagement: { select: { id: true, clientId: true, taxYear: true } },
+      },
+    });
+    const engagement = intake?.engagement;
+    if (!intake || !engagement || intake.returnReceivedAt) return null;
+    const annual = {
+      businessId,
+      clientId: engagement.clientId,
+      quarter: null,
+      archivedAt: null,
+    } satisfies Prisma.TaxReturnWhereInput;
+    const onlyOne = async (where: Prisma.TaxReturnWhereInput) => {
+      const rows = await tx.taxReturn.findMany({
+        where: { ...annual, ...where },
+        select: { id: true },
+        take: 2,
+      });
+      return rows.length === 1 ? rows[0]!.id : null;
+    };
+    const linked =
+      intake.taxReturnId ??
+      (await onlyOne({ engagementId: engagement.id })) ??
+      (engagement.taxYear === null ? null : await onlyOne({ taxYear: engagement.taxYear }));
+    if (!linked) return null;
+    await tx.intake.update({
+      where: { id },
+      data: { taxReturnId: linked, returnReceivedAt: new Date() },
+    });
+    await this.audit.logIn(
+      tx,
+      'tax_return.intake_received',
+      { type: 'tax_return', id: linked },
+      {
+        intakeId: id,
+        version,
+        formTitle: intake.form.title,
+        linkedAt: intake.taxReturnId ? 'send' : 'submit',
+      },
+      { businessId },
+    );
+    return linked;
+  }
+
+  /** The client's portal notice that their return received the intake (its event key: once). */
+  private async tellReceived(businessId: string, returnId: string): Promise<void> {
+    // No actor: the client who submitted gets the notice on their own bell.
+    try {
+      await this.notifier.notify({
+        businessId,
+        event: 'tax-return.intake-received',
+        recordId: returnId,
+        audience: 'client',
+        eventKey: `tax-return:${returnId}:intake-received`,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `intake-received notice for return ${returnId} not sent (${errorName(error)})`,
+      );
+    }
   }
 
   /** The files in the intake's upload slots, oldest first. */

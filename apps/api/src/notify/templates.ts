@@ -1084,6 +1084,14 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const body = field(d, 'includesBody') === true ? field(d, 'body') : undefined;
     const documents = field(d, 'documents');
     const count = typeof documents === 'number' && documents > 0 ? documents : 0;
+    // Review 3 F05: the protected PDFs (the password comes apart, from the firm) and what stayed
+    // a portal link.
+    const n = (k: 'attachedPdfs' | 'notAttached') => {
+      const v = field(d, k);
+      return typeof v === 'number' && v > 0 ? v : 0;
+    };
+    const attached = count ? n('attachedPdfs') : 0;
+    const notAttached = count ? n('notAttached') : 0;
     return {
       channel: 'email',
       subject: `New message in ${firm}'s portal`,
@@ -1096,6 +1104,20 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
           ? [
               text(
                 `It has ${count === 1 ? '1 document' : `${count} documents`}. Sign in to your portal to view ${count === 1 ? 'it' : 'them'}.`,
+              ),
+            ]
+          : []),
+        ...(attached
+          ? [
+              text(
+                `${attached === 1 ? '1 PDF is' : `${attached} PDFs are`} attached, protected with the password ${firm} gives you separately (by phone or text, never by email).`,
+              ),
+            ]
+          : []),
+        ...(notAttached
+          ? [
+              text(
+                `${notAttached === 1 ? '1 file' : `${notAttached} files`} could not be attached: open ${notAttached === 1 ? 'it' : 'them'} in your portal.`,
               ),
             ]
           : []),

@@ -4107,6 +4107,15 @@ model Intake {
   appointmentId String?      @map("appointment_id") @db.Uuid
   appointment   Appointment? @relation(fields: [businessId, appointmentId], references: [businessId, id], onDelete: Restrict)
 
+  /// Tax Returns Review 3 Missing 05 (Dec 13): the client's tax return this intake is for, linked
+  /// when sent from the return or at the first submission (a return of the engagement's own
+  /// client: SQL intakes_tax_return_rules). returnReceivedAt is set once, by the first submission
+  /// that reaches the return (its history and the client's notice); a draft save never sets it, a
+  /// later version never again, and the link then never changes.
+  taxReturnId      String?    @map("tax_return_id") @db.Uuid
+  returnReceivedAt DateTime?  @map("return_received_at") @db.Timestamptz(3)
+  taxReturn        TaxReturn? @relation(fields: [businessId, taxReturnId], references: [businessId, id], onDelete: Restrict)
+
   @@unique([businessId, id])
   @@unique([businessId, referenceNumber])
   @@index([businessId, engagementId])
@@ -4697,6 +4706,9 @@ model Message {
   emailNotice            Boolean?         @map("email_notice")
   emailIncludesBody      Boolean?         @map("email_includes_body")
   emailIncludesDocuments Boolean?         @map("email_includes_documents")
+  /// Review 3 F05 (Dec 13): its PDFs also went attached, each locked with a password staff give
+  /// the client apart from the email (never stored); only with the links (SQL).
+  emailAttachesDocuments Boolean?         @map("email_attaches_documents")
   readAt                 DateTime?        @map("read_at") @db.Timestamptz(3)
   createdAt              DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
 
@@ -5290,6 +5302,8 @@ model TaxReturn {
   issues           TaxReturnValidationIssue[]
   tasks            Task[]                     @relation("TaskTaxReturn")
   appointments     Appointment[]              @relation("AppointmentTaxReturn")
+  /// Review 3 Missing 05: the intake forms linked to this return.
+  intakes          Intake[]
 
   client     Client      @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
   engagement Engagement? @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
@@ -6962,6 +6976,9 @@ model MessageSettings {
   clientEmailIncludesBody      Boolean   @default(false) @map("client_email_includes_body")
   /// The message's documents as sign-in links to the portal: never a file or its contents.
   clientEmailIncludesDocuments Boolean   @default(false) @map("client_email_includes_documents")
+  /// Review 3 F05 (Dec 13): also attach the message's PDFs, password protected (the password is
+  /// typed at each send and never stored). Off unless chosen; only with the links (SQL).
+  clientEmailAttachesDocuments Boolean   @default(false) @map("client_email_attaches_documents")
   /// Archive threads after this many months of silence; empty keeps them open.
   retentionMonths              Int?      @map("retention_months")
   attachmentMaxMb              Int       @default(10) @map("attachment_max_mb")
@@ -6993,6 +7010,8 @@ model ClientMessagePreference {
   emailNotice            Boolean? @map("email_notice")
   emailIncludesBody      Boolean? @map("email_includes_body")
   emailIncludesDocuments Boolean? @map("email_includes_documents")
+  /// Review 3 F05: the client's saved choice of protected PDF attachments (null: the firm's).
+  emailAttachesDocuments Boolean? @map("email_attaches_documents")
   updatedByUserId        String   @map("updated_by_user_id") @db.Uuid
   createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -12537,29 +12556,36 @@ enum TaxAckStatus {
 /// filed, where it stands, the refund or amount due the firm expects. Extensions are the compliance deadline's (R38). Status
 /// tracking only: the firm records what its tax software did.
 model TaxReturnFiling {
-  id                 String                @id @default(uuid(7)) @db.Uuid
-  businessId         String                @map("business_id") @db.Uuid
-  taxReturnId        String                @map("tax_return_id") @db.Uuid
+  id                    String                @id @default(uuid(7)) @db.Uuid
+  businessId            String                @map("business_id") @db.Uuid
+  taxReturnId           String                @map("tax_return_id") @db.Uuid
   /// "US" for federal, or a two-letter state code.
-  jurisdiction       String
-  filingMethod       TaxFilingMethod       @default(EFILE) @map("filing_method")
+  jurisdiction          String
+  filingMethod          TaxFilingMethod       @default(EFILE) @map("filing_method")
   /// Closing the return waits for the required jurisdictions only.
-  required           Boolean               @default(true)
-  status             TaxJurisdictionStatus @default(NOT_FILED)
-  paperFiledOn       DateTime?             @map("paper_filed_on") @db.Date
+  required              Boolean               @default(true)
+  status                TaxJurisdictionStatus @default(NOT_FILED)
+  paperFiledOn          DateTime?             @map("paper_filed_on") @db.Date
   /// In cents. At most one of the two is above zero; the amount's status says estimate or final.
-  refundCents        Int?                  @map("refund_cents")
-  amountDueCents     Int?                  @map("amount_due_cents")
-  amountStatus       TaxAmountStatus?      @map("amount_status")
+  refundCents           Int?                  @map("refund_cents")
+  amountDueCents        Int?                  @map("amount_due_cents")
+  amountStatus          TaxAmountStatus?      @map("amount_status")
   /// Where the amount came from, and its version (1 for the first amount, then up by one on each
   /// change); set together, only with an amount. Rows from before have neither.
-  amountSource       TaxAmountSource?      @map("amount_source")
-  amountVersion      Int?                  @map("amount_version")
+  amountSource          TaxAmountSource?      @map("amount_source")
+  amountVersion         Int?                  @map("amount_version")
   /// The paper filing's mail tracking number ("Mail Tracking Number", never a submission id); only
   /// on a PAPER filing. Tracking proves neither delivery nor acceptance.
-  mailTrackingNumber String?               @map("mail_tracking_number")
-  createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt          DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+  mailTrackingNumber    String?               @map("mail_tracking_number")
+  /// Tax Returns Review 3 Correction-N1 (Dec 13): this jurisdiction's extension, filed outside
+  /// Firmivra: the day, the agency's confirmation number (optional, up to 64 characters) and the
+  /// new filing deadline. The return's due date and the payment date never move. The federal
+  /// ("US") one is also the return's extensionFiledOn/extendedDueOn.
+  extensionFiledOn      DateTime?             @map("extension_filed_on") @db.Date
+  extendedDueOn         DateTime?             @map("extended_due_on") @db.Date
+  extensionConfirmation String?               @map("extension_confirmation")
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   taxReturn TaxReturn                @relation(fields: [businessId, taxReturnId], references: [businessId, id], onDelete: Cascade)
   attempts  TaxReturnFilingAttempt[]

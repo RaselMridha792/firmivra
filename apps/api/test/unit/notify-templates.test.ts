@@ -423,4 +423,24 @@ describe('message.received', () => {
     expect(one.text).toContain('It has 1 document. Sign in to your portal to view it.');
     expect(one.text).not.toContain('organizer');
   });
+
+  it('Review 3 F05: names the protected PDFs and the files that stay in the portal', () => {
+    const sent = email('message.received', {
+      ...SAMPLE_DATA['message.received'],
+      documents: 3,
+      attachedPdfs: 2,
+      notAttached: 1,
+    });
+    expect(sent.text).toContain(
+      `2 PDFs are attached, protected with the password ${FIRM_NAME} gives you separately (by phone or text, never by email).`,
+    );
+    expect(sent.text).toContain('1 file could not be attached: open it in your portal.');
+    // Without documents, the counts alone never show.
+    const none = email('message.received', {
+      ...SAMPLE_DATA['message.received'],
+      attachedPdfs: 1,
+      notAttached: 2,
+    });
+    expect(none.text).not.toContain('attached');
+  });
 });

@@ -53,6 +53,7 @@ export const MESSAGE_SETTINGS_DEFAULTS = {
   clientEmailNotice: true,
   clientEmailIncludesBody: false,
   clientEmailIncludesDocuments: false,
+  clientEmailAttachesDocuments: false,
 } as const;
 
 export const MessageSettings = z.object({
@@ -96,6 +97,11 @@ export const MessageSettings = z.object({
   clientEmailNotice: z.boolean().default(true),
   clientEmailIncludesBody: z.boolean().default(false),
   clientEmailIncludesDocuments: z.boolean().default(false),
+  /**
+   * Review 3 F05: also attach the message's PDFs, each locked with a password typed at the send
+   * (never stored); only with the links. Off unless chosen: the portal stays the default.
+   */
+  clientEmailAttachesDocuments: z.boolean().default(false),
   /** Whether a message's text may go in an email at all (the platform's switch). */
   clientEmailBodyAllowed: z.boolean().default(true),
   /** The firm's time zone, for the quiet hours. */
@@ -136,6 +142,11 @@ export const UpdateMessageSettingsRequest = z
     bulkRequiresManager: z.boolean().optional(),
     clientEmailIncludesBody: z.boolean().optional(),
     clientEmailIncludesDocuments: z.boolean().optional(),
+    /**
+     * Review 3 F05: true needs the links on (this save's, else the saved setting; 400 otherwise).
+     * Turning the links off turns this off too.
+     */
+    clientEmailAttachesDocuments: z.boolean().optional(),
   })
   .refine((b) => Object.keys(b).some((k) => k !== 'version'), 'Change at least one setting')
   .refine(

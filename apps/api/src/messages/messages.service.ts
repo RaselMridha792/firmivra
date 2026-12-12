@@ -652,7 +652,12 @@ export class MessagesService {
       // A client's thread always has its client (a lead's is another route).
       const choices = t.clientId
         ? await this.emailChoices(tx, businessId, t.clientId, actor.userId, delivery)
-        : { emailNotice: false, emailIncludesBody: false, emailIncludesDocuments: false };
+        : {
+            emailNotice: false,
+            emailIncludesBody: false,
+            emailIncludesDocuments: false,
+            emailAttachesDocuments: false,
+          };
       // The same lock as a client reply: two messages on one thread queue, so only the first of
       // an unread run is emailed.
       await this.lockThread(tx, businessId, t.id);
@@ -669,6 +674,20 @@ export class MessagesService {
         select: { id: true },
       });
       const attached = await this.attach(tx, businessId, t.clientId, row.id, documentIds);
+      // Review 3 F05: PDFs going out locked need this send's password (never stored).
+      const pdfs =
+        choices.emailAttachesDocuments && attached.length
+          ? await tx.document.count({
+              where: { businessId, id: { in: attached }, contentType: 'application/pdf' },
+            })
+          : 0;
+      if (pdfs > 0 && !delivery?.documentPassword) {
+        throw new BadRequestException({
+          code: 'VALIDATION_FAILED',
+          message: 'Enter the password that will lock the PDFs',
+          path: 'delivery.documentPassword',
+        });
+      }
       await this.audit.logIn(
         tx,
         'message.sent',
@@ -685,7 +704,10 @@ export class MessagesService {
       });
       return {
         threadId: t.id,
-        email: email && choices.emailNotice,
+        // Review 3 F05: protected PDFs are emailed even inside an unread run; they were chosen
+        // for this message.
+        email: (email || pdfs > 0) && choices.emailNotice,
+        protectedPdfs: pdfs > 0,
         message: this.toMessage(await this.people(tx, businessId, [actor.userId]), sent),
       };
     });
@@ -696,6 +718,7 @@ export class MessagesService {
       actor.userId,
       'client',
       sent.email,
+      sent.protectedPdfs ? delivery?.documentPassword : undefined,
     );
     return sent.message;
   }
@@ -1360,14 +1383,18 @@ export class MessagesService {
         clientEmailNotice: true,
         clientEmailIncludesBody: true,
         clientEmailIncludesDocuments: true,
+        clientEmailAttachesDocuments: true,
       },
     });
     const d = MESSAGE_SETTINGS_DEFAULTS;
+    const documents = s?.clientEmailIncludesDocuments ?? d.clientEmailIncludesDocuments;
     return {
       // TR-4 (her Review Two): always sent.
       emailNotice: true,
       emailIncludesBody: s?.clientEmailIncludesBody ?? d.clientEmailIncludesBody,
-      emailIncludesDocuments: s?.clientEmailIncludesDocuments ?? d.clientEmailIncludesDocuments,
+      emailIncludesDocuments: documents,
+      emailAttachesDocuments:
+        documents && (s?.clientEmailAttachesDocuments ?? d.clientEmailAttachesDocuments),
     };
   }
 
@@ -1386,14 +1413,24 @@ export class MessagesService {
     noEmail = false,
   ): Promise<MessageEmailChoices> {
     if (noEmail) {
-      return { emailNotice: false, emailIncludesBody: false, emailIncludesDocuments: false };
+      return {
+        emailNotice: false,
+        emailIncludesBody: false,
+        emailIncludesDocuments: false,
+        emailAttachesDocuments: false,
+      };
     }
     const firm = await this.firmEmailChoices(tx, businessId);
     const saved = await tx.clientMessagePreference.findUnique({
       where: { businessId_clientId: { businessId, clientId } },
-      select: { emailIncludesBody: true, emailIncludesDocuments: true },
+      select: {
+        emailIncludesBody: true,
+        emailIncludesDocuments: true,
+        emailAttachesDocuments: true,
+      },
     });
-    const { saveForClient, ...send } = delivery ?? {};
+    // Review 3 F05: the password locks this send's PDFs only; it is never part of the choices.
+    const { saveForClient, documentPassword: _password, ...send } = delivery ?? {};
     const resolved = resolveEmailChoices(firm, saved, send);
     if (!this.notices.bodyAllowed) resolved.emailIncludesBody = false;
     if (saveForClient) {
@@ -1404,12 +1441,14 @@ export class MessagesService {
           clientId,
           emailIncludesBody: resolved.emailIncludesBody,
           emailIncludesDocuments: resolved.emailIncludesDocuments,
+          emailAttachesDocuments: resolved.emailAttachesDocuments,
           updatedByUserId: userId,
         },
         update: {
           emailNotice: null,
           emailIncludesBody: resolved.emailIncludesBody,
           emailIncludesDocuments: resolved.emailIncludesDocuments,
+          emailAttachesDocuments: resolved.emailAttachesDocuments,
           updatedByUserId: userId,
         },
       });
@@ -1420,6 +1459,7 @@ export class MessagesService {
         {
           emailIncludesBody: resolved.emailIncludesBody,
           emailIncludesDocuments: resolved.emailIncludesDocuments,
+          emailAttachesDocuments: resolved.emailAttachesDocuments,
           from: 'composer',
         },
       );
@@ -1439,12 +1479,17 @@ export class MessagesService {
       select: {
         emailIncludesBody: true,
         emailIncludesDocuments: true,
+        emailAttachesDocuments: true,
         updatedAt: true,
         updatedByUserId: true,
       },
     });
     const effective = resolveEmailChoices(firm, saved);
     if (!this.notices.bodyAllowed) effective.emailIncludesBody = false;
+    const limits = await tx.messageSettings.findUnique({
+      where: { businessId },
+      select: { attachmentMaxMb: true },
+    });
     const people = saved ? await this.people(tx, businessId, [saved.updatedByUserId]) : null;
     const by = saved ? people?.get(saved.updatedByUserId) : undefined;
     return {
@@ -1453,12 +1498,14 @@ export class MessagesService {
         ? {
             emailIncludesBody: saved.emailIncludesBody,
             emailIncludesDocuments: saved.emailIncludesDocuments,
+            emailAttachesDocuments: saved.emailAttachesDocuments,
             updatedAt: saved.updatedAt.toISOString(),
             updatedBy: by ? { userId: saved.updatedByUserId, name: by.name } : null,
           }
         : null,
       effective,
       bodyAllowed: this.notices.bodyAllowed,
+      attachmentMaxMb: limits?.attachmentMaxMb ?? MESSAGE_SETTINGS_DEFAULTS.attachmentMaxMb,
     };
   }
 
@@ -1484,8 +1531,9 @@ export class MessagesService {
   }
 
   /**
-   * PUT /business/clients/{id}/message-preference: null keeps the firm's default; all three null
-   * removes the saved preference. Audited with the three values (never a message).
+   * PUT /business/clients/{id}/message-preference: null keeps the firm's default; all null
+   * removes the saved preference. Audited with the values (never a message). Review 3 F05: the
+   * protected PDFs only with the links (the request refuses otherwise).
    */
   setPreference(
     businessId: string,
@@ -1496,7 +1544,11 @@ export class MessagesService {
     return this.inFirm(businessId, async (tx) => {
       await this.reachClient(tx, businessId, actor, clientId);
       const where = { businessId_clientId: { businessId, clientId } };
-      if (body.emailIncludesBody === null && body.emailIncludesDocuments === null) {
+      if (
+        body.emailIncludesBody === null &&
+        body.emailIncludesDocuments === null &&
+        body.emailAttachesDocuments === null
+      ) {
         await tx.clientMessagePreference.deleteMany({ where: { businessId, clientId } });
       } else {
         // TR-4: the email is always sent; an older "no email" choice is cleared with this save.
@@ -1524,9 +1576,18 @@ export class MessagesService {
     senderUserId: string,
     toSide: 'client' | 'staff',
     email: boolean,
+    documentPassword?: string,
   ): Promise<void> {
     if (!messageId) return;
-    await this.notices.sent({ businessId, threadId, messageId, senderUserId, toSide, email });
+    await this.notices.sent({
+      businessId,
+      threadId,
+      messageId,
+      senderUserId,
+      toSide,
+      email,
+      ...(documentPassword ? { documentPassword } : {}),
+    });
   }
 
   async myMark(

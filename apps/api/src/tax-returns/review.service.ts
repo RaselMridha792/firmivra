@@ -243,6 +243,9 @@ export class TaxReturnReviewService {
       amountSource: f.amountSource,
       amountVersion: f.amountVersion,
       mailTrackingNumber: f.mailTrackingNumber,
+      extensionFiledOn: day(f.extensionFiledOn),
+      extendedDueOn: day(f.extendedDueOn),
+      extensionConfirmation: f.extensionConfirmation,
       attempts: f.attempts.map((a) => ({
         id: a.id,
         submissionId: a.submissionId,

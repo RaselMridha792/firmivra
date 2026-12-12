@@ -1,10 +1,18 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { MESSAGE_SETTINGS_DEFAULTS, pickProtectedPdfs } from '@firmivra/types';
+import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { Notifier } from '../notifications/notifier.js';
-import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import {
+  NOTIFY_SERVICE,
+  type NotifyAttachment,
+  type NotifyService,
+} from '../notify/notify.types.js';
+import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
+import { protectPdf } from './protected-pdf.js';
 
 /** A message that just committed: who it is for follows from its direction. */
 export interface SentMessage {
@@ -16,6 +24,11 @@ export interface SentMessage {
   toSide: 'client' | 'staff';
   /** Whether it starts an unread run on that side, decided under the thread lock. */
   email: boolean;
+  /**
+   * Review 3 F05: the password the sender typed for this message's protected PDFs. In memory
+   * only, for this one email: never stored, audited or logged.
+   */
+  documentPassword?: string;
 }
 
 /** A link on a configured site: the base may carry a path, so no `new URL(path, base)`. */
@@ -46,6 +59,8 @@ export class MessageNotices {
     @Inject(NOTIFY_SERVICE) private readonly sender: NotifyService,
     @Inject(ENV) private readonly env: Env,
     private readonly notifier: Notifier,
+    @Inject(DOCUMENT_STORAGE) private readonly storage: Pick<DocumentStorage, 'read'>,
+    private readonly audit: AuditService,
   ) {}
 
   /** Review 2 (Messaging): whether a message's text may go in an email at all. */
@@ -115,9 +130,16 @@ export class MessageNotices {
     }[] = [];
     let link: string;
     // Review 2 (Messaging): the client's email carries the text only when this message was sent
-    // with it (and the platform allows it), and the documents only as their number with the
-    // sign-in link; never a file or its contents.
-    const extras: { includesBody?: true; body?: string; documents?: number } = {};
+    // with it (and the platform allows it), and the documents as their number with the sign-in
+    // link. Review 3 F05: with the protected choice and its password, the PDFs too, locked.
+    const extras: {
+      includesBody?: true;
+      body?: string;
+      documents?: number;
+      attachedPdfs?: number;
+      notAttached?: number;
+    } = {};
+    let attachments: NotifyAttachment[] = [];
     if (m.toSide === 'client') {
       const message = await db.message.findFirst({
         where: { businessId: m.businessId, id: m.messageId },
@@ -125,6 +147,7 @@ export class MessageNotices {
           body: true,
           emailIncludesBody: true,
           emailIncludesDocuments: true,
+          emailAttachesDocuments: true,
           _count: { select: { attachments: true } },
         },
       });
@@ -134,6 +157,12 @@ export class MessageNotices {
       }
       if (message?.emailIncludesDocuments && message._count.attachments > 0) {
         extras.documents = message._count.attachments;
+        if (message.emailAttachesDocuments && m.documentPassword) {
+          const files = await this.protectedFiles(m, m.documentPassword);
+          attachments = files.attachments;
+          extras.attachedPdfs = files.attachments.length;
+          extras.notAttached = files.linked;
+        }
       }
       const business = await db.business.findUnique({
         where: { id: m.businessId },
@@ -179,6 +208,7 @@ export class MessageNotices {
           businessId: m.businessId,
           recipient: r.recipient,
           data: { name: r.name, link, ...extras },
+          ...(attachments.length && 'clientAccountId' in r.recipient ? { attachments } : {}),
         });
       } catch (error) {
         this.logger.warn(
@@ -186,5 +216,72 @@ export class MessageNotices {
         );
       }
     }
+  }
+  /**
+   * Review 3 F05: the message's PDFs, each locked with the sender's password, within the firm's
+   * attachment limit and only once the security scan passed. A file that can't go (not a PDF, not
+   * clean yet, over the limit, unreadable or not a PDF the library can lock) stays a portal link.
+   * Audited with the counts only, never the password or a file's contents.
+   */
+  private async protectedFiles(
+    m: SentMessage,
+    password: string,
+  ): Promise<{ attachments: NotifyAttachment[]; linked: number }> {
+    const db = this.database.forBusiness(m.businessId);
+    const [rows, settings] = await Promise.all([
+      db.messageAttachment.findMany({
+        where: { businessId: m.businessId, messageId: m.messageId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: {
+          document: {
+            select: {
+              fileName: true,
+              contentType: true,
+              sizeBytes: true,
+              scanStatus: true,
+              s3Key: true,
+            },
+          },
+        },
+      }),
+      db.messageSettings.findUnique({
+        where: { businessId: m.businessId },
+        select: { attachmentMaxMb: true },
+      }),
+    ]);
+    const maxMb = settings?.attachmentMaxMb ?? MESSAGE_SETTINGS_DEFAULTS.attachmentMaxMb;
+    const picked = pickProtectedPdfs(
+      rows.map((r) => r.document),
+      maxMb * 1024 * 1024,
+    );
+    const attachments: NotifyAttachment[] = [];
+    let linked = picked.linked.length;
+    for (const file of picked.attach) {
+      try {
+        const bytes = await this.storage.read(file.s3Key);
+        if (!bytes) throw new Error('missing');
+        attachments.push({
+          fileName: file.fileName,
+          contentType: 'application/pdf',
+          content: await protectPdf(bytes, password),
+        });
+      } catch (error) {
+        linked += 1;
+        this.logger.warn(
+          `a protected PDF for message ${m.messageId} went as a link (${errorName(error)})`,
+        );
+      }
+    }
+    try {
+      await this.audit.log(
+        'message.documents_emailed',
+        { type: 'message', id: m.messageId },
+        { protectedPdfs: attachments.length, linked },
+        { businessId: m.businessId, actorUserId: m.senderUserId },
+      );
+    } catch (error) {
+      this.logger.warn(`audit for message ${m.messageId} not written (${errorName(error)})`);
+    }
+    return { attachments, linked };
   }
 }

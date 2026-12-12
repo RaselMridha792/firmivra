@@ -660,6 +660,66 @@ describe('send a form', () => {
     );
   });
 
+  it("Review 3 Missing 05: a form sent from a tax return is linked to it; another client's return is 400", async () => {
+    const made = await inFirm('a', async (tx) => {
+      const client = async (name: string) => {
+        const c = await tx.client.create({
+          data: {
+            businessId: firms.a,
+            displayName: name,
+            email: `${name.split(' ')[0]!.toLowerCase()}-m05-${run}@client.test`,
+          },
+          select: { id: true },
+        });
+        await tx.engagement.create({
+          data: {
+            businessId: firms.a,
+            clientId: c.id,
+            serviceId: ids.service!,
+            title: `${name} tax`,
+          },
+        });
+        return c.id;
+      };
+      const taxReturn = async (clientId: string) =>
+        (
+          await tx.taxReturn.create({
+            data: {
+              businessId: firms.a,
+              clientId,
+              taxYear: 2025,
+              filingType: 'INDIVIDUAL',
+              formType: '1040',
+            },
+            select: { id: true },
+          })
+        ).id;
+      const tess = await client('Tess Return (fake)');
+      const uma = await client('Uma Other (fake)');
+      return { tess, own: await taxReturn(tess), other: await taxReturn(uma) };
+    });
+    const toTess = (taxReturnId: string) =>
+      sendBody({ recipient: { kind: 'CLIENT', id: made.tess }, channel: 'EMAIL', taxReturnId });
+    for (const wrong of [made.other, randomUUID()]) {
+      expectError(
+        await call('post', '/intakes/send', ownerA, toTess(wrong)),
+        400,
+        'VALIDATION_FAILED',
+      );
+    }
+    const sent = SendIntakeFormResult.parse(
+      ok(await call('post', '/intakes/send', ownerA, toTess(made.own))),
+    );
+    const row = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: { id: sent.form.id },
+        select: { taxReturnId: true, returnReceivedAt: true },
+      }),
+    );
+    // Linked when sent; received only when the client submits it.
+    expect(row).toEqual({ taxReturnId: made.own, returnReceivedAt: null });
+  });
+
   it("A9 on booking: the type's required form goes to the client's portal, linked to the appointment, once; a reschedule never sends it again; a lead's own appointment gets none", async () => {
     const bo = { id: randomUUID(), email: `r55s-bo-${run}@r55.test` };
     await asOwner({ kind: 'platform' }, (tx) =>

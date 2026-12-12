@@ -405,6 +405,11 @@ export const SendIntakeFormRequest = z.strictObject({
    * only; 409 APPOINTMENT_MISMATCH for another client's or a cancelled appointment.
    */
   appointmentId: z.uuid().optional(),
+  /**
+   * Tax Returns Review 3 Missing 05: the client's tax return this form is for (Send an Intake Form
+   * from the return). A client only, never archived; 400 (`taxReturnId`) for another client's.
+   */
+  taxReturnId: z.uuid().optional(),
   channel: FormDeliveryChannel,
   subject: text(200),
   message: text(500, 'many'),

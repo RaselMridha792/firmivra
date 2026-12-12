@@ -202,7 +202,8 @@ export function CompoundStatusPill({ row, todayDate }: { row: TaxReturnRow; toda
     !!row.estimate?.overdue ||
     (!!row.dueOn &&
       !!todayDate &&
-      row.dueOn < todayDate &&
+      // Review 3 Correction-N1: an extension moves the deadline that counts, not the due date.
+      (row.extendedDueOn ?? row.dueOn) < todayDate &&
       !['ACCEPTED', 'CLOSED'].includes(row.workflowStatus));
   const blocker =
     row.workflowStatus === 'REJECTED'
@@ -522,7 +523,17 @@ export function ReturnsScreen({
       id: 'due',
       label: 'Due Date',
       sortable: true,
-      cell: (r) => (r.dueOn ? numericDay(r.dueOn) : '—'),
+      cell: (r) =>
+        r.dueOn ? (
+          <span className="flex flex-col">
+            <span>{numericDay(r.dueOn)}</span>
+            {r.extendedDueOn ? (
+              <span className="text-xs text-muted">Ext. {numericDay(r.extendedDueOn)}</span>
+            ) : null}
+          </span>
+        ) : (
+          '—'
+        ),
     },
     {
       id: 'status',

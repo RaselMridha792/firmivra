@@ -192,6 +192,18 @@ const TEXT: Record<NotificationEvent, Writer> = {
     const status = statusText(text(p, 'status'));
     return { title: 'Tax return updated', body: status ? `${what}: ${status}` : what };
   },
+  // Review 3 Missing 05/06: "We received your intake form for your 2025 1040 tax return."
+  'tax-return.intake-received': (p) => {
+    const year = p['taxYear'];
+    const form = text(p, 'formType');
+    const what = [typeof year === 'number' ? String(year) : null, form, 'tax return']
+      .filter(Boolean)
+      .join(' ');
+    return {
+      title: 'Intake form received',
+      body: `We received your intake form for your ${what}.`,
+    };
+  },
   'client.signup-submitted': (p) => ({
     title: 'New client sign-up',
     body: `${text(p, 'name') ?? 'A new client'} is waiting for approval.`,
