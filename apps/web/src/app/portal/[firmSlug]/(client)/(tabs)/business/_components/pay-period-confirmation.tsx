@@ -41,7 +41,11 @@ export function PayPeriodConfirmation({ slug }: { slug: string }) {
   const items = q.data ?? [];
   if (q.isPending || q.isError || items.length === 0) return null;
   return (
-    <Card className="grid min-w-0 content-start gap-3 p-4!" data-testid="pay-period-confirmation">
+    <Card
+      id="pay-period-confirmation"
+      className="grid min-w-0 scroll-mt-4 content-start gap-3 p-4!"
+      data-testid="pay-period-confirmation"
+    >
       <header className="flex items-start gap-3">
         <CalendarCheck aria-hidden className="size-8 shrink-0 text-firm-text" />
         <div className="flex-1">

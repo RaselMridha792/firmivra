@@ -18,6 +18,7 @@ import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { useAppointmentsAllowed, useMessagesAllowed } from '../../../_components/my-contact';
 import { usePortalTabs } from '../../../_components/portal-tabs';
+import { PayPeriodConfirmation } from '../../business/_components/pay-period-confirmation';
 import { attentionItems, type AttentionItem, daysUntil, localToday } from './attention';
 
 const money = (cents: number, currency: string) =>
@@ -134,6 +135,10 @@ export function HomeDashboard({ slug }: { slug: string }) {
   const threads = useApiQuery(['portal-home', slug, 'messages'], () =>
     messagesOn ? api.myMessages(slug).list() : Promise.resolve(null),
   );
+  // Payroll Review 3 Flow-N3: the same list (and key) as the card below, so an answer updates both.
+  const confirmations = useApiQuery(['my-payroll-confirmations', slug], () =>
+    api.myPayrollConfirmations(slug).list(),
+  );
 
   const attention = attentionItems(
     {
@@ -144,6 +149,7 @@ export function HomeDashboard({ slug }: { slug: string }) {
       intakes: intakes.data ?? [],
       appointments: appointments.data ?? [],
       threads: threads.data?.items ?? [],
+      confirmations: confirmations.data ?? [],
     },
     today,
   );
@@ -153,7 +159,8 @@ export function HomeDashboard({ slug }: { slug: string }) {
     packets.isPending ||
     intakes.isPending ||
     appointments.isPending ||
-    threads.isPending;
+    threads.isPending ||
+    confirmations.isPending;
 
   const openInvoices = (invoices.data?.items ?? []).filter(
     (i) => i.status !== 'PAID' && i.status !== 'CANCELED' && i.balanceDueCents > 0,
@@ -219,6 +226,10 @@ export function HomeDashboard({ slug }: { slug: string }) {
           </p>
         ) : null}
       </Card>
+
+      {/* Payroll Review 3 Flow-N3: every client's pay periods to confirm, an individual's too (the
+          Business page is for business clients only). Nothing shows when none was asked. */}
+      <PayPeriodConfirmation slug={slug} />
 
       <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
         {invoicesOn ? (

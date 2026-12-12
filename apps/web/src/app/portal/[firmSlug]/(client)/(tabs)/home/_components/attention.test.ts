@@ -4,6 +4,7 @@ import type {
   MyIntakeListItem,
   MyInvoice,
   MyMessageThread,
+  MyPayrollConfirmation,
   MyRequestPacketRow,
 } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
@@ -125,5 +126,41 @@ describe('Needs Your Attention on the portal Home (Client Portal Review 3 R01)',
       TODAY,
     );
     expect(items).toEqual([]);
+  });
+
+  it('asks for an awaiting pay period this login may answer, and only that one (Payroll N3)', () => {
+    const period = (n: number, over: Partial<MyPayrollConfirmation>): MyPayrollConfirmation =>
+      ({
+        id: id(n),
+        clientName: 'Pat Client',
+        periodStart: '2027-01-04',
+        periodEnd: '2027-01-17',
+        payDate: '2027-01-22',
+        status: 'AWAITING',
+        canAnswer: true,
+        ...over,
+      }) as MyPayrollConfirmation;
+    const items = attentionItems(
+      {
+        ...empty,
+        confirmations: [
+          period(1, {}),
+          period(2, { status: 'NO_CHANGES', canAnswer: false }),
+          period(3, { canAnswer: false }),
+        ],
+      },
+      TODAY,
+    );
+    expect(items).toEqual([
+      {
+        key: `payroll-period:${id(1)}`,
+        title: 'Confirm your pay period',
+        detail: 'Pat Client: Jan 4, 2027 to Jan 17, 2027, pay date Jan 22, 2027',
+        href: '/test-firm-b/home#pay-period-confirmation',
+        action: 'Answer',
+        dueOn: null,
+        overdue: false,
+      },
+    ]);
   });
 });
