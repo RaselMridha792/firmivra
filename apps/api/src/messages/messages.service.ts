@@ -1123,16 +1123,14 @@ export class MessagesService {
   ): Promise<MyMessageThreadList> {
     const { clientId, result } = await this.inFirm(businessId, async (tx) => {
       const me = await this.me(tx, businessId, clientAccountId);
-      const logins = await tx.clientAccount.findMany({
-        where: { businessId, clientId: me.clientId },
-        select: { userId: true },
-      });
-      const clientSide = logins.map((l) => l.userId);
+      // Client Portal Review 3 R11 (lead, Dec 11): by who sent any message in the thread, not who
+      // started it, so a thread can be in both: "Messages I Sent" has one from this login, and
+      // "Messages from {firm}" one from the firm.
       const filter: Prisma.MessageThreadWhereInput =
         q.filter === 'sent'
-          ? { createdByUserId: me.userId }
+          ? { messages: { some: { senderUserId: me.userId, direction: 'CLIENT_TO_FIRM' } } }
           : q.filter === 'from-firm'
-            ? { OR: [{ createdByUserId: null }, { createdByUserId: { notIn: clientSide } }] }
+            ? { messages: { some: { direction: 'FIRM_TO_CLIENT' } } }
             : {};
       const rows = await tx.messageThread.findMany({
         where: {

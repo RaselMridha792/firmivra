@@ -365,6 +365,39 @@ describe('both ways, with read state', () => {
     expect([res.status, codeOf(res)]).toEqual([409, 'NOTHING_TO_MARK']);
   });
 
+  it('R11: the filters go by who sent any message in the thread, so a thread can be in both', async () => {
+    const tag = `r11f${run}`;
+    const clientStarts = async (who: { email: string }, subject: string) =>
+      MyDetail.parse(
+        expectOk(await portal('post', '', who, { subject: `${tag} ${subject}`, body: 'Hi' }), 201)
+          .body,
+      ).id;
+    const firmReplies = async (id: string) =>
+      expectOk(
+        await firm('post', `/message-threads/${id}/messages`, people.staffA, { body: 'Answer' }),
+        201,
+      );
+    const answered = await clientStarts(people.primary, 'answered');
+    await firmReplies(answered);
+    const spouses = await clientStarts(people.spouse, 'spouse');
+    await firmReplies(spouses);
+    const unanswered = await clientStarts(people.primary, 'unanswered');
+    const firmStarted = (await startThread({ subject: `${tag} firm`, body: 'From us' })).id;
+    expectOk(
+      await portal('post', `/${firmStarted}/messages`, people.primary, { body: 'My reply' }),
+      201,
+    );
+    const list = async (filter: string, who = people.primary) =>
+      new Set(
+        MyList.parse(
+          expectOk(await portal('get', `?filter=${filter}&search=${tag}`, who)).body,
+        ).items.map((x) => x.id),
+      );
+    expect(await list('from-firm')).toEqual(new Set([answered, spouses, firmStarted]));
+    expect(await list('sent')).toEqual(new Set([answered, unanswered, firmStarted]));
+    expect(await list('sent', people.spouse)).toEqual(new Set([spouses]));
+  });
+
   it('closed replies refuse the client but not the firm', async () => {
     const t = await startThread({ subject: 'Final', body: 'Done', repliesEnabled: false });
     const closed = await portal('post', `/${t.id}/messages`, people.primary, { body: 'One more' });
