@@ -164,3 +164,54 @@ test('L02: an archived client says so, Owner restores it, and the list can show 
   });
   await expect(page.getByTestId('bk-archived')).toHaveCount(0);
 });
+
+test('Missing Documents: the tag opens the client’s open document requests, and Back returns', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${app}/bookkeeping`);
+  await expect(page.getByTestId('bk-link').first()).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('tab', { name: /^Missing Documents/ }).click();
+  const tag = page.getByTestId('missing-documents-link').first();
+  await expect(tag).toBeVisible();
+  const list = page.url();
+  await tag.click();
+  await expect(page).toHaveURL(/\/clients\/[0-9a-f-]{36}\/documents\?requests=open/);
+  const requests = page.getByTestId('document-requests');
+  await expect(requests).toBeVisible();
+  await expect(requests.getByTestId('requests-open-only')).toContainText(/open/i);
+  await requests.getByRole('button', { name: 'Show all requests' }).click();
+  await expect(requests.getByTestId('requests-open-only')).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(list);
+});
+
+test('Firm document preview: the file details never sit on the viewer, on a short screen too', async ({
+  page,
+}) => {
+  for (const [width, height] of [
+    [1440, 700],
+    [375, 640],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`${app}/bookkeeping/clients/${GREEN}`);
+    const recent = page.getByTestId('recent-documents');
+    await expect(recent).toBeVisible({ timeout: 60_000 });
+    await recent.getByRole('button', { name: 'View Fake_Bank_Statement_November.pdf' }).click();
+    const box = page.getByTestId('document-preview');
+    const viewer = box.getByTestId('document-viewer');
+    await expect(viewer.getByTestId('viewer-pages')).toHaveText('2', { timeout: 30_000 });
+    const outer = (await box.boundingBox())!;
+    const drawn = (await viewer.boundingBox())!;
+    const details = (await page.getByTestId('document-quick-view').boundingBox())!;
+    // The viewer (toolbar and pages) stays inside its box, and the details start below it.
+    expect(drawn.y + drawn.height).toBeLessThanOrEqual(outer.y + outer.height + 1);
+    expect(details.y).toBeGreaterThanOrEqual(drawn.y + drawn.height);
+    await expect(viewer.getByRole('button', { name: 'Zoom in' })).toBeVisible();
+    // A long file name wraps: the dialog never scrolls sideways.
+    const dialog = page.locator('dialog[open]');
+    expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({ path: test.info().outputPath(`firm-document-preview-${width}.png`) });
+    await page.keyboard.press('Escape');
+  }
+});

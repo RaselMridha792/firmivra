@@ -207,7 +207,7 @@ export function ClientWorkspace({ id }: { id: string }) {
                 <h1 className="font-display text-3xl font-bold break-words text-heading">
                   {w.client.displayName}
                 </h1>
-                <StatusPill status={w.status} reason={w.statusReason} />
+                <StatusPill status={w.status} reason={w.statusReason} clientId={w.client.id} />
                 {w.paused ? (
                   <span className="rounded-pill bg-warning-soft px-3 py-1 text-xs font-semibold text-warning">
                     Paused
