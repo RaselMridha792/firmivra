@@ -555,6 +555,44 @@ export function mockFirmDocument(id: string): FirmDocument | undefined {
   return d ? firmStore!.view(d) : undefined;
 }
 
+/**
+ * Payroll Review 3 Flow-N8: a report PDF the payroll mock generated, filed in the client's
+ * documents for the firm only (INTERNAL), as the API files it. Null when documents aren't mocked.
+ */
+let generated = 0;
+export function addMockGeneratedDocument(input: {
+  clientId: string;
+  serviceId: string;
+  fileName: string;
+}): string | null {
+  if (!firmStore) return null;
+  generated += 1;
+  const id = `0199b6a6-9d80-7000-8000-${String(generated).padStart(12, '0')}`;
+  firmStore.documents.unshift({
+    ...structuredClone(firmStore.documents[0]!),
+    id,
+    clientId: input.clientId,
+    service: { id: input.serviceId, title: 'Payroll' },
+    category: null,
+    requestId: null,
+    direction: 'INTERNAL',
+    fileName: input.fileName,
+    contentType: 'application/pdf',
+    sizeBytes: 48_213,
+    taxYear: null,
+    scanStatus: 'CLEAN',
+    uploadedBy: { name: 'You', byClient: false },
+    createdAt: new Date().toISOString(),
+  });
+  return id;
+}
+
+/** Flow-N8: Publish Report to Client shares the report's file with the client. */
+export function shareMockGeneratedDocument(id: string): void {
+  const d = firmStore?.documents.find((x) => x.id === id);
+  if (d && d.direction === 'INTERNAL') d.direction = 'FIRM_TO_CLIENT';
+}
+
 export function createDocumentsMock(options: { role?: MockFirmRole } = {}): DocumentsClient {
   const s = store();
   firmStore = s;

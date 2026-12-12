@@ -31,9 +31,26 @@ export interface Options {
   empty?: boolean;
   /** Review 2 (B01): a report's attached file by name, from the app's documents mock. */
   documentName?: (id: string) => Promise<string>;
+  /**
+   * Payroll Review 3 Flow-N8: the app's documents mock, where a generated report's file is filed
+   * (firm only) and shared on publish. Without it the report still names a file.
+   */
+  files?: {
+    add: (input: { clientId: string; serviceId: string; fileName: string }) => string | null;
+    share: (id: string) => void;
+  };
 }
 
 const DAY = 86_400_000;
+
+/** Payroll Review 3 Flow-N8: a report added before N8, or not yet published, is a draft. */
+export const DRAFT_REPORT = {
+  status: 'DRAFT',
+  generatedAt: null,
+  generatedBy: null,
+  publishedAt: null,
+  publishedBy: null,
+} as const satisfies Partial<PayrollReport>;
 export const uuid = (block: string, n: number) =>
   `0199c0f0-${block}-7000-8000-${String(n).padStart(12, '0')}`;
 export const fail = (status: number, code: string, message: string) =>
@@ -691,6 +708,7 @@ export function seedStore(empty: boolean): Store {
               source: 'provider',
               pulledAt: at,
               requestedBy: s.assignee,
+              ...DRAFT_REPORT,
             },
             {
               id: uuid('9f00', n * 10 + 2),
@@ -703,6 +721,7 @@ export function seedStore(empty: boolean): Store {
               source: 'provider',
               pulledAt: at,
               requestedBy: s.assignee,
+              ...DRAFT_REPORT,
             },
           ]
         : [],

@@ -149,6 +149,11 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'New report',
     body: `A new report is ready${text(p, 'title') ? ` for ${text(p, 'title')}` : ''}. Open the service to see it.`,
   }),
+  // Payroll Review 3 Flow-N8: never an amount, a worker's name or the file.
+  'payroll-report.published': () => ({
+    title: 'New payroll report',
+    body: 'Your firm shared a new payroll report with you. Open Documents to see it.',
+  }),
   // BK-CP3: the service's name only, never the terms' figures.
   'bookkeeping-terms.sent': (p) => ({
     title: 'Terms to review',

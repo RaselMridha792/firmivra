@@ -11,6 +11,7 @@ import {
   PayrollPayType,
   PayrollPaymentStatus,
   PayrollReportKind,
+  PayrollReportStatus,
   PayrollRunStatus,
   PayrollWorkerStatus,
   PayrollWorkerType,
@@ -39,6 +40,7 @@ export {
   PayrollPayType,
   PayrollPaymentStatus,
   PayrollReportKind,
+  PayrollReportStatus,
   PayrollRunStatus,
   PayrollWorkerStatus,
   PayrollWorkerType,
@@ -880,11 +882,42 @@ export const PayrollReport = z.object({
   documentId: z.uuid().nullable(),
   /** Review 2 (B01): the attached file's name, so the saved row says which file it is. */
   fileName: z.string().nullable().optional(),
-  source: z.enum(['provider', 'import']),
+  /** Flow-N8: `generated` when Firmivra made it from a provider-confirmed run (Generate Payroll Report). */
+  source: z.enum(['provider', 'import', 'generated']),
   pulledAt: DateTime,
   requestedBy: MemberRef.nullable(),
+  /**
+   * Payroll Review 3 Flow-N8: DRAFT is the firm's only; PUBLISHED is in the client's portal (its
+   * file shared with the client), once. Reports added before N8 are drafts.
+   */
+  status: PayrollReportStatus,
+  generatedAt: DateTime.nullable(),
+  generatedBy: MemberRef.nullable(),
+  publishedAt: DateTime.nullable(),
+  publishedBy: MemberRef.nullable(),
 });
 export type PayrollReport = z.infer<typeof PayrollReport>;
+
+/**
+ * Payroll Review 3 Flow-N8: POST /runs/{id}/report (Generate Payroll Report) makes a DRAFT Payroll
+ * Register of the run's period (the next version when one exists) from the run's lines and
+ * totals, as a PDF in the client's documents that only the firm sees. Only a COMPLETED run the
+ * provider confirmed (its figures confirmed, or a provider confirmation recorded): otherwise 409
+ * RUN_NOT_CONFIRMED. GET /reports/{id}/export is the report's run as a CSV (409 REPORT_NO_RUN
+ * for a report of no run).
+ *
+ * POST /reports/{id}/publish (Publish Report to Client): DRAFT to PUBLISHED, its file shared
+ * with the client (it shows in the portal's documents), and one email to the client's portal
+ * login with a secure portal link only: no amounts, no worker names, no attachment. A published
+ * report answers 409 REPORT_PUBLISHED and sends nothing; one with no file, 409 REPORT_NO_FILE.
+ * `emailed`: whether the client's portal login was sent the email (false when the client has no
+ * active portal login, or it could not be written).
+ */
+export const PayrollReportPublished = z.object({
+  report: PayrollReport,
+  emailed: z.boolean(),
+});
+export type PayrollReportPublished = z.infer<typeof PayrollReportPublished>;
 
 export const PayrollReportList = z.object({ items: z.array(PayrollReport).max(100), ...Page });
 export type PayrollReportList = z.infer<typeof PayrollReportList>;
@@ -1004,5 +1037,13 @@ export const PayrollErrorCode = z.enum([
   'DUPLICATE',
   /** 409: a save with no plan would clear the client's plan: use Remove Plan (F01). */
   'PLAN_REMOVE_EXPLICIT',
+  /** 409 (Flow-N8): a report is generated only from a completed run the provider confirmed. */
+  'RUN_NOT_CONFIRMED',
+  /** 409 (Flow-N8): the report is already published to the client. */
+  'REPORT_PUBLISHED',
+  /** 409 (Flow-N8): the report has no file to publish. */
+  'REPORT_NO_FILE',
+  /** 409 (Flow-N8): the report is of no run, so it has no lines to export. */
+  'REPORT_NO_RUN',
 ]);
 export type PayrollErrorCode = z.infer<typeof PayrollErrorCode>;

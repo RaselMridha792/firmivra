@@ -13,6 +13,7 @@ import { createPrismaClient, runInScope, type Prisma } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
+  MyDocumentList,
   PayrollActivity,
   PayrollActivityList,
   PayrollChangeList,
@@ -26,6 +27,7 @@ import {
   payrollConnectionLabel,
   PayrollReport,
   PayrollReportList,
+  PayrollReportPublished,
   PayrollRun,
   PayrollRunPage,
   PayrollSettings,
@@ -41,6 +43,27 @@ import {
   INTEGRATION_ADAPTERS,
   type ProviderAdapter,
 } from '../../src/integrations/provider-adapter.js';
+import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
+
+/** Flow-N8: generated report files, kept in memory instead of the documents bucket. */
+class MemoryFiles implements ReportFiles {
+  readonly objects = new Map<string, Buffer>();
+  put(key: string, bytes: Uint8Array) {
+    this.objects.set(key, Buffer.from(bytes));
+    return Promise.resolve();
+  }
+  presignDownload(input: { key: string; fileName: string }) {
+    return Promise.resolve(`memory:${input.key}?name=${encodeURIComponent(input.fileName)}`);
+  }
+  remove(key: string) {
+    this.objects.delete(key);
+    return Promise.resolve();
+  }
+}
+const files = new MemoryFiles();
+/** Flow-N8: every email NotifyService was asked to send. */
+const mail: NotifyMessage[] = [];
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -52,6 +75,8 @@ const people = {
   staff2A: person('staff2-a'),
   clientA: person('client-a'),
   ownerB: person('owner-b'),
+  // Flow-N8: the portal login of the client a payroll report is published to.
+  portalN8: person('portal-n8'),
 };
 type Who = { email: string };
 const ids = { firmA: '', firmB: '', serviceA: '', serviceB: '' };
@@ -66,6 +91,7 @@ const clients = {
   runs: '',
   records: '',
   removal: '',
+  n8: '',
 };
 
 let app: INestApplication;
@@ -230,7 +256,7 @@ beforeAll(async () => {
         data: {
           id: p.id,
           cognitoSub: p.id,
-          pool: key === 'clientA' ? 'CLIENT' : 'STAFF',
+          pool: key === 'clientA' || key === 'portalN8' ? 'CLIENT' : 'STAFF',
           email: p.email,
           name: `Fake R39 ${key}`,
         },
@@ -295,6 +321,17 @@ beforeAll(async () => {
     for (const key of ['workers', 'runs', 'records', 'removal'] as const) {
       clients[key] = await mk(`Fake ${key} client`, { assignedUserId: people.staffA.id });
     }
+    // Flow-N8: a client with an active portal login (the PRIMARY one).
+    clients.n8 = await mk('Fake N8 Bakery', { assignedUserId: people.staffA.id });
+    await tx.clientAccount.create({
+      data: {
+        businessId: ids.firmA,
+        userId: people.portalN8.id,
+        email: people.portalN8.email,
+        clientId: clients.n8,
+        status: 'ACTIVE',
+      },
+    });
   });
   await runInScope(owner, { kind: 'business', businessId: ids.firmB }, async (tx) => {
     clients.foreign = (
@@ -317,6 +354,15 @@ beforeAll(async () => {
   })
     .overrideProvider(INTEGRATION_ADAPTERS)
     .useValue([gusto])
+    .overrideProvider(REPORT_FILES)
+    .useValue(files)
+    .overrideProvider(NOTIFY_SERVICE)
+    .useValue({
+      send: (message: NotifyMessage) => {
+        mail.push(message);
+        return Promise.resolve({ providerMessageId: `0100019aabcdef${mail.length}-fake` });
+      },
+    })
     .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
@@ -2564,6 +2610,224 @@ describe('filings, reports and year-end', () => {
       'VALIDATION_FAILED',
     );
     expect(await auditActionsLike('payroll.year_end.saved')).toBeGreaterThan(0);
+  });
+});
+
+describe('Flow-N8: Generate Payroll Report and Publish Report to Client', () => {
+  let pcId = '';
+  let worker = '';
+  let completed = { id: '', periodStart: '', periodEnd: '' };
+  let submitted = '';
+  let open = '';
+  let draft: PayrollReport | undefined;
+  const slug = () => `r39p-firma-${run}`;
+  const portalFiles = async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${slug()}/me/documents?source=FIRM&limit=100`)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(people.portalN8.email)}`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return MyDocumentList.parse(res.body).items.map((d) => d.id);
+  };
+  const documentOf = (id: string) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.document.findUniqueOrThrow({
+        where: { id },
+        select: { direction: true, scanStatus: true, s3Key: true, contentType: true },
+      }),
+    );
+  /** As SCAN_MODE=local does at once; GuardDuty's result otherwise. */
+  const scanned = (id: string) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.document.updateMany({
+        where: { id, scanStatus: 'PENDING' },
+        data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+      }),
+    );
+  /** A run taken through ready, approval, submission (the provider's confirmation) and completion. */
+  const throughSubmit = async (id: string) => {
+    exact(PayrollRun, await call('post', `/runs/${id}/ready`, people.staffA));
+    exact(PayrollRun, await call('post', `/runs/${id}/approve`, people.adminA));
+    return exact(
+      PayrollRun,
+      await call('post', `/runs/${id}/submit`, people.ownerA, {
+        providerConfirmation: 'FAKE-N8-1',
+      }),
+    );
+  };
+
+  beforeAll(async () => {
+    pcId = (await addClient(clients.n8, { frequency: 'MONTHLY' })).id;
+    const first = await preparedRun(pcId);
+    worker = first.worker.displayName;
+    await throughSubmit(first.run.id);
+    const done = exact(
+      PayrollRun,
+      await call('post', `/runs/${first.run.id}/complete`, people.ownerA, {
+        providerStatus: 'paid',
+      }),
+    );
+    completed = { id: done.id, periodStart: done.periodStart, periodEnd: done.periodEnd };
+    submitted = (await throughSubmit((await preparedRun(pcId)).run.id)).id;
+    open = (await mkRun(pcId)).id;
+  });
+
+  it('refuses a run that is not completed and provider-confirmed, and records nothing', async () => {
+    for (const id of [open, submitted]) {
+      expectError(
+        await call('post', `/runs/${id}/report`, people.staffA),
+        409,
+        'RUN_NOT_CONFIRMED',
+      );
+    }
+    expectError(
+      await call('post', `/runs/${randomUUID()}/report`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      exact(PayrollReportList, await call('get', `/clients/${pcId}/reports`, people.staffA)).items,
+    ).toEqual([]);
+    expect(files.objects.size).toBe(0);
+  });
+
+  it('makes a draft with a PDF only the firm sees, as the next version, viewable and exportable as CSV', async () => {
+    const before = mail.length;
+    draft = exact(
+      PayrollReport,
+      await call('post', `/runs/${completed.id}/report`, people.staffA),
+      201,
+    );
+    expect(draft).toMatchObject({
+      kind: 'REGISTER',
+      runId: completed.id,
+      periodStart: completed.periodStart,
+      periodEnd: completed.periodEnd,
+      version: 1,
+      source: 'generated',
+      status: 'DRAFT',
+      generatedBy: { userId: people.staffA.id },
+      publishedAt: null,
+      publishedBy: null,
+      fileName: `Payroll Report ${completed.periodStart} to ${completed.periodEnd}.pdf`,
+    });
+    expect(draft.generatedAt).not.toBeNull();
+    const doc = await documentOf(draft.documentId!);
+    expect(doc).toMatchObject({ direction: 'INTERNAL', contentType: 'application/pdf' });
+    expect(files.objects.get(doc.s3Key)?.subarray(0, 5).toString()).toBe('%PDF-');
+    await scanned(draft.documentId!);
+    // A draft is the firm's only: not in the portal, and nobody was told.
+    expect(await portalFiles()).not.toContain(draft.documentId);
+    expect(mail.length).toBe(before);
+    // Again: the next version of the period.
+    const again = exact(
+      PayrollReport,
+      await call('post', `/runs/${completed.id}/report`, people.ownerA),
+      201,
+    );
+    expect(again).toMatchObject({ version: 2, status: 'DRAFT' });
+    expect(again.fileName).toMatch(/ v2\.pdf$/);
+    // Staff view the file in the client's documents and export the lines and totals.
+    const csv = await call('get', `/reports/${draft.id}/export`, people.staffA);
+    expect(csv.status).toBe(200);
+    expect(csv.headers['content-type']).toMatch(/text\/csv/);
+    expect(csv.headers['cache-control']).toBe('no-store');
+    expect(csv.text).toContain(worker);
+    expect(csv.text).toContain('1440.00');
+    expect(csv.text).toContain('Totals');
+    expect(await auditActions(draft.id)).toEqual([
+      'payroll.report.generated',
+      'payroll.report.exported',
+    ]);
+  });
+
+  it('publishes to the portal with one secure-link email (no amounts, names or attachment); a second publish sends nothing', async () => {
+    if (!draft) throw new Error('no draft');
+    const before = mail.length;
+    const published = exact(
+      PayrollReportPublished,
+      await call('post', `/reports/${draft.id}/publish`, people.staffA),
+    );
+    expect(published).toMatchObject({
+      emailed: true,
+      report: {
+        id: draft.id,
+        status: 'PUBLISHED',
+        publishedBy: { userId: people.staffA.id },
+      },
+    });
+    expect(published.report.publishedAt).not.toBeNull();
+    expect((await documentOf(draft.documentId!)).direction).toBe('FIRM_TO_CLIENT');
+    expect(await portalFiles()).toContain(draft.documentId);
+    const sent = mail.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      template: 'payroll-report.published',
+      to: people.portalN8.email,
+      businessId: ids.firmA,
+    });
+    expect(sent[0]!.attachments ?? []).toEqual([]);
+    expect(Object.keys(sent[0]!.data).sort()).toEqual(['link', 'name']);
+    const words = JSON.stringify(sent[0]!.data);
+    for (const secret of ['1440', '1,440', '144000', worker, draft.fileName!, 'Payroll Report'])
+      expect(words).not.toContain(secret);
+    expect((sent[0]!.data as { link: string }).link).toMatch(new RegExp(`/${slug()}/documents$`));
+
+    // Once: a second publish is refused and sends nothing.
+    expectError(
+      await call('post', `/reports/${draft.id}/publish`, people.ownerA),
+      409,
+      'REPORT_PUBLISHED',
+    );
+    expect(mail.length).toBe(before + 1);
+    expect(
+      await asOwner(ids.firmA, (tx) =>
+        tx.notification.count({
+          where: { businessId: ids.firmA, eventKey: `payroll-report.published:${draft!.id}` },
+        }),
+      ),
+    ).toBe(1);
+    // The other version stays a draft, out of the portal.
+    const list = exact(
+      PayrollReportList,
+      await call('get', `/clients/${pcId}/reports`, people.staffA),
+    ).items;
+    expect(list.map((r) => [r.version, r.status]).sort()).toEqual([
+      [1, 'PUBLISHED'],
+      [2, 'DRAFT'],
+    ]);
+    const v2 = list.find((r) => r.version === 2)!;
+    expect(await portalFiles()).not.toContain(v2.documentId);
+    expect(await auditActions(draft.id)).toEqual([
+      'payroll.report.generated',
+      'payroll.report.exported',
+      'payroll.report.published',
+      'payroll.report.client_notified',
+    ]);
+  });
+
+  it('reaches only the firm staff who reach the client', async () => {
+    const v2 = exact(
+      PayrollReportList,
+      await call('get', `/clients/${pcId}/reports`, people.staffA),
+    ).items.find((r) => r.status === 'DRAFT')!;
+    const before = mail.length;
+    // Staff not assigned to the client: 404, as the client's other records.
+    for (const [method, path] of [
+      ['post', `/runs/${completed.id}/report`],
+      ['post', `/reports/${v2.id}/publish`],
+      ['get', `/reports/${v2.id}/export`],
+    ] as const) {
+      expectError(await call(method, path, people.staff2A), 404, 'NOT_FOUND');
+      expectError(await call(method, path, people.ownerB, undefined, ids.firmB), 404, 'NOT_FOUND');
+      expect((await call(method, path, people.clientA)).status).toBe(403);
+      expect((await call(method, path, undefined)).status).toBe(401);
+    }
+    expect(mail.length).toBe(before);
+    expect(
+      exact(PayrollReportList, await call('get', `/clients/${pcId}/reports`, people.staffA)).items
+        .length,
+    ).toBe(2);
   });
 });
 

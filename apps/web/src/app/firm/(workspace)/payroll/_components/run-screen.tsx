@@ -108,6 +108,10 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   // screen never reports a sync that did not start.
   const sync = useApiMutation((clientId: string) => payroll.sync(clientId), options);
   const [syncAskedAt, setSyncAskedAt] = useState<string | null>(null);
+  // Payroll Review 3 Flow-N8: Generate Payroll Report, from a completed run the provider
+  // confirmed (as provider-state.ts reads it); the API refuses any other with RUN_NOT_CONFIRMED.
+  const report = useApiMutation(() => payroll.generateReport(id), options);
+  const [generated, setGenerated] = useState<{ version: number } | null>(null);
   // PY-B02: the demo never runs or pretends to run payroll: only the draft can be saved; Mark
   // Ready, Approve, Submit and Reopen are off.
   const a =
@@ -425,6 +429,25 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                   </p>
                 </div>
               ) : null}
+              {!demo ? (
+                <GenerateReport
+                  run={run}
+                  pending={report.isPending}
+                  generated={generated}
+                  onGenerate={() =>
+                    report.mutate(undefined, {
+                      onSuccess: (r) => {
+                        setGenerated({ version: r.version });
+                        notice(
+                          `Payroll report generated as a draft (v${r.version}). The client sees nothing until you publish it from the Reports tab.`,
+                          'success',
+                        );
+                      },
+                      onError: fail,
+                    })
+                  }
+                />
+              ) : null}
               {a?.canReopen ? (
                 <button
                   type="button"
@@ -495,6 +518,59 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
             setDialog(undefined);
           }}
         />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Payroll Review 3 Flow-N8: "Generate Payroll Report" on a completed, provider-confirmed run;
+ * disabled with the reason otherwise. It makes a draft only: nothing reaches the client.
+ */
+function GenerateReport({
+  run,
+  pending,
+  generated,
+  onGenerate,
+}: {
+  run: PayrollRun;
+  pending: boolean;
+  generated: { version: number } | null;
+  onGenerate: () => void;
+}) {
+  const confirmed = run.figures.confirmed || run.providerConfirmation !== null;
+  const ready = run.status === 'COMPLETED' && confirmed;
+  const reason =
+    run.status !== 'COMPLETED'
+      ? 'Available once the run is completed.'
+      : !confirmed
+        ? 'Available once the provider confirms this run’s results.'
+        : null;
+  return (
+    <div className="mt-3">
+      <button
+        type="button"
+        data-testid="generate-payroll-report"
+        className={outlined}
+        disabled={!ready || pending}
+        aria-describedby="generate-report-note"
+        onClick={onGenerate}
+      >
+        <FileText aria-hidden weight="fill" className="size-4" />{' '}
+        {pending ? 'Generating…' : 'Generate Payroll Report'}
+      </button>
+      <p id="generate-report-note" className="mt-1 text-xs text-muted" role="status">
+        {reason ??
+          'Makes a draft staff-review report from the provider-confirmed results. The client sees nothing until you publish it.'}
+      </p>
+      {generated ? (
+        <Link
+          href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
+          className="mt-1 inline-flex text-sm font-medium text-link"
+          data-testid="open-reports"
+        >
+          Open the Reports tab (v{generated.version})
+        </Link>
       ) : null}
     </div>
   );

@@ -152,7 +152,12 @@ import { createClientsMock } from '../mocks/clients';
 import { createTagsMock } from '../mocks/tags';
 import { createContentMock, myContentMock } from '../mocks/content';
 import { createDocumentLibraryMock } from '../mocks/document-library';
-import { createDocumentsMock, myDocumentsMock } from '../mocks/documents';
+import {
+  addMockGeneratedDocument,
+  createDocumentsMock,
+  myDocumentsMock,
+  shareMockGeneratedDocument,
+} from '../mocks/documents';
 import {
   createEsignMock,
   createSigningMock,
@@ -554,10 +559,14 @@ export const api = {
           empty: mockedEmpty('payroll'),
           // Review 2 (B01): a report names the file uploaded through the documents mock.
           ...(documentsMock
-            ? { documentName: async (id: string) => (await documentsMock.get(id)).fileName }
+            ? {
+                documentName: async (id: string) => (await documentsMock.get(id)).fileName,
+                // Flow-N8: a generated report's file, filed and shared in the documents mock.
+                files: { add: addMockGeneratedDocument, share: shareMockGeneratedDocument },
+              }
             : {}),
         })
-      : createPayrollClient(request),
+      : createPayrollClient(request, download),
   /**
    * Compliance & Deadlines (R57): deadlines, calendars, recurrences, rules, logs, settings. Mock:
    * NEXT_PUBLIC_API_MOCK=compliance (mocks/compliance.ts, R56).
