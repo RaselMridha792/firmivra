@@ -113,6 +113,12 @@ export const NOTIFICATION_EVENTS = {
   'document.shared': { category: 'DOCUMENTS', kind: 'document', to: 'client' },
   /** The client uploaded a document that answers no request. */
   'document.uploaded': { category: 'DOCUMENTS', kind: 'document', to: 'staff' },
+  /**
+   * Payroll Review 3 Flow-N8: the firm published a payroll report to the client's portal. A bell
+   * item and one email to the client's primary login with a secure portal link only: never an
+   * amount, a worker's name or the file. It opens the portal's Documents, where the report is.
+   */
+  'payroll-report.published': { category: 'DOCUMENTS', kind: 'document', to: 'client' },
   // ----- Intake (R10) -----
   'intake.sent': { category: 'INTAKE', kind: 'intake', to: 'client' },
   /** Intake Forms Review Two: the form's first or final reminder (with its email for an Email form). */

@@ -591,6 +591,22 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     };
   },
 
+  // Payroll Review 3 Flow-N8: a payroll report in the portal; a secure portal link only (never
+  // an amount, a worker's name or the file).
+  'payroll-report.published': (d, b, o) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `${firm} shared a new payroll report`,
+      blocks: [
+        hello(d),
+        text(`${firm} shared a new payroll report with you in your client portal.`),
+        text('Sign in to your client portal to view it.'),
+        button('Open the client portal', link(d, 'link', o)),
+      ],
+    };
+  },
+
   // CP-3d: a new announcement in the portal, by its title; never its text.
   // An announcement may have no title: the notice then says only that there is one.
   'announcement.published': (d, b, o) => {
