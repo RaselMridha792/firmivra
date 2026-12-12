@@ -202,6 +202,43 @@ export function createPayrollMock({
             ? 'PROCESSING'
             : 'ON_TRACK';
   };
+  // Payroll Review 3 Flow-N1, as the API: a client needs attention when Action Required or Past
+  // Due, or a run of it needs attention (never On Hold or Archived).
+  const needsAttention = (r: Rec) =>
+    r.status !== 'ON_HOLD' &&
+    r.status !== 'ARCHIVED' &&
+    (r.status === 'ACTION_REQUIRED' ||
+      r.status === 'PAST_DUE' ||
+      r.runs.some((x) => x.status === 'NEEDS_ATTENTION'));
+  const nextActionOf = (r: Rec): string | null => {
+    if (!needsAttention(r)) return null;
+    if (r.status === 'PAST_DUE') return 'Pay date passed: confirm a new pay date';
+    const open = r.runs
+      .filter((x) => x.status !== 'COMPLETED')
+      .sort((a, b) => a.payDate.localeCompare(b.payDate));
+    const run = open.find((x) => x.status === 'NEEDS_ATTENTION') ?? open[0];
+    switch (run?.status) {
+      case undefined:
+        return 'Start this pay period’s run';
+      case 'NEEDS_ATTENTION':
+        return 'Resolve the run’s issues';
+      case 'READY_FOR_REVIEW':
+        return 'Review and approve the run';
+      case 'APPROVED':
+        return 'Submit the run to the provider';
+      case 'SUBMITTED':
+      case 'PROCESSING':
+        return 'Confirm the provider processed the run';
+      default:
+        return 'Finish the run and mark it ready for review';
+    }
+  };
+  const cutoffOf = (payDate: string | null) =>
+    payDate
+      ? new Date(Date.parse(`${payDate}T00:00:00Z`) - store.settings.submitDaysBefore * 86_400_000)
+          .toISOString()
+          .slice(0, 10)
+      : null;
   const employees = (r: Rec) =>
     r.workers.filter((w) => w.workerType !== 'CONTRACTOR' && w.status !== 'INACTIVE').length;
   const rowOfClient = (r: Rec): PayrollClientRow => {
@@ -225,12 +262,17 @@ export function createPayrollMock({
       syncStatus: syncOf(r),
       lastSyncedAt: r.lastSyncedAt,
       assignedTo: r.assignedTo,
+      responsible: r.assignedTo ?? store.settings.defaultAssignee,
+      nextAction: nextActionOf(r),
+      cutoff: cutoffOf(s.on),
+      cutoffSource: s.on ? 'FIRM' : null,
     };
   };
   const active = () => store.clients.filter((r) => r.status !== 'ARCHIVED');
   const tabOf = (r: Rec, tab: PayrollClientTab) => {
     const row = rowOfClient(r);
     if (tab === 'ALL') return true;
+    if (tab === 'NEEDS_ATTENTION') return needsAttention(r);
     if (tab === 'UPCOMING')
       return (
         row.nextPayrollOn !== null &&
@@ -516,34 +558,7 @@ export function createPayrollMock({
             previous && previous > 0 ? Math.round(((value - previous) / previous) * 100) : null,
         });
         const gross = (r: Run) => figuresOf(r).grossCents;
-        const attention = (cs: Rec[]) =>
-          cs.filter((c) => c.status === 'ACTION_REQUIRED' || c.status === 'PAST_DUE').length;
-        // Review 3: the prioritized action view's rows, built from the same clients and runs
-        // that make up the count, then cut off first so the most urgent work is on top.
-        const attentionItems = clients
-          .filter((c) => c.status === 'ACTION_REQUIRED' || c.status === 'PAST_DUE')
-          .map((c) => {
-            const run = c.runs.find((r) => r.status === 'NEEDS_ATTENTION');
-            const firmCutoff = c.nextPayrollOverride;
-            const providerCutoff = run?.payDate ?? schedule(c).on;
-            const cutoffSource: 'FIRM' | 'PROVIDER' = firmCutoff ? 'FIRM' : 'PROVIDER';
-            const cutoff = firmCutoff ?? providerCutoff ?? null;
-            return {
-              id: c.id,
-              clientId: c.id,
-              clientName: c.client.displayName,
-              nextAction:
-                c.status === 'PAST_DUE'
-                  ? 'Review past-due payroll and confirm a new pay date'
-                  : 'Resolve the provider’s attention request',
-              responsible: c.assignedTo?.name ?? null,
-              cutoff,
-              cutoffSource,
-              payDate: run?.payDate ?? schedule(c).on ?? null,
-              runId: run?.id ?? null,
-            };
-          })
-          .sort((a, b) => (a.cutoff ?? '9999').localeCompare(b.cutoff ?? '9999'));
+        const attention = (cs: Rec[]) => cs.filter(needsAttention).length;
         const total = clients.filter((c) => c.status !== 'ON_HOLD');
         const byStatus = [
           'ON_TRACK',
@@ -599,7 +614,6 @@ export function createPayrollMock({
             runs: kpi(cur.length, prev.length || null),
             needAttention: kpi(attention(clients), null),
           },
-          attentionItems,
           statusBreakdown: {
             total: total.length,
             items: byStatus.map((status) => ({
@@ -674,7 +688,8 @@ export function createPayrollMock({
           status: (r: PayrollClientRow) => r.status,
           nextPayrollOn: (r: PayrollClientRow) => r.nextPayrollOn ?? '9999',
           lastRunOn: (r: PayrollClientRow) => r.lastRunOn ?? '',
-        }[query.sort];
+          cutoff: (r: PayrollClientRow) => r.cutoff ?? '9999',
+        }[query.sort ?? (query.tab === 'NEEDS_ATTENTION' ? 'cutoff' : 'clientName')];
         rows.sort((a, b) => {
           const x = key(a);
           const y = key(b);
@@ -689,6 +704,7 @@ export function createPayrollMock({
           'PAST_DUE',
           'NOT_STARTED',
           'UPCOMING',
+          'NEEDS_ATTENTION',
         ];
         return {
           ...page(rows, query),
@@ -1363,6 +1379,7 @@ export function createPayrollMock({
         store.settings = {
           defaultAssignee: memberOf(input.defaultAssigneeId),
           reminderDaysBefore: input.reminderDaysBefore,
+          submitDaysBefore: input.submitDaysBefore ?? store.settings.submitDaysBefore,
           staleAfterHours: input.staleAfterHours,
           updatedAt: nowIso(),
         };

@@ -7,12 +7,13 @@ const base = `http://app.localhost:${port}/payroll`;
 const GREEN = '0199c0f0-9c00-7000-8000-000000000001';
 const RUN = '0199c0f0-9d00-7000-8000-000000000109';
 
-test('Overview: five cards, the charts, seven views and the table', async ({ page }) => {
+// Payroll Review 3 Flow-N1 added the eighth view, Needs Attention.
+test('Overview: five cards, the charts, eight views and the table', async ({ page }) => {
   await page.goto(base);
   await expect(page.getByRole('heading', { name: 'Payroll', level: 1 })).toBeVisible();
   await expect(page.getByTestId('payroll-kpis').getByRole('listitem')).toHaveCount(5);
   await expect(page.getByRole('tablist', { name: 'Payroll views' }).getByRole('tab')).toHaveCount(
-    7,
+    8,
   );
   await expect(page.getByTestId('client-table').getByTestId('client-link').first()).toBeVisible();
   for (const id of [
