@@ -390,6 +390,20 @@ async function seedClient(
     });
   }
 
+  // Payroll R3 Flow-N4: the employer's work locations. Both belong to this legal employer and its
+  // provider account; neither is an employer of its own. The roster is split between them.
+  const locationIds: string[] = [];
+  for (const [i, l] of [
+    { name: 'Main Office', state: 'TX', city: 'Austin' },
+    { name: 'Second Site', state: 'TX', city: 'Round Rock' },
+  ].entries()) {
+    const id = key(`location:${i}`);
+    locationIds.push(id);
+    await tx.payrollLocation.create({
+      data: { id, ...link, ...l, assignedUserId: user('bookkeeper') },
+    });
+  }
+
   // The roster.
   const workerIds: string[] = [];
   for (const [i, w] of p.workers.entries()) {
@@ -399,6 +413,7 @@ async function seedClient(
       data: {
         id,
         ...link,
+        locationId: locationIds[i % locationIds.length],
         externalId: `${p.provider}-${clientKey}-${i + 1}`,
         displayName: w.name,
         workerType: w.type,

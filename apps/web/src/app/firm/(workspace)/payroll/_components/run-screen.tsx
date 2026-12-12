@@ -296,7 +296,13 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           </div>
           <aside className="flex min-w-0 flex-col gap-4" aria-label="Summary">
             <Summary run={run} demo={demo} onTaxes={() => setDialog('taxes')} />
-            {demo ? null : <ClientConfirmation runId={run.id} notice={notice} />}
+            {demo ? null : (
+              <ClientConfirmation
+                runId={run.id}
+                payrollClientId={run.payrollClientId}
+                notice={notice}
+              />
+            )}
             <Exceptions
               run={run}
               onCheck={() =>

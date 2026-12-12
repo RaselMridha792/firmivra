@@ -8,6 +8,8 @@ import {
   type PayrollFiling,
   type PayrollFrequency,
   type PayrollIssue,
+  type PayrollLocation,
+  type PayrollMode,
   type PayrollReport,
   type PayrollRunFigures,
   type PayrollRunLine,
@@ -147,6 +149,8 @@ export interface Rec {
   activities: PayrollActivity[];
   changes: PayrollClientChange[];
   yearEnd: Record<number, PayrollYearEnd>;
+  /** Flow-N4: the legal employer's work locations (none until added). */
+  locations?: PayrollLocation[];
   createdAt: string;
 }
 
@@ -158,6 +162,8 @@ export interface Store {
    */
   authorizedProviders: string[];
   settings: {
+    /** Flow-N4: FIRM (client companies) or EMPLOYER (own payroll across locations). */
+    mode: PayrollMode;
     defaultAssignee: MemberRef | null;
     reminderDaysBefore: number;
     submitDaysBefore: number;
@@ -269,6 +275,7 @@ function makeWorkers(
       jobTitle: type === 'CONTRACTOR' ? 'Contractor' : i % 3 === 0 ? 'Supervisor' : 'Team member',
       startedOn: plus(since, i * 9),
       directDepositReady: true,
+      location: null,
       source: 'provider',
       lastChangeAt: new Date(Date.now() - (i + 1) * 4 * DAY).toISOString(),
       lastChangeNote: i % 3 === 0 ? 'Pay rate updated' : 'Profile synced',
@@ -497,6 +504,7 @@ export function seedStore(empty: boolean): Store {
     clients: [],
     authorizedProviders: Object.keys(PROVIDERS).filter((k) => k !== 'onpay'),
     settings: {
+      mode: 'FIRM',
       defaultAssignee: null,
       reminderDaysBefore: 3,
       submitDaysBefore: 2,

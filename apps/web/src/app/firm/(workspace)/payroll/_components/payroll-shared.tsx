@@ -7,6 +7,7 @@ import type {
   PayrollClientStatus,
   PayrollFrequency,
   PayrollLineStatus,
+  PayrollMode,
   PayrollRunStatus,
 } from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
@@ -83,6 +84,28 @@ export const WORKER_STATUS_LABEL = {
   // Review 3 (Flow-N6): a worker stays Onboarding Pending until the provider confirms readiness.
   PENDING_SETUP: 'Onboarding Pending',
 } as const;
+
+/**
+ * Payroll Review 3 Flow-N4: what the Payroll module runs payroll for. Firm mode keeps each client
+ * company separate; employer mode is the company's own payroll, each payroll client a legal
+ * employer whose locations belong to it.
+ */
+export const PAYROLL_MODES: { value: PayrollMode; label: string; hint: string }[] = [
+  {
+    value: 'FIRM',
+    label: 'Firm: payroll for client companies',
+    hint: 'Each client company is kept separate. Staff see only the clients assigned to them.',
+  },
+  {
+    value: 'EMPLOYER',
+    label: 'Employer: our own payroll across locations',
+    hint: 'Each payroll company is a legal employer with its provider account. Its locations belong to it, not separate employers.',
+  },
+];
+
+/** "Client" in firm mode, "Legal Employer" in employer mode: the name of a payroll company. */
+export const companyWord = (mode: PayrollMode | undefined) =>
+  mode === 'EMPLOYER' ? 'Legal Employer' : 'Client';
 
 /** The chart colour of each client status (the kit's chart tones). */
 export const STATUS_TONE = {

@@ -113,6 +113,36 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** Flow-N4: a work location of client X's payroll (the legal employer). */
+  payrollLocation: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      const row = await tx.payrollLocation.create({
+        data: {
+          businessId,
+          payrollClientId: await get('payrollClient'),
+          name: `Fake Location ${randomUUID().slice(0, 8)}`,
+          state: 'TX',
+        },
+      });
+      return row.id;
+    },
+  },
+  /** Flow-N4: a second location, for archiving. */
+  payrollLocationArchive: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      const row = await tx.payrollLocation.create({
+        data: {
+          businessId,
+          payrollClientId: await get('payrollClient'),
+          name: `Fake Location ${randomUUID().slice(0, 8)}`,
+          state: 'OK',
+        },
+      });
+      return row.id;
+    },
+  },
   payrollRun: run('IN_PROGRESS'),
   /** Flow-N8: a draft report of the run, with no file (so its publish is refused with a 409). */
   payrollReport: {
@@ -242,11 +272,29 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/clients/:id/workers`]: { params: { id: 'payrollClient' } },
   [`POST ${BASE}/clients/:id/workers`]: {
     params: { id: 'payrollClient' },
+    bodyIds: { locationId: 'payrollLocation' },
     body: { displayName: 'Fake New Worker', workerType: 'PART_TIME' },
   },
   [`PATCH ${BASE}/clients/:id/workers/:workerId`]: {
     params: { id: 'payrollClient', workerId: 'payrollWorker' },
+    bodyIds: { locationId: 'payrollLocation' },
     body: { jobTitle: 'Fake title' },
+  },
+
+  // ---------- Locations (Flow-N4) ----------
+  [`GET ${BASE}/clients/:id/locations`]: { params: { id: 'payrollClient' } },
+  [`POST ${BASE}/clients/:id/locations`]: {
+    params: { id: 'payrollClient' },
+    bodyIds: { assignedUserId: 'adminUser' },
+    body: { name: 'Fake New Location', state: 'TX' },
+  },
+  [`PATCH ${BASE}/clients/:id/locations/:locationId`]: {
+    params: { id: 'payrollClient', locationId: 'payrollLocation' },
+    bodyIds: { assignedUserId: 'adminUser' },
+    body: { city: 'Fake City' },
+  },
+  [`POST ${BASE}/clients/:id/locations/:locationId/archive`]: {
+    params: { id: 'payrollClient', locationId: 'payrollLocationArchive' },
   },
 
   // ---------- Runs ----------
@@ -286,6 +334,13 @@ export const cases: CaseModule['cases'] = {
   // ---------- Flow-N3: the client's pay-period confirmation ----------
   [`GET ${BASE}/runs/:id/confirmation`]: { params: { id: 'payrollRun' } },
   [`POST ${BASE}/runs/:id/confirmation`]: { params: { id: 'payrollRun' } },
+  // Flow-N4 with N3: Employer mode's internal answer on the run.
+  // Firm P is in Firm mode, so its Owner finds the run and gets 409 NOT_EMPLOYER_MODE.
+  [`POST ${BASE}/runs/:id/confirmation/answer`]: {
+    params: { id: 'payrollRun' },
+    body: { answer: 'NO_CHANGES' },
+    expect: 409,
+  },
   'POST /api/v1/portal/:firmSlug/me/payroll-confirmations/:id': {
     params: { id: 'payrollConfirmation' },
     body: { answer: 'NO_CHANGES' },

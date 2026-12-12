@@ -16,29 +16,24 @@ import {
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { type FieldValues, type UseFormReturn, useForm, useWatch } from 'react-hook-form';
+import { LeaveGuard } from '../../../../../../components/leave-guard';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { NameChangeDialog, PROFILE_ERRORS } from './name-change-dialog';
 import { NotificationPreferencesCard } from './notification-preferences';
+import {
+  type AccountValues,
+  type AdditionalValues,
+  accountChanges,
+  accountValues,
+  additionalChanges,
+  additionalValues,
+} from './profile-changes';
 import { PortalPageHeader } from '../../_components/portal-page-header';
-
-type Values = UpdateMyProfileRequest;
-const valuesOf = (p: MyProfile): Values => ({
-  phone: p.phone ?? '',
-  address: {
-    line1: p.address.line1 ?? '',
-    line2: p.address.line2 ?? '',
-    city: p.address.city ?? '',
-    state: p.address.state ?? '',
-    postalCode: p.address.postalCode ?? '',
-  },
-  preferredContactMethod: p.preferredContactMethod ?? '',
-  referralSource: p.referralSource ?? '',
-  additionalInfo: p.additionalInfo ?? '',
-});
 
 /**
  * "My Profile" (docs/mockups/client-portal/My profile.png, N05). Name and date of birth are
@@ -47,6 +42,8 @@ const valuesOf = (p: MyProfile): Values => ({
  */
 const textareaClass =
   'w-full rounded-control border border-border bg-surface px-3 py-2 text-base text-text focus-visible:outline-2 focus-visible:outline-focus disabled:bg-folder-surface';
+const saveClass = 'bg-firm-button! text-on-firm-button! hover:bg-firm-button-hover!';
+const READ_ONLY_NOTE = 'Only the main account holder can change these.';
 
 export function ProfileScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
@@ -62,21 +59,123 @@ export function ProfileScreen() {
       <PageState query={profile} isEmpty={() => false}>
         {(p) => <ProfileContent key={p.portalRole} slug={slug} profile={p} />}
       </PageState>
+      {/* R15: leaving with a card's changes not saved asks first (links and closing the tab). */}
+      <LeaveGuard />
     </div>
   );
 }
 
 function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile }) {
-  const primary = p.portalRole === 'PRIMARY';
-  const nameOnly = p.portalRole === 'AUTHORIZED';
   const [naming, setNaming] = useState(false);
-  const form = useForm<Values>({
-    resolver: zodResolver(UpdateMyProfileRequest),
-    defaultValues: valuesOf(p),
+  return (
+    <>
+      <div data-testid="profile-form" className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="grid min-w-0 content-start gap-4">
+          <AccountCard slug={slug} profile={p} onRequestName={() => setNaming(true)} />
+          <AdditionalCard slug={slug} profile={p} />
+        </div>
+        <div className="grid min-w-0 content-start gap-4">
+          <NotificationPreferencesCard slug={slug} />
+          <LoginSecurityCard slug={slug} />
+          <CancelAccountCard />
+        </div>
+      </div>
+      <div className="[&_.ui-dialog>div>button]:text-firm-text">
+        <NameChangeDialog slug={slug} open={naming} onClose={() => setNaming(false)} />
+      </div>
+    </>
+  );
+}
+
+/**
+ * Client Portal Review 3 R15: one card's own form and Save. It sends only this card's fields that
+ * changed, says Saving… while the request runs, says saved only when the API answered, and
+ * registers unsaved changes so leaving the page asks first.
+ */
+function useCardSave<V extends FieldValues>(
+  slug: string,
+  saved: V,
+  changes: (now: V, saved: V) => UpdateMyProfileRequest | null,
+  fromProfile: (p: MyProfile) => V,
+) {
+  const form = useForm<V>({
+    resolver: zodResolver(UpdateMyProfileRequest) as never,
+    defaultValues: saved as never,
   });
-  const save = useApiMutation((body: Values) => api.myProfile(slug).update(body), {
+  const [unchanged, setUnchanged] = useState(false);
+  const save = useApiMutation((body: UpdateMyProfileRequest) => api.myProfile(slug).update(body), {
     invalidate: ['my-profile', slug],
   });
+  const now = useWatch({ control: form.control }) as V;
+  const dirty = changes(now, saved) !== null;
+  useUnsavedChanges(dirty);
+  const onSubmit = form.handleSubmit(() => {
+    const body = changes(form.getValues() as V, saved);
+    setUnchanged(body === null);
+    if (!body) return;
+    save.mutate(body, { onSuccess: (updated) => form.reset(fromProfile(updated) as never) });
+  });
+  return { form, save, dirty, unchanged: unchanged && !dirty, onSubmit };
+}
+
+function CardStatus({
+  save,
+  dirty,
+  unchanged,
+}: {
+  save: ReturnType<typeof useCardSave>['save'];
+  dirty: boolean;
+  unchanged: boolean;
+}) {
+  if (save.isPending) return null;
+  if (save.isError)
+    return (
+      <p role="alert" className="text-sm text-danger">
+        {errorMessage(save.error, PROFILE_ERRORS)}
+      </p>
+    );
+  if (dirty)
+    return (
+      <p role="status" className="text-sm text-muted">
+        You have changes that are not saved.
+      </p>
+    );
+  if (unchanged)
+    return (
+      <p role="status" className="text-sm text-muted">
+        No changes to save.
+      </p>
+    );
+  if (save.isSuccess)
+    return (
+      <p role="status" className="text-sm text-success">
+        Your changes were saved.
+      </p>
+    );
+  return null;
+}
+
+function SaveButton({ pending, label }: { pending: boolean; label: string }) {
+  return (
+    <Button type="submit" disabled={pending} aria-busy={pending} className={saveClass}>
+      <Save aria-hidden className="size-5" /> {pending ? 'Saving…' : label}
+    </Button>
+  );
+}
+
+function AccountCard({
+  slug,
+  profile: p,
+  onRequestName,
+}: {
+  slug: string;
+  profile: MyProfile;
+  onRequestName: () => void;
+}) {
+  const primary = p.portalRole === 'PRIMARY';
+  const nameOnly = p.portalRole === 'AUTHORIZED';
+  const card = useCardSave<AccountValues>(slug, accountValues(p), accountChanges, accountValues);
+  const form = card.form as UseFormReturn<AccountValues>;
   const errors = form.formState.errors;
   const initials = p.fullName
     .split(/\s+/)
@@ -96,172 +195,180 @@ function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile
       : 'Not on file';
 
   return (
-    <>
-      <form
-        id="profile-form"
-        noValidate
-        data-testid="profile-form"
-        className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2"
-        onSubmit={form.handleSubmit((values) => save.mutate(values))}
-      >
-        <div className="grid min-w-0 content-start gap-4">
-          <Card className="grid min-w-0 content-start gap-4">
-            <div className="flex items-center gap-3">
-              <span
-                role="img"
-                aria-label={`Profile initials: ${initials}`}
-                className="grid size-14 shrink-0 place-items-center rounded-full bg-folder-surface font-display text-xl font-bold text-firm-text"
-              >
-                {initials}
-              </span>
-              <div>
-                <h2 className="font-display text-xl font-bold text-heading">Account Information</h2>
-                <p className="text-sm text-muted">
-                  Keep your information current so we can serve you better.
-                </p>
-              </div>
-            </div>
-            <fieldset className="grid gap-3" disabled={!primary || save.isPending}>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Locked
-                  label="Full Name"
-                  value={p.fullName}
-                  hint="Name changes must be requested through our team."
-                />
-                {!nameOnly && <Locked label="Date of Birth" value={dob} />}
-              </div>
-              {nameOnly ? (
-                <p className="text-sm text-muted">Your access shows the client&apos;s name only.</p>
-              ) : (
-                <>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Input label="Email Address" value={p.email} readOnly disabled />
-                    <div className="grid gap-2">
-                      <Input
-                        label="Mailing Address"
-                        autoComplete="address-line1"
-                        {...form.register('address.line1')}
-                      />
-                      <Input
-                        label="Apt, Suite, etc. (optional)"
-                        autoComplete="address-line2"
-                        {...form.register('address.line2')}
-                      />
-                    </div>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Input
-                      label="Phone Number"
-                      type="tel"
-                      autoComplete="tel"
-                      error={errors.phone?.message}
-                      {...form.register('phone')}
-                    />
-                    {/* Client Portal Review 3 R15: City on its own line, then State and ZIP, so
-                        no value is cut off in the half-width column. */}
-                    <Input
-                      label="City"
-                      autoComplete="address-level2"
-                      {...form.register('address.city')}
-                    />
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Select
-                      label="State"
-                      autoComplete="address-level1"
-                      options={stateOptions(p.address.state)}
-                      {...form.register('address.state')}
-                    />
-                    <Input
-                      label="ZIP Code"
-                      autoComplete="postal-code"
-                      inputMode="numeric"
-                      error={errors.address?.postalCode?.message}
-                      {...form.register('address.postalCode')}
-                    />
-                  </div>
-                  {save.isError && (
-                    <p role="alert" className="text-sm text-danger">
-                      {errorMessage(save.error, PROFILE_ERRORS)}
-                    </p>
-                  )}
-                  {save.isSuccess && (
-                    <p role="status" className="text-sm text-success">
-                      Your changes were saved.
-                    </p>
-                  )}
-                  {primary ? (
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="submit"
-                        className="bg-firm-button! text-on-firm-button! hover:bg-firm-button-hover!"
-                      >
-                        <Save aria-hidden className="size-5" /> Save Changes
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        className="border-action text-action hover:bg-folder-surface"
-                        onClick={() => setNaming(true)}
-                      >
-                        <Pencil aria-hidden className="size-5" /> Request Name Change
-                      </Button>
-                    </div>
-                  ) : (
-                    <p className="text-sm text-muted">
-                      Only the main account holder can change these.
-                    </p>
-                  )}
-                </>
-              )}
-            </fieldset>
-          </Card>
-          <Card className="grid min-w-0 content-start gap-3">
-            <SectionHeading
-              icon={FileText}
-              title="Additional Information"
-              subtitle="Help us keep your records accurate."
+    <form noValidate data-testid="account-form" onSubmit={card.onSubmit} className="min-w-0">
+      <Card className="grid min-w-0 content-start gap-4">
+        <div className="flex items-center gap-3">
+          <span
+            role="img"
+            aria-label={`Profile initials: ${initials}`}
+            className="grid size-14 shrink-0 place-items-center rounded-full bg-folder-surface font-display text-xl font-bold text-firm-text"
+          >
+            {initials}
+          </span>
+          <div>
+            <h2 className="font-display text-xl font-bold text-heading">Account Information</h2>
+            <p className="text-sm text-muted">
+              Keep your information current so we can serve you better.
+            </p>
+          </div>
+        </div>
+        <fieldset className="grid gap-3" disabled={!primary || card.save.isPending}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Locked
+              label="Full Name"
+              value={p.fullName}
+              hint="Name changes must be requested through our team."
             />
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Select
-                disabled={!primary || save.isPending}
-                label="Preferred Contact Method"
-                options={[
-                  { value: '', label: 'No preference' },
-                  { value: 'EMAIL', label: 'Email' },
-                  { value: 'PHONE', label: 'Phone' },
-                  { value: 'TEXT', label: 'Text message' },
-                ]}
-                {...form.register('preferredContactMethod')}
+            {!nameOnly && (
+              <Locked
+                label="Date of Birth"
+                value={dob}
+                hint="To correct it, send your firm a message."
               />
-              <Input
-                disabled={!primary || save.isPending}
-                label="How did you hear about us?"
-                placeholder="Select an option"
-                {...form.register('referralSource')}
-              />
+            )}
+          </div>
+          {nameOnly ? (
+            <p className="text-sm text-muted">Your access shows the client&apos;s name only.</p>
+          ) : (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {/* R15: why the email can't be typed in here: it is the sign-in email. */}
+                <Input
+                  label="Email Address"
+                  value={p.email}
+                  hint="The email you sign in with. To change it, send your firm a message."
+                  title={p.email}
+                  readOnly
+                  disabled
+                />
+                <div className="grid gap-2">
+                  <Input
+                    label="Mailing Address"
+                    autoComplete="address-line1"
+                    {...form.register('address.line1')}
+                  />
+                  <Input
+                    label="Apt, Suite, etc. (optional)"
+                    autoComplete="address-line2"
+                    {...form.register('address.line2')}
+                  />
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Input
+                  label="Phone Number"
+                  type="tel"
+                  autoComplete="tel"
+                  error={errors.phone?.message}
+                  {...form.register('phone')}
+                />
+                {/* Client Portal Review 3 R15: City on its own line, then State and ZIP, so
+                    no value is cut off in the half-width column. */}
+                <Input
+                  label="City"
+                  autoComplete="address-level2"
+                  {...form.register('address.city')}
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Select
+                  label="State"
+                  autoComplete="address-level1"
+                  options={stateOptions(p.address.state)}
+                  {...form.register('address.state')}
+                />
+                <Input
+                  label="ZIP Code"
+                  autoComplete="postal-code"
+                  inputMode="numeric"
+                  error={errors.address?.postalCode?.message}
+                  {...form.register('address.postalCode')}
+                />
+              </div>
+              <CardStatus save={card.save} dirty={card.dirty} unchanged={card.unchanged} />
+              {primary ? (
+                <div className="flex flex-wrap gap-2">
+                  <SaveButton pending={card.save.isPending} label="Save Changes" />
+                  <Button
+                    variant="secondary"
+                    className="border-action text-action hover:bg-folder-surface"
+                    onClick={onRequestName}
+                  >
+                    <Pencil aria-hidden className="size-5" /> Request Name Change
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-sm text-muted">{READ_ONLY_NOTE}</p>
+              )}
+            </>
+          )}
+        </fieldset>
+      </Card>
+    </form>
+  );
+}
+
+/** R15: Additional Information has its own Save, which sends only these three fields. */
+function AdditionalCard({ slug, profile: p }: { slug: string; profile: MyProfile }) {
+  const primary = p.portalRole === 'PRIMARY';
+  const card = useCardSave<AdditionalValues>(
+    slug,
+    additionalValues(p),
+    additionalChanges,
+    additionalValues,
+  );
+  const form = card.form as UseFormReturn<AdditionalValues>;
+  const errors = form.formState.errors;
+  return (
+    <form noValidate data-testid="additional-form" onSubmit={card.onSubmit} className="min-w-0">
+      <Card className="grid min-w-0 content-start gap-3">
+        <SectionHeading
+          icon={FileText}
+          title="Additional Information"
+          subtitle="Help us keep your records accurate."
+        />
+        <fieldset className="grid gap-3" disabled={!primary || card.save.isPending}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select
+              label="Preferred Contact Method"
+              options={[
+                { value: '', label: 'No preference' },
+                { value: 'EMAIL', label: 'Email' },
+                { value: 'PHONE', label: 'Phone' },
+                { value: 'TEXT', label: 'Text message' },
+              ]}
+              {...form.register('preferredContactMethod')}
+            />
+            <Input
+              label="How did you hear about us?"
+              placeholder="Select an option"
+              error={errors.referralSource?.message}
+              {...form.register('referralSource')}
+            />
+          </div>
+          <label className="grid gap-1 text-sm font-medium text-text">
+            Notes (optional)
+            <textarea
+              rows={3}
+              placeholder="Add any additional information here..."
+              className={textareaClass}
+              {...form.register('additionalInfo')}
+            />
+          </label>
+          {errors.additionalInfo?.message ? (
+            <p className="text-sm font-medium text-danger">{errors.additionalInfo.message}</p>
+          ) : null}
+          <CardStatus save={card.save} dirty={card.dirty} unchanged={card.unchanged} />
+          {primary ? (
+            <div className="flex flex-wrap gap-2">
+              <SaveButton pending={card.save.isPending} label="Save Additional Information" />
             </div>
-            <label className="grid gap-1 text-sm font-medium text-text">
-              Notes (optional)
-              <textarea
-                rows={3}
-                disabled={!primary || save.isPending}
-                placeholder="Add any additional information here..."
-                className={textareaClass}
-                {...form.register('additionalInfo')}
-              />
-            </label>
-          </Card>
-        </div>
-        <div className="grid min-w-0 content-start gap-4">
-          <NotificationPreferencesCard slug={slug} />
-          <LoginSecurityCard slug={slug} />
-          <CancelAccountCard />
-        </div>
-      </form>
-      <div className="[&_.ui-dialog>div>button]:text-firm-text">
-        <NameChangeDialog slug={slug} open={naming} onClose={() => setNaming(false)} />
-      </div>
-    </>
+          ) : (
+            <p className="text-sm text-muted">{READ_ONLY_NOTE}</p>
+          )}
+        </fieldset>
+      </Card>
+    </form>
   );
 }
 

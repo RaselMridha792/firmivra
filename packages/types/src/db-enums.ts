@@ -1463,6 +1463,10 @@ export const PayrollActivityKind = z.enum([
 ]);
 export type PayrollActivityKind = z.infer<typeof PayrollActivityKind>;
 
+/** Payroll Review 3 (Flow-N4): who the payroll module runs payroll for. */
+export const PayrollMode = z.enum(['FIRM', 'EMPLOYER']);
+export type PayrollMode = z.infer<typeof PayrollMode>;
+
 export const PayrollWorkerType = z.enum(['FULL_TIME', 'PART_TIME', 'CONTRACTOR']);
 export type PayrollWorkerType = z.infer<typeof PayrollWorkerType>;
 
