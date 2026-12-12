@@ -531,11 +531,16 @@ describe('filings', () => {
     );
     expect(taskRow).toMatchObject({ clientId: ids.c1, priority: 'HIGH' });
     expect(taskRow.details).toContain('Corrective action: Fix the prior-year AGI');
+    // Review 3 Missing 07: told to the client, it stays Rejected (which the portal shows).
     const moved = ok(
-      await call('post', `/tax-returns/${id}/status`, adminA, { workflowStatus: 'REJECTED' }),
+      await call('post', `/tax-returns/${id}/status`, adminA, {
+        workflowStatus: 'REJECTED',
+        notifyClient: true,
+      }),
       TaxReturnDetail,
     );
     expect(moved.workflowStatus).toBe('REJECTED');
+    expect(moved.status).toBe('REJECTED');
     expectError(
       await call('patch', `/tax-returns/${id}/attempts/${attempt}`, staffA, {
         ackStatus: 'ACCEPTED',

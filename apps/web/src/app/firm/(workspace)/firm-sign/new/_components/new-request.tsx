@@ -11,12 +11,13 @@ import {
 } from '@firmivra/types';
 import { Button, Card, Input, Select } from '@firmivra/ui';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useRef, useState } from 'react';
 import { EsignGate } from '../../../../../../components/esign/esign-gate';
 import { canCreate, isOwnerOrAdmin } from '../../../../../../components/esign/esign-role';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
+import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../../lib/origin';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { requestKey } from '../../requests/[id]/prepare/_components/steps';
 import { ClientPicker } from './client-picker';
@@ -123,7 +124,8 @@ function StartForm({
     queryFn: () => api.esign.roles.list(),
     enabled: !!templateId && canListMembers,
   });
-  const [title, setTitle] = useState('');
+  // F07: undefined until typed, so a form opened from a return shows that return's name.
+  const [typedTitle, setTitle] = useState<string>();
   const [clientId, setClientId] = useState(fromClient ?? '');
   // FS-R33: pick one of the client's documents when starting from the vault.
   const [documentId, setDocumentId] = useState(fromDocument ?? '');
@@ -139,7 +141,28 @@ function StartForm({
     queryFn: () => api.engagements.listForClient(clientId),
     enabled: !!clientId,
   });
-  const open = (services.data ?? []).filter((e) => ['PENDING', 'ACTIVE'].includes(e.status));
+  // Tax Returns Review 3 F07: the return's own service stays offered whatever its status.
+  const open = (services.data ?? []).filter(
+    (e) => ['PENDING', 'ACTIVE'].includes(e.status) || e.id === fromEngagement,
+  );
+  // F07: started from a tax return, the form says which return, and names the request for it.
+  const forReturnDetail = useQuery({
+    queryKey: ['tax-returns', 'detail', forReturn?.taxReturnId],
+    queryFn: () => api.taxReturnWorkspace.get(forReturn!.taxReturnId),
+    enabled: !!forReturn,
+  });
+  const returnName = forReturnDetail.data
+    ? `${forReturnDetail.data.taxYear} ${forReturnDetail.data.formType ?? 'tax return'}`
+    : null;
+  const title = typedTitle ?? (returnName ? `${returnName} e-file signature` : '');
+  // F07: the page that opened this form (the return), kept as Back on the wizard.
+  const back = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
+  const [linkFailed, setLinkFailedState] = useState<{ id: string; message: string }>();
+  const linkFailedRef = useRef<{ id: string; message: string } | undefined>(undefined);
+  const setLinkFailed = (v: { id: string; message: string }) => {
+    linkFailedRef.current = v;
+    setLinkFailedState(v);
+  };
   const queryClient = useQueryClient();
   const create = useApiMutation((body: CreateEsignRequestBody) => api.esign.create(body));
   const use = useApiMutation((body: UseEsignTemplateBody) =>
@@ -163,30 +186,44 @@ function StartForm({
     }
     // F03db: from a tax return's Signatures, the request is that return's signature line from
     // the start. If it can't be linked, the draft stands and Link Firm Sign request still works.
+    // Tax Returns Review 3 F07: only a line still waiting for a signature, never one already
+    // signed; a link that fails is said, not hidden.
     if (forReturn) {
       try {
         let authId = forReturn.authorizationId;
         if (!authId) {
           const auths = await api.taxReturnWorkspace.authorizations(forReturn.taxReturnId);
-          const candidate =
-            auths.find((a) => a.status !== 'SIGNED' && !a.esignRequestId) ?? auths[0];
-          authId = candidate?.id;
+          authId = auths.find((a) => a.status !== 'SIGNED' && !a.esignRequestId)?.id;
         }
         if (authId) {
           await api.taxReturnWorkspace.linkAuthorization(forReturn.taxReturnId, authId, {
             esignRequestId: r.id,
           });
           void queryClient.invalidateQueries({ queryKey: ['tax-returns'] });
+        } else {
+          setLinkFailed({
+            id: r.id,
+            message: 'This return has no signature line waiting for a request.',
+          });
         }
-      } catch {
-        // The draft stands without the link.
+      } catch (e) {
+        setLinkFailed({ id: r.id, message: errorMessage(e) });
       }
     }
     // The wizard opens on the draft just made; the lists and counters catch up behind it.
     queryClient.setQueryData(requestKey(r.id), r);
     void queryClient.invalidateQueries({ queryKey: ['esign', 'requests', 'list'] });
     void queryClient.invalidateQueries({ queryKey: ['esign', 'summary'] });
-    router.push(`/firm-sign/requests/${r.id}/prepare`);
+    if (forReturn && !linked(r.id)) return;
+    router.push(prepareHref(r.id));
+  }
+  // A request made for a return but not linked waits on this page with what happened.
+  function linked(id: string) {
+    return !(linkFailedRef.current && linkFailedRef.current.id === id);
+  }
+  function prepareHref(id: string) {
+    const href = `/firm-sign/requests/${id}/prepare`;
+    return back ? withOrigin(href, back) : href;
   }
 
   function fromTemplateSubmit() {
@@ -323,6 +360,33 @@ function StartForm({
               ]}
             />
           )}
+          {forReturn ? (
+            <p
+              className="rounded-lg bg-info-soft px-3 py-2 text-sm text-text"
+              data-testid="for-return"
+            >
+              {returnName && forReturnDetail.data
+                ? `For ${forReturnDetail.data.client.name}'s ${returnName} return. The request is linked to its signature line when you create it.`
+                : 'For a tax return: the request is linked to its signature line when you create it.'}
+            </p>
+          ) : null}
+          {linkFailed ? (
+            <div
+              role="alert"
+              className="rounded-lg bg-danger-soft px-3 py-2 text-sm"
+              data-testid="link-failed"
+            >
+              <p className="font-semibold text-danger">
+                The request was made, but it is not linked to the return.
+              </p>
+              <p className="text-text">
+                {linkFailed.message} On the return, use Link Firm Sign request to link it.
+              </p>
+              <Button className="mt-2" onClick={() => router.push(prepareHref(linkFailed.id))}>
+                Continue to the request
+              </Button>
+            </div>
+          ) : null}
           <Input
             label={templateId ? 'Document name (optional)' : 'Document name'}
             placeholder={template.data?.name}

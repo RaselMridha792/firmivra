@@ -185,8 +185,35 @@ export const rowSelect = {
       profile: { select: { ssnLast4: true, einLast4: true } },
     },
   },
+  // Review 3 Missing 04 (waitingOn); the detail's blockers read the same.
+  authorizations: {
+    where: { required: true },
+    select: { signedOn: true, esignRequest: { select: { status: true } } },
+  },
+  filings: { where: { required: true }, select: { status: true } },
+  // TX-F20: the unresolved Error issues, which block Ready to File and filing.
+  issues: { where: { severity: 'ERROR', resolvedAt: null }, select: { id: true } },
+  documentRequests: { where: { status: 'REQUESTED' }, select: { id: true } },
 } satisfies Prisma.TaxReturnSelect;
 export type RowSource = Prisma.TaxReturnGetPayload<{ select: typeof rowSelect }>;
+
+const SIGNED_BY = new Set(['TRANSMITTED', 'ACCEPTED', 'REJECTED', 'IN_CORRECTION', 'CLOSED']);
+
+/** Review 3 Missing 04: what a return waits on now. */
+export function waitingOnOf(r: RowSource): TaxReturnRow['waitingOn'] {
+  const out: TaxReturnRow['waitingOn'] = [];
+  const open = r.workflowStatus !== 'ACCEPTED' && r.workflowStatus !== 'CLOSED';
+  if (open && r.documentRequests.length > 0) out.push('DOCUMENTS');
+  if (
+    !SIGNED_BY.has(r.workflowStatus) &&
+    r.authorizations.some((a) => !a.signedOn && a.esignRequest?.status !== 'COMPLETED')
+  ) {
+    out.push('SIGNATURE');
+  }
+  if (open && r.issues.length > 0) out.push('ERRORS');
+  if (r.filings.some((f) => f.status === 'TRANSMITTED')) out.push('AGENCY');
+  return out;
+}
 
 export const detailSelect = {
   ...rowSelect,
@@ -220,13 +247,6 @@ export const detailSelect = {
     select: { result: true, acknowledgedAt: true },
   },
   approvals: { select: { status: true } },
-  authorizations: {
-    where: { required: true },
-    select: { signedOn: true, esignRequest: { select: { status: true } } },
-  },
-  filings: { where: { required: true }, select: { status: true } },
-  // TX-F20: the unresolved Error issues, which block Ready to File and filing.
-  issues: { where: { severity: 'ERROR', resolvedAt: null }, select: { id: true } },
 } satisfies Prisma.TaxReturnSelect;
 export type DetailSource = Prisma.TaxReturnGetPayload<{ select: typeof detailSelect }>;
 
@@ -270,6 +290,7 @@ export function toRow(r: RowSource, names: Map<string, string>): TaxReturnRow {
           },
     archivedAt: r.archivedAt?.toISOString() ?? null,
     updatedAt: r.updatedAt.toISOString(),
+    waitingOn: waitingOnOf(r),
   };
 }
 
@@ -310,17 +331,34 @@ export function blockersOf(r: DetailSource): TaxReturnBlocker[] {
     out.push('VALIDATION_ERRORS');
   }
   if (r.amends && !r.amends.firstFiledAt) out.push('ORIGINAL_NOT_FILED');
-  // TX-F20: before it is filed, and after a rejection (a retransmission is a filing too).
-  if (r.issues.length > 0 && (step < 5 || r.workflowStatus === 'REJECTED')) {
+  // TX-F20: before it is filed, after a rejection (a retransmission is a filing too) and
+  // (Review 3 F20/F25) while any required filing is still to be recorded, as the API refuses it.
+  if (
+    r.issues.length > 0 &&
+    (step < 5 ||
+      r.workflowStatus === 'REJECTED' ||
+      r.filings.some((f) => f.status !== 'ACCEPTED' && f.status !== 'PAPER_FILED'))
+  ) {
     out.push('VALIDATION_ISSUES_OPEN');
   }
   return out;
 }
 
+/**
+ * Review 2 (rounding, her "Round up figures", never down): any cents go up to the next whole
+ * dollar; a whole-dollar amount stays as it is (amounts are never negative). Used for a filing's
+ * amounts and (Review 3 F29) a quarterly estimate when the firm rounds.
+ */
+export const toDollar = (cents: number) => Math.ceil(cents / 100) * 100;
+
+/** Review 3 F16: a return counts as filed from its first filing recorded for any jurisdiction. */
+export const isFiled = (r: { firstFiledAt: Date | null; filings: { status: string }[] }) =>
+  r.firstFiledAt !== null || r.filings.some((f) => f.status !== 'NOT_FILED');
+
 export function toDetail(
   r: DetailSource,
   names: Map<string, string>,
-): Omit<TaxReturnDetail, 'canFinalize'> {
+): Omit<TaxReturnDetail, 'canFinalize' | 'amountRounding'> {
   const row = toRow(r, names);
   return {
     ...row,
@@ -355,8 +393,11 @@ export function toDetail(
             city: r.businessCity,
             state: r.businessState,
             postalCode: r.businessPostalCode,
+            // Review 3 F32: the as-filed identity locks at the first filing recorded for any
+            // jurisdiction (transmitted, accepted, rejected or paper filed), whatever the
+            // return's own workflow status.
             correctable:
-              r.firstFiledAt === null && !r.filings.some((f) => f.status === 'PAPER_FILED'),
+              r.firstFiledAt === null && !r.filings.some((f) => f.status !== 'NOT_FILED'),
           }
         : null,
     createdAt: r.createdAt.toISOString(),

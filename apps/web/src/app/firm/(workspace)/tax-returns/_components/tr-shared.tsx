@@ -191,10 +191,15 @@ export const dayText = (d: string) =>
     day: 'numeric',
     year: 'numeric',
   });
+/**
+ * 09/15/2026. A saved date (2026-09-15) is a calendar day and shows as itself everywhere (Review 3
+ * Missing 01); a moment (updatedAt) shows on the viewer's own day, so an evening edit is not
+ * dated tomorrow.
+ */
 export const numericDay = (iso: string) => {
-  const d = iso.includes('T') ? iso : `${iso}T12:00:00Z`;
-  return new Date(d).toLocaleDateString('en-US', {
-    timeZone: 'UTC',
+  const dateOnly = !iso.includes('T');
+  return new Date(dateOnly ? `${iso}T12:00:00Z` : iso).toLocaleDateString('en-US', {
+    ...(dateOnly ? { timeZone: 'UTC' } : {}),
     month: '2-digit',
     day: '2-digit',
     year: 'numeric',

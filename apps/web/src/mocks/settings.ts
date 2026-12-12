@@ -29,6 +29,13 @@ const MOCK_LOGO =
 const at = '2026-10-06T09:00:00.000Z';
 
 let settingsCache: FirmSettings | undefined;
+
+/**
+ * The firm's amount rounding as the mock's Tax Returns reads it (business_settings in the API):
+ * Settings › Tax Statuses writes it here (Review 3 F29).
+ */
+let taxRounding: FirmSettings['taxAmountRounding'] = 'EXACT';
+export const mockTaxAmountRounding = () => taxRounding;
 let legalCache: readonly LegalDocument[] | undefined;
 
 /**
@@ -162,6 +169,7 @@ export function createSettingsMock(
       // The EIN is write-only: only its last 4 digits are kept, as in the API.
       if (ein !== undefined) changes.einLast4 = ein === null ? null : ein.slice(-4);
       settings = { ...settings, ...changes, updatedAt: now() };
+      taxRounding = settings.taxAmountRounding;
       // GET /business reads the same row.
       if (typeof changes.name === 'string') renameMockBusiness(changes.name);
       return copySettings();

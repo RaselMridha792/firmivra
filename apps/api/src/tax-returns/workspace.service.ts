@@ -1,4 +1,10 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   TaxReturnActivityList,
@@ -15,6 +21,8 @@ import { likeEscape } from '../clients/clients.service.js';
 import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
+import { errorName, Notifier } from '../notifications/notifier.js';
+import { todayIn } from '../reports/engine.js';
 import { zonedInstant } from '../reports/schedule-math.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { lockClient, memberNames, memberRef, notAMember } from '../workspaces/common.js';
@@ -40,10 +48,12 @@ import {
   detailSelect,
   invalid,
   isBackward,
+  isFiled,
   type MaterialField,
   returnReach,
   rowSelect,
   toDetail,
+  toDollar,
   toRow,
   workspaceRefusal,
 } from './workspace.common.js';
@@ -67,12 +77,37 @@ const GROUPS: Record<string, TaxReturnWorkflowStatus[]> = Object.fromEntries(
  */
 @Injectable()
 export class TaxReturnWorkspaceService {
+  private readonly logger = new Logger('TaxReturnWorkspace');
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly grants: PermissionGrantsService,
     private readonly fields: FieldEncryption,
+    private readonly notifier: Notifier,
   ) {}
+
+  /**
+   * Tax Returns Review 3 Missing 06 and 07: the client's notice of their return on their portal
+   * bell (the Notifier's tax-return.status-changed, by the return's own year, form and client
+   * status). `key` names the confirmed event, so the same step never notifies twice (a return
+   * moved back to In Preparation or retransmitted sends nothing new). A failed notice never undoes
+   * the change; it is logged.
+   */
+  async tellClient(businessId: string, id: string, userId: string, key: string): Promise<void> {
+    try {
+      await this.notifier.notify({
+        businessId,
+        event: 'tax-return.status-changed',
+        recordId: id,
+        audience: 'client',
+        actorUserId: userId,
+        eventKey: `tax-return:${id}:${key}`,
+      });
+    } catch (error) {
+      this.logger.warn(`notice ${key} for return ${id} not sent (${errorName(error)})`);
+    }
+  }
 
   private inFirm<T>(tenant: TenantContext, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId: tenant.businessId }, fn);
@@ -119,7 +154,39 @@ export class TaxReturnWorkspaceService {
       r.reviewerUserId === userId ||
       ((role === 'OWNER' || role === 'ADMIN') &&
         (await this.grants.canTenant(tenant, 'TAX_RETURNS', 'APPROVE')));
-    return { ...toDetail(r, names), canFinalize };
+    // Review 3 F29: the amount dialogs say how the firm keeps amounts.
+    const settings = await tx.businessSettings.findUnique({
+      where: { businessId: tenant.businessId },
+      select: { taxAmountRounding: true },
+    });
+    return {
+      ...toDetail(r, names),
+      canFinalize,
+      amountRounding: settings?.taxAmountRounding ?? 'EXACT',
+    };
+  }
+
+  /**
+   * TX-F16 (Review 3 F16): a filed return's year, form and service are changed by its reviewer,
+   * or by an Owner or Admin who approves; anyone else gets 403.
+   */
+  private async mayChangeFiled(
+    tenant: TenantContext,
+    userId: string,
+    reviewerUserId: string | null,
+    what: string,
+  ) {
+    if (reviewerUserId === userId) return;
+    const role = tenant.kind === 'staff' ? legacyFirmRole(tenant.role) : null;
+    if (
+      (role === 'OWNER' || role === 'ADMIN') &&
+      (await this.grants.canTenant(tenant, 'TAX_RETURNS', 'APPROVE'))
+    )
+      return;
+    throw new ForbiddenException({
+      code: 'FORBIDDEN',
+      message: `A filed return's ${what} is changed by its reviewer, or an Owner or Admin who approves`,
+    });
   }
 
   private async activeMember(tx: TxClient, businessId: string, userId: string | null | undefined) {
@@ -196,6 +263,18 @@ export class TaxReturnWorkspaceService {
       and.push({
         OR: [{ preparerUserId: q.assignedUserId }, { reviewerUserId: q.assignedUserId }],
       });
+    }
+    if (q.queue === 'unassigned') and.push({ preparerUserId: null, reviewerUserId: null });
+    if (q.queue === 'due_soon' || q.queue === 'overdue') {
+      // Review 3 Missing 04: the firm's today; the extended deadline stands in for the original.
+      const today = toDay(todayIn(await this.firmZone(tenant)));
+      const soon = new Date(today.getTime() + 14 * DAY);
+      const by: Prisma.DateTimeNullableFilter =
+        q.queue === 'overdue' ? { lt: today } : { gte: today, lte: soon };
+      and.push(
+        { workflowStatus: { notIn: ['ACCEPTED', 'CLOSED'] } },
+        { OR: [{ extendedDueOn: null, dueOn: by }, { extendedDueOn: by }] },
+      );
     }
     if (q.updatedFrom) and.push({ updatedAt: { gte: toDay(q.updatedFrom) } });
     if (q.updatedTo) and.push({ updatedAt: { lt: new Date(toDay(q.updatedTo).getTime() + DAY) } });
@@ -622,11 +701,13 @@ export class TaxReturnWorkspaceService {
     await this.write(tenant, async (tx) => {
       const r = await this.find(tx, tenant, userId, id, true);
       if (r.archivedAt) throw conflict('RETURN_LOCKED', 'Restore the return first');
-      const paperFiled = await tx.taxReturnFiling.findFirst({
-        where: { businessId: tenant.businessId, taxReturnId: id, status: 'PAPER_FILED' },
+      // Review 3 F32: locked from the first filing recorded for any jurisdiction (transmitted,
+      // accepted, rejected or paper filed), whatever the workflow status says.
+      const filed = await tx.taxReturnFiling.findFirst({
+        where: { businessId: tenant.businessId, taxReturnId: id, status: { not: 'NOT_FILED' } },
         select: { id: true },
       });
-      if (r.firstFiledAt || paperFiled) {
+      if (r.firstFiledAt || filed) {
         throw conflict('RETURN_LOCKED', 'A filed return keeps its business identity');
       }
       // F32a: the audit keeps each changed field's old and new value (the EIN as its last 4).
@@ -712,6 +793,24 @@ export class TaxReturnWorkspaceService {
       if (body.filingStatus && r.filingType !== 'INDIVIDUAL') {
         throw invalid('A filing status is for individual returns', 'filingStatus');
       }
+      // Review 3 F16: a filed return's form and service change as its tax year does: by its
+      // reviewer, or an Owner or Admin who approves.
+      const formChanged = body.formType !== undefined && body.formType !== r.formType;
+      const serviceChanged =
+        body.engagementId !== undefined && body.engagementId !== (r.engagement?.id ?? null);
+      if ((formChanged || serviceChanged) && isFiled(r)) {
+        await this.mayChangeFiled(tenant, userId, r.reviewerUserId, 'form and service');
+      }
+      // Review 3 F29: a firm that rounds keeps the estimate as it keeps a filing's amounts.
+      let estimateCents = body.estimateAmountCents;
+      if (typeof estimateCents === 'number') {
+        const settings = await tx.businessSettings.findUnique({
+          where: { businessId },
+          select: { taxAmountRounding: true },
+        });
+        if (settings?.taxAmountRounding === 'ROUND_TO_DOLLAR')
+          estimateCents = toDollar(estimateCents);
+      }
       await this.activeMember(tx, businessId, body.preparerUserId);
       await this.activeMember(tx, businessId, body.reviewerUserId);
       if (body.engagementId) {
@@ -730,9 +829,7 @@ export class TaxReturnWorkspaceService {
           ...(body.reviewerUserId !== undefined ? { reviewerUserId: body.reviewerUserId } : {}),
           ...(body.dueOn !== undefined ? { dueOn: body.dueOn ? toDay(body.dueOn) : null } : {}),
           ...(body.engagementId !== undefined ? { engagementId: body.engagementId } : {}),
-          ...(body.estimateAmountCents !== undefined
-            ? { estimateAmountCents: body.estimateAmountCents }
-            : {}),
+          ...(estimateCents !== undefined ? { estimateAmountCents: estimateCents } : {}),
           ...(body.estimateStatus !== undefined ? { estimateStatus: body.estimateStatus } : {}),
           ...(body.estimatePaidOn !== undefined
             ? { estimatePaidOn: body.estimatePaidOn ? toDay(body.estimatePaidOn) : null }
@@ -787,19 +884,7 @@ export class TaxReturnWorkspaceService {
       const r = await this.find(tx, tenant, userId, id, true);
       if (r.archivedAt) throw conflict('RETURN_LOCKED', 'Restore the return first');
       if (body.taxYear === r.taxYear) throw invalid('Choose a different year', 'taxYear');
-      if (r.firstFiledAt && r.reviewerUserId !== userId) {
-        const role = tenant.kind === 'staff' ? legacyFirmRole(tenant.role) : null;
-        if (
-          (role !== 'OWNER' && role !== 'ADMIN') ||
-          !(await this.grants.canTenant(tenant, 'TAX_RETURNS', 'APPROVE'))
-        ) {
-          throw new ForbiddenException({
-            code: 'FORBIDDEN',
-            message:
-              "A filed return's year is corrected by its reviewer, or an Owner or Admin who approves",
-          });
-        }
-      }
+      if (isFiled(r)) await this.mayChangeFiled(tenant, userId, r.reviewerUserId, 'year');
       await this.duplicate(tx, businessId, {
         clientId: r.client.id,
         taxYear: body.taxYear,
@@ -889,6 +974,8 @@ export class TaxReturnWorkspaceService {
     body: Out<typeof StatusBody>,
   ): Promise<TaxReturnDetail> {
     const businessId = tenant.businessId;
+    let moved: string | undefined;
+    let rejectedAttempt: string | undefined;
     try {
       await this.write(tenant, async (tx) => {
         const r = await this.find(tx, tenant, userId, id, true);
@@ -918,10 +1005,12 @@ export class TaxReturnWorkspaceService {
               attempts: {
                 orderBy: { transmittedAt: 'desc' },
                 take: 1,
-                select: { ackStatus: true },
+                select: { id: true, ackStatus: true },
               },
             },
           });
+          rejectedAttempt = filings.find((f) => f.attempts[0]?.ackStatus === 'REJECTED')
+            ?.attempts[0]?.id;
           if (!filings.some((f) => f.attempts[0]?.ackStatus === 'REJECTED')) {
             throw conflict(
               'REJECTION_NOT_RECORDED',
@@ -988,9 +1077,33 @@ export class TaxReturnWorkspaceService {
           tx,
           'tax_return.status_changed',
           { type: 'tax_return', id },
-          { from: r.workflowStatus, to },
+          {
+            from: r.workflowStatus,
+            to,
+            ...(to === 'REJECTED' ? { clientNotified: body.notifyClient === true } : {}),
+          },
           { businessId },
         );
+        // Review 3 Missing 07: a rejection is staff-only unless the client is to be told: the
+        // work goes on to In Correction at once, so the portal shows In progress, not Rejected.
+        if (to === 'REJECTED' && body.notifyClient !== true) {
+          await tx.taxReturn.update({
+            where: { id },
+            data: {
+              workflowStatus: 'IN_CORRECTION',
+              statusReason: 'Rejected by the agency (staff-only): corrections in progress',
+              updatedByUserId: userId,
+            },
+          });
+          await this.audit.logIn(
+            tx,
+            'tax_return.status_changed',
+            { type: 'tax_return', id },
+            { from: 'REJECTED', to: 'IN_CORRECTION', clientNotified: false },
+            { businessId },
+          );
+        }
+        moved = to;
       });
     } catch (error) {
       // A move the database refused says what blocks it.
@@ -1002,6 +1115,13 @@ export class TaxReturnWorkspaceService {
         throw conflict('STATUS_BLOCKED', message, { blockers: blockersOf(r) });
       }
       throw error;
+    }
+    // Review 3 Missing 06 and 07: the client's notice of a confirmed step, once per step.
+    if (moved === 'IN_PREPARATION') await this.tellClient(businessId, id, userId, 'in-preparation');
+    if (moved === 'TRANSMITTED') await this.tellClient(businessId, id, userId, 'transmitted');
+    if (moved === 'ACCEPTED') await this.tellClient(businessId, id, userId, 'accepted');
+    if (moved === 'REJECTED' && body.notifyClient === true) {
+      await this.tellClient(businessId, id, userId, `rejected:${rejectedAttempt ?? 'return'}`);
     }
     return this.get(tenant, userId, id, false);
   }

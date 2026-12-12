@@ -7,8 +7,9 @@ const app = (path: string) => `http://app.localhost:${port}${path}`;
 
 test.describe.configure({ timeout: 180_000 });
 
-// Tax Returns Review 2 (F29): a negative amount or text is refused; extra decimals go to cents.
-test('an amount below zero or in words cannot be saved, and 2.345 is saved as 2.35', async ({
+// Tax Returns Review 2 (F29): a negative amount or text is refused. Review 3 F29: a third decimal
+// is refused too (it was saved as 2.35 without a word); dollars and cents are kept as entered.
+test('an amount below zero, in words or with a third decimal cannot be saved; 2.35 is kept as entered', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -29,12 +30,15 @@ test('an amount below zero or in words cannot be saved, and 2.345 is saved as 2.
     await expect(dialog.getByText('Enter an amount of zero or more')).toBeVisible();
   }
   await amount.fill('2.345');
+  await expect(save).toBeDisabled();
+  await expect(dialog.getByText('Enter dollars and cents: at most 2 decimal places')).toBeVisible();
+  await expect(dialog.getByTestId('amount-rounding')).toContainText('Kept exactly as entered');
+  await amount.fill('2.35');
   await expect(save).toBeEnabled();
   await save.click();
   await expect(page.getByText('Amount saved.')).toBeVisible();
   await expect(federal).toContainText('$2.35');
-  await expect(federal).not.toContainText('2.345');
-  // Opened again, it reads 2.35: the cents were saved, not the third decimal.
+  // Opened again, it reads 2.35, as entered.
   await federal.getByRole('button', { name: 'Edit the Federal amount' }).click();
   await expect(amount).toHaveValue('2.35');
 });

@@ -64,6 +64,7 @@ import {
 } from '../../_components/tr-shared';
 import { UnavailableReturn } from '../../_components/unavailable';
 import { OriginLink } from '../../../../../../components/origin-link';
+import { ORIGIN_PARAM, safeOrigin } from '../../../../../../lib/origin';
 import { ServiceDocumentsProvider } from '../../../../../../components/service-documents';
 import { NewThreadDialog } from '../../../clients/[id]/messages/_components/thread-dialogs';
 import {
@@ -110,6 +111,30 @@ const daysUntil = (day: string) =>
  * /tax-returns/{id} (Frame 2, Client Tax Return Workspace): the client and return header, the
  * deadline, extension, people, filing status and prior-year cards, nine tabs, and the action bar.
  */
+/**
+ * Tax Returns Review 3 F03: the list this return was opened from, with its tab, search, filters,
+ * queue, sort and page (the row link carries it as `from`); the plain list when there is none.
+ */
+export function useListHref(): string {
+  const from = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
+  return from && /^\/tax-returns(\?|$)/.test(from) ? from : '/tax-returns';
+}
+
+/** A return page's address that keeps the way back to the list (F03), before any #part. */
+export function keepFrom(href: string, params: { get(name: string): string | null }): string {
+  const from = params.get(ORIGIN_PARAM);
+  if (!from) return href;
+  const [path, hash] = href.split('#');
+  const kept = `${path}${path!.includes('?') ? '&' : '?'}${ORIGIN_PARAM}=${encodeURIComponent(from)}`;
+  return hash === undefined ? kept : `${kept}#${hash}`;
+}
+
+/** keepFrom with this page's address: Full Review and back keep the list's way back. */
+export function useKeepFrom(): (href: string) => string {
+  const params = useSearchParams();
+  return (href) => keepFrom(href, params);
+}
+
 export function ReturnWorkspace({ returnId }: { returnId: string }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -123,9 +148,10 @@ export function ReturnWorkspace({ returnId }: { returnId: string }) {
   const notice: Notice = (text, tone) => setMessage({ text, tone });
   const r = q.data;
   const setTab = (id: string) =>
-    router.replace(`/tax-returns/${returnId}${id === 'overview' ? '' : `?tab=${id}`}`, {
-      scroll: false,
-    });
+    router.replace(
+      keepFrom(`/tax-returns/${returnId}${id === 'overview' ? '' : `?tab=${id}`}`, params),
+      { scroll: false },
+    );
 
   // F08-S (R61's live check): only when there is no return to show. A failed background
   // refresh (one 503 under load) keeps the page, and any dialog open on it, as it was.
@@ -205,11 +231,12 @@ export function ReturnWorkspace({ returnId }: { returnId: string }) {
 }
 
 function Crumbs({ detail }: { detail?: TaxReturnDetail }) {
+  const list = useListHref();
   return (
     <nav aria-label="Breadcrumb" className="text-sm">
       <ol className="flex flex-wrap items-center gap-2 text-heading">
         <li>
-          <Link href="/tax-returns" className="text-link hover:underline">
+          <Link href={list} className="text-link hover:underline">
             Tax Returns
           </Link>
         </li>
@@ -234,7 +261,7 @@ function Crumbs({ detail }: { detail?: TaxReturnDetail }) {
 
 const BackLink = () => (
   <div>
-    <Link href="/tax-returns" className={outlined}>
+    <Link href={useListHref()} className={outlined}>
       <ArrowLeft aria-hidden weight="bold" className="size-5" /> Back to Returns
     </Link>
   </div>
@@ -243,6 +270,7 @@ const BackLink = () => (
 /** The client, masked ID and contact; the year, return and status boxes on the right. */
 function Header({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: Notice }) {
   const router = useRouter();
+  const params = useSearchParams();
   const act = useAct(onNotice);
   const client = useApiQuery([...TR_KEY, 'client', detail.client.id], () =>
     api.clients.get(detail.client.id),
@@ -307,7 +335,7 @@ function Header({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: Notic
                 (siblings.data ?? []).find(
                   (s) => s.taxYear === Number(e.target.value) && !s.quarter,
                 ) ?? (siblings.data ?? []).find((s) => s.taxYear === Number(e.target.value));
-              if (other) router.push(`/tax-returns/${other.id}`);
+              if (other) router.push(keepFrom(`/tax-returns/${other.id}`, params));
             }}
           >
             {(years.length ? years : [detail.taxYear]).map((y) => (
@@ -322,7 +350,7 @@ function Header({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: Notic
           <select
             className={select}
             value={detail.id}
-            onChange={(e) => router.push(`/tax-returns/${e.target.value}`)}
+            onChange={(e) => router.push(keepFrom(`/tax-returns/${e.target.value}`, params))}
           >
             {(sameYear.length ? sameYear : [detail]).map((s) => (
               <option key={s.id} value={s.id}>
@@ -532,6 +560,7 @@ function TabBody({
   detail: TaxReturnDetail;
   onNotice: Notice;
 }) {
+  const withFrom = useKeepFrom();
   const two = 'grid min-w-0 gap-4 xl:grid-cols-2';
   switch (tab) {
     case 'overview':
@@ -576,7 +605,7 @@ function TabBody({
             <IssuesPanel detail={detail} onNotice={onNotice} />
           </div>
           <div>
-            <Link href={`/tax-returns/${detail.id}/review`} className={outlined}>
+            <Link href={withFrom(`/tax-returns/${detail.id}/review`)} className={outlined}>
               Open Review, E-File &amp; Filing Status
             </Link>
           </div>
@@ -629,6 +658,7 @@ function TabBody({
 
 /** The Overview tab: progress, the client's details, the document checklist, tasks and activity. */
 function Overview({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: Notice }) {
+  const withFrom = useKeepFrom();
   return (
     <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
       <div className="flex min-w-0 flex-col gap-4">
@@ -636,7 +666,7 @@ function Overview({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: Not
           title="Return Progress"
           testId="return-progress"
           action={
-            <Link href={`/tax-returns/${detail.id}/review`} className={textButton}>
+            <Link href={withFrom(`/tax-returns/${detail.id}/review`)} className={textButton}>
               View Workflow
             </Link>
           }
@@ -854,7 +884,9 @@ function EstimatePanel({ detail, onNotice }: { detail: TaxReturnDetail; onNotice
 
 /** Back to Returns, Client Portal, Send Message, Create Appointment and the next workflow step. */
 function ActionBar({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: Notice }) {
+  const withFrom = useKeepFrom();
   const router = useRouter();
+  const list = useListHref();
   const act = useAct(onNotice);
   const [back, setBack] = useState<TaxReturnWorkflowStatus>();
   const [rejecting, setRejecting] = useState(false);
@@ -880,7 +912,7 @@ function ActionBar({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: No
       className="flex flex-wrap items-center justify-between gap-3 border-t border-divider pt-4"
       data-testid="action-bar"
     >
-      <Link href="/tax-returns" className={button}>
+      <Link href={list} className={button}>
         <ArrowLeft aria-hidden weight="bold" className="size-5" /> Back to Returns
       </Link>
       <div className="flex flex-wrap items-center gap-3">
@@ -903,7 +935,7 @@ function ActionBar({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: No
             <button
               type="button"
               className={`${primary} rounded-r-none`}
-              onClick={() => router.push(`/tax-returns/${detail.id}/review#efile`)}
+              onClick={() => router.push(withFrom(`/tax-returns/${detail.id}/review#efile`))}
             >
               <CheckCircle aria-hidden weight="bold" className="size-5" /> Open E-File &amp; Filing
               Status

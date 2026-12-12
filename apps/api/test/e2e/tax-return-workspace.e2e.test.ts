@@ -876,3 +876,187 @@ describe('a return its Staff preparer or reviewer opens without the client (F18,
     );
   });
 });
+
+// Tax Returns Review 3 (lead, Dec 12): the queues over every page, what a return waits on, a filed
+// return's form and service, the identity lock at the first filing, rounding shown on the return,
+// and a staff-only rejection.
+describe('Tax Returns Review 3', () => {
+  it('filters the Due Soon, Overdue and Unassigned queues on the server, and says what a return waits on', async () => {
+    const day = (n: number) => new Date(Date.now() + n * 86_400_000);
+    const made = await inFirm('a', async (tx) => {
+      const base = { businessId: firms.a, clientId: ids.c1!, filingType: 'INDIVIDUAL' as const };
+      const overdue = await tx.taxReturn.create({
+        data: {
+          ...base,
+          taxYear: 2041,
+          formType: 'R3Q',
+          dueOn: day(-3),
+          preparerUserId: preparerA.id,
+        },
+      });
+      const soon = await tx.taxReturn.create({
+        data: {
+          ...base,
+          taxYear: 2042,
+          formType: 'R3Q',
+          dueOn: day(5),
+          preparerUserId: preparerA.id,
+        },
+      });
+      // Extended: the new deadline (far ahead) counts, not the original one already past.
+      const extended = await tx.taxReturn.create({
+        data: {
+          ...base,
+          taxYear: 2043,
+          formType: 'R3Q',
+          dueOn: day(-10),
+          extensionFiledOn: day(-20),
+          extendedDueOn: day(150),
+          preparerUserId: preparerA.id,
+        },
+      });
+      const nobody = await tx.taxReturn.create({
+        data: { ...base, taxYear: 2044, formType: 'R3Q', dueOn: day(60) },
+      });
+      await tx.taxReturnAuthorization.create({
+        data: {
+          businessId: firms.a,
+          taxReturnId: nobody.id,
+          kind: 'FEDERAL_EFILE',
+          required: true,
+        },
+      });
+      return { overdue: overdue.id, soon: soon.id, extended: extended.id, nobody: nobody.id };
+    });
+    const list = async (queue: string) =>
+      ok(
+        await call('get', `/tax-returns?queue=${queue}&formType=R3Q&pageSize=100`, ownerA),
+        TaxReturnPage,
+      );
+    const overdue = await list('overdue');
+    expect(overdue.items.map((r) => r.id)).toEqual([made.overdue]);
+    expect(overdue.total).toBe(1);
+    expect((await list('due_soon')).items.map((r) => r.id)).toEqual([made.soon]);
+    const unassigned = await list('unassigned');
+    expect(unassigned.items.map((r) => r.id)).toEqual([made.nobody]);
+    expect(unassigned.items[0]!.waitingOn).toEqual(['SIGNATURE']);
+    expect(overdue.items[0]!.waitingOn).toEqual([]);
+    expectError(await call('get', '/tax-returns?queue=later', ownerA), 400, 'VALIDATION_FAILED');
+  });
+
+  it("changes a filed return's form and service only as its reviewer, or an Owner or Admin who approves", async () => {
+    await inFirm('a', (tx) =>
+      tx.taxReturn.update({ where: { id: ids.filed! }, data: { preparerUserId: staffA.id } }),
+    );
+    // The preparer (Staff, the client's assignee) may edit the return (a due date goes through), not its form once filed.
+    ok(
+      await call('patch', `/tax-returns/${ids.filed}/details`, staffA, { dueOn: '2025-04-15' }),
+      TaxReturnDetail,
+    );
+    expectError(
+      await call('patch', `/tax-returns/${ids.filed}/details`, staffA, { formType: '1040-SR' }),
+      403,
+      'FORBIDDEN',
+    );
+    // The older route keeps the same rule.
+    expectError(
+      await call('patch', `/tax-returns/${ids.filed}`, staffA, { formType: '1040-SR' }),
+      403,
+      'FORBIDDEN',
+    );
+    const changed = ok(
+      await call('patch', `/tax-returns/${ids.filed}/details`, ownerA, { formType: '1040-SR' }),
+      TaxReturnDetail,
+    );
+    expect(changed.formType).toBe('1040-SR');
+    ok(
+      await call('patch', `/tax-returns/${ids.filed}/details`, ownerA, { formType: '1040' }),
+      TaxReturnDetail,
+    );
+  });
+
+  it('locks a business return identity at its first recorded filing, whatever the workflow says', async () => {
+    const id = await inFirm('a', async (tx) => {
+      const r = await tx.taxReturn.create({
+        data: {
+          businessId: firms.a,
+          clientId: ids.c2!,
+          taxYear: 2045,
+          filingType: 'BUSINESS',
+          formType: '1120',
+        },
+      });
+      await tx.taxReturnFiling.create({
+        data: {
+          businessId: firms.a,
+          taxReturnId: r.id,
+          jurisdiction: 'GA',
+          filingMethod: 'PAPER',
+          status: 'PAPER_FILED',
+          paperFiledOn: new Date(),
+        },
+      });
+      return r.id;
+    });
+    const detail = ok(await call('get', `/tax-returns/${id}`, ownerA), TaxReturnDetail);
+    expect(detail.workflowStatus).toBe('IN_PREPARATION');
+    expect(detail.businessIdentity?.correctable).toBe(false);
+    expect(detail.amountRounding).toBe('EXACT');
+    expectError(
+      await call('put', `/tax-returns/${id}/business-identity`, ownerA, { name: 'Z (fake)' }),
+      409,
+      'RETURN_LOCKED',
+    );
+  });
+
+  it('keeps a rejection staff-only by default: In Correction at once, In progress for the client', async () => {
+    const id = await inFirm('a', async (tx) => {
+      const r = await tx.taxReturn.create({
+        data: {
+          businessId: firms.a,
+          clientId: ids.c1!,
+          taxYear: 2023,
+          filingType: 'INDIVIDUAL',
+          formType: '1040',
+          status: 'FILED',
+          filedOn: new Date('2026-04-10T00:00:00Z'),
+        },
+      });
+      const f = await tx.taxReturnFiling.create({
+        // An e-file filing's status follows its attempts: the rejected attempt below sets it.
+        data: { businessId: firms.a, taxReturnId: r.id, jurisdiction: 'US' },
+      });
+      await tx.taxReturnFilingAttempt.create({
+        data: {
+          businessId: firms.a,
+          filingId: f.id,
+          submissionId: `R3-${run}`,
+          transmittedAt: new Date('2026-04-10T12:00:00Z'),
+          ackStatus: 'REJECTED',
+          acknowledgedAt: new Date('2026-04-11T12:00:00Z'),
+          rejectingAgency: 'IRS',
+          rejectCode: 'IND-031',
+          correctiveAction: 'Fix the prior-year AGI',
+          recordedByUserId: ownerA.id,
+        },
+      });
+      return r.id;
+    });
+    const moved = ok(
+      await call('post', `/tax-returns/${id}/status`, ownerA, { workflowStatus: 'REJECTED' }),
+      TaxReturnDetail,
+    );
+    expect(moved).toMatchObject({ workflowStatus: 'IN_CORRECTION', status: 'IN_PROGRESS' });
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a, action: 'tax_return.status_changed', entityId: id },
+        orderBy: { createdAt: 'asc' },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit.map((a) => a.metadata)).toEqual([
+      { from: 'TRANSMITTED', to: 'REJECTED', clientNotified: false },
+      { from: 'REJECTED', to: 'IN_CORRECTION', clientNotified: false },
+    ]);
+  });
+});

@@ -5,6 +5,7 @@ import {
   ClientAccountType,
   EsignRequestStatus,
   TaxAckStatus,
+  TaxAmountRounding,
   TaxAmountSource,
   TaxAmountStatus,
   TaxApprovalStatus,
@@ -99,6 +100,13 @@ export const TaxReturnRow = z.object({
     .nullable(),
   archivedAt: DateTime.nullable(),
   updatedAt: DateTime,
+  /**
+   * Tax Returns Review 3 Missing 04: what the return waits on, shown with its next action and
+   * owner: DOCUMENTS (a request to the client still open), SIGNATURE (a required authorization
+   * not signed), ERRORS (an open Error validation issue), AGENCY (a filing transmitted and not
+   * answered yet).
+   */
+  waitingOn: z.array(z.enum(['DOCUMENTS', 'SIGNATURE', 'ERRORS', 'AGENCY'])).default([]),
 });
 export type TaxReturnRow = z.infer<typeof TaxReturnRow>;
 
@@ -156,6 +164,13 @@ export const TaxReturnsQuery = z.strictObject({
   asOf: CalendarDate.optional(),
   /** Returns prepared in an engagement of this service (D4, a dashboard card of a tax service). */
   serviceId: z.uuid().optional(),
+  /**
+   * Tax Returns Review 3 Missing 04, the daily work queues, over every page: due_soon has its
+   * deadline (the extended one when extended) in the next 14 days of the firm's calendar, overdue
+   * has it before today, both while not Accepted or Closed; unassigned has no preparer and no
+   * reviewer.
+   */
+  queue: z.enum(['due_soon', 'overdue', 'unassigned']).optional(),
   archived: z.union([z.boolean(), z.stringbool()]).optional().default(false),
   search: SearchText.optional(),
   sort: z.enum(['updated', 'client', 'due', 'year', 'status']).optional().default('updated'),
@@ -283,6 +298,12 @@ export const TaxReturnDetail = TaxReturnRow.extend({
   blockers: z.array(TaxReturnBlocker),
   /** Business returns only (null for an individual return). */
   businessIdentity: TaxReturnBusinessIdentity.nullable(),
+  /**
+   * Review 3 F29: how the firm keeps amounts (Settings › Tax Statuses), so the amount dialogs say
+   * it. EXACT keeps dollars and cents as entered; ROUND_TO_DOLLAR takes any cents up to the next
+   * whole dollar.
+   */
+  amountRounding: TaxAmountRounding.default('EXACT'),
   createdAt: DateTime,
 });
 export type TaxReturnDetail = z.infer<typeof TaxReturnDetail>;
@@ -376,6 +397,13 @@ export type UpdateTaxReturnDetailsRequest = z.input<typeof UpdateTaxReturnDetail
 export const ChangeTaxReturnStatusRequest = z.strictObject({
   workflowStatus: TaxReturnWorkflowStatus,
   reason: clearable(text(500, 'many')),
+  /**
+   * Tax Returns Review 3 Missing 07, with REJECTED only. Left out or false: the rejection stays
+   * staff-only; the return goes straight on to In Correction (the client's portal shows In
+   * progress) and the client is sent nothing. True: it stays Rejected, which the client's portal
+   * shows, and the client gets a notice on their portal bell.
+   */
+  notifyClient: z.boolean().optional(),
 });
 export type ChangeTaxReturnStatusRequest = z.input<typeof ChangeTaxReturnStatusRequest>;
 

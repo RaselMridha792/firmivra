@@ -51,7 +51,35 @@ import { esignStore } from './esign';
 import { registerServiceEngagement } from './service-engagements';
 import { mockDelay } from '../lib/mock';
 import { clientFixtures } from './clients';
+import { mockTaxAmountRounding } from './settings';
 import { teamFixtures } from './team';
+
+/**
+ * As the API (Review 3 Missing 04): the daily queues over every return, not one page. The
+ * deadline is the extended one when there is one.
+ */
+function inQueue(
+  r: {
+    workflowStatus: string;
+    dueOn: string | null;
+    extendedDueOn?: string | null;
+    preparer: unknown;
+    reviewer: unknown;
+  },
+  queue: 'due_soon' | 'overdue' | 'unassigned' | undefined,
+): boolean {
+  if (!queue) return true;
+  if (queue === 'unassigned') return !r.preparer && !r.reviewer;
+  if (r.workflowStatus === 'ACCEPTED' || r.workflowStatus === 'CLOSED') return false;
+  const due = r.extendedDueOn ?? r.dueOn;
+  if (!due) return false;
+  const today = new Date().toISOString().slice(0, 10);
+  const soon = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  return queue === 'overdue' ? due < today : due >= today && due <= soon;
+}
+
+/** As the API's toDollar: any cents up to the next whole dollar. */
+const roundUp = (cents: number) => Math.ceil(cents / 100) * 100;
 
 /**
  * Mock data for `api.taxReturnWorkspace` (R55 contract, the Tax Returns module). Synthetic
@@ -280,7 +308,12 @@ function blockersOf(r: Stored, all: Stored[]): TaxReturnBlocker[] {
   }
   const original = r.amendsReturnId ? all.find((x) => x.id === r.amendsReturnId) : undefined;
   if (original && !original.firstFiledAt) out.push('ORIGINAL_NOT_FILED');
-  if (openErrors(r) && (step < 5 || r.workflowStatus === 'REJECTED')) {
+  if (
+    openErrors(r) &&
+    (step < 5 ||
+      r.workflowStatus === 'REJECTED' ||
+      r.filings.some((f) => f.required && f.status !== 'ACCEPTED' && f.status !== 'PAPER_FILED'))
+  ) {
     out.push('VALIDATION_ISSUES_OPEN');
   }
   return out;
@@ -756,7 +789,22 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       estimate: r.estimate ? { ...r.estimate, overdue } : null,
       archivedAt: r.archivedAt,
       updatedAt: r.updatedAt,
+      waitingOn: waitingOn(r),
     });
+  };
+  // As the API's waitingOnOf (Review 3 Missing 04). The mock keeps no document requests.
+  const waitingOn = (r: Stored): TaxReturnRow['waitingOn'] => {
+    const out: TaxReturnRow['waitingOn'] = [];
+    const open = r.workflowStatus !== 'ACCEPTED' && r.workflowStatus !== 'CLOSED';
+    const signedBy = ['TRANSMITTED', 'ACCEPTED', 'REJECTED', 'IN_CORRECTION', 'CLOSED'];
+    if (
+      !signedBy.includes(r.workflowStatus) &&
+      r.authorizations.some((a) => a.required && a.status !== 'SIGNED' && a.status !== 'COMPLETED')
+    )
+      out.push('SIGNATURE');
+    if (open && openErrors(r)) out.push('ERRORS');
+    if (r.filings.some((f) => f.required && f.status === 'TRANSMITTED')) out.push('AGENCY');
+    return out;
   };
   const toDetail = (r: Stored): TaxReturnDetail => {
     const c = clientOf(r);
@@ -807,9 +855,12 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
                 state: null,
                 postalCode: null,
               }),
-              correctable: r.firstFiledAt === null,
+              // Review 3 F32: locked at the first filing recorded for any jurisdiction.
+              correctable:
+                r.firstFiledAt === null && !r.filings.some((f) => f.status !== 'NOT_FILED'),
             }
           : null,
+      amountRounding: mockTaxAmountRounding(),
       createdAt: r.createdAt,
     };
   };
@@ -935,6 +986,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
             r.reviewer?.userId === q.assignedUserId) &&
           (!q.updatedFrom || r.updatedAt.slice(0, 10) >= q.updatedFrom) &&
           (!q.updatedTo || r.updatedAt.slice(0, 10) <= q.updatedTo) &&
+          inQueue(r, q.queue) &&
           (!s ||
             c.name.toLowerCase().includes(s) ||
             (r.formType ?? '').toLowerCase().includes(s) ||
@@ -1162,7 +1214,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
         throw fail(400, 'VALIDATION_FAILED', 'Only a business return has a business identity');
       }
       if (r.archivedAt) throw fail(409, 'RETURN_LOCKED', 'Restore the return first');
-      if (r.firstFiledAt) {
+      if (r.firstFiledAt || r.filings.some((f) => f.status !== 'NOT_FILED')) {
         throw fail(409, 'RETURN_LOCKED', 'A filed return keeps its business identity');
       }
       const now = toDetail(r).businessIdentity!;
@@ -1247,7 +1299,12 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       if (b.preparerUserId !== undefined) r.preparer = memberRef(b.preparerUserId);
       if (b.reviewerUserId !== undefined) r.reviewer = memberRef(b.reviewerUserId);
       if (r.estimate) {
-        if (b.estimateAmountCents !== undefined) r.estimate.amountCents = b.estimateAmountCents;
+        if (b.estimateAmountCents !== undefined)
+          r.estimate.amountCents =
+            typeof b.estimateAmountCents === 'number' &&
+            mockTaxAmountRounding() === 'ROUND_TO_DOLLAR'
+              ? roundUp(b.estimateAmountCents)
+              : b.estimateAmountCents;
         if (b.estimateStatus !== undefined) r.estimate.status = b.estimateStatus;
         if (b.estimatePaidOn !== undefined) r.estimate.paidOn = b.estimatePaidOn;
       }
@@ -1273,6 +1330,10 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       const b = parseInput(ChangeTaxReturnStatusRequest, body);
       const r = find(id);
       move(r, b.workflowStatus, b.reason ?? null);
+      // As the API (Review 3 Missing 07): a rejection is staff-only unless the client is told.
+      if (b.workflowStatus === 'REJECTED' && b.notifyClient !== true) {
+        move(r, 'IN_CORRECTION', 'Rejected by the agency (staff-only): corrections in progress');
+      }
       return toDetail(r);
     },
     history: async (id) => {
@@ -1405,6 +1466,11 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
         status === null ? null : b.amountSource !== undefined ? b.amountSource : f.amountSource;
       if (amountSent && status !== null && !source) {
         throw fail(400, 'VALIDATION_FAILED', 'Say where the amount came from');
+      }
+      // As the API (Review 2 rounding, Review 3 F29): a firm that rounds takes cents up.
+      if (mockTaxAmountRounding() === 'ROUND_TO_DOLLAR') {
+        if (typeof b.refundCents === 'number') b.refundCents = roundUp(b.refundCents);
+        if (typeof b.amountDueCents === 'number') b.amountDueCents = roundUp(b.amountDueCents);
       }
       Object.assign(f, b);
       if (amountSent) {

@@ -66,6 +66,7 @@ import {
   toIso,
   today,
 } from './tr-shared';
+import { readAmount, roundingHint } from './amount-input';
 
 export type Notice = (text: string, tone: 'success' | 'error') => void;
 
@@ -350,8 +351,11 @@ export function DetailsDialog({ row, onClose, onNotice }: DialogProps) {
   const [correcting, setCorrecting] = useState(false);
   const status = filingStatus ?? d?.filingStatus ?? '';
   const quarterly = row.quarter !== null;
-  const cents = amount.trim() === '' ? null : Math.round(Number(amount) * 100);
-  const badAmount = cents !== null && (!Number.isFinite(cents) || cents < 0);
+  // Review 3 F29: dollars and cents only; a firm that rounds is told what Save keeps.
+  const rounding = d?.amountRounding ?? 'EXACT';
+  const typed = readAmount(amount, rounding);
+  const cents = typed.cents;
+  const badAmount = typed.error !== null;
   const paid = estimateStatus === 'PAID';
   const save = async () => {
     setBusy(true);
@@ -433,8 +437,14 @@ export function DetailsDialog({ row, onClose, onNotice }: DialogProps) {
             inputMode="decimal"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
-            {...(badAmount ? { error: 'Enter an amount of zero or more' } : {})}
+            {...(typed.error ? { error: typed.error } : {})}
           />
+          <p className="-mt-2 text-xs text-muted" data-testid="estimate-rounding">
+            {roundingHint(rounding)}
+            {typed.saves !== null && typed.saves !== typed.cents
+              ? ` Saved as $${(typed.saves / 100).toLocaleString('en-US')}.`
+              : ''}
+          </p>
           <Select
             label="Estimate status"
             value={estimateStatus}
@@ -551,13 +561,38 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
             rejection.body(toIso(at)),
           );
         }
-        return api.taxReturnWorkspace.changeStatus(row.id, { workflowStatus: 'REJECTED' });
+        // Review 3 Missing 07: staff-only unless the switch is on (the API then keeps it
+        // Rejected and tells the client); off, it goes on to In Correction.
+        return api.taxReturnWorkspace.changeStatus(row.id, {
+          workflowStatus: 'REJECTED',
+          notifyClient,
+        });
       },
-      chosen ? 'Rejection recorded. Moved to Rejected.' : 'Moved to Rejected.',
+      notifyClient
+        ? 'Rejection recorded. The client was notified in their portal.'
+        : 'Rejection recorded (staff-only). Moved to In Correction; the client was not notified.',
     );
     setBusy(false);
     if (done) onClose();
   };
+  // Shown whether the rejection is recorded here or was recorded on the E-File page.
+  const notifyToggle = (
+    <div className="flex items-center justify-between border-t border-divider pt-3">
+      <div>
+        <p className="text-sm font-medium text-heading">Notify client of rejection</p>
+        <p className="text-xs text-muted" data-testid="notify-rejection-note">
+          {notifyClient
+            ? 'On: the return shows Rejected in the client\u2019s portal and they get a notice there.'
+            : 'Off (staff-only): the return goes on to In Correction, the client\u2019s portal shows In progress, and nothing is sent.'}
+        </p>
+      </div>
+      <Toggle
+        checked={notifyClient}
+        onChange={setNotifyClient}
+        label="Notify client of rejection"
+      />
+    </div>
+  );
   return (
     <Dialog
       title={chosen ? 'Record Rejection' : 'Move to Rejected'}
@@ -608,19 +643,7 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
             onChange={(e) => setAt(e.target.value)}
           />
           <RejectionFields {...rejection} />
-          <div className="flex items-center justify-between border-t border-divider pt-3">
-            <div>
-              <p className="text-sm font-medium text-heading">Notify client of rejection</p>
-              <p className="text-xs text-muted">
-                Send client notification (defaults to staff-only)
-              </p>
-            </div>
-            <Toggle
-              checked={notifyClient}
-              onChange={setNotifyClient}
-              label="Notify client of rejection"
-            />
-          </div>
+          {notifyToggle}
         </>
       ) : recorded.length ? (
         <ul className="flex flex-col gap-2 text-sm text-text" aria-label="Recorded rejections">
@@ -634,7 +657,9 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
             </li>
           ))}
         </ul>
-      ) : (
+      ) : null}
+      {!filings.isError && !filings.isPending && !chosen && recorded.length ? notifyToggle : null}
+      {!filings.isError && !filings.isPending && !chosen && !recorded.length ? (
         <p className={quiet} data-testid="no-transmission">
           No transmission is waiting for an answer, so there is no rejection to record.{' '}
           <Link href={`/tax-returns/${row.id}/review#efile`} className={linkText}>
@@ -642,7 +667,7 @@ export function RejectDialog({ row, onClose, onNotice }: DialogProps) {
           </Link>{' '}
           first.
         </p>
-      )}
+      ) : null}
     </Dialog>
   );
 }

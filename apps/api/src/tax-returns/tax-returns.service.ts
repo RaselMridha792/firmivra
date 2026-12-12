@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   CreateTaxReturnRequest,
@@ -215,6 +215,23 @@ export class TaxReturnsService {
           message: ISSUES_BLOCK,
           details: { blockers: ['VALIDATION_ISSUES_OPEN'] },
         });
+      }
+      // Review 3 F16: this older route follows the workspace's rule for a filed return: its year,
+      // form and service are changed by its reviewer, or an Owner or Admin.
+      const identity = ['taxYear', 'formType', 'engagementId'].some((k) => k in changes);
+      if (identity && actor.role === 'STAFF' && current.reviewer?.userId !== actor.userId) {
+        const filed =
+          current.firstFiledAt !== null ||
+          (await tx.taxReturnFiling.count({
+            where: { businessId, taxReturnId: id, status: { not: 'NOT_FILED' } },
+          })) > 0;
+        if (filed) {
+          throw new ForbiddenException({
+            code: 'FORBIDDEN',
+            message:
+              "A filed return's year, form and service are changed by its reviewer, or an Owner or Admin who approves",
+          });
+        }
       }
       if (changes.engagementId) {
         await this.checkEngagement(tx, businessId, current.clientId, changes.engagementId);

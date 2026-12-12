@@ -43,6 +43,7 @@ import {
   invalid,
   returnReach,
   workspaceRefusal,
+  toDollar,
 } from './workspace.common.js';
 import type {
   ApprovalBody,
@@ -69,11 +70,7 @@ type Out<S extends z.ZodType> = z.output<S>;
 const toDay = (v: string) => new Date(`${v}T00:00:00Z`);
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
 const iso = (d: Date | null) => d?.toISOString() ?? null;
-/**
- * Review 2 (rounding, her "Round up figures", never down): any cents go up to the next whole
- * dollar; a whole-dollar amount stays as it is (amounts are never negative).
- */
-export const toDollar = (cents: number) => Math.ceil(cents / 100) * 100;
+export { toDollar } from './workspace.common.js';
 
 /**
  * The Tax Returns workspace, part 2 (R55): Frame 3's filings per jurisdiction and their

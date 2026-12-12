@@ -53,10 +53,11 @@ import {
   ClockCounterClockwise,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useState } from 'react';
 import { writeListQuery } from '../../../../../lib/list-query';
 import { RETURNS_VIEW } from './returns-view';
 import { api } from '../../../../../lib/api';
+import { OriginLink } from '../../../../../components/origin-link';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import { CreateReturnDialog, ImportDialog } from './create-return';
@@ -176,13 +177,27 @@ const NEXT_ACTIONS: Record<TaxReturnWorkflowStatus, string> = {
   CLOSED: 'Completed',
 };
 
+/** Review 3 Missing 04: what a return waits on, beside its next action and owner. */
+const WAITING_ON: Record<TaxReturnRow['waitingOn'][number], string> = {
+  DOCUMENTS: 'Missing documents',
+  SIGNATURE: 'Signature pending',
+  ERRORS: 'Open errors',
+  AGENCY: 'Awaiting agency',
+};
+
 export function CompoundStatusPill({ row, todayDate }: { row: TaxReturnRow; todayDate?: string }) {
   const nextAction = NEXT_ACTIONS[row.workflowStatus] ?? 'Review details';
-  const owner = row.preparer
-    ? `Prep: ${shortName(row.preparer)}`
-    : row.reviewer
+  // Review 3 Missing 04: the owner of the next step: the reviewer reviews, the preparer the rest.
+  const reviewing = row.workflowStatus === 'READY_FOR_REVIEW';
+  const owner = reviewing
+    ? row.reviewer
       ? `Rev: ${shortName(row.reviewer)}`
-      : 'Unassigned';
+      : 'No reviewer'
+    : row.preparer
+      ? `Prep: ${shortName(row.preparer)}`
+      : row.reviewer
+        ? `Rev: ${shortName(row.reviewer)}`
+        : 'Unassigned';
   const isOverdue =
     !!row.estimate?.overdue ||
     (!!row.dueOn &&
@@ -211,10 +226,28 @@ export function CompoundStatusPill({ row, todayDate }: { row: TaxReturnRow; toda
         ) : null}
         {row.archivedAt ? <span className="text-xs text-muted">Archived</span> : null}
       </div>
+      {row.waitingOn.length ? (
+        <div className="flex flex-wrap gap-1" data-testid="waiting-on">
+          {row.waitingOn.map((w) => (
+            <span
+              key={w}
+              className="inline-flex items-center rounded-md bg-warning-soft px-1.5 py-0.5 text-xs font-medium text-heading"
+            >
+              {WAITING_ON[w]}
+            </span>
+          ))}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted">
         <span className="font-medium text-text">{nextAction}</span>
         <span>•</span>
-        <span className={owner === 'Unassigned' ? 'font-medium text-amber-700' : 'text-muted'}>
+        <span
+          className={
+            owner === 'Unassigned' || owner === 'No reviewer'
+              ? 'font-medium text-amber-700'
+              : 'text-muted'
+          }
+        >
           {owner}
         </span>
       </div>
@@ -274,14 +307,26 @@ export function ReturnsScreen({
   const [asOf, setAsOf] = useState(asOfFromUrl);
   const [assigned, setAssigned] = useState(view.assigned);
   const [search, setSearch] = useState(view.q);
-  const [queue, setQueue] = useState('all');
+  const [queue, setQueue] = useState(
+    QUEUE_PILLS.some((q) => q.id === view.queue) ? view.queue : 'all',
+  );
   const [more, setMore] = useState(false);
-  const [range, setRange] = useState({ from: '', to: '' });
+  const [range, setRange] = useState({
+    from: /^\d{4}-\d{2}-\d{2}$/.test(view.updatedFrom) ? view.updatedFrom : '',
+    to: /^\d{4}-\d{2}-\d{2}$/.test(view.updatedTo) ? view.updatedTo : '',
+  });
   const [archived, setArchived] = useState(view.archived === '1');
   const [page, setPage] = useState(() => {
     const n = Number(view.page);
     return Number.isInteger(n) && n >= 1 && n <= 10_000 ? n : 1;
   });
+  const [pageSize, setPageSize] = useState(() =>
+    [10, 25, 50].includes(Number(view.size)) ? Number(view.size) : 10,
+  );
+  const [sort, setSort] = useState(() => ({
+    id: view.sort in SORTS ? view.sort : 'updated',
+    descending: view.desc !== '0',
+  }));
   useEffect(() => {
     writeListQuery(
       {
@@ -295,12 +340,30 @@ export function ReturnsScreen({
         q: search.trim(),
         archived: archived ? '1' : '',
         page: String(page),
+        queue,
+        sort: sort.id,
+        desc: sort.descending ? '1' : '0',
+        size: String(pageSize),
+        updatedFrom: range.from,
+        updatedTo: range.to,
       },
       RETURNS_VIEW,
     );
-  }, [tab, year, formType, clientType, assigned, status, search, archived, page]);
-  const [pageSize, setPageSize] = useState(10);
-  const [sort, setSort] = useState({ id: 'updated', descending: true });
+  }, [
+    tab,
+    year,
+    formType,
+    clientType,
+    assigned,
+    status,
+    search,
+    archived,
+    page,
+    queue,
+    range,
+    sort,
+    pageSize,
+  ]);
   const [selected, setSelected] = useState<string[]>([]);
   const [dialog, setDialog] = useState<
     'create' | 'import' | 'bulk' | 'efile' | 'mailing' | 'bulk-assign'
@@ -327,6 +390,7 @@ export function ReturnsScreen({
     ...(assigned ? { assignedUserId: assigned } : {}),
     ...(range.from ? { updatedFrom: range.from } : {}),
     ...(range.to ? { updatedTo: range.to } : {}),
+    ...(queue === 'due_soon' || queue === 'overdue' || queue === 'unassigned' ? { queue } : {}),
     ...(archived ? { archived: true } : {}),
     ...(term.length >= 2 ? { search: term } : {}),
     sort: SORTS[sort.id] ?? 'updated',
@@ -341,34 +405,8 @@ export function ReturnsScreen({
   );
   const s = summary.data;
   const [todayStr] = useState(() => today());
-  const [in14DaysStr] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 14);
-    return d.toISOString().slice(0, 10);
-  });
-  const filteredRows = useMemo(() => {
-    const items = list.data?.items ?? [];
-    if (queue === 'unassigned') {
-      return items.filter((r) => !r.preparer && !r.reviewer);
-    }
-    if (queue === 'overdue') {
-      return items.filter(
-        (r) =>
-          r.estimate?.overdue ||
-          (r.dueOn && r.dueOn < todayStr && !['ACCEPTED', 'CLOSED'].includes(r.workflowStatus)),
-      );
-    }
-    if (queue === 'due_soon') {
-      return items.filter(
-        (r) =>
-          r.dueOn &&
-          r.dueOn >= todayStr &&
-          r.dueOn <= in14DaysStr &&
-          !['ACCEPTED', 'CLOSED'].includes(r.workflowStatus),
-      );
-    }
-    return items;
-  }, [list.data?.items, queue, todayStr, in14DaysStr]);
+  // Review 3 Missing 04: the API filters the queues over every return; the pager counts them.
+  const filteredRows = list.data?.items ?? [];
 
   const filtered = !!(
     queue !== 'all' ||
@@ -441,13 +479,14 @@ export function ReturnsScreen({
       sortable: true,
       cell: (r) => (
         <span className="flex flex-col">
-          <Link
+          {/* Review 3 F03: the return keeps the way back to this list as it is now. */}
+          <OriginLink
             href={`/tax-returns/${r.id}`}
             data-testid="return-link"
             className="font-semibold text-heading hover:text-link hover:underline"
           >
             {r.client.name}
-          </Link>
+          </OriginLink>
           <span className="text-muted">
             {r.client.maskedId
               ? r.client.accountType === 'BUSINESS'
@@ -460,8 +499,25 @@ export function ReturnsScreen({
         </span>
       ),
     },
-    { id: 'type', label: 'Return Type', cell: (r) => <ReturnKind row={r} /> },
-    { id: 'year', label: 'Tax Year', sortable: true, cell: (r) => r.taxYear },
+    // Review 3 Missing 03: under 1536 px the year rides under the return type and Last Updated
+    // steps aside, so Assigned To and the row actions show without scrolling sideways.
+    {
+      id: 'type',
+      label: 'Return Type',
+      cell: (r) => (
+        <span className="flex flex-col">
+          <ReturnKind row={r} />
+          <span className="text-muted 2xl:hidden">Tax Year {r.taxYear}</span>
+        </span>
+      ),
+    },
+    {
+      id: 'year',
+      label: 'Tax Year',
+      sortable: true,
+      className: 'hidden 2xl:table-cell',
+      cell: (r) => r.taxYear,
+    },
     {
       id: 'due',
       label: 'Due Date',
@@ -474,7 +530,6 @@ export function ReturnsScreen({
       sortable: true,
       cell: (r) => <CompoundStatusPill row={r} todayDate={todayStr} />,
     },
-    { id: 'updated', label: 'Last Updated', sortable: true, cell: (r) => numericDay(r.updatedAt) },
     {
       id: 'assigned',
       label: 'Assigned To',
@@ -493,6 +548,13 @@ export function ReturnsScreen({
         ) : (
           <span className="text-muted">Unassigned</span>
         ),
+    },
+    {
+      id: 'updated',
+      label: 'Last Updated',
+      sortable: true,
+      className: 'hidden 2xl:table-cell',
+      cell: (r) => numericDay(r.updatedAt),
     },
   ];
 
@@ -650,7 +712,7 @@ export function ReturnsScreen({
         })}
       </ul>
 
-      <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_15rem]">
+      <div className="grid min-w-0 gap-4 2xl:grid-cols-[minmax(0,1fr)_15rem]">
         <section className={`${card} flex min-w-0 flex-col gap-4 p-3`} aria-label="Returns">
           <div
             className="flex flex-wrap items-center gap-2 border-b border-divider pb-3"
@@ -846,6 +908,7 @@ export function ReturnsScreen({
               }}
               selection={{ selected, onChange: setSelected }}
               rowActions={(r) => <ReturnMenu row={r} onNotice={notice} />}
+              stickyActions
               server={{
                 page,
                 total: list.data?.total ?? 0,
@@ -897,15 +960,23 @@ export function ReturnsScreen({
           )}
         </section>
 
-        <aside className="flex min-w-0 flex-col gap-4">
+        {/* Missing 03: beside the table only from 1536 px; under it, a row of cards below it. */}
+        <aside className="grid min-w-0 content-start gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-1">
           <section
             className={`${card} p-4`}
             aria-label="Tax season progress"
             data-testid="season-progress"
           >
-            <h2 className="mb-3 text-lg font-bold text-heading">
-              Tax Season Progress{year ? ` (${year})` : ' (All Years)'}
+            {/* Review 3 Missing 02: the chart is one tax year's; it says which, and says so when
+                the list beside it shows every year. */}
+            <h2 className="mb-1 text-lg font-bold text-heading">
+              Tax Season Progress (Tax Year {season})
             </h2>
+            <p className="mb-3 text-xs text-muted" data-testid="season-scope">
+              {year
+                ? `Returns for tax year ${season}, as in the list.`
+                : `Returns for tax year ${season} only. The list shows every year; choosing a status here shows that year.`}
+            </p>
             {summary.isError ? (
               <p className={quiet}>Not available right now.</p>
             ) : (
@@ -930,7 +1001,11 @@ export function ReturnsScreen({
                         <li key={st}>
                           <button
                             type="button"
-                            onClick={() => filter(setStatus)(st)}
+                            onClick={() => {
+                              // The chart's count is the season's: the list follows it to that year.
+                              setYear(String(season));
+                              filter(setStatus)(st);
+                            }}
                             className="flex w-full items-center gap-2 rounded px-1 text-left hover:bg-canvas"
                           >
                             <span
@@ -1193,9 +1268,7 @@ function MailingReportDialog({ year, onClose }: { year: string; onClose: () => v
                       <td className="px-2">
                         {x.jurisdiction === 'US' ? 'Federal' : x.jurisdiction}
                       </td>
-                      <td className="px-2">
-                        {x.paperFiledOn ? numericDay(`${x.paperFiledOn}T12:00:00Z`) : '—'}
-                      </td>
+                      <td className="px-2">{x.paperFiledOn ? numericDay(x.paperFiledOn) : '—'}</td>
                       <td className="px-2">{x.mailTrackingNumber ?? '—'}</td>
                       <td className="px-2">{PAPER_STATUS[x.status] ?? x.status}</td>
                     </tr>

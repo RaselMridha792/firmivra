@@ -48,7 +48,9 @@ export function DocumentsScreen({ clientId }: { clientId: string }) {
             <Button data-testid="request-document-open" onClick={() => setRequesting(true)}>
               Request a document
             </Button>
-            {role && roleCan(role, 'DOCUMENTS', 'VIEW') ? (
+            {/* Tax Returns Review 3 F10: Upload next to Request, for a role that may upload
+                (DOCUMENTS CREATE); a view-only role sees no Upload. */}
+            {role && roleCan(role, 'DOCUMENTS', 'CREATE') ? (
               <OriginLink
                 href={`/documents/upload?clientId=${encodeURIComponent(clientId)}`}
                 className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border border-border bg-surface px-4 py-2 text-sm font-medium text-text transition-colors hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
