@@ -2590,6 +2590,11 @@ describe('drafts (Review 2, Save as Draft)', () => {
       await call('get', '/appointment-drafts', people.staffA),
     );
     expect(mine.items.map((d) => d.id)).toContain(made.id);
+    // Payroll R3 F11: the list names each draft's client too (My drafts, the client's Overview).
+    expect(mine.items.find((d) => d.id === made.id)?.contact).toMatchObject({
+      kind: 'CLIENT',
+      id: ids.c1,
+    });
 
     // Another member, even the Owner, and another firm: none of it.
     const owners = exact(
