@@ -60,6 +60,16 @@ export function RequestList({ clientId }: { clientId: string }) {
   );
   const [missing, setMissing] = useState<string>();
   const [viewing, setViewing] = useState<FirmDocumentRequest>();
+  // Payroll Review 3 F02: a file's "For request" link (?request={id}) opens that exact request:
+  // its section scrolls into view and its details open, once the list has loaded.
+  const asked = useSearchParams().get('request');
+  const [askedClosed, setAskedClosed] = useState(false);
+  const askedRow = asked && !askedClosed ? requests.data?.find((r) => r.id === asked) : undefined;
+  const shown = viewing ?? askedRow;
+  const askedId = askedRow?.id;
+  useEffect(() => {
+    if (askedId) document.getElementById('document-requests')?.scrollIntoView({ block: 'start' });
+  }, [askedId]);
   const accept = useApiMutation((id: string) => api.documents.acceptRequest(id), {
     invalidate: ['document-requests', clientId],
   });
@@ -208,7 +218,15 @@ export function RequestList({ clientId }: { clientId: string }) {
           onClose={() => setMissing(undefined)}
         />
       ) : null}
-      {viewing ? <RequestDetails row={viewing} onClose={() => setViewing(undefined)} /> : null}
+      {shown ? (
+        <RequestDetails
+          row={shown}
+          onClose={() => {
+            setViewing(undefined);
+            setAskedClosed(true);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

@@ -210,7 +210,12 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 {w ? (
                   <>
                     {w.industry ? <span>{w.industry}</span> : null}
-                    <span>{w.employeeCount ?? '—'} Workers</span>
+                    {/* Review 3 UX04: the provider's own count, or plainly not synced (never 0). */}
+                    <span data-testid="header-workers">
+                      {w.employeeCount === null
+                        ? 'Worker count not synced yet'
+                        : `${w.employeeCount} ${w.employeeCount === 1 ? 'worker' : 'workers'} (provider count)`}
+                    </span>
                     <span>
                       {w.frequency
                         ? `${FREQUENCY_LABEL[w.frequency]} Payroll`
@@ -551,15 +556,23 @@ function Overview({
             <p className={quiet}>{note}</p>
           )}
         </Stat>
-        <Stat icon={Users} title="Total Workers" testId="stat-employees">
+        <Stat icon={Users} title="Workers" testId="stat-employees">
           {w ? (
             <>
+              {/* Review 3 UX04: who each count includes. The big number is what the payroll
+                  provider last reported; the line below is Firmivra's own worker list, which can
+                  differ until the next sync. Not synced is never shown as 0. */}
               <p className="font-display text-3xl font-bold text-heading">
-                {w.employeeCount ?? '—'}
+                {w.employeeCount ?? 'Not synced yet'}
+              </p>
+              <p className="text-xs text-muted">
+                {w.employeeCount === null
+                  ? 'The payroll provider has not reported a worker count yet.'
+                  : `Reported by the payroll provider${w.employeeCountAt ? ` on ${stamp(w.employeeCountAt)}` : ''}.`}
               </p>
               <p className="text-xs text-text">
-                {w.workers.fullTime} Full-Time · {w.workers.partTime} Part-Time ·{' '}
-                {w.workers.contractors} Contractors
+                In Firmivra's worker list: {w.workers.fullTime} Full-Time · {w.workers.partTime}{' '}
+                Part-Time · {w.workers.contractors} Contractors
               </p>
             </>
           ) : (
