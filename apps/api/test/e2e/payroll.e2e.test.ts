@@ -23,6 +23,8 @@ import {
   PayrollIssue,
   PayrollIssueList,
   PayrollLineList,
+  PayrollLocation,
+  PayrollLocationList,
   PayrollOverview,
   payrollConnectionLabel,
   PayrollReport,
@@ -1810,6 +1812,235 @@ describe('workers', () => {
   });
 });
 
+describe('Flow-N4: employer and firm modes, locations', () => {
+  let pcId = '';
+  beforeAll(async () => {
+    pcId = await pcOf(clients.workers);
+  });
+  const mkLocation = async (id: string, body: object, who: Who = people.ownerA) =>
+    exact(PayrollLocation, await call('post', `/clients/${id}/locations`, who, body), 201);
+  const listLocations = async (id: string, who: Who = people.staffA) =>
+    exact(PayrollLocationList, await call('get', `/clients/${id}/locations`, who)).items;
+
+  it("Owner and Admin add, edit and archive a legal employer's locations; Staff list them", async () => {
+    const main = await mkLocation(pcId, {
+      name: 'Main Office',
+      state: 'TX',
+      city: 'Austin',
+      assignedUserId: people.staffA.id,
+    });
+    expect(main).toMatchObject({
+      name: 'Main Office',
+      state: 'TX',
+      city: 'Austin',
+      responsible: { userId: people.staffA.id },
+      workerCount: 0,
+      archivedAt: null,
+    });
+    // A state code in lower case is stored in upper case.
+    const second = await mkLocation(pcId, { name: 'Second Site', state: 'ok' }, people.adminA);
+    expect(second).toMatchObject({ state: 'OK', city: null, responsible: null });
+
+    // One open location per name and employer (case and spaces ignored).
+    expectError(
+      await call('post', `/clients/${pcId}/locations`, people.ownerA, {
+        name: ' main office ',
+        state: 'TX',
+      }),
+      409,
+      'DUPLICATE',
+    );
+    expectError(
+      await call('post', `/clients/${pcId}/locations`, people.ownerA, {
+        name: 'Bad State',
+        state: 'Texas',
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Staff list but do not change locations.
+    expectError(
+      await call('post', `/clients/${pcId}/locations`, people.staffA, { name: 'X', state: 'TX' }),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('post', `/clients/${pcId}/locations/${main.id}/archive`, people.staffA),
+      403,
+      'FORBIDDEN',
+    );
+
+    const renamed = exact(
+      PayrollLocation,
+      await call('patch', `/clients/${pcId}/locations/${main.id}`, people.ownerA, {
+        name: 'Head Office',
+        city: null,
+      }),
+    );
+    expect(renamed).toMatchObject({ name: 'Head Office', city: null, state: 'TX' });
+
+    const archived = exact(
+      PayrollLocation,
+      await call('post', `/clients/${pcId}/locations/${second.id}/archive`, people.ownerA),
+    );
+    expect(archived.archivedAt).not.toBeNull();
+    expectError(
+      await call('post', `/clients/${pcId}/locations/${second.id}/archive`, people.ownerA),
+      409,
+      'CLIENT_STATE',
+    );
+    expectError(
+      await call('patch', `/clients/${pcId}/locations/${second.id}`, people.ownerA, {
+        name: 'Again',
+      }),
+      409,
+      'CLIENT_STATE',
+    );
+    // The archived name is free again.
+    const reopened = await mkLocation(pcId, { name: 'Second Site', state: 'OK' });
+
+    expect((await listLocations(pcId)).map((l) => [l.name, l.archivedAt === null])).toEqual([
+      ['Head Office', true],
+      ['Second Site', true],
+      ['Second Site', false],
+    ]);
+
+    // Each change is in the client's service history.
+    const history = exact(
+      PayrollChangeList,
+      await call('get', `/clients/${pcId}/changes?pageSize=100`, people.ownerA),
+    ).items.filter((c) => c.field === 'location');
+    expect(history.map((c) => [c.oldValue, c.newValue, c.reason])).toEqual(
+      expect.arrayContaining([
+        [null, 'Main Office (TX)', null],
+        [null, 'Second Site (OK)', null],
+        ['Main Office (TX)', 'Head Office (TX)', null],
+        ['Second Site (OK)', null, 'Archived'],
+      ]),
+    );
+    expect(await auditActions(main.id)).toEqual([
+      'payroll.location.added',
+      'payroll.location.updated',
+    ]);
+    expect(await auditActions(second.id)).toEqual([
+      'payroll.location.added',
+      'payroll.location.archived',
+    ]);
+    expect(reopened.archivedAt).toBeNull();
+  });
+
+  it("a worker's location is one of its own employer's open locations", async () => {
+    const [head, , closed] = await listLocations(pcId);
+    const worker = await mkWorker(pcId, { displayName: 'Located Lee', locationId: head!.id });
+    expect(worker.location).toEqual({ id: head!.id, name: 'Head Office', state: 'TX' });
+    const open = (await listLocations(pcId)).find(
+      (l) => l.name === 'Second Site' && !l.archivedAt,
+    )!;
+    const moved = exact(
+      PayrollWorker,
+      await call('patch', `/clients/${pcId}/workers/${worker.id}`, people.staffA, {
+        locationId: open.id,
+      }),
+    );
+    expect(moved).toMatchObject({
+      location: { id: open.id, name: 'Second Site', state: 'OK' },
+      lastChangeNote: 'Location updated',
+    });
+    const counts = Object.fromEntries(
+      (await listLocations(pcId)).filter((l) => !l.archivedAt).map((l) => [l.name, l.workerCount]),
+    );
+    expect(counts).toEqual({ 'Head Office': 0, 'Second Site': 1 });
+
+    // An archived location is refused; another employer's is refused (and not even listed).
+    expectError(
+      await call('patch', `/clients/${pcId}/workers/${worker.id}`, people.staffA, {
+        locationId: closed!.id,
+      }),
+      409,
+      'NOT_THIS_CLIENTS',
+    );
+    const otherPc = await pcOf(clients.unassigned);
+    const foreign = await mkLocation(otherPc, { name: 'Other Employer Site', state: 'CA' });
+    expectError(
+      await call('post', `/clients/${pcId}/workers`, people.staffA, {
+        displayName: 'Wrong Place',
+        workerType: 'FULL_TIME',
+        locationId: foreign.id,
+      }),
+      409,
+      'NOT_THIS_CLIENTS',
+    );
+    expectError(
+      await call('get', `/clients/${otherPc}/locations`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('patch', `/clients/${pcId}/locations/${foreign.id}`, people.ownerA, {
+        name: 'Stolen',
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    // The database itself never puts a worker on another employer's location.
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.payrollWorker.update({ where: { id: worker.id }, data: { locationId: foreign.id } }),
+      ),
+    ).rejects.toThrow();
+    // null clears the location.
+    expect(
+      exact(
+        PayrollWorker,
+        await call('patch', `/clients/${pcId}/workers/${worker.id}`, people.staffA, {
+          locationId: null,
+        }),
+      ).location,
+    ).toBeNull();
+  });
+
+  it('the mode is FIRM until Owner or Admin choose EMPLOYER; the list and the workspace say which', async () => {
+    const current = exact(PayrollSettings, await call('get', '/settings', people.ownerA));
+    expect(current.mode).toBe('FIRM');
+    const keep = {
+      defaultAssigneeId: current.defaultAssignee?.userId ?? null,
+      reminderDaysBefore: current.reminderDaysBefore,
+      staleAfterHours: current.staleAfterHours,
+    };
+    expect(
+      exact(
+        PayrollSettings,
+        await call('put', '/settings', people.adminA, { ...keep, mode: 'EMPLOYER' }),
+      ).mode,
+    ).toBe('EMPLOYER');
+    // Left out, the mode stays.
+    expect(exact(PayrollSettings, await call('put', '/settings', people.ownerA, keep)).mode).toBe(
+      'EMPLOYER',
+    );
+    expect(exact(PayrollOverview, await call('get', '/overview', people.staffA)).mode).toBe(
+      'EMPLOYER',
+    );
+    expect(
+      exact(PayrollClientWorkspace, await call('get', `/clients/${pcId}`, people.staffA)).mode,
+    ).toBe('EMPLOYER');
+    expectError(
+      await call('put', '/settings', people.staffA, { ...keep, mode: 'FIRM' }),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('put', '/settings', people.ownerA, { ...keep, mode: 'AGENCY' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    exact(
+      PayrollSettings,
+      await call('put', '/settings', people.ownerA, { ...keep, mode: 'FIRM' }),
+    );
+    expect(exact(PayrollOverview, await call('get', '/overview', people.staffA)).mode).toBe('FIRM');
+  });
+});
+
 describe('runs: preparing, checks, review, approval and submission', () => {
   let pcId = '';
   beforeAll(async () => {
@@ -2901,6 +3132,7 @@ describe('settings', () => {
       await call('get', '/settings', people.ownerB, undefined, ids.firmB),
     );
     expect(before).toEqual({
+      mode: 'FIRM',
       defaultAssignee: null,
       reminderDaysBefore: 3,
       submitDaysBefore: 2,

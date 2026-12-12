@@ -5,6 +5,7 @@ import {
   type PayrollClientStatus,
   PayrollClientsQuery,
   PayrollClientTab,
+  type PayrollMode,
   PayrollOverviewPeriod,
 } from '@firmivra/types';
 import {
@@ -57,6 +58,7 @@ import {
   FREQUENCY_OPTIONS,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  PAYROLL_MODES,
   PROVIDER_OPTIONS,
   Selectbox,
   card,
@@ -190,6 +192,11 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const overview = useApiQuery([...PAYROLL_KEY, 'overview', period], () =>
     api.payroll.overview({ period }),
   );
+  // Payroll Review 3 Flow-N4: employer mode names each payroll company a legal employer.
+  const employer = overview.data?.mode === 'EMPLOYER';
+  const tabs = TABS.map((t) =>
+    t.id === 'ALL' && employer ? { ...t, label: 'All Legal Employers' } : t,
+  );
   const query: PayrollClientsQuery = {
     tab,
     ...(filters.clientType ? { clientType: filters.clientType as 'BUSINESS' } : {}),
@@ -277,7 +284,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const columns: Column<PayrollClientRow>[] = [
     {
       id: 'clientName',
-      label: 'Client Name',
+      label: employer ? 'Legal Employer' : 'Client Name',
       sortable: true,
       cell: (r) => (
         <Link
@@ -425,8 +432,10 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             </span>
             <div className="min-w-0">
               <h1 className="font-display text-4xl font-bold text-heading">Payroll</h1>
-              <p className="text-base text-muted">
-                Manage client payroll, stay compliant, and keep teams paid on time.
+              <p className="text-base text-muted" data-testid="payroll-mode-line">
+                {employer
+                  ? 'Employer mode: your own payroll, by legal employer and its locations.'
+                  : 'Manage client payroll, stay compliant, and keep teams paid on time.'}
               </p>
             </div>
           </div>
@@ -471,7 +480,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
             'clients',
             UsersThree,
             'blue',
-            'Active Payroll Clients',
+            employer ? 'Active Legal Employers' : 'Active Payroll Clients',
             k?.activeClients.value,
             k?.activeClients.changePercent,
           )}
@@ -543,7 +552,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
               role="tablist"
               className="flex overflow-x-auto border-b border-divider"
             >
-              {TABS.map((t) => (
+              {tabs.map((t) => (
                 <button
                   key={t.id}
                   type="button"
@@ -709,7 +718,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                   caption={
                     tab === 'ALL' && filters.status
                       ? `${CLIENT_STATUS_LABEL[filters.status as PayrollClientStatus] ?? filters.status} clients`
-                      : (TABS.find((t) => t.id === tab)?.label ?? 'Payroll clients')
+                      : (tabs.find((t) => t.id === tab)?.label ?? 'Payroll clients')
                   }
                   dense
                   noun="clients"
@@ -735,7 +744,11 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                       onClick={() => (filtered ? clearAll() : setDialog('add'))}
                       className="inline-flex min-h-11 items-center rounded-control bg-action px-4 text-sm font-medium text-on-action"
                     >
-                      {filtered ? 'Clear Filters' : 'Add Payroll Client'}
+                      {filtered
+                        ? 'Clear Filters'
+                        : employer
+                          ? 'Add Legal Employer'
+                          : 'Add Payroll Client'}
                     </button>
                   }
                   selection={{ selected, onChange: setSelected }}
@@ -773,7 +786,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                   onClick={() => setDialog('add')}
                 >
                   <Plus aria-hidden weight="bold" className="mr-1 inline size-4" />
-                  Add Payroll Client
+                  {employer ? 'Add Legal Employer' : 'Add Payroll Client'}
                 </button>
               </p>
             </section>
@@ -856,6 +869,7 @@ function SettingsDialog({ onClose, onDone }: { onClose: () => void; onDone: () =
   return (
     <SettingsForm
       initial={{
+        mode: settings.data.mode,
         assignee: settings.data.defaultAssignee?.userId ?? '',
         days: String(settings.data.reminderDaysBefore),
         submit: String(settings.data.submitDaysBefore),
@@ -876,7 +890,7 @@ function SettingsForm({
   onClose,
   onDone,
 }: {
-  initial: { assignee: string; days: string; submit: string; hours: string };
+  initial: { mode: PayrollMode; assignee: string; days: string; submit: string; hours: string };
   members: { value: string; label: string }[];
   onClose: () => void;
   onDone: () => void;
@@ -885,6 +899,7 @@ function SettingsForm({
   const save = useApiMutation(
     () =>
       api.payroll.saveSettings({
+        mode: f.mode,
         defaultAssigneeId: f.assignee || null,
         reminderDaysBefore: Number(f.days),
         submitDaysBefore: Number(f.submit),
@@ -913,6 +928,26 @@ function SettingsForm({
       }
     >
       <div className="flex flex-col gap-3" data-testid="settings-form">
+        {/* Payroll Review 3 Flow-N4: firm mode (client companies) or employer mode (own payroll). */}
+        <fieldset className="flex flex-col gap-2" data-testid="payroll-mode">
+          <legend className="mb-1 text-sm font-medium text-heading">Payroll mode</legend>
+          {PAYROLL_MODES.map((m) => (
+            <label key={m.value} className="flex cursor-pointer items-start gap-2 text-sm">
+              <input
+                type="radio"
+                name="payroll-mode"
+                value={m.value}
+                checked={f.mode === m.value}
+                onChange={() => setF({ ...f, mode: m.value })}
+                className="mt-1"
+              />
+              <span>
+                <span className="font-medium text-heading">{m.label}</span>
+                <span className="block text-muted">{m.hint}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
         <Select
           label="Default payroll staff"
           value={f.assignee}

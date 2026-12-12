@@ -347,10 +347,15 @@ async function seedPayroll(tx: TxClient, businessId: string) {
       changedByUserId: SEED_USERS.lvpOwner.id,
     },
   });
+  // Flow-N4: one work location of this legal employer; the first worker works there.
+  const location = await tx.payrollLocation.create({
+    data: { ...link, name: 'Main Office', state: 'GA', city: 'Atlanta' },
+  });
   const worker = { ...link, source: 'import', workerType: 'FULL_TIME' as const };
   await tx.payrollWorker.create({
     data: {
       ...worker,
+      locationId: location.id,
       displayName: 'Jasmine Smith',
       payType: 'HOURLY',
       rateCents: 1800,

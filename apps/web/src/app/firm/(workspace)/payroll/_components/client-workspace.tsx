@@ -55,6 +55,7 @@ import {
   subtle,
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
+import { LocationsTab } from './locations-tab';
 import {
   ChangesTab,
   DocumentsTab,
@@ -79,6 +80,8 @@ import { scheduledPayDate } from '@firmivra/types';
 const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'employees', label: 'Employees' },
+  // Payroll Review 3 Flow-N4: the legal employer's work locations.
+  { id: 'locations', label: 'Locations' },
   { id: 'runs', label: 'Payroll Runs' },
   { id: 'filings', label: 'Tax Filings' },
   { id: 'reports', label: 'Reports' },
@@ -184,7 +187,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
             ›
           </span>
           <Link href="/payroll" className="text-link">
-            Clients
+            {w?.mode === 'EMPLOYER' ? 'Legal Employers' : 'Clients'}
           </Link>
           <span aria-hidden className="text-muted">
             ›
@@ -208,6 +211,12 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                   {w?.client.displayName ?? 'Payroll client'}
                 </h1>
                 {w ? <ClientStatusPill status={w.status} /> : null}
+                {/* Payroll Review 3 Flow-N4: in employer mode this company is a legal employer. */}
+                {w?.mode === 'EMPLOYER' ? (
+                  <span data-testid="legal-employer-badge">
+                    <Badge tone="purple">Legal Employer</Badge>
+                  </span>
+                ) : null}
               </div>
               <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-text">
                 {w ? (
@@ -386,6 +395,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
         {current === 'employees' ? (
           <EmployeesTab id={id} onAdd={setAdding} notice={notice} />
         ) : null}
+        {current === 'locations' && w ? <LocationsTab w={w} notice={notice} /> : null}
         {current === 'runs' ? <RunsTab id={id} /> : null}
         {current === 'filings' ? <FilingsTab id={id} /> : null}
         {current === 'reports' ? <ReportsTab id={id} /> : null}

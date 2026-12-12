@@ -597,84 +597,103 @@ export class PayrollRecordsService {
    * bell item and one email with a secure portal link only (no amounts, no worker names, no
    * attachment; once per report by its event key). A failed notice never undoes the publish.
    * Audited, with ids only.
+   * Flow-N4: in EMPLOYER mode the company publishes to its own team only (the members who may
+   * open this payroll): the file stays firm-only, no client portal shows it and no email is sent.
    */
   async publishReport(
     businessId: string,
     actor: PayrollActor,
     id: string,
   ): Promise<PayrollReportPublished> {
-    const { report, documentId, clientId } = await inFirm(this.database, businessId, async (tx) => {
-      const row = await tx.payrollReport.findFirst({
-        where: { AND: [{ businessId, id }, { payrollClient: reachWhere(actor) }] },
-        include: { payrollClient: { select: { clientId: true, status: true } } },
-      });
-      if (!row) throw errors.notFound();
-      if (row.status === 'PUBLISHED') throw errors.reportPublished();
-      if (row.payrollClient.status === 'ARCHIVED')
-        throw errors.clientState('This payroll client is archived');
-      const clientId = row.payrollClient.clientId;
-      const doc = row.documentId
-        ? await tx.document.findFirst({
-            where: { businessId, id: row.documentId, clientId, ...LIVE_DOCUMENT },
-            select: {
-              id: true,
-              direction: true,
-              scanStatus: true,
-              folder: { select: { scope: true } },
-            },
-          })
-        : null;
-      if (!doc) throw errors.reportNoFile('This report has no file to publish');
-      if (doc.scanStatus !== 'CLEAN')
-        throw errors.reportNoFile(
-          doc.scanStatus === 'PENDING'
-            ? 'The report file is still being checked. Try again in a minute.'
-            : 'The report file could not be checked, so it cannot be published',
-        );
-      if (doc.direction === 'INTERNAL' && doc.folder?.scope === 'FIRM')
-        throw errors.reportNoFile('Move the report file out of the firm folder before publishing');
-      const now = new Date();
-      // Once: a publish racing this one finds the report published and stops here.
-      const changed = await tx.payrollReport.updateMany({
-        where: { businessId, id, status: 'DRAFT' },
-        data: { status: 'PUBLISHED', publishedAt: now, publishedByUserId: actor.userId },
-      });
-      if (changed.count !== 1) throw errors.reportPublished();
-      const shared = doc.direction === 'INTERNAL';
-      if (shared) {
-        await tx.document.update({ where: { id: doc.id }, data: { direction: 'FIRM_TO_CLIENT' } });
+    const { report, documentId, clientId, internalOnly } = await inFirm(
+      this.database,
+      businessId,
+      async (tx) => {
+        const row = await tx.payrollReport.findFirst({
+          where: { AND: [{ businessId, id }, { payrollClient: reachWhere(actor) }] },
+          include: { payrollClient: { select: { clientId: true, status: true } } },
+        });
+        if (!row) throw errors.notFound();
+        if (row.status === 'PUBLISHED') throw errors.reportPublished();
+        if (row.payrollClient.status === 'ARCHIVED')
+          throw errors.clientState('This payroll client is archived');
+        const clientId = row.payrollClient.clientId;
+        const doc = row.documentId
+          ? await tx.document.findFirst({
+              where: { businessId, id: row.documentId, clientId, ...LIVE_DOCUMENT },
+              select: {
+                id: true,
+                direction: true,
+                scanStatus: true,
+                folder: { select: { scope: true } },
+              },
+            })
+          : null;
+        if (!doc) throw errors.reportNoFile('This report has no file to publish');
+        if (doc.scanStatus !== 'CLEAN')
+          throw errors.reportNoFile(
+            doc.scanStatus === 'PENDING'
+              ? 'The report file is still being checked. Try again in a minute.'
+              : 'The report file could not be checked, so it cannot be published',
+          );
+        const settings = await tx.payrollSettings.findUnique({
+          where: { businessId },
+          select: { mode: true },
+        });
+        const internalOnly = settings?.mode === 'EMPLOYER';
+        if (!internalOnly && doc.direction === 'INTERNAL' && doc.folder?.scope === 'FIRM')
+          throw errors.reportNoFile(
+            'Move the report file out of the firm folder before publishing',
+          );
+        const now = new Date();
+        // Once: a publish racing this one finds the report published and stops here.
+        const changed = await tx.payrollReport.updateMany({
+          where: { businessId, id, status: 'DRAFT' },
+          data: { status: 'PUBLISHED', publishedAt: now, publishedByUserId: actor.userId },
+        });
+        if (changed.count !== 1) throw errors.reportPublished();
+        const shared = !internalOnly && doc.direction === 'INTERNAL';
+        if (shared) {
+          await tx.document.update({
+            where: { id: doc.id },
+            data: { direction: 'FIRM_TO_CLIENT' },
+          });
+          await this.audit.logIn(
+            tx,
+            'document.visibility_changed',
+            { type: 'document', id: doc.id },
+            { clientId, from: 'INTERNAL', to: 'FIRM_TO_CLIENT' },
+            { businessId },
+          );
+        }
         await this.audit.logIn(
           tx,
-          'document.visibility_changed',
-          { type: 'document', id: doc.id },
-          { clientId, from: 'INTERNAL', to: 'FIRM_TO_CLIENT' },
-          { businessId },
+          'payroll.report.published',
+          { type: 'payroll_report', id },
+          {
+            payrollClientId: row.payrollClientId,
+            clientId,
+            documentId: doc.id,
+            kind: row.kind,
+            version: row.version,
+            shared,
+            ...(internalOnly ? { internalOnly: true } : {}),
+          },
         );
-      }
-      await this.audit.logIn(
-        tx,
-        'payroll.report.published',
-        { type: 'payroll_report', id },
-        {
-          payrollClientId: row.payrollClientId,
-          clientId,
+        const fresh = await tx.payrollReport.findUniqueOrThrow({ where: { id } });
+        return {
+          report: toReport(
+            fresh,
+            await memberNames(tx, businessId, peopleOf([fresh])),
+            await fileNames(tx, businessId, [doc.id]),
+          ),
           documentId: doc.id,
-          kind: row.kind,
-          version: row.version,
-          shared,
-        },
-      );
-      const fresh = await tx.payrollReport.findUniqueOrThrow({ where: { id } });
-      return {
-        report: toReport(
-          fresh,
-          await memberNames(tx, businessId, peopleOf([fresh])),
-          await fileNames(tx, businessId, [doc.id]),
-        ),
-        documentId: doc.id,
-        clientId,
-      };
-    }).catch(mapPayrollDbError);
+          clientId,
+          internalOnly,
+        };
+      },
+    ).catch(mapPayrollDbError);
+    if (internalOnly) return { report, emailed: false, internalOnly: true };
     const emailed = await this.tellClient(businessId, actor, id, documentId, clientId);
     return { report, emailed };
   }

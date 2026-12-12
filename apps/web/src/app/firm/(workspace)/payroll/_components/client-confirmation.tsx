@@ -2,6 +2,7 @@
 
 import type { PayrollPeriodConfirmation } from '@firmivra/types';
 import { CalendarCheck } from '@phosphor-icons/react';
+import { useState } from 'react';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { usePayrollApi } from './payroll-api';
@@ -21,30 +22,105 @@ const STATE: Record<PayrollPeriodConfirmation['status'], { label: string; tone: 
  */
 export function ClientConfirmation({
   runId,
+  payrollClientId,
   notice,
 }: {
   runId: string;
+  payrollClientId: string;
   notice: (text: string, tone: 'success' | 'error') => void;
 }) {
   const payroll = usePayrollApi();
   const key = [...PAYROLL_KEY, 'run', runId, 'confirmation'];
   const q = useApiQuery(key, () => payroll.confirmation(runId));
   const ask = useApiMutation(() => payroll.requestConfirmation(runId), { invalidate: key });
+  // Flow-N4 with N3: in Employer mode an authorized internal contact answers here.
+  const ws = useApiQuery([...PAYROLL_KEY, 'client', payrollClientId], () =>
+    payroll.getClient(payrollClientId),
+  );
+  const employer = ws.data?.mode === 'EMPLOYER';
+  const internal = useApiMutation(
+    (body: { answer: 'NO_CHANGES' } | { answer: 'CHANGES_SUBMITTED'; note: string }) =>
+      payroll.answerConfirmationInternally(runId, body),
+    { invalidate: key },
+  );
+  const [writing, setWriting] = useState(false);
+  const [note, setNote] = useState('');
+  const answer = (body: { answer: 'NO_CHANGES' } | { answer: 'CHANGES_SUBMITTED'; note: string }) =>
+    internal.mutate(body, {
+      onSuccess: () => {
+        setWriting(false);
+        notice('Pay period confirmed by your team.', 'success');
+      },
+      onError: (e) => notice(errorMessage(e, PAYROLL_ERRORS), 'error'),
+    });
   const c = q.data;
+  const title = employer ? 'Pay-Period Confirmation (internal)' : 'Client Pay-Period Confirmation';
   return (
-    <section
-      className={card}
-      aria-label="Client Pay-Period Confirmation"
-      data-testid="client-confirmation"
-    >
-      <CardHead icon={CalendarCheck} title="Client Pay-Period Confirmation" />
+    <section className={card} aria-label={title} data-testid="client-confirmation">
+      <CardHead icon={CalendarCheck} title={title} />
+      {employer && (!c || c.status === 'AWAITING') && !q.isPending ? (
+        <div className="mb-3 flex flex-col gap-2" data-testid="internal-confirmation">
+          <p className="text-sm text-text">
+            Employer mode: your company runs this payroll, so an authorized member of your team
+            confirms the pay period here. It approves no timesheet and submits no payroll.
+          </p>
+          {writing ? (
+            <div className="flex flex-col gap-2">
+              <label className="text-sm text-heading" htmlFor="internal-changes">
+                What changed this pay period
+              </label>
+              <textarea
+                id="internal-changes"
+                className="min-h-20 rounded-lg border border-divider bg-canvas p-2 text-sm"
+                maxLength={2000}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={outlined}
+                  disabled={internal.isPending || !note.trim()}
+                  onClick={() => answer({ answer: 'CHANGES_SUBMITTED', note: note.trim() })}
+                >
+                  Send Changes
+                </button>
+                <button type="button" className={outlined} onClick={() => setWriting(false)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={outlined}
+                data-testid="internal-no-changes"
+                disabled={internal.isPending}
+                onClick={() => answer({ answer: 'NO_CHANGES' })}
+              >
+                No Changes
+              </button>
+              <button
+                type="button"
+                className={outlined}
+                data-testid="internal-submit-changes"
+                disabled={internal.isPending}
+                onClick={() => setWriting(true)}
+              >
+                Submit Changes
+              </button>
+            </div>
+          )}
+        </div>
+      ) : null}
       {q.isPending ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : q.isError ? (
         <p className="text-sm text-danger" role="alert">
           {errorMessage(q.error, PAYROLL_ERRORS)}
         </p>
-      ) : !c ? (
+      ) : !c && employer ? null : !c ? (
         <div className="flex flex-col gap-2">
           <p className="text-sm text-text">
             Not asked yet. The client answers No Changes or Submit Changes for this pay period in

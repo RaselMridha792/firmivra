@@ -4,6 +4,7 @@ import {
   AddPayrollReportRequest,
   CompletePayrollRunRequest,
   CreatePayrollRunRequest,
+  CreatePayrollLocationRequest,
   CreatePayrollWorkerRequest,
   LogPayrollActivityRequest,
   PayrollActivity,
@@ -23,6 +24,9 @@ import {
   PayrollLineList,
   PayrollLinesQuery,
   PayrollListQuery,
+  PayrollLocation,
+  PayrollLocationId,
+  PayrollLocationList,
   PayrollOverview,
   PayrollOverviewQuery,
   PayrollPlanRequest,
@@ -52,6 +56,7 @@ import {
   SavePayrollYearEndRequest,
   SubmitPayrollRunRequest,
   UpdatePayrollClientRequest,
+  UpdatePayrollLocationRequest,
   UpdatePayrollRunRequest,
   UpdatePayrollWorkerRequest,
   PayrollIssue,
@@ -193,6 +198,32 @@ export function createPayrollClient(request: ApiRequest, download?: ApiDownload)
         method: 'PATCH',
         body: parseInput(UpdatePayrollWorkerRequest, body),
       }),
+
+    // Locations (Flow-N4): every role that reaches the client lists them; Owner and Admin change them.
+    locations: async (id: string): Promise<PayrollLocationList> =>
+      request(PayrollLocationList, `${client(id)}/locations`),
+    addLocation: async (id: string, body: CreatePayrollLocationRequest): Promise<PayrollLocation> =>
+      request(
+        PayrollLocation,
+        `${client(id)}/locations`,
+        post(parseInput(CreatePayrollLocationRequest, body)),
+      ),
+    updateLocation: async (
+      id: string,
+      locationId: string,
+      body: UpdatePayrollLocationRequest,
+    ): Promise<PayrollLocation> =>
+      request(
+        PayrollLocation,
+        `${client(id)}/locations/${parseInput(PayrollLocationId, locationId)}`,
+        { method: 'PATCH', body: parseInput(UpdatePayrollLocationRequest, body) },
+      ),
+    archiveLocation: async (id: string, locationId: string): Promise<PayrollLocation> =>
+      request(
+        PayrollLocation,
+        `${client(id)}/locations/${parseInput(PayrollLocationId, locationId)}/archive`,
+        post({}),
+      ),
 
     // Runs
     runs: async (query: PayrollRunsQuery = {}): Promise<PayrollRunPage> =>

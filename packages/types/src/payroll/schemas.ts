@@ -8,6 +8,7 @@ import {
   PayrollFrequency,
   PayrollIssueSeverity,
   PayrollLineStatus,
+  PayrollMode,
   PayrollPayType,
   PayrollPaymentStatus,
   PayrollReportKind,
@@ -37,6 +38,7 @@ export {
   PayrollFrequency,
   PayrollIssueSeverity,
   PayrollLineStatus,
+  PayrollMode,
   PayrollPayType,
   PayrollPaymentStatus,
   PayrollReportKind,
@@ -55,6 +57,7 @@ const Int = z.number().int();
 export const PayrollClientId = z.uuid();
 export const PayrollRunId = z.uuid();
 export const PayrollWorkerId = z.uuid();
+export const PayrollLocationId = z.uuid();
 export const PayrollIssueId = z.uuid();
 
 export const PayrollOk = z.object({ ok: z.literal(true) });
@@ -136,6 +139,8 @@ export const PayrollKpi = z.object({
 export type PayrollKpi = z.infer<typeof PayrollKpi>;
 
 export const PayrollOverview = z.object({
+  /** Flow-N4: FIRM (client companies) or EMPLOYER (the company's own payroll across locations). */
+  mode: PayrollMode.default('FIRM'),
   period: z.object({ key: PayrollOverviewPeriod, from: CalendarDate, to: CalendarDate }),
   kpis: z.object({
     /** Payroll clients that are not on hold or archived. */
@@ -355,6 +360,8 @@ export type PayrollRunRow = z.infer<typeof PayrollRunRow>;
 /** GET /business/payroll/clients/{id}: the Client Payroll Workspace header and Overview tab. */
 export const PayrollClientWorkspace = z.object({
   id: z.uuid(),
+  /** Flow-N4: in EMPLOYER mode this payroll client is a legal employer of the company. */
+  mode: PayrollMode.default('FIRM'),
   client: PayrollClientRef,
   engagementId: z.uuid(),
   /** The engagement's package, i.e. the payroll plan. */
@@ -555,6 +562,11 @@ export const PayrollWorker = z.object({
   jobTitle: z.string().nullable(),
   startedOn: CalendarDate.nullable(),
   directDepositReady: z.boolean().nullable(),
+  /** Flow-N4: where the worker works, always one of this employer's locations. */
+  location: z
+    .object({ id: z.uuid(), name: z.string(), state: z.string() })
+    .nullable()
+    .default(null),
   source: z.enum(['provider', 'import', 'manual']),
   lastChangeAt: DateTime.nullable(),
   lastChangeNote: z.string().nullable(),
@@ -578,6 +590,8 @@ const workerFields = {
   jobTitle: clearable(text(100)),
   startedOn: CalendarDate.nullable(),
   directDepositReady: z.boolean().nullable(),
+  /** Flow-N4: one of this employer's open locations (409 NOT_THIS_CLIENTS otherwise); null clears. */
+  locationId: z.uuid().nullable(),
 };
 
 /** A rate needs a pay type (409-free: 400 VALIDATION_FAILED). Added by hand: source "manual". */
@@ -589,6 +603,7 @@ export const CreatePayrollWorkerRequest = z
     rateCents: workerFields.rateCents.optional(),
     startedOn: workerFields.startedOn.optional(),
     directDepositReady: workerFields.directDepositReady.optional(),
+    locationId: workerFields.locationId.optional(),
     changeNote: text(300).optional(),
   })
   .refine((o) => o.rateCents == null || o.payType != null, {
@@ -609,10 +624,60 @@ export const UpdatePayrollWorkerRequest = z
     jobTitle: workerFields.jobTitle,
     startedOn: workerFields.startedOn.optional(),
     directDepositReady: workerFields.directDepositReady.optional(),
+    locationId: workerFields.locationId.optional(),
     changeNote: text(300).optional(),
   })
   .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
 export type UpdatePayrollWorkerRequest = z.input<typeof UpdatePayrollWorkerRequest>;
+
+// ---------- Locations (Flow-N4) ----------
+
+/** Two-letter US state or territory code. */
+export const PayrollStateCode = z
+  .string()
+  .trim()
+  .transform((v) => v.toUpperCase())
+  .pipe(z.string().regex(/^[A-Z]{2}$/, 'Use a two-letter state code'));
+
+/**
+ * A work location of one legal employer (the payroll client). It belongs to that employer and its
+ * provider account; it is never an employer of its own. Archived, never deleted.
+ */
+export const PayrollLocation = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  state: z.string(),
+  city: z.string().nullable(),
+  responsible: MemberRef.nullable(),
+  /** Active workers at this location. */
+  workerCount: Int,
+  archivedAt: DateTime.nullable(),
+  createdAt: DateTime,
+});
+export type PayrollLocation = z.infer<typeof PayrollLocation>;
+
+export const PayrollLocationList = z.object({ items: z.array(PayrollLocation).max(200) });
+export type PayrollLocationList = z.infer<typeof PayrollLocationList>;
+
+/** MGR. One open location per name and employer (409 DUPLICATE). */
+export const CreatePayrollLocationRequest = z.strictObject({
+  name: text(120),
+  state: PayrollStateCode,
+  city: text(120).optional(),
+  assignedUserId: z.uuid().optional(),
+});
+export type CreatePayrollLocationRequest = z.input<typeof CreatePayrollLocationRequest>;
+
+/** MGR. Send only what changes; null clears city or responsible. */
+export const UpdatePayrollLocationRequest = z
+  .strictObject({
+    name: text(120).optional(),
+    state: PayrollStateCode.optional(),
+    city: clearable(text(120)),
+    assignedUserId: z.uuid().nullable().optional(),
+  })
+  .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
+export type UpdatePayrollLocationRequest = z.input<typeof UpdatePayrollLocationRequest>;
 
 // ---------- Runs ----------
 
@@ -924,6 +989,12 @@ export type PayrollReport = z.infer<typeof PayrollReport>;
 export const PayrollReportPublished = z.object({
   report: PayrollReport,
   emailed: z.boolean(),
+  /**
+   * Flow-N4 with N8: in EMPLOYER mode a published report stays with the company's own team
+   * (authorized internal recipients: whoever may open this payroll); its file is not shared to a
+   * client portal and no client email is sent.
+   */
+  internalOnly: z.boolean().optional(),
 });
 export type PayrollReportPublished = z.infer<typeof PayrollReportPublished>;
 
@@ -998,6 +1069,11 @@ export type SavePayrollYearEndRequest = z.input<typeof SavePayrollYearEndRequest
 
 /** GET / PUT /business/payroll/settings (MGR). The defaults show until the firm saves its own. */
 export const PayrollSettings = z.object({
+  /**
+   * Flow-N4: FIRM runs payroll for separate client companies (the default). EMPLOYER runs the
+   * company's own payroll across its locations: each payroll client is a legal employer.
+   */
+  mode: PayrollMode,
   defaultAssignee: MemberRef.nullable(),
   reminderDaysBefore: z.number().int(),
   /** Flow-N1: runs go to the provider this many days before the pay date (the firm's cutoff). */
@@ -1013,6 +1089,8 @@ export const SavePayrollSettingsRequest = z.strictObject({
   staleAfterHours: z.number().int().min(1).max(720),
   /** Left out: unchanged. */
   submitDaysBefore: z.number().int().min(0).max(14).optional(),
+  /** Flow-N4. Left out: unchanged. */
+  mode: PayrollMode.optional(),
 });
 export type SavePayrollSettingsRequest = z.input<typeof SavePayrollSettingsRequest>;
 

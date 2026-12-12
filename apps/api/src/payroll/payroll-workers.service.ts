@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { Database, Prisma } from '@firmivra/db';
+import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   CreatePayrollWorkerRequest,
   PayrollWorker,
@@ -44,8 +44,28 @@ function changeNote(body: z.output<typeof UpdatePayrollWorkerRequest>): string {
     body.department !== undefined || body.jobTitle !== undefined ? 'Job details updated' : null,
     body.directDepositReady !== undefined ? 'Direct deposit readiness updated' : null,
     body.startedOn !== undefined ? 'Start date updated' : null,
+    body.locationId !== undefined ? 'Location updated' : null,
   ].filter((p): p is string => p !== null);
   return parts.join('. ').slice(0, 300) || 'Worker updated';
+}
+
+/**
+ * Flow-N4: a worker's location is one of this employer's open locations (409 NOT_THIS_CLIENTS
+ * otherwise). The database refuses another employer's location too; this also refuses an archived
+ * one and answers in the contract's words.
+ */
+async function checkLocation(
+  tx: TxClient,
+  businessId: string,
+  payrollClientId: string,
+  locationId: string | null | undefined,
+): Promise<void> {
+  if (!locationId) return;
+  const found = await tx.payrollLocation.findFirst({
+    where: { businessId, payrollClientId, id: locationId, archivedAt: null },
+    select: { id: true },
+  });
+  if (!found) throw errors.notThisClients('location');
 }
 
 /**
@@ -116,6 +136,7 @@ export class PayrollWorkersService {
     return inFirm(this.database, businessId, async (tx) => {
       const pc = await findPayrollClient(tx, businessId, actor, id);
       if (pc.status === 'ARCHIVED') throw errors.clientState('This payroll client is archived');
+      await checkLocation(tx, businessId, id, body.locationId);
       const row = await tx.payrollWorker.create({
         data: {
           businessId,
@@ -129,6 +150,7 @@ export class PayrollWorkersService {
           jobTitle: body.jobTitle ?? null,
           startedOn: body.startedOn ? toDay(body.startedOn) : null,
           directDepositReady: body.directDepositReady ?? null,
+          locationId: body.locationId ?? null,
           source: 'manual',
           lastChangeAt: new Date(),
           lastChangeNote: body.changeNote ?? 'Worker added',
@@ -160,9 +182,12 @@ export class PayrollWorkersService {
       const pc = await findPayrollClient(tx, businessId, actor, id);
       const current = await tx.payrollWorker.findFirst({
         where: { businessId, id: workerId, payrollClientId: id },
-        select: { payType: true, rateCents: true },
+        select: { payType: true, rateCents: true, locationId: true },
       });
       if (!current) throw errors.notFound();
+      if (body.locationId !== undefined && body.locationId !== current.locationId) {
+        await checkLocation(tx, businessId, id, body.locationId);
+      }
       const payType = body.payType === undefined ? current.payType : body.payType;
       const rate = body.rateCents === undefined ? current.rateCents : body.rateCents;
       if (rate !== null && payType === null) {

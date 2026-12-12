@@ -22,6 +22,7 @@ const Mine = z.strictObject(MyPayrollConfirmation.shape);
 const MyList = z.strictObject({ items: z.array(Mine) });
 const FirmOne = z.strictObject({
   confirmation: z.strictObject(PayrollPeriodConfirmation.shape).nullable(),
+  mode: z.enum(['FIRM', 'EMPLOYER']).optional(),
 });
 
 const fx = inject('fixtures');
@@ -375,5 +376,47 @@ describe('Flow-N3: the client confirms each pay period', () => {
     expect(audit).toHaveLength(1);
     expect(JSON.stringify(audit[0]!.metadata)).not.toContain('Fake: Ana');
     expect(audit[0]!.metadata).toMatchObject({ answer: 'CHANGES_SUBMITTED' });
+  });
+  it('Employer mode: the team answers on the run, final; Firm mode refuses that', async () => {
+    const answer = (runId: string, body: object, who: Who = ownerA) =>
+      tokenFor(who.email).then((t) =>
+        request(app.getHttpServer())
+          .post(`/api/v1/business/payroll/runs/${runId}/confirmation/answer`)
+          .set('x-business-id', firms.a.id)
+          .set('x-forwarded-for', viewer())
+          .set('authorization', `Bearer ${t}`)
+          .send(body),
+      );
+    // Firm mode (the default): only the client answers.
+    expectError(await answer(runs.c2, { answer: 'NO_CHANGES' }), 409, 'NOT_EMPLOYER_MODE');
+    expect(FirmOne.parse(ok(await firm('get', runs.c2))).mode).toBe('FIRM');
+    await inFirm('a', (tx) =>
+      tx.payrollSettings.upsert({
+        where: { businessId: firms.a.id },
+        create: { businessId: firms.a.id, mode: 'EMPLOYER' },
+        update: { mode: 'EMPLOYER' },
+      }),
+    );
+    try {
+      expect(FirmOne.parse(ok(await firm('get', runs.c2))).mode).toBe('EMPLOYER');
+      const done = FirmOne.parse(
+        ok(await answer(runs.c2, { answer: 'CHANGES_SUBMITTED', note: `Fake: new hire ${run}` })),
+      ).confirmation!;
+      expect(done).toMatchObject({
+        status: 'CHANGES_SUBMITTED',
+        changesNote: `Fake: new hire ${run}`,
+        respondedByName: 'Fake N3 ownerA (internal)',
+        requestedBy: { userId: ownerA.id },
+      });
+      expect(done.respondedAt).not.toBeNull();
+      // Final.
+      expectError(await answer(runs.c2, { answer: 'NO_CHANGES' }), 409, 'ALREADY_ANSWERED');
+      // A completed run has nothing left to confirm.
+      expectError(await answer(runs.done, { answer: 'NO_CHANGES' }), 409, 'RUN_STATE');
+    } finally {
+      await inFirm('a', (tx) =>
+        tx.payrollSettings.update({ where: { businessId: firms.a.id }, data: { mode: 'FIRM' } }),
+      );
+    }
   });
 });
