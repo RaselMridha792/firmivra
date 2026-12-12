@@ -440,6 +440,16 @@ async function seedPayroll(tx: TxClient, businessId: string) {
       message: 'Two workers have overtime hours. Review for accuracy.',
     },
   });
+  // Payroll R3 Flow-N3: the firm asked the client to confirm the current pay period from the
+  // portal; the client has not answered yet.
+  await tx.payrollPeriodConfirmation.create({
+    data: {
+      ...link,
+      runId: current.id,
+      requestedByUserId: SEED_USERS.lvpOwner.id,
+      requestedAt: new Date('2026-09-13T15:00:00Z'),
+    },
+  });
   await tx.payrollFiling.create({
     data: {
       ...link,
