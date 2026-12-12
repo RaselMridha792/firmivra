@@ -47,6 +47,18 @@ export const errors = {
       'PLAN_REMOVE_EXPLICIT',
       'The client has a plan: choose a plan, or use Remove Plan to clear it',
     ),
+  /** Flow-N8: Generate Payroll Report needs a completed, provider-confirmed run. */
+  runNotConfirmed: () =>
+    conflict(
+      'RUN_NOT_CONFIRMED',
+      'Generate the payroll report once the run is completed and confirmed by the provider',
+    ),
+  /** Flow-N8: a report is published to the client once. */
+  reportPublished: () =>
+    conflict('REPORT_PUBLISHED', 'This report is already published to the client'),
+  reportNoFile: (message: string) => conflict('REPORT_NO_FILE', message),
+  reportNoRun: () =>
+    conflict('REPORT_NO_RUN', 'This report is not of a payroll run, so it has no lines to export'),
   /** A request that passed the contract but cannot be stored. */
   invalid: (path: string, message: string) =>
     new BadRequestException({
@@ -92,6 +104,8 @@ export function mapPayrollDbError(error: unknown): never {
       throw errors.notThisClients('run');
     case 'PAYROLL_REPORT_DOCUMENT':
       throw errors.notThisClients('document');
+    case 'PAYROLL_REPORT_STATUS':
+      throw errors.reportPublished();
     case 'PAYROLL_CONNECTION':
       throw errors.providerNotConnected();
     default:

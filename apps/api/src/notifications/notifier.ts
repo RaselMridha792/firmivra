@@ -501,6 +501,8 @@ const EMAIL_EVENTS = new Set<NotificationEvent>([
   // BK-CP2: a Bookkeeping report published (the sender passes `email: false` when its Report
   // Delivery is the portal only).
   'report.published',
+  // Payroll Review 3 Flow-N8: a payroll report published to the portal (a secure link only).
+  'payroll-report.published',
   'appointment.booked',
   'appointment.changed',
   'appointment.reminder',
@@ -1357,42 +1359,44 @@ export class Notifier {
                   ? { name: recipient.name, title: str('title'), dueOn: str('dueOn') || null, link }
                   : template === 'report.published'
                     ? { name: recipient.name, title: str('title') || 'your service', link }
-                    : template === 'announcement.published'
-                      ? { name: recipient.name, title: str('title'), link }
-                      : template === 'intake.sent' || template === 'intake.reminder'
-                        ? {
-                            name: recipient.name,
-                            link,
-                            ...(await this.database.withScope(
-                              { kind: 'business', businessId },
-                              (tx) => intakeWords(tx, businessId, target.id),
-                            )),
-                          }
-                        : template === 'invoice.sent' ||
-                            template === 'payment.received' ||
-                            template === 'payment.failed'
-                          ? { name: recipient.name, invoiceNumber: str('number'), link }
-                          : template === 'invoice.reminder' || template === 'invoice.overdue'
-                            ? {
-                                name: recipient.name,
-                                invoiceNumber: str('number'),
-                                dueOn: str('dueOn'),
-                                link,
-                              }
-                            : {
-                                name: recipient.name,
-                                title: str('title'),
-                                startsAt: new Date(str('startsAt')),
-                                timeZone: str('timeZone'),
-                                link,
-                                // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
-                                ...(await this.database.withScope(
-                                  { kind: 'business', businessId },
-                                  (tx) => noticeWords(tx, businessId, target.id, template),
-                                )),
-                                // A1: only the appointment's own client confirms it.
-                                ...(recipient.attendee ? { confirmAsk: false } : {}),
-                              };
+                    : template === 'payroll-report.published'
+                      ? { name: recipient.name, link }
+                      : template === 'announcement.published'
+                        ? { name: recipient.name, title: str('title'), link }
+                        : template === 'intake.sent' || template === 'intake.reminder'
+                          ? {
+                              name: recipient.name,
+                              link,
+                              ...(await this.database.withScope(
+                                { kind: 'business', businessId },
+                                (tx) => intakeWords(tx, businessId, target.id),
+                              )),
+                            }
+                          : template === 'invoice.sent' ||
+                              template === 'payment.received' ||
+                              template === 'payment.failed'
+                            ? { name: recipient.name, invoiceNumber: str('number'), link }
+                            : template === 'invoice.reminder' || template === 'invoice.overdue'
+                              ? {
+                                  name: recipient.name,
+                                  invoiceNumber: str('number'),
+                                  dueOn: str('dueOn'),
+                                  link,
+                                }
+                              : {
+                                  name: recipient.name,
+                                  title: str('title'),
+                                  startsAt: new Date(str('startsAt')),
+                                  timeZone: str('timeZone'),
+                                  link,
+                                  // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
+                                  ...(await this.database.withScope(
+                                    { kind: 'business', businessId },
+                                    (tx) => noticeWords(tx, businessId, target.id, template),
+                                  )),
+                                  // A1: only the appointment's own client confirms it.
+                                  ...(recipient.attendee ? { confirmAsk: false } : {}),
+                                };
       const sent = await this.sender.send({
         template,
         to: recipient.email!,

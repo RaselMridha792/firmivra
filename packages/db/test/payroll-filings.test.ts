@@ -86,6 +86,26 @@ describe('reports', () => {
   });
 });
 
+describe('report status (Payroll Review 3 Flow-N8)', () => {
+  it('starts as a draft and is published once, with who and when; nothing else changes', async () => {
+    const who = { publishedAt: new Date(), publishedByUserId: A.client };
+    expect(await outcome(report({ kind: 'OTHER', status: 'PUBLISHED', ...who }))).toMatch(
+      /PAYROLL_REPORT_STATUS/,
+    );
+    // A generated report says who generated it and when, and has its file.
+    expect(await outcome(report({ kind: 'OTHER', source: 'generated' }))).toMatch(/reports_values/);
+    const draft = await report({ kind: 'OTHER' });
+    const set = (data: object) =>
+      as(A).payrollReport.update({ where: { id: draft.id }, data: data as never });
+    expect(await outcome(set({ status: 'PUBLISHED' }))).toMatch(/reports_values/);
+    expect(await outcome(set({ status: 'PUBLISHED', ...who }))).toBe('ok');
+    expect(
+      await outcome(set({ status: 'DRAFT', publishedAt: null, publishedByUserId: null })),
+    ).toMatch(/PAYROLL_REPORT_STATUS/);
+    expect(await outcome(set({ documentId: null }))).toMatch(/permission denied/);
+  });
+});
+
 describe('year-end', () => {
   it('is one per client and year, with the facts its status needs', async () => {
     expect(await outcome(yearEnd())).toMatch(/Unique/i);
