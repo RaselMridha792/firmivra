@@ -34,7 +34,10 @@ const outbox: NotifyMessage[] = [];
 const person = (key: string) => ({ id: randomUUID(), email: `r55is-${key}-${run}@r55.test` });
 const people = { ownerA: person('owner-a'), staffA: person('staff-a'), ownerB: person('owner-b') };
 const firms = {} as Record<'a' | 'b', { id: string; slug: string }>;
-const ids = {} as Record<'service' | 'shared' | 'draft' | 'fresh' | 'live', string>;
+const ids = {} as Record<
+  'service' | 'shared' | 'draft' | 'fresh' | 'live' | 'untitledDraft' | 'untitledLive',
+  string
+>;
 let app: INestApplication;
 let portalOrigin = '';
 let portalBase = '';
@@ -181,6 +184,9 @@ beforeAll(async () => {
     ids.shared = await template('PUBLISHED', 'Quarterly Check-In (shared)');
     ids.draft = await template('DRAFT', 'Quarterly Draft');
     ids.fresh = await template('DRAFT', 'Quarterly First Publish');
+    // R03: a form still named by the builder's placeholder, as a draft and as published earlier.
+    ids.untitledDraft = await template('DRAFT', 'Untitled Intake Form');
+    ids.untitledLive = await template('PUBLISHED', 'Untitled Intake Form');
   });
   await asOwner({ kind: 'business', businessId: firms.b.id }, (tx) =>
     tx.membership.create({
@@ -299,6 +305,44 @@ describe('Share & Publish (firm)', () => {
       portalPublished: false,
       link: null,
     });
+  });
+});
+
+describe('R03: no "Untitled Intake Form" reaches a client', () => {
+  it('refuses to publish a form still named by the placeholder; nothing changes', async () => {
+    expectError(
+      await firmCall('post', `/${ids.untitledDraft}/publish`, people.ownerA),
+      409,
+      'FORM_UNTITLED',
+    );
+    const forms = await inFirmA((tx) =>
+      tx.intakeForm.findMany({
+        where: { templateId: ids.untitledDraft },
+        select: { status: true },
+      }),
+    );
+    expect(forms).toEqual([{ status: 'DRAFT' }]);
+  });
+
+  it('an older published one is not put in the portal or shared until it is renamed; off still works', async () => {
+    for (const body of [
+      { sharing: false, portalPublished: true },
+      { sharing: true, portalPublished: false },
+    ]) {
+      expectError(
+        await firmCall('put', `/${ids.untitledLive}/share`, people.ownerA, body),
+        409,
+        'FORM_UNTITLED',
+      );
+    }
+    expect(
+      share(
+        await firmCall('put', `/${ids.untitledLive}/share`, people.ownerA, {
+          sharing: false,
+          portalPublished: false,
+        }),
+      ),
+    ).toMatchObject({ sharing: false, portalPublished: false });
   });
 });
 

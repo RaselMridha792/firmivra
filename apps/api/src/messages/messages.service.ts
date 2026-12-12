@@ -725,6 +725,9 @@ export class MessagesService {
    * see (shared, or their uploads; never internal, trashed or archived), within the firm's
    * Messages Settings. A file still being scanned may go (the client opens it once it passes, as
    * in My Documents); a blocked one may not. Another client's or firm's document is 404.
+   * R11: a client login attaches only what My Documents shows it (`client`): the firm's shared
+   * files and the household's uploads for PRIMARY and SPOUSE, an AUTHORIZED login its own uploads;
+   * anything else is 404, as if it were not there.
    */
   private async attach(
     tx: TxClient,
@@ -732,6 +735,7 @@ export class MessagesService {
     clientId: string | null,
     messageId: string,
     documentIds: readonly string[],
+    client?: { userId: string; household: boolean },
   ): Promise<string[]> {
     if (documentIds.length === 0) return [];
     // A lead's thread has no documents to open.
@@ -744,7 +748,14 @@ export class MessagesService {
     const [docs, settings] = await Promise.all([
       tx.document.findMany({
         where: { businessId, clientId, id: { in: ids }, trashedAt: null, archivedAt: null },
-        select: { id: true, direction: true, fileName: true, sizeBytes: true, scanStatus: true },
+        select: {
+          id: true,
+          direction: true,
+          fileName: true,
+          sizeBytes: true,
+          scanStatus: true,
+          uploadedByUserId: true,
+        },
       }),
       tx.messageSettings.findUnique({
         where: { businessId },
@@ -758,6 +769,14 @@ export class MessagesService {
     for (const id of ids) {
       const d = byId.get(id);
       if (!d) throw notFound();
+      if (
+        client &&
+        !(d.direction === 'FIRM_TO_CLIENT'
+          ? client.household
+          : d.direction === 'CLIENT_TO_FIRM' &&
+            (client.household || d.uploadedByUserId === client.userId))
+      )
+        throw notFound();
       if (d.direction === 'INTERNAL')
         throw conflict(
           'ATTACHMENT_NOT_SHARED',
@@ -1104,16 +1123,14 @@ export class MessagesService {
   ): Promise<MyMessageThreadList> {
     const { clientId, result } = await this.inFirm(businessId, async (tx) => {
       const me = await this.me(tx, businessId, clientAccountId);
-      const logins = await tx.clientAccount.findMany({
-        where: { businessId, clientId: me.clientId },
-        select: { userId: true },
-      });
-      const clientSide = logins.map((l) => l.userId);
+      // Client Portal Review 3 R11 (lead, Dec 11): by who sent any message in the thread, not who
+      // started it, so a thread can be in both: "Messages I Sent" has one from this login, and
+      // "Messages from {firm}" one from the firm.
       const filter: Prisma.MessageThreadWhereInput =
         q.filter === 'sent'
-          ? { createdByUserId: me.userId }
+          ? { messages: { some: { senderUserId: me.userId, direction: 'CLIENT_TO_FIRM' } } }
           : q.filter === 'from-firm'
-            ? { OR: [{ createdByUserId: null }, { createdByUserId: { notIn: clientSide } }] }
+            ? { messages: { some: { direction: 'FIRM_TO_CLIENT' } } }
             : {};
       const rows = await tx.messageThread.findMany({
         where: {
@@ -1189,6 +1206,15 @@ export class MessagesService {
         },
         select: { id: true },
       });
+      // R11: the client's secure files, by the same rules as the firm's (their own documents).
+      const attached = await this.attach(
+        tx,
+        businessId,
+        me.clientId,
+        message.id,
+        body.documentIds ?? [],
+        { userId: me.userId, household: me.household },
+      );
       await this.audit.logIn(
         tx,
         'message_thread.created',
@@ -1196,6 +1222,7 @@ export class MessagesService {
         {
           clientId: me.clientId,
           messageId: message.id,
+          ...(attached.length ? { documentIds: attached } : {}),
         },
       );
       return {
@@ -1218,6 +1245,7 @@ export class MessagesService {
     clientAccountId: string,
     id: string,
     body: string,
+    documentIds: readonly string[] = [],
   ): Promise<MyMessage> {
     let sent: { message: MyMessage; userId: string; threadId: string; email: boolean };
     try {
@@ -1227,7 +1255,7 @@ export class MessagesService {
         const t = await this.myThread(tx, businessId, me.clientId, id);
         if (!t.repliesEnabled) throw repliesClosed();
         const email = await this.firstUnread(tx, businessId, t.id, 'CLIENT_TO_FIRM');
-        const row = await tx.message.create({
+        const created = await tx.message.create({
           data: {
             businessId,
             threadId: t.id,
@@ -1235,6 +1263,15 @@ export class MessagesService {
             direction: 'CLIENT_TO_FIRM',
             body,
           },
+          select: { id: true },
+        });
+        // R11: the client's secure files, by the same rules as the firm's (their own documents).
+        const attached = await this.attach(tx, businessId, me.clientId, created.id, documentIds, {
+          userId: me.userId,
+          household: me.household,
+        });
+        const row = await tx.message.findUniqueOrThrow({
+          where: { id: created.id },
           select: messageSelect,
         });
         await this.audit.logIn(
@@ -1244,6 +1281,7 @@ export class MessagesService {
           {
             threadId: t.id,
             clientId: me.clientId,
+            ...(attached.length ? { documentIds: attached } : {}),
           },
         );
         // MSG-F22: the client wrote again, so an archived conversation is back in the inbox.

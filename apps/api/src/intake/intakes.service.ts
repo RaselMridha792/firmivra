@@ -13,6 +13,7 @@ import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type { z } from 'zod';
 import {
   COUNTED_UPLOAD_STATUSES,
+  clientFormTitle,
   INTAKE_UPLOAD_STATUS,
   type IntakeAnswersInput,
   IntakeFormKey,
@@ -210,7 +211,8 @@ function toListItem(row: ListRow): MyIntakeListItem {
   return {
     id: row.id,
     form: IntakeFormKey.parse(engagement.service.kind),
-    title: row.form.title,
+    // R03: never "Untitled Intake Form" to the client.
+    title: clientFormTitle(row.form.title, IntakeFormKey.parse(engagement.service.kind)),
     service: { id: engagement.id, title: engagement.title },
     status: row.status,
     dueOn: row.dueOn?.toISOString().slice(0, 10) ?? null,

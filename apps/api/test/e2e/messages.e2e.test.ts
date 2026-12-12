@@ -365,6 +365,39 @@ describe('both ways, with read state', () => {
     expect([res.status, codeOf(res)]).toEqual([409, 'NOTHING_TO_MARK']);
   });
 
+  it('R11: the filters go by who sent any message in the thread, so a thread can be in both', async () => {
+    const tag = `r11f${run}`;
+    const clientStarts = async (who: { email: string }, subject: string) =>
+      MyDetail.parse(
+        expectOk(await portal('post', '', who, { subject: `${tag} ${subject}`, body: 'Hi' }), 201)
+          .body,
+      ).id;
+    const firmReplies = async (id: string) =>
+      expectOk(
+        await firm('post', `/message-threads/${id}/messages`, people.staffA, { body: 'Answer' }),
+        201,
+      );
+    const answered = await clientStarts(people.primary, 'answered');
+    await firmReplies(answered);
+    const spouses = await clientStarts(people.spouse, 'spouse');
+    await firmReplies(spouses);
+    const unanswered = await clientStarts(people.primary, 'unanswered');
+    const firmStarted = (await startThread({ subject: `${tag} firm`, body: 'From us' })).id;
+    expectOk(
+      await portal('post', `/${firmStarted}/messages`, people.primary, { body: 'My reply' }),
+      201,
+    );
+    const list = async (filter: string, who = people.primary) =>
+      new Set(
+        MyList.parse(
+          expectOk(await portal('get', `?filter=${filter}&search=${tag}`, who)).body,
+        ).items.map((x) => x.id),
+      );
+    expect(await list('from-firm')).toEqual(new Set([answered, spouses, firmStarted]));
+    expect(await list('sent')).toEqual(new Set([answered, unanswered, firmStarted]));
+    expect(await list('sent', people.spouse)).toEqual(new Set([spouses]));
+  });
+
   it('closed replies refuse the client but not the firm', async () => {
     const t = await startThread({ subject: 'Final', body: 'Done', repliesEnabled: false });
     const closed = await portal('post', `/${t.id}/messages`, people.primary, { body: 'One more' });
@@ -549,7 +582,8 @@ describe('notices', () => {
       businessId: ids.firmA,
       data: {
         name: 'Fake R20 primary',
-        link: expect.stringMatching(new RegExp(`/${ids.slugA}/messages$`)),
+        // R11: the exact thread, not the Messages list.
+        link: expect.stringMatching(new RegExp(`/${ids.slugA}/messages\\?thread=${t.id}$`)),
       },
     });
     expect(JSON.stringify(first)).not.toContain(secret);
@@ -595,7 +629,8 @@ describe('notices', () => {
       [people.ownerA.email, people.adminA.email, people.staffA.email].sort(),
     );
     expect(sent[0]?.data).toMatchObject({
-      link: expect.stringMatching(new RegExp(`/clients/${ids.one}/messages$`)),
+      // R11: the exact thread on the client's record.
+      link: expect.stringMatching(new RegExp(`/clients/${ids.one}/messages\\?thread=${t.id}$`)),
     });
     expect(JSON.stringify(sent)).not.toContain(secret);
 
@@ -929,5 +964,189 @@ describe('Clients Review 2 (N8-05): Add to Client Timeline from the client’s M
     await startThread({ subject: `Not on the timeline ${run}`, body: 'b' });
     await startThread({ subject: `Off ${run}`, body: 'b', addToTimeline: false });
     expect(await timeline()).toHaveLength(before + 1);
+  });
+});
+
+describe('R11: secure files on the client’s new message and reply', () => {
+  const authorized = { id: randomUUID(), email: `r11-authorized-${run}@r20.test` };
+  const docs = {} as Record<
+    'mine' | 'spouses' | 'shared' | 'internal' | 'infected' | 'twos',
+    string
+  >;
+  const inA = async <T>(work: (tx: TxClient) => Promise<T>) => {
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
+    try {
+      return await runInScope(owner, { kind: 'business', businessId: ids.firmA }, work);
+    } finally {
+      await owner.$disconnect();
+    }
+  };
+  const files = (messageId: string) =>
+    inA((tx) =>
+      tx.messageAttachment.findMany({ where: { messageId }, select: { documentId: true } }),
+    );
+
+  beforeAll(async () => {
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
+    try {
+      await runInScope(owner, { kind: 'platform' }, (tx) =>
+        tx.user.create({
+          data: {
+            id: authorized.id,
+            cognitoSub: authorized.id,
+            pool: 'CLIENT',
+            email: authorized.email,
+            name: 'Fake R11 authorized',
+          },
+        }),
+      );
+    } finally {
+      await owner.$disconnect();
+    }
+    await inA(async (tx) => {
+      const A = { businessId: ids.firmA };
+      await tx.clientAccount.create({
+        data: {
+          ...A,
+          userId: authorized.id,
+          clientId: ids.one,
+          email: authorized.email,
+          portalRole: 'AUTHORIZED',
+          status: 'ACTIVE',
+        },
+      });
+      const service = await tx.service.create({
+        data: { ...A, kind: 'OTHER', name: `R11 files ${run}` },
+      });
+      const engagementOne = (
+        await tx.engagement.create({
+          data: { ...A, clientId: ids.one, serviceId: service.id, title: 'R11 files' },
+        })
+      ).id;
+      const doc = async (
+        clientId: string,
+        direction: 'CLIENT_TO_FIRM' | 'FIRM_TO_CLIENT' | 'INTERNAL',
+        uploadedByUserId: string,
+        scanStatus: 'CLEAN' | 'INFECTED' = 'CLEAN',
+      ) => {
+        const tag = randomUUID();
+        const { id } = await tx.document.create({
+          data: {
+            ...A,
+            clientId,
+            engagementId: clientId === ids.one ? engagementOne : ids.engagementTwo,
+            direction,
+            uploadedByUserId,
+            fileName: `r11-${tag.slice(0, 6)}.pdf`,
+            contentType: 'application/pdf',
+            sizeBytes: 100,
+            sha256: tag.replace(/-/g, '').padEnd(64, '0'),
+            s3Key: `tenant/${ids.firmA}/r11/${tag}/fake.pdf`,
+          },
+          select: { id: true },
+        });
+        // As the scanner would.
+        await tx.document.update({ where: { id }, data: { scanStatus, scannedAt: new Date() } });
+        return id;
+      };
+      docs.mine = await doc(ids.one, 'CLIENT_TO_FIRM', authorized.id);
+      docs.spouses = await doc(ids.one, 'CLIENT_TO_FIRM', people.spouse.id);
+      docs.shared = await doc(ids.one, 'FIRM_TO_CLIENT', people.ownerA.id);
+      docs.internal = await doc(ids.one, 'INTERNAL', people.ownerA.id);
+      docs.infected = await doc(ids.one, 'CLIENT_TO_FIRM', people.primary.id, 'INFECTED');
+      docs.twos = await doc(ids.two, 'CLIENT_TO_FIRM', people.other.id);
+    });
+  });
+
+  it('a new message carries the files; the firm sees them; the audit has ids only', async () => {
+    const created = MyDetail.parse(
+      expectOk(
+        await portal('post', '', people.primary, {
+          subject: 'With files',
+          body: 'See attached',
+          documentIds: [docs.spouses, docs.shared],
+        }),
+        201,
+      ).body,
+    );
+    const first = created.messages[0]!;
+    expect(first.attachments.map((a) => a.id).sort()).toEqual([docs.spouses, docs.shared].sort());
+    expect((await files(first.id)).map((f) => f.documentId).sort()).toEqual(
+      [docs.spouses, docs.shared].sort(),
+    );
+    const firmView = ThreadDetail.parse(
+      expectOk(await firm('get', `/message-threads/${created.id}`, people.ownerA)).body,
+    );
+    expect(firmView.messages[0]!.attachments).toHaveLength(2);
+    const audit = await inA((tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { entityId: created.id, action: 'message_thread.created' },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit.metadata).toMatchObject({ documentIds: expect.any(Array) });
+    expect(JSON.stringify(audit.metadata)).not.toContain('See attached');
+  });
+
+  it('a reply carries a file; a blocked, internal or other client’s file is refused and nothing is sent', async () => {
+    const t = await startThread({ subject: 'Files please', body: 'Send your W-2' });
+    const count = () => inA((tx) => tx.message.count({ where: { threadId: t.id } }));
+    const before = await count();
+    const refused = [
+      [docs.infected, 409, 'FILE_BLOCKED'],
+      [docs.internal, 404, 'NOT_FOUND'],
+      [docs.twos, 404, 'NOT_FOUND'],
+      [randomUUID(), 404, 'NOT_FOUND'],
+    ] as const;
+    for (const [id, status, code] of refused) {
+      const res = await portal('post', `/${t.id}/messages`, people.primary, {
+        body: 'Here',
+        documentIds: [id],
+      });
+      expect([res.status, codeOf(res)], id).toEqual([status, code]);
+    }
+    expect(await count()).toBe(before);
+    const reply = expectOk(
+      await portal('post', `/${t.id}/messages`, people.primary, {
+        body: 'Here it is',
+        documentIds: [docs.shared],
+      }),
+      201,
+    ).body as { id: string; attachments: { id: string }[] };
+    expect(reply.attachments.map((a) => a.id)).toEqual([docs.shared]);
+    expect(await files(reply.id)).toEqual([{ documentId: docs.shared }]);
+  });
+
+  it('an authorized login attaches only its own uploads (as My Documents shows it)', async () => {
+    const t = await startThread({ subject: 'Authorized', body: 'Hello' });
+    for (const id of [docs.spouses, docs.shared]) {
+      const res = await portal('post', `/${t.id}/messages`, authorized, {
+        body: 'Try',
+        documentIds: [id],
+      });
+      expect([res.status, codeOf(res)], id).toEqual([404, 'NOT_FOUND']);
+    }
+    const ok = expectOk(
+      await portal('post', `/${t.id}/messages`, authorized, {
+        body: 'Mine',
+        documentIds: [docs.mine],
+      }),
+      201,
+    ).body as { id: string };
+    expect(await files(ok.id)).toEqual([{ documentId: docs.mine }]);
+  });
+
+  it('refuses a list that repeats a file or has more than ten', async () => {
+    const t = await startThread({ subject: 'Limits', body: 'Hello' });
+    for (const documentIds of [
+      [docs.shared, docs.shared],
+      Array.from({ length: 11 }, () => randomUUID()),
+    ]) {
+      const res = await portal('post', `/${t.id}/messages`, people.primary, {
+        body: 'Many',
+        documentIds,
+      });
+      expect([res.status, codeOf(res)]).toEqual([400, 'VALIDATION_FAILED']);
+    }
   });
 });

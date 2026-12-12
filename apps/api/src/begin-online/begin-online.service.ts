@@ -18,6 +18,7 @@ import {
   type BeginOnlineFormItem,
   beginOnlinePrefill,
   checkIntakeAnswers,
+  clientFormTitle,
   INTAKE_FORMS,
   INTAKE_LINK_ERRORS,
   INTAKE_UPLOAD_STATUS,
@@ -747,7 +748,9 @@ export class BeginOnlineService {
 
 /** A stored definition, with its kind and version from the columns (the contract's rule). */
 function readDefinition(json: unknown, kind: IntakeFormKey, version: number): IntakeFormDefinition {
-  return IntakeFormDefinition.parse({ ...(json as object), key: kind, version });
+  const parsed = IntakeFormDefinition.parse({ ...(json as object), key: kind, version });
+  // R03: a form still named "Untitled Intake Form" shows its built-in title instead.
+  return { ...parsed, title: clientFormTitle(parsed.title, kind) };
 }
 
 /** The Begin Online service of a form, in a transaction of the firm (see `liveService`). */

@@ -1,5 +1,6 @@
 import type { Prisma, TxClient } from '@firmivra/db';
 import {
+  clientFormTitle,
   INTAKE_FORMS,
   IntakeFormDefinition,
   IntakeFormKey,
@@ -20,7 +21,9 @@ export function readDefinition(row: { version: number; definition: unknown }, ki
   // none is required (the builder's Preview shows the same).
   const shown =
     storedSettings(row.definition).allowFileUploads === false ? withoutUploads(parsed) : parsed;
-  return { ...shown, key: IntakeFormKey.parse(kind), version: row.version };
+  const key = IntakeFormKey.parse(kind);
+  // R03: a form still named "Untitled Intake Form" shows its built-in title instead.
+  return { ...shown, title: clientFormTitle(shown.title, key), key, version: row.version };
 }
 
 /** The Form Settings a version keeps beside its definition (`formSettings`, the engine ignores it). */

@@ -16,6 +16,7 @@ import {
   type PublicLink,
   type PublicLinkState,
   type SaveIntakeShareRequest,
+  isPlaceholderFormTitle,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import type { TenantContext } from '../common/request-context.js';
@@ -329,6 +330,16 @@ export class IntakeLibraryService {
     return this.inFirm(tenant, (tx) => this.shareIn(tx, tenant.businessId, id));
   }
 
+  /** R03: the form's published version still has a placeholder name. */
+  private async liveTitleIsPlaceholder(tx: TxClient, businessId: string, id: string) {
+    const live = await tx.intakeForm.findFirst({
+      where: { businessId, templateId: id, status: 'PUBLISHED' },
+      orderBy: { version: 'desc' },
+      select: { title: true },
+    });
+    return live !== null && isPlaceholderFormTitle(live.title);
+  }
+
   private async shareIn(tx: TxClient, businessId: string, id: string): Promise<IntakeShare> {
     const t = await tx.intakeTemplate.findFirst({
       where: { businessId, id },
@@ -409,6 +420,12 @@ export class IntakeLibraryService {
       const before = await this.shareIn(tx, businessId, id);
       if ((body.sharing || body.portalPublished) && !before.shareable) {
         throw conflict('NOT_SHAREABLE', 'Publish the form before you share it');
+      }
+      // R03: an older form published as "Untitled Intake Form" is renamed before clients get it.
+      const turningOn =
+        (body.sharing && !before.sharing) || (body.portalPublished && !before.portalPublished);
+      if (turningOn && (await this.liveTitleIsPlaceholder(tx, businessId, id))) {
+        throw conflict('FORM_UNTITLED', 'Give the form its own name before you share it');
       }
       const sharing = body.sharing && !before.main;
       const { shareLinkVersion } = await tx.intakeTemplate.findUniqueOrThrow({

@@ -26,6 +26,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ButtonLink } from '../../../../(public)/_components/button-link';
 import { cardAction } from './card-action';
+import { serviceCounts, servicesUnderWay } from '../../../services/_components/service-groups';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
@@ -150,8 +151,8 @@ function SentForms({ slug }: { slug: string }) {
                 className={action.tone === 'primary' ? primaryButton : quietButton}
                 aria-label={`${action.label}: ${item.title}`}
               >
+                {/* R03: ButtonLink draws the arrow; a second one doubled it. */}
                 {action.label}
-                <ArrowRight aria-hidden className="size-4" />
               </ButtonLink>
             </li>
           );
@@ -290,15 +291,7 @@ function IntakeOverview({ slug }: { slug: string }) {
             View All <ArrowRight aria-hidden className="inline size-4" />
           </Link>
         </div>
-        <div className="grid min-h-36 content-center justify-items-center gap-2 rounded-card bg-folder-surface px-4 py-5 text-center">
-          <span className="grid size-11 place-items-center rounded-full bg-surface text-firm-text">
-            <ChartColumn aria-hidden className="size-6" />
-          </span>
-          <h3 className="font-semibold text-heading">No active services yet</h3>
-          <p className="max-w-xs text-sm text-muted">
-            Service milestones and updates will be ready once work gets underway.
-          </p>
-        </div>
+        <ServiceProgress slug={slug} />
       </Card>
       <Card className="min-w-0 p-4! xl:col-span-2 2xl:col-span-1">
         <div className="mb-3 flex items-center gap-2">
@@ -321,6 +314,61 @@ function IntakeOverview({ slug }: { slug: string }) {
           Make a Payment <ArrowRight aria-hidden className="size-4" />
         </Link>
       </Card>
+    </div>
+  );
+}
+
+/**
+ * R03: the client's services as My Services counts them (the same query and the same tabs), never
+ * a fixed "No active services yet" beside a My Services page that lists some.
+ */
+function ServiceProgress({ slug }: { slug: string }) {
+  const services = useApiQuery(['my-services', slug], () => api.myServices(slug).list());
+  if (services.isPending) return <p className="text-sm text-muted">Loading your services…</p>;
+  if (services.isError)
+    return (
+      <p role="alert" className="text-sm text-danger">
+        Your services can&apos;t be shown right now. Try again in a moment.
+      </p>
+    );
+  const items = services.data;
+  const counts = serviceCounts(items);
+  const underWay = servicesUnderWay(items);
+  if (counts.active + counts.recurring === 0)
+    return (
+      <div
+        className="grid min-h-36 content-center justify-items-center gap-2 rounded-card bg-folder-surface px-4 py-5 text-center"
+        data-testid="service-progress-empty"
+      >
+        <span className="grid size-11 place-items-center rounded-full bg-surface text-firm-text">
+          <ChartColumn aria-hidden className="size-6" />
+        </span>
+        <h3 className="font-semibold text-heading">No active services yet</h3>
+        <p className="max-w-xs text-sm text-muted">
+          Service milestones and updates will be ready once work gets underway.
+        </p>
+      </div>
+    );
+  return (
+    <div className="grid gap-2" data-testid="service-progress">
+      <p className="text-sm text-text">
+        <strong>Active Services ({counts.active})</strong>
+        {counts.recurring ? <> · Recurring ({counts.recurring})</> : null}
+      </p>
+      {underWay.length ? (
+        <ul className="grid gap-2">
+          {underWay.slice(0, 3).map((s) => (
+            <li key={s.id} className="min-w-0 rounded-card bg-folder-surface px-3 py-2">
+              <span className="block truncate font-semibold text-heading">{s.title}</span>
+              <span className="block text-sm text-muted">{s.stage}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted">
+          Service milestones and updates will be ready once work gets underway.
+        </p>
+      )}
     </div>
   );
 }

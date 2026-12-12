@@ -641,6 +641,9 @@ export function intakeFixtures(): readonly Row[] {
       }),
       answers: {
         ...jamie,
+        // Intake Review 3 AT made Tax Year required: a submitted form has it, as its record does.
+        taxYear: 2024,
+        documentsAccountedFor: true,
         incomeWages: true,
         certifyDocuments: true,
         paymentPreference: 'PAY_AFTER',

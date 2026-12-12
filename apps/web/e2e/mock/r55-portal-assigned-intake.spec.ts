@@ -16,7 +16,8 @@ test('opens a sent form by its own address, saves a step, and shows a completed 
   await expect(sent).toContainText('Forms from your firm');
   const row = sent.getByRole('listitem').filter({ hasText: 'Q3 2026 Quarterly Taxes' });
   await expect(row).toContainText('Not Started');
-  await row.getByRole('link', { name: /Open form/ }).click();
+  // Intake Forms Review 3 (IF-N3): a form not started yet says Start.
+  await row.getByRole('link', { name: /^Start:/ }).click();
 
   await expect(page).toHaveURL(/\/lvp\/intake\/[0-9a-f-]{36}$/);
   const form = page.getByTestId('assigned-intake');
@@ -27,8 +28,9 @@ test('opens a sent form by its own address, saves a step, and shows a completed 
 
   // A completed form: its answers, no editing.
   await page.goto(portal('/lvp/intake'));
-  const done = sent.getByRole('listitem').filter({ hasText: 'Completed' }).first();
-  await done.getByRole('link', { name: /View/ }).click();
+  // The mock's completed 2024 return: its card says when it was submitted (IF-N3).
+  const done = sent.getByRole('listitem').filter({ hasText: '2024 Personal Tax' });
+  await done.getByRole('link', { name: /^View Submission:/ }).click();
   await expect(page.getByTestId('intake-read-only')).toBeVisible();
   await expect(page.getByTestId('intake-next')).toHaveCount(0);
 });

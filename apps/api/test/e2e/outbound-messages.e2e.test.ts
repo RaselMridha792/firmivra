@@ -368,7 +368,10 @@ describe('MSG-F09, F14: drafts, sending once, schedules', () => {
     const toClient = outbox.filter((m) => m.to === ONE_EMAIL);
     expect(toClient.map((m) => m.template)).toEqual(['message.received']);
     expect(JSON.stringify(toClient)).not.toContain(`Secret text ${run}`);
-    expect(JSON.stringify(toClient)).toContain('/messages');
+    // R11: the email opens the exact thread.
+    expect((toClient[0]?.data as { link: string }).link).toMatch(
+      /\/messages\?thread=[0-9a-f-]{36}$/,
+    );
     const toLead = outbox.filter((m) => m.template === 'lead.message-email');
     expect(toLead).toHaveLength(1);
     expect(JSON.stringify(toLead[0]?.data)).toContain(`Secret text ${run}`);

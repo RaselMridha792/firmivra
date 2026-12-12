@@ -4,6 +4,7 @@ import {
   type FormCategory,
   type IntakeFormDetail,
   IntakeFormKey,
+  isPlaceholderFormTitle,
   type ServiceKind,
 } from '@firmivra/types';
 import type { z } from 'zod';
@@ -258,6 +259,10 @@ export class IntakeBuilderService {
       const newest = t.forms[0];
       if (newest?.status === 'PUBLISHED') return null;
       if (newest?.status !== 'DRAFT') throw invalidStatus('This form has no draft to publish');
+      // R03: a client never gets a form called "Untitled Intake Form".
+      if (isPlaceholderFormTitle(newest.title)) {
+        throw conflict('FORM_UNTITLED', 'Give the form its own name before you publish it');
+      }
       // INTAKE-ACCESS-02: a form's first publish turns its share link on (a main form is reached
       // through its Begin Online page instead); the firm can turn it off.
       const first =
