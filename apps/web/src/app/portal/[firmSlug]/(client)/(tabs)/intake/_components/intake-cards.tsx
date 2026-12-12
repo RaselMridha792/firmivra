@@ -151,8 +151,8 @@ function SentForms({ slug }: { slug: string }) {
                 className={action.tone === 'primary' ? primaryButton : quietButton}
                 aria-label={`${action.label}: ${item.title}`}
               >
+                {/* R03: ButtonLink draws the arrow; a second one doubled it. */}
                 {action.label}
-                <ArrowRight aria-hidden className="size-4" />
               </ButtonLink>
             </li>
           );
