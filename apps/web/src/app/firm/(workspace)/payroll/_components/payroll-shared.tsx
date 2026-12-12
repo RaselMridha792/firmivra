@@ -21,6 +21,7 @@ import {
   WarningCircle,
 } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
+import { PROVIDER_STATE_LABEL, providerStateOf } from './provider-state';
 
 /** Every query of the Payroll module starts here: a change in one view refreshes the others. */
 export const PAYROLL_KEY = ['payroll'] as const;
@@ -136,6 +137,33 @@ export function RunStatusPill({ status }: { status: PayrollRunStatus }) {
   );
 }
 
+const PROVIDER_LOOK = {
+  DRAFT: { tone: 'neutral', icon: Clock },
+  SENT: { tone: 'info', icon: Spinner },
+  CONFIRMED: { tone: 'success', icon: CheckCircle },
+  UNCONFIRMED: { tone: 'warning', icon: WarningCircle },
+} as const;
+/**
+ * Payroll Review 3 Flow-N7: the run's state with the provider (Draft, Sent to provider,
+ * Provider-confirmed), beside its Firmivra status. Nothing for a run that needs attention.
+ */
+export function ProviderStatePill({
+  run,
+}: {
+  run: { status: PayrollRunStatus; providerConfirmed?: boolean | null };
+}) {
+  const state = providerStateOf(run);
+  if (!state) return null;
+  const look = PROVIDER_LOOK[state];
+  return (
+    <span className="whitespace-nowrap" data-testid="provider-state">
+      <Badge tone={look.tone} icon={look.icon}>
+        {PROVIDER_STATE_LABEL[state]}
+      </Badge>
+    </span>
+  );
+}
+
 /** "$48,620.00" from cents; "—" when the source has no figure (never estimated). */
 export const money = (cents: number | null | undefined, digits = 2) =>
   cents === null || cents === undefined
@@ -210,6 +238,12 @@ export const PAYROLL_ERRORS: Record<string, string> = {
   NOT_THIS_CLIENTS: 'That does not belong to this client.',
   DUPLICATE: 'That already exists.',
   FORBIDDEN: 'Your role cannot do this.',
+  // Payroll Review 3 Flow-N7: Sync Completed Payroll runs the connection's real sync.
+  NOT_SUPPORTED:
+    "Firmivra can't sync this payroll provider yet: its connector isn't available. Nothing was synced.",
+  SYNC_IN_PROGRESS: 'A sync with this provider is already running. Try again when it finishes.',
+  NOT_CONNECTED: 'The provider connection needs attention. Reconnect it in Integrations first.',
+  INVALID_CONFIGURATION: 'Payroll runs are switched off for this connection in Integrations.',
 };
 
 export const field =

@@ -5,7 +5,13 @@ import { compareRuns, pickRuns } from './run-compare';
 const line = (
   id: string,
   name: string,
-  o: Partial<{ rate: number | null; hours: number; other: number; total: number }> = {},
+  o: Partial<{
+    rate: number | null;
+    hours: number;
+    other: number;
+    total: number;
+    regular: number;
+  }> = {},
 ): PayrollRunLine =>
   ({
     id: `line-${id}`,
@@ -18,7 +24,7 @@ const line = (
       rateCents: o.rate === undefined ? 2000 : o.rate,
     },
     hours: o.hours ?? 80,
-    regularPayCents: 160000,
+    regularPayCents: o.regular ?? (o.hours ?? 80) * 2000,
     overtimePayCents: 0,
     otherEarningsCents: o.other ?? 0,
     deductionsCents: 0,
@@ -49,7 +55,7 @@ describe('What Changed (Payroll Review 3, Flow-N2)', () => {
       line('4', 'Di', { other: 0 }),
     ];
     const now = [
-      line('1', 'Ana', { rate: 2200 }),
+      line('1', 'Ana', { rate: 2200, regular: 80 * 2200 }),
       line('2', 'Bo', { hours: 50 }),
       line('4', 'Di', { other: 50000, total: 400000 }),
       line('5', 'Ed', { other: 10000 }),

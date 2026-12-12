@@ -27,6 +27,7 @@ import {
   ServicePackage,
   ServicePackageId,
   ServicePackageList,
+  ServicePackageUsage,
   ServiceUsage,
   UpdateCatalogServiceRequest,
   UpdateServicePackageRequest,
@@ -127,6 +128,8 @@ export function createServicesPricingClient(request: ApiRequest) {
         )
       ).items,
     package: async (id: string): Promise<ServicePackage> => request(ServicePackage, pkg(id)),
+    packageUsage: async (id: string): Promise<ServicePackageUsage> =>
+      request(ServicePackageUsage, `${pkg(id)}/usage`),
     /** SP-1: the package's public link and button code; everyone at the firm reads it. */
     packagePublicLink: async (id: string): Promise<PublicLink> =>
       request(PublicLink, `${pkg(id)}/public-link`),

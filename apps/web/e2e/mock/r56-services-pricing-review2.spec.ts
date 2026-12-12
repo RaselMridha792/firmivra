@@ -101,16 +101,16 @@ test('Q21 R2: Edit Package with the short description cleared names it and saves
   await expect(page).toHaveURL(/\/edit$/);
 });
 
-test('R4: a recurring price reads "/ month" in the list and in the editor', async ({ page }) => {
+test('R4: a recurring price reads "per month" in the list and client preview', async ({ page }) => {
   await page.goto(app('/services-pricing'));
   await page.getByRole('textbox', { name: 'Search services' }).fill('Bookkeeping Services');
   const row = page.locator('tr', { hasText: 'Bookkeeping Services' });
-  await expect(row).toContainText('/ month');
+  await expect(row).toContainText('per month');
   await row.getByRole('link', { name: 'Bookkeeping Services' }).click();
-  await expect(page.getByTestId('service-preview-page')).toContainText('/ month', {
+  await expect(page.getByTestId('service-preview-page')).toContainText('per month', {
     timeout: 60_000,
   });
-  await expect(page.getByTestId('service-preview-page')).not.toContainText('/ monthly');
+  await expect(page.getByTestId('service-preview-page')).not.toContainText('/ month');
 });
 
 test('R5: Archive asks first with what it affects; Cancel changes nothing; Confirm archives', async ({

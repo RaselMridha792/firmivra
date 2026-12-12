@@ -2,6 +2,7 @@
 
 import { Button, Modal } from '@firmivra/ui';
 import { api } from '../../../../../lib/api';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { CATALOG_KEY } from './catalog-shared';
 
@@ -33,9 +34,18 @@ export function ServiceChangeConfirm({
   const usage = useApiQuery([...CATALOG_KEY, 'usage', service.id], () =>
     api.servicesPricing.usage(service.id),
   );
+  const timeZone = useFirmZone();
   const archive = action === 'archive';
   const data = usage.data;
   const live = data?.packages.filter((p) => p.status !== 'ARCHIVED') ?? [];
+  const hasCurrentUse =
+    !!data &&
+    (live.length > 0 ||
+      data.activeEngagements > 0 ||
+      data.openInvoices > 0 ||
+      data.appointmentTypes > 0 ||
+      data.appointments > 0 ||
+      data.automations > 0);
   const lines = data
     ? [
         live.length
@@ -49,6 +59,12 @@ export function ServiceChangeConfirm({
           : null,
         data.appointmentTypes
           ? `${plural(data.appointmentTypes, 'appointment type still names', 'appointment types still name')} it.`
+          : null,
+        data.appointments
+          ? `${plural(data.appointments, 'upcoming appointment is scheduled with', 'upcoming appointments are scheduled with')} it.`
+          : null,
+        data.automations
+          ? `${plural(data.automations, 'automation references', 'automations reference')} it.`
           : null,
       ].filter((l): l is string => !!l)
     : [];
@@ -93,7 +109,13 @@ export function ServiceChangeConfirm({
             ))}
           </ul>
         ) : (
-          <p className="text-text">It is not used anywhere yet.</p>
+          <p className="text-text">
+            {data?.deletable
+              ? 'This service has never been used.'
+              : hasCurrentUse
+                ? 'This service has current usage.'
+                : 'There is no current usage. This service has been used before, so it cannot be deleted.'}
+          </p>
         )}
         <p className="rounded-lg bg-canvas p-3 text-text">
           What stays the same: past invoices, client services and the activity history keep this
@@ -103,6 +125,34 @@ export function ServiceChangeConfirm({
           <p role="alert" className="text-danger">
             {error}
           </p>
+        ) : null}
+        {data?.appointmentTimes.length ? (
+          <div>
+            <h4 className="font-semibold">Upcoming appointments</h4>
+            <ul className="list-disc space-y-1 pl-5 text-text">
+              {data.appointmentTimes.map((appointment) => (
+                <li key={appointment.id}>
+                  {zonedWhen(appointment.startsAt, timeZone)}
+                  {appointment.typeName ? ` · ${appointment.typeName}` : ''}
+                </li>
+              ))}
+            </ul>
+            {data.appointments > data.appointmentTimes.length ? (
+              <p className="text-xs text-muted">
+                {data.appointments - data.appointmentTimes.length} more upcoming appointments.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        {data?.automationNames.length ? (
+          <div>
+            <h4 className="font-semibold">Automations</h4>
+            <ul className="list-disc space-y-1 pl-5 text-text">
+              {data.automationNames.map((name) => (
+                <li key={name}>{name}</li>
+              ))}
+            </ul>
+          </div>
         ) : null}
       </div>
     </Modal>

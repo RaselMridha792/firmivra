@@ -39,6 +39,7 @@ import {
   FREQUENCY_LABEL,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  ProviderStatePill,
   RunStatusPill,
   WORKER_STATUS_LABEL,
   WORKER_TYPE_LABEL,
@@ -121,6 +122,21 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
       }),
     { invalidate: [...PAYROLL_KEY] },
   );
+  // Review 3 Flow-N7: with the provider connected, the header's main action syncs the completed
+  // payroll from it (the real sync, as on the run screen); opening the run stays beside it.
+  const syncCompleted = useApiMutation(() => api.payroll.sync(id), {
+    invalidate: [...PAYROLL_KEY],
+  });
+  const syncPayroll = () =>
+    syncCompleted.mutate(undefined, {
+      onSuccess: () =>
+        notice(
+          `Sync started with ${w?.provider?.label ?? 'the provider'}. The confirmed figures show here once it sends them.`,
+          'success',
+        ),
+      onError: (e) => notice(errorMessage(e, PAYROLL_ERRORS), 'error'),
+    });
+  const connected = !!w?.provider?.connected;
   const runPayroll = () => {
     if (!w) return;
     if (w.currentRun) return router.push(`/payroll/runs/${w.currentRun.id}`);
@@ -194,7 +210,12 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 {w ? (
                   <>
                     {w.industry ? <span>{w.industry}</span> : null}
-                    <span>{w.employeeCount ?? '—'} Workers</span>
+                    {/* Review 3 UX04: the provider's own count, or plainly not synced (never 0). */}
+                    <span data-testid="header-workers">
+                      {w.employeeCount === null
+                        ? 'Worker count not synced yet'
+                        : `${w.employeeCount} ${w.employeeCount === 1 ? 'worker' : 'workers'} (provider count)`}
+                    </span>
                     <span>
                       {w.frequency
                         ? `${FREQUENCY_LABEL[w.frequency]} Payroll`
@@ -268,11 +289,27 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 disabled={Boolean(why) || create.isPending}
                 title={why || undefined}
                 onClick={runPayroll}
-                className="inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
+                className={
+                  connected
+                    ? `${outlined} min-h-12!`
+                    : 'inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50'
+                }
               >
                 <Play aria-hidden weight="fill" className="size-5" />{' '}
                 {w.currentRun ? 'Continue Payroll' : 'Run Payroll'}
               </button>
+              {connected ? (
+                <button
+                  type="button"
+                  data-testid="sync-completed-payroll-header"
+                  disabled={syncCompleted.isPending || w.status === 'ON_HOLD'}
+                  onClick={syncPayroll}
+                  className="inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
+                >
+                  <ArrowsClockwise aria-hidden weight="bold" className="size-5" />{' '}
+                  {syncCompleted.isPending ? 'Starting sync…' : 'Sync Completed Payroll'}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </header>
@@ -465,7 +502,7 @@ function Overview({
                   disabled={sync.isPending}
                   onClick={() =>
                     sync.mutate(undefined, {
-                      onSuccess: () => notice('Sync queued.', 'success'),
+                      onSuccess: () => notice('Sync started.', 'success'),
                       onError: (e) => notice(errorMessage(e, PAYROLL_ERRORS), 'error'),
                     })
                   }
@@ -500,7 +537,10 @@ function Overview({
               <p className="flex items-center gap-2 text-sm text-text">
                 Status:{' '}
                 {w.currentRun ? (
-                  <RunStatusPill status={w.currentRun.status} />
+                  <>
+                    <RunStatusPill status={w.currentRun.status} />
+                    <ProviderStatePill run={w.currentRun} />
+                  </>
                 ) : (
                   <RunStatusPill status="NOT_STARTED" />
                 )}
@@ -516,15 +556,23 @@ function Overview({
             <p className={quiet}>{note}</p>
           )}
         </Stat>
-        <Stat icon={Users} title="Total Workers" testId="stat-employees">
+        <Stat icon={Users} title="Workers" testId="stat-employees">
           {w ? (
             <>
+              {/* Review 3 UX04: who each count includes. The big number is what the payroll
+                  provider last reported; the line below is Firmivra's own worker list, which can
+                  differ until the next sync. Not synced is never shown as 0. */}
               <p className="font-display text-3xl font-bold text-heading">
-                {w.employeeCount ?? '—'}
+                {w.employeeCount ?? 'Not synced yet'}
+              </p>
+              <p className="text-xs text-muted">
+                {w.employeeCount === null
+                  ? 'The payroll provider has not reported a worker count yet.'
+                  : `Reported by the payroll provider${w.employeeCountAt ? ` on ${stamp(w.employeeCountAt)}` : ''}.`}
               </p>
               <p className="text-xs text-text">
-                {w.workers.fullTime} Full-Time · {w.workers.partTime} Part-Time ·{' '}
-                {w.workers.contractors} Contractors
+                In Firmivra's worker list: {w.workers.fullTime} Full-Time · {w.workers.partTime}{' '}
+                Part-Time · {w.workers.contractors} Contractors
               </p>
             </>
           ) : (
@@ -708,6 +756,7 @@ function Overview({
               <p className="mb-2 flex items-center gap-2 text-sm text-text">
                 {periodText(w.latestRun.run.periodStart, w.latestRun.run.periodEnd)}{' '}
                 <RunStatusPill status={w.latestRun.run.status} />
+                <ProviderStatePill run={w.latestRun.run} />
               </p>
               <dl className="text-sm">
                 {(

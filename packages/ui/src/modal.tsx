@@ -65,8 +65,9 @@ export function Modal({ open, title, subtitle, footer, children, onClose }: Moda
       <div
         className={`mb-6 flex justify-between gap-4 ${subtitle ? 'items-start' : 'items-center'}`}
       >
-        <div>
-          <h2 id={titleId} className="text-2xl font-bold text-heading">
+        {/* A long name without spaces (a file name) wraps instead of widening the dialog. */}
+        <div className="min-w-0">
+          <h2 id={titleId} className="text-2xl font-bold text-heading wrap-anywhere">
             {title}
           </h2>
           {subtitle ? <p className="mt-1 text-sm text-muted">{subtitle}</p> : null}

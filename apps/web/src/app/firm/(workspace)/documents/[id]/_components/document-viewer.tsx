@@ -33,9 +33,16 @@ const tool =
 export function DocumentViewer({
   doc,
   onDownload,
+  fill = false,
 }: {
   doc: LibraryDocument;
   onDownload: () => void;
+  /**
+   * Bookkeeping Review 3 (firm document preview): fill the box it is placed in (toolbar plus the
+   * pages, which scroll inside), instead of its own fixed height, so a shorter box (a dialog)
+   * never lets the canvas spill over what follows it.
+   */
+  fill?: boolean;
 }) {
   const [source, setSource] = useState<Source>({ kind: 'loading' });
   const [pages, setPages] = useState(0);
@@ -122,7 +129,7 @@ export function DocumentViewer({
     <div
       ref={frameRef}
       data-testid="document-viewer"
-      className="flex min-w-0 flex-col overflow-hidden rounded-card border border-border bg-canvas"
+      className={`flex min-w-0 flex-col overflow-hidden rounded-card border border-border bg-canvas ${fill ? 'h-full min-h-0' : ''}`}
     >
       <div
         role="toolbar"
@@ -213,7 +220,7 @@ export function DocumentViewer({
       </div>
       <div
         ref={scrollRef}
-        className={`overflow-auto bg-disabled p-4 ${full ? 'h-full' : 'h-[34rem]'}`}
+        className={`overflow-auto bg-disabled p-4 ${full ? 'h-full' : fill ? 'min-h-0 flex-1' : 'h-[34rem]'}`}
       >
         {source.kind === 'loading' ? (
           <p className="p-4 text-sm text-muted">Loading the preview…</p>

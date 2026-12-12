@@ -5,6 +5,7 @@ import { Skeleton } from '@firmivra/ui';
 import { CheckCircle2, LockKeyhole, MessageSquare, Package, XCircle } from 'lucide-react';
 import Link from 'next/link';
 import { api } from '../../../../../../../lib/api';
+import { portalAuth } from '../../../../../../../lib/auth';
 import { errorCode } from '../../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
@@ -67,6 +68,9 @@ const isGone = (error: unknown) => {
 function Offered({ details, packageId }: { details: PublicPackageDetails; packageId: string }) {
   const { business, signUpOpen } = usePortal();
   const slug = business.slug;
+  const client = useApiQuery(['portal-me', slug], () => portalAuth(slug).me());
+  const inquiry = `/${slug}/messages?askPackage=${encodeURIComponent(packageId)}&packageName=${encodeURIComponent(details.name)}`;
+  const askHref = client.data ? inquiry : `/${slug}/sign-in?next=${encodeURIComponent(inquiry)}`;
   return (
     <>
       <StepHeading title={details.name}>{details.shortDescription}</StepHeading>
@@ -141,7 +145,7 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
           </ul>
         </section>
       ) : null}
-      {details.bookingTypeId ? (
+      {details.bookingTypeId && details.packagePriceCents !== null ? (
         // S12: the package's Booking type: its booking link, which signs in (or signs up) first
         // and names this package on the booking.
         <ButtonLink
@@ -150,15 +154,15 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
           Book This Package
         </ButtonLink>
       ) : (
-        <ButtonLink href={`/${slug}/sign-in`}>Sign In to Get Started</ButtonLink>
+        <ButtonLink href={askHref}>Ask About This Package</ButtonLink>
       )}
-      {signUpOpen && !details.bookingTypeId ? (
+      {signUpOpen && (!details.bookingTypeId || details.packagePriceCents === null) ? (
         <p data-testid="package-link-sign-up" className="text-center text-text">
           New to {business.name}?{' '}
           <Link className="text-link underline" href={`/${slug}/sign-up`}>
             Create an account
           </Link>
-          , then ask the firm about {details.name} from your portal.
+          , then ask about {details.name} from your portal.
         </p>
       ) : null}
       <div className="rounded-card border border-border bg-surface p-4">

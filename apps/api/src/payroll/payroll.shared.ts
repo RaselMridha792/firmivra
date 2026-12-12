@@ -106,13 +106,23 @@ export const providerLabel = (key: string | null): string =>
     ? 'Not connected'
     : ((PAYROLL_PROVIDERS as Record<string, string | undefined>)[key] ?? key);
 
+/**
+ * The connection states payroll counts as connected. Flow-N7: a sync turns the connection SYNCING
+ * while it runs, and the client stays connected meanwhile (a second sync is SYNC_IN_PROGRESS).
+ */
+export const LIVE_CONNECTION_STATUSES = ['CONNECTED', 'SYNCING'] as const;
+
+export function isLiveConnection(connection: { status: string } | null | undefined): boolean {
+  return (LIVE_CONNECTION_STATUSES as readonly string[]).includes(connection?.status ?? '');
+}
+
 export function providerRef(
   key: string | null,
   connection: { status: string } | null,
 ): PayrollProviderRef | null {
   return key === null
     ? null
-    : { key, label: providerLabel(key), connected: connection?.status === 'CONNECTED' };
+    : { key, label: providerLabel(key), connected: isLiveConnection(connection) };
 }
 
 /** The sync status the list and the workspace show, from the connection and the last good sync. */

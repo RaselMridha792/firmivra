@@ -82,7 +82,8 @@ export function defaultSettings(provider: IntegrationProvider): IntegrationSetti
   return {
     entities: provider.entities.filter((item) => item.defaultEnabled).map((item) => item.key),
     direction: provider.directions.includes('TWO_WAY') ? 'TWO_WAY' : provider.directions[0],
-    syncMode: provider.frequencies.length ? 'AUTO' : 'MANUAL',
+    // Flow-N7: payroll connections start manual; the firm turns on "Auto-sync Completed Payrolls".
+    syncMode: provider.frequencies.length && provider.category !== 'PAYROLL_HR' ? 'AUTO' : 'MANUAL',
     syncEveryMinutes: provider.frequencies.includes(60) ? 60 : (provider.frequencies[0] ?? null),
     options: Object.fromEntries(
       provider.options

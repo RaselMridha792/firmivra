@@ -23,6 +23,7 @@ import {
   PAYROLL_ERRORS,
   PAYROLL_KEY,
   PROVIDER_OPTIONS,
+  ProviderStatePill,
   RunStatusPill,
   WORKER_STATUS_LABEL,
   WORKER_TYPE_LABEL,
@@ -248,7 +249,17 @@ export function RunsTab({ id }: { id: string }) {
     { id: 'gross', label: 'Gross (confirmed)', cell: (r) => money(r.grossCents) },
     { id: 'cost', label: 'Total Cost (confirmed)', cell: (r) => money(r.totalCostCents) },
     { id: 'status', label: 'Firmivra Status', cell: (r) => <RunStatusPill status={r.status} /> },
-    { id: 'prov', label: 'Provider Status', cell: (r) => r.providerStatus ?? '—' },
+    // Review 3 Flow-N7: Draft, Sent to provider or Provider-confirmed, with the provider's own word.
+    {
+      id: 'prov',
+      label: 'Provider Status',
+      cell: (r) => (
+        <span className="flex flex-col items-start gap-1">
+          <ProviderStatePill run={r} />
+          {r.providerStatus ? <span className="text-xs text-muted">{r.providerStatus}</span> : null}
+        </span>
+      ),
+    },
   ];
   return (
     <section className={card} aria-label="Payroll Runs" data-testid="tab-runs">

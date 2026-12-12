@@ -64,7 +64,7 @@ test('R12: deactivating a package asks first; Cancel changes nothing', async ({ 
   await page.getByRole('button', { name: 'Deactivate' }).click();
   const dialog = page.getByRole('dialog', { name: /^Deactivate Small Business Tax Bundle\?/ });
   await expect(dialog.getByTestId('package-change-impact')).toContainText(
-    'Invoices, client services and history from it keep exactly what was sold.',
+    'Existing invoices and history keep what was sold.',
   );
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();

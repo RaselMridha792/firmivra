@@ -202,6 +202,13 @@ export class TaskWriteService {
       async (tx) => {
         const client = await lockClient(tx, businessId, body.clientId);
         if (!client || !reachesClient(actor, client)) throw notFound();
+        // Bookkeeping Review 3 (task past due dates): a new task is due today or later, in the
+        // firm's time zone; an edit or a draft may still hold an earlier day.
+        if (body.dueOn && body.dueOn < (await firmClock(tx, businessId)).today)
+          throw taskErrors.invalid(
+            'dueOn',
+            'The due date is in the past: choose today or a later day',
+          );
         const id = await this.insertNew(tx, businessId, actor, body, client);
         await this.afterAssignment(tx, businessId, actor, id);
         const task = await this.reader.read(tx, businessId, null, id);

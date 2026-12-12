@@ -1,5 +1,6 @@
 import type { BookkeepingKpi, BookkeepingStatus } from '@firmivra/types';
 import { Badge, type KpiTrend } from '@firmivra/ui';
+import { OriginLink } from '../../../../../components/origin-link';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { dayIn, reportDueLabel } from './report-due';
 
@@ -23,10 +24,25 @@ const STATUS_TONE: Record<BookkeepingStatus, 'success' | 'warning' | 'danger' | 
 export function StatusPill({
   status,
   reason,
+  clientId,
 }: {
   status: BookkeepingStatus;
   reason?: string | null;
+  /** Bookkeeping Review 3: with it, Missing Documents opens the client's open document requests. */
+  clientId?: string;
 }) {
+  if (status === 'MISSING_DOCUMENTS' && clientId)
+    return (
+      <OriginLink
+        href={`/clients/${clientId}/documents?requests=open#document-requests`}
+        title={reason ?? undefined}
+        aria-label="Missing Documents: open the pending document requests"
+        data-testid="missing-documents-link"
+        className="rounded-full focus-visible:outline-2 focus-visible:outline-focus"
+      >
+        <Badge tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Badge>
+      </OriginLink>
+    );
   return (
     <span title={reason ?? undefined}>
       <Badge tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Badge>
