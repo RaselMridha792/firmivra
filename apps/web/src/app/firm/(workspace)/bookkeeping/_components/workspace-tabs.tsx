@@ -27,7 +27,10 @@ import {
   quiet,
 } from './bookkeeping-shared';
 import { ReconciliationPanel } from './reconciliation-panel';
+import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { ReportMenu } from './report-actions';
+import { dayIn } from './report-due';
+import { rangeKind, rangeLabel, reportDatesError } from './report-range';
 
 const REPORT_TYPES = [
   ['PROFIT_LOSS', 'Profit & Loss'],
@@ -226,6 +229,9 @@ export function PeriodsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; onN
   );
 }
 
+/** Reports whose figures come from their dates alone, so they need no close period. */
+const SUMMARY_TYPES: readonly string[] = ['QUARTERLY_REVIEW', 'YEAR_TO_DATE_SUMMARY'];
+
 function AddReportDialog({
   w,
   onClose,
@@ -236,11 +242,63 @@ function AddReportDialog({
   onNotice: Notice;
 }) {
   const act = useAct(onNotice);
+  const timeZone = useFirmTimeZone();
   const [type, setType] = useState<(typeof REPORT_TYPES)[number][0]>('PROFIT_LOSS');
   const [custom, setCustom] = useState('');
-  const [period, setPeriod] = useState(w.currentPeriod?.label ?? '');
+  // Bookkeeping Review 3 (Report Setup): From and To pickers, and a Due Date of its own.
+  const [from, setFrom] = useState(w.currentPeriod?.periodStart ?? '');
+  const [to, setTo] = useState(w.currentPeriod?.periodEnd ?? '');
   const [due, setDue] = useState('');
+  // Set when no period of this client has exactly these dates: the user may add it.
+  const [missing, setMissing] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const today = dayIn(timeZone);
+  const invalid = reportDatesError(from, to, due, today);
+  // An empty date only disables Add Report; a wrong one says why.
+  const shown = invalid && (invalid.field === 'due' || (from && to)) ? invalid : null;
+
+  const add = async (period: { id: string; label: string } | null) => {
+    await api.bookkeeping.addReport(w.id, {
+      reportType: type,
+      ...(type === 'CUSTOM' ? { customName: custom.trim() } : {}),
+      periodLabel: period?.label ?? rangeLabel(from, to),
+      ...(period ? { periodId: period.id } : {}),
+      ...(due ? { dueOn: due } : {}),
+    });
+    await act(async () => undefined, 'Report added.');
+    onClose();
+  };
+
+  const submit = async (addPeriod: boolean) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (addPeriod) {
+        const kind = rangeKind(from, to);
+        const p = await api.bookkeeping.createPeriod(w.id, {
+          kind,
+          periodStart: from,
+          periodEnd: to,
+          ...(kind === 'CUSTOM' ? { label: rangeLabel(from, to) } : {}),
+        });
+        return await add(p);
+      }
+      // The report's figures come from the period with exactly these dates (listed by start year).
+      const list = await api.bookkeeping.periods(w.id, {
+        year: Number(from.slice(0, 4)),
+        pageSize: 100,
+      });
+      const match = list.items.find((p) => p.periodStart === from && p.periodEnd === to);
+      if (match || SUMMARY_TYPES.includes(type)) return await add(match ?? null);
+      setMissing(true);
+    } catch (e) {
+      setError(errorMessage(e, BK_ERRORS));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Modal
       open
@@ -252,26 +310,18 @@ function AddReportDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={!period.trim() || (type === 'CUSTOM' && !custom.trim())}
-            onClick={async () => {
-              try {
-                await api.bookkeeping.addReport(w.id, {
-                  reportType: type,
-                  ...(type === 'CUSTOM' ? { customName: custom.trim() } : {}),
-                  periodLabel: period.trim(),
-                  ...(w.currentPeriod ? { periodId: w.currentPeriod.id } : {}),
-                  ...(due ? { dueOn: due } : {}),
-                });
-                await act(async () => undefined, 'Report added.');
-                onClose();
-              } catch (e) {
-                setError(errorMessage(e, BK_ERRORS));
-              }
-            }}
-          >
-            Add Report
-          </Button>
+          {missing ? (
+            <Button disabled={busy} onClick={() => void submit(true)}>
+              Add Period and Report
+            </Button>
+          ) : (
+            <Button
+              disabled={busy || !!invalid || (type === 'CUSTOM' && !custom.trim())}
+              onClick={() => void submit(false)}
+            >
+              Add Report
+            </Button>
+          )}
         </>
       }
     >
@@ -279,19 +329,66 @@ function AddReportDialog({
         <Select
           label="Report"
           value={type}
-          onChange={(e) => setType(e.target.value as typeof type)}
+          onChange={(e) => {
+            setType(e.target.value as typeof type);
+            setMissing(false);
+          }}
           options={REPORT_TYPES.map(([value, label]) => ({ value, label }))}
         />
         {type === 'CUSTOM' ? (
           <Input label="Name" value={custom} onChange={(e) => setCustom(e.target.value)} />
         ) : null}
-        <Input label="Period" value={period} onChange={(e) => setPeriod(e.target.value)} />
+        <fieldset className="flex min-w-0 flex-col gap-2">
+          <legend className="mb-2 text-sm font-semibold text-heading">Report period</legend>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label="From"
+              type="date"
+              value={from}
+              max={to || undefined}
+              error={shown?.field === 'from' ? shown.message : undefined}
+              onChange={(e) => {
+                setFrom(e.target.value);
+                setMissing(false);
+              }}
+            />
+            <Input
+              label="To"
+              type="date"
+              value={to}
+              min={from || undefined}
+              error={shown?.field === 'to' ? shown.message : undefined}
+              onChange={(e) => {
+                setTo(e.target.value);
+                setMissing(false);
+              }}
+            />
+          </div>
+          {from && to && to >= from ? (
+            <p className="text-sm text-muted" data-testid="report-period-label">
+              Shown as {rangeLabel(from, to)}
+            </p>
+          ) : null}
+        </fieldset>
         <Input
-          label="Due (optional)"
+          label="Due Date (optional)"
           type="date"
           value={due}
+          min={today}
+          hint="When the report is due to the client."
+          error={shown?.field === 'due' ? shown.message : undefined}
           onChange={(e) => setDue(e.target.value)}
         />
+        {missing ? (
+          <p
+            role="status"
+            className="rounded-md bg-warning-soft p-3 text-sm text-heading"
+            data-testid="report-period-missing"
+          >
+            No period from {dayText(from)} to {dayText(to)} yet. Add it to link this report, or
+            change the dates.
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}
