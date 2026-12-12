@@ -88,6 +88,11 @@ export const TaxReturnRow = z.object({
   preparer: MemberRef.nullable(),
   reviewer: MemberRef.nullable(),
   dueOn: CalendarDate.nullable(),
+  /**
+   * Review 3 Correction-N1: the federal extension's new deadline, when one is recorded. Overdue
+   * counts from it; the due date itself never moves.
+   */
+  extendedDueOn: CalendarDate.nullable().default(null),
   amendsReturnId: z.uuid().nullable(),
   /** Quarterly: the estimate (Overdue is computed: unpaid after the due date). */
   estimate: z
@@ -534,6 +539,20 @@ export type CorrectTaxYearRequest = z.input<typeof CorrectTaxYearRequest>;
 export const RecordTaxExtensionRequest = z.strictObject({
   extensionFiledOn: CalendarDate,
   extendedDueOn: CalendarDate,
+  /**
+   * Review 3 Correction-N1: the jurisdiction it was filed with, one of the return's filings (400
+   * otherwise); federal ("US") when left out. The federal one is also the return's deadline.
+   */
+  jurisdiction: Jurisdiction.optional(),
+  /** The agency's confirmation number, one line of up to 64 characters; optional (a mailed form). */
+  confirmationNumber: z
+    .string()
+    .trim()
+    .min(1, 'Enter the confirmation number or leave it empty')
+    .max(64, 'Up to 64 characters')
+    .regex(/^[^\r\n]*$/, 'One line only')
+    .nullable()
+    .optional(),
 });
 export type RecordTaxExtensionRequest = z.input<typeof RecordTaxExtensionRequest>;
 
@@ -556,6 +575,13 @@ export const TaxReturnFiling = z.object({
   amountVersion: z.number().int().nullable(),
   /** A paper filing's Mail Tracking Number (TX-F26); null for e-file and for older records. */
   mailTrackingNumber: z.string().nullable(),
+  /**
+   * Review 3 Correction-N1: this jurisdiction's extension, filed outside Firmivra (the day, the
+   * agency's confirmation number and the new deadline); null when none was recorded.
+   */
+  extensionFiledOn: CalendarDate.nullable().default(null),
+  extendedDueOn: CalendarDate.nullable().default(null),
+  extensionConfirmation: z.string().nullable().default(null),
   attempts: z.array(TaxFilingAttempt),
 });
 export type TaxReturnFiling = z.infer<typeof TaxReturnFiling>;

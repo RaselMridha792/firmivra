@@ -50,8 +50,8 @@ export const OPEN_FORM_STATUSES: IntakeStatus[] = [
   'UNDER_REVIEW',
 ];
 
-const invalid = (message: string) =>
-  new BadRequestException({ code: 'VALIDATION_FAILED', message });
+const invalid = (message: string, path?: string) =>
+  new BadRequestException({ code: 'VALIDATION_FAILED', message, ...(path ? { path } : {}) });
 const unavailable = (code: string, message: string) =>
   new HttpException({ code, message }, HttpStatus.SERVICE_UNAVAILABLE);
 const leadLinkUnavailable = () =>
@@ -209,6 +209,26 @@ export class IntakeSendService {
         "That appointment is not this client's, or it is cancelled",
       );
     }
+  }
+
+  /**
+   * Tax Returns Review 3 Missing 05: the client's own tax return the form is for (sent from the
+   * return), never another client's or an archived one: 400 on `taxReturnId`. The database holds
+   * the same rule (intakes_tax_return_rules).
+   */
+  private async returnOf(
+    tx: TxClient,
+    businessId: string,
+    to: { clientId: string | null },
+    taxReturnId: string,
+  ): Promise<void> {
+    const found = to.clientId
+      ? await tx.taxReturn.findFirst({
+          where: { businessId, id: taxReturnId, clientId: to.clientId, archivedAt: null },
+          select: { id: true },
+        })
+      : null;
+    if (!found) throw invalid("That tax return is not this client's", 'taxReturnId');
   }
 
   /** The form's template and its live version; 404, or 409 FORM_NOT_PUBLISHED. */
@@ -463,6 +483,7 @@ export class IntakeSendService {
       const form = await this.liveForm(tx, businessId, body.formId);
       const to = await this.recipient(tx, by, recipientRef, form.serviceId, body.engagementId);
       if (body.appointmentId) await this.appointmentOf(tx, businessId, to, body.appointmentId);
+      if (body.taxReturnId) await this.returnOf(tx, businessId, to, body.taxReturnId);
       if (body.channel === 'PORTAL') {
         const login = await tx.clientAccount.findFirst({
           where: { businessId, clientId: to.clientId!, status: 'ACTIVE' },
@@ -541,6 +562,7 @@ export class IntakeSendService {
           : null,
         allowSaveResume: body.allowSaveAndContinue,
         ...(body.appointmentId ? { appointmentId: body.appointmentId } : {}),
+        ...(body.taxReturnId ? { taxReturnId: body.taxReturnId } : {}),
       };
       // The member's own draft of this form for this engagement (or lead) is the one that is sent
       // (A9's send on booking takes over no one's draft).
@@ -593,6 +615,7 @@ export class IntakeSendService {
           ...whose,
           fromDraft: draft !== null,
           ...(body.appointmentId ? { appointmentId: body.appointmentId } : {}),
+          ...(body.taxReturnId ? { taxReturnId: body.taxReturnId } : {}),
           ...(by.via ? { via: by.via } : {}),
         },
       );

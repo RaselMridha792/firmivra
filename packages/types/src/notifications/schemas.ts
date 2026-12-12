@@ -154,6 +154,11 @@ export const NOTIFICATION_EVENTS = {
     to: 'staff',
   },
   'tax-return.status-changed': { category: 'SERVICES', kind: 'tax_return', to: 'client' },
+  /**
+   * Tax Returns Review 3 Missing 05/06: the client's intake form reached its tax return (the first
+   * submission that did; once per return).
+   */
+  'tax-return.intake-received': { category: 'SERVICES', kind: 'tax_return', to: 'client' },
   /** A client finished signing up and waits for the firm (R3's queue; Owner and Admin). */
   'client.signup-submitted': { category: 'SERVICES', kind: 'client_account', to: 'staff' },
   // ----- Messages and notes (R11) -----

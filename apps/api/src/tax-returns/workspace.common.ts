@@ -169,6 +169,7 @@ export const rowSelect = {
   preparerUserId: true,
   reviewerUserId: true,
   dueOn: true,
+  extendedDueOn: true,
   amendsReturnId: true,
   estimateAmountCents: true,
   estimateStatus: true,
@@ -278,6 +279,7 @@ export function toRow(r: RowSource, names: Map<string, string>): TaxReturnRow {
     preparer: memberRef(names, r.preparerUserId),
     reviewer: memberRef(names, r.reviewerUserId),
     dueOn: day(r.dueOn),
+    extendedDueOn: day(r.extendedDueOn),
     amendsReturnId: r.amendsReturnId,
     estimate:
       r.quarter === null

@@ -143,6 +143,8 @@ interface LeadThreadRow {
 interface SavedEmailPreference {
   emailIncludesBody: boolean | null;
   emailIncludesDocuments: boolean | null;
+  /** Review 3 F05: the protected PDFs (null: the firm's). */
+  emailAttachesDocuments: boolean | null;
   updatedAt: string;
 }
 interface Store {
@@ -1299,6 +1301,8 @@ const firmEmail = () => {
     emailNotice: true,
     emailIncludesBody: s.clientEmailIncludesBody,
     emailIncludesDocuments: s.clientEmailIncludesDocuments,
+    // Review 3 F05: only with the links.
+    emailAttachesDocuments: s.clientEmailIncludesDocuments && s.clientEmailAttachesDocuments,
   };
 };
 const preferenceOf = (clientId: string): ClientMessagePreference => {
@@ -1308,14 +1312,16 @@ const preferenceOf = (clientId: string): ClientMessagePreference => {
     saved: saved ? { ...saved, updatedBy: { ...mockMe } } : null,
     effective: resolveEmailChoices(firmEmail(), saved),
     bodyAllowed: true,
+    attachmentMaxMb: settingsOf().attachmentMaxMb,
   };
 };
 /** As the API: the send, else the saved preference, else the firm; Save keeps it. */
 const deliver = (clientId: string, delivery: MessageDelivery | undefined) => {
   if (!delivery) return;
-  const { saveForClient, ...send } = delivery;
+  // Review 3 F05: the password locks this send's PDFs only; it is never saved.
+  const { saveForClient, documentPassword: _password, ...send } = delivery;
   if (!saveForClient) return;
-  const { emailIncludesBody, emailIncludesDocuments } = resolveEmailChoices(
+  const { emailIncludesBody, emailIncludesDocuments, emailAttachesDocuments } = resolveEmailChoices(
     firmEmail(),
     prefs().get(clientId) ?? null,
     send,
@@ -1323,6 +1329,7 @@ const deliver = (clientId: string, delivery: MessageDelivery | undefined) => {
   prefs().set(clientId, {
     emailIncludesBody,
     emailIncludesDocuments,
+    emailAttachesDocuments,
     updatedAt: new Date().toISOString(),
   });
 };
@@ -1456,7 +1463,12 @@ export function createMessagesMock(
       const cid = parseInput(ClientId, clientId);
       const b = parseInput(SetClientMessagePreferenceRequest, body);
       if (!reaches(cid)) throw notFound();
-      if (b.emailIncludesBody === null && b.emailIncludesDocuments === null) prefs().delete(cid);
+      if (
+        b.emailIncludesBody === null &&
+        b.emailIncludesDocuments === null &&
+        b.emailAttachesDocuments === null
+      )
+        prefs().delete(cid);
       else prefs().set(cid, { ...b, updatedAt: new Date().toISOString() });
       return preferenceOf(cid);
     },
@@ -1498,7 +1510,6 @@ export function createMessagesMock(
       await mockDelay();
       const t = find(threadId);
       const b = parseInput(SendFirmMessageRequest, body);
-      deliver(t.clientId, b.delivery);
       // MSG-F12: the thread client's documents the client can see, within Messages Settings.
       const files: MessageAttachment[] = [];
       for (const documentId of b.documentIds ?? []) {
@@ -1523,6 +1534,16 @@ export function createMessagesMock(
           status: d.scanStatus === 'CLEAN' ? 'READY' : 'CHECKING',
         });
       }
+      // As the API (Review 3 F05): PDFs going out locked need this send's password.
+      const { saveForClient: _save, documentPassword, ...send } = b.delivery ?? {};
+      const chosen = resolveEmailChoices(firmEmail(), prefs().get(t.clientId) ?? null, send);
+      if (
+        chosen.emailAttachesDocuments &&
+        files.some((f) => f.contentType === 'application/pdf') &&
+        !documentPassword
+      )
+        throw fail(400, 'VALIDATION_FAILED', 'Enter the password that will lock the PDFs');
+      deliver(t.clientId, b.delivery);
       // As the API (M22): files with no text say what was sent.
       const sent = addMessage(
         t,
@@ -1667,6 +1688,16 @@ export function createMessagesMock(
       if (assignee === undefined) throw notFound();
       if (version !== undefined && version !== current.updatedAt)
         throw fail(409, 'STALE_VERSION', 'Someone saved these settings since you opened them.');
+      // As the API (Review 3 F05): the protected PDFs go only with their links.
+      const links = change.clientEmailIncludesDocuments ?? current.clientEmailIncludesDocuments;
+      if (change.clientEmailAttachesDocuments === true && !links)
+        throw fail(
+          400,
+          'VALIDATION_FAILED',
+          'Turn on the document links before attaching the PDFs',
+        );
+      if (change.clientEmailIncludesDocuments === false)
+        change.clientEmailAttachesDocuments = false;
       const set = Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined));
       s().settings = {
         ...current,

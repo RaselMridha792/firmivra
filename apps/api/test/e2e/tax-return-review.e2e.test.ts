@@ -1234,9 +1234,88 @@ describe('Review 2: Start Correction, Record Extension and amount rounding', () 
     expect(activity.items.map((i) => [i.kind, i.label])).toEqual(
       expect.arrayContaining([
         ['UPDATED', 'Tax year corrected from 2012 to 2011'],
-        ['FILING', 'Extension recorded: due 2013-10-15'],
+        // Review 3 Correction-N1: the jurisdiction it was filed with (federal by default).
+        ['FILING', 'Extension recorded (US): due 2013-10-15'],
       ]),
     );
+  });
+
+  it("Review 3 Correction-N1: an extension is one jurisdiction's, with its confirmation number", async () => {
+    const fresh = ok(
+      await call('post', '/tax-returns', ownerA, {
+        clientId: ids.c1,
+        taxYear: 2016,
+        filingType: 'INDIVIDUAL',
+        formType: '1040',
+        dueOn: '2017-04-18',
+        states: ['GA'],
+      }),
+      TaxReturnDetail,
+      201,
+    );
+    const path = `/tax-returns/${fresh.id}/extension`;
+    const ga = { extensionFiledOn: '2017-04-10', extendedDueOn: '2017-10-16' };
+    // Only one of the return's own jurisdictions; one line of up to 64 characters.
+    expectError(
+      await call('post', path, staffA, { ...ga, jurisdiction: 'NY' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', path, staffA, {
+        ...ga,
+        jurisdiction: 'GA',
+        confirmationNumber: 'x'.repeat(65),
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // A state's extension stays on its filing: the return's deadline does not move.
+    const afterGa = ok(
+      await call('post', path, staffA, { ...ga, jurisdiction: 'GA', confirmationNumber: 'GA-77' }),
+      TaxReturnDetail,
+    );
+    expect([afterGa.extendedDueOn, afterGa.dueOn]).toEqual([null, '2017-04-18']);
+    // The federal one (the default) is also the return's; the confirmation is kept trimmed.
+    const afterUs = ok(
+      await call('post', path, staffA, {
+        extensionFiledOn: '2017-04-11',
+        extendedDueOn: '2017-10-16',
+        confirmationNumber: '  IRS-4868-1  ',
+      }),
+      TaxReturnDetail,
+    );
+    expect([afterUs.extensionFiledOn, afterUs.extendedDueOn, afterUs.dueOn]).toEqual([
+      '2017-04-11',
+      '2017-10-16',
+      '2017-04-18',
+    ]);
+    const filings = ok(
+      await call('get', `/tax-returns/${fresh.id}/filings`, staffA),
+      TaxReturnFilingList,
+    ).items;
+    const by = Object.fromEntries(filings.map((f) => [f.jurisdiction, f]));
+    expect(by['GA']).toMatchObject({
+      extensionFiledOn: '2017-04-10',
+      extendedDueOn: '2017-10-16',
+      extensionConfirmation: 'GA-77',
+    });
+    expect(by['US']).toMatchObject({
+      extensionFiledOn: '2017-04-11',
+      extendedDueOn: '2017-10-16',
+      extensionConfirmation: 'IRS-4868-1',
+    });
+    const logs = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'tax_return.extension_recorded', entityId: fresh.id },
+        orderBy: { createdAt: 'asc' },
+        select: { metadata: true },
+      }),
+    );
+    expect(logs.map((l) => l.metadata)).toMatchObject([
+      { jurisdiction: 'GA', confirmationNumber: 'GA-77', replaced: false },
+      { jurisdiction: 'US', confirmationNumber: 'IRS-4868-1', replaced: false },
+    ]);
   });
 
   it('records an extension (the event only) after the due date, never on a filed return', async () => {

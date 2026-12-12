@@ -113,10 +113,12 @@ test('Send an Intake Form from a return presets its client, carries the return a
   // The return's own service (its engagement), so the form is bound to this return.
   expect(href.searchParams.get('engagementId')).toMatch(/^[0-9a-f-]{36}$/);
   expect(href.searchParams.get('from')).toBe(`/tax-returns/${returnId}`);
+  // Review 3 Missing 05: and the return itself, so the form is linked to it.
+  expect(href.searchParams.get('taxReturnId')).toBe(returnId);
 
   await send.click();
   await expect(page).toHaveURL(
-    /\/intake-forms\/send\?clientId=[0-9a-f-]+&engagementId=[0-9a-f-]+&from=/,
+    /\/intake-forms\/send\?clientId=[0-9a-f-]+&engagementId=[0-9a-f-]+&taxReturnId=[0-9a-f-]+&from=/,
     { timeout: 60_000 },
   );
   await expect(page.getByTestId('send-recipient')).toContainText('Robin Demo', {

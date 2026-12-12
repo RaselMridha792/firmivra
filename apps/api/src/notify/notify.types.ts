@@ -148,6 +148,12 @@ export interface NotifyTemplates {
     includesBody?: true;
     body?: string;
     documents?: number;
+    /**
+     * Review 3 F05: how many of them are attached as password-protected PDFs, and how many could
+     * not be (they stay portal links). Only when the message was sent with that choice.
+     */
+    attachedPdfs?: number;
+    notAttached?: number;
   };
   /**
    * Send Email from the Leads page: the member's own subject and text to a lead (no account, so

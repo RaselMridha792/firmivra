@@ -427,6 +427,11 @@ function InfoCards({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: No
   );
   const prior = (siblings.data ?? []).find((s) => s.taxYear === detail.taxYear - 1 && !s.quarter);
   const extension = (docs.data ?? []).find((d) => d.kind === 'EXTENSION');
+  // Review 3 Correction-N1: each jurisdiction's own extension, with its confirmation number.
+  const filings = useApiQuery([...TR_KEY, 'filings', detail.id], () =>
+    api.taxReturnWorkspace.filings(detail.id),
+  );
+  const extended = (filings.data ?? []).filter((f) => f.extendedDueOn);
   // Review 2 (File Extension): a recorded extension moves the deadline that counts down.
   const deadline = detail.extendedDueOn ?? detail.dueOn;
   const left = deadline ? daysUntil(deadline) : null;
@@ -469,10 +474,22 @@ function InfoCards({ detail, onNotice }: { detail: TaxReturnDetail; onNotice: No
         <span className="text-muted" data-testid="extension-state">
           {detail.extensionFiledOn
             ? `Filed ${dayText(detail.extensionFiledOn)}`
-            : extension
-              ? 'Form on file'
-              : 'Not Filed'}
+            : extended.length
+              ? `${extended.length} state extension${extended.length === 1 ? '' : 's'}`
+              : extension
+                ? 'Form on file'
+                : 'Not Filed'}
         </span>
+        {extended.length ? (
+          <ul className="flex flex-col text-xs text-muted" data-testid="extension-list">
+            {extended.map((f) => (
+              <li key={f.id} className="wrap-anywhere">
+                {f.jurisdiction}: due {dayText(f.extendedDueOn!)}
+                {f.extensionConfirmation ? ` · Conf. ${f.extensionConfirmation}` : ''}
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {canExtend ? (
           <button
             type="button"

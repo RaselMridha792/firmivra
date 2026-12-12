@@ -41,6 +41,24 @@ import { mockDelay } from '../lib/mock';
 import { appointmentIntakes } from './appointment-intakes';
 import { mockIntakeAnswers } from './intake-forms-answers';
 import { teamFixtures } from './team';
+import { taxReturnMockOf, taxReturnMockRef } from './tax-return-workspace';
+
+/**
+ * Tax Returns Review 3 Missing 05 (mock mode): the forms sent from a tax return, with the return
+ * and when the first submission reached it (set once, as intakes.return_received_at).
+ */
+interface ReturnLink {
+  clientId: string;
+  taxReturn: { id: string; taxYear: number; formType: string | null };
+  receivedAt: string | null;
+}
+let linkedReturns: Map<string, ReturnLink> | undefined;
+const returnLinks = () => (linkedReturns ??= new Map());
+/** "2025 1040 Return" (the mock return's label) gives "1040"; "2025 Tax Return" none. */
+const formTypeOf = (label: string) => {
+  const form = label.split(' ').slice(1, -1).join(' ');
+  return form && form !== 'Tax' ? form : null;
+};
 
 /** The categories with a mock service, and the service kind (one of the built-in forms' six). */
 const KIND_OF_CATEGORY: Partial<Record<FormCategory, IntakeFormKey>> = {
@@ -580,6 +598,9 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     correctionNote: r.status === 'NEEDS_CORRECTION' ? r.revisionNote : null,
     correctionRequestedAt: r.status === 'NEEDS_CORRECTION' ? r.lastActivityAt : null,
     submittedAt: r.submittedAt,
+    // Review 3 Missing 05: the return it was sent from, and when the first submission reached it.
+    taxReturn: returnLinks().get(r.id)?.taxReturn ?? null,
+    returnReceivedAt: returnLinks().get(r.id)?.receivedAt ?? null,
     createdAt: r.sentAt ?? new Date().toISOString(),
     updatedAt: r.lastActivityAt ?? new Date().toISOString(),
     definition: payroll(r) ? INTAKE_FORMS.PAYROLL! : INTAKE_FORMS.ANNUAL_TAX!,
@@ -742,6 +763,13 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         throw fail(409, 'FORM_NOT_PUBLISHED', 'Publish this form before sending it');
       // Clients Review Two N8-23 as the API: no active service is needed (the API links the form
       // to a pending request for the service), so a send is never refused for that.
+      // Review 3 Missing 05, as the API: only the client's own return (400 on taxReturnId).
+      const forReturn =
+        input.taxReturnId && rc.kind === 'CLIENT' && taxReturnMockOf(rc.id, input.taxReturnId)
+          ? taxReturnMockRef(input.taxReturnId)
+          : null;
+      if (input.taxReturnId && !forReturn)
+        throw fail(400, 'VALIDATION_FAILED', "That tax return is not this client's");
       const open = s.assigned.find(
         (r) =>
           r.recipient.id === rc.id &&
@@ -811,6 +839,26 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       };
       event(r, 'SENT', `Form sent by ${input.channel.toLowerCase()}`);
       s.assigned.unshift(r);
+      if (forReturn && input.taxReturnId) {
+        // The portal is another site in mock mode: "autosubmit" in the subject stands for the
+        // client submitting at once. As the API, the first submission marks it received, once.
+        const submitted = input.subject.toLowerCase().includes('autosubmit');
+        if (submitted) {
+          setStatus(r, 'SUBMITTED');
+          r.submittedAt = at;
+          r.progress.submitted = true;
+          event(r, 'SUBMITTED', 'Form submitted by the client');
+        }
+        returnLinks().set(r.id, {
+          clientId: rc.id,
+          taxReturn: {
+            id: input.taxReturnId,
+            taxYear: forReturn.taxYear,
+            formType: formTypeOf(forReturn.taxReturn.label),
+          },
+          receivedAt: submitted ? at : null,
+        });
+      }
       // A9: a form sent for an appointment shows on that appointment.
       if (input.appointmentId)
         appointmentIntakes().set(input.appointmentId, {
@@ -1367,15 +1415,47 @@ export function createIntakesMock(): IntakesClient {
       correctionNote: record?.status === 'NEEDS_CORRECTION' ? (record.revisionNote ?? null) : null,
       correctionRequestedAt: null,
       submittedAt: ago(60),
+      taxReturn: null,
+      returnReceivedAt: null,
       createdAt: ago(120),
       updatedAt: ago(40),
     };
   };
+  /** Review 3 Missing 05: a form sent from one of the client's returns, as the API lists it. */
+  const linked = (r: AssignedFormRecord, link: ReturnLink): IntakeSummary => ({
+    id: r.id,
+    status: r.status,
+    service: {
+      id: r.service?.id ?? uuid('5e00', 1),
+      name: r.service?.name ?? r.form.name,
+      kind: 'ANNUAL_TAX',
+    },
+    // The return's engagement, as the tax returns mock registers it.
+    engagement: {
+      id: `0199c1e0-0000-7000-8000-${link.taxReturn.id.slice(-12)}`,
+      title: `${link.taxReturn.taxYear} Tax Return`,
+      taxYear: link.taxReturn.taxYear,
+    },
+    formVersion: 1,
+    version: 1,
+    dueOn: r.dueOn,
+    correctionNote: r.status === 'NEEDS_CORRECTION' ? r.revisionNote : null,
+    correctionRequestedAt: null,
+    submittedAt: r.submittedAt,
+    taxReturn: link.taxReturn,
+    returnReceivedAt: link.receivedAt,
+    createdAt: r.sentAt ?? ago(1),
+    updatedAt: r.lastActivityAt ?? ago(1),
+  });
   const notHere = () => Promise.reject(fail(501, 'NOT_MOCKED', 'Not in the intakes mock'));
   return {
-    listForClient: async () => {
+    listForClient: async (clientId) => {
       await mockDelay();
-      return [intake(3, season, 'SUBMITTED'), intake(6, season - 1, 'COMPLETED')];
+      const sent = s.assigned.flatMap((r) => {
+        const link = returnLinks().get(r.id);
+        return link && link.clientId === clientId ? [linked(r, link)] : [];
+      });
+      return [...sent, intake(3, season, 'SUBMITTED'), intake(6, season - 1, 'COMPLETED')];
     },
     send: notHere,
     get: notHere,
