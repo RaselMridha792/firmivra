@@ -462,6 +462,8 @@ async function seedPayroll(tx: TxClient, businessId: string) {
       periodStart: new Date('2026-08-16'),
       periodEnd: new Date('2026-08-31'),
       source: 'import',
+      // Payroll Review 3 Flow-N8: an imported report stays the firm's until it is published.
+      status: 'DRAFT',
     },
   });
   await tx.payrollYearEnd.create({

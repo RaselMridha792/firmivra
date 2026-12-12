@@ -8735,6 +8735,13 @@ enum PayrollPaymentStatus {
   UNKNOWN
 }
 
+/// Payroll Review 3 Flow-N8: a payroll report is the firm's (DRAFT) until it is published to the
+/// client's portal (PUBLISHED), once; a published report is never taken back to draft.
+enum PayrollReportStatus {
+  DRAFT
+  PUBLISHED
+}
+
 enum PayrollReportKind {
   REGISTER
   EARNINGS
@@ -8791,21 +8798,29 @@ model PayrollFiling {
 /// deductions, employer tax, journal, W-2/W-3...) for a period or one run. Insert-only: a new
 /// pull is a new version, so earlier versions stay. The file, if any, is a vault document of the
 /// same firm (`documentId`; checked by the database, so it cannot point at another firm's file).
+/// Payroll Review 3 Flow-N8: a report Firmivra generated from a provider-confirmed run (source
+/// "generated", with who and when), and its one change: DRAFT to PUBLISHED, with who and when.
 model PayrollReport {
-  id                String            @id @default(uuid(7)) @db.Uuid
-  businessId        String            @map("business_id") @db.Uuid
-  payrollClientId   String            @map("payroll_client_id") @db.Uuid
-  runId             String?           @map("run_id") @db.Uuid
+  id                String              @id @default(uuid(7)) @db.Uuid
+  businessId        String              @map("business_id") @db.Uuid
+  payrollClientId   String              @map("payroll_client_id") @db.Uuid
+  runId             String?             @map("run_id") @db.Uuid
   kind              PayrollReportKind
-  periodStart       DateTime          @map("period_start") @db.Date
-  periodEnd         DateTime          @map("period_end") @db.Date
-  version           Int               @default(1)
-  documentId        String?           @map("document_id") @db.Uuid
-  /// "provider" or "import".
+  periodStart       DateTime            @map("period_start") @db.Date
+  periodEnd         DateTime            @map("period_end") @db.Date
+  version           Int                 @default(1)
+  documentId        String?             @map("document_id") @db.Uuid
+  /// "provider", "import" or "generated" (Payroll Review 3 Flow-N8).
   source            String
-  pulledAt          DateTime          @default(now()) @map("pulled_at") @db.Timestamptz(3)
-  requestedByUserId String?           @map("requested_by_user_id") @db.Uuid
-  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  pulledAt          DateTime            @default(now()) @map("pulled_at") @db.Timestamptz(3)
+  requestedByUserId String?             @map("requested_by_user_id") @db.Uuid
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  // Payroll Review 3 Flow-N8: Draft until published to the client's portal.
+  status            PayrollReportStatus @default(DRAFT)
+  generatedAt       DateTime?           @map("generated_at") @db.Timestamptz(3)
+  generatedByUserId String?             @map("generated_by_user_id") @db.Uuid
+  publishedAt       DateTime?           @map("published_at") @db.Timestamptz(3)
+  publishedByUserId String?             @map("published_by_user_id") @db.Uuid
 
   payrollClient PayrollClient @relation(fields: [businessId, payrollClientId], references: [businessId, id], onDelete: Restrict)
   run           PayrollRun?   @relation(fields: [businessId, runId], references: [businessId, id], onDelete: Restrict)
