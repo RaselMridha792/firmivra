@@ -148,8 +148,9 @@ export class PayrollConfirmationsService {
   ): Promise<PayrollPeriodConfirmation> {
     try {
       return await inFirm(this.database, businessId, async (tx) => {
-        if ((await this.modeOf(tx, businessId)) !== 'EMPLOYER') throw notEmployerMode();
+        // The run first: another firm's run is 404 whatever this firm's mode.
         const run = await this.reachRun(tx, businessId, actor, runId);
+        if ((await this.modeOf(tx, businessId)) !== 'EMPLOYER') throw notEmployerMode();
         if (run.status === 'COMPLETED') throw runCompleted();
         const names = await memberNames(tx, businessId, [actor.userId]);
         const who = (memberRefOf(names, actor.userId)?.name ?? 'Team member').trim().slice(0, 180);

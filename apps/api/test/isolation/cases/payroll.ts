@@ -335,9 +335,11 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/runs/:id/confirmation`]: { params: { id: 'payrollRun' } },
   [`POST ${BASE}/runs/:id/confirmation`]: { params: { id: 'payrollRun' } },
   // Flow-N4 with N3: Employer mode's internal answer on the run.
+  // Firm P is in Firm mode, so its Owner finds the run and gets 409 NOT_EMPLOYER_MODE.
   [`POST ${BASE}/runs/:id/confirmation/answer`]: {
     params: { id: 'payrollRun' },
     body: { answer: 'NO_CHANGES' },
+    expect: 409,
   },
   'POST /api/v1/portal/:firmSlug/me/payroll-confirmations/:id': {
     params: { id: 'payrollConfirmation' },
