@@ -69,6 +69,8 @@ type ListQuery = z.output<typeof PayrollListQuery>;
 
 const DEFAULT_REMINDER_DAYS = 3;
 const DEFAULT_STALE_HOURS = 48;
+/** Flow-N1: a run goes to the provider this many days before its pay date, until the firm sets its own. */
+const DEFAULT_SUBMIT_DAYS = 2;
 const EXPORT_LIMIT = 5_000;
 /** The statuses that count as an active payroll client. */
 const INACTIVE = ['ON_HOLD', 'ARCHIVED'] as const;
@@ -81,6 +83,83 @@ const SORTS = {
   status: (d: 'asc' | 'desc') => ({ status: d }),
   nextPayrollOn: (d: 'asc' | 'desc') => ({ nextPayrollOn: { sort: d, nulls: 'last' as const } }),
   lastRunOn: (d: 'asc' | 'desc') => ({ lastRunOn: { sort: d, nulls: 'last' as const } }),
+  // The cutoff is the pay date less one firm-wide number of days, so it sorts as the pay date.
+  cutoff: (d: 'asc' | 'desc') => ({ nextPayrollOn: { sort: d, nulls: 'last' as const } }),
+};
+type ClientSort = keyof typeof SORTS;
+/** The sort a list asks for, or its tab's own: the cutoff on Needs Attention, else the name. */
+const sortOf = (q: ClientsQuery): ClientSort =>
+  q.sort ?? (q.tab === 'NEEDS_ATTENTION' ? 'cutoff' : 'clientName');
+
+/**
+ * Payroll Review 3 Flow-N1: a client that needs attention. Action Required or Past Due, or a run
+ * of it needs attention; never On Hold or Archived. The list's Needs Attention tab and the
+ * overview's count are this same set.
+ */
+const NEEDS_ATTENTION_WHERE = {
+  status: { notIn: [...INACTIVE] },
+  OR: [
+    { status: { in: ['ACTION_REQUIRED', 'PAST_DUE'] } },
+    { runs: { some: { status: 'NEEDS_ATTENTION' } } },
+  ],
+} satisfies Prisma.PayrollClientWhereInput;
+/** Every run status but Completed: a run still under way. */
+const OPEN_RUN = [
+  'NOT_STARTED',
+  'DRAFT',
+  'IN_PROGRESS',
+  'READY_FOR_REVIEW',
+  'APPROVED',
+  'SUBMITTED',
+  'PROCESSING',
+  'NEEDS_ATTENTION',
+] as const;
+type OpenRunStatus = (typeof OPEN_RUN)[number];
+
+/**
+ * Flow-N1: the next step for a client that needs attention, from its status and its open run
+ * (the one that needs attention first, else the soonest); null for a client that needs none.
+ */
+export function nextActionOf(
+  status: string,
+  run: { status: OpenRunStatus } | undefined,
+): string | null {
+  const needs =
+    status === 'ACTION_REQUIRED' || status === 'PAST_DUE' || run?.status === 'NEEDS_ATTENTION';
+  if (!needs || (INACTIVE as readonly string[]).includes(status)) return null;
+  if (status === 'PAST_DUE') return 'Pay date passed: confirm a new pay date';
+  switch (run?.status) {
+    case undefined:
+      return 'Start this pay period’s run';
+    case 'NEEDS_ATTENTION':
+      return 'Resolve the run’s issues';
+    case 'READY_FOR_REVIEW':
+      return 'Review and approve the run';
+    case 'APPROVED':
+      return 'Submit the run to the provider';
+    case 'SUBMITTED':
+    case 'PROCESSING':
+      return 'Confirm the provider processed the run';
+    default:
+      return 'Finish the run and mark it ready for review';
+  }
+}
+
+/** Flow-N1: the firm's cutoff, the pay date less the firm's submit days. */
+const cutoffOf = (payDate: Date | null, submitDays: number) =>
+  payDate ? day(new Date(payDate.getTime() - submitDays * 86_400_000)) : null;
+
+/** What the list needs from the firm's payroll settings. */
+interface ListSettings {
+  staleHours: number;
+  submitDays: number;
+  defaultAssigneeId: string | null;
+}
+const submitDaysOf = (settings: unknown): number => {
+  const n = (settings as { submitDaysBefore?: unknown } | null)?.submitDaysBefore;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 14
+    ? n
+    : DEFAULT_SUBMIT_DAYS;
 };
 
 const todayUtc = (now: Date) => toDay(now.toISOString().slice(0, 10));
@@ -162,12 +241,9 @@ export class PayrollClientsService {
           payrollClient: { select: { providerKey: true } },
         },
       });
-      const attention = await tx.payrollRun.count({
-        where: {
-          businessId,
-          status: 'NEEDS_ATTENTION',
-          payrollClient: { AND: [{ status: { not: 'ARCHIVED' } }, reach] },
-        },
+      // Flow-N1: the clients that need attention, the same set as the list's Needs Attention tab.
+      const attention = await tx.payrollClient.count({
+        where: { AND: [{ businessId }, reach, NEEDS_ATTENTION_WHERE] },
       });
       return { clients, runs, attention };
     });
@@ -194,9 +270,7 @@ export class PayrollClientsService {
     const processedBefore = gross(range.previousFrom, range.previousTo);
     const runsNow = runCount(range.from, range.to);
     const runsBefore = runCount(range.previousFrom, range.previousTo);
-    const needAttention =
-      result.clients.filter((c) => c.status === 'ACTION_REQUIRED' || c.status === 'PAST_DUE')
-        .length + result.attention;
+    const needAttention = result.attention;
 
     const statuses = [
       'ON_TRACK',
@@ -265,27 +339,6 @@ export class PayrollClientsService {
         },
         needAttention: { value: needAttention, previous: null, changePercent: null },
       },
-      // Review 3: one row per client that needs work, cut off first. A firm-set next payroll
-      // date is a firm deadline; otherwise the provider's pay date is the cutoff.
-      attentionItems: active
-        .filter((c) => c.status === 'ACTION_REQUIRED' || c.status === 'PAST_DUE')
-        .map((c) => {
-          return {
-            id: c.id,
-            clientId: c.id,
-            clientName: c.client?.displayName ?? 'Client',
-            nextAction:
-              c.status === 'PAST_DUE'
-                ? 'Review past-due payroll and confirm a new pay date'
-                : 'Resolve the provider’s attention request',
-            responsible: null,
-            cutoff: day(c.nextPayrollOn) ?? null,
-            cutoffSource: 'PROVIDER' as const,
-            payDate: day(c.nextPayrollOn) ?? null,
-            runId: null,
-          };
-        })
-        .sort((a, b) => (a.cutoff ?? '9999').localeCompare(b.cutoff ?? '9999')),
       statusBreakdown: {
         total: result.clients.length,
         items: statuses.map((status) => ({
@@ -330,8 +383,39 @@ export class PayrollClientsService {
   // ---------- List ----------
 
   private async staleHours(tx: TxClient, businessId: string): Promise<number> {
+    return (await this.listSettings(tx, businessId)).staleHours;
+  }
+
+  private async listSettings(tx: TxClient, businessId: string): Promise<ListSettings> {
     const s = await tx.payrollSettings.findUnique({ where: { businessId } });
-    return s?.staleAfterHours ?? DEFAULT_STALE_HOURS;
+    return {
+      staleHours: s?.staleAfterHours ?? DEFAULT_STALE_HOURS,
+      submitDays: submitDaysOf(s?.settings ?? null),
+      defaultAssigneeId: s?.defaultAssigneeId ?? null,
+    };
+  }
+
+  /** Flow-N1: each listed client's open run, in one query (the one that needs attention first). */
+  private async openRuns(tx: TxClient, businessId: string, payrollClientIds: string[]) {
+    const runs = payrollClientIds.length
+      ? await tx.payrollRun.findMany({
+          where: {
+            businessId,
+            payrollClientId: { in: payrollClientIds },
+            status: { in: [...OPEN_RUN] },
+          },
+          select: { payrollClientId: true, status: true },
+          orderBy: [{ payDate: 'asc' }, { id: 'asc' }],
+        })
+      : [];
+    const of = new Map<string, { status: OpenRunStatus }>();
+    for (const r of runs) {
+      const status = r.status as OpenRunStatus;
+      const had = of.get(r.payrollClientId);
+      if (!had || (status === 'NEEDS_ATTENTION' && had.status !== 'NEEDS_ATTENTION'))
+        of.set(r.payrollClientId, { status });
+    }
+    return of;
   }
 
   /** The list's filters; `withTab` false leaves the tab and status out, for the tab counts. */
@@ -349,6 +433,8 @@ export class PayrollClientsService {
       and.push({ status: q.status ?? { not: 'ARCHIVED' } });
       if (q.tab === 'UPCOMING') {
         and.push({ nextPayrollOn: { gte: today }, status: { notIn: [...INACTIVE] } });
+      } else if (q.tab === 'NEEDS_ATTENTION') {
+        and.push(NEEDS_ATTENTION_WHERE);
       } else if (q.tab !== 'ALL') {
         and.push({ status: q.tab });
       }
@@ -394,10 +480,13 @@ export class PayrollClientsService {
   private toRow(
     r: Prisma.PayrollClientGetPayload<{ select: typeof listSelect }>,
     names: Map<string, string>,
-    staleHours: number,
+    settings: ListSettings,
     now: Date,
+    runOf: Map<string, { status: OpenRunStatus }>,
   ): PayrollClientRowDto {
+    const { staleHours } = settings;
     const connected = isLiveConnection(r.connection);
+    const cutoff = cutoffOf(r.nextPayrollOn, settings.submitDays);
     return {
       id: r.id,
       client: toClientRef(r.client),
@@ -417,23 +506,29 @@ export class PayrollClientsService {
       syncStatus: syncStatusOf({ connected, lastSyncedAt: r.lastSyncedAt }, staleHours, now),
       lastSyncedAt: iso(r.lastSyncedAt),
       assignedTo: memberRefOf(names, r.assignedUserId),
+      responsible: memberRefOf(names, r.assignedUserId ?? settings.defaultAssigneeId),
+      nextAction: nextActionOf(r.status, runOf.get(r.id)),
+      cutoff,
+      // Only the firm's own deadline today; PROVIDER waits for a provider that reports a cutoff.
+      cutoffSource: cutoff ? 'FIRM' : null,
     };
   }
 
   async list(businessId: string, actor: PayrollActor, q: ClientsQuery): Promise<PayrollClientPage> {
     const now = new Date();
-    const { rows, total, names, staleHours, counts, upcoming } = await inFirm(
+    const { rows, total, names, settings, counts, upcoming, attention, runOf } = await inFirm(
       this.database,
       businessId,
       async (tx) => {
-        const staleHours = await this.staleHours(tx, businessId);
+        const settings = await this.listSettings(tx, businessId);
+        const { staleHours } = settings;
         const where = this.where(businessId, actor, q, now, staleHours, true);
         const base = this.where(businessId, actor, q, now, staleHours, false);
-        const [rows, total, counts, upcoming] = await Promise.all([
+        const [rows, total, counts, upcoming, attention] = await Promise.all([
           tx.payrollClient.findMany({
             where,
             select: listSelect,
-            orderBy: [SORTS[q.sort](q.direction), { id: 'asc' }],
+            orderBy: [SORTS[sortOf(q)](q.direction), { id: 'asc' }],
             ...skipTake(q),
           }),
           tx.payrollClient.count({ where }),
@@ -446,13 +541,18 @@ export class PayrollClientsService {
               ],
             },
           }),
+          tx.payrollClient.count({ where: { AND: [base, NEEDS_ATTENTION_WHERE] } }),
         ]);
-        const names = await memberNames(
+        const names = await memberNames(tx, businessId, [
+          ...rows.map((r) => r.assignedUserId),
+          settings.defaultAssigneeId,
+        ]);
+        const runOf = await this.openRuns(
           tx,
           businessId,
-          rows.map((r) => r.assignedUserId),
+          rows.map((r) => r.id),
         );
-        return { rows, total, names, staleHours, counts, upcoming };
+        return { rows, total, names, settings, counts, upcoming, attention, runOf };
       },
     );
     const tabCounts = Object.fromEntries(
@@ -465,6 +565,7 @@ export class PayrollClientsService {
           'PAST_DUE',
           'NOT_STARTED',
           'UPCOMING',
+          'NEEDS_ATTENTION',
         ] as PayrollClientTab[]
       ).map((tab) => [
         tab,
@@ -472,12 +573,14 @@ export class PayrollClientsService {
           ? counts.reduce((n, c) => n + c._count._all, 0)
           : tab === 'UPCOMING'
             ? upcoming
-            : (counts.find((c) => c.status === tab)?._count._all ?? 0),
+            : tab === 'NEEDS_ATTENTION'
+              ? attention
+              : (counts.find((c) => c.status === tab)?._count._all ?? 0),
       ]),
     ) as Record<PayrollClientTab, number>;
     await this.audit.log('payroll.clients.listed', { type: 'payroll' }, { count: rows.length });
     return {
-      items: rows.map((r) => this.toRow(r, names, staleHours, now)),
+      items: rows.map((r) => this.toRow(r, names, settings, now, runOf)),
       total,
       page: q.page,
       pageSize: q.pageSize,
@@ -488,20 +591,24 @@ export class PayrollClientsService {
   /** The list's filters as a CSV (client, provider, frequency, employees, status, dates). No pay figures. */
   async exportCsv(businessId: string, actor: PayrollActor, q: ClientsQuery): Promise<string> {
     const now = new Date();
-    const { rows, staleHours, names } = await inFirm(this.database, businessId, async (tx) => {
-      const staleHours = await this.staleHours(tx, businessId);
+    const { rows, settings, names, runOf } = await inFirm(this.database, businessId, async (tx) => {
+      const settings = await this.listSettings(tx, businessId);
       const rows = await tx.payrollClient.findMany({
-        where: this.where(businessId, actor, q, now, staleHours, true),
+        where: this.where(businessId, actor, q, now, settings.staleHours, true),
         select: listSelect,
-        orderBy: [SORTS[q.sort](q.direction), { id: 'asc' }],
+        orderBy: [SORTS[sortOf(q)](q.direction), { id: 'asc' }],
         take: EXPORT_LIMIT,
       });
-      const names = await memberNames(
+      const names = await memberNames(tx, businessId, [
+        ...rows.map((r) => r.assignedUserId),
+        settings.defaultAssigneeId,
+      ]);
+      const runOf = await this.openRuns(
         tx,
         businessId,
-        rows.map((r) => r.assignedUserId),
+        rows.map((r) => r.id),
       );
-      return { rows, staleHours, names };
+      return { rows, settings, names, runOf };
     });
     const lines = [
       csvRow([
@@ -517,7 +624,7 @@ export class PayrollClientsService {
         'Assigned to',
       ]),
       ...rows.map((r) => {
-        const row = this.toRow(r, names, staleHours, now);
+        const row = this.toRow(r, names, settings, now, runOf);
         return csvRow([
           row.client.displayName,
           `CL-${row.client.clientNumber}`,
@@ -1289,6 +1396,7 @@ export class PayrollClientsService {
     return {
       defaultAssignee: memberRefOf(names, s?.defaultAssigneeId ?? null),
       reminderDaysBefore: s?.reminderDaysBefore ?? DEFAULT_REMINDER_DAYS,
+      submitDaysBefore: submitDaysOf(s?.settings ?? null),
       staleAfterHours: s?.staleAfterHours ?? DEFAULT_STALE_HOURS,
       updatedAt: iso(s?.updatedAt ?? null),
     };
@@ -1308,10 +1416,20 @@ export class PayrollClientsService {
         if (!member)
           throw errors.invalid('defaultAssigneeId', 'Choose an active member of the firm');
       }
+      // Flow-N1: the submit days live in the settings JSON (no column), kept beside its other keys.
+      const current = await tx.payrollSettings.findUnique({
+        where: { businessId },
+        select: { settings: true },
+      });
+      const json = {
+        ...((current?.settings as Record<string, unknown> | null) ?? {}),
+        ...(body.submitDaysBefore !== undefined ? { submitDaysBefore: body.submitDaysBefore } : {}),
+      } as Prisma.InputJsonObject;
       const data = {
         defaultAssigneeId: body.defaultAssigneeId,
         reminderDaysBefore: body.reminderDaysBefore,
         staleAfterHours: body.staleAfterHours,
+        settings: json,
         updatedByUserId: actor.userId,
       };
       await tx.payrollSettings.upsert({
@@ -1324,7 +1442,12 @@ export class PayrollClientsService {
         'payroll.settings.updated',
         { type: 'payroll_settings', id: businessId },
         {
-          fields: ['defaultAssigneeId', 'reminderDaysBefore', 'staleAfterHours'],
+          fields: [
+            'defaultAssigneeId',
+            'reminderDaysBefore',
+            'staleAfterHours',
+            ...(body.submitDaysBefore !== undefined ? ['submitDaysBefore'] : []),
+          ],
         },
       );
       return this.readSettings(tx, businessId);

@@ -12,6 +12,8 @@ test('B02: the run steps are buttons both ways and say where you are', async ({ 
   const steps = page.getByRole('list', { name: 'Payroll run steps' });
   await expect(steps).toBeVisible();
   const position = page.getByTestId('stepper-position');
+  // The stepper shows step 1 until the run loads; read the step only once it has.
+  await expect(page.getByTestId('run-summary')).toBeVisible();
   await expect(position).toHaveText(/^Step \d of 5: /);
   const now = Number((await position.textContent())?.match(/Step (\d)/)?.[1]);
   // The current step is not a button; every other one is.

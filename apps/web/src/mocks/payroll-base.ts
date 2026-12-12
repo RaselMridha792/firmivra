@@ -136,6 +136,7 @@ export interface Store {
   settings: {
     defaultAssignee: MemberRef | null;
     reminderDaysBefore: number;
+    submitDaysBefore: number;
     staleAfterHours: number;
     updatedAt: string | null;
   };
@@ -474,6 +475,7 @@ export function seedStore(empty: boolean): Store {
     settings: {
       defaultAssignee: null,
       reminderDaysBefore: 3,
+      submitDaysBefore: 2,
       staleAfterHours: 48,
       updatedAt: null,
     },
