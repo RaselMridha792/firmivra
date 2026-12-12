@@ -57,6 +57,19 @@ const fail = (
 ) => new ApiRequestError(status, code, message, undefined, undefined, details);
 const copy = <T>(value: T): T => structuredClone(value);
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+type PromotionDates = Pick<SavePromotionRequest, 'startsAt' | 'endsAt' | 'startsOn' | 'endsOn'>;
+const startInstant = (p: PromotionDates) =>
+  p.startsAt ?? (p.startsOn ? `${p.startsOn}T00:00:00.000Z` : null);
+const endInstant = (p: PromotionDates) =>
+  p.endsAt ?? (p.endsOn ? `${p.endsOn}T23:59:59.999Z` : null);
+const activePromotionStatus = (p: PromotionDates): Promotion['status'] => {
+  const now = new Date().toISOString();
+  const startsAt = startInstant(p);
+  const endsAt = endInstant(p);
+  if (startsAt && startsAt > now) return 'SCHEDULED';
+  if (endsAt && endsAt <= now) return 'EXPIRED';
+  return 'ACTIVE';
+};
 
 interface Store {
   services: CatalogService[];
@@ -336,6 +349,8 @@ function seed(empty: boolean): Store {
         targetIds: [uuid('0c00', 1)],
         startsOn: ago(10).slice(0, 10),
         endsOn: ago(-60).slice(0, 10),
+        startsAt: ago(10),
+        endsAt: ago(-60),
         eligibility: 'ALL_CLIENTS',
         promoCode: 'EARLY10',
         stackable: false,
@@ -352,6 +367,8 @@ function seed(empty: boolean): Store {
         targetIds: [],
         startsOn: null,
         endsOn: null,
+        startsAt: null,
+        endsAt: null,
         eligibility: 'NEW_CLIENTS',
         promoCode: null,
         stackable: false,
@@ -368,6 +385,8 @@ function seed(empty: boolean): Store {
         targetIds: [uuid('0a00', 6)],
         startsOn: ago(30).slice(0, 10),
         endsOn: ago(-30).slice(0, 10),
+        startsAt: ago(30),
+        endsAt: ago(-30),
         eligibility: 'NEW_CLIENTS',
         promoCode: 'PAYROLL15',
         stackable: false,
@@ -780,7 +799,10 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
           const order = ka < kb ? -1 : ka > kb ? 1 : 0;
           return q.direction === 'desc' ? -order : order;
         })
-        .map(toRow);
+        .map((service) => ({
+          ...toRow(service),
+          deletable: service.status === 'DRAFT' && usedBy(service.id).length === 0,
+        }));
       const start = (q.page - 1) * q.pageSize;
       return {
         items: copy(rows.slice(start, start + q.pageSize)),
@@ -910,13 +932,25 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const sv = svc(id);
       const packages = usedBy(id).map((p) => ({ id: p.id, name: p.name, status: p.status }));
       const engagements = sv.status === 'ACTIVE' ? 3 : 0;
+      const hasAppointments = id === uuid('0a00', 7);
       return {
         packages,
         activeEngagements: engagements,
         openInvoices: engagements ? 1 : 0,
         appointmentTypes: 0,
-        automations: 0,
-        deletable: packages.length === 0 && sv.status === 'DRAFT',
+        appointments: hasAppointments ? 2 : 0,
+        appointmentTimes: hasAppointments
+          ? [
+              {
+                id: uuid('ab00', 1),
+                startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+                typeName: 'Quarterly Review',
+              },
+            ]
+          : [],
+        automations: hasAppointments ? 1 : 0,
+        automationNames: hasAppointments ? ['Quarterly Review Follow-up'] : [],
+        deletable: packages.length === 0 && sv.status === 'DRAFT' && !hasAppointments,
       };
     },
 
@@ -1020,6 +1054,18 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     package: async (id) => {
       await mockDelay();
       return copy(pkg(id));
+    },
+    packageUsage: async (id) => {
+      await mockDelay();
+      const p = pkg(id);
+      return {
+        services: p.services.map((service) => ({ id: service.serviceId, name: service.name })),
+        bookingTypeName: p.bookingType?.name ?? null,
+        upcomingAppointments: 0,
+        appointmentTimes: [],
+        automations: 0,
+        automationNames: [],
+      };
     },
     // SP-1 (S12): the package's booking link and button code, with the API's state rule.
     packagePublicLink: async (id) => {
@@ -1172,7 +1218,8 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
             message: 'Another promotion already uses this code. Choose another.',
           },
         ]);
-      const today = new Date().toISOString().slice(0, 10);
+      const startsAt = startInstant(input);
+      const endsAt = endInstant(input);
       const p: Promotion = {
         id: uuid('0b00', s.next++),
         name: input.name,
@@ -1180,16 +1227,14 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         value: input.value,
         appliesTo: input.appliesTo,
         targetIds: input.targetIds,
-        startsOn: input.startsOn ?? null,
-        endsOn: input.endsOn ?? null,
+        startsOn: startsAt?.slice(0, 10) ?? null,
+        endsOn: endsAt?.slice(0, 10) ?? null,
+        startsAt,
+        endsAt,
         eligibility: input.eligibility,
         promoCode: input.promoCode ?? null,
         stackable: input.stackable,
-        status: !input.activate
-          ? 'DRAFT'
-          : input.startsOn && input.startsOn > today
-            ? 'SCHEDULED'
-            : 'ACTIVE',
+        status: input.activate ? activePromotionStatus(input) : 'DRAFT',
         usageCount: 0,
         updatedAt: new Date().toISOString(),
       };
@@ -1202,18 +1247,22 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const input = parseInput(SavePromotionRequest, body);
       const p = s.promotions.find((x) => x.id === id);
       if (!p) throw fail(404, 'NOT_FOUND', 'Not found');
+      const startsAt = startInstant(input);
+      const endsAt = endInstant(input);
       Object.assign(p, {
         name: input.name,
         discountType: input.discountType,
         value: input.value,
         appliesTo: input.appliesTo,
         targetIds: input.targetIds,
-        startsOn: input.startsOn ?? null,
-        endsOn: input.endsOn ?? null,
+        startsOn: startsAt?.slice(0, 10) ?? null,
+        endsOn: endsAt?.slice(0, 10) ?? null,
+        startsAt,
+        endsAt,
         eligibility: input.eligibility,
         promoCode: input.promoCode ?? null,
         stackable: input.stackable,
-        status: input.activate ? 'ACTIVE' : p.status,
+        status: input.activate ? activePromotionStatus(input) : p.status,
         updatedAt: new Date().toISOString(),
       });
       return copy(p);
@@ -1223,8 +1272,12 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       manage();
       const p = s.promotions.find((x) => x.id === id);
       if (!p) throw fail(404, 'NOT_FOUND', 'Not found');
-      p.status = 'EXPIRED';
-      p.endsOn = new Date().toISOString().slice(0, 10);
+      p.status = 'INACTIVE';
+      const now = new Date();
+      if (!p.startsAt || p.startsAt < now.toISOString()) {
+        p.endsOn = now.toISOString().slice(0, 10);
+        p.endsAt = now.toISOString();
+      }
       p.updatedAt = new Date().toISOString();
       return copy(p);
     },
@@ -1254,7 +1307,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const p = s.promotions.find((x) => x.promoCode === input.code);
       if (!p)
         return { result: 'UNKNOWN_CODE', promotion: null, priceCents: item.priceCents, ...none };
-      const today = new Date().toISOString().slice(0, 10);
+      const now = new Date().toISOString();
       const covers = (x: Promotion): PromotionCheckResult | null =>
         x.appliesTo === 'ALL'
           ? null
@@ -1269,10 +1322,11 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
               : item.kind === 'PACKAGE' && x.targetIds.includes(item.id)
                 ? null
                 : 'WRONG_PACKAGE';
-      const live = (x: Promotion) =>
-        x.status === 'ACTIVE' &&
-        (!x.startsOn || x.startsOn <= today) &&
-        (!x.endsOn || x.endsOn >= today);
+      const live = (x: Promotion) => {
+        const startsAt = startInstant(x);
+        const endsAt = endInstant(x);
+        return x.status === 'ACTIVE' && (!startsAt || startsAt <= now) && (!endsAt || endsAt > now);
+      };
       const clash = s.promotions.find(
         (x) =>
           x.id !== p.id &&
@@ -1281,12 +1335,14 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
           covers(x) === null &&
           !(x.stackable && p.stackable),
       );
+      const startsAt = startInstant(p);
+      const endsAt = endInstant(p);
       const result: PromotionCheckResult =
         p.status === 'DRAFT' || p.status === 'INACTIVE'
           ? 'NOT_ACTIVE'
-          : p.status === 'SCHEDULED' || (p.startsOn !== null && p.startsOn > today)
+          : p.status === 'SCHEDULED' || (startsAt !== null && startsAt > now)
             ? 'NOT_STARTED'
-            : p.status === 'EXPIRED' || (p.endsOn !== null && p.endsOn < today)
+            : p.status === 'EXPIRED' || (endsAt !== null && endsAt <= now)
               ? 'EXPIRED'
               : (covers(p) ?? (clash ? 'DOES_NOT_STACK' : 'APPLIES'));
       const price = item.priceCents;

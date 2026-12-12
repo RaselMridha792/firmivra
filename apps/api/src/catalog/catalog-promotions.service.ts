@@ -45,10 +45,7 @@ const promotionInclude = {
 } satisfies Prisma.PromotionInclude;
 type PromotionShape = Prisma.PromotionGetPayload<{ include: typeof promotionInclude }>;
 
-/**
- * Promotion dates are calendar days. They are stored as instants in UTC: a start is the first
- * moment of its day and an end the last (the firm's own time zone is not applied yet).
- */
+/** Legacy date-only input remains supported for existing clients; new saves carry exact instants. */
 const startOf = (d: string | null | undefined) => (d ? new Date(`${d}T00:00:00.000Z`) : null);
 const endOf = (d: string | null | undefined) => (d ? new Date(`${d}T23:59:59.999Z`) : null);
 const dayOf = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
@@ -76,6 +73,8 @@ export const toPromotion = (p: PromotionShape): Promotion => ({
   targetIds: p.targets
     .map((t) => t.categoryId ?? t.serviceId ?? t.packageId)
     .filter((x): x is string => !!x),
+  startsAt: p.startsAt ? iso(p.startsAt) : null,
+  endsAt: p.endsAt ? iso(p.endsAt) : null,
   startsOn: dayOf(p.startsAt),
   endsOn: dayOf(p.endsAt),
   eligibility: p.eligibility,
@@ -245,8 +244,8 @@ export class CatalogPromotionsService {
         value: p.discountType === 'PERCENT' ? p.discountPercent?.toString() : p.discountCents,
         appliesTo: p.appliesTo,
         targets: p.targets.map((t) => t.categoryId ?? t.serviceId ?? t.packageId).sort(),
-        startsOn: dayOf(p.startsAt),
-        endsOn: dayOf(p.endsAt),
+        startsAt: p.startsAt ? iso(p.startsAt) : null,
+        endsAt: p.endsAt ? iso(p.endsAt) : null,
         eligibility: p.eligibility,
         promoCode: p.promoCode,
         stackable: p.allowStacking,
@@ -384,8 +383,8 @@ function columns(b: SaveBody) {
     discountPercent: b.discountType === 'PERCENTAGE' ? b.value / 100 : null,
     discountCents: b.discountType === 'FIXED' ? b.value : null,
     appliesTo: b.appliesTo,
-    startsAt: startOf(b.startsOn),
-    endsAt: endOf(b.endsOn),
+    startsAt: b.startsAt ? new Date(b.startsAt) : startOf(b.startsOn),
+    endsAt: b.endsAt ? new Date(b.endsAt) : endOf(b.endsOn),
     eligibility: b.eligibility,
     promoCode: b.promoCode ?? null,
     allowStacking: b.stackable,

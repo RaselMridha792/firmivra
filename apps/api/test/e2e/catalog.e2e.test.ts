@@ -25,6 +25,7 @@ import {
   ServiceCategoryList,
   ServicePackage,
   ServicePackageList,
+  ServicePackageUsage,
   ServiceUsage,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
@@ -782,6 +783,18 @@ describe('packages', () => {
     const pkg = await mkPackage(cat.id, [s1.id, s2.id], {
       packagePriceCents: 15_000,
       addOns: [{ name: 'Rush', priceCents: 2_000 }],
+    });
+    const usage = exact(
+      ServicePackageUsage,
+      await call('get', `/packages/${pkg.id}/usage`, people.staffA),
+    );
+    expect(usage.services.map((service) => service.id)).toEqual([s1.id, s2.id]);
+    expect(usage).toMatchObject({
+      bookingTypeName: null,
+      upcomingAppointments: 0,
+      appointmentTimes: [],
+      automations: 0,
+      automationNames: [],
     });
     expect(pkg).toMatchObject({
       status: 'ACTIVE',
@@ -1620,8 +1633,8 @@ describe('firm B against firm A', () => {
     // Firm B's owner names firm A in the header: not a member there, so 404 and nothing happens.
     expectError(await call('get', `/services/${svc.id}`, people.ownerB), 404, 'NOT_FOUND');
 
-    // Firm A's records are untouched.
+    // Firm A's record remains intact; its derived guard still reflects that the package uses it.
     const still = exact(CatalogService, await call('get', `/services/${svc.id}`, people.ownerA));
-    expect(still).toEqual(svc);
+    expect(still).toEqual({ ...svc, deletable: false });
   });
 });

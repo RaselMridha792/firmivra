@@ -46,6 +46,7 @@ import {
   selectedTotal,
   ViewFullPage,
   type PreviewData,
+  usePackageBookable,
 } from './package-parts';
 
 const field =
@@ -134,6 +135,7 @@ function Builder({
   const [website, setWebsite] = useState(pkg?.displayOnWebsite ?? false);
   const [notes, setNotes] = useState(pkg?.internalNotes ?? '');
   const [bookingTypeId, setBookingTypeId] = useState(pkg?.bookingType?.id ?? '');
+  const bookable = usePackageBookable(bookingTypeId);
   const [picking, setPicking] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [nextKey, setNextKey] = useState(0);
@@ -197,6 +199,7 @@ function Builder({
         description: a.description.trim() || null,
       })),
     allowClientAddOns: allowAddOns,
+    bookable: bookable && typeof (panel?.packagePriceCents ?? priceCents) === 'number',
   };
 
   const body = (): UpdateServicePackageRequest => ({
