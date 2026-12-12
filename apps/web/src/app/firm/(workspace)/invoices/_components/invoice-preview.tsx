@@ -45,7 +45,7 @@ export function InvoicePreviewDialog({
  * Client Portal Review 3 R10: the firm's logo heads the invoice, as on the client's copy: the logo
  * for light backgrounds, else the main one, else the firm's name. Read with the layout's own query.
  */
-function PreviewLogo() {
+export function PreviewLogo() {
   const { firm } = useFirm();
   const info = useApiQuery(['firm', firm.id, 'branding'], () => portalAuth(firm.slug).info());
   const branding = info.data?.branding;
