@@ -231,6 +231,7 @@ describe('demo seed and unseed', () => {
         'payroll_clients',
         'payroll_client_changes',
         'payroll_activities',
+        'payroll_locations',
         'payroll_workers',
         'payroll_runs',
         'payroll_run_lines',

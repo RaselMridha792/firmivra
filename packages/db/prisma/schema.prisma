@@ -8453,6 +8453,7 @@ model PayrollClient {
   reports       PayrollReport[]
   confirmations PayrollPeriodConfirmation[]
   yearEnds      PayrollYearEnd[]
+  locations     PayrollLocation[]
 
   @@unique([businessId, id])
   @@unique([businessId, engagementId])
@@ -8502,17 +8503,55 @@ model PayrollActivity {
 
 /// One row per firm: payroll module defaults. Provider credentials are never here (Integrations).
 model PayrollSettings {
-  businessId         String   @id @map("business_id") @db.Uuid
-  defaultAssigneeId  String?  @map("default_assignee_id") @db.Uuid
-  reminderDaysBefore Int      @default(3) @map("reminder_days_before")
-  staleAfterHours    Int      @default(48) @map("stale_after_hours")
+  businessId         String      @id @map("business_id") @db.Uuid
+  defaultAssigneeId  String?     @map("default_assignee_id") @db.Uuid
+  reminderDaysBefore Int         @default(3) @map("reminder_days_before")
+  staleAfterHours    Int         @default(48) @map("stale_after_hours")
+  /// Payroll Review 3 (Flow-N4): FIRM runs payroll for client companies; EMPLOYER runs the
+  /// company's own payroll across locations (each payroll client is then a legal employer).
+  mode               PayrollMode @default(FIRM)
   /// Workflow labels, due-date rules, document request templates, report visibility.
-  settings           Json     @default("{}")
-  updatedByUserId    String?  @map("updated_by_user_id") @db.Uuid
-  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  settings           Json        @default("{}")
+  updatedByUserId    String?     @map("updated_by_user_id") @db.Uuid
+  createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("payroll_settings")
+}
+
+/// Payroll Review 3 (Flow-N4): who the payroll module runs payroll for.
+enum PayrollMode {
+  /// An accounting firm running payroll for separate client companies.
+  FIRM
+  /// A company running its own payroll across its locations.
+  EMPLOYER
+}
+
+/// Payroll Review 3 (Flow-N4): a work location of one legal employer (a payroll client). A
+/// location is never an employer of its own: it belongs to exactly one payroll client, and so to
+/// that client's provider account. Workers may point at one; the database refuses a location of
+/// another employer. Archived, never deleted.
+model PayrollLocation {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  businessId      String    @map("business_id") @db.Uuid
+  payrollClientId String    @map("payroll_client_id") @db.Uuid
+  name            String
+  /// Two-letter US state or territory code where the work happens (for multi-state payroll).
+  state           String    @db.Char(2)
+  city            String?
+  /// The staff member responsible for this location's payroll questions.
+  assignedUserId  String?   @map("assigned_user_id") @db.Uuid
+  archivedAt      DateTime? @map("archived_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  payrollClient PayrollClient   @relation(fields: [businessId, payrollClientId], references: [businessId, id], onDelete: Restrict)
+  workers       PayrollWorker[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, payrollClientId, id])
+  @@index([businessId, payrollClientId])
+  @@map("payroll_locations")
 }
 
 // ---------- Payroll: workers and runs ----------
@@ -8567,6 +8606,8 @@ model PayrollWorker {
   rateCents          Int?                @map("rate_cents")
   department         String?
   jobTitle           String?             @map("job_title")
+  /// Payroll Review 3 (Flow-N4): where the worker works; always a location of this worker's employer.
+  locationId         String?             @map("location_id") @db.Uuid
   startedOn          DateTime?           @map("started_on") @db.Date
   /// Readiness only (bank details validated at the provider); never the details.
   directDepositReady Boolean?            @map("direct_deposit_ready")
@@ -8579,6 +8620,7 @@ model PayrollWorker {
   updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   payrollClient PayrollClient     @relation(fields: [businessId, payrollClientId], references: [businessId, id], onDelete: Restrict)
+  location      PayrollLocation?  @relation(fields: [businessId, payrollClientId, locationId], references: [businessId, payrollClientId, id], onDelete: Restrict)
   runLines      PayrollRunLine[]
   runIssues     PayrollRunIssue[]
 
