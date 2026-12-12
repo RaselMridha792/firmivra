@@ -237,8 +237,12 @@ export class PayrollConfirmationsService {
     return inFirm(this.database, businessId, async (tx) => {
       const me = await this.login(tx, businessId, clientAccountId);
       if (!me) return [];
+      // A removed (archived) payroll asks nothing more: its periods leave the portal.
       const rows = await tx.payrollPeriodConfirmation.findMany({
-        where: { businessId, payrollClient: { clientId: me.clientId } },
+        where: {
+          businessId,
+          payrollClient: { clientId: me.clientId, status: { not: 'ARCHIVED' } },
+        },
         orderBy: [{ run: { periodEnd: 'desc' } }, { id: 'desc' }],
         take: 24,
         select,
@@ -260,7 +264,11 @@ export class PayrollConfirmationsService {
       const me = await this.login(tx, businessId, clientAccountId);
       if (!me) throw errors.notFound();
       const found = await tx.payrollPeriodConfirmation.findFirst({
-        where: { businessId, id, payrollClient: { clientId: me.clientId } },
+        where: {
+          businessId,
+          id,
+          payrollClient: { clientId: me.clientId, status: { not: 'ARCHIVED' } },
+        },
         select: { id: true, status: true },
       });
       if (!found) throw errors.notFound();
