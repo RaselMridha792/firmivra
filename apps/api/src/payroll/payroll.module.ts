@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { IntegrationsModule } from '../integrations/integrations.module.js';
 import { PayrollClientsService } from './payroll-clients.service.js';
+import { PayrollLocationsService } from './payroll-locations.service.js';
 import { PayrollRecordsService } from './payroll-records.service.js';
 import { PayrollRunsService } from './payroll-runs.service.js';
 import { PayrollWorkersService } from './payroll-workers.service.js';
@@ -16,6 +17,7 @@ import { PayrollController } from './payroll.controller.js';
     PayrollWorkersService,
     PayrollRunsService,
     PayrollRecordsService,
+    PayrollLocationsService,
   ],
 })
 export class PayrollModule {}

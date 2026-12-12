@@ -5,7 +5,7 @@ import { Button, Checkbox, Input, Modal, Select } from '@firmivra/ui';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
-import { useApiMutation } from '../../../../../lib/query';
+import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import {
   PAYROLL_ERRORS,
   PAYROLL_KEY,
@@ -41,8 +41,14 @@ export function WorkerDialog({
     jobTitle: worker?.jobTitle ?? '',
     startedOn: worker?.startedOn ?? '',
     deposit: worker?.directDepositReady ?? false,
+    location: worker?.location?.id ?? '',
     note: '',
   });
+  // Payroll Review 3 Flow-N4: a worker's location is one of this employer's open locations.
+  const locations = useApiQuery([...PAYROLL_KEY, 'locations', payrollClientId], () =>
+    api.payroll.locations(payrollClientId),
+  );
+  const open = (locations.data?.items ?? []).filter((l) => !l.archivedAt);
   const [error, setError] = useState<string>();
   const set = (change: Partial<typeof f>) => setF((cur) => ({ ...cur, ...change }));
   const send = useApiMutation(
@@ -57,6 +63,8 @@ export function WorkerDialog({
         jobTitle: f.jobTitle.trim() || null,
         startedOn: f.startedOn || null,
         directDepositReady: f.deposit,
+        // Sent only when it changes, so an unchanged location is not a change in the history.
+        ...(f.location !== (worker?.location?.id ?? '') ? { locationId: f.location || null } : {}),
         ...(f.note.trim() ? { changeNote: f.note.trim() } : {}),
       };
       return worker
@@ -154,6 +162,23 @@ export function WorkerDialog({
           value={f.startedOn}
           onChange={(e) => set({ startedOn: e.target.value })}
         />
+        {open.length > 0 || worker?.location ? (
+          <Select
+            label="Work location"
+            value={f.location}
+            onChange={(e) => set({ location: e.target.value })}
+            options={[
+              { value: '', label: 'No location' },
+              ...open.map((l) => ({
+                value: l.id,
+                label: `${l.name} (${l.city ? `${l.city}, ` : ''}${l.state})`,
+              })),
+              ...(worker?.location && !open.some((l) => l.id === worker.location?.id)
+                ? [{ value: worker.location.id, label: `${worker.location.name} (archived)` }]
+                : []),
+            ]}
+          />
+        ) : null}
         <div className="sm:col-span-2">
           <Checkbox
             label="Direct deposit is ready (validated at the provider)"

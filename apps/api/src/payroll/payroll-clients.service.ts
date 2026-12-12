@@ -14,6 +14,7 @@ import type {
   PayrollClientWorkspace,
   PayrollFrequencyRequest,
   PayrollListQuery,
+  PayrollMode,
   PayrollOverview,
   PayrollOverviewQuery,
   PayrollPlanRequest,
@@ -251,7 +252,8 @@ export class PayrollClientsService {
       const attention = await tx.payrollClient.count({
         where: { AND: [{ businessId }, reach, NEEDS_ATTENTION_WHERE] },
       });
-      return { clients, runs, attention };
+      const mode = await this.modeOf(tx, businessId);
+      return { clients, runs, attention, mode };
     });
 
     const inRange = (d: Date, from: string, to: string) => {
@@ -327,6 +329,7 @@ export class PayrollClientsService {
       providerGroups.set(c.providerKey, g);
     }
     return {
+      mode: result.mode,
       period: { key: q.period, from: range.from, to: range.to },
       kpis: {
         activeClients: { value: active.length, previous: null, changePercent: null },
@@ -393,6 +396,15 @@ export class PayrollClientsService {
 
   private async staleHours(tx: TxClient, businessId: string): Promise<number> {
     return (await this.listSettings(tx, businessId)).staleHours;
+  }
+
+  /** Flow-N4: FIRM (client companies, the default) or EMPLOYER (own payroll across locations). */
+  private async modeOf(tx: TxClient, businessId: string): Promise<PayrollMode> {
+    const s = await tx.payrollSettings.findUnique({
+      where: { businessId },
+      select: { mode: true },
+    });
+    return s?.mode ?? 'FIRM';
   }
 
   private async listSettings(tx: TxClient, businessId: string): Promise<ListSettings> {
@@ -815,7 +827,8 @@ export class PayrollClientsService {
         },
       });
       const names = await memberNames(tx, businessId, [pc.assignedUserId]);
-      return { pc, staleHours, workers, open, done, recent, openIssues, names };
+      const mode = await this.modeOf(tx, businessId);
+      return { pc, staleHours, workers, open, done, recent, openIssues, names, mode };
     });
     const { pc, workers } = data;
     const name = pc.client.displayName;
@@ -830,6 +843,7 @@ export class PayrollClientsService {
       );
     return {
       id: pc.id,
+      mode: data.mode,
       client: toClientRef(pc.client),
       engagementId: pc.engagementId,
       plan: pc.engagement.package,
@@ -1403,6 +1417,7 @@ export class PayrollClientsService {
     const s = await tx.payrollSettings.findUnique({ where: { businessId } });
     const names = await memberNames(tx, businessId, [s?.defaultAssigneeId ?? null]);
     return {
+      mode: s?.mode ?? 'FIRM',
       defaultAssignee: memberRefOf(names, s?.defaultAssigneeId ?? null),
       reminderDaysBefore: s?.reminderDaysBefore ?? DEFAULT_REMINDER_DAYS,
       submitDaysBefore: submitDaysOf(s?.settings ?? null),
@@ -1438,6 +1453,8 @@ export class PayrollClientsService {
         defaultAssigneeId: body.defaultAssigneeId,
         reminderDaysBefore: body.reminderDaysBefore,
         staleAfterHours: body.staleAfterHours,
+        // Flow-N4: left out, the mode stays as it is.
+        ...(body.mode !== undefined ? { mode: body.mode } : {}),
         settings: json,
         updatedByUserId: actor.userId,
       };
@@ -1456,6 +1473,7 @@ export class PayrollClientsService {
             'reminderDaysBefore',
             'staleAfterHours',
             ...(body.submitDaysBefore !== undefined ? ['submitDaysBefore'] : []),
+            ...(body.mode !== undefined ? ['mode'] : []),
           ],
         },
       );

@@ -80,6 +80,10 @@ export function EmployeesTab({
       pageSize: 10,
     }),
   );
+  const locations = useApiQuery([...PAYROLL_KEY, 'locations', id], () => api.payroll.locations(id));
+  const located =
+    (locations.data?.items.length ?? 0) > 0 ||
+    (list.data?.items ?? []).some((w) => w.location !== null);
   const columns: Column<PayrollWorker>[] = [
     {
       id: 'name',
@@ -96,6 +100,17 @@ export function EmployeesTab({
           : `${money(w.rateCents)}${w.payType === 'HOURLY' ? '/hr' : w.payType === 'SALARY' ? '/yr' : ''}`,
     },
     { id: 'dept', label: 'Department', cell: (w) => w.department ?? '—' },
+    // Payroll Review 3 Flow-N4: the worker's location, once this employer has any.
+    ...(located
+      ? [
+          {
+            id: 'location',
+            label: 'Location',
+            cell: (w: PayrollWorker) =>
+              w.location ? `${w.location.name} (${w.location.state})` : '—',
+          },
+        ]
+      : []),
     {
       id: 'status',
       label: 'Status',
