@@ -941,7 +941,9 @@ function FileActions({
     a.remove();
   });
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2">
+    // relative: the screen-reader name (absolute) stays inside the table's own sideways scroll;
+    // without it the page itself scrolled sideways at 390 px (Payroll Review 3 dev run, Dec 12).
+    <div className="relative flex shrink-0 flex-wrap items-center gap-2">
       <span className="sr-only">{name}</span>
       <OriginLink href={`/documents/${id}`} className={outlined} aria-label={`View ${name}`}>
         View

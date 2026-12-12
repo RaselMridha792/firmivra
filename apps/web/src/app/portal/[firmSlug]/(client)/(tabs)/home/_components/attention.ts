@@ -4,6 +4,7 @@ import type {
   MyIntakeListItem,
   MyInvoice,
   MyMessageThread,
+  MyPayrollConfirmation,
   MyRequestPacketRow,
 } from '@firmivra/types';
 
@@ -27,6 +28,8 @@ export interface AttentionSources {
   intakes: readonly MyIntakeListItem[];
   appointments: readonly MyAppointment[];
   threads: readonly MyMessageThread[];
+  /** Payroll Review 3 Flow-N3: the pay periods the firm asked this client to confirm. */
+  confirmations?: readonly MyPayrollConfirmation[];
 }
 
 /** Today's date where the person is (toISOString would give tomorrow late in the US evening). */
@@ -42,6 +45,15 @@ export function daysUntil(date: string, today: string): number {
   const at = (s: string) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
   return Math.round((at(date.slice(0, 10)) - at(today)) / 86_400_000);
 }
+
+/** Jan 4, 2027: a calendar date as itself, in any time zone. */
+const calendarDay = (date: string) =>
+  new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 
 const INTAKE_OPEN: ReadonlySet<string> = new Set(['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION']);
 
@@ -67,6 +79,21 @@ function urgency(item: AttentionItem, today: string): number {
 export function attentionItems(sources: AttentionSources, today: string): AttentionItem[] {
   const { slug } = sources;
   const items: AttentionItem[] = [];
+
+  // Payroll Review 3 Flow-N3: a pay period waiting for this login's answer (a Spouse login reads
+  // only, so it is not asked). It has no due date: the firm sets its own cutoff.
+  for (const c of sources.confirmations ?? []) {
+    if (c.status !== 'AWAITING' || !c.canAnswer) continue;
+    items.push({
+      key: `payroll-period:${c.id}`,
+      title: 'Confirm your pay period',
+      detail: `${c.clientName}: ${calendarDay(c.periodStart)} to ${calendarDay(c.periodEnd)}, pay date ${calendarDay(c.payDate)}`,
+      href: `/${slug}/home#pay-period-confirmation`,
+      action: 'Answer',
+      dueOn: null,
+      overdue: false,
+    });
+  }
 
   for (const i of sources.invoices) {
     if (i.status === 'PAID' || i.status === 'CANCELED' || i.balanceDueCents <= 0) continue;
