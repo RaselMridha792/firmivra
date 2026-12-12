@@ -90,7 +90,9 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   const run = runQ.data;
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
-  const [dialog, setDialog] = useState<'submit' | 'reopen' | 'taxes' | 'add' | undefined>();
+  const [dialog, setDialog] = useState<
+    'submit' | 'reopen' | 'taxes' | 'add' | 'report' | undefined
+  >();
   const options = { invalidate: [...PAYROLL_KEY] };
   const fail = (e: unknown) => notice(errorMessage(e, PAYROLL_ERRORS), 'error');
   const ok = (text: string) => () => notice(text, 'success');
@@ -311,12 +313,22 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 >
                   <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save Draft
                 </button>
-                <Link
-                  href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
-                  className={outlined}
-                >
-                  <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll Reports
-                </Link>
+                {demo ? (
+                  // PY-B02: the demo's client is synthetic, so its report opens here, from the
+                  // demo's own lines, instead of a client page that does not exist.
+                  <button type="button" className={outlined} onClick={() => setDialog('report')}>
+                    <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll
+                    Reports
+                  </button>
+                ) : (
+                  <Link
+                    href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
+                    className={outlined}
+                  >
+                    <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll
+                    Reports
+                  </Link>
+                )}
                 <button
                   type="button"
                   className={outlined}
@@ -480,6 +492,9 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
             notice('Taxes saved.', 'success');
           }}
         />
+      ) : null}
+      {run && demo && dialog === 'report' ? (
+        <SampleReport run={run} onClose={() => setDialog(undefined)} />
       ) : null}
       {run && dialog === 'add' ? (
         <WorkerDialog
@@ -1033,6 +1048,72 @@ function Summary({
             : 'A preview from the lines above. Taxes are as entered or the provider’s, not calculated by Firmivra.'}
       </p>
     </section>
+  );
+}
+
+/**
+ * PY-B02 (Payroll Review 3): the demo's readable sample report, a payroll register of the demo's
+ * own lines and the run's preview totals. Sample figures only; nothing is saved, filed or sent.
+ */
+function SampleReport({ run, onClose }: { run: PayrollRun; onClose: () => void }) {
+  const payroll = usePayrollApi();
+  const list = useApiQuery([...PAYROLL_KEY, 'lines', run.id, 'report'], () =>
+    payroll.runLines(run.id, { tab: 'ALL', page: 1, pageSize: 100 }),
+  );
+  const lines = list.data?.items ?? [];
+  const f = run.figures;
+  const columns: Column<PayrollRunLine>[] = [
+    { id: 'name', label: 'Worker', cell: (l) => l.worker.displayName },
+    { id: 'type', label: 'Type', cell: (l) => WORKER_TYPE_LABEL[l.worker.workerType] },
+    { id: 'hours', label: 'Hours', cell: (l) => l.hours.toFixed(2) },
+    {
+      id: 'gross',
+      label: 'Gross Pay',
+      cell: (l) => money(l.regularPayCents + l.overtimePayCents + l.otherEarningsCents),
+    },
+    { id: 'ded', label: 'Deductions', cell: (l) => `-${money(l.deductionsCents)}` },
+    { id: 'total', label: 'Total Pay', cell: (l) => money(l.totalPayCents) },
+  ];
+  return (
+    <Modal
+      open
+      title="Sample Payroll Register (demo)"
+      subtitle={`${run.client.displayName} · ${periodText(run.periodStart, run.periodEnd)} · Pay date ${dayText(run.payDate)}`}
+      onClose={onClose}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div data-testid="demo-report">
+        <p className="mb-3 text-sm text-muted">
+          Sample figures from this demo run. Nothing is saved, filed or sent, and no payroll is
+          processed.
+        </p>
+        <Table
+          rows={lines}
+          columns={columns}
+          rowKey={(l) => l.id}
+          caption="Sample payroll register"
+          dense
+          noun="workers"
+          pageSize={100}
+          loading={list.isPending}
+        />
+        {f.grossCents === null ? null : (
+          <dl className="mt-3">
+            <SumRow k="Workers in this run" v={String(f.employeeCount ?? '—')} />
+            <SumRow k="Gross Payroll" v={money(f.grossCents)} bold />
+            <SumRow k="Employee Taxes (sample rate)" v={`-${money(f.employeeTaxesCents)}`} />
+            <SumRow k="Employee Deductions" v={`-${money(f.deductionsCents)}`} />
+            <SumRow k="Net Payroll" v={money(f.netCents)} tone="green" />
+            <SumRow k="Total Employer Costs" v={money(f.employerCostsCents)} />
+            <SumRow k="Total Payroll Cost" v={money(f.totalCostCents)} tone="blue" />
+          </dl>
+        )}
+      </div>
+    </Modal>
   );
 }
 
