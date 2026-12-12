@@ -3,7 +3,7 @@ import { type ApiRequest, parseInput } from '../client.js';
 import { portalMe } from '../clients/client.js';
 import { MemberRef } from '../clients/schemas.js';
 import { text } from '../clients/text.js';
-import { PayrollConfirmationStatus } from '../db-enums.js';
+import { PayrollConfirmationStatus, PayrollMode } from '../db-enums.js';
 import { PayrollRunId } from './schemas.js';
 
 // Payroll Review 3 Flow-N3: the client confirms each pay period from the portal. The firm asks
@@ -42,6 +42,12 @@ export type PayrollPeriodConfirmation = z.infer<typeof PayrollPeriodConfirmation
 /** GET or POST .../runs/{id}/confirmation: the run's confirmation, null before the firm asks. */
 export const PayrollRunConfirmation = z.object({
   confirmation: PayrollPeriodConfirmation.nullable(),
+  /**
+   * Flow-N4 with N3: the firm's payroll mode. In EMPLOYER mode the company runs its own payroll,
+   * so an authorized internal contact (Owner, Admin or the payroll's assigned staff member)
+   * answers the pay-period confirmation on the run itself instead of a client portal login.
+   */
+  mode: PayrollMode.optional(),
 });
 export type PayrollRunConfirmation = z.infer<typeof PayrollRunConfirmation>;
 
@@ -84,6 +90,15 @@ export function payrollConfirmationRoutes(request: ApiRequest) {
     /** Ask the client to confirm the run's pay period (409 CONFIRMATION_EXISTS once asked). */
     requestConfirmation: async (runId: string): Promise<PayrollPeriodConfirmation | null> =>
       (await request(PayrollRunConfirmation, one(runId), post({}))).confirmation,
+    /**
+     * Employer mode only (409 NOT_EMPLOYER_MODE otherwise): an authorized internal contact
+     * answers No Changes or Submit Changes on the run. Final, like a client's answer.
+     */
+    answerConfirmationInternally: async (
+      runId: string,
+      body: AnswerPayrollConfirmationRequest,
+    ): Promise<PayrollPeriodConfirmation | null> =>
+      (await request(PayrollRunConfirmation, `${one(runId)}/answer`, post(body))).confirmation,
   };
 }
 

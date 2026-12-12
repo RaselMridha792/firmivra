@@ -440,6 +440,9 @@ export function ReportsTab({ id }: { id: string }) {
   const exporter = useApiMutation(async (reportId: string) =>
     saveFile(await api.payroll.exportReport(reportId)),
   );
+  // Flow-N4 with N8: in Employer mode a report is published to the company's own team only.
+  const ws = useApiQuery([...PAYROLL_KEY, 'client', id], () => api.payroll.getClient(id));
+  const employer = ws.data?.mode === 'EMPLOYER';
   const columns: Column<PayrollReport>[] = [
     {
       id: 'kind',
@@ -520,7 +523,7 @@ export function ReportsTab({ id }: { id: string }) {
                 setPublishing(r);
               }}
             >
-              Publish Report to Client
+              {employer ? 'Publish Report to Team' : 'Publish Report to Client'}
             </button>
           ) : null}
         </div>
@@ -581,6 +584,7 @@ export function ReportsTab({ id }: { id: string }) {
       {publishing ? (
         <PublishReportDialog
           report={publishing}
+          employer={employer}
           onClose={() => setPublishing(null)}
           onDone={(text, tone) => {
             setPublishing(null);
@@ -599,10 +603,13 @@ export function ReportsTab({ id }: { id: string }) {
  */
 function PublishReportDialog({
   report,
+  employer,
   onClose,
   onDone,
 }: {
   report: PayrollReport;
+  /** Flow-N4: Employer mode publishes to the company's own team, never to a client portal. */
+  employer: boolean;
   onClose: () => void;
   onDone: (text: string, tone: 'success' | 'error') => void;
 }) {
@@ -613,7 +620,7 @@ function PublishReportDialog({
   return (
     <Modal
       open
-      title="Publish Report to Client"
+      title={employer ? 'Publish Report to Team' : 'Publish Report to Client'}
       subtitle={name}
       onClose={onClose}
       footer={
@@ -628,9 +635,11 @@ function PublishReportDialog({
               send.mutate(undefined, {
                 onSuccess: (r) =>
                   onDone(
-                    r.emailed
-                      ? 'Report published. The client was emailed a secure link to their portal.'
-                      : 'Report published to the client’s portal. No email went out: the client has no active portal login.',
+                    r.internalOnly
+                      ? 'Report published to your team. Nothing went to a client portal or inbox.'
+                      : r.emailed
+                        ? 'Report published. The client was emailed a secure link to their portal.'
+                        : 'Report published to the client’s portal. No email went out: the client has no active portal login.',
                     'success',
                   ),
               })
@@ -642,20 +651,29 @@ function PublishReportDialog({
       }
     >
       <div className="flex flex-col gap-3 text-sm text-text" data-testid="publish-report-dialog">
-        <p>The client gets:</p>
-        <ul className="list-disc pl-5">
-          <li>
-            This report (
-            <span className="font-medium text-heading">
-              {report.fileName ?? 'the attached file'}
-            </span>
-            ) in their client portal, under Documents.
-          </li>
-          <li>
-            One email to their portal login with a secure link to the portal. The email has no
-            amounts, no worker names and no attachment.
-          </li>
-        </ul>
+        {employer ? (
+          <p data-testid="publish-internal-only">
+            Employer mode: the report is published to your own team only, the people who may open
+            this payroll. It is not put in any client portal and no email is sent.
+          </p>
+        ) : (
+          <>
+            <p>The client gets:</p>
+            <ul className="list-disc pl-5">
+              <li>
+                This report (
+                <span className="font-medium text-heading">
+                  {report.fileName ?? 'the attached file'}
+                </span>
+                ) in their client portal, under Documents.
+              </li>
+              <li>
+                One email to their portal login with a secure link to the portal. The email has no
+                amounts, no worker names and no attachment.
+              </li>
+            </ul>
+          </>
+        )}
         <p className="text-muted">
           Publishing can’t be undone. The report then shows as Published.
         </p>

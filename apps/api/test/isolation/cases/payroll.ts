@@ -334,6 +334,11 @@ export const cases: CaseModule['cases'] = {
   // ---------- Flow-N3: the client's pay-period confirmation ----------
   [`GET ${BASE}/runs/:id/confirmation`]: { params: { id: 'payrollRun' } },
   [`POST ${BASE}/runs/:id/confirmation`]: { params: { id: 'payrollRun' } },
+  // Flow-N4 with N3: Employer mode's internal answer on the run.
+  [`POST ${BASE}/runs/:id/confirmation/answer`]: {
+    params: { id: 'payrollRun' },
+    body: { answer: 'NO_CHANGES' },
+  },
   'POST /api/v1/portal/:firmSlug/me/payroll-confirmations/:id': {
     params: { id: 'payrollConfirmation' },
     body: { answer: 'NO_CHANGES' },

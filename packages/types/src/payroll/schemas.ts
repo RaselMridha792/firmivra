@@ -989,6 +989,12 @@ export type PayrollReport = z.infer<typeof PayrollReport>;
 export const PayrollReportPublished = z.object({
   report: PayrollReport,
   emailed: z.boolean(),
+  /**
+   * Flow-N4 with N8: in EMPLOYER mode a published report stays with the company's own team
+   * (authorized internal recipients: whoever may open this payroll); its file is not shared to a
+   * client portal and no client email is sent.
+   */
+  internalOnly: z.boolean().optional(),
 });
 export type PayrollReportPublished = z.infer<typeof PayrollReportPublished>;
 

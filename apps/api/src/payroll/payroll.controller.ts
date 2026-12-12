@@ -15,6 +15,7 @@ import type { z } from 'zod';
 import {
   AddPayrollClientRequest,
   AddPayrollReportRequest,
+  AnswerPayrollConfirmationRequest,
   CompletePayrollRunRequest,
   CreatePayrollLocationRequest,
   CreatePayrollRunRequest,
@@ -609,6 +610,28 @@ export class PayrollController {
   ): Promise<PayrollRunConfirmation> {
     return {
       confirmation: await this.confirmations.get(tenant.businessId, actorOf(auth, tenant), id),
+      mode: await this.confirmations.mode(tenant.businessId),
+    };
+  }
+
+  /** Flow-N4 with N3, Employer mode: an authorized internal contact answers on the run. */
+  @Post('runs/:id/confirmation/answer')
+  @HttpCode(200)
+  async answerConfirmationInternally(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', runId) id: string,
+    @Body(pipe(AnswerPayrollConfirmationRequest))
+    body: z.output<typeof AnswerPayrollConfirmationRequest>,
+  ): Promise<PayrollRunConfirmation> {
+    return {
+      confirmation: await this.confirmations.answerInternally(
+        tenant.businessId,
+        actorOf(auth, tenant),
+        id,
+        body,
+      ),
+      mode: 'EMPLOYER',
     };
   }
 

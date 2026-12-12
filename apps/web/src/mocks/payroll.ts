@@ -942,6 +942,38 @@ export function createPayrollMock({
         confirmations.set(runId, made);
         return made;
       }),
+    // Flow-N4 with N3, as the API: Employer mode only; asked and answered in one step.
+    answerConfirmationInternally: (runId, body) =>
+      run(() => {
+        if (store.settings.mode !== 'EMPLOYER')
+          throw fail(
+            409,
+            'NOT_EMPLOYER_MODE',
+            'In Firm mode the client answers in their portal: ask the client to confirm',
+          );
+        const { rec: r, run: x } = runOf(runId);
+        const had = confirmations.get(runId);
+        if (had && had.status !== 'AWAITING')
+          throw fail(409, 'ALREADY_ANSWERED', 'This pay period was already answered');
+        const answer = body as
+          { answer: 'NO_CHANGES' } | { answer: 'CHANGES_SUBMITTED'; note: string };
+        const made: PayrollPeriodConfirmation = {
+          id: had?.id ?? id('c0f1'),
+          runId,
+          payrollClientId: r.id,
+          periodStart: x.periodStart,
+          periodEnd: x.periodEnd,
+          payDate: x.payDate,
+          status: answer.answer,
+          changesNote: answer.answer === 'CHANGES_SUBMITTED' ? answer.note : null,
+          requestedAt: had?.requestedAt ?? nowIso(),
+          requestedBy: had?.requestedBy ?? mockMe,
+          respondedByName: `${mockMe.name} (internal)`,
+          respondedAt: nowIso(),
+        };
+        confirmations.set(runId, made);
+        return made;
+      }),
     sync: (clientId) =>
       run(() => {
         const r = rec(clientId);
@@ -1516,9 +1548,11 @@ export function createPayrollMock({
           throw fail(409, 'REPORT_PUBLISHED', 'This report is already published to the client');
         if (!report.documentId)
           throw fail(409, 'REPORT_NO_FILE', 'This report has no file to publish');
-        files?.share(report.documentId);
+        // Flow-N4: Employer mode publishes to the company's own team only.
+        const internalOnly = store.settings.mode === 'EMPLOYER';
+        if (!internalOnly) files?.share(report.documentId);
         Object.assign(report, { status: 'PUBLISHED', publishedAt: nowIso(), publishedBy: mockMe });
-        return { report, emailed: true };
+        return internalOnly ? { report, emailed: false, internalOnly } : { report, emailed: true };
       }),
     exportReport: (reportId) =>
       run(() => {
