@@ -534,7 +534,7 @@ function Overview({
                     ? periodText(w.upcomingRuns[0].periodStart, w.upcomingRuns[0].periodEnd)
                     : 'No period yet'}
               </p>
-              <p className="flex items-center gap-2 text-sm text-text">
+              <p className="flex flex-wrap items-center gap-2 text-sm text-text">
                 Status:{' '}
                 {w.currentRun ? (
                   <>
@@ -753,7 +753,7 @@ function Overview({
           />
           {w?.latestRun && f ? (
             <>
-              <p className="mb-2 flex items-center gap-2 text-sm text-text">
+              <p className="mb-2 flex flex-wrap items-center gap-2 text-sm text-text">
                 {periodText(w.latestRun.run.periodStart, w.latestRun.run.periodEnd)}{' '}
                 <RunStatusPill status={w.latestRun.run.status} />
                 <ProviderStatePill run={w.latestRun.run} />
