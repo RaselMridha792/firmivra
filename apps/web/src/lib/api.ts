@@ -62,6 +62,7 @@ import {
   createMyInvoicesClient,
   createMyMessagesClient,
   createMyNotesClient,
+  createMyPayrollConfirmationsClient,
   createMyAnnouncementsClient,
   createMyNotificationsClient,
   createMyProfileClient,
@@ -183,6 +184,7 @@ import {
   myNotesMock,
 } from '../mocks/messages';
 import { createNotificationsMock, myNotificationsMock } from '../mocks/notifications';
+import { myPayrollConfirmationsMock } from '../mocks/payroll-confirmations';
 import { createStaffPhoneMock } from '../mocks/staff-phone';
 import { createStaffProfileMock } from '../mocks/staff-profile';
 import { createPaymentsSetupMock, MOCK_PAYMENTS_STAGE } from '../mocks/payments-setup';
@@ -856,4 +858,12 @@ export const api = {
   /** Messages (R20): the signed-in login's private note and its reminder, per firm (portal). */
   myNotes: (firmSlug: string) =>
     dev && mocked('myNotes') ? myNotesMock(firmSlug) : createMyNotesClient(request, firmSlug),
+  /**
+   * Payroll Review 3 Flow-N3: the signed-in client's pay periods to confirm (No Changes or Submit
+   * Changes), per firm (portal). Mock: NEXT_PUBLIC_API_MOCK=myPayrollConfirmations.
+   */
+  myPayrollConfirmations: (firmSlug: string) =>
+    dev && mocked('myPayrollConfirmations')
+      ? myPayrollConfirmationsMock(firmSlug)
+      : createMyPayrollConfirmationsClient(request, firmSlug),
 };
