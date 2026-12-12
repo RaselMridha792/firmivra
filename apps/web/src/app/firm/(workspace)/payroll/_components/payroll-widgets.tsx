@@ -255,7 +255,8 @@ export function ProvidersCard({
       />
       <p className="mb-2 text-xs text-muted" data-testid="provider-states">
         Pending setup: chosen for a client, not yet authorized in Integrations. Connected:
-        authorized; figures arrive with the first sync.
+        authorized; figures arrive with the first sync, once Firmivra has a connector that syncs the
+        provider.
       </p>
       {rows.length === 0 ? (
         <p className={quiet}>
@@ -279,11 +280,14 @@ export function ProvidersCard({
               </span>
               {/* F01: the same words as each client's Overview. */}
               {r.connected ? (
-                <Badge tone={r.lastSyncedAt ? 'success' : 'info'}>
+                <Badge tone={!r.syncable ? 'warning' : r.lastSyncedAt ? 'success' : 'info'}>
                   {payrollConnectionLabel({
                     chosen: true,
                     authorized: true,
                     lastSyncedAt: r.lastSyncedAt,
+                    // Flow-N7: no connector that syncs it says so, never "waiting".
+                    syncable: r.syncable,
+                    name: r.label,
                   })}
                 </Badge>
               ) : (

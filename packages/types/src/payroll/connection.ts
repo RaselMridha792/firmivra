@@ -6,11 +6,13 @@ import type { PayrollFrequency } from './schemas.js';
  * Details):
  * - none chosen: "Not connected";
  * - chosen, but the firm has not authorized it in Integrations: "Pending setup";
+ * - authorized, but Firmivra has no connector that syncs the provider (Review 3 Flow-N7):
+ *   "Connected · Firmivra can't sync <provider> yet (no connector)", whatever a past sync says;
  * - authorized, no data yet: "Connected · waiting for first sync";
  * - data came: "Connected · last sync <time>".
  */
 export type PayrollConnectionState =
-  'NOT_CONNECTED' | 'PENDING_SETUP' | 'WAITING_FIRST_SYNC' | 'SYNCED';
+  'NOT_CONNECTED' | 'PENDING_SETUP' | 'NO_CONNECTOR' | 'WAITING_FIRST_SYNC' | 'SYNCED';
 
 export interface PayrollConnectionFacts {
   /** A provider is chosen for the client. */
@@ -19,11 +21,19 @@ export interface PayrollConnectionFacts {
   authorized: boolean;
   /** The last successful sync, or null. */
   lastSyncedAt: string | null;
+  /**
+   * Flow-N7: Firmivra has a connector that syncs the provider. Left out, it is assumed (the
+   * Review 2 wording); false makes an authorized provider NO_CONNECTOR.
+   */
+  syncable?: boolean;
+  /** The provider's name, for the NO_CONNECTOR wording. */
+  name?: string;
 }
 
 export function payrollConnectionState(f: PayrollConnectionFacts): PayrollConnectionState {
   if (!f.chosen) return 'NOT_CONNECTED';
   if (!f.authorized) return 'PENDING_SETUP';
+  if (f.syncable === false) return 'NO_CONNECTOR';
   return f.lastSyncedAt ? 'SYNCED' : 'WAITING_FIRST_SYNC';
 }
 
@@ -44,6 +54,8 @@ export function payrollConnectionLabel(
   const state = payrollConnectionState(f);
   if (state === 'NOT_CONNECTED') return 'Not connected';
   if (state === 'PENDING_SETUP') return 'Pending setup';
+  if (state === 'NO_CONNECTOR')
+    return `Connected · Firmivra can't sync ${f.name ?? 'this provider'} yet (no connector)`;
   if (state === 'WAITING_FIRST_SYNC') return 'Connected · waiting for first sync';
   return `Connected · last sync ${time(f.lastSyncedAt!)}`;
 }

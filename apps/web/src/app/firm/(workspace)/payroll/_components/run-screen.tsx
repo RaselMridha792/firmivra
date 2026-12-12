@@ -203,7 +203,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 <>
                   Payroll Provider:{' '}
                   {run.provider
-                    ? `${run.provider.label} (${run.provider.connected ? 'Connected' : 'Not connected'})`
+                    ? `${run.provider.label} (${!run.provider.connected ? 'Not connected' : run.provider.syncable ? 'Connected' : "Connected · Firmivra can't sync it yet (no connector)"})`
                     : 'Not connected'}
                   {/* Review 3 UX04: the count says who it includes (the workers on this run). */}
                   {run.figures.employeeCount !== null
@@ -399,7 +399,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                     type="button"
                     data-testid="sync-completed-payroll"
                     className={outlined}
-                    disabled={sync.isPending || !run.provider?.connected}
+                    disabled={sync.isPending || !run.provider?.syncable}
                     onClick={() =>
                       sync.mutate(run.payrollClientId, {
                         onSuccess: (r) => {
@@ -419,9 +419,11 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                   <p className="mt-1 text-xs text-muted" role="status" data-testid="sync-note">
                     {syncAskedAt
                       ? `Sync started ${stamp(syncAskedAt)}. Syncing sends nothing to the client.`
-                      : run.provider?.connected
+                      : run.provider?.syncable
                         ? `Brings ${run.provider.label}'s confirmed figures for this run into Firmivra. Nothing is sent to the client.`
-                        : 'Connect this client’s payroll provider in Integrations to sync completed payroll.'}
+                        : run.provider?.connected
+                          ? `Firmivra can't sync ${run.provider.label} yet (no connector), so nothing can be synced for this run.`
+                          : 'Connect this client’s payroll provider in Integrations to sync completed payroll.'}
                   </p>
                 </div>
               ) : null}

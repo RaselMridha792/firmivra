@@ -116,13 +116,33 @@ export function isLiveConnection(connection: { status: string } | null | undefin
   return (LIVE_CONNECTION_STATUSES as readonly string[]).includes(connection?.status ?? '');
 }
 
+/** Flow-N7: whether Firmivra has a connector that can sync a provider (the registry's adapter). */
+export type CanSync = (provider: string) => boolean;
+
+/**
+ * Flow-N7: a live connection whose provider Firmivra can sync. A connection on file with no
+ * connector (seeded, or before the connector ships) is connected but never syncable.
+ */
+export function isSyncable(
+  connection: { status: string; provider: string } | null | undefined,
+  canSync: CanSync,
+): boolean {
+  return !!connection && isLiveConnection(connection) && canSync(connection.provider);
+}
+
 export function providerRef(
   key: string | null,
-  connection: { status: string } | null,
+  connection: { status: string; provider: string } | null,
+  canSync: CanSync,
 ): PayrollProviderRef | null {
   return key === null
     ? null
-    : { key, label: providerLabel(key), connected: isLiveConnection(connection) };
+    : {
+        key,
+        label: providerLabel(key),
+        connected: isLiveConnection(connection),
+        syncable: isSyncable(connection, canSync),
+      };
 }
 
 /** The sync status the list and the workspace show, from the connection and the last good sync. */

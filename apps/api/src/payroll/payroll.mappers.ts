@@ -50,7 +50,7 @@ export async function findPayrollClient(
     where: { AND: [{ businessId, id }, reachWhere(actor)] },
     include: {
       client: { select: { id: true, displayName: true, assignedUserId: true } },
-      connection: { select: { status: true } },
+      connection: { select: { status: true, provider: true } },
     },
   });
   if (!row) throw errors.notFound();

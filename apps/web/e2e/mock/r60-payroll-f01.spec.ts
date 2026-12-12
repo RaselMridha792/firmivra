@@ -25,6 +25,10 @@ test('F01: the providers panel counts the clients that chose each provider and g
   const pending = rows.filter({ hasText: 'OnPay' });
   await expect(pending).toContainText('1 client chose it');
   await expect(pending.getByRole('button', { name: 'Pending setup · Connect' })).toBeVisible();
-  // Gusto has sent data for Green Leaf Café.
-  await expect(rows.filter({ hasText: 'Gusto' })).toContainText('Connected · last sync');
+  // ADP has sent data for Turner Group.
+  await expect(rows.filter({ hasText: 'ADP' })).toContainText('Connected · last sync');
+  // Gusto is connected but Firmivra has no connector that syncs it: it says so (Flow-N7).
+  await expect(rows.filter({ hasText: 'Gusto' })).toContainText(
+    "Connected · Firmivra can't sync Gusto yet (no connector)",
+  );
 });

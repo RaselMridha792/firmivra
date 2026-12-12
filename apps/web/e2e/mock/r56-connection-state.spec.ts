@@ -6,7 +6,6 @@ import { expect, test } from '@playwright/test';
 // has no payroll provider yet.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const app = `http://app.localhost:${port}`;
-const GREEN = '0199c0f0-9c00-7000-8000-000000000001';
 
 test('Payroll: a newly saved authorized provider is waiting for its first sync, in the toast, card and Sync Details', async ({
   page,
@@ -15,6 +14,8 @@ test('Payroll: a newly saved authorized provider is waiting for its first sync, 
   await page.getByRole('button', { name: 'Connect Payroll Provider' }).first().click();
   const dialog = page.getByRole('dialog', { name: 'Connect Payroll Provider' });
   await dialog.getByLabel('Payroll client').selectOption({ label: 'Roberts & Co.' });
+  // Flow-N7: a provider whose connector exists (the mock's Gusto has none, as on dev).
+  await dialog.getByLabel('Payroll provider').selectOption({ label: 'QuickBooks Payroll' });
   await dialog.getByRole('button', { name: 'Connect' }).click();
   const waiting = 'Connected · waiting for first sync';
   await expect(page.getByText(`Provider saved for this client: ${waiting}.`)).toBeVisible();
@@ -32,7 +33,10 @@ test('Payroll: a newly saved authorized provider is waiting for its first sync, 
 });
 
 test('Payroll: a provider that sends data is Connected, with its last sync', async ({ page }) => {
-  await page.goto(`${app}/payroll/clients/${GREEN}`);
+  // Turner Group LLC: ADP, whose connector exists in the mock, has synced.
+  await page.goto(`${app}/payroll`);
+  await page.getByPlaceholder('Search clients, business name, or EIN...').fill('Turner');
+  await page.getByTestId('client-link').filter({ hasText: 'Turner Group' }).click();
   await expect(page.getByTestId('provider-sync')).toHaveText(/^Connected · last sync /);
 });
 
