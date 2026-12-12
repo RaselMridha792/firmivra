@@ -46,4 +46,8 @@ test('UX04: the worker count says it comes from the payroll provider', async ({ 
   await expect(page.getByTestId('run-summary')).toBeVisible();
   await expect(page.getByText(/\d+ workers? in this run/)).toBeVisible();
   await expect(page.getByText(/\d+ Employees\b/)).toHaveCount(0);
+  // The run's own counts include contractors, so they say workers, not employees.
+  await expect(page.getByText('Workers in this run', { exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /^All Workers/ })).toBeVisible();
+  await expect(page.getByText('Total Employees')).toHaveCount(0);
 });

@@ -74,7 +74,7 @@ const STEPS = [
   { id: '5', label: 'Review & Approve' },
 ];
 const LINE_TABS = [
-  { id: 'ALL', label: 'All Employees' },
+  { id: 'ALL', label: 'All Workers' },
   { id: 'FULL_TIME', label: 'Full-Time' },
   { id: 'PART_TIME', label: 'Part-Time' },
   { id: 'ON_LEAVE', label: 'On Leave' },
@@ -1000,7 +1000,7 @@ function Summary({
         <p className={quiet}>No figures yet. They appear once employees are in the run.</p>
       ) : (
         <dl>
-          <SumRow k="Total Employees" v={String(f.employeeCount ?? '—')} />
+          <SumRow k="Workers in this run" v={String(f.employeeCount ?? '—')} />
           <SumRow k="Regular Pay" v={money(f.regularPayCents)} />
           <SumRow k="Overtime Pay" v={money(f.overtimePayCents)} />
           <SumRow k="Other Earnings" v={money(f.otherEarningsCents)} />
