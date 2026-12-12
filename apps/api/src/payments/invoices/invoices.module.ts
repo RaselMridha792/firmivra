@@ -55,6 +55,7 @@ import { MyInvoicesService } from './my-invoices.service.js';
 import { RecurringSchedulesController, RecurringSchedulesService } from './recurring-schedules.js';
 import { PortalTabsModule } from '../../client-portal/portal-tabs.js';
 import { ReportsModule } from '../../reports/reports.module.js';
+import { INVOICE_LOGO_PROVIDERS } from './invoice-logo.js';
 
 const idPipe = new ZodValidationPipe(InvoiceId);
 /** send takes no fields at all. */
@@ -274,6 +275,8 @@ export class InvoicesController {
     InvoiceReceipts,
     InvoiceJobs,
     RecurringSchedulesService,
+    // R10: the firm's logo on its invoice PDF, read from the documents bucket.
+    ...INVOICE_LOGO_PROVIDERS,
   ],
   exports: [InvoicesService, MyInvoicesService, InvoiceNotices, InvoiceReceipts, InvoiceJobs],
 })

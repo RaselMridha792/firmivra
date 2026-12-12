@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import {
   INVOICE_ERRORS,
   invoiceTotals,
@@ -53,6 +60,7 @@ import { requestedEngagement } from '../../engagements/requested-engagement.js';
 import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
 import { checkDraftExtras, writeAttachments } from './invoice-extras.js';
 import { InvoiceNotices } from './invoice-notices.js';
+import { INVOICE_LOGO_READER, type InvoiceLogoReader, pdfLogo } from './invoice-logo.js';
 import { renderInvoicePdf } from './invoice-pdf.js';
 import { endDraftRecurrence, startRecurrence, syncDraftRecurrence } from './invoice-recurrence.js';
 import {
@@ -150,7 +158,10 @@ export class InvoicesService {
     private readonly notices: InvoiceNotices,
     @Inject(STRIPE_GATEWAY) private readonly stripe: StripeGateway | null,
     @Inject(REPORT_FILES) private readonly files: ReportFiles,
+    @Inject(INVOICE_LOGO_READER) private readonly readLogo: InvoiceLogoReader,
   ) {}
+
+  private readonly logger = new Logger(InvoicesService.name);
 
   inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
@@ -1149,16 +1160,25 @@ export class InvoicesService {
    * client is billed only; the firm's notes and history never go on it.
    */
   async pdf(businessId: string, actor: ClientsActor, id: string): Promise<InvoicePdfLink> {
-    const { invoice, firm } = await this.inFirm(businessId, async (tx) => {
+    const { invoice, firm, logoKey } = await this.inFirm(businessId, async (tx) => {
       const row = await this.load(tx, businessId, actor, id);
       const business = await tx.business.findUniqueOrThrow({
         where: { id: businessId },
         select: { name: true },
       });
+      // R10: the logo for light backgrounds (a white page), else the main one.
+      const settings = await tx.businessSettings.findUnique({
+        where: { businessId },
+        select: { logoKey: true, logoLightKey: true },
+      });
       const { today } = await firmToday(tx, businessId);
-      return { invoice: await invoiceOf(tx, businessId, row, today), firm: business.name };
+      return {
+        invoice: await invoiceOf(tx, businessId, row, today),
+        firm: business.name,
+        logoKey: settings?.logoLightKey ?? settings?.logoKey ?? null,
+      };
     });
-    const bytes = await renderInvoicePdf(invoice, firm);
+    const bytes = await renderInvoicePdf(invoice, firm, await this.logoOf(businessId, logoKey));
     const key = `tenant/${businessId}/reports/invoice-${randomUUID()}.pdf`;
     let url: string;
     try {
@@ -1179,6 +1199,21 @@ export class InvoicesService {
     }
     await this.audit.log('invoice.pdf_exported', { type: 'invoice', id });
     return { url, expiresAt: new Date(Date.now() + 300_000).toISOString() };
+  }
+
+  /**
+   * R10: the firm's stored logo for its PDF. The logo is never a reason the PDF fails: a file the
+   * store can't give back leaves the firm's name, and the log names the firm and the error only.
+   */
+  private async logoOf(businessId: string, key: string | null) {
+    if (!key || !key.startsWith(`tenant/${businessId}/`)) return null;
+    try {
+      return pdfLogo(await this.readLogo(key));
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'unknown';
+      this.logger.warn(`Invoice PDF: logo not read for business ${businessId}: ${name}`);
+      return null;
+    }
   }
 
   /**
