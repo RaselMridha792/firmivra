@@ -12,6 +12,7 @@ import {
   type PayrollClientTab,
   type PayrollClientWorkspace,
   type PayrollIssue,
+  type PayrollPeriodConfirmation,
   PayrollIssuesQuery,
   PayrollLinesQuery,
   PayrollListQuery,
@@ -138,6 +139,8 @@ export function createPayrollMock({
     if (!r) throw fail(404, 'NOT_FOUND', 'That payroll client was not found.');
     return r;
   };
+  // Flow-N3: a run's pay-period confirmation, as the API keeps it (one per run, answered once).
+  const confirmations = new Map<string, PayrollPeriodConfirmation>();
   const runOf = (runId: string) => {
     for (const c of store.clients) {
       const r = c.runs.find((x) => x.id === runId);
@@ -865,6 +868,33 @@ export function createPayrollMock({
       run(() => {
         const query = parseInput(PayrollListQuery, q);
         return page(rec(clientId).changes, query);
+      }),
+    confirmation: (runId) =>
+      run(() => {
+        runOf(runId);
+        return confirmations.get(runId) ?? null;
+      }),
+    requestConfirmation: (runId) =>
+      run(() => {
+        const { rec: r, run: x } = runOf(runId);
+        if (confirmations.has(runId))
+          throw fail(409, 'CONFIRMATION_EXISTS', 'The client was already asked about this period.');
+        const made: PayrollPeriodConfirmation = {
+          id: id('c0f1'),
+          runId,
+          payrollClientId: r.id,
+          periodStart: x.periodStart,
+          periodEnd: x.periodEnd,
+          payDate: x.payDate,
+          status: 'AWAITING',
+          changesNote: null,
+          requestedAt: nowIso(),
+          requestedBy: mockMe,
+          respondedByName: null,
+          respondedAt: null,
+        };
+        confirmations.set(runId, made);
+        return made;
       }),
     sync: (clientId) =>
       run(() => {

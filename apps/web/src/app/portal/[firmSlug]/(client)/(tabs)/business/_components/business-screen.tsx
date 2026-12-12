@@ -10,6 +10,7 @@ import { ButtonLink } from '../../../../(public)/_components/button-link';
 import { BusinessOnly, isBusinessOnly } from '../../../resources/_components/business-only';
 import { ActionItems, BusinessServices } from './business-cards';
 import { BusinessDocuments } from './business-documents';
+import { PayPeriodConfirmation } from './pay-period-confirmation';
 
 /**
  * "Business Documents, Resources, and Services" (docs/mockups/client-portal/Business Tab.png,
@@ -54,6 +55,7 @@ export function BusinessScreen({
             </header>
             <BusinessDocuments slug={slug} />
           </Card>
+          <PayPeriodConfirmation slug={slug} />
           <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
             <ActionItems slug={slug} />
             <BusinessServices slug={slug} />
