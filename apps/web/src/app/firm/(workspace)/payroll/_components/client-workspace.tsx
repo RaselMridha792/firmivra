@@ -32,7 +32,7 @@ import { useUrlTab } from '../../../../../lib/url-tab';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { ClientActionMenu } from './client-actions';
-import { providerState, stampOf } from './payroll-shared';
+import { providerState, stampOf, syncBlockedReason } from './payroll-shared';
 import {
   CardHead,
   ClientStatusPill,
@@ -136,7 +136,10 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
         ),
       onError: (e) => notice(errorMessage(e, PAYROLL_ERRORS), 'error'),
     });
-  const connected = !!w?.provider?.connected;
+  // Flow-N7: Sync Completed Payroll leads only when a connector can sync the provider; a
+  // connection on file with no connector keeps Run/Continue Payroll first and says why.
+  const syncable = !!w?.provider?.syncable;
+  const syncBlocked = w?.provider?.connected ? syncBlockedReason(w.provider) : null;
   const runPayroll = () => {
     if (!w) return;
     if (w.currentRun) return router.push(`/payroll/runs/${w.currentRun.id}`);
@@ -290,7 +293,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 title={why || undefined}
                 onClick={runPayroll}
                 className={
-                  connected
+                  syncable
                     ? `${outlined} min-h-12!`
                     : 'inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50'
                 }
@@ -298,7 +301,7 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 <Play aria-hidden weight="fill" className="size-5" />{' '}
                 {w.currentRun ? 'Continue Payroll' : 'Run Payroll'}
               </button>
-              {connected ? (
+              {syncable ? (
                 <button
                   type="button"
                   data-testid="sync-completed-payroll-header"
@@ -309,11 +312,28 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                   <ArrowsClockwise aria-hidden weight="bold" className="size-5" />{' '}
                   {syncCompleted.isPending ? 'Starting sync…' : 'Sync Completed Payroll'}
                 </button>
+              ) : syncBlocked ? (
+                <button
+                  type="button"
+                  data-testid="sync-completed-payroll-header"
+                  disabled
+                  title={syncBlocked}
+                  aria-describedby="sync-blocked"
+                  className={`${outlined} min-h-12!`}
+                >
+                  <ArrowsClockwise aria-hidden weight="bold" className="size-5" /> Sync Completed
+                  Payroll
+                </button>
               ) : null}
             </div>
           ) : null}
         </header>
         {why ? <p className="text-right text-xs text-muted">{why}</p> : null}
+        {syncBlocked ? (
+          <p id="sync-blocked" className="text-right text-xs text-muted" data-testid="sync-blocked">
+            {syncBlocked}
+          </p>
+        ) : null}
         {/* PY-B02: the five steps on a synthetic run, to review them without running payroll. */}
         <p className="text-right text-xs">
           <Link
@@ -499,7 +519,8 @@ function Overview({
               {w.provider ? (
                 <button
                   type="button"
-                  disabled={sync.isPending}
+                  disabled={sync.isPending || !w.provider.syncable}
+                  title={syncBlockedReason(w.provider) ?? undefined}
                   onClick={() =>
                     sync.mutate(undefined, {
                       onSuccess: () => notice('Sync started.', 'success'),
@@ -534,7 +555,7 @@ function Overview({
                     ? periodText(w.upcomingRuns[0].periodStart, w.upcomingRuns[0].periodEnd)
                     : 'No period yet'}
               </p>
-              <p className="flex items-center gap-2 text-sm text-text">
+              <p className="flex flex-wrap items-center gap-2 text-sm text-text">
                 Status:{' '}
                 {w.currentRun ? (
                   <>
@@ -753,7 +774,7 @@ function Overview({
           />
           {w?.latestRun && f ? (
             <>
-              <p className="mb-2 flex items-center gap-2 text-sm text-text">
+              <p className="mb-2 flex flex-wrap items-center gap-2 text-sm text-text">
                 {periodText(w.latestRun.run.periodStart, w.latestRun.run.periodEnd)}{' '}
                 <RunStatusPill status={w.latestRun.run.status} />
                 <ProviderStatePill run={w.latestRun.run} />
@@ -1033,10 +1054,13 @@ function scheduleOf(w: PayrollClientWorkspace): { on: string | null; text: strin
   if (w.frequency && authorized) {
     const on =
       w.nextPayrollOn ?? scheduledPayDate(w.frequency, new Date().toISOString().slice(0, 10));
-    return {
-      on,
-      text: `${FREQUENCY_LABEL[w.frequency]} · ${w.lastSyncedAt ? 'runs appear with the next sync' : 'first sync pending'}`,
-    };
+    // Flow-N7: with no connector that syncs the provider, no sync is promised.
+    const after = !w.provider?.syncable
+      ? `Firmivra can't sync ${w.provider!.label} yet (no connector)`
+      : w.lastSyncedAt
+        ? 'runs appear with the next sync'
+        : 'first sync pending';
+    return { on, text: `${FREQUENCY_LABEL[w.frequency]} · ${after}` };
   }
   const missing = [
     w.frequency ? null : 'set a pay frequency',

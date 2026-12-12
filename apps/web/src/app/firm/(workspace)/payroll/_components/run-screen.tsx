@@ -65,6 +65,7 @@ import {
 import { usePayrollApi } from './payroll-api';
 import { WorkerDialog } from './worker-dialog';
 import { HandoffPacket } from './handoff-packet';
+import { ClientConfirmation } from './client-confirmation';
 
 const STEPS = [
   { id: '1', label: 'Payroll Period' },
@@ -89,7 +90,9 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   const run = runQ.data;
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
-  const [dialog, setDialog] = useState<'submit' | 'reopen' | 'taxes' | 'add' | undefined>();
+  const [dialog, setDialog] = useState<
+    'submit' | 'reopen' | 'taxes' | 'add' | 'report' | undefined
+  >();
   const options = { invalidate: [...PAYROLL_KEY] };
   const fail = (e: unknown) => notice(errorMessage(e, PAYROLL_ERRORS), 'error');
   const ok = (text: string) => () => notice(text, 'success');
@@ -203,7 +206,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 <>
                   Payroll Provider:{' '}
                   {run.provider
-                    ? `${run.provider.label} (${run.provider.connected ? 'Connected' : 'Not connected'})`
+                    ? `${run.provider.label} (${!run.provider.connected ? 'Not connected' : run.provider.syncable ? 'Connected' : "Connected · Firmivra can't sync it yet (no connector)"})`
                     : 'Not connected'}
                   {/* Review 3 UX04: the count says who it includes (the workers on this run). */}
                   {run.figures.employeeCount !== null
@@ -289,6 +292,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
           </div>
           <aside className="flex min-w-0 flex-col gap-4" aria-label="Summary">
             <Summary run={run} demo={demo} onTaxes={() => setDialog('taxes')} />
+            {demo ? null : <ClientConfirmation runId={run.id} notice={notice} />}
             <Exceptions
               run={run}
               onCheck={() =>
@@ -309,12 +313,22 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 >
                   <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save Draft
                 </button>
-                <Link
-                  href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
-                  className={outlined}
-                >
-                  <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll Reports
-                </Link>
+                {demo ? (
+                  // PY-B02: the demo's client is synthetic, so its report opens here, from the
+                  // demo's own lines, instead of a client page that does not exist.
+                  <button type="button" className={outlined} onClick={() => setDialog('report')}>
+                    <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll
+                    Reports
+                  </button>
+                ) : (
+                  <Link
+                    href={`/payroll/clients/${run.payrollClientId}?tab=reports`}
+                    className={outlined}
+                  >
+                    <ChartBar aria-hidden weight="fill" className="size-4" /> Preview Payroll
+                    Reports
+                  </Link>
+                )}
                 <button
                   type="button"
                   className={outlined}
@@ -399,7 +413,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                     type="button"
                     data-testid="sync-completed-payroll"
                     className={outlined}
-                    disabled={sync.isPending || !run.provider?.connected}
+                    disabled={sync.isPending || !run.provider?.syncable}
                     onClick={() =>
                       sync.mutate(run.payrollClientId, {
                         onSuccess: (r) => {
@@ -419,9 +433,11 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                   <p className="mt-1 text-xs text-muted" role="status" data-testid="sync-note">
                     {syncAskedAt
                       ? `Sync started ${stamp(syncAskedAt)}. Syncing sends nothing to the client.`
-                      : run.provider?.connected
+                      : run.provider?.syncable
                         ? `Brings ${run.provider.label}'s confirmed figures for this run into Firmivra. Nothing is sent to the client.`
-                        : 'Connect this client’s payroll provider in Integrations to sync completed payroll.'}
+                        : run.provider?.connected
+                          ? `Firmivra can't sync ${run.provider.label} yet (no connector), so nothing can be synced for this run.`
+                          : 'Connect this client’s payroll provider in Integrations to sync completed payroll.'}
                   </p>
                 </div>
               ) : null}
@@ -476,6 +492,9 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
             notice('Taxes saved.', 'success');
           }}
         />
+      ) : null}
+      {run && demo && dialog === 'report' ? (
+        <SampleReport run={run} onClose={() => setDialog(undefined)} />
       ) : null}
       {run && dialog === 'add' ? (
         <WorkerDialog
@@ -1029,6 +1048,72 @@ function Summary({
             : 'A preview from the lines above. Taxes are as entered or the provider’s, not calculated by Firmivra.'}
       </p>
     </section>
+  );
+}
+
+/**
+ * PY-B02 (Payroll Review 3): the demo's readable sample report, a payroll register of the demo's
+ * own lines and the run's preview totals. Sample figures only; nothing is saved, filed or sent.
+ */
+function SampleReport({ run, onClose }: { run: PayrollRun; onClose: () => void }) {
+  const payroll = usePayrollApi();
+  const list = useApiQuery([...PAYROLL_KEY, 'lines', run.id, 'report'], () =>
+    payroll.runLines(run.id, { tab: 'ALL', page: 1, pageSize: 100 }),
+  );
+  const lines = list.data?.items ?? [];
+  const f = run.figures;
+  const columns: Column<PayrollRunLine>[] = [
+    { id: 'name', label: 'Worker', cell: (l) => l.worker.displayName },
+    { id: 'type', label: 'Type', cell: (l) => WORKER_TYPE_LABEL[l.worker.workerType] },
+    { id: 'hours', label: 'Hours', cell: (l) => l.hours.toFixed(2) },
+    {
+      id: 'gross',
+      label: 'Gross Pay',
+      cell: (l) => money(l.regularPayCents + l.overtimePayCents + l.otherEarningsCents),
+    },
+    { id: 'ded', label: 'Deductions', cell: (l) => `-${money(l.deductionsCents)}` },
+    { id: 'total', label: 'Total Pay', cell: (l) => money(l.totalPayCents) },
+  ];
+  return (
+    <Modal
+      open
+      title="Sample Payroll Register (demo)"
+      subtitle={`${run.client.displayName} · ${periodText(run.periodStart, run.periodEnd)} · Pay date ${dayText(run.payDate)}`}
+      onClose={onClose}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div data-testid="demo-report">
+        <p className="mb-3 text-sm text-muted">
+          Sample figures from this demo run. Nothing is saved, filed or sent, and no payroll is
+          processed.
+        </p>
+        <Table
+          rows={lines}
+          columns={columns}
+          rowKey={(l) => l.id}
+          caption="Sample payroll register"
+          dense
+          noun="workers"
+          pageSize={100}
+          loading={list.isPending}
+        />
+        {f.grossCents === null ? null : (
+          <dl className="mt-3">
+            <SumRow k="Workers in this run" v={String(f.employeeCount ?? '—')} />
+            <SumRow k="Gross Payroll" v={money(f.grossCents)} bold />
+            <SumRow k="Employee Taxes (sample rate)" v={`-${money(f.employeeTaxesCents)}`} />
+            <SumRow k="Employee Deductions" v={`-${money(f.deductionsCents)}`} />
+            <SumRow k="Net Payroll" v={money(f.netCents)} tone="green" />
+            <SumRow k="Total Employer Costs" v={money(f.employerCostsCents)} />
+            <SumRow k="Total Payroll Cost" v={money(f.totalCostCents)} tone="blue" />
+          </dl>
+        )}
+      </div>
+    </Modal>
   );
 }
 

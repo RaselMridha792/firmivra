@@ -540,6 +540,26 @@ async function seedClient(
         providerStatus: 'processing',
       });
     }
+
+    // Payroll R3 N3: the client confirms each pay period from the portal. Paid periods were
+    // confirmed with no changes; the current one is awaiting the client's answer.
+    const requestedAt = new Date(dates.periodEnd.getTime() - 2 * DAY_MS);
+    await tx.payrollPeriodConfirmation.create({
+      data: {
+        id: key(`run:${k}:confirmation`),
+        ...link,
+        runId,
+        requestedByUserId: user('bookkeeper'),
+        requestedAt,
+        ...(done
+          ? {
+              status: 'NO_CHANGES',
+              respondedByName: 'Client contact',
+              respondedAt: new Date(requestedAt.getTime() + DAY_MS),
+            }
+          : {}),
+      },
+    });
   }
 
   // Filings: last quarter filed and paid (confirmed by the provider), this quarter's coming up,
