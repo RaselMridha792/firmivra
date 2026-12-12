@@ -205,8 +205,9 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                   {run.provider
                     ? `${run.provider.label} (${run.provider.connected ? 'Connected' : 'Not connected'})`
                     : 'Not connected'}
+                  {/* Review 3 UX04: the count says who it includes (the workers on this run). */}
                   {run.figures.employeeCount !== null
-                    ? ` · ${run.figures.employeeCount} Employees`
+                    ? ` · ${run.figures.employeeCount} ${run.figures.employeeCount === 1 ? 'worker' : 'workers'} in this run`
                     : ''}
                 </>
               ) : (
