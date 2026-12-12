@@ -520,6 +520,23 @@ describe('private notes', () => {
     expect([past.status, codeOf(past)]).toEqual([400, 'VALIDATION_FAILED']);
   });
 
+  it('R11: a time it cannot read is refused in plain words, never "Invalid ISO datetime"', async () => {
+    expectOk(await portal('put', '/notes', people.other, { body: 'Has a note' }));
+    // A year typed with six digits (the browser's year box takes them) and a half-typed time.
+    for (const remindAt of ['+202603-12-15T14:06:00.000Z', '2026-12-15T', '']) {
+      for (const [path, body] of [
+        ['/notes', { body: 'y', remindAt }],
+        ['/notes/reminder', { remindAt }],
+      ] as const) {
+        const res = await portal('put', path, people.other, body);
+        expect([res.status, codeOf(res)]).toEqual([400, 'VALIDATION_FAILED']);
+        const text = JSON.stringify(res.body);
+        expect(text).toContain('Pick the date and time for your reminder');
+        expect(text).not.toMatch(/ISO/);
+      }
+    }
+  });
+
   it('only its own login sees it: not the spouse, not staff, not the database without the actor', async () => {
     const text = `Spouse must not see ${run}`;
     expectOk(await portal('put', '/notes', people.primary, { body: text }));

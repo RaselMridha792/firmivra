@@ -487,8 +487,13 @@ export type MyNote = z.infer<typeof MyNote>;
 export const MyNoteResponse = z.object({ note: MyNote.nullable() });
 export type MyNoteResponse = z.infer<typeof MyNoteResponse>;
 
-/** A reminder time: in the future. */
-const RemindAt = DateTime.refine((s) => Date.parse(s) > Date.now(), 'Pick a time in the future');
+/**
+ * A reminder time: in the future. Client Portal Review 3 R11: a time the check can't read is
+ * answered in plain words, never as "Invalid ISO datetime".
+ */
+const RemindAt = z.iso
+  .datetime({ offset: true, error: 'Pick the date and time for your reminder' })
+  .refine((s) => Date.parse(s) > Date.now(), 'Pick a time in the future');
 
 /**
  * PUT /portal/{slug}/me/notes: "Save Note", a new version. `remindAt`: a time sets or moves the
