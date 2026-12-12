@@ -115,6 +115,13 @@ export function SyncControls({
   const blocked = syncBlockedReason(detail?.status);
   const auto = !!detail && detail.syncMode === 'AUTO';
   const lastOk = detail?.recentRuns[0]?.status === 'SUCCEEDED';
+  const payroll = provider?.category === 'PAYROLL_HR';
+  /** Flow-N7: on = AUTO (the server picks the provider's middle frequency), off = MANUAL. */
+  const setAutoPayroll = (on: boolean) =>
+    onSettings({
+      syncMode: on ? 'AUTO' : 'MANUAL',
+      syncEveryMinutes: on ? (detail?.syncEveryMinutes ?? null) : null,
+    });
   return (
     <Card data-testid="sync-controls" className="h-full p-5!">
       <CardTitle>Sync Controls</CardTitle>
@@ -147,6 +154,27 @@ export function SyncControls({
         </Button>
       </div>
       <div className="mt-3 flex flex-col gap-3 text-sm">
+        {payroll && (
+          <div
+            data-testid="auto-sync-payrolls"
+            className="flex items-center justify-between gap-3 rounded-control border border-divider p-3"
+          >
+            <span>
+              <span className="block font-medium text-heading">Auto-sync Completed Payrolls</span>
+              <span className="block text-xs leading-tight text-muted">
+                {auto
+                  ? 'Firmivra pulls each completed payroll from the provider on the schedule below.'
+                  : 'Off: staff sync completed payrolls by hand (Sync Completed Payroll on the client).'}
+              </span>
+            </span>
+            <Toggle
+              checked={auto}
+              disabled={!canEdit || !provider?.frequencies.length}
+              label="Auto-sync Completed Payrolls"
+              onChange={setAutoPayroll}
+            />
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3">
           <span className="font-medium whitespace-nowrap text-heading">Auto Sync</span>
           <span className="flex items-center gap-3">

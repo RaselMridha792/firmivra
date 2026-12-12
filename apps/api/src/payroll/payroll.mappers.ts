@@ -110,6 +110,8 @@ export const runRowSelect = {
   totalCostCents: true,
   grossCents: true,
   providerStatus: true,
+  providerConfirmation: true,
+  figuresConfirmed: true,
 } satisfies Prisma.PayrollRunSelect;
 type RunRowData = Prisma.PayrollRunGetPayload<{ select: typeof runRowSelect }>;
 
@@ -127,6 +129,8 @@ export const toRunRow = (r: RunRowData, clientName: string): PayrollRunRow => ({
   totalCostCents: r.totalCostCents,
   grossCents: r.grossCents,
   providerStatus: r.providerStatus,
+  // Flow-N7: what the provider confirmed (its figures, or a confirmation recorded on submit).
+  providerConfirmed: r.figuresConfirmed || r.providerConfirmation !== null,
 });
 
 type FigureRow = Pick<

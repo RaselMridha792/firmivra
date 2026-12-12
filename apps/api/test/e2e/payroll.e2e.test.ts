@@ -37,6 +37,10 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import {
+  INTEGRATION_ADAPTERS,
+  type ProviderAdapter,
+} from '../../src/integrations/provider-adapter.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -131,6 +135,29 @@ const auditActions = (entityId: string, firm = ids.firmA) =>
       (r) => r.action,
     ),
   );
+/**
+ * Flow-N7: a fake Gusto adapter (no real payroll adapter exists yet). Its sync waits on `gate` when
+ * the test holds it open, so a second request meets the first one still running.
+ */
+const gustoSync = { gate: null as Promise<void> | null, entities: [] as string[] };
+const gusto: ProviderAdapter = {
+  provider: 'gusto',
+  test: () => Promise.resolve([{ key: 'AUTHENTICATION', ok: true }]),
+  sync: async ({ entity }) => {
+    gustoSync.entities.push(entity);
+    if (gustoSync.gate) await gustoSync.gate;
+    return { records: 3, failed: 0 };
+  },
+};
+const waitFor = async (fn: () => Promise<boolean>, ms = 8_000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await fn()) return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw new Error('timed out');
+};
+
 const auditActionsLike = (action: string) =>
   asOwner(ids.firmA, (tx) => tx.auditLog.count({ where: { businessId: ids.firmA, action } }));
 
@@ -287,7 +314,10 @@ beforeAll(async () => {
   });
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.forRoot(env)],
-  }).compile();
+  })
+    .overrideProvider(INTEGRATION_ADAPTERS)
+    .useValue([gusto])
+    .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
   await nest.listen(0, '127.0.0.1');
@@ -795,7 +825,7 @@ describe('the workspace and its service actions', () => {
     );
   });
 
-  it('links the Integrations connection when the provider is connected, and queues a sync', async () => {
+  it('links the Integrations connection when the provider is connected, and syncs through its adapter', async () => {
     expectError(
       await call('post', `/clients/${pcId}/sync`, people.staffA),
       409,
@@ -821,12 +851,63 @@ describe('the workspace and its service actions', () => {
     const overview = exact(PayrollOverview, await call('get', '/overview', people.ownerA));
     expect(overview.providers.find((p) => p.key === 'gusto')?.connected).toBe(true);
     expect(overview.providers.find((p) => p.key === 'adp')?.connected).toBe(false);
-    const queued = exact(
-      PayrollSyncQueued,
-      await call('post', `/clients/${pcId}/sync`, people.staffA),
-      202,
-    );
-    expect(Date.parse(queued.requestedAt)).toBeLessThanOrEqual(Date.now());
+    // Flow-N7: the sync is real. It queues an Integrations sync run for payroll and the adapter
+    // runs it; held open, a second request is refused rather than queued twice.
+    let release = () => {};
+    gustoSync.gate = new Promise<void>((resolve) => (release = resolve));
+    let queued: z.output<typeof PayrollSyncQueued>;
+    try {
+      queued = exact(
+        PayrollSyncQueued,
+        await call('post', `/clients/${pcId}/sync`, people.staffA),
+        202,
+      );
+      expect(Date.parse(queued.requestedAt)).toBeLessThanOrEqual(Date.now());
+      const syncRun = await asOwner(ids.firmA, (tx) =>
+        tx.integrationSyncRun.findUnique({ where: { id: queued.syncRunId } }),
+      );
+      expect(syncRun).toMatchObject({
+        businessId: ids.firmA,
+        entity: 'payroll',
+        manual: true,
+        requestedByUserId: people.staffA.id,
+      });
+      expect(['QUEUED', 'RUNNING']).toContain(syncRun?.status);
+      expectError(
+        await call('post', `/clients/${pcId}/sync`, people.staffA),
+        409,
+        'SYNC_IN_PROGRESS',
+      );
+      // While it runs the client still reads as connected.
+      expect(
+        exact(PayrollClientWorkspace, await call('get', `/clients/${pcId}`, people.staffA)).provider
+          ?.connected,
+      ).toBe(true);
+    } finally {
+      release();
+      gustoSync.gate = null;
+    }
+    await waitFor(async () => {
+      const r = await asOwner(ids.firmA, (tx) =>
+        tx.integrationSyncRun.findUnique({ where: { id: queued.syncRunId } }),
+      );
+      return r?.status === 'SUCCEEDED';
+    });
+    expect(gustoSync.entities).toEqual(['payroll']);
+    await waitFor(async () => {
+      const c = await asOwner(ids.firmA, (tx) =>
+        tx.integrationConnection.findFirst({ where: { businessId: ids.firmA, provider: 'gusto' } }),
+      );
+      return c?.status === 'CONNECTED' && c.lastSyncAt !== null;
+    });
+    // A provider whose adapter cannot sync is refused, and nothing is recorded as an attempt.
+    const sync = gusto.sync;
+    delete gusto.sync;
+    try {
+      expectError(await call('post', `/clients/${pcId}/sync`, people.staffA), 409, 'NOT_SUPPORTED');
+    } finally {
+      gusto.sync = sync;
+    }
     const after = exact(
       PayrollClientWorkspace,
       await call('get', `/clients/${pcId}`, people.staffA),
@@ -857,6 +938,7 @@ describe('the workspace and its service actions', () => {
     );
     expect(stale.items.map((i) => i.id)).toContain(pcId);
     expect(await auditActions(pcId)).toContain('payroll.client.sync_queued');
+    expect(await auditActionsLike('integration.sync_requested')).toBe(1);
   });
 
   it('F01: the client and the providers panel give the same state: synced, waiting for first sync, pending setup', async () => {
