@@ -30,7 +30,14 @@ import { ReconciliationPanel } from './reconciliation-panel';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { ReportMenu } from './report-actions';
 import { dayIn } from './report-due';
-import { rangeKind, rangeLabel, reportDatesError } from './report-range';
+import {
+  AS_OF_TYPES,
+  monthStart,
+  rangeKind,
+  rangeLabel,
+  reportDatesError,
+  summaryLabel,
+} from './report-range';
 
 const REPORT_TYPES = [
   ['PROFIT_LOSS', 'Profit & Loss'],
@@ -229,8 +236,16 @@ export function PeriodsTab({ w, onNotice }: { w: BookkeepingClientWorkspace; onN
   );
 }
 
-/** Reports whose figures come from their dates alone, so they need no close period. */
-const SUMMARY_TYPES: readonly string[] = ['QUARTERLY_REVIEW', 'YEAR_TO_DATE_SUMMARY'];
+/** Reports that read the P&L: they use the client's one P&L source. */
+const PNL_TYPES: readonly string[] = ['PROFIT_LOSS', 'QUARTERLY_REVIEW', 'YEAR_TO_DATE_SUMMARY'];
+/** Financial statements, kept on a cash or accrual basis. */
+const BASIS_TYPES: readonly string[] = [
+  ...PNL_TYPES,
+  'BALANCE_SHEET',
+  'CASH_FLOW',
+  'GENERAL_LEDGER',
+  'TRIAL_BALANCE',
+];
 
 function AddReportDialog({
   w,
@@ -249,21 +264,40 @@ function AddReportDialog({
   const [from, setFrom] = useState(w.currentPeriod?.periodStart ?? '');
   const [to, setTo] = useState(w.currentPeriod?.periodEnd ?? '');
   const [due, setDue] = useState('');
-  // Set when no period of this client has exactly these dates: the user may add it.
+  // Review 3 (Flow-N3): the basis, and for a P&L the client's P&L source, chosen here.
+  const [basis, setBasis] = useState<'' | 'CASH' | 'ACCRUAL'>('');
+  const [source, setSource] = useState<NonNullable<BookkeepingClientWorkspace['pnlSource']> | ''>(
+    w.pnlSource ?? '',
+  );
+  // Set when no period of this client has these dates: the user may add it.
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const today = dayIn(timeZone);
-  const invalid = reportDatesError(from, to, due, today);
+  // A Balance Sheet is as of one day (To); its period runs from the start of that month.
+  const asOf = AS_OF_TYPES.includes(type);
+  const start = asOf && to ? monthStart(to) : from;
+  const needsBasis = BASIS_TYPES.includes(type);
+  const needsSource = PNL_TYPES.includes(type);
+  const invalid = reportDatesError(type, from, to, due, today);
   // An empty date only disables Add Report; a wrong one says why.
-  const shown = invalid && (invalid.field === 'due' || (from && to)) ? invalid : null;
+  const shown = invalid && (invalid.field === 'due' || (start && to)) ? invalid : null;
+  const incomplete =
+    !!invalid ||
+    (type === 'CUSTOM' && !custom.trim()) ||
+    (needsBasis && !basis) ||
+    (needsSource && !source);
 
-  const add = async (period: { id: string; label: string } | null) => {
+  const add = async (period: { id: string; label: string } | null, label?: string) => {
+    if (needsSource && source && source !== w.pnlSource) {
+      await api.bookkeeping.updateClient(w.id, { pnlSource: source });
+    }
     await api.bookkeeping.addReport(w.id, {
       reportType: type,
       ...(type === 'CUSTOM' ? { customName: custom.trim() } : {}),
-      periodLabel: period?.label ?? rangeLabel(from, to),
+      periodLabel: period?.label ?? label ?? rangeLabel(start, to),
       ...(period ? { periodId: period.id } : {}),
+      ...(needsBasis && basis ? { basis } : {}),
       ...(due ? { dueOn: due } : {}),
     });
     await act(async () => undefined, 'Report added.');
@@ -275,22 +309,32 @@ function AddReportDialog({
     setError(undefined);
     try {
       if (addPeriod) {
-        const kind = rangeKind(from, to);
+        const kind = rangeKind(start, to);
         const p = await api.bookkeeping.createPeriod(w.id, {
           kind,
-          periodStart: from,
+          periodStart: start,
           periodEnd: to,
-          ...(kind === 'CUSTOM' ? { label: rangeLabel(from, to) } : {}),
+          ...(kind === 'CUSTOM' ? { label: rangeLabel(start, to) } : {}),
         });
         return await add(p);
       }
-      // The report's figures come from the period with exactly these dates (listed by start year).
+      // The report's figures come from its period (listed by the year it starts in): the one with
+      // exactly these dates, or for a Balance Sheet one ending on the As of day (a month first).
       const list = await api.bookkeeping.periods(w.id, {
-        year: Number(from.slice(0, 4)),
+        year: Number(start.slice(0, 4)),
         pageSize: 100,
       });
-      const match = list.items.find((p) => p.periodStart === from && p.periodEnd === to);
-      if (match || SUMMARY_TYPES.includes(type)) return await add(match ?? null);
+      const match = asOf
+        ? list.items
+            .filter((p) => p.periodEnd === to)
+            .sort((a, b) => Number(b.kind === 'MONTH') - Number(a.kind === 'MONTH'))[0]
+        : list.items.find((p) => p.periodStart === from && p.periodEnd === to);
+      if (match) return await add(match);
+      // Bookkeeping Review 3 (Rasel): a Quarterly Review or Year-to-Date Summary goes without a
+      // period only when its label gives the API back exactly these dates; any other range
+      // takes the period path, so the report never shows other dates than the ones chosen.
+      const label = summaryLabel(type, from, to, new Date().toISOString().slice(0, 10));
+      if (label) return await add(null, label);
       setMissing(true);
     } catch (e) {
       setError(errorMessage(e, BK_ERRORS));
@@ -315,10 +359,7 @@ function AddReportDialog({
               Add Period and Report
             </Button>
           ) : (
-            <Button
-              disabled={busy || !!invalid || (type === 'CUSTOM' && !custom.trim())}
-              onClick={() => void submit(false)}
-            >
+            <Button disabled={busy || incomplete} onClick={() => void submit(false)}>
               Add Report
             </Button>
           )}
@@ -338,38 +379,92 @@ function AddReportDialog({
         {type === 'CUSTOM' ? (
           <Input label="Name" value={custom} onChange={(e) => setCustom(e.target.value)} />
         ) : null}
-        <fieldset className="flex min-w-0 flex-col gap-2">
-          <legend className="mb-2 text-sm font-semibold text-heading">Report period</legend>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Input
-              label="From"
-              type="date"
-              value={from}
-              max={to || undefined}
-              error={shown?.field === 'from' ? shown.message : undefined}
-              onChange={(e) => {
-                setFrom(e.target.value);
-                setMissing(false);
-              }}
+        {needsBasis ? (
+          <Select
+            label="Accounting basis"
+            value={basis}
+            onChange={(e) => setBasis(e.target.value as typeof basis)}
+            options={[
+              { value: '', label: 'Choose…' },
+              { value: 'CASH', label: 'Cash' },
+              { value: 'ACCRUAL', label: 'Accrual' },
+            ]}
+          />
+        ) : null}
+        {needsSource ? (
+          <fieldset className="flex min-w-0 flex-col" data-testid="report-pnl-source">
+            <legend className="mb-1 text-sm font-semibold text-heading">P&amp;L source</legend>
+            <Radio
+              name="report-pnl-source"
+              label="Connected accounting software: the synced ledger"
+              checked={source === 'ACCOUNTING_SOFTWARE'}
+              onChange={() => setSource('ACCOUNTING_SOFTWARE')}
             />
+            <Radio
+              name="report-pnl-source"
+              label="Entered in Firmivra: each period's income and expenses"
+              checked={source === 'MANUAL'}
+              onChange={() => setSource('MANUAL')}
+            />
+            <p className="text-xs text-muted">
+              {source && source !== w.pnlSource && w.pnlSource
+                ? "Changes this client's P&L source: every P&L, Quarterly Review and Year-to-Date Summary uses it."
+                : "This client's one P&L source: the two are never added together."}
+            </p>
+          </fieldset>
+        ) : null}
+        {asOf ? (
+          <div className="flex min-w-0 flex-col gap-2">
             <Input
-              label="To"
+              label="As of"
               type="date"
               value={to}
-              min={from || undefined}
               error={shown?.field === 'to' ? shown.message : undefined}
               onChange={(e) => {
                 setTo(e.target.value);
                 setMissing(false);
               }}
             />
+            {to ? (
+              <p className="text-sm text-muted" data-testid="report-period-label">
+                Balances as of {dayText(to)}
+              </p>
+            ) : null}
           </div>
-          {from && to && to >= from ? (
-            <p className="text-sm text-muted" data-testid="report-period-label">
-              Shown as {rangeLabel(from, to)}
-            </p>
-          ) : null}
-        </fieldset>
+        ) : (
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="mb-2 text-sm font-semibold text-heading">Report period</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                label="From"
+                type="date"
+                value={from}
+                max={to || undefined}
+                error={shown?.field === 'from' ? shown.message : undefined}
+                onChange={(e) => {
+                  setFrom(e.target.value);
+                  setMissing(false);
+                }}
+              />
+              <Input
+                label="To"
+                type="date"
+                value={to}
+                min={from || undefined}
+                error={shown?.field === 'to' ? shown.message : undefined}
+                onChange={(e) => {
+                  setTo(e.target.value);
+                  setMissing(false);
+                }}
+              />
+            </div>
+            {from && to && to >= from ? (
+              <p className="text-sm text-muted" data-testid="report-period-label">
+                Shown as {rangeLabel(from, to)}
+              </p>
+            ) : null}
+          </fieldset>
+        )}
         <Input
           label="Due Date (optional)"
           type="date"
@@ -385,8 +480,9 @@ function AddReportDialog({
             className="rounded-md bg-warning-soft p-3 text-sm text-heading"
             data-testid="report-period-missing"
           >
-            No period from {dayText(from)} to {dayText(to)} yet. Add it to link this report, or
-            change the dates.
+            {asOf
+              ? `No period ends on ${dayText(to)} yet. Add one from ${dayText(start)} to link this report, or change the date.`
+              : `No period from ${dayText(from)} to ${dayText(to)} yet. Add it to link this report, or change the dates.`}
           </p>
         ) : null}
         {error ? (
