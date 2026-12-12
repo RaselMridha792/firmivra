@@ -45,7 +45,7 @@ import {
 import { useOriginNavigate } from '../../../../../components/origin-link';
 import { useServiceDocuments } from '../../../../../components/service-documents';
 import { newTaskHref } from '../../tasks/_components/new-task-href';
-import { providerState } from './payroll-shared';
+import { providerState, syncBlockedReason } from './payroll-shared';
 import { ServiceBillingDialog } from '../../../../../components/service-billing-dialog';
 import type { Scope } from '../../../../../lib/service-billing';
 import { CatalogPlanSelect } from '../../../../../components/catalog-plan-select';
@@ -109,11 +109,16 @@ export function ClientActionMenu({
     item('View Payroll Profile', Eye, go(base)),
     ...(connected
       ? [
-          item('Sync Now', ArrowsClockwise, () =>
-            sync.mutate(undefined, {
-              onSuccess: () => onNotice('Sync queued.', 'success'),
-              onError: (e) => onNotice(errorMessage(e, PAYROLL_ERRORS), 'error'),
-            }),
+          item(
+            'Sync Now',
+            ArrowsClockwise,
+            () =>
+              sync.mutate(undefined, {
+                onSuccess: () => onNotice('Sync queued.', 'success'),
+                onError: (e) => onNotice(errorMessage(e, PAYROLL_ERRORS), 'error'),
+              }),
+            // Flow-N7: offered only when a connector can sync the provider; else it says why.
+            { disabled: syncBlockedReason(client.provider) ?? undefined },
           ),
         ]
       : []),

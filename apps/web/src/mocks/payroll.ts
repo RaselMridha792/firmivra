@@ -53,6 +53,7 @@ import {
   iso,
   linesFor,
   memberOf,
+  NO_CONNECTOR,
   nowIso,
   periodAt,
   PROVIDERS,
@@ -178,9 +179,13 @@ export function createPayrollMock({
   // synced.
   const authorized = (key: string | null) =>
     key !== null && store.authorizedProviders.includes(key);
+  // Flow-N7, as the API: connected and a connector syncs it (Gusto has none, as on dev).
+  const syncable = (key: string | null) => authorized(key) && !NO_CONNECTOR.includes(key!);
   const providerOf = (r: Rec) => {
     const ref = providerRef(r.providerKey);
-    return ref && { ...ref, connected: authorized(r.providerKey) };
+    return (
+      ref && { ...ref, connected: authorized(r.providerKey), syncable: syncable(r.providerKey) }
+    );
   };
   const syncOf = (r: Rec): PayrollClientRow['syncStatus'] => {
     if (!r.providerKey) return 'NOT_CONNECTED';
@@ -646,6 +651,7 @@ export function createPayrollMock({
             label: key ? (PROVIDERS[key] ?? key) : 'Not connected',
             clientCount: v.clients,
             connected: authorized(key),
+            syncable: syncable(key),
             // F01: the newest sync of the provider's clients.
             lastSyncedAt: authorized(key)
               ? (clients
@@ -892,13 +898,17 @@ export function createPayrollMock({
             'PROVIDER_NOT_CONNECTED',
             'Connect the payroll provider in Integrations first.',
           );
-        // Flow-N7, as the API: no payroll provider has an adapter that syncs yet, so the sync is
-        // refused and nothing reads as synced.
-        throw fail(
-          409,
-          'NOT_SUPPORTED',
-          `${providerOf(r)?.label ?? 'This provider'} has nothing to sync`,
-        );
+        // Flow-N7, as the API: a provider with no connector that syncs it (Gusto) is refused and
+        // nothing reads as synced.
+        if (!syncable(r.providerKey))
+          throw fail(
+            409,
+            'NOT_SUPPORTED',
+            `${providerOf(r)?.label ?? 'This provider'} has nothing to sync`,
+          );
+        // One whose connector exists queues a sync; the mock has no provider to answer it, so
+        // nothing changes here (no figures and no "last sync" appear).
+        return { queued: true as const, requestedAt: nowIso(), syncRunId: uuid('5e00', 1) };
       }),
     activities: (clientId, q = {}) =>
       run(() => {

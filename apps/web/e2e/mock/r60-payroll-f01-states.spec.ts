@@ -32,8 +32,9 @@ async function connectRoberts(page: Page, provider: string) {
 
 test('F01 synced: the panel and the client both say "Connected · last sync"', async ({ page }) => {
   await page.goto(`${app}/payroll`);
-  await expect(panelState(page, 'Gusto')).toContainText('Connected · last sync');
-  await openClient(page, 'Green Leaf');
+  // ADP has a connector in the mock and has synced (Gusto has none, as on dev: Flow-N7).
+  await expect(panelState(page, 'ADP')).toContainText('Connected · last sync');
+  await openClient(page, 'Turner Group');
   await expect(page.getByTestId('provider-sync')).toContainText('Connected · last sync');
 });
 
