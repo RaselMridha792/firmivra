@@ -41,4 +41,9 @@ test('UX04: the worker count says it comes from the payroll provider', async ({ 
   );
   await page.goto(base);
   await expect(page.getByText('Workers (provider count)').first()).toBeVisible();
+  // The run header counts the workers on that run, and says so.
+  await page.goto(`${base}/runs/${RUN}`);
+  await expect(page.getByTestId('run-summary')).toBeVisible();
+  await expect(page.getByText(/\d+ workers? in this run/)).toBeVisible();
+  await expect(page.getByText(/\d+ Employees\b/)).toHaveCount(0);
 });
