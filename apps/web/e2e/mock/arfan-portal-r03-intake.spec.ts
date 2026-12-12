@@ -46,3 +46,13 @@ test('R03: an unknown intake address is not found', async ({ page }) => {
   });
   expect(res).not.toBeNull();
 });
+
+test('R03: a submitted form says View Submission with one arrow', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto(portal('/lvp/intake'));
+  const view = page.getByRole('link', { name: /^View Submission:/ });
+  await expect(view.first()).toBeVisible({ timeout: 60_000 });
+  for (const link of await view.all()) {
+    await expect(link.locator('svg')).toHaveCount(1);
+  }
+});

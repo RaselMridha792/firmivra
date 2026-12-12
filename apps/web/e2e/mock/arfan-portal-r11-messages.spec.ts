@@ -107,3 +107,29 @@ test('the composer fits a 390 px phone with no sideways scroll', async ({ page }
   );
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test('a reminder time typed straight through lands in the time, not the year', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/messages'));
+  await page.getByPlaceholder('Add a note...').fill('Call about the 1099 (synthetic)');
+  await page.getByLabel('Set as reminder').check();
+  const at = page.getByLabel('Remind me on');
+  // The year stops at four digits, and the picker offers nothing before now.
+  await expect(at).toHaveAttribute('max', '9999-12-30T23:59');
+  await expect(at).toHaveAttribute('min', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+  await at.fill('');
+  await at.focus();
+  await page.keyboard.type('121520990326P');
+  await expect(at).toHaveValue('2099-12-15T15:26');
+});
+
+test('a reminder time in the past is asked for in plain words', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/messages'));
+  await page.getByPlaceholder('Add a note...').fill('Call about the 1099 (synthetic)');
+  await page.getByLabel('Set as reminder').check();
+  await page.getByLabel('Remind me on').fill('2020-01-01T09:00');
+  await page.getByRole('button', { name: 'Save Note' }).click();
+  await expect(page.getByText('Pick a reminder time in the future')).toBeVisible();
+  await expect(page.getByText(/Invalid ISO datetime/)).toHaveCount(0);
+});
