@@ -33,3 +33,13 @@ test('the invoice preview has the firm logo at the top, and fits at phone width'
   });
   expect(wide).toBe(false);
 });
+
+test('Create Invoice’s preview has the firm logo too', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/invoices/new'));
+  await page.getByRole('button', { name: 'Preview Invoice' }).click({ timeout: 60_000 });
+  const dialog = page.getByRole('dialog', { name: 'Invoice preview' });
+  const logo = dialog.getByTestId('invoice-preview-logo').getByRole('img');
+  await expect(logo).toBeVisible();
+  expect(await logo.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+});
