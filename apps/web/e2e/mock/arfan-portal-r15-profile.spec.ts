@@ -49,3 +49,73 @@ test('My Profile has no sideways scroll at phone width', async ({ page }) => {
   );
   expect(wide).toBe(false);
 });
+
+// R15: each card has its own Save, which sends only that card's fields.
+test('Additional Information saves on its own and leaves Account Information unsaved', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/profile'));
+  const account = page.getByTestId('account-form');
+  const additional = page.getByTestId('additional-form');
+  await expect(account.getByLabel('Phone Number')).toBeVisible({ timeout: 60_000 });
+
+  await account.getByLabel('Phone Number').fill('+14045550177');
+  await additional.getByLabel('Notes (optional)').fill('Please call after 5 PM.');
+  await expect(account.getByText('You have changes that are not saved.')).toBeVisible();
+  await expect(additional.getByText('You have changes that are not saved.')).toBeVisible();
+
+  await additional.getByRole('button', { name: 'Save Additional Information' }).click();
+  await expect(additional.getByText('Your changes were saved.')).toBeVisible();
+  // The phone was not sent: it is still typed and still unsaved.
+  await expect(account.getByLabel('Phone Number')).toHaveValue('+14045550177');
+  await expect(account.getByText('You have changes that are not saved.')).toBeVisible();
+
+  await account.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(account.getByText('Your changes were saved.')).toBeVisible();
+  await expect(additional.getByLabel('Notes (optional)')).toHaveValue('Please call after 5 PM.');
+});
+
+test('Save with nothing changed says so, and the sign-in email says why it is locked', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/profile'));
+  const account = page.getByTestId('account-form');
+  await expect(account.getByRole('button', { name: 'Save Changes' })).toBeVisible({
+    timeout: 60_000,
+  });
+  await account.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(account.getByText('No changes to save.')).toBeVisible();
+  await expect(account.getByLabel('Email Address')).toBeDisabled();
+  await expect(account.getByText('The email you sign in with.', { exact: false })).toBeVisible();
+});
+
+test('leaving with a change not saved asks first; Stay keeps it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/profile'));
+  const city = page.getByTestId('account-form').getByLabel('City');
+  await expect(city).toBeVisible({ timeout: 60_000 });
+  await city.fill('Sampleville');
+
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Home' }).click();
+  const ask = page.getByRole('dialog', { name: 'Leave without saving?' });
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: 'Stay on this page' }).click();
+  await expect(page).toHaveURL(/\/lvp\/profile$/);
+  await expect(city).toHaveValue('Sampleville');
+
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Home' }).click();
+  await ask.getByRole('button', { name: 'Leave without saving' }).click();
+  await expect(page).toHaveURL(/\/lvp\/home$/);
+});
+
+test('both Save buttons are reachable at phone width', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(portal('/lvp/profile'));
+  for (const name of ['Save Changes', 'Save Additional Information']) {
+    const button = page.getByRole('button', { name });
+    await button.scrollIntoViewIfNeeded({ timeout: 60_000 });
+    await expect(button).toBeInViewport();
+  }
+});
