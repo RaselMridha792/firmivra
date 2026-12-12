@@ -497,7 +497,11 @@ export class IntegrationsService {
     const entities =
       (input.entities as string[] | undefined) ??
       provider.entities.filter((e) => e.defaultEnabled).map((e) => e.key);
-    const syncMode = (input.syncMode as 'AUTO' | 'MANUAL' | undefined) ?? 'AUTO';
+    // Payroll Review 3 Flow-N7: a payroll provider starts on manual sync ("Auto-sync Completed
+    // Payrolls" off) until the firm switches it on; every other provider syncs on a schedule.
+    const syncMode =
+      (input.syncMode as 'AUTO' | 'MANUAL' | undefined) ??
+      (provider.category === 'PAYROLL_HR' ? 'MANUAL' : 'AUTO');
     const direction =
       (input.direction as IntegrationSyncRunDirection | undefined) ??
       (provider.directions.includes('TWO_WAY') ? 'TWO_WAY' : provider.directions[0]!);
@@ -591,51 +595,94 @@ export class IntegrationsService {
   ): Promise<IntegrationSyncRun> {
     await requireManageAs(this.grants, tenant, userId);
     const { run, provider, entities } = await this.inFirm(businessId, async (tx) => {
-      // The connection row is the lock: two Sync Now clicks queue one run set.
-      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
       const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
       const provider = c ? this.registry.get(c.provider) : undefined;
       if (!c || !provider) throw notFound();
-      if (c.status === 'DISCONNECTED' || c.status === 'NEEDS_ATTENTION')
-        throw integrationErrors.notConnected();
-      if (!this.registry.adapter(c.provider)?.sync)
-        throw integrationErrors.notSupported(`${provider.name} has nothing to sync`);
-      const busy = await tx.integrationSyncRun.count({
-        where: { businessId, connectionId: id, status: { in: ['QUEUED', 'RUNNING'] } },
+      const created = await this.queueRuns(tx, businessId, id, {
+        entities: body.entities,
+        requestedByUserId: userId,
+        manual: true,
       });
-      if (busy > 0) throw integrationErrors.syncInProgress();
-      const entities = body.entities ?? c.entities;
-      const unknown = entities.filter((e) => !c.entities.includes(e));
-      if (unknown.length > 0)
-        throw integrationErrors.invalidConfiguration(
-          `“${unknown[0]}” is not switched on for this connection`,
-        );
-      if (entities.length === 0)
-        throw integrationErrors.invalidConfiguration('Switch on at least one data type to sync');
-      const created: { id: string; entity: string }[] = [];
-      for (const entity of entities) {
-        const r = await tx.integrationSyncRun.create({
-          data: { businessId, connectionId: id, entity, manual: true, requestedByUserId: userId },
-          select: { id: true, entity: true },
-        });
-        created.push(r);
-      }
-      await this.audit.logIn(
-        tx,
-        'integration.sync_requested',
-        { type: ENTITY, id },
-        { provider: c.provider, entities },
-        { businessId, actorUserId: userId },
-      );
       const first = await tx.integrationSyncRun.findFirstOrThrow({ where: { id: created[0]!.id } });
       return { run: first, provider, entities: created };
     });
-    // Runs in the background: the browser need not stay open.
-    void this.execute(businessId, id, entities).catch((error: unknown) => {
-      this.logger.error(`Sync of ${id} failed to run: ${(error as Error).name}`);
-    });
+    this.executeInBackground(businessId, id, entities);
     const names = await this.inFirm(businessId, (tx) => memberNames(tx, businessId, [userId]));
     return toRun(run, provider, names);
+  }
+
+  /**
+   * Queues one sync run per object of a connection, in the caller's transaction, for Sync Now,
+   * Payroll's Sync Completed Payroll and the automatic sync job (Payroll Review 3 Flow-N7). The
+   * connection row is the lock: two requests at once queue one run set; a connection with a run
+   * QUEUED or RUNNING refuses (SYNC_IN_PROGRESS), and one whose provider has no adapter that syncs
+   * refuses (NOT_SUPPORTED), so nothing ever reads as synced that was not. `anyEntity` lets a
+   * caller that names its own object (Payroll's "payroll") sync it on a connection whose object
+   * list was never set. The caller runs `execute` (or `executeInBackground`) after committing.
+   */
+  async queueRuns(
+    tx: TxClient,
+    businessId: string,
+    id: string,
+    input: {
+      entities?: string[];
+      requestedByUserId: string | null;
+      manual: boolean;
+      anyEntity?: boolean;
+    },
+  ): Promise<{ id: string; entity: string }[]> {
+    await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+    const c = await tx.integrationConnection.findFirst({ where: { businessId, id } });
+    if (!c) throw notFound();
+    const name = this.registry.get(c.provider)?.name ?? c.provider;
+    if (c.status === 'DISCONNECTED' || c.status === 'NEEDS_ATTENTION')
+      throw integrationErrors.notConnected();
+    if (!this.registry.adapter(c.provider)?.sync)
+      throw integrationErrors.notSupported(`${name} has nothing to sync`);
+    const busy = await tx.integrationSyncRun.count({
+      where: { businessId, connectionId: id, status: { in: ['QUEUED', 'RUNNING'] } },
+    });
+    if (busy > 0) throw integrationErrors.syncInProgress();
+    const entities = input.entities ?? c.entities;
+    const unknown =
+      input.anyEntity && c.entities.length === 0
+        ? []
+        : entities.filter((e) => !c.entities.includes(e));
+    if (unknown.length > 0)
+      throw integrationErrors.invalidConfiguration(
+        `“${unknown[0]}” is not switched on for this connection`,
+      );
+    if (entities.length === 0)
+      throw integrationErrors.invalidConfiguration('Switch on at least one data type to sync');
+    const created: { id: string; entity: string }[] = [];
+    for (const entity of entities) {
+      const r = await tx.integrationSyncRun.create({
+        data: {
+          businessId,
+          connectionId: id,
+          entity,
+          manual: input.manual,
+          requestedByUserId: input.requestedByUserId,
+        },
+        select: { id: true, entity: true },
+      });
+      created.push(r);
+    }
+    await this.audit.logIn(
+      tx,
+      input.manual ? 'integration.sync_requested' : 'integration.sync_scheduled',
+      { type: ENTITY, id },
+      { provider: c.provider, entities },
+      { businessId, ...(input.requestedByUserId ? { actorUserId: input.requestedByUserId } : {}) },
+    );
+    return created;
+  }
+
+  /** `execute` without waiting for it: the browser need not stay open. Never rejects. */
+  executeInBackground(businessId: string, id: string, runs: { id: string; entity: string }[]) {
+    void this.execute(businessId, id, runs).catch((error: unknown) => {
+      this.logger.error(`Sync of ${id} failed to run: ${(error as Error).name}`);
+    });
   }
 
   /** Runs the queued entities one after another through the adapter; counts and errors go on the runs. */

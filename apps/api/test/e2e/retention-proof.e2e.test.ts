@@ -46,6 +46,7 @@ import { EsignBulkJob } from '../../src/esign/bulk/bulk.job.js';
 import { EsignCompletionJob } from '../../src/esign/completion/completion.job.js';
 import { EsignLifecycleJob } from '../../src/esign/lifecycle/lifecycle.job.js';
 import { FirmKeyJob } from '../../src/firm-applications/firm-key-job.js';
+import { IntegrationSyncJob } from '../../src/integrations/integration-sync.job.js';
 import {
   INTAKE_JOB_LOCK_KEYS,
   type IntakeJob,
@@ -642,6 +643,8 @@ function timedJobs(businessIds: string[]): [string, () => Promise<unknown>][] {
     ['task acknowledgment reminders', () => job(TaskAckReminderJob).run({ now, businessIds })],
     ['subscription trial expiry', () => job(SubscriptionTrialExpiryJob).run({ now })],
     ['firm keys', () => job(FirmKeyJob).sweep()],
+    // Payroll Review 3 Flow-N7: it only queues due syncs; nothing is removed.
+    ['integration auto-sync', () => job(IntegrationSyncJob).run({ now, businessIds, wait: true })],
     // Q35: platform CRM steps only (no firm data); none of another test file's journeys.
     ['CRM nurture sender', () => job(CrmNurtureSender).run({ now, journeyIds: [] })],
   ];
@@ -660,6 +663,7 @@ const JOB_FILES = [
   'esign/lifecycle/lifecycle.job.ts',
   'firm-applications/firm-key-job.ts',
   'intake-workspace/intake-schedule.jobs.ts',
+  'integrations/integration-sync.job.ts',
   'locations/location-actions.job.ts',
   'messages/outbound.job.ts',
   'notifications/reminder-jobs.ts',

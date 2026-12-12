@@ -876,9 +876,13 @@ export function createPayrollMock({
             'PROVIDER_NOT_CONNECTED',
             'Connect the payroll provider in Integrations first.',
           );
-        r.lastSyncAttemptAt = nowIso();
-        r.lastSyncedAt = nowIso();
-        return { queued: true as const, requestedAt: nowIso() };
+        // Flow-N7, as the API: no payroll provider has an adapter that syncs yet, so the sync is
+        // refused and nothing reads as synced.
+        throw fail(
+          409,
+          'NOT_SUPPORTED',
+          `${providerOf(r)?.label ?? 'This provider'} has nothing to sync`,
+        );
       }),
     activities: (clientId, q = {}) =>
       run(() => {

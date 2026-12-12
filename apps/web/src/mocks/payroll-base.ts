@@ -358,6 +358,8 @@ export function rowOf(rec: Rec, run: Run): PayrollRunRow {
     totalCostCents: f.totalCostCents,
     grossCents: f.grossCents,
     providerStatus: run.providerStatus,
+    // As the API: confirmed figures, or a provider confirmation recorded on submit (Flow-N7).
+    providerConfirmed: f.confirmed || run.providerConfirmation !== null,
   };
 }
 

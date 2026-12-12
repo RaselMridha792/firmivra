@@ -39,6 +39,7 @@ import {
   FREQUENCY_LABEL,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  ProviderStatePill,
   RunStatusPill,
   WORKER_STATUS_LABEL,
   WORKER_TYPE_LABEL,
@@ -121,6 +122,21 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
       }),
     { invalidate: [...PAYROLL_KEY] },
   );
+  // Review 3 Flow-N7: with the provider connected, the header's main action syncs the completed
+  // payroll from it (the real sync, as on the run screen); opening the run stays beside it.
+  const syncCompleted = useApiMutation(() => api.payroll.sync(id), {
+    invalidate: [...PAYROLL_KEY],
+  });
+  const syncPayroll = () =>
+    syncCompleted.mutate(undefined, {
+      onSuccess: () =>
+        notice(
+          `Sync started with ${w?.provider?.label ?? 'the provider'}. The confirmed figures show here once it sends them.`,
+          'success',
+        ),
+      onError: (e) => notice(errorMessage(e, PAYROLL_ERRORS), 'error'),
+    });
+  const connected = !!w?.provider?.connected;
   const runPayroll = () => {
     if (!w) return;
     if (w.currentRun) return router.push(`/payroll/runs/${w.currentRun.id}`);
@@ -273,11 +289,27 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
                 disabled={Boolean(why) || create.isPending}
                 title={why || undefined}
                 onClick={runPayroll}
-                className="inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
+                className={
+                  connected
+                    ? `${outlined} min-h-12!`
+                    : 'inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50'
+                }
               >
                 <Play aria-hidden weight="fill" className="size-5" />{' '}
                 {w.currentRun ? 'Continue Payroll' : 'Run Payroll'}
               </button>
+              {connected ? (
+                <button
+                  type="button"
+                  data-testid="sync-completed-payroll-header"
+                  disabled={syncCompleted.isPending || w.status === 'ON_HOLD'}
+                  onClick={syncPayroll}
+                  className="inline-flex min-h-12 items-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
+                >
+                  <ArrowsClockwise aria-hidden weight="bold" className="size-5" />{' '}
+                  {syncCompleted.isPending ? 'Starting sync…' : 'Sync Completed Payroll'}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </header>
@@ -470,7 +502,7 @@ function Overview({
                   disabled={sync.isPending}
                   onClick={() =>
                     sync.mutate(undefined, {
-                      onSuccess: () => notice('Sync queued.', 'success'),
+                      onSuccess: () => notice('Sync started.', 'success'),
                       onError: (e) => notice(errorMessage(e, PAYROLL_ERRORS), 'error'),
                     })
                   }
@@ -505,7 +537,10 @@ function Overview({
               <p className="flex items-center gap-2 text-sm text-text">
                 Status:{' '}
                 {w.currentRun ? (
-                  <RunStatusPill status={w.currentRun.status} />
+                  <>
+                    <RunStatusPill status={w.currentRun.status} />
+                    <ProviderStatePill run={w.currentRun} />
+                  </>
                 ) : (
                   <RunStatusPill status="NOT_STARTED" />
                 )}
@@ -721,6 +756,7 @@ function Overview({
               <p className="mb-2 flex items-center gap-2 text-sm text-text">
                 {periodText(w.latestRun.run.periodStart, w.latestRun.run.periodEnd)}{' '}
                 <RunStatusPill status={w.latestRun.run.status} />
+                <ProviderStatePill run={w.latestRun.run} />
               </p>
               <dl className="text-sm">
                 {(

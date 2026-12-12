@@ -46,6 +46,7 @@ import {
   LINE_STATUS_LABEL,
   PAYROLL_ERRORS,
   PAYROLL_KEY,
+  ProviderStatePill,
   RunStatusPill,
   WORKER_TYPE_LABEL,
   card,
@@ -101,9 +102,10 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
     options,
   );
   const check = useApiMutation(() => payroll.checkRun(id), options);
-  // Review 3 (Completed Payroll Sync): asks the client's connected provider for its completed
-  // figures (POST /payroll/clients/:id/sync). The API refuses with PROVIDER_NOT_CONNECTED when no
-  // provider is connected; the screen never reports a sync that did not happen.
+  // Review 3 Flow-N7 (Completed Payroll Sync): starts the connection's real sync of its payroll
+  // runs (POST /payroll/clients/:id/sync). The API refuses with PROVIDER_NOT_CONNECTED when no
+  // provider is connected and NOT_SUPPORTED when the provider has no connector that syncs; the
+  // screen never reports a sync that did not start.
   const sync = useApiMutation((clientId: string) => payroll.sync(clientId), options);
   const [syncAskedAt, setSyncAskedAt] = useState<string | null>(null);
   // PY-B02: the demo never runs or pretends to run payroll: only the draft can be saved; Mark
@@ -187,12 +189,22 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                 {run?.client.displayName ?? 'Payroll run'}
               </h1>
               {run ? <RunStatusPill status={run.status} /> : null}
+              {run && !demo ? (
+                <ProviderStatePill
+                  run={{
+                    status: run.status,
+                    providerConfirmed: run.figures.confirmed || run.providerConfirmation !== null,
+                  }}
+                />
+              ) : null}
             </div>
             <p className="mt-1 text-sm text-text">
               {run ? (
                 <>
                   Payroll Provider:{' '}
-                  {run.provider ? `${run.provider.label} (Connected)` : 'Not connected'}
+                  {run.provider
+                    ? `${run.provider.label} (${run.provider.connected ? 'Connected' : 'Not connected'})`
+                    : 'Not connected'}
                   {run.figures.employeeCount !== null
                     ? ` · ${run.figures.employeeCount} Employees`
                     : ''}
@@ -392,7 +404,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                         onSuccess: (r) => {
                           setSyncAskedAt(r.requestedAt);
                           notice(
-                            'Sync requested. The confirmed figures show here once the provider sends them.',
+                            'Sync started. The confirmed figures show here once the provider sends them.',
                             'success',
                           );
                         },
@@ -405,7 +417,7 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
                   </button>
                   <p className="mt-1 text-xs text-muted" role="status" data-testid="sync-note">
                     {syncAskedAt
-                      ? `Sync requested ${stamp(syncAskedAt)}. Syncing sends nothing to the client.`
+                      ? `Sync started ${stamp(syncAskedAt)}. Syncing sends nothing to the client.`
                       : run.provider?.connected
                         ? `Brings ${run.provider.label}'s confirmed figures for this run into Firmivra. Nothing is sent to the client.`
                         : 'Connect this client’s payroll provider in Integrations to sync completed payroll.'}

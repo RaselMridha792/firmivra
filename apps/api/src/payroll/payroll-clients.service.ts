@@ -29,6 +29,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { activateNewClient } from '../clients/client-activation.js';
 import { DATABASE } from '../database/database.module.js';
+import { IntegrationsService } from '../integrations/integrations.service.js';
 import { checkAssignee, isUniqueViolation, lockClient, memberNames } from '../workspaces/common.js';
 import {
   clientRefSelect,
@@ -52,6 +53,8 @@ import {
   day,
   errors,
   inFirm,
+  isLiveConnection,
+  LIVE_CONNECTION_STATUSES,
   periodRange,
   providerLabel,
   providerRef,
@@ -110,6 +113,7 @@ export class PayrollClientsService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
+    private readonly integrations: IntegrationsService,
   ) {}
 
   // ---------- Overview ----------
@@ -235,7 +239,7 @@ export class PayrollClientsService {
         lastSyncedAt: null,
       };
       g.count += 1;
-      g.connected ||= c.connection?.status === 'CONNECTED';
+      g.connected ||= isLiveConnection(c.connection);
       if (c.lastSyncedAt && (!g.lastSyncedAt || c.lastSyncedAt > g.lastSyncedAt))
         g.lastSyncedAt = c.lastSyncedAt;
       providerGroups.set(c.providerKey, g);
@@ -358,7 +362,9 @@ export class PayrollClientsService {
     if (q.nextFrom) and.push({ nextPayrollOn: { gte: toDay(q.nextFrom) } });
     if (q.nextTo) and.push({ nextPayrollOn: { lte: toDay(q.nextTo) } });
     if (q.syncStatus) {
-      const connected: Prisma.PayrollClientWhereInput = { connection: { status: 'CONNECTED' } };
+      const connected: Prisma.PayrollClientWhereInput = {
+        connection: { status: { in: [...LIVE_CONNECTION_STATUSES] } },
+      };
       const cutoff = new Date(now.getTime() - staleHours * 3_600_000);
       and.push(
         q.syncStatus === 'NOT_CONNECTED'
@@ -391,7 +397,7 @@ export class PayrollClientsService {
     staleHours: number,
     now: Date,
   ): PayrollClientRowDto {
-    const connected = r.connection?.status === 'CONNECTED';
+    const connected = isLiveConnection(r.connection);
     return {
       id: r.id,
       client: toClientRef(r.client),
@@ -576,7 +582,11 @@ export class PayrollClientsService {
       const settings = await tx.payrollSettings.findUnique({ where: { businessId } });
       const connection = body.providerKey
         ? await tx.integrationConnection.findFirst({
-            where: { businessId, provider: body.providerKey, status: 'CONNECTED' },
+            where: {
+              businessId,
+              provider: body.providerKey,
+              status: { in: [...LIVE_CONNECTION_STATUSES] },
+            },
             orderBy: { environment: 'asc' },
             select: { id: true },
           })
@@ -695,7 +705,7 @@ export class PayrollClientsService {
     const name = pc.client.displayName;
     const counted = workers.filter((w) => w.status === 'ACTIVE' || w.status === 'ON_LEAVE');
     const [latest, before] = data.done;
-    const connected = pc.connection?.status === 'CONNECTED';
+    const connected = isLiveConnection(pc.connection);
     if (log)
       await this.audit.log(
         'payroll.client.viewed',
@@ -861,7 +871,11 @@ export class PayrollClientsService {
       if (body.providerKey !== undefined) {
         const connection = body.providerKey
           ? await tx.integrationConnection.findFirst({
-              where: { businessId, provider: body.providerKey, status: 'CONNECTED' },
+              where: {
+                businessId,
+                provider: body.providerKey,
+                status: { in: [...LIVE_CONNECTION_STATUSES] },
+              },
               orderBy: { environment: 'asc' },
               select: { id: true },
             })
@@ -1153,21 +1167,36 @@ export class PayrollClientsService {
     };
   }
 
-  /** Queues a provider sync. The sync itself is the integration worker's; this records the request. */
+  /**
+   * Sync Completed Payroll (Payroll Review 3 Flow-N7): starts a real sync of the client's
+   * Integrations connection for its payroll runs, through the provider's adapter, the same way the
+   * Integrations page's Sync Now does (one run set at a time per connection). A provider with no
+   * adapter that syncs is refused (NOT_SUPPORTED) and a connection already syncing too
+   * (SYNC_IN_PROGRESS): nothing reads as synced that was not. The run's result is the connection's
+   * sync history; the request is recorded on the client (lastSyncAttemptAt) and audited.
+   */
   async sync(businessId: string, actor: PayrollActor, id: string): Promise<PayrollSyncQueued> {
     const requestedAt = new Date();
-    await inFirm(this.database, businessId, async (tx) => {
+    const { connectionId, runs } = await inFirm(this.database, businessId, async (tx) => {
       const pc = await this.lockFor(tx, businessId, actor, id);
-      if (pc.connection?.status !== 'CONNECTED') throw errors.providerNotConnected();
+      if (!isLiveConnection(pc.connection) || !pc.connectionId) throw errors.providerNotConnected();
+      const runs = await this.integrations.queueRuns(tx, businessId, pc.connectionId, {
+        entities: ['payroll'],
+        requestedByUserId: actor.userId,
+        manual: true,
+        anyEntity: true,
+      });
       await tx.payrollClient.update({ where: { id }, data: { lastSyncAttemptAt: requestedAt } });
       await this.audit.logIn(
         tx,
         'payroll.client.sync_queued',
         { type: 'payroll_client', id },
-        { clientId: pc.clientId },
+        { clientId: pc.clientId, syncRunId: runs[0]!.id },
       );
+      return { connectionId: pc.connectionId, runs };
     });
-    return { queued: true, requestedAt: requestedAt.toISOString() };
+    this.integrations.executeInBackground(businessId, connectionId, runs);
+    return { queued: true, requestedAt: requestedAt.toISOString(), syncRunId: runs[0]!.id };
   }
 
   // ---------- Activities ----------

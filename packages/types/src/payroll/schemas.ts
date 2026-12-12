@@ -325,6 +325,12 @@ export const PayrollRunRow = z.object({
   totalCostCents: Int.nullable(),
   grossCents: Int.nullable(),
   providerStatus: z.string().nullable(),
+  /**
+   * Payroll Review 3 Flow-N7: the provider confirmed this run (its figures, or a provider
+   * confirmation was recorded). With the status it gives the provider state: Draft, Sent to
+   * provider, Provider-confirmed.
+   */
+  providerConfirmed: z.boolean().optional(),
 });
 export type PayrollRunRow = z.infer<typeof PayrollRunRow>;
 
@@ -442,8 +448,18 @@ export const PayrollPlanRequest = z
   );
 export type PayrollPlanRequest = z.input<typeof PayrollPlanRequest>;
 
-/** POST /clients/{id}/sync: queued, not run. 409 PROVIDER_NOT_CONNECTED without a connection. */
-export const PayrollSyncQueued = z.object({ queued: z.literal(true), requestedAt: DateTime });
+/**
+ * POST /clients/{id}/sync (Payroll Review 3 Flow-N7): starts the connection's real sync of its
+ * payroll runs through the provider's adapter (202; its result is the connection's sync history).
+ * 409 PROVIDER_NOT_CONNECTED without a connection; the Integrations codes NOT_SUPPORTED (the
+ * provider has no adapter that syncs yet), SYNC_IN_PROGRESS and NOT_CONNECTED otherwise.
+ */
+export const PayrollSyncQueued = z.object({
+  queued: z.literal(true),
+  requestedAt: DateTime,
+  /** The sync run started (Integrations history). */
+  syncRunId: z.uuid(),
+});
 export type PayrollSyncQueued = z.infer<typeof PayrollSyncQueued>;
 
 // ---------- Service history and activities ----------
