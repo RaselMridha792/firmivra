@@ -235,6 +235,7 @@ describe('demo seed and unseed', () => {
         'payroll_runs',
         'payroll_run_lines',
         'payroll_run_issues',
+        'payroll_period_confirmations',
         'payroll_filings',
         'payroll_reports',
         'payroll_year_ends',
