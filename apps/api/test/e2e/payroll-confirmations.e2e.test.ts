@@ -268,7 +268,7 @@ describe('Flow-N3: the client confirms each pay period', () => {
       respondedByName: null,
       changesNote: null,
       periodStart: expect.stringMatching(/^2031-/) as string,
-      requestedBy: { id: ownerA.id },
+      requestedBy: { userId: ownerA.id },
     });
     expectError(await firm('post', runs.ready), 409, 'CONFIRMATION_EXISTS');
     // A completed run has nothing left to confirm.
