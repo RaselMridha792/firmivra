@@ -2,7 +2,9 @@
 
 import type { Invoice } from '@firmivra/types';
 import { Modal } from '@firmivra/ui';
+import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
+import { portalAuth } from '../../../../../lib/auth';
 import { useApiQuery } from '../../../../../lib/query';
 import { dayText, INV_KEY, money } from './inv-shared';
 
@@ -39,6 +41,27 @@ export function InvoicePreviewDialog({
   );
 }
 
+/**
+ * Client Portal Review 3 R10: the firm's logo heads the invoice, as on the client's copy: the logo
+ * for light backgrounds, else the main one, else the firm's name. Read with the layout's own query.
+ */
+function PreviewLogo() {
+  const { firm } = useFirm();
+  const info = useApiQuery(['firm', firm.id, 'branding'], () => portalAuth(firm.slug).info());
+  const branding = info.data?.branding;
+  const logo = branding?.logoLightUrl ?? branding?.logoUrl ?? null;
+  return (
+    <div data-testid="invoice-preview-logo" className="min-h-10">
+      {logo ? (
+        // eslint-disable-next-line @next/next/no-img-element -- the firm's own uploaded file
+        <img src={logo} alt={firm.name} className="h-12 w-auto max-w-full object-contain" />
+      ) : (
+        <p className="font-display text-lg font-bold text-heading">{firm.name}</p>
+      )}
+    </div>
+  );
+}
+
 function PreviewBody({ invoice: i }: { invoice: Invoice }) {
   const row = (label: string, value: string, strong = false) => (
     <div className="flex justify-between gap-3">
@@ -48,6 +71,7 @@ function PreviewBody({ invoice: i }: { invoice: Invoice }) {
   );
   return (
     <div data-testid="invoice-preview" className="flex flex-col gap-3 text-sm text-text">
+      <PreviewLogo />
       <div className="flex flex-wrap justify-between gap-2">
         <p>
           <span className="block text-xs text-muted">Bill to</span>
