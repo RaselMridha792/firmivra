@@ -3,6 +3,7 @@
 import { type MyProfile, PASSWORD_RULES, UpdateMyProfileRequest, US_STATES } from '@firmivra/types';
 import { Button, Card, Input, Select } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   FileText,
@@ -35,6 +36,7 @@ import {
   additionalValues,
 } from './profile-changes';
 import { PortalPageHeader } from '../../_components/portal-page-header';
+import { resetEmailKey } from '../../../(public)/forgot-password/_components/forgot-password-screen';
 
 /**
  * "My Profile" (docs/mockups/client-portal/My profile.png, N05). Name and date of birth are
@@ -395,6 +397,7 @@ function LoginSecurityCard({
   email: string;
   onChangeEmail: () => void;
 }) {
+  const queryClient = useQueryClient();
   return (
     <Card className="grid gap-3 bg-folder-surface">
       <SectionHeading
@@ -417,10 +420,11 @@ function LoginSecurityCard({
           Change Email
         </Button>
       </div>
-      {/* Client Portal Review 3 R15: what Update Password really does, and the real rules (the
-          look-alike password boxes could not be typed in). */}
+      {/* Client Portal Review 3 R15: what Update Password really does (a 6-digit code by email,
+          not a link), and the real rules. */}
       <p className="text-sm text-text">
-        We&apos;ll email you a secure link. Open it to choose a new password.
+        We&apos;ll email a 6-digit code to your sign-in email. On the next page, enter the code and
+        choose a new password.
       </p>
       <div className="text-sm text-text">
         <p className="font-medium">Your new password needs:</p>
@@ -433,6 +437,7 @@ function LoginSecurityCard({
       <Link
         className="inline-flex min-h-11 items-center justify-center rounded-control bg-firm-button px-4 py-2 text-sm font-medium text-on-firm-button hover:bg-firm-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-firm-primary"
         href={`/${slug}/forgot-password`}
+        onClick={() => queryClient.setQueryData(resetEmailKey(slug), email)}
       >
         Update Password
       </Link>
