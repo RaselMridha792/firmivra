@@ -80,3 +80,23 @@ test('R02: Business Show all is kept in the address, so Back returns to it', asy
   await page.getByRole('button', { name: 'Show fewer' }).click();
   await expect(page).not.toHaveURL(/ball=/);
 });
+
+test('R02: the Business upload buttons open the upload window', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/business'));
+  const upload = page.getByRole('link', { name: 'Upload Document', exact: true });
+  await expect(upload).toHaveAttribute('href', '/lvp/documents?upload=1', { timeout: 60_000 });
+  for (const href of await page
+    .getByRole('link', { name: 'Upload Now' })
+    .evaluateAll((links) => links.map((a) => a.getAttribute('href') ?? ''))) {
+    expect(href).toMatch(/^\/lvp\/documents\?request=[0-9a-f-]{36}$/);
+  }
+  await expect(page.getByRole('link', { name: /^Upload Documents/ })).toHaveAttribute(
+    'href',
+    '/lvp/documents?upload=1',
+  );
+  await upload.click();
+  await expect(page.getByRole('dialog', { name: 'Upload Documents' })).toBeVisible({
+    timeout: 60_000,
+  });
+});
