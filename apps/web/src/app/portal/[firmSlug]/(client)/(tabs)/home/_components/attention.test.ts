@@ -107,6 +107,37 @@ describe('Needs Your Attention on the portal Home (Client Portal Review 3 R01)',
     ]);
   });
 
+  // Client Portal Review 3 R02: a single request and an unread conversation open that exact one.
+  it('opens the exact request and the exact conversation', () => {
+    const items = attentionItems(
+      {
+        ...empty,
+        requests: [
+          {
+            id: id(5),
+            title: 'W-2',
+            status: 'REQUESTED',
+            dueOn: null,
+            packet: null,
+          } as MyDocumentRequest,
+        ],
+        threads: [
+          {
+            id: id(6),
+            subject: 'Question',
+            unreadCount: 1,
+            lastMessageAt: null,
+          } as unknown as MyMessageThread,
+        ],
+      },
+      TODAY,
+    );
+    expect(items.map((i) => i.href)).toEqual([
+      `/test-firm-b/documents?request=${id(5)}`,
+      `/test-firm-b/messages?thread=${id(6)}`,
+    ]);
+  });
+
   it('leaves out what needs nothing: paid, canceled and upcoming invoices, submitted forms', () => {
     const items = attentionItems(
       {

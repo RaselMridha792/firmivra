@@ -9,7 +9,8 @@ import {
 import { Badge, Button, Input } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
@@ -64,9 +65,15 @@ const fileDay = (iso: string) =>
 export function DocumentRequests({
   slug,
   onUpload,
+  focusId,
+  onFocused,
 }: {
   slug: string;
   onUpload: (request: MyDocumentRequest) => void;
+  /** Client Portal Review 3 R02: a request Home or a notice named (`?request=`). */
+  focusId?: string;
+  /** Called once that request is shown: whether it still waits for a file. */
+  onFocused?: (waiting: boolean) => void;
 }) {
   const requests = useApiQuery(['my-documents', slug, 'requests'], () =>
     api.myDocuments(slug).requests(),
@@ -75,6 +82,23 @@ export function DocumentRequests({
   const packets = useApiQuery(['my-documents', slug, 'packets'], () =>
     api.myDocuments(slug).packets(),
   );
+  const router = useRouter();
+  // The named request comes into view with its upload open, once; one no longer waiting says so.
+  // A notice may name a packet (its requests share one page): that page opens instead.
+  const focusedRef = useRef(false);
+  useEffect(() => {
+    if (!focusId || focusedRef.current || !requests.data || !packets.data) return;
+    focusedRef.current = true;
+    if (packets.data.some((p) => p.id === focusId)) {
+      router.replace(`/${slug}/requests/${focusId}`);
+      return;
+    }
+    const r = requests.data.find((x) => x.id === focusId && !x.packet);
+    const waiting = !!r && (r.status === 'REQUESTED' || r.status === 'REJECTED');
+    if (r) document.getElementById(`request-${r.id}`)?.scrollIntoView({ block: 'center' });
+    if (r && waiting) onUpload(r);
+    onFocused?.(waiting);
+  }, [focusId, requests.data, packets.data, router, slug, onUpload, onFocused]);
   // Client Portal Review One T16: the tasks the firm marks visible to this client.
   const tasks = useApiQuery(['my-tasks', slug], () => api.myTasks(slug).list());
   const items = (requests.data ?? []).filter((r) => !r.packet);
@@ -109,7 +133,11 @@ export function DocumentRequests({
           </li>
         ))}
         {items.map((r) => (
-          <li key={r.id} className="rounded-card border border-border p-4">
+          <li
+            key={r.id}
+            id={`request-${r.id}`}
+            className={`rounded-card border p-4 ${r.id === focusId ? 'border-action' : 'border-border'}`}
+          >
             <RequestRow slug={slug} request={r} onUpload={() => onUpload(r)} />
           </li>
         ))}

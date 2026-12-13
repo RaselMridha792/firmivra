@@ -98,6 +98,8 @@ export function notificationLink(target: unknown, where: NotificationSite): stri
     if (kind === 'invoice') return `/${slug.data}/invoices/${id}`;
     if (kind === 'appointment') return `/${slug.data}/appointments?action=view&id=${id}`;
     if (kind === 'document') return `/${slug.data}/documents?source=firm&doc=${id}`;
+    // A document request opens that request's upload (a packet's id opens its packet's page).
+    if (kind === 'document_request') return `/${slug.data}/documents?request=${id}`;
     const page = PORTAL[kind];
     return page ? `/${slug.data}${page}` : null;
   }

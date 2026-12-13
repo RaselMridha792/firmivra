@@ -1,6 +1,11 @@
 'use client';
 
-import { DOCUMENT_ERRORS, type MyDocument, PORTAL_BLOCKED_TEXT } from '@firmivra/types';
+import {
+  DOCUMENT_ERRORS,
+  type MyDocument,
+  type MyDocumentRequest,
+  PORTAL_BLOCKED_TEXT,
+} from '@firmivra/types';
 import { Badge, Button, Card, type Column, Input, Select, Table } from '@firmivra/ui';
 import {
   CloudUpload,
@@ -12,13 +17,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useParams, useSearchParams } from 'next/navigation';
-import { useDeferredValue, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
-import { usePagedRows, useListParams } from '../../../_components/list-state';
+import { usePagedRows, useListParams, useScrollRestore } from '../../../_components/list-state';
 import { useMessagesAllowed } from '../../../_components/my-contact';
 import { NewMessageDialog } from '../../messages/_components/thread-dialogs';
 import { DocumentDetailsDialog } from './document-details';
@@ -53,7 +58,23 @@ export function DocumentsScreen() {
   };
   const setCategoryId = (value: string) => list$.set({ category: value, page: null });
   const setYear = (value: string) => list$.set({ year: value, page: null });
-  const [uploading, setUploading] = useState<{ preset?: Preset } | null>(null);
+  // Client Portal Review 3 R02: Home's Upload opens the upload (`?upload=1`), and a request's
+  // link opens that request's upload (`?request=`).
+  const [uploading, setUploading] = useState<{ preset?: Preset } | null>(() =>
+    list$.get('upload') === '1' ? {} : null,
+  );
+  const focusRequest = list$.get('request') || undefined;
+  const [requestGone, setRequestGone] = useState(false);
+  const onFocused = useCallback((waiting: boolean) => setRequestGone(!waiting), []);
+  const onRequestUpload = useCallback(
+    (r: MyDocumentRequest) =>
+      setUploading({ preset: { serviceId: r.service.id, requestId: r.id } }),
+    [],
+  );
+  const closeUpload = () => {
+    setUploading(null);
+    if (list$.get('upload') || list$.get('request')) list$.set({ upload: null, request: null });
+  };
   const [uploaded, setUploaded] = useState<string | null>(null);
   const term = useDeferredValue(search.trim());
   const query = { categoryId: categoryId || undefined, taxYear: year ? Number(year) : undefined };
@@ -63,6 +84,7 @@ export function DocumentsScreen() {
   const list = useApiQuery(['my-documents', slug, source, query, term], () =>
     api.myDocuments(slug).list({ ...query, source, search: term || undefined, limit: 100 }),
   );
+  useScrollRestore(list.isSuccess);
   const choose = (next: Source) =>
     list$.set({ source: next === 'FIRM' ? 'firm' : null, year: null, page: null });
   return (
@@ -106,9 +128,16 @@ export function DocumentsScreen() {
           done.
         </p>
       ) : null}
+      {requestGone ? (
+        <p role="status" className="rounded-card bg-folder-surface p-3 text-sm text-text">
+          That request isn&apos;t waiting for a file any more. Your current requests are below.
+        </p>
+      ) : null}
       <DocumentRequests
         slug={slug}
-        onUpload={(r) => setUploading({ preset: { serviceId: r.service.id, requestId: r.id } })}
+        onUpload={onRequestUpload}
+        focusId={focusRequest}
+        onFocused={onFocused}
       />
       <div role="group" aria-label="Show documents" className="flex flex-wrap gap-2">
         {SOURCES.map((s) => (
@@ -178,7 +207,7 @@ export function DocumentsScreen() {
         slug={slug}
         open={uploading !== null}
         preset={uploading?.preset}
-        onClose={() => setUploading(null)}
+        onClose={closeUpload}
         onUploaded={setUploaded}
       />
     </Card>
