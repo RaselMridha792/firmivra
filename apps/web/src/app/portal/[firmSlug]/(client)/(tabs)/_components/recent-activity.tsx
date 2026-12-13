@@ -19,10 +19,9 @@ import {
 import Link from 'next/link';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
-
-// The date over the time, at the row's right (Intake form tab.png).
-const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
+import { usePortalTimezone } from '../../appointments/_components/shared';
+import { usePortal } from '../../../layout';
+import { activityWhen } from './activity-time';
 
 type ActivityGlyph =
   | 'file'
@@ -141,6 +140,9 @@ export function RecentActivity({
     api.myNotifications(slug).list({ limit: 5 }),
   );
   const items = recent.data?.items ?? [];
+  // R16: the date over the time, at the row's right (Intake form tab.png), in the client's zone.
+  const portal = usePortal();
+  const { clientTimezone } = usePortalTimezone(slug, portal.timezone || undefined);
   return (
     <Card>
       <div className="mb-2 flex items-baseline gap-2">
@@ -157,6 +159,7 @@ export function RecentActivity({
       ) : (
         <ul aria-label="Recent activity" className="divide-y divide-border">
           {items.map((item) => {
+            const when = activityWhen(item.createdAt, clientTimezone);
             return (
               <li key={item.id}>
                 <Link
@@ -172,8 +175,8 @@ export function RecentActivity({
                     <span className="block truncate text-xs text-text">{item.body}</span>
                   </span>
                   <span className="shrink-0 text-right text-xs leading-tight text-text">
-                    <span className="block">{day.format(new Date(item.createdAt))}</span>
-                    <span className="block">{time.format(new Date(item.createdAt))}</span>
+                    <span className="block">{when.day}</span>
+                    <span className="block">{when.time}</span>
                   </span>
                 </Link>
               </li>
