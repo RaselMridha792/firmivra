@@ -254,7 +254,10 @@ export function ResolveDialog({
   );
 }
 
-/** Not a Match (Owner and Admin): the phone matches are not this person, with a short reason. */
+/**
+ * Not a Match (Owner and Admin): the phone and (R04) business contact matches are not this person,
+ * with a short reason.
+ */
 export function NotAMatchDialog({
   request,
   open,
@@ -306,8 +309,9 @@ export function NotAMatchDialog({
         }}
       >
         <p className="text-sm text-text">
-          These records share the phone number but are not {request.name}. Each is recorded with
-          your name, the time and the reason, and stops holding this request back.
+          These records share a phone number or a business contact with {request.name} but are not
+          this person. Each is recorded with your name, the time and the reason, and stops holding
+          this request back.
         </p>
         <TextArea
           label="Why they are not this person"

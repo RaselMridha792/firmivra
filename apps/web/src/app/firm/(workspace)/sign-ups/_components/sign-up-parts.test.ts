@@ -2,7 +2,7 @@
 // approval mode: Manual Review waits for staff; Automatic Approval approves a verified sign-up
 // with no email or phone match at once, and a possible match waits.
 import { describe, expect, it } from 'vitest';
-import { waitingHelp } from './sign-up-parts';
+import { matchedOnText, waitingHelp } from './sign-up-parts';
 
 describe('waitingHelp', () => {
   it('Manual Review: every verified request waits for review', () => {
@@ -18,5 +18,20 @@ describe('waitingHelp', () => {
 
   it('before the mode loads, it claims neither mode', () => {
     expect(waitingHelp(undefined)).not.toMatch(/Manual Review|Automatic Approval/);
+  });
+});
+
+// Client Portal Review 3 R04: a possible match says what it shares, a business contact included.
+describe('matchedOnText', () => {
+  it('names the record email and phone as before', () => {
+    expect(matchedOnText(['email'])).toBe('email');
+    expect(matchedOnText(['email', 'phone'])).toBe('email and phone number');
+  });
+
+  it("names a Business client's contact person's email or phone", () => {
+    expect(matchedOnText(['contact_email'])).toBe('business contact email');
+    expect(matchedOnText(['phone', 'contact_phone'])).toBe(
+      'phone number and business contact phone number',
+    );
   });
 });
