@@ -16,8 +16,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useParams, useSearchParams } from 'next/navigation';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -102,7 +102,10 @@ export function ServicesScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
   const messagesAllowed = useMessagesAllowed(slug);
   const { business } = usePortal();
-  const [tab, setTab] = useState<Group>('active');
+  // Client Portal Review 3 R05: `?service=<id>` (from the Business tab) opens on that service: its
+  // tab chosen, the card marked with its details open, scrolled to. One no longer listed says so.
+  const focusId = useSearchParams().get('service');
+  const [tabChoice, setTabChoice] = useState<Group | null>(null);
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [showAllMilestones, setShowAllMilestones] = useState(false);
   const [showAllPayments, setShowAllPayments] = useState(false);
@@ -110,6 +113,17 @@ export function ServicesScreen() {
   const services = useApiQuery(['my-services', slug], () => api.myServices(slug).list());
   const insights = useApiQuery(['my-services-insights', slug], () => loadInsights(slug));
   const pay = usePay(slug);
+  const focused = (services.data ?? []).find((s) => s.id === focusId) ?? null;
+  const focusGone = Boolean(focusId) && services.isSuccess && focused === null;
+  const tab: Group = tabChoice ?? (focused ? groupOf(focused) : 'active');
+  const scrolledRef = useRef(false);
+  useEffect(() => {
+    if (!focused || scrolledRef.current) return;
+    const card = document.getElementById('service-' + focused.id);
+    if (!card) return;
+    scrolledRef.current = true;
+    card.scrollIntoView({ block: 'center' });
+  });
 
   return (
     <div className="grid min-w-0 gap-4" style={SERVICES_THEME}>
@@ -130,6 +144,11 @@ export function ServicesScreen() {
           <span className="block">We Build Futures.</span>
         </p>
       </header>
+      {focusGone ? (
+        <p role="status" className="text-sm text-text">
+          That service isn&apos;t in your list any more. Here are all your services.
+        </p>
+      ) : null}
       <PageState query={services}>
         {(items) => {
           const milestones = servicesUnderWay(items);
@@ -144,7 +163,7 @@ export function ServicesScreen() {
                   <Tabs
                     label="Services"
                     value={tab}
-                    onChange={(id) => setTab(id as Group)}
+                    onChange={(id) => setTabChoice(id as Group)}
                     items={GROUPS.map(([id, label, empty]) => {
                       const rows = items.filter((service) => groupOf(service) === id);
                       return {
@@ -159,7 +178,11 @@ export function ServicesScreen() {
                             <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                               {rows.map((service) => (
                                 <li key={service.id} className="min-w-0">
-                                  <ServiceCard slug={slug} service={service} />
+                                  <ServiceCard
+                                    slug={slug}
+                                    service={service}
+                                    focused={service.id === focusId}
+                                  />
                                 </li>
                               ))}
                             </ul>
