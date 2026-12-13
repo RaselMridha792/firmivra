@@ -46,7 +46,13 @@ export function activityWhen(at: string, timeZone?: string, zoneName?: string) {
       year: 'numeric',
     }),
     time:
-      date.toLocaleTimeString('en-US', { ...zone, hour: 'numeric', minute: '2-digit' }) +
-      (zoneName ? ' ' + zoneName : ''),
+      date.toLocaleTimeString('en-US', {
+        ...zone,
+        hour: 'numeric',
+        // On the hour, "10 PM", as the Appointments page writes it.
+        ...(date.toLocaleTimeString('en-US', { ...zone, minute: 'numeric' }) === '0'
+          ? {}
+          : { minute: '2-digit' }),
+      }) + (zoneName ? ' ' + zoneName : ''),
   };
 }

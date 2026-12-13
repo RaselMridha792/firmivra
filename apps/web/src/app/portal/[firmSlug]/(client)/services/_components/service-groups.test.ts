@@ -36,7 +36,7 @@ describe('Recent Activity times (Client Portal Review 3 R12)', () => {
   it('shows an appointment in the time zone the client chose, with its name', () => {
     expect(activityWhen(at, 'America/New_York', 'Eastern')).toEqual({
       day: 'Dec 7, 2026',
-      time: '11:00 AM Eastern',
+      time: '11 AM Eastern',
     });
     expect(activityWhen(at, 'Asia/Kolkata', 'Kolkata')).toEqual({
       day: 'Dec 7, 2026',

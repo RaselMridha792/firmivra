@@ -65,7 +65,7 @@ test('an appointment in Recent Activity is in the time zone the client chose, na
   const n = await appointments.count();
   expect(n).toBeGreaterThan(0);
   for (const row of await appointments.all()) {
-    await expect(row.locator('time')).toContainText(/\d{1,2}:\d{2} [AP]M Mountain$/);
+    await expect(row.locator('time')).toContainText(/\d{1,2}(:\d{2})? [AP]M Mountain$/);
   }
   // Anything else stays a plain time, with no zone name.
   const other = activity
