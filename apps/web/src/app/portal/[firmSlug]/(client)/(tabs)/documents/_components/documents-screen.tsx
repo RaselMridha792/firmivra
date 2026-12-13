@@ -108,7 +108,24 @@ export function DocumentsScreen() {
       ) : null}
       <DocumentRequests
         slug={slug}
-        onUpload={(r) => setUploading({ preset: { serviceId: r.service.id, requestId: r.id } })}
+        onUpload={(r) =>
+          setUploading({
+            preset: {
+              serviceId: r.service.id,
+              requestId: r.id,
+              // Client Portal Review 3 R07: Replace file on a request the firm hasn't reviewed.
+              ...(r.status === 'SUBMITTED'
+                ? {
+                    replacing: {
+                      title: r.title,
+                      serviceTitle: r.service.title,
+                      taxYear: r.taxYear ?? null,
+                    },
+                  }
+                : {}),
+            },
+          })
+        }
       />
       <div role="group" aria-label="Show documents" className="flex flex-wrap gap-2">
         {SOURCES.map((s) => (
