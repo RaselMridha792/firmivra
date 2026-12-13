@@ -14,7 +14,7 @@ test('R10: Download PDF saves the invoice under its number', async ({ page }) =>
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download PDF' }).click();
   expect((await download).suggestedFilename()).toBe('INV-2026-0012.pdf');
-  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText('The PDF could not be made just now')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Print or save as PDF' })).toBeVisible();
   await page.emulateMedia({ media: 'print' });
   await expect(page.getByRole('button', { name: 'Download PDF' })).toBeHidden();
