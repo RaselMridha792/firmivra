@@ -36,8 +36,35 @@ test('Login & Security states the reset email and the password rules', async ({ 
   await page.goto(portal('/lvp/profile'));
   await expect(page.getByText('At least 15 characters')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText('No space at the start or end')).toBeVisible();
-  await expect(page.getByText("We'll email you a secure link.", { exact: false })).toBeVisible();
+  // R15c: the reset is a 6-digit code by email, never a link.
+  await expect(
+    page.getByText("We'll email a 6-digit code to your sign-in email.", { exact: false }),
+  ).toBeVisible();
+  await expect(page.getByText('secure link', { exact: false })).toHaveCount(0);
   await expect(page.getByText('Enter your current password')).toHaveCount(0);
+});
+
+test('R15c: Update Password starts the code with the sign-in email filled in, and the reset page lists the rules', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/profile'));
+  const line = page.locator('p', { hasText: 'Sign-in email:' });
+  await expect(line).toBeVisible({ timeout: 60_000 });
+  const email = ((await line.textContent()) ?? '').replace('Sign-in email:', '').trim();
+  expect(email).toContain('@');
+  await page.getByRole('link', { name: 'Update Password' }).click();
+  await expect(page).toHaveURL(portal('/lvp/forgot-password'), { timeout: 60_000 });
+  await expect(page.getByLabel('Email Address')).toHaveValue(email);
+  await page.getByRole('button', { name: 'Send Reset Code' }).click();
+  await expect(page).toHaveURL(portal('/lvp/reset-password'), { timeout: 60_000 });
+  const rules = page.getByRole('list', { name: 'Password rules' });
+  await expect(rules).toContainText('At least 15 characters, not yet');
+  await expect(rules).toContainText('No space at the start or end, not yet');
+  await page.getByLabel('New Password', { exact: true }).fill('Sample-pass-2026');
+  await expect(rules).not.toContainText('not yet');
+  await page.getByLabel('New Password', { exact: true }).fill('short ');
+  await expect(rules).toContainText('At least 15 characters, not yet');
 });
 
 test('My Profile has no sideways scroll at phone width', async ({ page }) => {
