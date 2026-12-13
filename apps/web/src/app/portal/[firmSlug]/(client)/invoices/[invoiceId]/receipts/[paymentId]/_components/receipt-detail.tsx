@@ -84,7 +84,7 @@ function ReceiptCard({ invoice: i, paymentId }: { invoice: MyInvoiceDetail; paym
         <p className="text-sm text-muted">{business.name}</p>
         <h1 className="font-display text-3xl font-bold text-heading">Payment Receipt</h1>
         <p className="text-sm text-muted">
-          Receipt for payment {receipt.id.slice(0, 8).toUpperCase()}
+          Receipt for payment {receipt.id.replace(/-/g, '').slice(-8).toUpperCase()}
         </p>
       </header>
       <dl className="grid gap-2 text-sm">
