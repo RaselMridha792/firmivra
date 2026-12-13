@@ -877,7 +877,17 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
   waiting: z.boolean(),
   /** The firm's time zone, the one the send days are in. */
   timezone: z.string(),
+  /** The next send days; Payroll Review 3 F13: none on or after `billingStop.stopsOn`. */
   upcoming: z.array(CalendarDate).max(3),
+  /**
+   * Payroll Review 3 F13: the service this schedule bills had its billing stopped (Service &
+   * Billing): no invoice is made for a period on or after `stopsOn` until billing resumes there.
+   * Null while the service is billed, or when the schedule bills no service.
+   */
+  billingStop: z
+    .object({ engagementId: z.uuid(), service: z.string(), stopsOn: CalendarDate })
+    .nullable()
+    .optional(),
   lines: z.array(
     z.object({
       description: z.string(),

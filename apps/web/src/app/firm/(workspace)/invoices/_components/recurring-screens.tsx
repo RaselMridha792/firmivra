@@ -369,6 +369,17 @@ export function RecurringDetailScreen({ id }: { id: string }) {
           This recurring invoice starts when its draft invoice is sent. Change it on that draft.
         </p>
       ) : null}
+      {d.billingStop ? (
+        <p
+          role="status"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-heading"
+          data-testid="recurring-billing-stop"
+        >
+          Billing for {d.billingStop.service} is paused from {dayText(d.billingStop.stopsOn)}: no
+          invoice is made for a send day on or after it until billing resumes in that service&apos;s
+          Service &amp; Billing. Invoices already made are not changed.
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <Badge tone={RECURRING_TONE[d.status]}>{RECURRING_LABEL[d.status]}</Badge>
         {menu.map((m) => (
@@ -423,7 +434,11 @@ export function RecurringDetailScreen({ id }: { id: string }) {
             </ul>
           ) : (
             <p className={quiet}>
-              {d.status === 'PAUSED' ? 'None while paused.' : 'No more invoices.'}
+              {d.status === 'PAUSED'
+                ? 'None while paused.'
+                : d.billingStop
+                  ? "None while the service's billing is paused."
+                  : 'No more invoices.'}
             </p>
           )}
         </section>

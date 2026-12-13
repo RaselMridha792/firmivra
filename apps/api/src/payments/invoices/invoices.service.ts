@@ -113,6 +113,26 @@ export const archived = () => conflict('CLIENT_ARCHIVED', 'Restore the client fi
 const invoiceArchived = () => conflict('INVOICE_ARCHIVED', 'Restore this invoice first');
 export const notDraft = () => conflict('NOT_DRAFT', 'Only a draft can be changed');
 
+/** `YYYY-MM-DD` as MM/DD/YYYY, the way the firm screens write dates. */
+const usDay = (on: string) => `${on.slice(5, 7)}/${on.slice(8, 10)}/${on.slice(0, 4)}`;
+
+/**
+ * Payroll Review 3 F13: the day the service a recurring invoice bills stops being billed (its
+ * Stop Future Billing in Service & Billing), or null while it is billed (or none is linked).
+ */
+export async function billingStopOf(
+  tx: TxClient,
+  businessId: string,
+  engagementId: string | null,
+): Promise<string | null> {
+  if (!engagementId) return null;
+  const e = await tx.engagement.findFirst({
+    where: { businessId, id: engagementId },
+    select: { stopFutureBilling: true, billingStopsOn: true },
+  });
+  return e?.stopFutureBilling ? day(e.billingStopsOn) : null;
+}
+
 const DAY = 86_400_000;
 
 const historySelect = {
@@ -481,11 +501,20 @@ export class InvoicesService {
     });
     if (!service) throw notFound();
     if (body.engagementId) return body.engagementId;
-    const active = await tx.engagement.findFirst({
-      where: { businessId, clientId, serviceId: service.id, status: 'ACTIVE' },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { id: true },
-    });
+    // Payroll Review 3 F12: a plan (a Payroll or Bookkeeping service of Services & Pricing) bills
+    // the client's service that is on that plan (its `catalogServiceId`), not a new "(Requested)"
+    // one; failing that, the client's service of that kind by id.
+    const active =
+      (await tx.engagement.findFirst({
+        where: { businessId, clientId, catalogServiceId: service.id, status: 'ACTIVE' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true },
+      })) ??
+      (await tx.engagement.findFirst({
+        where: { businessId, clientId, serviceId: service.id, status: 'ACTIVE' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true },
+      }));
     if (active) return active.id;
     const requested = await requestedEngagement(tx, this.audit, {
       businessId,
@@ -620,10 +649,22 @@ export class InvoicesService {
       where: { businessId, recurringInvoiceId: s.id, recurringPeriodOn: s.nextSendOn },
       select: { id: true },
     });
+    // Payroll Review 3 F13: the service's Stop Future Billing (Service & Billing) holds the
+    // recurring invoices that bill it from its stop day. Send Now says so; the daily run passes
+    // the period by without an invoice (as a paused schedule does: a period missed while billing
+    // is stopped is not billed afterwards). Resume Billing lets the next period bill again.
+    const stopsOn = made ? null : await billingStopOf(tx, businessId, s.engagementId);
+    const billingStopped = stopsOn !== null && stopsOn <= periodOn;
+    if (billingStopped && options.send === 'now') {
+      throw conflict(
+        'BILLING_STOPPED',
+        `Billing for this service is stopped from ${usDay(stopsOn)}. Resume its billing first.`,
+      );
+    }
     let invoiceId = made?.id ?? null;
     let opened = false;
     let held: string | null = null;
-    if (!invoiceId) {
+    if (!invoiceId && !billingStopped) {
       ({ id: invoiceId } = await tx.invoice.create({
         data: {
           businessId,
@@ -705,7 +746,7 @@ export class InvoicesService {
     };
     const startOn = day(s.startOn)!;
     const endOn = day(s.endOn);
-    const occurrences = s.occurrences + (made ? 0 : 1);
+    const occurrences = s.occurrences + (made || billingStopped ? 0 : 1);
     let next: string | null = null;
     for (let k = Math.max(1, s.occurrences); k < s.occurrences + 1_000; k += 1) {
       const on = recurringPeriodOn(startOn, rule, k);
@@ -726,19 +767,22 @@ export class InvoicesService {
     });
     await this.audit.logIn(
       tx,
-      made ? 'recurring_invoice.period_skipped' : 'recurring_invoice.invoice_made',
+      made || billingStopped
+        ? 'recurring_invoice.period_skipped'
+        : 'recurring_invoice.invoice_made',
       { type: 'recurring_invoice', id: s.id },
       {
         invoiceId,
         periodOn,
         opened,
+        ...(billingStopped ? { reason: 'billing_stopped', billingStopsOn: stopsOn } : {}),
         ...(held ? { held } : {}),
         ...(options.send === 'now' ? { sendNow: true } : {}),
         nextSendOn: next,
       },
       at,
     );
-    return made ? null : { invoiceId, opened };
+    return made || billingStopped ? null : { invoiceId: invoiceId!, opened };
   }
 
   /**
