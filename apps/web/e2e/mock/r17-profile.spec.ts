@@ -12,7 +12,7 @@ test('the primary login edits contact details and asks for a name change', async
   await expect(page).toHaveTitle('My Profile');
   await expect(page.getByText('Jamie Sample')).toBeVisible();
   await expect(page.getByText('04/12/1985')).toBeVisible();
-  await expect(page.getByLabel('Email Address')).toBeDisabled();
+  await expect(page.getByLabel('Email Address', { exact: true })).toBeDisabled();
   await page.getByLabel('Phone Number').fill('+14045550199');
   await page.getByRole('button', { name: 'Save Changes' }).click();
   await expect(page.getByText('Your changes were saved.')).toBeVisible();

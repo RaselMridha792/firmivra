@@ -27,7 +27,18 @@ const columns: Column<FirmDocument>[] = [
   {
     id: 'name',
     label: 'Name',
-    cell: (row) => <ViewLink row={row} />,
+    // Client Portal Review 3 R06: the service the file belongs to, under its name.
+    cell: (row) => (
+      <span className="grid min-w-0 gap-0.5">
+        <ViewLink row={row} />
+        <span
+          className="block min-w-0 text-xs wrap-anywhere text-muted"
+          data-testid="document-service"
+        >
+          {row.service.title}
+        </span>
+      </span>
+    ),
   },
   {
     id: 'category',

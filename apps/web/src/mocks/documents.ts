@@ -895,6 +895,10 @@ export function createMyDocumentsMock(): MyDocumentsClient {
       await mockDelay();
       return s.download(findMine(id), 'portal');
     },
+    view: async (id) => {
+      await mockDelay();
+      return s.download(findMine(id), 'portal');
+    },
     categories: async () => {
       await mockDelay();
       return s.categories.filter((c) => !c.archivedAt).map((c) => ({ id: c.id, name: c.name }));

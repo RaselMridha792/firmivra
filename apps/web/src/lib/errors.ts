@@ -24,6 +24,16 @@ const MESSAGES: Record<string, string> = {
   INVITE_INVALID: 'This invitation link is not valid. Ask for a new invite.',
   INVITE_EXPIRED: 'This invitation has expired. Ask for a new invite.',
   ALREADY_MEMBER: 'This person is already on the team.',
+  // Client Portal Review 3 R15: a turned-off portal login, after the right password.
+  PORTAL_TURNED_OFF:
+    'Your client portal account is turned off. Your records are kept. To turn it back on, contact your firm.',
+  // R15: the verified email change.
+  EMAIL_TAKEN: 'Another login already uses this email. Choose a different email.',
+  SAME_EMAIL: 'This is already your sign-in email.',
+  CODE_WAIT: 'A code was just sent. Wait a minute before asking for another one.',
+  CODE_INVALID: 'That code is not right or has expired.',
+  EMAIL_CHANGE_FAILED:
+    'We could not change your sign-in email. Nothing was changed. Try again later.',
   // Access
   FORBIDDEN: "You don't have permission to do this.",
   BUSINESS_INACTIVE: 'This firm is not active right now. Contact Firmivra support.',

@@ -18,6 +18,7 @@ import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { useAppointmentsAllowed, useMessagesAllowed } from '../../../_components/my-contact';
 import { usePortalTabs } from '../../../_components/portal-tabs';
+import { ContactSupportButton } from '../../../_components/help-dialog';
 import { PayPeriodConfirmation } from '../../business/_components/pay-period-confirmation';
 import { attentionItems, type AttentionItem, daysUntil, localToday } from './attention';
 
@@ -182,10 +183,14 @@ export function HomeDashboard({ slug }: { slug: string }) {
   return (
     <div className="grid min-w-0 gap-4" data-testid="portal-home">
       <Card className="min-w-0" data-testid="home-attention">
-        <h2 className="flex items-center gap-2 font-display text-xl font-bold text-heading">
-          <BellRing aria-hidden className="size-6 shrink-0 text-firm-accent" />
-          Needs Your Attention
-        </h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="flex flex-1 items-center gap-2 font-display text-xl font-bold text-heading">
+            <BellRing aria-hidden className="size-6 shrink-0 text-firm-accent" />
+            Needs Your Attention
+          </h2>
+          {/* Client Portal Review 3 R13: Contact Support is one click from Home. */}
+          <ContactSupportButton slug={slug} />
+        </div>
         {attentionLoading && attention.length === 0 ? (
           <div className="mt-2 text-sm">
             <Loading />

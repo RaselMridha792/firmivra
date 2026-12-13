@@ -41,17 +41,22 @@ test('every menu line is lit on its own page, and only it', async ({ page }) => 
   ).toHaveCount(0);
 });
 
-test('a sub-page keeps its line lit, and the tab pages keep Home', async ({ page }) => {
+test('a sub-page keeps its line lit, and the tab pages softly light Home', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   for (const [path, line] of [
     ['/lvp/calculator/tax-bracket', '/lvp/calculator'],
     ['/lvp/requests/0199b6a6-0000-7000-8000-000000000024', '/lvp/documents'],
-    ['/lvp/taxes', '/lvp/home'],
-    ['/lvp/business', '/lvp/home'],
-    ['/lvp/resources/payroll', '/lvp/home'],
   ] as const) {
     await page.goto(portal(path));
     await litIs(page, line);
+  }
+  // Client Portal Review 3 R01: on the tab pages Home is softly lit as the way back, and no line
+  // is marked as the current page.
+  for (const path of ['/lvp/taxes', '/lvp/business', '/lvp/resources/payroll']) {
+    await page.goto(portal(path));
+    const home = menuOf(page).getByRole('link', { name: 'Home' });
+    await expect(home).toHaveAttribute('data-menu-state', 'related', { timeout: 60_000 });
+    await expect(menuOf(page).locator('[aria-current="page"]')).toHaveCount(0);
   }
   // An invoice and an intake form, opened from their lists.
   for (const [list, prefix] of [

@@ -10,7 +10,7 @@ import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { sessionKey, StaffSessions } from './staff-sessions.js';
-import { accountLocked, httpError, runFlow } from './auth-errors.js';
+import { accountLocked, httpError, portalTurnedOff, runFlow } from './auth-errors.js';
 import { ChallengeSessions } from './challenge-session.js';
 import {
   AuthFlowError,
@@ -19,7 +19,7 @@ import {
   type IdentityProvider,
 } from './identity/identity-provider.js';
 import { networkOf } from '../common/network.js';
-import { portalClient } from './portal-clients.js';
+import { portalClient, turnedOffPortalLogin } from './portal-clients.js';
 import { deriveKey, poolSecrets } from './sealed.js';
 import type { SessionTokens, SignInPlace } from './site.js';
 import { TokenService } from './token.service.js';
@@ -277,10 +277,15 @@ export class SignInService {
       emailKey,
     );
     const user = await this.findUser(place, email);
+    // R15: a turned-off portal login is told so, but only once its password is right.
+    const turnedOff =
+      !user && place.businessId
+        ? await turnedOffPortalLogin(this.db, place.businessId, email)
+        : undefined;
     let step: AuthStep;
     try {
-      step = await this.identity.signIn(place.pool, user?.cognitoSub, password);
-      if (!user) throw new AuthFlowError('INVALID_CREDENTIALS');
+      step = await this.identity.signIn(place.pool, user?.cognitoSub ?? turnedOff, password);
+      if (!user && !turnedOff) throw new AuthFlowError('INVALID_CREDENTIALS');
       await this.passed(place, SIGN_IN, { emailKey, reservationId });
     } catch (e) {
       if (!(e instanceof AuthFlowError)) {
@@ -292,6 +297,7 @@ export class SignInService {
       }
       throw httpError(e.code);
     }
+    if (!user) throw portalTurnedOff();
     return this.next(step, user.id, place, emailKey);
   }
 

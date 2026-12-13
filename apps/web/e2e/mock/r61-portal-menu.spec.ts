@@ -7,11 +7,8 @@ const portal = (path: string) => `http://portal.localhost:${port}${path}`;
 
 const pages: [path: string, lit: string][] = [
   ['/lvp/intake', 'Home'],
-  ['/lvp/business', 'Home'],
   ['/lvp/documents', 'Home'],
-  ['/lvp/taxes', 'Home'],
   ['/lvp/invoices', 'Home'],
-  ['/lvp/resources/external-links', 'Home'],
   ['/lvp/messages', 'Messages'],
   ['/lvp/appointments', 'Appointments'],
   ['/lvp/services', 'My Services'],
@@ -26,6 +23,22 @@ for (const [path, lit] of pages) {
     const menu = page.getByRole('navigation', { name: 'Main' });
     await expect(menu.getByRole('link', { name: lit })).toHaveAttribute('aria-current', 'page');
     await expect(menu.locator('[aria-current="page"]')).toHaveCount(1);
+  });
+}
+
+// Client Portal Review 3 R01: on the My Client Portal tab pages Home is softly lit as the way
+// back, and no line is marked as the current page.
+for (const path of ['/lvp/business', '/lvp/taxes', '/lvp/resources/external-links']) {
+  test(`${path} softly lights Home`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(portal(path));
+    const menu = page.getByRole('navigation', { name: 'Main' });
+    await expect(menu.getByRole('link', { name: 'Home' })).toHaveAttribute(
+      'data-menu-state',
+      'related',
+      { timeout: 60_000 },
+    );
+    await expect(menu.locator('[aria-current="page"]')).toHaveCount(0);
   });
 }
 

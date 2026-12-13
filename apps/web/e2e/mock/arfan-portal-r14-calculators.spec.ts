@@ -26,7 +26,9 @@ test('Quarterly Estimate: a small itemized amount uses the standard deduction, l
   await expect(page).toHaveURL(portal('/lvp/calculator'));
 });
 
-test('Tax Bracket: a small itemized amount uses the standard deduction', async ({ page }) => {
+// Client Portal Review 3 R14 changed this: the client's Itemized choice is kept and explained,
+// never swapped for the standard deduction behind their back.
+test('Tax Bracket: a small itemized amount is kept and explained', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(portal('/lvp/calculator/tax-bracket'));
   await page.getByLabel('Filing Status').selectOption('HEAD_OF_HOUSEHOLD');
@@ -38,10 +40,11 @@ test('Tax Bracket: a small itemized amount uses the standard deduction', async (
     .fill('10000');
   await page.getByRole('button', { name: 'Calculate My 2026 Federal Tax' }).click();
   const result = page.getByTestId('tax-bracket-result');
-  await expect(result).toContainText('Standard Deduction', { timeout: 60_000 });
-  await expect(result).toContainText('$25,850');
+  await expect(result).toContainText('You chose Itemized Deduction', { timeout: 60_000 });
+  await expect(result).toContainText('Itemized Deduction — $10,000');
+  await expect(result).toContainText('$40,000');
   // After the first result, a change updates it without pressing Calculate again.
   await page.getByLabel('Annual Income').fill('60000');
-  await expect(result).toContainText('$35,850');
+  await expect(result).toContainText('$50,000');
   await expect(page.getByRole('link', { name: 'Back to Calculators' })).toBeVisible();
 });

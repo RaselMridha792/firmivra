@@ -8,6 +8,7 @@ import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { returnReassignAuthority } from '../tax-returns/return-authority.js';
 import { DATABASE } from '../database/database.module.js';
 import { AppointmentHistory } from './appointment-history.service.js';
+import { placement } from './history.js';
 import { AppointmentNotices } from './appointment-notices.js';
 import { endsInCalendar } from './appointments.service.js';
 import { DAY, MINUTE, usableTimeZone, wallTime, zonedInstant } from './calendar.js';
@@ -1053,13 +1054,17 @@ export class SchedulingWriteService {
           data: { confirmedAt: new Date(), updatedAt: new Date() },
           select: { id: true },
         });
+        // Client Portal Review 3 R17: in the appointment's history, with where it stands.
         await this.audit.logIn(
           tx,
           'appointment.confirmed',
           { type: 'appointment', id: current.id },
           {
+            by: 'STAFF',
             clientId: current.clientId,
             ...(current.clientId ? {} : { leadId: current.leadId }),
+            from: null,
+            to: placement(placed(current)),
           },
         );
       }

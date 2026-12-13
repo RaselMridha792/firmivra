@@ -325,6 +325,12 @@ export const DocumentAccess = z.object({
   clientLogins: z.array(
     z.object({ id: z.uuid(), name: z.string(), email: z.string(), primary: z.boolean() }),
   ),
+  /**
+   * Client Portal Review 3 R08: who has access without a grant, and why (their role, assigned to
+   * the client, a household login for a file shared with the client, the login that uploaded it).
+   * Listed apart from `shares`, the explicit grants.
+   */
+  inherited: z.array(z.object({ name: z.string(), reason: z.string() })).default([]),
 });
 export type DocumentAccess = z.infer<typeof DocumentAccess>;
 

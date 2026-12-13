@@ -22,6 +22,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
 import { usePortal } from '../../../layout';
+import { supportHref } from '../../_components/support-context';
 import { MyContactLinks, useMessagesAllowed } from '../../_components/my-contact';
 import {
   PayButton,
@@ -169,8 +170,9 @@ export function ServicesScreen() {
                 </section>
 
                 <aside className="grid content-start gap-4">
+                  {/* Client Portal Review 3 R12: requesting a service stays in the portal. */}
                   <Link
-                    href={'/' + slug + '/begin'}
+                    href={'/' + slug + '/services/new'}
                     className="inline-flex min-h-11 items-center justify-center gap-2 justify-self-end rounded-control bg-action px-4 py-2 text-sm font-semibold text-on-action shadow-sm transition-colors hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                   >
                     <Plus aria-hidden className="size-4" />
@@ -189,7 +191,9 @@ export function ServicesScreen() {
                     <MyContactLinks slug={slug} className="mt-3 text-heading" />
                     {messagesAllowed ? (
                       <Link
-                        href={'/' + slug + '/messages'}
+                        // Client Portal Review 3 R13: the message says it is about My Services.
+                        href={supportHref(slug, { page: 'My Services', reference: null }, false)}
+                        data-testid="services-contact-support"
                         className="mt-4 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-semibold text-on-action hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                       >
                         Send a Message

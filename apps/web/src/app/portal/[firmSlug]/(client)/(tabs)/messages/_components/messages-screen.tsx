@@ -45,6 +45,11 @@ export function MessagesScreen() {
   const searchParams = useSearchParams();
   const askPackage = searchParams.get('askPackage');
   const packageName = searchParams.get('packageName')?.slice(0, 120) ?? 'this package';
+  // Client Portal Review 3 R13: Contact Support names the page, and the item only if asked;
+  // the client reads and can change both before sending.
+  const support = searchParams.get('support') === '1';
+  const supportPage = searchParams.get('page')?.slice(0, 80) ?? 'the portal';
+  const supportRef = searchParams.get('ref')?.slice(0, 200) ?? null;
   const packageDraft = useMemo<CreateMyMessageThreadRequest | undefined>(
     () =>
       askPackage
@@ -52,9 +57,15 @@ export function MessagesScreen() {
             subject: `Question about ${packageName}`,
             body: `I'm interested in ${packageName}. Could you tell me more?`,
           }
-        : undefined,
-    [askPackage, packageName],
+        : support
+          ? {
+              subject: `Help with ${supportPage}`,
+              body: `I need help with ${supportPage}.${supportRef ? `\nReference: ${supportRef}` : ''}\n\n`,
+            }
+          : undefined,
+    [askPackage, packageName, support, supportPage, supportRef],
   );
+  const opened = Boolean(askPackage) || support;
   const [openId, setOpenId] = useState<string | null>(() => searchParams.get('thread'));
   const closeThread = () => {
     setOpenId(null);
@@ -65,10 +76,10 @@ export function MessagesScreen() {
     setSearch('');
     list$.set({ show: null, q: null, page: null });
   };
-  const [composing, setComposing] = useState(() => Boolean(searchParams.get('askPackage')));
+  const [composing, setComposing] = useState(() => opened);
   const closeCompose = () => {
     setComposing(false);
-    if (searchParams.has('askPackage')) router.replace(`/${slug}/messages`);
+    if (opened) router.replace(`/${slug}/messages`);
   };
   const canMessage = useMessagesAllowed(slug);
   const term = useDeferredValue(search.trim());
@@ -203,10 +214,10 @@ export function MessagesScreen() {
         open={composing}
         onClose={closeCompose}
         draft={packageDraft}
-        title={packageDraft ? 'Ask About This Package' : undefined}
+        title={askPackage ? 'Ask About This Package' : support ? 'Contact Support' : undefined}
         onSent={(id) => {
           setComposing(false);
-          if (searchParams.has('askPackage')) router.replace(`/${slug}/messages`);
+          if (opened) router.replace(`/${slug}/messages`);
           setOpenId(id);
         }}
       />

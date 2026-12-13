@@ -12,6 +12,12 @@ export const GRID_MINUTES = 15;
  * appointment_types.cancel_cutoff_hours; until then every type (and no type) uses this.
  */
 export const DEFAULT_CUTOFF_HOURS = 24;
+/**
+ * Client Portal Review 3 R17 (decided): a client may cancel any time before the start, and
+ * same-day rescheduling is allowed by default, so the client's own change window runs until the
+ * start. A new time still keeps the type's Minimum Notice and Booking Window.
+ */
+export const CLIENT_CHANGE_CUTOFF_HOURS = 0;
 /** The firm's time zone when it has no settings row yet (the column's default). */
 export const DEFAULT_TIME_ZONE = 'America/New_York';
 

@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import type {
   BookableType,
@@ -23,7 +23,7 @@ import {
   bookingSpan,
   buffersOf,
   changeableUntil,
-  DEFAULT_CUTOFF_HOURS,
+  CLIENT_CHANGE_CUTOFF_HOURS,
   freeStarts,
   gridStarts,
   type Interval,
@@ -53,6 +53,7 @@ import {
   type MeetingLinkStore,
 } from './meeting-links.js';
 import { withClient } from './appointment-party.js';
+import { Notifier } from '../notifications/notifier.js';
 
 type ListQuery = z.output<typeof MyAppointmentsQuery>;
 type SlotsQ = z.output<typeof MySlotsQuery>;
@@ -96,7 +97,7 @@ export function toMine(row: AppointmentRow, now: number, clientId: string): MyAp
     locationDetails: row.locationDetails,
     changeableUntil: attending
       ? null
-      : (changeableUntil(row, DEFAULT_CUTOFF_HOURS, now)?.toISOString() ?? null),
+      : (changeableUntil(row, CLIENT_CHANGE_CUTOFF_HOURS, now)?.toISOString() ?? null),
     // Review 2 (B9): the firm's instructions, when it shows them in the portal.
     instructions: row.instructionsInPortal ? row.clientInstructions : null,
     attending,
@@ -130,11 +131,13 @@ export const needsConfirmation = (
  * account), never from the URL. Clients book client-bookable types at free times; the staff
  * member is their assigned one when free, else the free member with the fewest appointments
  * that day. They meet in one of the type's meeting methods (A1; its first unless they choose
- * another). They reschedule or cancel until the type's cutoff (24 hours until R0 adds
+ * another). They reschedule or cancel until the start (Client Portal Review 3 R17; the type's cutoff waits for R0 to add
  * appointment_types.cancel_cutoff_hours), then 409 CHANGE_WINDOW_CLOSED.
  */
 @Injectable()
 export class MyAppointmentsService {
+  private readonly logger = new Logger('MyAppointmentsService');
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
@@ -142,6 +145,7 @@ export class MyAppointmentsService {
     private readonly notices: AppointmentNotices,
     @Inject(MEETING_LINKS) private readonly links: MeetingLinkStore,
     private readonly intakes: IntakeSendService,
+    private readonly notifier: Notifier,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -216,7 +220,7 @@ export class MyAppointmentsService {
     if (me) await lockAppointment(tx, businessId, id, me.clientId);
     const row = await this.mine(tx, businessId, me, id);
     if (row.status !== 'SCHEDULED') throw errors.closed();
-    if (!changeableUntil(row, DEFAULT_CUTOFF_HOURS, Date.now())) throw errors.windowClosed();
+    if (!changeableUntil(row, CLIENT_CHANGE_CUTOFF_HOURS, Date.now())) throw errors.windowClosed();
     return row;
   }
 
@@ -273,7 +277,7 @@ export class MyAppointmentsService {
       durationMinutes: r.durationMinutes,
       locationKind: legacyKind(r.locationKind),
       methods: legacyMethods(typeMethods(r)),
-      cancelCutoffHours: DEFAULT_CUTOFF_HOURS,
+      cancelCutoffHours: CLIENT_CHANGE_CUTOFF_HOURS,
     }));
   }
 
@@ -302,7 +306,7 @@ export class MyAppointmentsService {
       const ownType =
         moving !== null &&
         moving.typeId === q.typeId &&
-        changeableUntil(moving, DEFAULT_CUTOFF_HOURS, Date.now()) !== null;
+        changeableUntil(moving, CLIENT_CHANGE_CUTOFF_HOURS, Date.now()) !== null;
       if (!type || (!ownType && (!type.clientBookable || type.archivedAt))) {
         throw errors.notFound();
       }
@@ -409,6 +413,9 @@ export class MyAppointmentsService {
           locationKind,
           locationDetails,
           bookedByClient: true,
+          // Client Portal Review 3 R16: a free slot the client books is reserved and confirmed at
+          // once, so the firm's calendar shows Confirmed (not Pending) as the portal does.
+          confirmedAt: new Date(),
         },
         select: appointmentSelect,
       });
@@ -496,18 +503,27 @@ export class MyAppointmentsService {
         data: { confirmedAt: new Date() },
         select: appointmentSelect,
       });
+      // Client Portal Review 3 R17: the acceptance goes in the history the firm reads.
+      await this.history.record(tx, 'CONFIRMED', updated, {
+        by: 'CLIENT',
+        from: null,
+        to: updated,
+      });
       return { row: updated, changed: true };
     });
     if (changed) {
-      await this.audit.log(
-        'appointment.confirmed',
-        { type: 'appointment', id: row.id },
-        { by: 'CLIENT', clientId: row.clientId },
-      );
       await this.notices.send('appointment.booked', businessId, row.id, {
         clientAccountId,
         noticeKind: 'CONFIRMED',
       });
+      // Client Portal Review 3 R17: the firm is told separately that the client accepted.
+      const told = await this.notifier.notify({
+        businessId,
+        event: 'appointment.confirmed',
+        recordId: row.id,
+        eventKey: `appointment.confirmed:${row.id}`,
+      });
+      if (told.failed) this.logger.warn(`appointment ${row.id}: confirmed notice not written`);
     }
     return toMine(row, Date.now(), withClient(row).clientId);
   }

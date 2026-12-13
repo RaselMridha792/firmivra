@@ -232,12 +232,12 @@ describe('portal sign-in', () => {
     expect((res.body as MeResponse).clientAccounts[0]?.status).toBe('PENDING_APPROVAL');
   });
 
-  it('answers an unfinished sign-up, declined, disabled, wrong password and unknown email alike', async () => {
+  it('answers an unfinished sign-up, declined, a turned-off login with a wrong password, wrong password and unknown email alike', async () => {
     const b = browser();
     const tries: [string, { email: string }, string?][] = [
       ['unfinished sign-up', people.unverified],
       ['declined', people.declined],
-      ['disabled', people.disabled],
+      ['disabled, wrong password', people.disabled, 'Wrong-password-1'],
       ['wrong password', people.active, 'Wrong-password-1'],
       ['unknown email', { email: `r3-nobody-${randomUUID().slice(0, 6)}@example.com` }],
       ['client of another firm', people.otherFirm],
@@ -247,6 +247,15 @@ describe('portal sign-in', () => {
       expect([label, res.status, codeOf(res)]).toEqual([label, 401, 'INVALID_CREDENTIALS']);
       expect(setCookies(res)).toEqual([]);
     }
+  });
+
+  it('Client Portal Review 3 R15b: a turned-off login with its right password is told so, signed out', async () => {
+    const res = await browser().signIn(firmX, people.disabled);
+    expect([res.status, codeOf(res)]).toEqual([403, 'PORTAL_TURNED_OFF']);
+    expect((res.body as { error: { message: string } }).error.message).toBe(
+      'Your client portal account is turned off. Your records are kept. To turn it back on, contact your firm.',
+    );
+    expect(setCookies(res)).toEqual([]);
   });
 
   it('has no portal for a firm that is not active, or does not exist', async () => {

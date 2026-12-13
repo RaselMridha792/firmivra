@@ -28,7 +28,9 @@ import {
   ListClientsResponse,
   MyProfile,
   MyTaxYearList,
+  RequestEmailChangeRequest,
   RequestNameChangeRequest,
+  VerifyEmailChangeRequest,
   SetClientTaxYearRequest,
   TaxYear,
   UpdateClientProfileRequest,
@@ -192,6 +194,21 @@ export function createMyProfileClient(request: ApiRequest, firmSlug: string) {
         method: 'POST',
         body: parseInput(RequestNameChangeRequest, body),
       }),
+    /** R15: a code to the new sign-in email. 409 EMAIL_TAKEN, 400 SAME_EMAIL, 429 CODE_WAIT. */
+    requestEmailChange: async (body: RequestEmailChangeRequest): Promise<OkResponse> =>
+      request(OkResponse, `${portalMe(firmSlug)}/profile/email-change`, {
+        method: 'POST',
+        body: parseInput(RequestEmailChangeRequest, body),
+      }),
+    /** R15: the code from the new address; the profile with the new email. 400 CODE_INVALID. */
+    verifyEmailChange: async (body: VerifyEmailChangeRequest): Promise<MyProfile> =>
+      request(MyProfile, `${portalMe(firmSlug)}/profile/email-change/verify`, {
+        method: 'POST',
+        body: parseInput(VerifyEmailChangeRequest, body),
+      }),
+    /** R15: Cancel My Client Portal Account: this login is turned off (the firm can turn it on). */
+    cancelPortal: async (): Promise<OkResponse> =>
+      request(OkResponse, `${portalMe(firmSlug)}/profile/cancel`, { method: 'POST' }),
     /** The status of each tax year and the firm's note, newest first. */
     taxYears: async (): Promise<MyTaxYearList['items']> =>
       (await request(MyTaxYearList, `${portalMe(firmSlug)}/tax-years`)).items,

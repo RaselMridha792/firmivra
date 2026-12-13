@@ -49,6 +49,9 @@ export type PublicPackage = z.infer<typeof PublicPackage>;
 /** `api.publicPackages(slug)`: the portal's package page, read without signing in. */
 export function createPublicPackagesClient(request: ApiRequest, firmSlug: string) {
   return {
+    /** Client Portal Review 3 R12: the firm's LIVE packages, by name. */
+    list: async (): Promise<PublicPackage[]> =>
+      request(z.array(PublicPackage), `/portal/${parseInput(FirmSlug, firmSlug)}/packages`),
     get: async (id: string): Promise<PublicPackage> =>
       request(
         PublicPackage,

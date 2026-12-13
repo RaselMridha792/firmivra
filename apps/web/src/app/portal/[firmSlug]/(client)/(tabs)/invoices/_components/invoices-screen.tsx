@@ -17,6 +17,7 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
+import { useListParams } from '../../../_components/list-state';
 import {
   InvoiceStatus,
   MakePaymentButton,
@@ -58,9 +59,23 @@ export function InvoicesScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
   const { business } = usePortal();
   const back = CheckoutReturn.parse(Object.fromEntries(useSearchParams()));
-  const [view, setView] = useState<MyInvoiceView>('ALL');
-  const [status, setStatus] = useState('');
-  const [search, setSearch] = useState('');
+  // Client Portal Review 3 R02: Show, Status and Search are in the address, so Back from an
+  // invoice comes back to the same list.
+  const list$ = useListParams();
+  const shownView = list$.get('show');
+  const view: MyInvoiceView = VIEWS.some(([v]) => v === shownView)
+    ? (shownView as MyInvoiceView)
+    : 'ALL';
+  const setView = (next: MyInvoiceView) => list$.set({ show: next === 'ALL' ? null : next });
+  const askedStatus = list$.get('status');
+  const status =
+    askedStatus === OVERDUE || MyInvoiceStatus.safeParse(askedStatus).success ? askedStatus : '';
+  const setStatus = (next: string) => list$.set({ status: next });
+  const [search, setSearchText] = useState(() => list$.get('q'));
+  const setSearch = (next: string) => {
+    setSearchText(next);
+    list$.set({ q: next.trim() ? next : null });
+  };
   const term = useDeferredValue(search.trim());
   const query = {
     view,

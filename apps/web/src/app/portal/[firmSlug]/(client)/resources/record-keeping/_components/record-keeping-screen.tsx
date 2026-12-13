@@ -373,8 +373,19 @@ export function RecordKeepingScreen() {
   );
   if (isBusinessOnly(content.error)) return <BusinessOnly slug={slug} />;
   return (
-    <PageState query={content} empty="Your firm hasn't added anything here yet.">
-      {(items) => <RecordKeepingDashboard slug={slug} items={items} />}
-    </PageState>
+    <div className="grid min-w-0 gap-3">
+      {/* Client Portal Review 3 R05: an empty page still has its way back. */}
+      {content.data?.length === 0 ? (
+        <Link
+          href={`/${slug}/business`}
+          className="inline-flex items-center gap-2 text-sm font-medium text-firm-text hover:underline"
+        >
+          <ArrowLeft aria-hidden className="size-4" /> Back to Resources
+        </Link>
+      ) : null}
+      <PageState query={content} empty="Your firm hasn't added anything here yet.">
+        {(items) => <RecordKeepingDashboard slug={slug} items={items} />}
+      </PageState>
+    </div>
   );
 }

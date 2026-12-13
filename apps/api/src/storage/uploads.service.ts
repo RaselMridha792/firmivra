@@ -84,7 +84,8 @@ export async function refusedUpload(
 
 /**
  * The client's bell for a file the firm shared (`document.shared`, to the client's ACTIVE PRIMARY
- * login; no email copy), once the file is CLEAN: at confirm in SCAN_MODE=local, else when its scan
+ * login), with an email copy to that login's own email and no file name or content (Client
+ * Portal Review 3 R08), once the file is CLEAN: at confirm in SCAN_MODE=local, else when its scan
  * result commits (ScanResultsService), so the client is never pointed at a file still being
  * checked. A scan result is set once, so a document is told at most once. Called after the change
  * commits; a failure is logged with the document id and the error's name and never undoes it.
@@ -128,6 +129,15 @@ async function lockUpload(tx: TxClient, key: string): Promise<void> {
  * a transaction that holds a client, service or category.
  * Only ids reach the audit log: never a file name, its content or a storage URL.
  */
+/** Client Portal Review 3 R07: types a browser shows safely in a tab (never HTML or SVG). */
+const VIEWABLE_TYPES: ReadonlySet<string> = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
+
 @Injectable()
 export class UploadsService {
   private readonly logger = new Logger(UploadsService.name);
@@ -370,6 +380,7 @@ export class UploadsService {
   async downloadLink(
     doc: DocumentRow,
     portal?: { blocked: string; clientAccountId: string },
+    options: { view?: boolean } = {},
   ): Promise<DownloadLink> {
     const blocked = () => refusal('FILE_BLOCKED', portal?.blocked);
     if (doc.scanStatus === 'PENDING') throw refusal('SCAN_PENDING');
@@ -388,6 +399,9 @@ export class UploadsService {
         key: doc.s3Key,
         fileName: doc.fileName,
         contentType: doc.contentType,
+        // R07 View: only a PDF or an image opens in the tab; any other type still downloads.
+        ...(options.view &&
+          VIEWABLE_TYPES.has(doc.contentType) && { disposition: 'inline' as const }),
       }),
     );
     const expiresAt = new Date(Date.now() + GET_URL_SECONDS * 1000).toISOString();

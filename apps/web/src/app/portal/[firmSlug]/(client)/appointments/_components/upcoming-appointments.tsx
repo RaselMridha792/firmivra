@@ -47,17 +47,22 @@ const STATUS: Record<
   AppointmentStatus,
   { label: string; tone: 'info' | 'success' | 'danger' | 'neutral' }
 > = {
-  SCHEDULED: { label: 'Upcoming', tone: 'info' },
+  SCHEDULED: { label: 'Booked', tone: 'info' },
   COMPLETED: { label: 'Completed', tone: 'success' },
   CANCELLED: { label: 'Cancelled', tone: 'danger' },
   NO_SHOW: { label: 'Missed', tone: 'neutral' },
 };
 
-/** Staff close an appointment after it ends; until they do, an ended one is still SCHEDULED. */
+/**
+ * Client Portal Review 3 R16: the lifecycle (Booked, Please Confirm, Completed, Cancelled, Missed)
+ * apart from the timing (Upcoming or Ended). Staff close an appointment after it ends; until they
+ * do, an ended one is still Booked, and Ended says so.
+ */
 const statusOf = (item: MyAppointment) =>
-  item.status === 'SCHEDULED' && Date.parse(item.endsAt) <= Date.now()
-    ? { label: 'Past', tone: 'neutral' as const }
+  item.status === 'SCHEDULED' && item.needsConfirmation
+    ? { label: 'Please Confirm', tone: 'neutral' as const }
     : STATUS[item.status];
+const ended = (item: MyAppointment) => Date.parse(item.endsAt) <= Date.now();
 
 /** The appointment Quick Actions' Reschedule or Cancel opens: the soonest one that allows it. */
 export const targetOf = (items: MyAppointment[], kind: Action) =>
@@ -218,12 +223,18 @@ function AppointmentRow({
         <span className="text-xs">{tile.weekday}</span>
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm">
-        <div className="flex items-start justify-between gap-2">
-          <p className="font-semibold text-heading">{item.type?.name ?? 'Appointment'}</p>
-          <div className="flex shrink-0 items-center gap-1">
+        {/* R16: two badges and the menu; on a phone they wrap below the name, never sideways. */}
+        <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+          <p className="min-w-0 font-semibold break-words text-heading">
+            {item.type?.name ?? 'Appointment'}
+          </p>
+          <div className="flex flex-wrap items-center gap-1">
             <span className={status.tone === 'info' ? '[&>span]:text-firm-text' : undefined}>
               <Badge tone={status.tone}>{status.label}</Badge>
             </span>
+            {item.status === 'SCHEDULED' ? (
+              <Badge tone="neutral">{ended(item) ? 'Ended' : 'Upcoming'}</Badge>
+            ) : null}
             {menu}
           </div>
         </div>
@@ -231,7 +242,7 @@ function AppointmentRow({
           <Clock aria-hidden className="size-4 shrink-0 text-heading" />
           <span>{timeRange(item.startsAt, item.endsAt, clientTimezone, firmTimezone)}</span>
         </p>
-        <Place item={item} join={join && status.label !== 'Past'} />
+        <Place item={item} join={join && !ended(item)} />
       </div>
     </div>
   );

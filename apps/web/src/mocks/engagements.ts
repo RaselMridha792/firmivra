@@ -488,6 +488,7 @@ const toMyService = (r: Engagement): MyService =>
     cancelRequestedAt: r.cancelRequestedAt,
     cancelledAt: r.cancelledAt,
     documentAccessUntil: r.cancelledAt ? addDays(r.cancelledAt.slice(0, 10), 60) : null,
+    history: [],
   });
 
 /**
