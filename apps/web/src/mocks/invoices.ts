@@ -57,6 +57,7 @@ import {
   mockLiveTaxRate,
   mockLiveTemplate,
 } from './payment-preferences';
+import { mockBillingStops } from './service-billing-link';
 import { mockOffset } from './tasks';
 import { teamFixtures } from './team';
 
@@ -1275,7 +1276,13 @@ export function createInvoicesMock(
       await mockDelay();
       const d = mockSchedules().get(id);
       if (!d) throw fail(404, 'NOT_FOUND', 'Not found');
-      return copy(d);
+      // F13: the billed service's Stop Future Billing (mocks/service-billing-link.ts).
+      const stop = mockBillingStops().get(id) ?? null;
+      return copy({
+        ...d,
+        billingStop: stop,
+        upcoming: stop ? d.upcoming.filter((on) => on < stop.stopsOn) : d.upcoming,
+      });
     },
     recurringAction: async (id, action) => {
       await mockDelay();

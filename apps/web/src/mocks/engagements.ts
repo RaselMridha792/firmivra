@@ -20,6 +20,7 @@ import {
   UpdateEngagementRequest,
 } from '@firmivra/types';
 import { clientFixtures, firstClientId, mockStaff, type MockFirmRole } from './clients';
+import { MOCK_BILLING_SCHEDULE_ID, mockBillingStops } from './service-billing-link';
 import {
   type ServiceMockEngagement,
   serviceMockClient,
@@ -235,6 +236,16 @@ export function createEngagementsMock(options: { role?: MockFirmRole } = {}): En
       billingInterval: 'MONTHLY',
       recurring: true,
       nextBillingOn: addDays(today(), 20),
+      // F13: a Payroll service is billed by the mock's monthly recurring invoice.
+      ...(e.kind === 'PAYROLL'
+        ? {
+            billingSchedule: {
+              id: MOCK_BILLING_SCHEDULE_ID,
+              status: 'ACTIVE' as const,
+              nextSendOn: addDays(today(), 20),
+            },
+          }
+        : {}),
       ...billingStops.get(e.id),
     });
   return {
@@ -397,6 +408,16 @@ export function createEngagementsMock(options: { role?: MockFirmRole } = {}): En
       }
       const next = { stopFutureBilling: b.stop, billingStopsOn: stopsOn };
       log(key, b.stop ? 'BILLING_STOPPED' : 'BILLING_RESUMED', { stopsOn });
+      // F13: the recurring invoice that bills it says so.
+      if (row.billingSchedule) {
+        if (stopsOn) {
+          mockBillingStops().set(row.billingSchedule.id, {
+            engagementId: key,
+            service: row.title,
+            stopsOn,
+          });
+        } else mockBillingStops().delete(row.billingSchedule.id);
+      }
       if (extra) {
         billingStops.set(key, next);
         return serviceRecord(extra);

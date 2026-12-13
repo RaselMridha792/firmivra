@@ -61,6 +61,10 @@ const select = {
   maxOccurrences: true,
   occurrences: true,
   status: true,
+  // Payroll Review 3 F13: the service it bills, and whether that service's billing is stopped.
+  engagement: {
+    select: { id: true, title: true, stopFutureBilling: true, billingStopsOn: true },
+  },
   autoSend: true,
   autopay: true,
   delivery: true,
@@ -136,6 +140,11 @@ export class RecurringSchedulesService {
 
   private async detail(tx: TxClient, businessId: string, r: Row): Promise<RecurringInvoiceDetail> {
     const { timeZone } = await firmToday(tx, businessId);
+    const e = r.engagement;
+    const billingStop =
+      e?.stopFutureBilling && e.billingStopsOn
+        ? { engagementId: e.id, service: e.title, stopsOn: day(e.billingStopsOn)! }
+        : null;
     const upcoming: string[] = [];
     if (r.status === 'ACTIVE' && r.nextSendOn) {
       const first = day(r.nextSendOn)!;
@@ -178,7 +187,8 @@ export class RecurringSchedulesService {
       delivery: r.delivery,
       waiting: waiting(r),
       timezone: timeZone,
-      upcoming,
+      upcoming: billingStop ? upcoming.filter((on) => on < billingStop.stopsOn) : upcoming,
+      billingStop,
       lines: r.lines.map((l) => ({
         description: l.description,
         quantity: Number(l.quantity),
