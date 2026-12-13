@@ -442,7 +442,8 @@ function store() {
         : null;
       if (!e || c === undefined || r === undefined) throw notFound();
       if (e.status !== 'ACTIVE') throw fail(409, 'NO_OPEN_SERVICE', 'This service is not open');
-      if (r && (r.service.id !== e.id || !isOpen(r))) {
+      // As the API (R07): a request takes a file while open, and once SUBMITTED as a replacement.
+      if (r && (r.service.id !== e.id || (!isOpen(r) && r.status !== 'SUBMITTED'))) {
         throw fail(409, 'REQUEST_CLOSED', 'This request is no longer open');
       }
       if (c?.archivedAt) throw fail(409, 'CATEGORY_ARCHIVED', 'This category is archived');
