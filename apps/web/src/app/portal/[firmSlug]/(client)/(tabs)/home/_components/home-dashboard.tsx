@@ -18,6 +18,7 @@ import { useAppointmentsAllowed, useMessagesAllowed } from '../../../_components
 import { usePortalTabs } from '../../../_components/portal-tabs';
 import { ContactSupportButton } from '../../../_components/help-dialog';
 import { PayPeriodConfirmation } from '../../business/_components/pay-period-confirmation';
+import { NextWhen } from '../../_components/side-cards';
 import { AttentionRow } from './attention-row';
 import { useAttention } from './use-attention';
 
@@ -25,14 +26,6 @@ const money = (cents: number, currency: string) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.toUpperCase() }).format(
     cents / 100,
   );
-
-const dateTime = new Intl.DateTimeFormat('en-US', {
-  weekday: 'short',
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-});
 
 /** The open intake statuses: the client still has something to do. */
 const OPEN_INTAKE: ReadonlySet<MyIntakeListItem['status']> = new Set([
@@ -245,7 +238,7 @@ export function HomeDashboard({ slug }: { slug: string }) {
           ) : nextAppointment ? (
             <p>
               Next: {nextAppointment.type?.name ?? 'Appointment'} with {nextAppointment.staffName},{' '}
-              {dateTime.format(new Date(nextAppointment.startsAt))}.
+              <NextWhen slug={slug} startsAt={nextAppointment.startsAt} />.
             </p>
           ) : (
             <p>No upcoming appointments.</p>
