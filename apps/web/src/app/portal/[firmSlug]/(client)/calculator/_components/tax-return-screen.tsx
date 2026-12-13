@@ -8,10 +8,17 @@ import {
   type TaxReturnNotice,
   type TaxReturnResult,
 } from '@firmivra/types';
-import { Button, Card, Checkbox, Input, Radio, Select } from '@firmivra/ui';
+import { Button, Card, Input, Radio, Select } from '@firmivra/ui';
 import { useParams } from 'next/navigation';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { BackToCalculators } from './back-to-calculators';
+import {
+  type SpouseItemizes,
+  spouseItemizes,
+  spouseUnsure,
+  UNSURE_SPOUSE_NOTE,
+} from './mfs-spouse';
+import { SpouseItemizesQuestion } from './spouse-question';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -46,7 +53,8 @@ interface Form {
   businessExpenses: string;
   deductionType: 'STANDARD' | 'ITEMIZED';
   itemizedDeductions: string;
-  mfsSpouseItemizes: boolean;
+  /** Client Portal Review 3 R14: Yes, No or Unsure, as on Quarterly. */
+  mfsSpouseItemizes: SpouseItemizes;
   withholding: string;
   estimatedPayments: string;
 }
@@ -59,7 +67,7 @@ const EMPTY: Form = {
   businessExpenses: '',
   deductionType: 'STANDARD',
   itemizedDeductions: '',
-  mfsSpouseItemizes: false,
+  mfsSpouseItemizes: '',
   withholding: '',
   estimatedPayments: '',
 };
@@ -75,7 +83,7 @@ const inputFor = (form: Form) => ({
   businessExpenses: form.selfEmployed ? amount(form.businessExpenses) : 0,
   deductionType: form.deductionType,
   itemizedDeductions: amount(form.itemizedDeductions),
-  mfsSpouseItemizes: form.filingStatus === 'MARRIED_SEPARATE' && form.mfsSpouseItemizes,
+  mfsSpouseItemizes: spouseItemizes(form.filingStatus, form.mfsSpouseItemizes),
   withholding: amount(form.withholding),
   estimatedPayments: amount(form.estimatedPayments),
 });
@@ -120,6 +128,15 @@ function Estimator({ disclaimer }: { disclaimer: string }) {
     setError(null);
     setResult(estimateTaxReturn(parsed.data));
   }
+  // Client Portal Review 3 R14: the estimate follows every change while the inputs are valid, so
+  // it never shows a result for amounts the client has since changed.
+  const live = useMemo(() => {
+    const parsed = TaxReturnInput.safeParse(inputFor(form));
+    return parsed.success ? estimateTaxReturn(parsed.data) : null;
+  }, [form]);
+  const stale = live === null;
+  const shown = live ?? result;
+  const unsureSpouse = spouseUnsure(form.filingStatus, form.mfsSpouseItemizes);
 
   const money = (key: keyof Form, label: string) => (
     <Input
@@ -207,10 +224,9 @@ function Estimator({ disclaimer }: { disclaimer: string }) {
             ? money('itemizedDeductions', 'Total Estimated Itemized Deductions')
             : null}
           {form.filingStatus === 'MARRIED_SEPARATE' ? (
-            <Checkbox
-              label="My spouse will itemize deductions"
-              checked={form.mfsSpouseItemizes}
-              onChange={(e) => set('mfsSpouseItemizes', e.target.checked)}
+            <SpouseItemizesQuestion
+              value={form.mfsSpouseItemizes}
+              onChange={(next) => set('mfsSpouseItemizes', next)}
             />
           ) : null}
           <h3 className="text-sm font-semibold text-heading">Tax Payments</h3>
@@ -245,29 +261,44 @@ function Estimator({ disclaimer }: { disclaimer: string }) {
           title={`Your ${CURRENT_TAX_YEAR} Federal Tax Estimate`}
           data-testid="tax-return-result"
         >
-          {result.notices.map((n) => (
-            <p key={n} role="status" className="mb-3 text-sm text-text">
-              {NOTICES[n]}
+          {stale ? (
+            <p role="status" className="mb-3 text-sm text-danger" data-testid="tax-return-stale">
+              Some amounts are not valid, so this estimate is out of date. Fix them to update it.
             </p>
-          ))}
-          <dl className="flex flex-col gap-2">
-            {rows(result).map(([label, value]) => (
-              <div key={label} className="flex justify-between gap-4 text-sm">
-                <dt className="text-text">{label}</dt>
-                <dd className="font-semibold text-heading">{value}</dd>
-              </div>
-            ))}
-            <div className="flex justify-between gap-4 border-t border-border pt-2 text-base">
-              <dt className="font-semibold text-heading">
-                {result.refundOrDue >= 0
-                  ? 'Estimated Federal Refund'
-                  : 'Estimated Federal Amount Due'}
-              </dt>
-              <dd className="font-bold text-heading">
-                {formatCents(Math.abs(result.refundOrDue))}
-              </dd>
-            </div>
-          </dl>
+          ) : null}
+          {unsureSpouse ? (
+            <p role="status" className="mb-3 text-sm text-text">
+              {UNSURE_SPOUSE_NOTE}
+            </p>
+          ) : null}
+          {/* R14: while an amount is invalid, no figures: they would belong to older inputs. */}
+          {stale ? null : (
+            <>
+              {shown.notices.map((n) => (
+                <p key={n} role="status" className="mb-3 text-sm text-text">
+                  {NOTICES[n]}
+                </p>
+              ))}
+              <dl className="flex flex-col gap-2">
+                {rows(shown).map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-4 text-sm">
+                    <dt className="text-text">{label}</dt>
+                    <dd className="font-semibold text-heading">{value}</dd>
+                  </div>
+                ))}
+                <div className="flex justify-between gap-4 border-t border-border pt-2 text-base">
+                  <dt className="font-semibold text-heading">
+                    {shown.refundOrDue >= 0
+                      ? 'Estimated Federal Refund'
+                      : 'Estimated Federal Amount Due'}
+                  </dt>
+                  <dd className="font-bold text-heading">
+                    {formatCents(Math.abs(shown.refundOrDue))}
+                  </dd>
+                </div>
+              </dl>
+            </>
+          )}
         </Card>
         <p className="text-sm text-text">{disclaimer}</p>
       </div>
