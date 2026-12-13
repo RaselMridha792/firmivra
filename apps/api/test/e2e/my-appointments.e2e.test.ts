@@ -563,7 +563,10 @@ describe('booking', () => {
         title: consult.name,
         startsAt: new Date(at(3, '09:00')),
         timeZone: TZ,
-        link: expect.stringMatching(new RegExp(`/${ids.slugP}/appointments$`)),
+        // Client Portal Review 3 R02: the confirmation opens that appointment.
+        link: expect.stringMatching(
+          new RegExp(`/${ids.slugP}/appointments\\?action=view&id=${mine.id}$`),
+        ),
       },
     });
   });
