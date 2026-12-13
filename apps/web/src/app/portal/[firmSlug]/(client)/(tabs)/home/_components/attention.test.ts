@@ -12,6 +12,7 @@ import {
   attentionFilter,
   attentionItems,
   attentionStatus,
+  dayIn,
   daysUntil,
   localToday,
 } from './attention';
@@ -250,5 +251,37 @@ describe('View Items (Client Portal Review 3 R01)', () => {
         TODAY,
       ),
     ).toEqual([]);
+  });
+});
+
+// Client Portal Review 3 R16: an appointment's date is its date where the client sees it.
+describe("appointment dates in the client's time zone", () => {
+  // 9:30 PM in New York on Dec 14 is already Dec 15 in UTC.
+  const evening = '2026-12-15T02:30:00.000Z';
+
+  it('takes the date in the given zone, not UTC', () => {
+    expect(dayIn(evening, 'America/New_York')).toBe('2026-12-14');
+    expect(dayIn(evening, 'Asia/Dhaka')).toBe('2026-12-15');
+  });
+
+  it("dates an appointment to confirm on the client's day", () => {
+    const items = attentionItems(
+      {
+        ...empty,
+        timeZone: 'America/New_York',
+        appointments: [
+          {
+            id: id(7),
+            status: 'SCHEDULED',
+            needsConfirmation: true,
+            startsAt: evening,
+            staffName: 'Sam Staff (fake)',
+            type: { name: 'Consultation' },
+          } as unknown as MyAppointment,
+        ],
+      },
+      TODAY,
+    );
+    expect(items.map((i) => i.dueOn)).toEqual(['2026-12-14']);
   });
 });

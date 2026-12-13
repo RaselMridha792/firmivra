@@ -4,7 +4,9 @@ import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { useMessagesAllowed } from '../../../_components/my-contact';
 import { usePortalTabs } from '../../../_components/portal-tabs';
-import { attentionItems, localToday } from './attention';
+import { usePortal } from '../../../../layout';
+import { usePortalTimezone } from '../../../appointments/_components/shared';
+import { attentionItems, todayIn } from './attention';
 
 /**
  * Everything the client has to act on, from the portal's own lists (Home's Needs Your Attention
@@ -17,7 +19,11 @@ export function useAttention(slug: string) {
   const documentsOn = tabOn('documents');
   const intakeOn = tabOn('intake');
   const messagesOn = useMessagesAllowed(slug);
-  const today = localToday();
+  // Client Portal Review 3 R16: today and each appointment's date in the zone the client sees
+  // appointments in (their choice on Appointments, else this device's), the same on every page.
+  const portal = usePortal();
+  const { clientTimezone } = usePortalTimezone(slug, portal.timezone || undefined);
+  const today = todayIn(clientTimezone);
 
   const invoices = useApiQuery(['portal-home', slug, 'invoices'], () =>
     invoicesOn ? api.myInvoices(slug).list() : Promise.resolve(null),
@@ -53,6 +59,7 @@ export function useAttention(slug: string) {
       appointments: appointments.data ?? [],
       threads: threads.data?.items ?? [],
       confirmations: confirmations.data ?? [],
+      timeZone: clientTimezone,
     },
     today,
   );
