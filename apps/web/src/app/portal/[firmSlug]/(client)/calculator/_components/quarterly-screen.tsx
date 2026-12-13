@@ -13,6 +13,13 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { BackToCalculators } from './back-to-calculators';
+import {
+  type SpouseItemizes,
+  spouseItemizes,
+  spouseUnsure,
+  UNSURE_SPOUSE_NOTE,
+} from './mfs-spouse';
+import { SpouseItemizesQuestion } from './spouse-question';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -49,7 +56,7 @@ interface Form {
   deductionType: 'STANDARD' | 'ITEMIZED';
   itemizedDeductions: string;
   /** Client Portal Review 3 R14: Yes, No or Unsure; '' until answered. */
-  mfsSpouseItemizes: '' | 'YES' | 'NO' | 'UNSURE';
+  mfsSpouseItemizes: SpouseItemizes;
   withholding: string;
   priorOn: boolean;
   priorTotalTax: string;
@@ -84,7 +91,7 @@ const inputFor = (form: Form) => ({
   deductionType: form.deductionType,
   itemizedDeductions: amount(form.itemizedDeductions),
   // Unsure is estimated as "does not itemize", with a notice saying what changes if they do.
-  mfsSpouseItemizes: form.filingStatus === 'MARRIED_SEPARATE' && form.mfsSpouseItemizes === 'YES',
+  mfsSpouseItemizes: spouseItemizes(form.filingStatus, form.mfsSpouseItemizes),
   withholding: amount(form.withholding),
   ...(form.priorOn
     ? {
@@ -163,8 +170,7 @@ function Calculator({
   // R14: a result for inputs that are no longer valid is stale, so it is not shown as current.
   const stale = live === null;
   const shown = live ?? result;
-  const unsureSpouse =
-    form.filingStatus === 'MARRIED_SEPARATE' && form.mfsSpouseItemizes === 'UNSURE';
+  const unsureSpouse = spouseUnsure(form.filingStatus, form.mfsSpouseItemizes);
 
   const money = (key: keyof Form, label: string, hint?: string) => (
     <div>
@@ -221,27 +227,10 @@ function Calculator({
             ? money('itemizedDeductions', 'Estimated Itemized Deductions')
             : null}
           {form.filingStatus === 'MARRIED_SEPARATE' ? (
-            <fieldset className="flex flex-row flex-wrap gap-x-6">
-              <legend className="text-sm font-medium text-text">
-                Will your spouse itemize deductions?
-              </legend>
-              {(
-                [
-                  ['YES', 'Yes'],
-                  ['NO', 'No'],
-                  ['UNSURE', 'Unsure'],
-                ] as const
-              ).map(([value, label]) => (
-                <Radio
-                  key={value}
-                  name="mfs-spouse"
-                  label={label}
-                  className="[&>input]:accent-navigation"
-                  checked={form.mfsSpouseItemizes === value}
-                  onChange={() => set('mfsSpouseItemizes', value)}
-                />
-              ))}
-            </fieldset>
+            <SpouseItemizesQuestion
+              value={form.mfsSpouseItemizes}
+              onChange={(next) => set('mfsSpouseItemizes', next)}
+            />
           ) : null}
           {money('withholding', `Expected ${CURRENT_TAX_YEAR} Federal Withholding`)}
           <Checkbox
@@ -299,34 +288,44 @@ function Calculator({
           ) : null}
           {unsureSpouse ? (
             <p role="status" className="mb-3 text-sm text-text">
-              This estimate assumes your spouse does not itemize. If your spouse itemizes, your
-              standard deduction is $0 and your estimated tax would be higher.
+              {UNSURE_SPOUSE_NOTE}
             </p>
           ) : null}
-          {shown.notices.map((n) => (
-            <p key={n} role="status" className="mb-3 text-sm text-text">
-              {NOTICES[n]}
-            </p>
-          ))}
-          <dl className="flex flex-col gap-2">
-            {(
-              [
-                ['Suggested Estimated Payment (each of 4 installments)', shown.suggestedPayment],
-                ['Safe-Harbor Estimated Payment (each of 4 installments)', shown.safeHarborPayment],
-              ] as const
-            ).map(([label, value]) => (
-              <div key={label} className="flex justify-between gap-4 text-sm">
-                <dt className="text-text">{label}</dt>
-                <dd className="font-semibold text-heading">{formatCents(value)}</dd>
-              </div>
-            ))}
-          </dl>
-          <p className="mt-4 text-xs text-muted">
-            Each amount above is one installment. The four installments for {CURRENT_TAX_YEAR} are
-            due April 15, {CURRENT_TAX_YEAR}; June 15, {CURRENT_TAX_YEAR}; September 15,{' '}
-            {CURRENT_TAX_YEAR}; and January 15, {CURRENT_TAX_YEAR + 1}. Your projected{' '}
-            {CURRENT_TAX_YEAR} tax for the whole year is {formatCents(shown.projectedTotalTax)}.
-          </p>
+          {/* R14: while an amount is invalid, no figures: they would belong to older inputs. */}
+          {stale ? null : (
+            <>
+              {shown.notices.map((n) => (
+                <p key={n} role="status" className="mb-3 text-sm text-text">
+                  {NOTICES[n]}
+                </p>
+              ))}
+              <dl className="flex flex-col gap-2">
+                {(
+                  [
+                    [
+                      'Suggested Estimated Payment (each of 4 installments)',
+                      shown.suggestedPayment,
+                    ],
+                    [
+                      'Safe-Harbor Estimated Payment (each of 4 installments)',
+                      shown.safeHarborPayment,
+                    ],
+                  ] as const
+                ).map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-4 text-sm">
+                    <dt className="text-text">{label}</dt>
+                    <dd className="font-semibold text-heading">{formatCents(value)}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="mt-4 text-xs text-muted">
+                Each amount above is one installment. The four installments for {CURRENT_TAX_YEAR}{' '}
+                are due April 15, {CURRENT_TAX_YEAR}; June 15, {CURRENT_TAX_YEAR}; September 15,{' '}
+                {CURRENT_TAX_YEAR}; and January 15, {CURRENT_TAX_YEAR + 1}. Your projected{' '}
+                {CURRENT_TAX_YEAR} tax for the whole year is {formatCents(shown.projectedTotalTax)}.
+              </p>
+            </>
+          )}
           <Link
             href={publicPage ? `/${slug}/begin` : `/${slug}/appointments`}
             className="mt-4 inline-block text-link underline"
