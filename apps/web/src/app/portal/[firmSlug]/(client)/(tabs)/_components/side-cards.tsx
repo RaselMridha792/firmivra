@@ -95,8 +95,9 @@ function HelpButtons({
   if (!messages && !booking) return null;
   return (
     <div className="flex flex-col gap-2">
+      {/* Client Portal Review 3 R02: Send a Message opens a new message, not the list. */}
       {messages ? (
-        <ButtonLink href={`/${slug}/messages`} className="cursor-pointer">
+        <ButtonLink href={`/${slug}/messages?compose=1`} className="cursor-pointer">
           Send a Message
         </ButtonLink>
       ) : null}

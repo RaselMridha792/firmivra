@@ -11,7 +11,7 @@ import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
 import { fromLabel, when } from './message-parts';
 import { NewMessageDialog, ThreadDialog } from './thread-dialogs';
-import { usePagedRows, useListParams } from '../../../_components/list-state';
+import { usePagedRows, useListParams, useScrollRestore } from '../../../_components/list-state';
 import { useMessagesAllowed } from '../../../_components/my-contact';
 import styles from './messages-screen.module.css';
 
@@ -65,8 +65,20 @@ export function MessagesScreen() {
           : undefined,
     [askPackage, packageName, support, supportPage, supportRef],
   );
-  const opened = Boolean(askPackage) || support;
-  const [openId, setOpenId] = useState<string | null>(() => searchParams.get('thread'));
+  // Client Portal Review 3 R02: Send a Message (`?compose=1`) opens a new, empty message.
+  const compose = searchParams.get('compose') === '1';
+  const opened = Boolean(askPackage) || support || compose;
+  const [composing, setComposing] = useState(() => opened);
+  const urlThread = searchParams.get('thread');
+  const [openId, setOpenId] = useState<string | null>(urlThread);
+  // A notice or Home item clicked while Messages is already open changes only the address: open
+  // that conversation (and the composer) then too, not only on the first load.
+  const [seen, setSeen] = useState({ thread: urlThread, opened });
+  if (seen.thread !== urlThread || seen.opened !== opened) {
+    setSeen({ thread: urlThread, opened });
+    if (urlThread) setOpenId(urlThread);
+    if (opened) setComposing(true);
+  }
   const closeThread = () => {
     setOpenId(null);
     if (searchParams.has('thread')) list$.set({ thread: null });
@@ -76,7 +88,6 @@ export function MessagesScreen() {
     setSearch('');
     list$.set({ show: null, q: null, page: null });
   };
-  const [composing, setComposing] = useState(() => opened);
   const closeCompose = () => {
     setComposing(false);
     if (opened) router.replace(`/${slug}/messages`);
@@ -86,6 +97,7 @@ export function MessagesScreen() {
   const list = useApiQuery(['my-messages', slug, 'list', filter, term], () =>
     api.myMessages(slug).list({ filter, search: term || undefined, limit: 100 }),
   );
+  useScrollRestore(list.isSuccess);
   const filters: [Filter, string][] = [
     ['all', 'All Messages'],
     ['from-firm', `Messages from ${business.name}`],
