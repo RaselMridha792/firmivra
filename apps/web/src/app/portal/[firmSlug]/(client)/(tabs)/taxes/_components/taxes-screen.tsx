@@ -12,6 +12,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { useParams } from 'next/navigation';
+import { useEffect, useRef } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
@@ -80,6 +81,27 @@ export function TaxesScreen() {
     api.myTaxReturns(slug).list(query),
   );
   useScrollRestore(list.isSuccess);
+  // Client Portal Review 3 R09: `?return=<id>` (from a notice) opens the list on that return:
+  // its year chosen, the row marked and scrolled to. A return no longer listed says so.
+  const focusId = list$.get('return');
+  const focused = (all.data ?? []).find((r) => r.id === focusId) ?? null;
+  const focusGone = Boolean(focusId) && all.isSuccess && focused === null;
+  const yearSetRef = useRef(false);
+  useEffect(() => {
+    if (!focused || yearSetRef.current) return;
+    yearSetRef.current = true;
+    if (year !== String(focused.taxYear)) {
+      list$.set({ year: String(focused.taxYear), kind: null, page: null });
+    }
+  }, [focused, year, list$]);
+  const scrolledRef = useRef(false);
+  useEffect(() => {
+    if (!focused || scrolledRef.current || !list.isSuccess) return;
+    const row = document.getElementById(`return-${focused.id}`);
+    if (!row) return;
+    scrolledRef.current = true;
+    row.scrollIntoView({ block: 'center' });
+  });
   const years = [...new Set((all.data ?? []).map((r) => r.taxYear))];
   const download = useApiMutation(async (id: string) => {
     const link = await api.myDocuments(slug).download(id);
@@ -89,7 +111,12 @@ export function TaxesScreen() {
     {
       id: 'year',
       label: 'Tax Year',
-      cell: (r) => (r.quarter ? `${r.taxYear} Q${r.quarter}` : r.taxYear),
+      cell: (r) => (
+        <span id={`return-${r.id}`} className="flex flex-wrap items-center gap-2">
+          {r.quarter ? `${r.taxYear} Q${r.quarter}` : r.taxYear}
+          {r.id === focusId ? <Badge tone="info">This return</Badge> : null}
+        </span>
+      ),
     },
     {
       id: 'type',
@@ -161,6 +188,11 @@ export function TaxesScreen() {
             />
           </div>
         </div>
+        {focusGone ? (
+          <p role="status" className="text-sm text-text">
+            That return isn&apos;t in your list any more. Here are all your returns.
+          </p>
+        ) : null}
         {download.isError ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(download.error, DOCUMENT_ERRORS)}
@@ -189,7 +221,7 @@ export function TaxesScreen() {
           <Button
             variant="secondary"
             className="justify-self-start border-firm-primary text-firm-text hover:bg-folder-surface"
-            onClick={() => list$.set({ year: null, kind: null, page: null })}
+            onClick={() => list$.set({ year: null, kind: null, page: null, return: null })}
           >
             Clear filters
           </Button>

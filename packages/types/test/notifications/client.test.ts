@@ -278,7 +278,8 @@ describe('notification links', () => {
     expect(notificationLink(target('document_request'), portal)).toBe(
       `/lvp/documents?request=${id}`,
     );
-    expect(notificationLink(target('tax_return'), portal)).toBe('/lvp/taxes');
+    // Client Portal Review 3 R09: a return opens Tax Returns on that return.
+    expect(notificationLink(target('tax_return'), portal)).toBe(`/lvp/taxes?return=${id}`);
     expect(notificationLink(target('client_note_reminder'), portal)).toBe('/lvp/messages');
     expect(notificationLink(target('user'), portal)).toBe('/lvp/profile');
     // CP-3d: an announcement's notice opens the portal's Announcements; never the firm site.
