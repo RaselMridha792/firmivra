@@ -2,7 +2,7 @@
 
 import { Badge, Card } from '@firmivra/ui';
 import { Megaphone } from 'lucide-react';
-import { useParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { useEffect, useRef } from 'react';
 import { api } from '../../../../../../lib/api';
 import { PageState } from '../../../../../../components/page-state';
@@ -13,6 +13,17 @@ import { PortalPageHeader } from '../../_components/portal-page-header';
 export function AnnouncementsScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
   const query = useAnnouncements(slug);
+  // Client Portal Review 3 R05: an announcement's notice (`?announcement=<id>`) opens on it: marked
+  // and scrolled to, once. One no longer live is simply not in the list.
+  const focusId = useSearchParams().get('announcement');
+  const scrolledRef = useRef(false);
+  useEffect(() => {
+    if (!focusId || scrolledRef.current || !query.data) return;
+    const card = document.getElementById('announcement-' + focusId);
+    if (!card) return;
+    scrolledRef.current = true;
+    card.scrollIntoView({ block: 'center' });
+  }, [focusId, query.data]);
   // C26: shown here in full, each one counts as opened in its Results, once per visit.
   const counted = useRef(new Set<string>());
   useEffect(() => {
@@ -37,7 +48,11 @@ export function AnnouncementsScreen() {
           <ul className="grid gap-4">
             {data.items.map((announcement) => (
               <li key={announcement.id}>
-                <Card>
+                <Card
+                  id={'announcement-' + announcement.id}
+                  aria-current={announcement.id === focusId ? 'true' : undefined}
+                  className={announcement.id === focusId ? 'ring-2 ring-action' : undefined}
+                >
                   <div className="flex items-center gap-2">
                     <Megaphone aria-hidden className="size-6 shrink-0 text-purple" />
                     <Badge tone="purple">Announcement</Badge>
