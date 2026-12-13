@@ -70,6 +70,28 @@ function urgency(item: AttentionItem, today: string): number {
   return 2;
 }
 
+/** Client Portal Review 3 R01: where a pending item stands, for View Items' filter. */
+export type AttentionStatus = 'overdue' | 'due-soon' | 'open';
+
+/** View Items' filter, All first (the default). */
+export const ATTENTION_FILTERS: readonly (readonly ['all' | AttentionStatus, string])[] = [
+  ['all', 'All'],
+  ['overdue', 'Overdue'],
+  ['due-soon', 'Due within a day'],
+  ['open', 'Not due yet'],
+];
+
+/** Overdue, due within a day, or not due yet (a later due date, or none). */
+export function attentionStatus(item: AttentionItem, today: string): AttentionStatus {
+  const u = urgency(item, today);
+  return u === 0 ? 'overdue' : u === 1 ? 'due-soon' : 'open';
+}
+
+/** The filter in the address (`?status=`), or All for anything else. */
+export function attentionFilter(value: string | null | undefined): 'all' | AttentionStatus {
+  return ATTENTION_FILTERS.find(([id]) => id === value)?.[0] ?? 'all';
+}
+
 /**
  * Every open thing the client has to act on, most urgent first: unpaid invoices, documents the
  * firm asked for (a request packet opens itself), intake forms to fill in or correct,
