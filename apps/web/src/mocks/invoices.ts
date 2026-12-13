@@ -1681,6 +1681,15 @@ export function createMyInvoicesMock(
       const day = today();
       return toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
     },
+    // R10: as the API, a link to the invoice's PDF; one not shown to this client is 404.
+    pdf: async (id) => {
+      await mockDelay();
+      const r = findMine(parseInput(InvoiceId, id), today());
+      return {
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock invoice ${r.number}`)}`,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+    },
     pay: async (id, body = {}) => {
       await mockDelay();
       const day = today();
