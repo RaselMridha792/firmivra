@@ -24,10 +24,19 @@ function ViewLink({ row }: { row: FirmDocument }) {
 }
 
 const columns: Column<FirmDocument>[] = [
+  // Client Portal Review 3 R06: the service (engagement) each file belongs to, under its name
+  // (a column of its own would push the table wider than a tablet).
   {
     id: 'name',
-    label: 'Name',
-    cell: (row) => <ViewLink row={row} />,
+    label: 'Name / Service',
+    cell: (row) => (
+      <span className="grid min-w-0 gap-0.5">
+        <ViewLink row={row} />
+        <span className="text-xs text-muted wrap-anywhere" data-testid="document-service">
+          {row.service.title}
+        </span>
+      </span>
+    ),
   },
   {
     id: 'category',
@@ -127,6 +136,10 @@ export function DocumentList({
               <ViewLink row={row} />
             </h2>
             <dl className="grid min-w-0 grid-cols-2 gap-3 text-sm">
+              <div className="col-span-2 min-w-0">
+                <dt className="text-muted">Service</dt>
+                <dd className="text-text wrap-anywhere">{row.service.title}</dd>
+              </div>
               <div className="min-w-0">
                 <dt className="text-muted">Category</dt>
                 <dd className="text-text wrap-anywhere">{row.category?.name ?? 'Uncategorized'}</dd>
