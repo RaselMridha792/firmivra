@@ -265,7 +265,15 @@ describe('notification links', () => {
     );
     expect(notificationLink(target('advisory_plan'), portal)).toBeNull();
     expect(notificationLink(target('project_deadline'), portal)).toBeNull();
-    expect(notificationLink(target('document'), portal)).toBe('/lvp/documents');
+    // Client Portal Review 3 R08: a shared file opens that exact file in the firm's files.
+    expect(notificationLink(target('document'), portal)).toBe(
+      `/lvp/documents?source=firm&doc=${id}`,
+    );
+    // Client Portal Review 3 R02: an invoice and an appointment open that record.
+    expect(notificationLink(target('invoice'), portal)).toBe(`/lvp/invoices/${id}`);
+    expect(notificationLink(target('appointment'), portal)).toBe(
+      `/lvp/appointments?action=view&id=${id}`,
+    );
     expect(notificationLink(target('tax_return'), portal)).toBe('/lvp/taxes');
     expect(notificationLink(target('client_note_reminder'), portal)).toBe('/lvp/messages');
     expect(notificationLink(target('user'), portal)).toBe('/lvp/profile');
