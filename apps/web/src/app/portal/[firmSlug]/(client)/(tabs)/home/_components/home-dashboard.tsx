@@ -1,7 +1,7 @@
 'use client';
 
 import type { MyIntakeListItem } from '@firmivra/types';
-import { Badge, type BadgeTone, Card } from '@firmivra/ui';
+import { Badge, Card } from '@firmivra/ui';
 import {
   ArrowRight,
   BellRing,
@@ -14,25 +14,17 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { api } from '../../../../../../../lib/api';
-import { useApiQuery } from '../../../../../../../lib/query';
 import { useAppointmentsAllowed, useMessagesAllowed } from '../../../_components/my-contact';
 import { usePortalTabs } from '../../../_components/portal-tabs';
 import { ContactSupportButton } from '../../../_components/help-dialog';
 import { PayPeriodConfirmation } from '../../business/_components/pay-period-confirmation';
-import { attentionItems, type AttentionItem, daysUntil, localToday } from './attention';
+import { AttentionRow } from './attention-row';
+import { useAttention } from './use-attention';
 
 const money = (cents: number, currency: string) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.toUpperCase() }).format(
     cents / 100,
   );
-
-const dayLabel = (date: string) =>
-  new Date(date.length === 10 ? `${date}T12:00:00` : date).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
 
 const dateTime = new Intl.DateTimeFormat('en-US', {
   weekday: 'short',
@@ -90,16 +82,6 @@ function Failed() {
   return <p className="text-muted">This couldn&apos;t be loaded. Please reload the page.</p>;
 }
 
-/** When an item is due, in words, with the badge tone (red overdue, amber within a day). */
-function dueBadge(item: AttentionItem, today: string): { text: string; tone: BadgeTone } | null {
-  if (!item.dueOn) return null;
-  const days = daysUntil(item.dueOn, today);
-  if (item.overdue || days < 0) return { text: 'Overdue', tone: 'danger' };
-  if (days === 0) return { text: 'Due today', tone: 'warning' };
-  if (days === 1) return { text: 'Due tomorrow', tone: 'warning' };
-  return { text: `Due ${dayLabel(item.dueOn)}`, tone: 'neutral' };
-}
-
 /** At most this many items show; the rest are counted. */
 const ATTENTION_SHOWN = 6;
 
@@ -116,52 +98,17 @@ export function HomeDashboard({ slug }: { slug: string }) {
   const intakeOn = tabOn('intake');
   const messagesOn = useMessagesAllowed(slug);
   const bookingOn = useAppointmentsAllowed(slug);
-  const today = localToday();
-
-  const invoices = useApiQuery(['portal-home', slug, 'invoices'], () =>
-    invoicesOn ? api.myInvoices(slug).list() : Promise.resolve(null),
-  );
-  const requests = useApiQuery(['portal-home', slug, 'requests'], () =>
-    documentsOn ? api.myDocuments(slug).requests() : Promise.resolve([]),
-  );
-  const packets = useApiQuery(['portal-home', slug, 'packets'], () =>
-    documentsOn ? api.myDocuments(slug).packets() : Promise.resolve([]),
-  );
-  const intakes = useApiQuery(['portal-home', slug, 'intakes'], () =>
-    intakeOn ? api.myIntakes(slug).list() : Promise.resolve([]),
-  );
-  const appointments = useApiQuery(['portal-home', slug, 'appointments'], () =>
-    api.myAppointments(slug).list({ when: 'upcoming' }),
-  );
-  const threads = useApiQuery(['portal-home', slug, 'messages'], () =>
-    messagesOn ? api.myMessages(slug).list() : Promise.resolve(null),
-  );
-  // Payroll Review 3 Flow-N3: the same list (and key) as the card below, so an answer updates both.
-  const confirmations = useApiQuery(['my-payroll-confirmations', slug], () =>
-    api.myPayrollConfirmations(slug).list(),
-  );
-
-  const attention = attentionItems(
-    {
-      slug,
-      invoices: invoices.data?.items ?? [],
-      requests: requests.data ?? [],
-      packets: packets.data ?? [],
-      intakes: intakes.data ?? [],
-      appointments: appointments.data ?? [],
-      threads: threads.data?.items ?? [],
-      confirmations: confirmations.data ?? [],
-    },
+  const {
     today,
-  );
-  const attentionLoading =
-    invoices.isPending ||
-    requests.isPending ||
-    packets.isPending ||
-    intakes.isPending ||
-    appointments.isPending ||
-    threads.isPending ||
-    confirmations.isPending;
+    items: attention,
+    loading: attentionLoading,
+    invoices,
+    requests,
+    packets,
+    intakes,
+    appointments,
+    threads,
+  } = useAttention(slug);
 
   const openInvoices = (invoices.data?.items ?? []).filter(
     (i) => i.status !== 'PAID' && i.status !== 'CANCELED' && i.balanceDueCents > 0,
@@ -201,33 +148,24 @@ export function HomeDashboard({ slug }: { slug: string }) {
           </p>
         ) : (
           <ul className="mt-3 grid gap-2">
-            {shown.map((item) => {
-              const badge = dueBadge(item, today);
-              return (
-                <li key={item.key}>
-                  <Link
-                    href={item.href}
-                    className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-control border border-folder-border p-3 hover:bg-folder-hover"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-semibold break-words text-heading">
-                        {item.title}
-                      </span>
-                      <span className="block text-sm break-words text-muted">{item.detail}</span>
-                    </span>
-                    {badge ? <Badge tone={badge.tone}>{badge.text}</Badge> : null}
-                    <span className="inline-flex items-center gap-1 text-sm font-semibold text-link">
-                      {item.action} <ArrowRight aria-hidden className="size-4" />
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
+            {shown.map((item) => (
+              <li key={item.key}>
+                <AttentionRow item={item} today={today} />
+              </li>
+            ))}
           </ul>
         )}
-        {more > 0 ? (
-          <p className="mt-2 text-sm text-muted">
-            And {more} more. Each card below opens the full list.
+        {/* Client Portal Review 3 R01: View Items opens every pending item, All first, with a
+            filter by where each stands. */}
+        {attention.length > 0 ? (
+          <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
+            {more > 0 ? <span>And {more} more.</span> : null}
+            <Link
+              href={`/${slug}/pending-items`}
+              className="inline-flex items-center gap-1 font-semibold text-link hover:underline"
+            >
+              View Items ({attention.length}) <ArrowRight aria-hidden className="size-4" />
+            </Link>
           </p>
         ) : null}
       </Card>
