@@ -332,15 +332,21 @@ function ImportantInfoCard() {
   );
 }
 
+// Client Portal Review 3 R02: each quick link opens the thing it names, not a list.
 const quickLinks = (slug: string): [LucideIcon, string, string, string][] => [
-  [CloudUpload, 'Upload Documents', 'Securely upload your tax documents.', `/${slug}/documents`],
+  [
+    CloudUpload,
+    'Upload Documents',
+    'Securely upload your tax documents.',
+    `/${slug}/documents?upload=1`,
+  ],
   [
     CalendarDays,
     'Schedule an Appointment',
     'Book a time with our team.',
     `/${slug}/appointments?book=new`,
   ],
-  [Mail, 'Send a Message', 'Get answers to your questions.', `/${slug}/messages`],
+  [Mail, 'Send a Message', 'Get answers to your questions.', `/${slug}/messages?compose=1`],
   [UserRound, 'Update My Profile', 'Keep your information current.', `/${slug}/profile`],
 ];
 

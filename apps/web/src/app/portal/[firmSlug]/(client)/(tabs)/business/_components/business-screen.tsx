@@ -46,7 +46,7 @@ export function BusinessScreen({
               </div>
               <div className="shrink-0">
                 <ButtonLink
-                  href={`/${slug}/documents`}
+                  href={`/${slug}/documents?upload=1`}
                   className="bg-firm-button! text-on-firm-button! hover:bg-firm-button-hover! focus-visible:outline-firm-primary"
                 >
                   <CloudUpload aria-hidden className="size-5" /> Upload Document
