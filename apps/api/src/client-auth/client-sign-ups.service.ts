@@ -40,6 +40,7 @@ import {
 } from './client-records.js';
 import {
   holdsBack,
+  matchedOn,
   priorOutcome,
   recordOperation,
   requestHash,
@@ -337,7 +338,8 @@ export class ClientSignUpsService {
       { candidates: candidates.length },
     );
     const open = candidates.filter(holdsBack);
-    // Not a Match is for phone matches only: an email match never (one email, one client).
+    // Not a Match is for phone and (R04) business contact matches: an email match on the record
+    // never (one email, one client).
     const resolvable =
       open.length > 0 && !open.some((c) => c.byEmail) && open.every((c) => c.resolution === 'OPEN');
     return ClientSignUpDetail.parse({
@@ -366,7 +368,7 @@ export class ClientSignUpsService {
             clientNumber: c.clientNumber,
             displayName: c.displayName,
           }),
-          matchedOn: [...(c.byEmail ? ['email'] : []), ...(c.byPhone ? ['phone'] : [])],
+          matchedOn: matchedOn(c),
           resolution: c.resolution,
           hasPortalLogin: login,
           checks: checks && {
@@ -1251,7 +1253,7 @@ export class ClientSignUpsService {
         businessId: actor.businessId,
         clientAccountId,
         candidateClientId: c.clientId,
-        matchedOn: [...(c.byEmail ? ['email'] : []), ...(c.byPhone ? ['phone'] : [])],
+        matchedOn: matchedOn(c),
         ...reviewed,
       },
       update: reviewed,
