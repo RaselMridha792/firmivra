@@ -99,8 +99,24 @@ const select = {
   updatedAt: true,
   service: { select: { id: true, name: true, kind: true, stages: true } },
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
+  // Payroll Review 3 F13: the recurring invoices that bill this service (see billingScheduleOf).
+  recurringInvoices: {
+    where: { status: { in: ['ACTIVE', 'PAUSED'] } },
+    select: { id: true, status: true, nextSendOn: true },
+    orderBy: [{ nextSendOn: 'asc' }, { id: 'asc' }],
+    take: 20,
+  },
 } satisfies Prisma.EngagementSelect;
 type Row = Prisma.EngagementGetPayload<{ select: typeof select }>;
+
+/** Payroll Review 3 F13: the recurring invoice that bills the service, an active one first. */
+function billingScheduleOf(row: Pick<Row, 'recurringInvoices'>): Engagement['billingSchedule'] {
+  const r =
+    row.recurringInvoices.find((x) => x.status === 'ACTIVE') ??
+    row.recurringInvoices.find((x) => x.status === 'PAUSED');
+  if (!r) return null;
+  return { id: r.id, status: r.status as 'ACTIVE' | 'PAUSED', nextSendOn: day(r.nextSendOn) };
+}
 
 function toEngagement(row: Row): Engagement {
   return {
@@ -119,6 +135,7 @@ function toEngagement(row: Row): Engagement {
     nextBillingOn: day(row.nextBillingOn),
     stopFutureBilling: row.stopFutureBilling,
     billingStopsOn: day(row.billingStopsOn),
+    billingSchedule: billingScheduleOf(row),
     pausedAt: row.pausedAt?.toISOString() ?? null,
     pausedReason: row.pausedReason,
     pausedBy: row.pausedBy ? { userId: row.pausedBy.userId, name: row.pausedBy.user.name } : null,
@@ -505,13 +522,18 @@ export class EngagementsService {
     let stopsOn: string | null = null;
     const row = await this.inFirm(businessId, async (tx) => {
       const current = await this.engagement(tx, businessId, actor, id, true, true);
-      if (current.billingInterval === 'ONE_TIME') {
+      // F13: a service billed by a recurring invoice is billed again and again too.
+      const schedule = billingScheduleOf(current);
+      if (current.billingInterval === 'ONE_TIME' && !schedule) {
         throw conflict('NOT_RECURRING', 'A one-time service has no future billing');
       }
       if (body.stop && current.status !== 'ACTIVE' && current.status !== 'PENDING') {
         throw invalidStatus('Only an active or pending service is billed');
       }
-      stopsOn = body.stop ? (body.stopsOn ?? day(current.nextBillingOn)) : null;
+      // The default stop day: the next billing date, else its recurring invoice's next invoice.
+      stopsOn = body.stop
+        ? (body.stopsOn ?? day(current.nextBillingOn) ?? schedule?.nextSendOn ?? null)
+        : null;
       if (body.stop && !stopsOn) {
         throw conflict('NO_BILLING_DATE', 'Choose the date billing stops');
       }
