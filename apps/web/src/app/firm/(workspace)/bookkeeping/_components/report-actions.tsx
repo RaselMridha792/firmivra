@@ -7,6 +7,7 @@ import {
   CheckCircle,
   DotsThreeVertical,
   PaperPlaneTilt,
+  PencilSimple,
   Play,
   UploadSimple,
 } from '@phosphor-icons/react';
@@ -15,6 +16,7 @@ import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { type Notice, useAct } from './use-act';
 import { ReportFiguresDialog } from './report-figures-dialog';
+import { ReportDraftDialog, canOpenDraft } from './report-draft-dialog';
 import { BK_KEY, dayText, quiet } from './bookkeeping-shared';
 
 /**
@@ -223,9 +225,14 @@ export function ReportMenu({
   canManage?: boolean;
 }) {
   const act = useAct(onNotice);
-  const [dialog, setDialog] = useState<'back' | 'deliver' | 'figures'>();
+  const [dialog, setDialog] = useState<'back' | 'deliver' | 'figures' | 'draft'>();
+  const draft = canOpenDraft(row);
   // BK-RPT: every report shows its figures and versions.
   const items: ActionMenuItem[] = [
+    // Review 3 (Open Draft): an in-progress P&L opens as a draft to change before review.
+    ...(draft
+      ? [{ label: 'Open Draft', icon: PencilSimple, onSelect: () => setDialog('draft') }]
+      : []),
     { label: 'Figures & Versions', onSelect: () => setDialog('figures') },
   ];
   if (row.status === 'NOT_STARTED')
@@ -261,6 +268,15 @@ export function ReportMenu({
           Delivered {dayText(row.deliveredAt.slice(0, 10))}
         </span>
       ) : null}
+      {draft ? (
+        <button
+          type="button"
+          className="mr-2 inline-flex min-h-8 items-center gap-1 rounded-control border border-action bg-surface px-3 text-xs font-medium text-action hover:bg-accent-soft"
+          onClick={() => setDialog('draft')}
+        >
+          <PencilSimple aria-hidden weight="fill" className="size-3.5" /> Open Draft
+        </button>
+      ) : null}
       <ActionMenu
         label={`Actions for ${row.name}`}
         trigger={<DotsThreeVertical aria-hidden weight="bold" className="size-5" />}
@@ -279,6 +295,9 @@ export function ReportMenu({
             ))
           }
         />
+      ) : null}
+      {dialog === 'draft' ? (
+        <ReportDraftDialog row={row} onClose={() => setDialog(undefined)} onNotice={onNotice} />
       ) : null}
       {dialog === 'figures' ? (
         <ReportFiguresDialog row={row} onClose={() => setDialog(undefined)} />
