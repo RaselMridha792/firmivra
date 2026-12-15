@@ -13,7 +13,8 @@ import { day, money } from '../../invoices/_components/invoice-parts';
 /**
  * Each tax year's status as the firm set it (the firm's own status names), with its note.
  * Client Portal Review 3 R09: a year with a return but no firm status shows its returns' status,
- * so the card never says "no status" beside a return that is In Progress.
+ * so the card never says "no status" beside a return that is In Progress. A year the firm set a
+ * status for also shows its returns' own status, so the two never seem to disagree unexplained.
  */
 export function TaxYearStatus({
   slug,
@@ -47,12 +48,25 @@ export function TaxYearStatus({
                 ),
               ],
             }));
+          const returnsOf = (year: number) => [
+            ...new Set(
+              returns
+                .filter((r) => r.taxYear === year)
+                .map((r) => returnStatus?.(r.status) ?? r.status),
+            ),
+          ];
           const rows = [
-            ...items.map((y) => ({ taxYear: y.taxYear, status: y.status, note: y.clientNote })),
+            ...items.map((y) => ({
+              taxYear: y.taxYear,
+              status: y.status,
+              note: y.clientNote,
+              returns: returnsOf(y.taxYear),
+            })),
             ...fromReturns.map((y) => ({
               taxYear: y.taxYear,
               status: y.statuses.join(', '),
               note: 'From your tax returns below.',
+              returns: [] as string[],
             })),
           ].sort((a, b) => b.taxYear - a.taxYear);
           if (rows.length === 0)
@@ -70,6 +84,11 @@ export function TaxYearStatus({
                     <Badge tone="info">{y.status}</Badge>
                   </span>
                   {y.note ? <span className="text-sm text-text">{y.note}</span> : null}
+                  {y.returns.length > 0 ? (
+                    <span className="text-sm text-text" data-testid="year-return-status">
+                      Your {y.taxYear} return status: {y.returns.join(', ')}
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>

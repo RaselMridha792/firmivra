@@ -100,6 +100,8 @@ export function notificationLink(target: unknown, where: NotificationSite): stri
     if (kind === 'document') return `/${slug.data}/documents?source=firm&doc=${id}`;
     // A document request opens that request's upload (a packet's id opens its packet's page).
     if (kind === 'document_request') return `/${slug.data}/documents?request=${id}`;
+    // Client Portal Review 3 R09: a return opens Tax Returns on that return (it has no page).
+    if (kind === 'tax_return') return `/${slug.data}/taxes?return=${id}`;
     const page = PORTAL[kind];
     return page ? `/${slug.data}${page}` : null;
   }
