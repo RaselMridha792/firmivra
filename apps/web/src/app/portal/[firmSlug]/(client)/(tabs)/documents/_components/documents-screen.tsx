@@ -68,7 +68,22 @@ export function DocumentsScreen() {
   const onFocused = useCallback((waiting: boolean) => setRequestGone(!waiting), []);
   const onRequestUpload = useCallback(
     (r: MyDocumentRequest) =>
-      setUploading({ preset: { serviceId: r.service.id, requestId: r.id } }),
+      setUploading({
+        preset: {
+          serviceId: r.service.id,
+          requestId: r.id,
+          // Client Portal Review 3 R07: Replace file on a request the firm hasn't reviewed.
+          ...(r.status === 'SUBMITTED'
+            ? {
+                replacing: {
+                  title: r.title,
+                  serviceTitle: r.service.title,
+                  taxYear: r.taxYear ?? null,
+                },
+              }
+            : {}),
+        },
+      }),
     [],
   );
   const closeUpload = () => {
