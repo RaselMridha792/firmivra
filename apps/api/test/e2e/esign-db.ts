@@ -223,7 +223,11 @@ export async function readyDraft(
     clientId: f.ids.client,
     engagementId: f.ids.engagement,
   });
-  const id = (created.body as { id: string }).id;
+  const createdBody = created.body as { id?: string };
+  if (!createdBody?.id) {
+    throw new Error(`create request: ${created.status} ${JSON.stringify(created.body)}`);
+  }
+  const id = createdBody.id;
   const doc = opts.upload
     ? await uploaded(w, f, sender, id)
     : await w.call('post', `${base}/${id}/documents/from-vault`, sender, {
@@ -251,9 +255,11 @@ export async function readyDraft(
         : []),
     ],
   });
-  const signer = (
-    recipients.body as { recipients: { id: string; kind: string }[] }
-  ).recipients.find((r) => r.kind === 'SIGNER')!.id;
+  const detail = recipients.body as { recipients?: { id: string; kind: string }[] };
+  if (!Array.isArray(detail?.recipients)) {
+    throw new Error(`put recipients: ${recipients.status} ${JSON.stringify(recipients.body)}`);
+  }
+  const signer = detail.recipients.find((r) => r.kind === 'SIGNER')!.id;
   const box = { x: 0.1, y: 0.1, w: 0.3, h: 0.05 };
   const fields = await w.call('put', `${base}/${id}/fields`, sender, {
     fields: [
