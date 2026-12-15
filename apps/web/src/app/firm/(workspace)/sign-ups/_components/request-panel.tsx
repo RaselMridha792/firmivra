@@ -18,7 +18,14 @@ import { ACCOUNT_TYPES, formatPhone } from '../../clients/_components/client-par
 import { ApproveDialog } from './approve-dialog';
 import { DeclineDialog } from './decline-dialog';
 import { ChecksDialog, KeepPendingDialog, NotAMatchDialog, ResolveDialog } from './resolve-dialogs';
-import { dayText, EVENT_TEXT, momentText, SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
+import {
+  dayText,
+  EVENT_TEXT,
+  matchedOnText,
+  momentText,
+  SIGN_UP_ERRORS,
+  SIGN_UPS,
+} from './sign-up-parts';
 
 export type Notice = { ok: boolean; text: string; clientId?: string };
 
@@ -242,8 +249,6 @@ function MatchReview({
   } | null>(null);
   const [notMatch, setNotMatch] = useState(false);
   const [keeping, setKeeping] = useState(false);
-  const on = (fields: string[]) =>
-    fields.map((f) => (f === 'email' ? 'email' : 'phone number')).join(' and ');
   // A record resolved as not a match no longer holds the request back (an email match always does).
   const open = request.candidates.filter(
     (c) => c.resolution !== 'NOT_A_MATCH' || c.matchedOn.includes('email'),
@@ -282,7 +287,7 @@ function MatchReview({
                     </span>
                   </OriginLink>
                   <span className="text-xs text-muted">
-                    {c.clientNumber} · {c.displayName} · same {on(c.matchedOn)}
+                    {c.clientNumber} · {c.displayName} · same {matchedOnText(c.matchedOn)}
                     {c.hasPortalLogin ? ' · has a portal login' : ''}
                     {c.resolution === 'NOT_A_MATCH' ? ' · marked not a match' : ''}
                   </span>
