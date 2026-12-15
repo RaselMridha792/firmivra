@@ -30,6 +30,11 @@ export interface AttentionSources {
   threads: readonly MyMessageThread[];
   /** Payroll Review 3 Flow-N3: the pay periods the firm asked this client to confirm. */
   confirmations?: readonly MyPayrollConfirmation[];
+  /**
+   * Client Portal Review 3 R16: the time zone the client sees appointments in (as on Appointments).
+   * An appointment's date is its date there, not in UTC, which is the next day late in a US evening.
+   */
+  timeZone?: string;
 }
 
 /** Today's date where the person is (toISOString would give tomorrow late in the US evening). */
@@ -38,6 +43,16 @@ export function localToday(now = new Date()): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+/** The date (YYYY-MM-DD) of a moment in a time zone; the device's own when none is given. */
+export function dayIn(iso: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat('en-CA', timeZone ? { timeZone } : {}).format(new Date(iso));
+}
+
+/** Today's date (YYYY-MM-DD) in a time zone; the device's own when none is given. */
+export function todayIn(timeZone?: string, now = new Date()): string {
+  return dayIn(now.toISOString(), timeZone);
 }
 
 /** Whole days from `today` to `date` (both YYYY-MM-DD); negative once it has passed. */
@@ -189,7 +204,7 @@ export function attentionItems(sources: AttentionSources, today: string): Attent
       detail: `With ${a.staffName}`,
       href: `/${slug}/appointments?action=view&id=${a.id}`,
       action: 'View',
-      dueOn: a.startsAt.slice(0, 10),
+      dueOn: dayIn(a.startsAt, sources.timeZone),
       overdue: false,
     });
   }

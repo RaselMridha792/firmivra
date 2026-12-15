@@ -38,7 +38,7 @@ import { usePortal } from '../../../layout';
  * ("Mon, Dec 7 · 11 AM Eastern firm / 10 PM Dhaka client"), not a bare time in the browser's zone
  * under a header that shows the firm's.
  */
-function NextWhen({ slug, startsAt }: { slug: string; startsAt: string }) {
+export function NextWhen({ slug, startsAt }: { slug: string; startsAt: string }) {
   const portal = usePortal();
   const firmTimezone = portal.timezone || 'America/New_York';
   const { clientTimezone } = usePortalTimezone(slug, firmTimezone);
