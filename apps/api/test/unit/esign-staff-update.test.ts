@@ -19,7 +19,7 @@ const request: EsignRequestRecord = {
   emailMessage: null,
   routing: 'SEQUENTIAL',
   expiryDays: 30,
-  reminders: { enabled: false, firstAfterDays: 3, everyDays: 3, max: 2 },
+  reminders: { firstAfterDays: 3, everyDays: 3, max: 2 },
   expiryWarningDays: 3,
   createdAt: new Date('2026-12-01T10:00:00Z'),
   lastActivityAt: new Date('2026-12-01T10:00:00Z'),
