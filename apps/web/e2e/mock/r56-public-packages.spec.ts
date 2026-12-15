@@ -119,11 +119,29 @@ test('C13: the package inquiry waits for the portal session check before showing
   await page.goto(portal(`/lvp/packages/${PACKAGE}`));
   await expect(page.getByRole('button', { name: /Checking your portal session/ })).toBeDisabled();
   await expect(page.getByRole('link', { name: 'Ask About This Package' })).toHaveCount(0);
+  await expect(page.getByTestId('package-link-sign-up')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Ask About This Package' })).toHaveAttribute(
     'href',
     new RegExp(`^/lvp/messages\\?askPackage=${PACKAGE}`),
     { timeout: 30_000 },
   );
+  // The mock client is signed in and already has a portal: no "Create an account" line.
+  await expect(page.getByTestId('package-link-sign-up')).toHaveCount(0);
+});
+
+test('C13: a visitor who is not signed in is asked to sign in or create an account', async ({
+  page,
+}) => {
+  // The session check answers with no client (a failed check counts as not signed in).
+  await page.addInitScript(() => sessionStorage.setItem('fv-mock-fail', 'portalAuth.me'));
+  await servePackages(page);
+  await page.goto(portal(`/lvp/packages/${PACKAGE}`));
+  await expect(page.getByRole('link', { name: 'Ask About This Package' })).toHaveAttribute(
+    'href',
+    new RegExp(`^/lvp/sign-in\\?next=`),
+    { timeout: 60_000 },
+  );
+  await expect(page.getByTestId('package-link-sign-up')).toContainText('Create an account');
 });
 
 test('SP-1: a package not shown online, or no package, is refused with the firm’s contact', async ({

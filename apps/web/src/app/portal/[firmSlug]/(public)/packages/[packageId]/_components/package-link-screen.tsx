@@ -160,7 +160,11 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
       ) : (
         <ButtonLink href={askHref}>Ask About This Package</ButtonLink>
       )}
-      {signUpOpen && (!details.bookingTypeId || details.packagePriceCents === null) ? (
+      {/* Only for a visitor who is not signed in: a signed-in client already has a portal. */}
+      {signUpOpen &&
+      !client.isPending &&
+      !client.data &&
+      (!details.bookingTypeId || details.packagePriceCents === null) ? (
         <p data-testid="package-link-sign-up" className="text-center text-text">
           New to {business.name}?{' '}
           <Link className="text-link underline" href={`/${slug}/sign-up`}>
