@@ -5,11 +5,12 @@ export type MenuState = 'active' | 'related' | undefined;
 
 /**
  * "My Client Portal" tab pages that have no menu line of their own (docs/mockups/client-portal):
- * Business Documents & Resources, Tax Returns and the business resource pages under /resources.
+ * Business Documents & Resources, Tax Returns, the business resource pages under /resources, and
+ * Pending Items (R01: Home's View Items).
  * Client Portal Review 3 R01: Home is only softly lit on them, as their way back, and is not
  * marked as the current page; it is fully lit on Home alone.
  */
-const HOME_PAGES = ['business', 'taxes', 'resources'];
+const HOME_PAGES = ['business', 'taxes', 'resources', 'pending-items'];
 
 /** Pages that belong to another line: a document request's packet is part of My Documents. */
 const PART_OF: Record<string, string> = { requests: 'documents' };
