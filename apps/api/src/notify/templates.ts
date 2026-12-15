@@ -474,6 +474,35 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     };
   },
 
+  // Client Portal Review 3 R15: the code for a new sign-in email, to that new address.
+  'client.email-change-code': (d, b) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `Your ${firm} verification code`,
+      blocks: [
+        text(`Use this code to confirm your new sign-in email for the ${firm} client portal:`),
+        { kind: 'code', code: code(d) },
+        small(
+          'The code expires in a few minutes. Never share it. If you did not ask to change your email, you can ignore this email.',
+        ),
+      ],
+    };
+  },
+
+  // R15: to the old address once the change is done. The new address is masked.
+  'client.email-changed': (d, b) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `Your ${firm} sign-in email was changed`,
+      blocks: [
+        text(`Your sign-in email was changed to ${d.maskedEmail}.`),
+        text(`If this wasn't you, contact ${firm}.`),
+      ],
+    };
+  },
+
   // No reason, even if the firm wrote one (Rasel, q18).
   'client.signup-declined': (d, b) => {
     const firm = b.name;
@@ -554,6 +583,17 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
         `Thank you for applying to Firmivra for ${required(d, 'legalName')}. We are not able to approve the application.`,
       ),
       quote('Reason', requiredText(d, 'reason')),
+    ],
+  }),
+
+  // Client Portal Review 3 R08: no file name or content, only where to open it.
+  'document.shared': (d, b, o) => ({
+    channel: 'email',
+    subject: `${b.name} shared a file with you`,
+    blocks: [
+      hello(d),
+      text(`${b.name} shared a file with you in your client portal. Sign in to see it.`),
+      button('Open the file', link(d, 'link', o)),
     ],
   }),
 

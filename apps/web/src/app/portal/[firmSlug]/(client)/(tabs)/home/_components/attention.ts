@@ -30,6 +30,11 @@ export interface AttentionSources {
   threads: readonly MyMessageThread[];
   /** Payroll Review 3 Flow-N3: the pay periods the firm asked this client to confirm. */
   confirmations?: readonly MyPayrollConfirmation[];
+  /**
+   * Client Portal Review 3 R16: the time zone the client sees appointments in (as on Appointments).
+   * An appointment's date is its date there, not in UTC, which is the next day late in a US evening.
+   */
+  timeZone?: string;
 }
 
 /** Today's date where the person is (toISOString would give tomorrow late in the US evening). */
@@ -38,6 +43,16 @@ export function localToday(now = new Date()): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+/** The date (YYYY-MM-DD) of a moment in a time zone; the device's own when none is given. */
+export function dayIn(iso: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat('en-CA', timeZone ? { timeZone } : {}).format(new Date(iso));
+}
+
+/** Today's date (YYYY-MM-DD) in a time zone; the device's own when none is given. */
+export function todayIn(timeZone?: string, now = new Date()): string {
+  return dayIn(now.toISOString(), timeZone);
 }
 
 /** Whole days from `today` to `date` (both YYYY-MM-DD); negative once it has passed. */
@@ -68,6 +83,28 @@ function urgency(item: AttentionItem, today: string): number {
   if (days < 0) return 0;
   if (days <= 1) return 1;
   return 2;
+}
+
+/** Client Portal Review 3 R01: where a pending item stands, for View Items' filter. */
+export type AttentionStatus = 'overdue' | 'due-soon' | 'open';
+
+/** View Items' filter, All first (the default). */
+export const ATTENTION_FILTERS: readonly (readonly ['all' | AttentionStatus, string])[] = [
+  ['all', 'All'],
+  ['overdue', 'Overdue'],
+  ['due-soon', 'Due within a day'],
+  ['open', 'Not due yet'],
+];
+
+/** Overdue, due within a day, or not due yet (a later due date, or none). */
+export function attentionStatus(item: AttentionItem, today: string): AttentionStatus {
+  const u = urgency(item, today);
+  return u === 0 ? 'overdue' : u === 1 ? 'due-soon' : 'open';
+}
+
+/** The filter in the address (`?status=`), or All for anything else. */
+export function attentionFilter(value: string | null | undefined): 'all' | AttentionStatus {
+  return ATTENTION_FILTERS.find(([id]) => id === value)?.[0] ?? 'all';
 }
 
 /**
@@ -133,7 +170,8 @@ export function attentionItems(sources: AttentionSources, today: string): Attent
         r.status === 'REJECTED'
           ? 'Your firm asked for a new file'
           : 'Document requested by your firm',
-      href: `/${slug}/documents`,
+      // Client Portal Review 3 R02: opens this request's upload, not the Documents page.
+      href: `/${slug}/documents?request=${r.id}`,
       action: 'Upload',
       dueOn: r.dueOn,
       overdue: false,
@@ -166,7 +204,7 @@ export function attentionItems(sources: AttentionSources, today: string): Attent
       detail: `With ${a.staffName}`,
       href: `/${slug}/appointments?action=view&id=${a.id}`,
       action: 'View',
-      dueOn: a.startsAt.slice(0, 10),
+      dueOn: dayIn(a.startsAt, sources.timeZone),
       overdue: false,
     });
   }
@@ -177,7 +215,8 @@ export function attentionItems(sources: AttentionSources, today: string): Attent
       key: `thread:${t.id}`,
       title: t.subject,
       detail: `${t.unreadCount} unread ${t.unreadCount === 1 ? 'message' : 'messages'}`,
-      href: `/${slug}/messages`,
+      // Client Portal Review 3 R02: opens this conversation, not the list.
+      href: `/${slug}/messages?thread=${t.id}`,
       action: 'Read',
       dueOn: null,
       overdue: false,

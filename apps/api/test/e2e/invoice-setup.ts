@@ -20,6 +20,7 @@ import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
+import { INVOICE_LOGO_READER } from '../../src/payments/invoices/invoice-logo.js';
 import {
   STRIPE_GATEWAY,
   STRIPE_WEBHOOK_SECRET,
@@ -207,9 +208,13 @@ export async function startInvoiceApp(tag: string, stripe?: StripeGateway | null
     DATABASE_URL_APP: fx.appUrl,
   });
   const files = new MemoryReportFiles();
+  // R10: the stored logo files the invoice PDF reads, by key (a key not here is a file gone).
+  const logos = new Map<string, Uint8Array>();
   const builder = Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
     .overrideProvider(REPORT_FILES)
-    .useValue(files);
+    .useValue(files)
+    .overrideProvider(INVOICE_LOGO_READER)
+    .useValue((key: string) => Promise.resolve(logos.get(key) ?? null));
   if (stripe !== undefined) {
     builder.overrideProvider(STRIPE_GATEWAY).useValue(stripe);
     builder.overrideProvider(STRIPE_WEBHOOK_SECRET).useValue(TEST_WEBHOOK_SECRET);
@@ -319,6 +324,7 @@ export async function startInvoiceApp(tag: string, stripe?: StripeGateway | null
     inScope,
     draft,
     files,
+    logos,
     tokenFor,
     appUrl: fx.appUrl,
   };

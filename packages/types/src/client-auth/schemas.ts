@@ -481,7 +481,8 @@ export type SignUpChecks = z.infer<typeof SignUpChecks>;
 
 /** One of the firm's records a waiting request may belong to, and what may be done with it. */
 export const SignUpCandidate = SignUpClientRef.extend({
-  matchedOn: z.array(z.enum(['email', 'phone'])),
+  /** Client Portal Review 3 R04: contact_* is a Business client's contact person (responsible party). */
+  matchedOn: z.array(z.enum(['email', 'phone', 'contact_email', 'contact_phone'])),
   /** NOT_A_MATCH once a member resolved it; it then no longer holds the request back. */
   resolution: SignupCandidateResolution,
   /** The record already has a primary portal login: Restore Access instead of a link. */

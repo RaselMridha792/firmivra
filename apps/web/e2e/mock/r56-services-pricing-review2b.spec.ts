@@ -28,13 +28,35 @@ test('R9/R13: Check a Code answers in plain words; Promotions says codes are not
   await dialog.getByLabel('Service').selectOption({ label: 'Bookkeeping Services' });
   await dialog.getByTestId('check-code-run').click();
   await expect(dialog.getByTestId('check-code-answer')).toHaveText(
-    'No promotion uses this code. Check the spelling.',
+    'No promotion uses this code. Check the spelling or ask the firm for a current code.',
   );
+  await expect(dialog.getByLabel('Promo code')).toHaveValue('NOPE-0000');
+  await expect(dialog.getByLabel('Service')).toHaveValue(/.+/);
 
   await dialog.getByLabel('Promo code').fill('EARLY10');
   await dialog.getByTestId('check-code-run').click();
   await expect(dialog.getByTestId('check-code-answer')).not.toBeEmpty();
 });
+
+for (const slow of ['servicesPricing.package@slow', 'appointmentTypes.list@slow']) {
+  test(`R8/R11: readiness and the client preview wait while ${slow.split('@')[0]} loads`, async ({
+    page,
+  }) => {
+    await page.addInitScript((key) => sessionStorage.setItem('fv-mock-fail', key), slow);
+    await page.goto(app(`${firstPackage}/edit`));
+    await expect(page.getByTestId('package-readiness-loading')).toBeVisible();
+    await expect(page.getByTestId('package-preview-loading')).toBeVisible();
+    await expect(page.getByTestId('package-readiness')).toHaveCount(0);
+    // No blank name or price, no Ask/Book button and no Preview as Client while it loads.
+    await expect(page.getByTestId('package-client-preview')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Preview as Client' })).toHaveCount(0);
+    await expect(page.getByTestId('package-preview-loading')).toBeHidden({ timeout: 30_000 });
+    await expect(page.getByTestId('package-client-preview')).toContainText(
+      'Small Business Tax Bundle',
+    );
+    await expect(page.getByTestId('package-readiness')).toBeVisible();
+  });
+}
 
 test('R8/R11: Edit Package shows what it needs to publish and what clients see now', async ({
   page,

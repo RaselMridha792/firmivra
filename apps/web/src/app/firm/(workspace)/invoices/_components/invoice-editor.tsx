@@ -48,6 +48,7 @@ import {
   canEditInvoice,
 } from './inv-shared';
 import { InvoiceAttachments } from './invoice-attachments';
+import { PreviewLogo } from './invoice-preview';
 import { InvoiceServicePlan, type PlanLine } from './invoice-service-plan';
 import { RecurringCard, recurringBody, recurringDraftOf, upcomingDays } from './recurring-card';
 
@@ -1030,6 +1031,8 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
         onClose={() => setPreviewing(false)}
       >
         <div data-testid="invoice-preview" className="flex flex-col gap-3 text-sm text-text">
+          {/* Client Portal Review 3 R10: the firm's logo heads the invoice, as on the client's copy. */}
+          <PreviewLogo />
           <div className="flex flex-wrap justify-between gap-2">
             <p>
               <span className="block text-xs text-muted">Bill to</span>

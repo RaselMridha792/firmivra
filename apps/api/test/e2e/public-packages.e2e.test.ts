@@ -9,6 +9,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { z } from 'zod';
 import { createPrismaClient, runInScope, type TxClient } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { PublicLink, PublicPackage } from '@firmivra/types';
@@ -222,6 +223,31 @@ describe('a package’s public page (SP-1)', () => {
       await publicGet(firms.p.slug, randomUUID()),
     ])
       expect([res.status, codeOf(res)]).toEqual([404, 'NOT_FOUND']);
+  });
+});
+
+describe('the firm’s live packages for Request a New Service (Client Portal Review 3 R12)', () => {
+  const list = (slug: string) =>
+    request(app.getHttpServer()).get(`/api/v1/portal/${slug}/packages`);
+
+  it('lists only LIVE packages, by name, with details and never internal notes', async () => {
+    const res = await list(firms.p.slug);
+    const rows = ok(res, z.array(PublicPackage));
+    expect(rows.map((r) => r.id)).toEqual([ids.live, ids.noAddOns]);
+    expect(rows.every((r) => r.state === 'LIVE' && r.details !== null)).toBe(true);
+    expect(rows[0]!.details?.included).toEqual([
+      { name: `Personal return ${run}` },
+      { name: `Tax planning ${run}` },
+    ]);
+    const raw = JSON.stringify(res.body);
+    expect(raw).not.toContain(SECRET);
+    expect(raw).not.toContain('internalNotes');
+  });
+
+  it('is empty for a firm with no live package, and 404 for an unknown slug', async () => {
+    expect(ok(await list(firms.q.slug), z.array(PublicPackage))).toEqual([]);
+    const res = await list(`nobody-${run}`);
+    expect([res.status, codeOf(res)]).toEqual([404, 'NOT_FOUND']);
   });
 });
 

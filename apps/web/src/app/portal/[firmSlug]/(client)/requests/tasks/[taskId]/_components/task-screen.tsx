@@ -22,7 +22,7 @@ export function TaskScreen() {
   const task = useApiQuery(['my-tasks', slug, taskId], () => api.myTasks(slug).get(taskId));
   // Client Portal Review 3 R07: the tab opens on the click, so the browser does not block it.
   const download = useApiMutation((id: string) =>
-    openLinkInNewTab(() => api.myDocuments(slug).download(id)),
+    openLinkInNewTab(() => api.myDocuments(slug).view(id)),
   );
   const [problem, setProblem] = useState<string | null>(null);
   const t = task.data;

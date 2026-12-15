@@ -18,7 +18,20 @@ import { taxYearConstants } from './tax-years/index.js';
 // so): credits, qualified business income and Schedule 1-A deductions, capital gains and
 // dividends, other taxes. The "income varies" path is a separate engine.
 
-/** What the person enters, in dollars (the screen sends a blank as 0). */
+/**
+ * Last year's AGI can be below zero (a loss year): Client Portal Review 3 R14. Same limits and
+ * 2 decimals as CalculatorMoney, on both sides of zero.
+ */
+const SignedCalculatorMoney = z
+  .number()
+  .min(-100_000_000, 'Enter at least -$100,000,000')
+  .max(100_000_000, 'Enter at most $100,000,000')
+  .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-4, 'Use at most 2 decimals');
+
+/**
+ * What the person enters, in dollars (the screen sends a blank income line as 0; a blank prior-year
+ * total tax or AGI is refused by the screen, never sent as 0).
+ */
 export const QuarterlySteadyInput = z.strictObject({
   filingStatus: FilingStatus,
   /** Expected W-2 wages for the year. */
@@ -38,7 +51,7 @@ export const QuarterlySteadyInput = z.strictObject({
   priorYear: z
     .strictObject({
       totalTax: CalculatorMoney,
-      agi: CalculatorMoney,
+      agi: SignedCalculatorMoney,
       coveredTwelveMonths: z.boolean(),
     })
     .optional(),
@@ -125,7 +138,8 @@ export function estimateQuarterlySteady(
   if (prior?.coveredTwelveMonths) {
     const line =
       status === 'MARRIED_SEPARATE' ? e.highIncomeAgiMarriedSeparateCents : e.highIncomeAgiCents;
-    const bps = toCents(prior.agi) > line ? e.priorYearHighIncomeBps : e.priorYearBps;
+    // A signed AGI: compared in cents without the non-negative money helper.
+    const bps = Math.round(prior.agi * 100) > line ? e.priorYearHighIncomeBps : e.priorYearBps;
     priorYearAmount = roundDollar(share(toCents(prior.totalTax), bps));
   }
   const required = priorYearAmount === null ? b : Math.min(b, priorYearAmount);

@@ -103,13 +103,18 @@ export class MyDocumentsController {
     return this.documents.get(callerOf(auth, tenant), id);
   }
 
+  /**
+   * The file's short-lived link. `?view=1` (Client Portal Review 3 R07, View): a PDF or an image
+   * opens in the browser tab instead of downloading; any other type still downloads.
+   */
   @Get('documents/:id/download')
   download(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', docPipe) id: string,
+    @Query('view') view?: string,
   ): Promise<DownloadLink> {
-    return this.documents.download(callerOf(auth, tenant), id);
+    return this.documents.download(callerOf(auth, tenant), id, view === '1');
   }
 
   @Post('documents/uploads')

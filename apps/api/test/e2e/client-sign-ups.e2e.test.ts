@@ -69,7 +69,10 @@ const signUps = {} as Record<
   | 'restoreB'
   | 'notMatchB'
   | 'emailB'
-  | 'keepB',
+  | 'keepB'
+  | 'contactEmail'
+  | 'contactPhone'
+  | 'contactAuto',
   SignUp
 >;
 const records = {} as Record<
@@ -83,7 +86,9 @@ const records = {} as Record<
   | 'linkB'
   | 'restoreB'
   | 'notMatchB'
-  | 'emailB',
+  | 'emailB'
+  | 'business'
+  | 'businessAuto',
   string
 >;
 /** When true, the client notices fail (a mail outage). */
@@ -1196,5 +1201,101 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
       note: 'Waiting for the client to call back',
       actorName: expect.any(String),
     });
+  });
+});
+
+describe("R04: a business client's contact person signs up (Client Portal Review 3)", () => {
+  const contactEmail = `r3-q-contact-${tag}@example.com`;
+  const detail = async (s: SignUp) =>
+    (await as(staff.ownerX, 'get', `/${s.accountId}`)).body as ClientSignUpDetail;
+  /**
+   * A Business client: the business's own email and phone on the record, the person who runs it
+   * on the profile (the responsible party), as the Clients module keeps them.
+   */
+  const business = async (key: 'business' | 'businessAuto', email: string, phone: string) => {
+    await record(key, firmX, `r3-q-${key.toLowerCase()}-${tag}@example.com`, '(770) 555-0199');
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.clientProfile.create({
+        data: {
+          businessId: firmX.id,
+          clientId: records[key],
+          responsiblePartyName: 'Fake Contact',
+          responsiblePartyEmail: email,
+          responsiblePartyPhone: phone,
+        },
+      }),
+    );
+  };
+
+  beforeAll(async () => {
+    // Sign-up minute 42 has the phone +17705550142: the contact's. Minute 44 matches nothing.
+    await business('business', contactEmail, '+17705550142');
+    await signUp('contactEmail', firmX, 44, { email: contactEmail });
+    await signUp('contactPhone', firmX, 42);
+  });
+
+  it("the contact person's email or phone is a possible match: approving a new client is refused", async () => {
+    for (const s of [signUps.contactEmail, signUps.contactPhone]) {
+      const res = await approve(s);
+      expect([res.status, codeOf(res)]).toEqual([409, 'POTENTIAL_MATCH']);
+      expect(await account(s)).toMatchObject({ status: 'PENDING_APPROVAL', clientId: null });
+    }
+    expect((await detail(signUps.contactEmail)).candidates).toEqual([
+      expect.objectContaining({ clientId: records.business, matchedOn: ['contact_email'] }),
+    ]);
+    expect((await detail(signUps.contactPhone)).candidates).toEqual([
+      expect.objectContaining({ clientId: records.business, matchedOn: ['contact_phone'] }),
+    ]);
+  });
+
+  it('the firm may say it is not this person: it is someone else at the business', async () => {
+    const d = await detail(signUps.contactEmail);
+    expect(d.allowedActions).toContain('NOT_A_MATCH');
+    const resolved = await as(
+      staff.ownerX,
+      'post',
+      `/${signUps.contactEmail.accountId}/not-a-match`,
+      {
+        ...(await write(signUps.contactEmail)),
+        reason: 'A different person at the business',
+      },
+    );
+    expect(resolved.status).toBe(200);
+    const approved = await approve(signUps.contactEmail);
+    expect(approved.status).toBe(200);
+    expect(approved.body.clientId).not.toBe(records.business);
+  });
+
+  it('Automatic Approval never makes a second client for the contact person', async () => {
+    const db = app.get<Database>(DATABASE);
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.businessSettings.upsert({
+        where: { businessId: firmX.id },
+        create: { businessId: firmX.id, clientSignupMode: 'AUTOMATIC' },
+        update: { clientSignupMode: 'AUTOMATIC' },
+      }),
+    );
+    try {
+      // Another business, its contact's phone that of the sign-up at minute 43:
+      // +17705550143.
+      await business('businessAuto', `r3-q-contact-auto-${tag}@example.com`, '+17705550143');
+      await signUp('contactAuto', firmX, 43);
+      const decided = await db.withScope({ kind: 'business', businessId: firmX.id }, (tx) =>
+        approveAutomatically(tx, firmX.id, signUps.contactAuto.accountId),
+      );
+      expect(decided).toEqual({ approved: false });
+      expect(await account(signUps.contactAuto)).toMatchObject({
+        status: 'PENDING_APPROVAL',
+        clientId: null,
+        matchStatus: 'POTENTIAL_MATCH',
+      });
+    } finally {
+      await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+        tx.businessSettings.update({
+          where: { businessId: firmX.id },
+          data: { clientSignupMode: 'MANUAL' },
+        }),
+      );
+    }
   });
 });

@@ -26,6 +26,13 @@ export interface SignUpCandidate {
   displayName: string;
   byEmail: boolean;
   byPhone: boolean;
+  /**
+   * Client Portal Review 3 R04: a Business client's contact person (the profile's responsible
+   * party) has this email or phone. The person may be someone else at the business, so the firm
+   * may resolve it as not a match, as a phone match.
+   */
+  byContactEmail: boolean;
+  byContactPhone: boolean;
   /** OPEN until a member resolves it (client_signup_match_candidates). */
   resolution: 'OPEN' | 'NOT_A_MATCH' | 'VERIFIED';
 }
@@ -36,33 +43,49 @@ export interface SignUpCandidate {
  */
 export const holdsBack = (c: SignUpCandidate) => c.byEmail || c.resolution !== 'NOT_A_MATCH';
 
+/** What a candidate matched on, as the firm's queue and the match record name it. */
+export const matchedOn = (c: SignUpCandidate) => [
+  ...(c.byEmail ? ['email' as const] : []),
+  ...(c.byPhone ? ['phone' as const] : []),
+  ...(c.byContactEmail ? ['contact_email' as const] : []),
+  ...(c.byContactPhone ? ['contact_phone' as const] : []),
+];
+
 /** A phone's last 10 digits: "+1 (770) 555-0123" and "7705550123" are the same number. */
 const tenDigits = (column: Prisma.Sql) =>
   Prisma.sql`right(regexp_replace(coalesce(${column}, ''), '[^0-9]', '', 'g'), 10)`;
 
 /**
  * The firm's client records (archived ones too) that sign-ups may belong to: the same email (both
- * lower-cased) or the same phone's last 10 digits. A name alone never counts. One request whatever
- * its state (approve checks it after claiming it), or every waiting one. Runs in the firm's scope.
+ * lower-cased) or the same phone's last 10 digits, on the record or (R04) for a Business client's
+ * contact person. A name alone never counts. One request whatever its state (approve checks it
+ * after claiming it), or every waiting one. Runs in the firm's scope.
  */
 export function signUpCandidates(tx: TxClient, accountId?: string): Promise<SignUpCandidate[]> {
   const which = accountId
     ? Prisma.sql`a.id = ${accountId}::uuid`
     : Prisma.sql`a.status = 'PENDING_APPROVAL'`;
-  const phone = Prisma.sql`(length(${tenDigits(Prisma.sql`u.phone`)}) = 10
-    AND ${tenDigits(Prisma.sql`c.phone`)} = ${tenDigits(Prisma.sql`u.phone`)})`;
+  const samePhone = (
+    column: Prisma.Sql,
+  ) => Prisma.sql`(length(${tenDigits(Prisma.sql`u.phone`)}) = 10
+    AND ${tenDigits(column)} = ${tenDigits(Prisma.sql`u.phone`)})`;
+  const byEmail = Prisma.sql`coalesce(lower(c.email) = lower(a.email), false)`;
+  const byPhone = samePhone(Prisma.sql`c.phone`);
+  const byContactEmail = Prisma.sql`coalesce(lower(p.responsible_party_email) = lower(a.email), false)`;
+  const byContactPhone = samePhone(Prisma.sql`p.responsible_party_phone`);
   return tx.$queryRaw<SignUpCandidate[]>`
     SELECT a.id::text AS "accountId", c.id::text AS "clientId", c.client_number AS "clientNumber",
       c.display_name AS "displayName",
-      coalesce(lower(c.email) = lower(a.email), false) AS "byEmail", ${phone} AS "byPhone",
+      ${byEmail} AS "byEmail", ${byPhone} AS "byPhone",
+      ${byContactEmail} AS "byContactEmail", ${byContactPhone} AS "byContactPhone",
       coalesce(m.resolution::text, 'OPEN') AS resolution
     FROM client_accounts a
     JOIN users u ON u.id = a.user_id
     JOIN clients c ON c.business_id = a.business_id
-      AND (lower(c.email) = lower(a.email) OR ${phone})
+    LEFT JOIN client_profiles p ON p.business_id = c.business_id AND p.client_id = c.id
     LEFT JOIN client_signup_match_candidates m ON m.business_id = a.business_id
       AND m.client_account_id = a.id AND m.candidate_client_id = c.id
-    WHERE ${which}
+    WHERE ${which} AND (${byEmail} OR ${byPhone} OR ${byContactEmail} OR ${byContactPhone})
     ORDER BY a.id, c.client_number`;
 }
 

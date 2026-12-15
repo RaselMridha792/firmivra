@@ -54,7 +54,8 @@ const nextSteps: { icon: LucideIcon; title: string; action: string; path: string
     action: 'Upload Now',
     path: 'documents',
   },
-  { icon: ListChecks, title: 'Review Pending Items', action: 'View Items', path: 'notifications' },
+  // Client Portal Review 3 R01: View Items opens every pending item (All first, with a filter).
+  { icon: ListChecks, title: 'Review Pending Items', action: 'View Items', path: 'pending-items' },
   {
     icon: CreditCard,
     title: 'Pay Outstanding Invoice',
@@ -255,7 +256,7 @@ function IntakeOverview({ slug }: { slug: string }) {
           <h2 className="flex-1 font-display text-lg font-bold text-heading">Your Next Steps</h2>
           <Link
             className="inline-flex items-center text-sm text-firm-accent underline"
-            href={`/${slug}/notifications`}
+            href={`/${slug}/pending-items`}
           >
             View All <ArrowRight aria-hidden className="inline size-4" />
           </Link>

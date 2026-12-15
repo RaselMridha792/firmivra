@@ -18,7 +18,9 @@ import {
   type ClientService,
   type ClientServiceWorkspace,
   ExportClientsRequest,
+  RequestEmailChangeRequest,
   RequestNameChangeRequest,
+  VerifyEmailChangeRequest,
   SetClientTaxYearRequest,
   TaxYear,
   UpdateClientProfileRequest,
@@ -1136,6 +1138,8 @@ export function createMyProfileMock(
     additionalInfo: nameOnly ? null : c.profile.additionalInfo,
   });
   let nameChangePending = false;
+  // R15: the address a code went to, and its code (mock only: 000000, as locally).
+  let pendingEmail: string | null = null;
 
   return {
     get: async () => {
@@ -1165,6 +1169,28 @@ export function createMyProfileMock(
         throw fail(409, 'NAME_CHANGE_PENDING', 'Your name change request is already with the team');
       }
       nameChangePending = true;
+      return { ok: true };
+    },
+    requestEmailChange: async (body) => {
+      await pause();
+      const { email } = parseInput(RequestEmailChangeRequest, body);
+      if (email === me.email) throw fail(400, 'SAME_EMAIL', 'This is already your sign-in email.');
+      if (email === 'taken@example.test') throw fail(409, 'EMAIL_TAKEN', 'Email taken');
+      pendingEmail = email;
+      return { ok: true };
+    },
+    verifyEmailChange: async (body) => {
+      await pause();
+      const { email, code } = parseInput(VerifyEmailChangeRequest, body);
+      if (email !== pendingEmail || code !== '000000') {
+        throw fail(400, 'CODE_INVALID', 'That code is not right or has expired');
+      }
+      pendingEmail = null;
+      me = { ...me, email };
+      return structuredClone(me);
+    },
+    cancelPortal: async () => {
+      await pause();
       return { ok: true };
     },
     taxYears: async () => {

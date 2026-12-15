@@ -1,5 +1,13 @@
-import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'pdf-lib';
+import {
+  PDFDocument,
+  type PDFFont,
+  type PDFImage,
+  type PDFPage,
+  rgb,
+  StandardFonts,
+} from 'pdf-lib';
 import type { Invoice } from '@firmivra/types';
+import type { PdfLogo } from './invoice-logo.js';
 
 // IP-F09 (Octavia, Oct 27): an invoice as a PDF, the firm's Download PDF. What the client is
 // billed: the firm, the client, the number and dates, the lines and the amounts, and what is
@@ -75,7 +83,32 @@ export function pdfTotals(
   ];
 }
 
-export async function renderInvoicePdf(invoice: Invoice, firmName: string): Promise<Uint8Array> {
+/** The logo's box at the top left of the first page, in points. */
+const LOGO_BOX = { width: 160, height: 48 };
+
+/** The logo scaled to fit its box, never stretched; null when the file can't be drawn. */
+async function embedLogo(doc: PDFDocument, logo: PdfLogo | null | undefined) {
+  if (!logo) return null;
+  let image: PDFImage;
+  try {
+    image =
+      logo.type === 'image/png' ? await doc.embedPng(logo.bytes) : await doc.embedJpg(logo.bytes);
+  } catch {
+    return null; // a damaged file: the firm's name stands alone, as with no logo
+  }
+  const scale = Math.min(LOGO_BOX.width / image.width, LOGO_BOX.height / image.height);
+  return { image, width: image.width * scale, height: image.height * scale };
+}
+
+/**
+ * Client Portal Review 3 R10: the firm's logo heads the PDF, as on the client's invoice page, with
+ * the firm's name under it; with no logo (or one the PDF can't draw) the name stands alone.
+ */
+export async function renderInvoicePdf(
+  invoice: Invoice,
+  firmName: string,
+  logo?: PdfLogo | null,
+): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setTitle(winAnsi(`Invoice ${invoice.number}`));
   doc.setAuthor(winAnsi(firmName));
@@ -90,7 +123,25 @@ export async function renderInvoicePdf(invoice: Invoice, firmName: string): Prom
   const writeRight = (s: string, xEnd: number, size: number, font: PDFFont, color = INK) =>
     write(s, xEnd - font.widthOfTextAtSize(s, size), size, font, color);
 
-  write(fit(firmName, bold, 16, 300), PAGE.margin, 16, bold, NAVY);
+  const drawn = await embedLogo(doc, logo);
+  if (drawn) {
+    const top = y + 14;
+    page.drawImage(drawn.image, {
+      x: PAGE.margin,
+      y: top - drawn.height,
+      width: drawn.width,
+      height: drawn.height,
+    });
+    page.drawText(fit(firmName, regular, 10, 300), {
+      x: PAGE.margin,
+      y: top - drawn.height - 12,
+      size: 10,
+      font: regular,
+      color: GREY,
+    });
+  } else {
+    write(fit(firmName, bold, 16, 300), PAGE.margin, 16, bold, NAVY);
+  }
   writeRight('INVOICE', right, 22, bold, NAVY);
   y -= 26;
   writeRight(winAnsi(invoice.number), right, 11, bold);

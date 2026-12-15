@@ -6,12 +6,10 @@ const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const portal = (path: string) => `http://portal.localhost:${port}${path}`;
 
 const pages: [path: string, lit: string][] = [
-  ['/lvp/intake', 'Home'],
-  ['/lvp/business', 'Home'],
-  ['/lvp/documents', 'Home'],
-  ['/lvp/taxes', 'Home'],
-  ['/lvp/invoices', 'Home'],
-  ['/lvp/resources/external-links', 'Home'],
+  // Each of these has its own menu line (CP Review One); Home is lit on Home itself (below).
+  ['/lvp/intake', 'Intake Forms'],
+  ['/lvp/documents', 'My Documents'],
+  ['/lvp/invoices', 'Invoices & Payments'],
   ['/lvp/messages', 'Messages'],
   ['/lvp/appointments', 'Appointments'],
   ['/lvp/services', 'My Services'],
@@ -29,7 +27,23 @@ for (const [path, lit] of pages) {
   });
 }
 
-test('Home opens the Intake Form tab and stays lit there', async ({ page }) => {
+// Client Portal Review 3 R01: on the My Client Portal tab pages Home is softly lit as the way
+// back, and no line is marked as the current page.
+for (const path of ['/lvp/business', '/lvp/taxes', '/lvp/resources/external-links']) {
+  test(`${path} softly lights Home`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(portal(path));
+    const menu = page.getByRole('navigation', { name: 'Main' });
+    await expect(menu.getByRole('link', { name: 'Home' })).toHaveAttribute(
+      'data-menu-state',
+      'related',
+      { timeout: 60_000 },
+    );
+    await expect(menu.locator('[aria-current="page"]')).toHaveCount(0);
+  });
+}
+
+test('Home opens the Home tab and stays lit there', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(portal('/lvp/messages'));
   const menu = page.getByRole('navigation', { name: 'Main' });
@@ -38,8 +52,8 @@ test('Home opens the Intake Form tab and stays lit there', async ({ page }) => {
     'page',
   );
   await menu.getByRole('link', { name: 'Home' }).click();
-  // The dev server compiles the /home redirect on its first visit.
-  await expect(page).toHaveURL(/\/lvp\/intake$/, { timeout: 60_000 });
+  // The dev server compiles /home on its first visit.
+  await expect(page).toHaveURL(/\/lvp\/home$/, { timeout: 60_000 });
   await expect(menu.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
   await expect(menu.getByRole('link', { name: 'Intake Forms' })).not.toHaveAttribute(
     'aria-current',

@@ -202,8 +202,18 @@ export const isOpen = (status: DocumentRequestStatus) => OPEN_REQUEST.includes(s
 const PACKET_UPLOADABLE: readonly DocumentRequestStatus[] = ['REQUESTED', 'REJECTED', 'SUBMITTED'];
 
 /**
- * Whether a request takes an upload now. A request on its own: while open (REQUESTED or
- * REJECTED). An item of a request packet (R55, Frame 7): while the packet is OPEN and not past
+ * A request on its own takes a file while open, and also once SUBMITTED, as a replacement while
+ * the firm hasn't reviewed it (Client Portal Review 3 R07); every file is kept as its history.
+ */
+const STANDALONE_UPLOADABLE: readonly DocumentRequestStatus[] = [
+  'REQUESTED',
+  'REJECTED',
+  'SUBMITTED',
+];
+
+/**
+ * Whether a request takes an upload now. A request on its own: REQUESTED, REJECTED or SUBMITTED
+ * (a replacement before review, R07). An item of a request packet (R55, Frame 7): while the packet is OPEN and not past
  * its expiry, and the item is not accepted or answered "I don't have this"; a submitted,
  * completed or expired packet takes none. The packet is read FOR SHARE after the item (lock
  * order: the item, then the packet; Submit for Review locks the packet first and reads items
@@ -214,7 +224,7 @@ async function takesUpload(
   businessId: string,
   request: { status: DocumentRequestStatus; packet_id: string | null },
 ): Promise<boolean> {
-  if (!request.packet_id) return isOpen(request.status);
+  if (!request.packet_id) return STANDALONE_UPLOADABLE.includes(request.status);
   const [packet] = await tx.$queryRaw<{ status: string; expired: boolean }[]>`
     SELECT status::text AS status, (expires_at IS NOT NULL AND expires_at <= now()) AS expired
     FROM document_request_packets
@@ -244,6 +254,9 @@ export const documentSelect = {
   createdAt: true,
   engagement: { select: { id: true, title: true } },
   category: { select: { id: true, name: true } },
+  // Client Portal Review 3 R06: the portal's file details (its request and version).
+  versionNo: true,
+  request: { select: { id: true, title: true } },
 } satisfies Prisma.DocumentSelect;
 export type DocumentRow = Prisma.DocumentGetPayload<{ select: typeof documentSelect }>;
 
@@ -318,6 +331,8 @@ export function toMyDocument(row: DocumentRow, people: People): MyDocument {
     status: PORTAL_STATUS[row.scanStatus],
     uploadedBy: by?.byClient ? { name: by.name } : null,
     uploadedAt: row.createdAt.toISOString(),
+    version: row.versionNo,
+    request: row.request ? { id: row.request.id, title: row.request.title } : null,
   };
 }
 

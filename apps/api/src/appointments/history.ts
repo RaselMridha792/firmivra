@@ -13,6 +13,8 @@ export const AUDIT_ACTIONS = {
   CANCELLED: 'appointment.cancelled',
   COMPLETED: 'appointment.completed',
   NO_SHOW: 'appointment.no_show',
+  // Client Portal Review 3 R17: the acceptance is in the history the firm reads.
+  CONFIRMED: 'appointment.confirmed',
 } as const satisfies Record<AppointmentAction, string>;
 
 const ACTION_OF = new Map<string, AppointmentAction>(

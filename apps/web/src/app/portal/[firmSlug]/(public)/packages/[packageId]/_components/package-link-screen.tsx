@@ -1,7 +1,7 @@
 'use client';
 
 import type { PublicPackage, PublicPackageDetails } from '@firmivra/types';
-import { Skeleton } from '@firmivra/ui';
+import { Button, Skeleton } from '@firmivra/ui';
 import { CheckCircle2, LockKeyhole, MessageSquare, Package, XCircle } from 'lucide-react';
 import Link from 'next/link';
 import { api } from '../../../../../../../lib/api';
@@ -153,10 +153,18 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
         >
           Book This Package
         </ButtonLink>
+      ) : client.isPending ? (
+        <Button type="button" disabled aria-busy="true" className="w-full">
+          Checking your portal session…
+        </Button>
       ) : (
         <ButtonLink href={askHref}>Ask About This Package</ButtonLink>
       )}
-      {signUpOpen && (!details.bookingTypeId || details.packagePriceCents === null) ? (
+      {/* Only for a visitor who is not signed in: a signed-in client already has a portal. */}
+      {signUpOpen &&
+      !client.isPending &&
+      !client.data &&
+      (!details.bookingTypeId || details.packagePriceCents === null) ? (
         <p data-testid="package-link-sign-up" className="text-center text-text">
           New to {business.name}?{' '}
           <Link className="text-link underline" href={`/${slug}/sign-up`}>

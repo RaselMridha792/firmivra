@@ -1,4 +1,34 @@
-import type { ClientListItem } from '@firmivra/types';
+import {
+  type ClientListItem,
+  DOCUMENT_ERRORS,
+  UPLOAD_LIMITS,
+  uploadBatchProblem,
+  uploadContentTypeFor,
+} from '@firmivra/types';
+
+/**
+ * The files of one pick or drop that may be queued, and what to say about the rest: a batch that
+ * is too big refuses them all; a file of a refused type, empty or over the firm's limit is left out.
+ * The API checks the same again.
+ */
+export function checkPicked(
+  picked: readonly File[],
+  queued: readonly File[],
+  maxBytes: number,
+): { accepted: File[]; problem: string | null } {
+  const batch = uploadBatchProblem([...queued, ...picked]);
+  if (batch) return { accepted: [], problem: DOCUMENT_ERRORS[batch] };
+  const refused = picked.filter(
+    (f) => !uploadContentTypeFor(f.name, f.type) || f.size > maxBytes || !f.size,
+  );
+  const maxMb = Math.floor(maxBytes / (1024 * 1024));
+  return {
+    accepted: picked.filter((f) => !refused.includes(f)),
+    problem: refused.length
+      ? `${refused.map((f) => f.name).join(', ')}: use ${UPLOAD_LIMITS.typeNames} up to ${maxMb} MB.`
+      : null,
+  };
+}
 
 /** Frame 1's "Upload For": only a client has an upload route today (Lead and Firm: R56 Needs). */
 export type UploadFor = 'CLIENT' | 'LEAD' | 'FIRM';

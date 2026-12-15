@@ -7,7 +7,13 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
-import { zonedInputDateTime, zonedInputToIso, zonedWhen } from '../../../../../lib/firm-zone';
+import {
+  zonedDay,
+  zonedInputDateTime,
+  zonedInputToIso,
+  zonedTime,
+  zonedWhen,
+} from '../../../../../lib/firm-zone';
 import { CatalogFrame } from './catalog-frame';
 import { CheckCodeDialog } from './check-code-dialog';
 import { CATALOG_ERRORS, CATALOG_KEY, Quiet, money } from './catalog-shared';
@@ -35,11 +41,35 @@ const ELIGIBILITY = {
 const valueText = (p: Promotion) =>
   p.discountType === 'PERCENTAGE' ? `${p.value / 100}% off` : `${money(p.value)} off`;
 const range = (p: Promotion, timeZone: string) => {
-  if (p.startsAt || p.endsAt)
-    return `${p.startsAt ? zonedWhen(p.startsAt, timeZone) : 'Any time'} to ${p.endsAt ? zonedWhen(p.endsAt, timeZone) : 'no end'}`;
-  return p.startsOn || p.endsOn
-    ? `${p.startsOn ?? 'Any time'} to ${p.endsOn ?? 'no end'}`
-    : 'No dates';
+  if (p.startsAt || p.endsAt) {
+    const startDay = p.startsAt ? zonedDay(p.startsAt, timeZone) : null;
+    const endDay = p.endsAt ? zonedDay(p.endsAt, timeZone) : null;
+    const end = !p.endsAt
+      ? 'to no end'
+      : `to ${startDay && startDay === endDay ? zonedTime(p.endsAt, timeZone) : `${endDay}, ${zonedTime(p.endsAt, timeZone)}`}`;
+    return (
+      <span data-testid="promotion-valid-range" className="block min-w-[14rem]">
+        <span data-testid="promotion-valid-start" className="block whitespace-nowrap">
+          {p.startsAt ? `${startDay}, ${zonedTime(p.startsAt, timeZone)}` : 'Any time'}
+        </span>
+        <span data-testid="promotion-valid-end" className="block whitespace-nowrap">
+          {end}
+        </span>
+      </span>
+    );
+  }
+  if (p.startsOn || p.endsOn)
+    return (
+      <span data-testid="promotion-valid-range" className="block min-w-[14rem]">
+        <span data-testid="promotion-valid-start" className="block whitespace-nowrap">
+          {p.startsOn ?? 'Any time'}
+        </span>
+        <span data-testid="promotion-valid-end" className="block whitespace-nowrap">
+          to {p.endsOn ?? 'no end'}
+        </span>
+      </span>
+    );
+  return 'No dates';
 };
 
 /** /services-pricing/promotions: date-limited or code-based discounts and what they apply to. */
@@ -111,7 +141,7 @@ export function PromotionsScreen() {
                   <th className="px-4 py-3 font-semibold">Promotion</th>
                   <th className="px-4 py-3 font-semibold">Discount</th>
                   <th className="px-4 py-3 font-semibold">Applies To</th>
-                  <th className="px-4 py-3 font-semibold">Valid</th>
+                  <th className="min-w-[14rem] px-4 py-3 font-semibold">Valid</th>
                   <th className="px-4 py-3 font-semibold">Code</th>
                   <th className="px-4 py-3 font-semibold">Stacking</th>
                   <th className="px-4 py-3 font-semibold">Used</th>

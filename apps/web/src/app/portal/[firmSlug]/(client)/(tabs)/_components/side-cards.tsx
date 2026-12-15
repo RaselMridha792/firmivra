@@ -38,7 +38,7 @@ import { usePortal } from '../../../layout';
  * ("Mon, Dec 7 · 11 AM Eastern firm / 10 PM Dhaka client"), not a bare time in the browser's zone
  * under a header that shows the firm's.
  */
-function NextWhen({ slug, startsAt }: { slug: string; startsAt: string }) {
+export function NextWhen({ slug, startsAt }: { slug: string; startsAt: string }) {
   const portal = usePortal();
   const firmTimezone = portal.timezone || 'America/New_York';
   const { clientTimezone } = usePortalTimezone(slug, firmTimezone);
@@ -95,8 +95,9 @@ function HelpButtons({
   if (!messages && !booking) return null;
   return (
     <div className="flex flex-col gap-2">
+      {/* Client Portal Review 3 R02: Send a Message opens a new message, not the list. */}
       {messages ? (
-        <ButtonLink href={`/${slug}/messages`} className="cursor-pointer">
+        <ButtonLink href={`/${slug}/messages?compose=1`} className="cursor-pointer">
           Send a Message
         </ButtonLink>
       ) : null}
@@ -331,15 +332,21 @@ function ImportantInfoCard() {
   );
 }
 
+// Client Portal Review 3 R02: each quick link opens the thing it names, not a list.
 const quickLinks = (slug: string): [LucideIcon, string, string, string][] => [
-  [CloudUpload, 'Upload Documents', 'Securely upload your tax documents.', `/${slug}/documents`],
+  [
+    CloudUpload,
+    'Upload Documents',
+    'Securely upload your tax documents.',
+    `/${slug}/documents?upload=1`,
+  ],
   [
     CalendarDays,
     'Schedule an Appointment',
     'Book a time with our team.',
     `/${slug}/appointments?book=new`,
   ],
-  [Mail, 'Send a Message', 'Get answers to your questions.', `/${slug}/messages`],
+  [Mail, 'Send a Message', 'Get answers to your questions.', `/${slug}/messages?compose=1`],
   [UserRound, 'Update My Profile', 'Keep your information current.', `/${slug}/profile`],
 ];
 

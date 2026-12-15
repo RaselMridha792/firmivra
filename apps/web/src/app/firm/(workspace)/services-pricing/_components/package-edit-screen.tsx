@@ -7,7 +7,17 @@ import type {
   ServicePackage,
   UpdateServicePackageRequest,
 } from '@firmivra/types';
-import { Badge, Button, Checkbox, Modal, Select, Textarea, Toast, Toggle } from '@firmivra/ui';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Modal,
+  Select,
+  Skeleton,
+  Textarea,
+  Toast,
+  Toggle,
+} from '@firmivra/ui';
 import { ArrowLeft, Plus, Trash, Warning } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -77,6 +87,8 @@ export function PackageEditScreen({ id }: { id: string }) {
       key="blank"
       pkg={undefined}
       id={id}
+      readinessLoading={query.isPending}
+      readinessError={query.isError}
       loadNote={
         query.isPending ? 'Loading the package…' : errorMessage(query.error, CATALOG_ERRORS)
       }
@@ -88,15 +100,26 @@ function Builder({
   pkg,
   id,
   loadNote,
+  readinessLoading = false,
+  readinessError = false,
 }: {
   pkg: ServicePackage | undefined;
   id: string;
   loadNote?: string;
+  readinessLoading?: boolean;
+  readinessError?: boolean;
 }) {
   const router = useRouter();
   const categories = useApiQuery([...CATALOG_KEY, 'categories'], () =>
     api.servicesPricing.categories(),
   );
+  const appointmentTypes = useApiQuery(['appointment-types', 'active'], () =>
+    api.appointmentTypes.list(),
+  );
+  // The preview and the readiness panel wait for the package and its Booking types: until then
+  // they would show blank values and the wrong button (Ask instead of Book).
+  const detailsLoading = readinessLoading || appointmentTypes.isPending;
+  const detailsError = readinessError || appointmentTypes.isError;
   const [name, setName] = useState(pkg?.name ?? '');
   const [categoryId, setCategoryId] = useState(pkg?.category?.id ?? '');
   const [description, setDescription] = useState(pkg?.shortDescription ?? '');
@@ -713,9 +736,32 @@ function Builder({
           <Panel
             title="Package Preview (Client View)"
             testId="builder-preview"
-            aside={<ViewFullPage data={preview} />}
+            aside={detailsLoading || detailsError ? undefined : <ViewFullPage data={preview} />}
           >
-            <PackagePreview data={preview} />
+            {detailsLoading ? (
+              <div
+                data-testid="package-preview-loading"
+                role="status"
+                aria-busy="true"
+                className="grid gap-2 rounded-xl border border-divider bg-surface p-4"
+              >
+                <span className="sr-only">Loading the package preview.</span>
+                <Skeleton className="h-7 w-3/5" />
+                <Skeleton className="h-8 w-2/5" />
+                <Skeleton className="h-5 w-full" />
+                <Skeleton className="h-11 w-full" />
+              </div>
+            ) : detailsError ? (
+              <p
+                data-testid="package-preview-unavailable"
+                role="status"
+                className="rounded-lg bg-canvas p-3 text-sm text-text"
+              >
+                The preview could not be loaded. Reload the page to see what clients will see.
+              </p>
+            ) : (
+              <PackagePreview data={preview} />
+            )}
           </Panel>
           <Panel title="Internal Notes (Not Visible to Clients)" testId="builder-notes">
             <Textarea
@@ -755,6 +801,8 @@ function Builder({
           </Panel>
           {/* R8, R11: what it still needs to be activated and seen, and where to set it up. */}
           <PackageReadiness
+            loading={detailsLoading}
+            loadError={detailsError}
             input={{
               name,
               categoryId,

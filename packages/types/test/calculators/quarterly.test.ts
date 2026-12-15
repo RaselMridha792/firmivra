@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { estimateQuarterlySteady } from '../../src/index.js';
+import { estimateQuarterlySteady, QuarterlySteadyInput } from '../../src/index.js';
 
 const $ = (d: number) => d * 100;
 
@@ -59,6 +59,23 @@ describe('Quarterly estimate, income fairly steady', () => {
       estimateQuarterlySteady({ ...SELF_EMPLOYED, priorYear: { ...mfs, agi: 80_000 } })
         .priorYearAmount,
     ).toBe($(10_000));
+  });
+
+  it('takes a negative prior-year AGI (a loss year) at the 100% rate (R14)', () => {
+    const r = estimateQuarterlySteady({
+      ...SELF_EMPLOYED,
+      priorYear: { totalTax: 2_000, agi: -15_000.5, coveredTwelveMonths: true },
+    });
+    expect(r.priorYearAmount).toBe($(2_000));
+  });
+
+  it('refuses a prior-year AGI past the limits', () => {
+    expect(
+      QuarterlySteadyInput.safeParse({
+        filingStatus: 'SINGLE',
+        priorYear: { totalTax: 0, agi: -100_000_001, coveredTwelveMonths: true },
+      }).success,
+    ).toBe(false);
   });
 
   it('ignores a prior year that did not cover 12 months', () => {

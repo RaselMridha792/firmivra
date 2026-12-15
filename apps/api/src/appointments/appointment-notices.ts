@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
+import { notificationLink } from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
@@ -195,7 +196,16 @@ export class AppointmentNotices {
         title: a.type?.name ?? 'Appointment',
         startsAt: a.startsAt,
         timeZone: a.timeZone ?? (await firmTimeZone(tx, businessId)),
-        link: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${firm.slug}/appointments`,
+        // Client Portal Review 3 R02: a notice about an upcoming appointment opens that appointment
+        // (the same link as the bell); a completed or missed one has no upcoming page, so the list.
+        link: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}${
+          (a.status === 'SCHEDULED' &&
+            notificationLink(
+              { kind: 'appointment', id: appointmentId, clientId: null },
+              { site: 'portal', firmSlug: firm.slug },
+            )) ||
+          `/${firm.slug}/appointments`
+        }`,
         status: a.status,
         id: appointmentId,
         appointmentId,

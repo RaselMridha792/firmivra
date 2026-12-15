@@ -2,9 +2,10 @@
 
 import { type MyInvoiceDetail, paymentTermLabel } from '@firmivra/types';
 import { Button, Card } from '@firmivra/ui';
-import { ArrowLeft, Printer } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Download, Printer, ReceiptText } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
+import { useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { openLinkInNewTab } from '../../../../../../../lib/open-link';
@@ -19,10 +20,12 @@ import {
   money,
   usePay,
 } from '../../../(tabs)/invoices/_components/invoice-parts';
+import { alreadyPaid, receiptsOf } from './receipts';
 
 /**
- * One invoice ("View"): lines, totals and payments. "Download" is the browser's print of this
- * page (Save as PDF); the portal's menus and footer are left out of the print.
+ * One invoice ("View"): lines, totals and payments. Download PDF (Client Portal Review 3 R10) saves
+ * the firm's PDF of the invoice from the API; Print is the browser's print of this page, without
+ * the portal's menus and footer.
  */
 export function InvoiceDetail() {
   const { firmSlug: slug, invoiceId } = useParams<{ firmSlug: string; invoiceId: string }>();
@@ -45,7 +48,28 @@ export function InvoiceDetail() {
 function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDetail }) {
   const { business } = usePortal();
   const pay = usePay(slug);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  // R10: the PDF behind a 5-minute link that saves it under the invoice's number.
+  const downloadPdf = async () => {
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      const link = await api.myInvoices(slug).pdf(i.id);
+      const save = document.createElement('a');
+      save.href = link.url;
+      save.download = i.number + '.pdf';
+      save.rel = 'noopener';
+      save.click();
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
   const m = (cents: number) => money(cents, i.currency);
+  const receipts = receiptsOf(i);
+  const paid = alreadyPaid(i);
   const totals: [string, number][] = [
     ['Subtotal', i.subtotalCents],
     ...(i.discountCents > 0 ? [['Discount', -i.discountCents] as [string, number]] : []),
@@ -69,6 +93,28 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
         </div>
         <InvoiceStatus invoice={i} />
       </header>
+      {paid ? (
+        // client-portal-N1: a paid invoice says so and offers its receipt; it never asks to pay.
+        <div
+          role="status"
+          data-testid="already-paid"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-success-soft p-3 text-sm text-heading"
+        >
+          <CircleCheck aria-hidden className="size-5 text-success" />
+          <span className="min-w-0 flex-1">
+            Already paid{i.paidAt ? ` on ${day(i.paidAt)}` : ''}. Nothing more is due on this
+            invoice.
+          </span>
+          {receipts[0] ? (
+            <Link
+              href={`/${slug}/invoices/${i.id}/receipts/${receipts[0].id}`}
+              className="inline-flex items-center gap-1 font-semibold text-link underline"
+            >
+              <ReceiptText aria-hidden className="size-4" /> View Receipt
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
       <dl className="grid grid-cols-2 gap-3 text-sm md:grid-cols-3">
         <div>
           <dt className="text-muted">Issue Date</dt>
@@ -155,22 +201,43 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
           {i.notesToClient}
         </p>
       ) : null}
-      {i.payments.length > 0 ? (
+      {i.payments.length + i.offlinePayments.length > 0 ? (
         <section aria-labelledby="payments" className="grid gap-2">
           <h2 id="payments" className="font-display text-xl font-bold text-heading">
             Payments
           </h2>
-          <ul className="grid gap-1 text-sm">
-            {i.payments.map((p) => (
-              <li key={p.id} className="flex flex-wrap justify-between gap-2">
-                <span>{day(p.paidAt ?? p.createdAt)}</span>
+          <ul className="grid gap-2 text-sm" data-testid="invoice-payments">
+            {i.payments
+              .filter((p) => p.status === 'PENDING' || p.status === 'FAILED')
+              .map((p) => (
+                <li key={p.id} className="flex flex-wrap justify-between gap-2">
+                  <span>{day(p.paidAt ?? p.createdAt)} · Card</span>
+                  <span>
+                    {money(p.amountCents, p.currency)}
+                    {p.status === 'PENDING' ? ' (processing)' : ' (failed)'}
+                  </span>
+                </li>
+              ))}
+            {/* R10: every payment that went through, card or recorded by the firm, has a receipt. */}
+            {receipts.map((r) => (
+              <li key={r.id} className="flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  {money(p.amountCents, p.currency)}
-                  {/* Q22: the tip charged with the payment. */}
-                  {p.tipCents > 0 ? ` + ${money(p.tipCents, p.currency)} tip` : ''}
-                  {p.status === 'PENDING' ? ' (processing)' : ''}
-                  {p.status === 'FAILED' ? ' (failed)' : ''}
-                  {p.refundedCents > 0 ? `, refunded ${money(p.refundedCents, p.currency)}` : ''}
+                  {day(r.paidOn)} · {r.method}
+                </span>
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>
+                    {money(r.amountCents, r.currency)}
+                    {/* Q22: the tip charged with the payment. */}
+                    {r.tipCents > 0 ? ` + ${money(r.tipCents, r.currency)} tip` : ''}
+                    {r.refundedCents > 0 ? `, refunded ${money(r.refundedCents, r.currency)}` : ''}
+                  </span>
+                  <Link
+                    href={`/${slug}/invoices/${i.id}/receipts/${r.id}`}
+                    className="text-link underline print:hidden"
+                    aria-label={`Receipt for the ${money(r.amountCents, r.currency)} payment on ${day(r.paidOn)}`}
+                  >
+                    Receipt
+                  </Link>
                 </span>
               </li>
             ))}
@@ -178,8 +245,21 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
         </section>
       ) : null}
       <PayError pay={pay} />
+      {saveFailed ? (
+        <p role="alert" className="text-sm text-danger print:hidden">
+          The PDF could not be made just now. Try again shortly.
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2 print:hidden">
-        {i.canPay ? <PayButton invoice={i} pay={pay} /> : null}
+        {i.canPay && !paid ? <PayButton invoice={i} pay={pay} /> : null}
+        <Button
+          variant="secondary"
+          onClick={() => void downloadPdf()}
+          disabled={saving}
+          className="cursor-pointer"
+        >
+          <Download aria-hidden className="size-4" /> {saving ? 'Preparing PDF…' : 'Download PDF'}
+        </Button>
         <Button variant="secondary" onClick={() => window.print()} className="cursor-pointer">
           <Printer aria-hidden className="size-4" /> Print or save as PDF
         </Button>

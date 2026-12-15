@@ -219,6 +219,11 @@ export function createMyInvoicesClient(request: ApiRequest, firmSlug: string) {
     /** "View": lines, totals and the payment history. */
     get: async (id: string): Promise<MyInvoiceDetail> => request(MyInvoiceDetail, mine(id)),
     /**
+     * Download PDF (Client Portal Review 3 R10): the invoice as a PDF behind a 5-minute link.
+     * 503 FILE_STORE_UNAVAILABLE when it could not be saved.
+     */
+    pdf: async (id: string): Promise<InvoicePdfLink> => request(InvoicePdfLink, `${mine(id)}/pdf`),
+    /**
      * A Stripe checkout for what is due on this invoice, plus the tip when one is given (Q22); it
      * marks nothing paid. 409 NOT_PAYABLE, PAYMENT_IN_PROGRESS, PAYMENTS_NOT_SET_UP or
      * TIP_NOT_OFFERED; 400 for a tip over the limit; 503 PAYMENT_PROVIDER_UNAVAILABLE.

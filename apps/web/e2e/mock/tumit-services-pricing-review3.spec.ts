@@ -87,8 +87,11 @@ test('Q2: promotion dates save exact firm-zone times, show the zone, and survive
   await expect(dialog).toBeHidden();
 
   const row = page.locator('tr', { hasText: 'Review 3 Time Window (fake)' });
-  await expect(row).toContainText('Jan 15, 2030, 10:30 AM EST');
-  await expect(row).toContainText('Jan 15, 2030, 11:45 AM EST');
+  const validRange = row.getByTestId('promotion-valid-range');
+  await expect(validRange.getByTestId('promotion-valid-start')).toHaveText(
+    'Jan 15, 2030, 10:30 AM EST',
+  );
+  await expect(validRange.getByTestId('promotion-valid-end')).toHaveText('to 11:45 AM EST');
   await expect(row).toContainText('Scheduled');
   await expect(row).toContainText(/EST|EDT/);
 

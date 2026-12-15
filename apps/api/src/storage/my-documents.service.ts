@@ -216,12 +216,16 @@ export class MyDocumentsService {
    * A 5-minute link. 404 first, then 409 SCAN_PENDING or FILE_BLOCKED, the latter in the words of
    * PORTAL_BLOCKED_TEXT for the document's source (never that it failed the malware scan).
    */
-  async download(caller: PortalCaller, id: string): Promise<DownloadLink> {
+  async download(caller: PortalCaller, id: string, view = false): Promise<DownloadLink> {
     const row = await this.inFirm(caller.businessId, async (tx) =>
       this.find(tx, await portalLogin(tx, caller), id),
     );
     const blocked = PORTAL_BLOCKED_TEXT[sourceOf(row)];
-    return this.uploads.downloadLink(row, { blocked, clientAccountId: caller.clientAccountId });
+    return this.uploads.downloadLink(
+      row,
+      { blocked, clientAccountId: caller.clientAccountId },
+      { view },
+    );
   }
 
   /**

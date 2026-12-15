@@ -70,6 +70,10 @@ export interface NotifyTemplates {
   'client.signup-approved': IgnoredFirmName & { name: string; signInLink: string };
   /** The firm declined it. No reason goes to the client (Rasel, q18). */
   'client.signup-declined': IgnoredFirmName & { name: string };
+  /** Client Portal Review 3 R15: the 6-digit code that verifies a new sign-in email. */
+  'client.email-change-code': IgnoredFirmName & { code: string };
+  /** R15: to the old address: the sign-in email changed (the new one masked, n***@example.com). */
+  'client.email-changed': IgnoredFirmName & { maskedEmail: string };
 
   // ----- Begin Online, leads and messages (R11) -----
   /**
@@ -201,6 +205,11 @@ export interface NotifyTemplates {
   'firm-application.declined': { name: string; legalName: string; reason: string };
 
   // ----- Documents (R5) -----
+  /**
+   * Client Portal Review 3 R08: the firm shared a file with the client. No file name or content:
+   * the link opens that file in the portal, after sign-in.
+   */
+  'document.shared': IgnoredFirmName & { name: string; link: string };
   /** The firm asks for a document (no content; the client opens the portal to see it). */
   'document.requested': IgnoredFirmName & {
     name: string;
@@ -442,11 +451,14 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'client.already-registered': 'email',
   'client.signup-approved': 'email',
   'client.signup-declined': 'email',
+  'client.email-change-code': 'email',
+  'client.email-changed': 'email',
   'firm-application.received': 'email',
   'firm-application.info-requested': 'email',
   'firm-application.response-code': 'email',
   'firm-application.approved': 'email',
   'firm-application.declined': 'email',
+  'document.shared': 'email',
   'document.requested': 'email',
   'document.requested-sms': 'sms',
   'report.published': 'email',
@@ -516,11 +528,14 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'client.already-registered': 'firm',
   'client.signup-approved': 'firm',
   'client.signup-declined': 'firm',
+  'client.email-change-code': 'firm',
+  'client.email-changed': 'firm',
   'firm-application.received': 'platform',
   'firm-application.info-requested': 'platform',
   'firm-application.response-code': 'platform',
   'firm-application.approved': 'platform',
   'firm-application.declined': 'platform',
+  'document.shared': 'firm',
   'document.requested': 'firm',
   'document.requested-sms': 'firm',
   'report.published': 'firm',
@@ -586,6 +601,8 @@ export const ALWAYS_SENT: ReadonlySet<NotifyTemplate> = new Set<NotifyTemplate>(
   'client.already-registered',
   'client.signup-approved',
   'client.signup-declined',
+  'client.email-change-code',
+  'client.email-changed',
   'firm-application.received',
   'firm-application.info-requested',
   'firm-application.response-code',
@@ -630,11 +647,14 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'client.already-registered': 'ACCOUNT',
   'client.signup-approved': 'ACCOUNT',
   'client.signup-declined': 'ACCOUNT',
+  'client.email-change-code': 'ACCOUNT',
+  'client.email-changed': 'ACCOUNT',
   'firm-application.received': 'ACCOUNT',
   'firm-application.info-requested': 'ACCOUNT',
   'firm-application.response-code': 'ACCOUNT',
   'firm-application.approved': 'ACCOUNT',
   'firm-application.declined': 'ACCOUNT',
+  'document.shared': 'DOCUMENTS',
   'document.requested': 'DOCUMENTS',
   'document.requested-sms': 'DOCUMENTS',
   'report.published': 'SERVICES',

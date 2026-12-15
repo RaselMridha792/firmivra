@@ -2,6 +2,7 @@ import { Controller, Get, Param, Query } from '@nestjs/common';
 import type { z } from 'zod';
 import {
   InvoiceId,
+  type InvoicePdfLink,
   ListMyInvoicesQuery,
   type MyInvoiceDetail,
   type MyInvoiceList,
@@ -43,5 +44,15 @@ export class MyInvoicesController {
   ): Promise<MyInvoiceDetail> {
     const me = portalLogin(tenant);
     return this.mine.get(me.businessId, me.clientAccountId, id);
+  }
+
+  /** Client Portal Review 3 R10: Download PDF, behind a 5-minute link (the firm's IP-F09 PDF). */
+  @Get(':id/pdf')
+  pdf(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(InvoiceId)) id: string,
+  ): Promise<InvoicePdfLink> {
+    const me = portalLogin(tenant);
+    return this.mine.pdf(me.businessId, me.clientAccountId, id);
   }
 }

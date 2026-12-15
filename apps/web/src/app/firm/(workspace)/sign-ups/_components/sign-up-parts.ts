@@ -1,4 +1,9 @@
-import type { ClientSignupMode, SignUpEvent, SignUpListStatus } from '@firmivra/types';
+import type {
+  ClientSignupMode,
+  SignUpCandidate,
+  SignUpEvent,
+  SignUpListStatus,
+} from '@firmivra/types';
 
 /** Every sign-ups query starts with this key. */
 export const SIGN_UPS = ['client-sign-ups'] as const;
@@ -71,3 +76,17 @@ export function waitingHelp(mode: ClientSignupMode | undefined): string {
     return 'Manual Review is on: when someone signs up on your client portal and verifies their email and phone, their request waits here for your review.';
   return 'When someone signs up on your client portal and verifies their email and phone, their request waits here.';
 }
+
+const MATCHED_ON: Record<SignUpCandidate['matchedOn'][number], string> = {
+  email: 'email',
+  phone: 'phone number',
+  contact_email: 'business contact email',
+  contact_phone: 'business contact phone number',
+};
+
+/**
+ * What a possible match shares with the sign-up, in words: "email and phone number".
+ * Client Portal Review 3 R04: a Business client's contact person (responsible party) matches too.
+ */
+export const matchedOnText = (fields: SignUpCandidate['matchedOn']) =>
+  fields.map((f) => MATCHED_ON[f]).join(' and ');

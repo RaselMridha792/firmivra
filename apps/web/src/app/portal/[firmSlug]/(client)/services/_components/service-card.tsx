@@ -91,9 +91,18 @@ const nextStepTarget = (stage: string) => {
 };
 
 /** One service card. The existing upload and cancellation actions stay attached to the service. */
-export function ServiceCard({ slug, service: s }: { slug: string; service: MyService }) {
+export function ServiceCard({
+  slug,
+  service: s,
+  focused = false,
+}: {
+  slug: string;
+  service: MyService;
+  /** Client Portal Review 3 R05: opened from a link to this service: marked, details open. */
+  focused?: boolean;
+}) {
   const [asking, setAsking] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(focused);
   const form = useForm<RequestCancellationRequest>({
     resolver: zodResolver(RequestCancellationRequest),
     defaultValues: { reason: '' },
@@ -109,9 +118,11 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
 
   return (
     <Card
+      id={'service-' + s.id}
       data-testid="service-card"
       variant="elevated"
-      className="flex h-full flex-col gap-3 border border-folder-border p-4! transition-shadow hover:shadow-md"
+      aria-current={focused ? 'true' : undefined}
+      className={`flex h-full flex-col gap-3 border p-4! transition-shadow hover:shadow-md ${focused ? 'border-action ring-2 ring-action' : 'border-folder-border'}`}
     >
       <div className="flex items-start gap-3">
         <span
@@ -125,6 +136,7 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
               {s.service.name}
             </h2>
             <Badge tone={tone}>{label}</Badge>
+            {focused ? <Badge tone="info">This service</Badge> : null}
           </div>
           <p className="mt-1 text-sm text-muted">
             {s.title}
@@ -210,6 +222,27 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
           ) : null}
         </dl>
 
+        {/* Client Portal Review 3 R12: how the service has moved, not only how it is billed. */}
+        {s.history.length > 0 ? (
+          <div data-testid="service-history">
+            <h3 className="text-xs font-semibold tracking-eyebrow text-muted uppercase">History</h3>
+            <ol className="mt-1 grid gap-1 text-sm">
+              {s.history.map((h) => (
+                <li
+                  key={h.changedAt + h.status + (h.stage ?? '')}
+                  className="flex flex-wrap justify-between gap-2"
+                >
+                  <span className="font-medium text-heading">
+                    {STATUS[h.status][0]}
+                    {h.stage ? `: ${h.stage}` : ''}
+                  </span>
+                  <span className="text-muted">{day(h.changedAt.slice(0, 10))}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
+
         {s.cancelRequestedAt && s.status !== 'CANCELLED' ? (
           <p
             role="status"
@@ -217,6 +250,16 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
           >
             Cancellation requested. The firm will confirm it.
           </p>
+        ) : null}
+
+        {/* R12: a service that can't take the cancellation form can still be asked about. */}
+        {!canAsk && !s.cancelRequestedAt && (s.status === 'ACTIVE' || s.status === 'PENDING') ? (
+          <Link
+            href={`/${slug}/messages?${new URLSearchParams({ support: '1', page: `My Services (${s.title})`, ref: 'cancellation request' }).toString()}`}
+            className="justify-self-start text-sm font-semibold text-link underline"
+          >
+            Ask about cancelling this service
+          </Link>
         ) : null}
 
         {canAsk && !asking ? (

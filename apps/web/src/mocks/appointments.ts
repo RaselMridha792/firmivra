@@ -976,11 +976,10 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
     if (!t) throw errors.notFound();
     return t;
   };
-  const cutoffOf = (a: Appointment) =>
-    db().types.find((t) => t.id === a.type?.id)?.cancelCutoffHours ?? 24;
+  // Client Portal Review 3 R17, as the API: the client may change it until the start.
   const until = (a: Appointment) => {
     if (a.status !== 'SCHEDULED') return null;
-    const last = Date.parse(a.startsAt) - cutoffOf(a) * 60 * MINUTE;
+    const last = Date.parse(a.startsAt);
     return last > Date.now() ? new Date(last).toISOString() : null;
   };
   /** The appointments this client confirmed (row 8), for this page. */
