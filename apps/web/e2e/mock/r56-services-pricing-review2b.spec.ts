@@ -28,12 +28,25 @@ test('R9/R13: Check a Code answers in plain words; Promotions says codes are not
   await dialog.getByLabel('Service').selectOption({ label: 'Bookkeeping Services' });
   await dialog.getByTestId('check-code-run').click();
   await expect(dialog.getByTestId('check-code-answer')).toHaveText(
-    'No promotion uses this code. Check the spelling.',
+    'No promotion uses this code. Check the spelling or ask the firm for a current code.',
   );
+  await expect(dialog.getByLabel('Promo code')).toHaveValue('NOPE-0000');
+  await expect(dialog.getByLabel('Service')).toHaveValue(/.+/);
 
   await dialog.getByLabel('Promo code').fill('EARLY10');
   await dialog.getByTestId('check-code-run').click();
   await expect(dialog.getByTestId('check-code-answer')).not.toBeEmpty();
+});
+
+test('R8/R11: the readiness panel waits while appointment types are loading', async ({ page }) => {
+  await page.addInitScript(() =>
+    sessionStorage.setItem('fv-mock-fail', 'appointmentTypes.list@slow'),
+  );
+  await page.goto(app(`${firstPackage}/edit`));
+  await expect(page.getByTestId('package-readiness-loading')).toBeVisible();
+  await expect(page.getByTestId('package-readiness')).toHaveCount(0);
+  await expect(page.getByTestId('package-readiness-loading')).toBeHidden({ timeout: 30_000 });
+  await expect(page.getByTestId('package-readiness')).toBeVisible();
 });
 
 test('R8/R11: Edit Package shows what it needs to publish and what clients see now', async ({

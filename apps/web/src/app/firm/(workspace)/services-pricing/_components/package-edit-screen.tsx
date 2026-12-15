@@ -77,6 +77,8 @@ export function PackageEditScreen({ id }: { id: string }) {
       key="blank"
       pkg={undefined}
       id={id}
+      readinessLoading={query.isPending}
+      readinessError={query.isError}
       loadNote={
         query.isPending ? 'Loading the package…' : errorMessage(query.error, CATALOG_ERRORS)
       }
@@ -88,14 +90,21 @@ function Builder({
   pkg,
   id,
   loadNote,
+  readinessLoading = false,
+  readinessError = false,
 }: {
   pkg: ServicePackage | undefined;
   id: string;
   loadNote?: string;
+  readinessLoading?: boolean;
+  readinessError?: boolean;
 }) {
   const router = useRouter();
   const categories = useApiQuery([...CATALOG_KEY, 'categories'], () =>
     api.servicesPricing.categories(),
+  );
+  const appointmentTypes = useApiQuery(['appointment-types', 'active'], () =>
+    api.appointmentTypes.list(),
   );
   const [name, setName] = useState(pkg?.name ?? '');
   const [categoryId, setCategoryId] = useState(pkg?.category?.id ?? '');
@@ -755,6 +764,8 @@ function Builder({
           </Panel>
           {/* R8, R11: what it still needs to be activated and seen, and where to set it up. */}
           <PackageReadiness
+            loading={readinessLoading || appointmentTypes.isPending}
+            loadError={readinessError || appointmentTypes.isError}
             input={{
               name,
               categoryId,

@@ -460,7 +460,7 @@ export const api = {
   /** Appointments (R12): types, working hours and blocked time, and the firm's calendar. */
   appointmentTypes:
     dev && mocked('appointmentTypes')
-      ? createAppointmentTypesMock({ role: MOCK_ROLE })
+      ? failable('appointmentTypes', createAppointmentTypesMock({ role: MOCK_ROLE }))
       : createAppointmentTypesClient(request),
   availability:
     dev && mocked('availability')

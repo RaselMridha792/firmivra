@@ -111,6 +111,21 @@ test('SP-1: a priced, bookable package opens its booking flow with the package a
   await expect(link).toHaveAttribute('href', `/lvp/book/${BOOKING_TYPE}?package=${BOOKABLE}`);
 });
 
+test('C13: the package inquiry waits for the portal session check before showing a link', async ({
+  page,
+}) => {
+  await page.addInitScript(() => sessionStorage.setItem('fv-mock-fail', 'portalAuth.me@slow'));
+  await servePackages(page);
+  await page.goto(portal(`/lvp/packages/${PACKAGE}`));
+  await expect(page.getByRole('button', { name: /Checking your portal session/ })).toBeDisabled();
+  await expect(page.getByRole('link', { name: 'Ask About This Package' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Ask About This Package' })).toHaveAttribute(
+    'href',
+    new RegExp(`^/lvp/messages\\?askPackage=${PACKAGE}`),
+    { timeout: 30_000 },
+  );
+});
+
 test('SP-1: a package not shown online, or no package, is refused with the firm’s contact', async ({
   page,
 }) => {

@@ -11,7 +11,7 @@ import { createPortalAuthMock, type PortalAuthMockOptions } from '../mocks/clien
 import { createStaffAuthMock } from '../mocks/staff-auth';
 import { sharedTeamMock } from '../mocks/team';
 import { api } from './api';
-import { MOCK_ROLE, mocked } from './mock';
+import { MOCK_ROLE, failable, mocked } from './mock';
 
 /**
  * Sign-in for the three sites (docs/AUTH-DESIGN.md, contract in docs/api/auth.yaml). Our
@@ -53,7 +53,7 @@ export const adminAuth =
  */
 export const portalAuth = (firmSlug: string): PortalAuthClient =>
   process.env.NODE_ENV !== 'production' && mocked('portalAuth')
-    ? portalAuthMock(firmSlug)
+    ? failable('portalAuth', portalAuthMock(firmSlug))
     : createPortalAuthClient(createRequest({ baseUrl: '/api/v1' }), firmSlug);
 
 /**
