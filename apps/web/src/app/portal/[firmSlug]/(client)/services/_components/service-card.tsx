@@ -91,9 +91,18 @@ const nextStepTarget = (stage: string) => {
 };
 
 /** One service card. The existing upload and cancellation actions stay attached to the service. */
-export function ServiceCard({ slug, service: s }: { slug: string; service: MyService }) {
+export function ServiceCard({
+  slug,
+  service: s,
+  focused = false,
+}: {
+  slug: string;
+  service: MyService;
+  /** Client Portal Review 3 R05: opened from a link to this service: marked, details open. */
+  focused?: boolean;
+}) {
   const [asking, setAsking] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(focused);
   const form = useForm<RequestCancellationRequest>({
     resolver: zodResolver(RequestCancellationRequest),
     defaultValues: { reason: '' },
@@ -109,9 +118,11 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
 
   return (
     <Card
+      id={'service-' + s.id}
       data-testid="service-card"
       variant="elevated"
-      className="flex h-full flex-col gap-3 border border-folder-border p-4! transition-shadow hover:shadow-md"
+      aria-current={focused ? 'true' : undefined}
+      className={`flex h-full flex-col gap-3 border p-4! transition-shadow hover:shadow-md ${focused ? 'border-action ring-2 ring-action' : 'border-folder-border'}`}
     >
       <div className="flex items-start gap-3">
         <span
@@ -125,6 +136,7 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
               {s.service.name}
             </h2>
             <Badge tone={tone}>{label}</Badge>
+            {focused ? <Badge tone="info">This service</Badge> : null}
           </div>
           <p className="mt-1 text-sm text-muted">
             {s.title}

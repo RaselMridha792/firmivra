@@ -139,7 +139,8 @@ export function BusinessServices({ slug }: { slug: string }) {
                 return (
                   <li key={s.id}>
                     <Link
-                      href={`/${slug}/services`}
+                      // Client Portal Review 3 R05: opens My Services on this service.
+                      href={`/${slug}/services?service=${s.id}`}
                       className="flex flex-wrap items-center gap-2 rounded-control p-1 hover:bg-folder-hover"
                     >
                       <span className="flex-1 text-sm font-medium text-heading">{s.title}</span>
