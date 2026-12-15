@@ -152,6 +152,21 @@ export class EsignRequestsService {
       engagementId,
       source: body.source,
     });
+    // FS-002: every creation path starts its draft history at version 1.
+    const member = await this.directory.member(businessId, actor.userId);
+    await this.repo.appendEvents(businessId, record.id, [
+      {
+        id: randomUUID(),
+        type: 'CREATED',
+        createdAt: new Date(),
+        actorKind: 'STAFF',
+        actorName: member?.name ?? '',
+        recipient: null,
+        reason: null,
+        authMethod: null,
+        version: 1,
+      },
+    ]);
     return this.toDetail(businessId, record);
   }
 
@@ -192,6 +207,7 @@ export class EsignRequestsService {
       changed: Object.keys(patch),
       ...(clientChange && { fromClientId: record.clientId, toClientId: clientId }),
     });
+    await this.recordEdit(businessId, actor, id, Object.keys(patch));
     // From the written record: the caller may no longer reach it (a cleared client), yet the
     // change was made and is answered.
     return this.toDetail(businessId, written);
@@ -255,6 +271,7 @@ export class EsignRequestsService {
       pageCount: pages.length,
       fieldsRemoved: parts.fields.length - fields.length,
     });
+    await this.recordEdit(businessId, actor, id, ['pagePlan']);
     return this.answer(businessId, saved);
   }
 
@@ -334,7 +351,38 @@ export class EsignRequestsService {
       recipientIds: recipients.map((r) => r.id),
       fieldsRemoved: parts.fields.length - fields.length,
     });
+    await this.recordEdit(businessId, actor, id, ['recipients']);
     return this.answer(businessId, saved);
+  }
+
+  /**
+   * FS-002: record a material draft edit in the timeline, with actor, time and version. The
+   * version is the next number after CREATED (1) and earlier EDITED events; no schema change is
+   * needed. Called after the draft write succeeds, so a failed write leaves no history entry.
+   */
+  async recordEdit(
+    businessId: string,
+    actor: EsignActor,
+    id: string,
+    changed: string[],
+  ): Promise<void> {
+    const [events, member] = await Promise.all([
+      this.repo.events(businessId, id),
+      this.directory.member(businessId, actor.userId),
+    ]);
+    await this.repo.appendEvents(businessId, id, [
+      {
+        id: randomUUID(),
+        type: 'EDITED',
+        createdAt: new Date(),
+        actorKind: 'STAFF',
+        actorName: member?.name ?? '',
+        recipient: null,
+        reason: changed.length > 0 ? changed.join(',') : null,
+        authMethod: null,
+        version: events.length + 1,
+      },
+    ]);
   }
 
   /** The answer to a write: the request as written, with no view audit and no access check. */

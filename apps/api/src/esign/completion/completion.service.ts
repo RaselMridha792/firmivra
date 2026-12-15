@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { ESIGN_COPY_LINK_DAYS } from '@firmivra/types';
+import { ESIGN_COPY_LINK_DAYS, ESIGN_ERRORS, type OkResponse } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import { ENV } from '../../config/config.module.js';
 import type { Env } from '../../config/env.js';
@@ -196,6 +196,72 @@ export class EsignCompletionService {
     } catch (error) {
       this.logger.warn(`esign.completed alert for ${id} failed (${errorName(error)})`);
     }
+  }
+
+  /**
+   * Firm Sign Review 3 (FS-D04): POST .../resend-copy. A COMPLETED request only: a fresh
+   * 30-day copy link (only its hash is stored), one COPY_SENT event and one queued email per
+   * selected recipient. The link and email are written together under the request's lock, so a
+   * failed send can be retried without a stale link or a missing audit event.
+   */
+  async resendCopy(businessId: string, id: string, recipientId?: string): Promise<OkResponse> {
+    const q = await this.requests.findRequest(businessId, id);
+    if (q?.status !== 'COMPLETED') {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: ESIGN_ERRORS.INVALID_STATE,
+      });
+    }
+    const [parts, firm] = await Promise.all([
+      this.requests.parts(businessId, id),
+      this.directory.firm(businessId),
+    ]);
+    const targets = this.notices(firm.slug, parts.recipients).filter((n) =>
+      recipientId ? n.r.id === recipientId : true,
+    );
+    if (targets.length === 0) {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: ESIGN_ERRORS.INVALID_STATE,
+      });
+    }
+    const at = new Date();
+    const expiresAt = new Date(at.getTime() + ESIGN_COPY_LINK_DAYS * DAY_MS);
+    const event: EsignEventRecord = {
+      id: randomUUID(),
+      type: 'COPY_SENT',
+      createdAt: at,
+      actorKind: 'STAFF',
+      actorName: '',
+      recipient: null,
+      reason: null,
+      authMethod: null,
+    };
+    const written = await this.repo.resendCopy(businessId, id, {
+      at,
+      copyLinks: targets.flatMap((n) =>
+        n.hash ? [{ recipientId: n.r.id, tokenHash: n.hash, expiresAt }] : [],
+      ),
+      emails: targets.map((n) => ({ recipientId: n.r.id, template: 'esign.completed' as const })),
+      event,
+    });
+    if (!written) {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: ESIGN_ERRORS.INVALID_STATE,
+      });
+    }
+    await this.audit.log(
+      'esign.copy_resent',
+      { type: 'esign_request', id },
+      { recipientIds: targets.map((n) => n.r.id), emailIds: written.emailIds },
+      { businessId },
+    );
+    for (const [i, n] of targets.entries()) {
+      const emailId = written.emailIds[i];
+      if (emailId) await this.email(businessId, emailId, q, n);
+    }
+    return { ok: true };
   }
 
   /**

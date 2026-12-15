@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { HttpException, HttpStatus, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { z } from 'zod';
 import {
@@ -17,6 +24,7 @@ import {
 } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import { EsignCompletionService } from '../completion/completion.service.js';
+import { EsignStaffUpdateService } from '../staff-update.service.js';
 import { PortalInfoService } from '../../client-auth/portal-info.controller.js';
 import { BUSINESS_MODULES, type BusinessModules } from '../../common/modules/requires-module.js';
 import { ENV } from '../../config/config.module.js';
@@ -123,6 +131,7 @@ export class EsignSignerService {
     @Inject(ENV) private readonly env: Pick<Env, 'APP_BASE_URL'>,
     @Inject(EsignCompletionService)
     private readonly completion: Pick<EsignCompletionService, 'complete' | 'stampedPacket'>,
+    @Optional() @Inject(EsignStaffUpdateService) private readonly staff?: EsignStaffUpdateService,
   ) {}
 
   /** An ACTIVE firm with Firm Sign on, else LINK_INVALID. */
@@ -352,6 +361,8 @@ export class EsignSignerService {
       const event = this.eventRecord(c, 'VIEWED', authMethod(c));
       if (await this.repo.markViewed(c.firm.id, q.id, me.id, { at, status, event })) {
         await this.log(c, 'esign.signer_viewed');
+        // FS-N10: one VIEWED notice, only on the first successful read.
+        await this.staff?.viewed(c.firm.id, q, me.name);
       }
     }
     const [sender, attached] = await Promise.all([
@@ -442,6 +453,13 @@ export class EsignSignerService {
           if (id) await this.sender.invite(c.firm.id, id, r, links.get(r.id)!, q, sender);
         }
         Object.assign(me, { status: 'SIGNED', signedAt });
+        // FS-N10: one SIGNED notice to the initiating staff member, after the write committed.
+        await this.staff?.signed(
+          c.firm.id,
+          q,
+          me.name,
+          all.filter((r) => next.includes(r.id)).map((r) => r.name),
+        );
         // The job retries it; complete() never throws, so finish answers DONE either way.
         if (allSigned) await this.completion.complete(c.firm.id, q.id);
         return this.state({ ...c, step: 'DONE' });

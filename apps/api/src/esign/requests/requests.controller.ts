@@ -29,6 +29,7 @@ import {
   type EsignSummary,
   ListEsignRequestsQuery,
   type OkResponse,
+  EsignResendCopyBody,
   SendEsignRequestBody,
   UpdateEsignRequestBody,
 } from '@firmivra/types';
@@ -36,6 +37,7 @@ import { CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../../auth/decora
 import type { AuthContext, TenantContext } from '../../common/request-context.js';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe.js';
 import { EsignRoute, esignRoleOf } from '../extras/esign-role.guard.js';
+import { EsignCompletionService } from '../completion/completion.service.js';
 import { EsignListService } from './list.service.js';
 import { EsignPrepareService } from './prepare.service.js';
 import { type EsignActor, EsignRequestsService } from './requests.service.js';
@@ -74,6 +76,7 @@ export class EsignRequestsController {
     private readonly prepare: EsignPrepareService,
     private readonly lists: EsignListService,
     private readonly sender: EsignSendService,
+    private readonly completion: EsignCompletionService,
   ) {}
 
   @Get()
@@ -202,6 +205,17 @@ export class EsignRequestsController {
     file: EsignDownloadFile,
   ): Promise<DownloadLink> {
     return this.requests.download(tenant.businessId, actorOf(auth, tenant), id, file);
+  }
+
+  /** FS-D04: a fresh signed-copy link to one recipient or every external recipient. */
+  @Post(':id/resend-copy')
+  @HttpCode(200)
+  resendCopy(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(EsignResendCopyBody)) body: z.output<typeof EsignResendCopyBody>,
+  ): Promise<OkResponse> {
+    return this.completion.resendCopy(tenant.businessId, id, body.recipientId);
   }
 
   /** `confirm: true` is the review screen's explicit confirmation (the pipe checks it). */

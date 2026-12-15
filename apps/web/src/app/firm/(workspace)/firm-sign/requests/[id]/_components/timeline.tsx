@@ -4,6 +4,7 @@ import { type EsignAuthMethod, type EsignEvent, type EsignEventType } from '@fir
 import { Card } from '@firmivra/ui';
 import { dateTime } from '../../../../../../../components/esign/format';
 import { PageState } from '../../../../../../../components/page-state';
+import { useFirmTimeZone } from '../../../../intake-forms/_components/expiry';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 
@@ -69,6 +70,7 @@ export const useEvents = (id: string) =>
 /** The request's events, newest first: the spec's audit timeline. */
 export function Timeline({ id }: { id: string }) {
   const events = useEvents(id);
+  const zone = useFirmTimeZone();
   // PageState's loading and error states are cards of their own, so the card wraps only the list.
   return (
     <PageState query={events} isEmpty={() => false}>
@@ -96,7 +98,7 @@ export function Timeline({ id }: { id: string }) {
                     <span className="text-sm text-muted">{authLine(e, e.authMethod)}</span>
                   )}
                   <time dateTime={e.createdAt} className="text-sm text-muted">
-                    {dateTime(e.createdAt)}
+                    {dateTime(e.createdAt, zone)}
                   </time>
                 </li>
               ))}

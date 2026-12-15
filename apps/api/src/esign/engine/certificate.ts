@@ -190,6 +190,8 @@ export function certificateBlocks(input: CertificateInput): CertificateBlock[] {
     row('Document', request.title),
     row('Request ID', request.id),
     row('Firm', request.firmName),
+    // FS-D05: the certificate names the zone its instants are shown in.
+    row('Times shown in', safeTimeZone(input.timeZone)),
     row('Sent', at(request.sentAt)),
     row('Completed', at(request.completedAt)),
     row('Original SHA-256', input.originalSha256),

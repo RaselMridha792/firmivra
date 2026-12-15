@@ -641,3 +641,21 @@ describe('cross-firm', () => {
     expect(pdf.finalized).toHaveLength(tries);
   });
 });
+
+describe('resend a signed copy (FS-D04)', () => {
+  it('writes one COPY_SENT event, a fresh link and one email, in the firm scope', async () => {
+    const me = person();
+    const id = await sent(w.a, [me], [field(me.id, 'SIGNATURE')]);
+    await sign(w.a, id, me);
+    expect(await status(w.a, id)).toBe('COMPLETED');
+    notify.sent.length = 0;
+    const before = (await w.repo.events(w.a, id)).filter((e) => e.type === 'COPY_SENT').length;
+    expect(await completion.resendCopy(w.a, id)).toEqual({ ok: true });
+    const after = (await w.repo.events(w.a, id)).filter((e) => e.type === 'COPY_SENT');
+    expect(after).toHaveLength(before + 1);
+    expect(notify.sent.filter((m) => m.template === 'esign.completed')).toHaveLength(1);
+    expect(repo.copyExpiry.of(w.a).get(me.id)).toBeInstanceOf(Date);
+    await expect(completion.resendCopy(w.b, id)).rejects.toThrow();
+    await expect(completion.resendCopy(w.a, id, randomUUID())).rejects.toThrow();
+  });
+});

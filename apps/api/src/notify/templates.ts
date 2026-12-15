@@ -301,6 +301,7 @@ function appointment(
 
 /** Firm Sign's staff updates in plain words. */
 const ESIGN_EVENT_TEXT: Record<EsignStaffEvent, (signer: string, title: string) => string> = {
+  SENT: (_signer, title) => `"${title}" was sent to its recipients.`,
   VIEWED: (signer, title) => `${signer} opened "${title}".`,
   SIGNED: (signer, title) => `${signer} signed "${title}".`,
   COMPLETED: (_signer, title) => `Everyone has signed "${title}". The signed copy is filed.`,
