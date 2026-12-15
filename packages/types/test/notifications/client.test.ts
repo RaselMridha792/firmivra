@@ -280,10 +280,16 @@ describe('notification links', () => {
     );
     // Client Portal Review 3 R09: a return opens Tax Returns on that return.
     expect(notificationLink(target('tax_return'), portal)).toBe(`/lvp/taxes?return=${id}`);
-    expect(notificationLink(target('client_note_reminder'), portal)).toBe('/lvp/messages');
+    // Client Portal Review 3 R05: a note's reminder opens the Notes card on Messages.
+    expect(notificationLink(target('client_note_reminder'), portal)).toBe('/lvp/messages#notes');
     expect(notificationLink(target('user'), portal)).toBe('/lvp/profile');
-    // CP-3d: an announcement's notice opens the portal's Announcements; never the firm site.
-    expect(notificationLink(target('announcement'), portal)).toBe('/lvp/announcements');
+    // CP-3d: an announcement's notice opens the portal's Announcements, on that announcement
+    // (R05); never the firm site.
+    expect(notificationLink(target('announcement'), portal)).toBe(
+      `/lvp/announcements?announcement=${id}`,
+    );
+    // R05: a service opens My Services on that service.
+    expect(notificationLink(target('engagement'), portal)).toBe(`/lvp/services?service=${id}`);
     expect(notificationLink(target('announcement'), firm)).toBeNull();
     // Intake Forms Review Two (ACCESS-01): the exact form sent, not the forms list.
     expect(notificationLink(target('intake'), portal)).toBe(`/lvp/intake/${id}`);

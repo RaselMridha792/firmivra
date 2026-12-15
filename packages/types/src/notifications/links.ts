@@ -93,6 +93,11 @@ export function notificationLink(target: unknown, where: NotificationSite): stri
     if (kind === 'intake') return `/${slug.data}/intake/${id}`;
     // Client Portal Review 3 R11: a message opens that conversation, not the list.
     if (kind === 'message_thread') return `/${slug.data}/messages?thread=${id}`;
+    // Client Portal Review 3 R05: a service opens My Services on that service, an announcement
+    // that announcement, a note's reminder the Notes card (each login has one note).
+    if (kind === 'engagement') return `/${slug.data}/services?service=${id}`;
+    if (kind === 'announcement') return `/${slug.data}/announcements?announcement=${id}`;
+    if (kind === 'client_note_reminder') return `/${slug.data}/messages#notes`;
     // Client Portal Review 3 R02: an invoice opens that invoice, an appointment that appointment
     // (the page checks it is this client's upcoming one), a shared file the firm's files.
     if (kind === 'invoice') return `/${slug.data}/invoices/${id}`;
