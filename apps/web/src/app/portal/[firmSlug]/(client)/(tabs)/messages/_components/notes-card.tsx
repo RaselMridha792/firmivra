@@ -3,7 +3,7 @@
 import { type MyNote, SaveMyNoteRequest } from '@firmivra/types';
 import { Button, Card, Checkbox, Input } from '@firmivra/ui';
 import { NotebookPen } from 'lucide-react';
-import { type FormEvent, useId, useState } from 'react';
+import { type FormEvent, useId, useState, useSyncExternalStore } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
@@ -11,11 +11,24 @@ import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { textareaClass, when } from './message-parts';
 import { REMINDER_MAX, reminderTime, toLocalInput } from './reminder-time';
 
+// Client Portal Review 3 R05: a note's reminder links to `/messages#notes`. CSS :target misses an
+// in-app navigation, so the address is read: the card is marked while it ends in #notes.
+const onHashChange = (change: () => void) => {
+  window.addEventListener('hashchange', change);
+  return () => window.removeEventListener('hashchange', change);
+};
+const notesTargeted = () => window.location.hash === '#notes';
+
 /** "Notes": this login's private notepad with an optional reminder. The firm never sees it. */
 export function NotesCard({ slug }: { slug: string }) {
   const note = useApiQuery(['my-notes', slug], () => api.myNotes(slug).get());
+  const targeted = useSyncExternalStore(onHashChange, notesTargeted, () => false);
   return (
-    <Card className="grid min-w-0 gap-3 p-4!">
+    <Card
+      id="notes"
+      aria-current={targeted ? 'true' : undefined}
+      className={`grid min-w-0 scroll-mt-24 gap-3 p-4! ${targeted ? 'ring-2 ring-action' : ''}`}
+    >
       <h2 className="flex items-center gap-2 font-display text-lg font-bold text-heading">
         <NotebookPen aria-hidden className="size-6 text-firm-text" /> Notes
       </h2>

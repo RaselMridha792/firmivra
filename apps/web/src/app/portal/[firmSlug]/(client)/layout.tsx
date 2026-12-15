@@ -13,11 +13,13 @@ import {
   FileText,
   House,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Receipt,
   UserRound,
 } from 'lucide-react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from 'react';
 import { Button, Modal } from '@firmivra/ui';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -148,6 +150,19 @@ function ClientArea({ slug, children }: { slug: string; children: ReactNode }) {
   return <PortalShell slug={slug}>{children}</PortalShell>;
 }
 
+/** Client Portal Review 3 R01: where the desktop menu's folded state is kept, on this device. */
+const MENU_COLLAPSED_KEY = 'firmivra.portal.menu-collapsed';
+const menuListeners = new Set<() => void>();
+const subscribeMenu = (listener: () => void) => {
+  menuListeners.add(listener);
+  return () => menuListeners.delete(listener);
+};
+const readMenu = () => window.localStorage.getItem(MENU_COLLAPSED_KEY) === '1';
+const setMenuCollapsed = (next: boolean) => {
+  window.localStorage.setItem(MENU_COLLAPSED_KEY, next ? '1' : '0');
+  for (const listener of menuListeners) listener();
+};
+
 /**
  * docs/mockups/client-portal/My docs tab.png: a full-width header with the firm's logo, the menu
  * on the left (a drawer below 768 px), and a full-width footer.
@@ -163,6 +178,10 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
   );
   const [drawer, setDrawer] = useState(false);
   const [help, setHelp] = useState(false);
+  // Client Portal Review 3 R01: the desktop menu folds to its icons; the choice is kept on this
+  // device. Every line keeps its name for screen readers and as a tooltip.
+  const collapsed = useSyncExternalStore(subscribeMenu, readMenu, () => false);
+  const toggleMenu = () => setMenuCollapsed(!collapsed);
   // A failed check only hides the menu line.
   const signatures = useApiQuery(['my-signatures-status', slug], () =>
     api.mySignatures(slug).status(),
@@ -195,59 +214,86 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
       ))}
     </div>
   );
-  const menu = (inDrawer: boolean) => (
-    <nav
-      aria-label="Main"
-      className="flex h-full flex-col bg-firm-sidebar p-4 text-on-firm-sidebar"
-    >
-      {inDrawer ? <p className="text-xl font-bold">{business.name}</p> : null}
-      {nav.flat().map(({ label, icon: Icon, href, badge }) => {
-        const state = href ? menuState(pathname, slug, href) : undefined;
-        return (
-          <Link
-            key={label}
-            href={href ?? `/${business.slug}/home`}
-            onClick={() => setDrawer(false)}
-            aria-current={state === 'active' ? 'page' : undefined}
-            className={`flex items-center gap-4 rounded-control px-4 py-3 text-base ${MENU_LINE[state ?? 'plain']}`}
+  const menu = (inDrawer: boolean) => {
+    const slim = !inDrawer && collapsed;
+    return (
+      <nav
+        aria-label="Main"
+        id={inDrawer ? undefined : 'portal-side-menu'}
+        className={`flex h-full flex-col bg-firm-sidebar text-on-firm-sidebar ${slim ? 'px-2 py-4' : 'p-4'}`}
+      >
+        {inDrawer ? <p className="text-xl font-bold">{business.name}</p> : null}
+        {inDrawer ? null : (
+          <Button
+            variant="ghost"
+            className={`mb-2 gap-4 text-on-firm-sidebar hover:text-firm-text ${slim ? 'justify-center px-2' : 'justify-start px-4'}`}
+            aria-expanded={!slim}
+            aria-controls="portal-side-menu"
+            title={slim ? 'Expand menu' : 'Collapse menu'}
+            onClick={toggleMenu}
           >
-            <Icon aria-hidden className="size-6 shrink-0" />
-            <span className="flex-1">{label}</span>
-            {badge ? (
-              <span
-                className={`flex size-6 items-center justify-center rounded-full text-xs font-bold ${state === 'active' ? 'bg-on-action text-action' : 'bg-action text-on-action'}`}
-              >
-                {badge}
-                <span className="sr-only"> unread</span>
-              </span>
-            ) : null}
-          </Link>
-        );
-      })}
-      <hr className="my-4 border-navigation-hover" />
-      {/* Client Portal Review 3 R13: Help sits with Log Out on every page. */}
-      <Button
-        variant="ghost"
-        className="justify-start gap-4 px-4 text-base! text-on-firm-sidebar hover:text-firm-text"
-        onClick={() => {
-          setDrawer(false);
-          setHelp(true);
-        }}
-      >
-        <CircleHelp aria-hidden className="size-6" />
-        Help
-      </Button>
-      <Button
-        variant="ghost"
-        className="justify-start gap-4 px-4 text-base! text-on-firm-sidebar hover:text-firm-text"
-        onClick={() => void signOut()}
-      >
-        <LogOut aria-hidden className="size-6" />
-        Log Out
-      </Button>
-      {inDrawer ? mottoBlock : null}
-    </nav>
-  );
+            {slim ? (
+              <PanelLeftOpen aria-hidden className="size-6" />
+            ) : (
+              <PanelLeftClose aria-hidden className="size-6" />
+            )}
+            <span className={slim ? 'sr-only' : undefined}>
+              {slim ? 'Expand menu' : 'Collapse menu'}
+            </span>
+          </Button>
+        )}
+        {nav.flat().map(({ label, icon: Icon, href, badge }) => {
+          const state = href ? menuState(pathname, slug, href) : undefined;
+          return (
+            <Link
+              key={label}
+              href={href ?? `/${business.slug}/home`}
+              onClick={() => setDrawer(false)}
+              aria-current={state === 'active' ? 'page' : undefined}
+              data-menu-state={state ?? undefined}
+              title={slim ? label : undefined}
+              className={`relative flex items-center gap-4 rounded-control py-3 text-base ${slim ? 'justify-center px-2' : 'px-4'} ${MENU_LINE[state ?? 'plain']}`}
+            >
+              <Icon aria-hidden className="size-6 shrink-0" />
+              <span className={slim ? 'sr-only' : 'flex-1'}>{label}</span>
+              {badge ? (
+                <span
+                  className={`flex size-6 items-center justify-center rounded-full text-xs font-bold ${slim ? 'absolute top-0 right-0' : ''} ${state === 'active' ? 'bg-on-action text-action' : 'bg-action text-on-action'}`}
+                >
+                  {badge}
+                  <span className="sr-only"> unread</span>
+                </span>
+              ) : null}
+            </Link>
+          );
+        })}
+        <hr className="my-4 border-navigation-hover" />
+        {/* Client Portal Review 3 R13: Help sits with Log Out on every page. */}
+        <Button
+          variant="ghost"
+          className={`gap-4 text-base! text-on-firm-sidebar hover:text-firm-text ${slim ? 'justify-center px-2' : 'justify-start px-4'}`}
+          title={slim ? 'Help' : undefined}
+          onClick={() => {
+            setDrawer(false);
+            setHelp(true);
+          }}
+        >
+          <CircleHelp aria-hidden className="size-6" />
+          <span className={slim ? 'sr-only' : undefined}>Help</span>
+        </Button>
+        <Button
+          variant="ghost"
+          className={`gap-4 text-base! text-on-firm-sidebar hover:text-firm-text ${slim ? 'justify-center px-2' : 'justify-start px-4'}`}
+          title={slim ? 'Log Out' : undefined}
+          onClick={() => void signOut()}
+        >
+          <LogOut aria-hidden className="size-6" />
+          <span className={slim ? 'sr-only' : undefined}>Log Out</span>
+        </Button>
+        {inDrawer ? mottoBlock : null}
+      </nav>
+    );
+  };
   return (
     <div className="flex min-h-screen flex-col">
       <div className="flex items-stretch border-b border-border bg-surface print:hidden">
@@ -297,9 +343,13 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
       </div>
       <div className="flex flex-1">
         {/* The menu stays at the top while the page scrolls, the motto at the bottom. */}
-        <aside className="hidden w-sidebar shrink-0 flex-col bg-firm-sidebar md:flex print:hidden">
+        <aside
+          data-testid="portal-sidebar"
+          data-collapsed={collapsed ? 'true' : 'false'}
+          className={`hidden shrink-0 flex-col bg-firm-sidebar md:flex print:hidden ${collapsed ? 'w-20' : 'w-sidebar'}`}
+        >
           <div className="sticky top-0">{menu(false)}</div>
-          <div className="sticky bottom-0 mt-auto">{mottoBlock}</div>
+          {collapsed ? null : <div className="sticky bottom-0 mt-auto">{mottoBlock}</div>}
         </aside>
         <main className="min-w-0 flex-1 p-4 md:p-6">{children}</main>
       </div>

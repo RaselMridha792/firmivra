@@ -1,7 +1,7 @@
 'use client';
 
 import type { MyService } from '@firmivra/types';
-import { Badge, Card, Tabs } from '@firmivra/ui';
+import { Card, Tabs } from '@firmivra/ui';
 import {
   ArrowRight,
   CalendarDays,
@@ -16,21 +16,29 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useParams, useSearchParams } from 'next/navigation';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
 import { usePortal } from '../../../layout';
+import { supportHref } from '../../_components/support-context';
 import { MyContactLinks, useMessagesAllowed } from '../../_components/my-contact';
 import {
   PayButton,
   PayError,
+  InvoiceStatus,
   money,
   usePay,
 } from '../../(tabs)/invoices/_components/invoice-parts';
+import { getZoneName, usePortalTimezone } from '../../appointments/_components/shared';
 import { ServiceCard } from './service-card';
-import { type ServiceGroup, serviceGroupOf, servicesUnderWay } from './service-groups';
+import {
+  activityWhen,
+  type ServiceGroup,
+  serviceGroupOf,
+  servicesUnderWay,
+} from './service-groups';
 
 type Group = ServiceGroup;
 const GROUPS: [Group, string, string][] = [
@@ -53,11 +61,11 @@ const dateLabel = (value: string) => {
     options,
   );
 };
-const timeLabel = (value: string) =>
-  new Date(value).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 type ActivityItem = {
   id: string;
   kind: 'upload' | 'shared' | 'message' | 'appointment' | 'service';
+  /** An appointment: the client's time zone (as on the Appointments page). */
+  timeZone?: string;
   title: string;
   detail: string;
   at: string;
@@ -100,8 +108,14 @@ const loadInsights = async (slug: string) => {
 export function ServicesScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
   const messagesAllowed = useMessagesAllowed(slug);
-  const { business } = usePortal();
-  const [tab, setTab] = useState<Group>('active');
+  const portal = usePortal();
+  const { business } = portal;
+  // Client Portal Review 3 R12: appointment times as the Appointments page shows them.
+  const { clientTimezone } = usePortalTimezone(slug, portal.timezone || 'America/New_York');
+  // Client Portal Review 3 R05: `?service=<id>` (from the Business tab) opens on that service: its
+  // tab chosen, the card marked with its details open, scrolled to. One no longer listed says so.
+  const focusId = useSearchParams().get('service');
+  const [tabChoice, setTabChoice] = useState<Group | null>(null);
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [showAllMilestones, setShowAllMilestones] = useState(false);
   const [showAllPayments, setShowAllPayments] = useState(false);
@@ -109,6 +123,17 @@ export function ServicesScreen() {
   const services = useApiQuery(['my-services', slug], () => api.myServices(slug).list());
   const insights = useApiQuery(['my-services-insights', slug], () => loadInsights(slug));
   const pay = usePay(slug);
+  const focused = (services.data ?? []).find((s) => s.id === focusId) ?? null;
+  const focusGone = Boolean(focusId) && services.isSuccess && focused === null;
+  const tab: Group = tabChoice ?? (focused ? groupOf(focused) : 'active');
+  const scrolledRef = useRef(false);
+  useEffect(() => {
+    if (!focused || scrolledRef.current) return;
+    const card = document.getElementById('service-' + focused.id);
+    if (!card) return;
+    scrolledRef.current = true;
+    card.scrollIntoView({ block: 'center' });
+  });
 
   return (
     <div className="grid min-w-0 gap-4" style={SERVICES_THEME}>
@@ -129,6 +154,11 @@ export function ServicesScreen() {
           <span className="block">We Build Futures.</span>
         </p>
       </header>
+      {focusGone ? (
+        <p role="status" className="text-sm text-text">
+          That service isn&apos;t in your list any more. Here are all your services.
+        </p>
+      ) : null}
       <PageState query={services}>
         {(items) => {
           const milestones = servicesUnderWay(items);
@@ -143,7 +173,7 @@ export function ServicesScreen() {
                   <Tabs
                     label="Services"
                     value={tab}
-                    onChange={(id) => setTab(id as Group)}
+                    onChange={(id) => setTabChoice(id as Group)}
                     items={GROUPS.map(([id, label, empty]) => {
                       const rows = items.filter((service) => groupOf(service) === id);
                       return {
@@ -158,7 +188,11 @@ export function ServicesScreen() {
                             <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                               {rows.map((service) => (
                                 <li key={service.id} className="min-w-0">
-                                  <ServiceCard slug={slug} service={service} />
+                                  <ServiceCard
+                                    slug={slug}
+                                    service={service}
+                                    focused={service.id === focusId}
+                                  />
                                 </li>
                               ))}
                             </ul>
@@ -169,8 +203,9 @@ export function ServicesScreen() {
                 </section>
 
                 <aside className="grid content-start gap-4">
+                  {/* Client Portal Review 3 R12: requesting a service stays in the portal. */}
                   <Link
-                    href={'/' + slug + '/begin'}
+                    href={'/' + slug + '/services/new'}
                     className="inline-flex min-h-11 items-center justify-center gap-2 justify-self-end rounded-control bg-action px-4 py-2 text-sm font-semibold text-on-action shadow-sm transition-colors hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                   >
                     <Plus aria-hidden className="size-4" />
@@ -189,7 +224,9 @@ export function ServicesScreen() {
                     <MyContactLinks slug={slug} className="mt-3 text-heading" />
                     {messagesAllowed ? (
                       <Link
-                        href={'/' + slug + '/messages'}
+                        // Client Portal Review 3 R13: the message says it is about My Services.
+                        href={supportHref(slug, { page: 'My Services', reference: null }, false)}
+                        data-testid="services-contact-support"
                         className="mt-4 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-semibold text-on-action hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                       >
                         Send a Message
@@ -247,6 +284,7 @@ export function ServicesScreen() {
                               : 'Appointment scheduled',
                       detail: a.type?.name ?? 'Appointment',
                       at: a.startsAt,
+                      timeZone: clientTimezone,
                     })),
                     ...items
                       .filter((s) => s.cancelRequestedAt || s.cancelledAt)
@@ -284,12 +322,7 @@ export function ServicesScreen() {
                                 }
                                 title={s.title}
                                 detail={s.detail}
-                                aside={
-                                  <time className="grid text-right text-xs text-muted">
-                                    {dateLabel(s.at)}
-                                    <span>{timeLabel(s.at)}</span>
-                                  </time>
-                                }
+                                aside={<ActivityTime at={s.at} timeZone={s.timeZone} />}
                               />
                             ))}
                           </ul>
@@ -351,27 +384,8 @@ export function ServicesScreen() {
                             {(showAllPayments ? payments : payments.slice(0, 3)).map((invoice) => (
                               <InsightRow
                                 key={invoice.id}
-                                prefix={
-                                  <Badge
-                                    tone={
-                                      invoice.overdue
-                                        ? 'danger'
-                                        : invoice.status === 'UPCOMING'
-                                          ? 'info'
-                                          : invoice.status === 'DUE_SOON'
-                                            ? 'warning'
-                                            : 'neutral'
-                                    }
-                                  >
-                                    {invoice.overdue
-                                      ? 'Overdue'
-                                      : invoice.status === 'UPCOMING'
-                                        ? 'Upcoming'
-                                        : invoice.status === 'DUE_SOON'
-                                          ? 'Due Now'
-                                          : 'Pending'}
-                                  </Badge>
-                                }
+                                // Client Portal Review 3 R12: the status the Invoices page shows.
+                                prefix={<InvoiceStatus invoice={invoice} />}
                                 title={invoice.title}
                                 detail={dateLabel(invoice.dueOn ?? invoice.issuedOn)}
                                 aside={
@@ -408,6 +422,17 @@ export function ServicesScreen() {
         }}
       </PageState>
     </div>
+  );
+}
+
+/** When an activity happened: an appointment in the client's time zone, named (R12). */
+function ActivityTime({ at, timeZone }: { at: string; timeZone?: string }) {
+  const { day, time } = activityWhen(at, timeZone, timeZone ? getZoneName(timeZone) : undefined);
+  return (
+    <time dateTime={at} className="grid text-right text-xs text-muted">
+      {day}
+      <span>{time}</span>
+    </time>
   );
 }
 

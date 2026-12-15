@@ -490,6 +490,8 @@ export const AppointmentAction = z.enum([
   'CANCELLED',
   'COMPLETED',
   'NO_SHOW',
+  /** Client Portal Review 3 R17: the appointment was accepted (by the client, or for them). */
+  'CONFIRMED',
 ]);
 export type AppointmentAction = z.infer<typeof AppointmentAction>;
 

@@ -240,6 +240,8 @@ export function PortalFooter({
                 </span>
                 . All rights reserved.
               </span>
+              {/* Client Portal Review 3 R05: the required Firmivra attribution. */}
+              <span className="text-xs">Powered by Firmivra</span>
             </PageContainer>
           </div>
         </footer>
@@ -263,9 +265,9 @@ export function PortalFooter({
       </span>
       {contact && motto.length > 0 ? (
         <span className="font-display text-lg text-firm-accent italic">{motto.join(' / ')}</span>
-      ) : (
-        <span>Powered by Firmivra</span>
-      )}
+      ) : null}
+      {/* Client Portal Review 3 R05: the Firmivra attribution is required on every portal page. */}
+      <span>Powered by Firmivra</span>
     </>
   );
   return (

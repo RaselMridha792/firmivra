@@ -2396,7 +2396,10 @@ describe('appointment audit and notices', () => {
       startsAt: new Date(at(18, '10:00')),
       timeZone: TZ,
       reason: 'The office is closed that day.',
-      link: expect.stringMatching(/\/r12a-firma-[0-9a-f]+\/appointments$/),
+      // Client Portal Review 3 R02: the notice opens that appointment.
+      link: expect.stringMatching(
+        new RegExp(`/r12a-firma-[0-9a-f]+/appointments\\?action=view&id=${a.id}$`),
+      ),
     });
     // And a bell item in the client's portal.
     const bell = await asOwner(ids.firmA, (tx) =>
@@ -2418,7 +2421,10 @@ describe('appointment audit and notices', () => {
         title: review.name,
         startsAt: new Date(at(18, '10:00')),
         timeZone: TZ,
-        link: expect.stringMatching(/\/r12a-firma-[0-9a-f]+\/appointments$/),
+        // Client Portal Review 3 R02: the notice opens that appointment.
+        link: expect.stringMatching(
+          new RegExp(`/r12a-firma-[0-9a-f]+/appointments\\?action=view&id=${a.id}$`),
+        ),
       },
     });
   });

@@ -255,6 +255,11 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'openInvoice', offlinePaymentId: 'offlinePayment' },
   },
   'GET /api/v1/portal/:firmSlug/me/invoices/:id': { params: { id: 'openInvoice' } },
+  // R10: the portal's Download PDF; found, then the test's file store is not set up (as the firm's).
+  'GET /api/v1/portal/:firmSlug/me/invoices/:id/pdf': {
+    params: { id: 'openInvoice' },
+    expect: 503,
+  },
   // Found, but firm P has no Stripe account that takes charges.
   'POST /api/v1/portal/:firmSlug/me/invoices/:id/checkout': {
     params: { id: 'openInvoice' },

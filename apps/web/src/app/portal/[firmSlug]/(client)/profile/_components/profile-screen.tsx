@@ -3,6 +3,7 @@
 import { type MyProfile, PASSWORD_RULES, UpdateMyProfileRequest, US_STATES } from '@firmivra/types';
 import { Button, Card, Input, Select } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   FileText,
@@ -23,6 +24,7 @@ import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../../lib/unsaved';
+import { CancelPortalDialog, EmailChangeDialog } from './account-dialogs';
 import { NameChangeDialog, PROFILE_ERRORS } from './name-change-dialog';
 import { NotificationPreferencesCard } from './notification-preferences';
 import {
@@ -34,6 +36,7 @@ import {
   additionalValues,
 } from './profile-changes';
 import { PortalPageHeader } from '../../_components/portal-page-header';
+import { resetEmailKey } from '../../../(public)/forgot-password/_components/forgot-password-screen';
 
 /**
  * "My Profile" (docs/mockups/client-portal/My profile.png, N05). Name and date of birth are
@@ -67,6 +70,8 @@ export function ProfileScreen() {
 
 function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile }) {
   const [naming, setNaming] = useState(false);
+  const [changingEmail, setChangingEmail] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   return (
     <>
       <div data-testid="profile-form" className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
@@ -76,12 +81,23 @@ function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile
         </div>
         <div className="grid min-w-0 content-start gap-4">
           <NotificationPreferencesCard slug={slug} />
-          <LoginSecurityCard slug={slug} />
-          <CancelAccountCard />
+          <LoginSecurityCard
+            slug={slug}
+            email={p.email}
+            onChangeEmail={() => setChangingEmail(true)}
+          />
+          <CancelAccountCard onCancel={() => setCancelling(true)} />
         </div>
       </div>
       <div className="[&_.ui-dialog>div>button]:text-firm-text">
         <NameChangeDialog slug={slug} open={naming} onClose={() => setNaming(false)} />
+        <EmailChangeDialog
+          slug={slug}
+          current={p.email}
+          open={changingEmail}
+          onClose={() => setChangingEmail(false)}
+        />
+        <CancelPortalDialog slug={slug} open={cancelling} onClose={() => setCancelling(false)} />
       </div>
     </>
   );
@@ -236,7 +252,7 @@ function AccountCard({
                 <Input
                   label="Email Address"
                   value={p.email}
-                  hint="The email you sign in with. To change it, send your firm a message."
+                  hint="The email you sign in with. To change it, use Change Email under Login & Security."
                   title={p.email}
                   readOnly
                   disabled
@@ -372,7 +388,16 @@ function AdditionalCard({ slug, profile: p }: { slug: string; profile: MyProfile
   );
 }
 
-function LoginSecurityCard({ slug }: { slug: string }) {
+function LoginSecurityCard({
+  slug,
+  email,
+  onChangeEmail,
+}: {
+  slug: string;
+  email: string;
+  onChangeEmail: () => void;
+}) {
+  const queryClient = useQueryClient();
   return (
     <Card className="grid gap-3 bg-folder-surface">
       <SectionHeading
@@ -380,10 +405,26 @@ function LoginSecurityCard({ slug }: { slug: string }) {
         title="Login & Security"
         subtitle="Update your password and security settings."
       />
-      {/* Client Portal Review 3 R15: what Update Password really does, and the real rules (the
-          look-alike password boxes could not be typed in). */}
+      {/* Client Portal Review 3 R15: the sign-in email, changed only through a code sent to the
+          new address. */}
+      <div className="grid gap-2 text-sm text-text">
+        <p className="min-w-0">
+          <span className="font-medium">Sign-in email: </span>
+          <span className="break-all">{email}</span>
+        </p>
+        <Button
+          variant="secondary"
+          className="justify-self-start border-firm-primary text-firm-text hover:bg-folder-surface"
+          onClick={onChangeEmail}
+        >
+          Change Email
+        </Button>
+      </div>
+      {/* Client Portal Review 3 R15: what Update Password really does (a 6-digit code by email,
+          not a link), and the real rules. */}
       <p className="text-sm text-text">
-        We&apos;ll email you a secure link. Open it to choose a new password.
+        We&apos;ll email a 6-digit code to your sign-in email. On the next page, enter the code and
+        choose a new password.
       </p>
       <div className="text-sm text-text">
         <p className="font-medium">Your new password needs:</p>
@@ -396,6 +437,7 @@ function LoginSecurityCard({ slug }: { slug: string }) {
       <Link
         className="inline-flex min-h-11 items-center justify-center rounded-control bg-firm-button px-4 py-2 text-sm font-medium text-on-firm-button hover:bg-firm-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-firm-primary"
         href={`/${slug}/forgot-password`}
+        onClick={() => queryClient.setQueryData(resetEmailKey(slug), email)}
       >
         Update Password
       </Link>
@@ -442,7 +484,7 @@ function SectionHeading({
   );
 }
 
-function CancelAccountCard() {
+function CancelAccountCard({ onCancel }: { onCancel: () => void }) {
   return (
     <Card className="grid content-start gap-3 border-danger bg-danger-soft">
       <SectionHeading
@@ -454,17 +496,14 @@ function CancelAccountCard() {
       <div className="flex gap-3 rounded-control border border-danger bg-surface/70 p-3 text-sm text-text">
         <AlertCircle aria-hidden className="size-6 shrink-0 text-danger" />
         <p>
-          Canceling your client portal account does not automatically cancel any monthly
-          subscriptions. Please send an email to cancel subscriptions. This option only cancels your
-          access to the client portal.
+          Canceling your client portal account does not cancel your services or subscriptions. To
+          cancel those, contact your firm. Your records are kept, and your firm can turn your
+          account back on.
         </p>
       </div>
-      <div
-        aria-hidden="true"
-        className="flex min-h-11 items-center justify-center rounded-control bg-danger px-4 py-2 text-sm font-medium text-white"
-      >
+      <Button variant="danger" onClick={onCancel}>
         Cancel My Client Portal Account
-      </div>
+      </Button>
     </Card>
   );
 }

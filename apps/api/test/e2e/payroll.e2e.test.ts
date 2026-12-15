@@ -3065,7 +3065,10 @@ describe('Flow-N8: Generate Payroll Report and Publish Report to Client', () => 
     const words = JSON.stringify(sent[0]!.data);
     for (const secret of ['1440', '1,440', '144000', worker, draft.fileName!, 'Payroll Report'])
       expect(words).not.toContain(secret);
-    expect((sent[0]!.data as { link: string }).link).toMatch(new RegExp(`/${slug()}/documents$`));
+    // Client Portal Review 3 R02: the link opens that shared file (its id only, never its name).
+    expect((sent[0]!.data as { link: string }).link).toMatch(
+      new RegExp(`/${slug()}/documents\\?source=firm&doc=${draft.documentId}$`),
+    );
 
     // Once: a second publish is refused and sends nothing.
     expectError(

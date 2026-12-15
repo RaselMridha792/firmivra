@@ -13,6 +13,13 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { BackToCalculators } from './back-to-calculators';
+import {
+  type SpouseItemizes,
+  spouseItemizes,
+  spouseUnsure,
+  UNSURE_SPOUSE_NOTE,
+} from './mfs-spouse';
+import { SpouseItemizesQuestion } from './spouse-question';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -48,7 +55,8 @@ interface Form {
   otherIncome: string;
   deductionType: 'STANDARD' | 'ITEMIZED';
   itemizedDeductions: string;
-  mfsSpouseItemizes: boolean;
+  /** Client Portal Review 3 R14: Yes, No or Unsure; '' until answered. */
+  mfsSpouseItemizes: SpouseItemizes;
   withholding: string;
   priorOn: boolean;
   priorTotalTax: string;
@@ -63,7 +71,7 @@ const EMPTY: Form = {
   otherIncome: '',
   deductionType: 'STANDARD',
   itemizedDeductions: '',
-  mfsSpouseItemizes: false,
+  mfsSpouseItemizes: '',
   withholding: '',
   priorOn: false,
   priorTotalTax: '',
@@ -71,7 +79,7 @@ const EMPTY: Form = {
   priorCovered: true,
 };
 
-/** A blank is $0; anything else must be a number, which the contract then checks. */
+/** A blank income line is $0; anything else must be a number, which the contract then checks. */
 const amount = (text: string): number => (text.trim() === '' ? 0 : Number(text.replace(/,/g, '')));
 
 const inputFor = (form: Form) => ({
@@ -82,13 +90,15 @@ const inputFor = (form: Form) => ({
   otherIncome: amount(form.otherIncome),
   deductionType: form.deductionType,
   itemizedDeductions: amount(form.itemizedDeductions),
-  mfsSpouseItemizes: form.filingStatus === 'MARRIED_SEPARATE' && form.mfsSpouseItemizes,
+  // Unsure is estimated as "does not itemize", with a notice saying what changes if they do.
+  mfsSpouseItemizes: spouseItemizes(form.filingStatus, form.mfsSpouseItemizes),
   withholding: amount(form.withholding),
   ...(form.priorOn
     ? {
         priorYear: {
-          totalTax: amount(form.priorTotalTax),
-          agi: amount(form.priorAgi),
+          // R14: a blank here is not $0 (the form asks for it before calculating).
+          totalTax: form.priorTotalTax.trim() === '' ? Number.NaN : amount(form.priorTotalTax),
+          agi: form.priorAgi.trim() === '' ? Number.NaN : amount(form.priorAgi),
           coveredTwelveMonths: form.priorCovered,
         },
       }
@@ -133,10 +143,20 @@ function Calculator({
     setForm((f) => ({ ...f, [key]: value }));
   };
 
+  const priorBlank =
+    form.priorOn && (form.priorTotalTax.trim() === '' || form.priorAgi.trim() === '');
   function calculate() {
+    if (priorBlank) {
+      setError(
+        `Enter your ${CURRENT_TAX_YEAR - 1} total tax and AGI, or untick the prior-year safe harbor. A blank is not $0.`,
+      );
+      return;
+    }
     const parsed = QuarterlySteadyInput.safeParse(inputFor(form));
     if (!parsed.success) {
-      setError('Enter amounts as positive numbers with at most 2 decimals, for example 75000.');
+      setError(
+        "Enter amounts as numbers with at most 2 decimals, for example 75000. Only last year's AGI can be below 0.",
+      );
       return;
     }
     setError(null);
@@ -147,7 +167,10 @@ function Calculator({
     const parsed = QuarterlySteadyInput.safeParse(inputFor(form));
     return parsed.success ? estimateQuarterlySteady(parsed.data) : null;
   }, [form]);
+  // R14: a result for inputs that are no longer valid is stale, so it is not shown as current.
+  const stale = live === null;
   const shown = live ?? result;
+  const unsureSpouse = spouseUnsure(form.filingStatus, form.mfsSpouseItemizes);
 
   const money = (key: keyof Form, label: string, hint?: string) => (
     <div>
@@ -204,24 +227,27 @@ function Calculator({
             ? money('itemizedDeductions', 'Estimated Itemized Deductions')
             : null}
           {form.filingStatus === 'MARRIED_SEPARATE' ? (
-            <Checkbox
-              label="My spouse will itemize deductions"
-              checked={form.mfsSpouseItemizes}
-              onChange={(e) => set('mfsSpouseItemizes', e.target.checked)}
+            <SpouseItemizesQuestion
+              value={form.mfsSpouseItemizes}
+              onChange={(next) => set('mfsSpouseItemizes', next)}
             />
           ) : null}
           {money('withholding', `Expected ${CURRENT_TAX_YEAR} Federal Withholding`)}
           <Checkbox
-            label="I filed a 2025 return and want to use the prior-year safe harbor"
+            label={`I filed a ${CURRENT_TAX_YEAR - 1} return and want to use the prior-year safe harbor`}
             checked={form.priorOn}
             onChange={(e) => set('priorOn', e.target.checked)}
           />
           {form.priorOn ? (
             <>
-              {money('priorTotalTax', '2025 Total Tax')}
-              {money('priorAgi', '2025 AGI')}
+              {money('priorTotalTax', `${CURRENT_TAX_YEAR - 1} Total Tax`)}
+              {money(
+                'priorAgi',
+                `${CURRENT_TAX_YEAR - 1} AGI`,
+                'Enter a negative amount (for example -5000) if your AGI was a loss.',
+              )}
               <Checkbox
-                label="My 2025 return covered 12 months"
+                label={`My ${CURRENT_TAX_YEAR - 1} return covered 12 months`}
                 checked={form.priorCovered}
                 onChange={(e) => set('priorCovered', e.target.checked)}
               />
@@ -253,29 +279,53 @@ function Calculator({
       </Card>
       <div className="flex flex-col gap-6">
         <Card title="Your estimate" data-testid="quarterly-result">
-          {shown.notices.map((n) => (
-            <p key={n} role="status" className="mb-3 text-sm text-text">
-              {NOTICES[n]}
+          {stale ? (
+            <p role="status" className="mb-3 text-sm text-danger" data-testid="quarterly-stale">
+              {priorBlank
+                ? `Enter your ${CURRENT_TAX_YEAR - 1} total tax and AGI to update this estimate.`
+                : 'Some amounts are not valid, so this estimate is out of date. Fix them to update it.'}
             </p>
-          ))}
-          <dl className="flex flex-col gap-2">
-            {(
-              [
-                ['Suggested Estimated Payment', shown.suggestedPayment],
-                ['Safe-Harbor Estimated Payment', shown.safeHarborPayment],
-              ] as const
-            ).map(([label, value]) => (
-              <div key={label} className="flex justify-between gap-4 text-sm">
-                <dt className="text-text">{label}</dt>
-                <dd className="font-semibold text-heading">{formatCents(value)}</dd>
-              </div>
-            ))}
-          </dl>
-          <p className="mt-4 text-xs text-muted">
-            Payments are due in four installments for the year (April 15, June 15, September 15 and
-            January 15). Your projected {CURRENT_TAX_YEAR} tax is{' '}
-            {formatCents(shown.projectedTotalTax)}.
-          </p>
+          ) : null}
+          {unsureSpouse ? (
+            <p role="status" className="mb-3 text-sm text-text">
+              {UNSURE_SPOUSE_NOTE}
+            </p>
+          ) : null}
+          {/* R14: while an amount is invalid, no figures: they would belong to older inputs. */}
+          {stale ? null : (
+            <>
+              {shown.notices.map((n) => (
+                <p key={n} role="status" className="mb-3 text-sm text-text">
+                  {NOTICES[n]}
+                </p>
+              ))}
+              <dl className="flex flex-col gap-2">
+                {(
+                  [
+                    [
+                      'Suggested Estimated Payment (each of 4 installments)',
+                      shown.suggestedPayment,
+                    ],
+                    [
+                      'Safe-Harbor Estimated Payment (each of 4 installments)',
+                      shown.safeHarborPayment,
+                    ],
+                  ] as const
+                ).map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-4 text-sm">
+                    <dt className="text-text">{label}</dt>
+                    <dd className="font-semibold text-heading">{formatCents(value)}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="mt-4 text-xs text-muted">
+                Each amount above is one installment. The four installments for {CURRENT_TAX_YEAR}{' '}
+                are due April 15, {CURRENT_TAX_YEAR}; June 15, {CURRENT_TAX_YEAR}; September 15,{' '}
+                {CURRENT_TAX_YEAR}; and January 15, {CURRENT_TAX_YEAR + 1}. Your projected{' '}
+                {CURRENT_TAX_YEAR} tax for the whole year is {formatCents(shown.projectedTotalTax)}.
+              </p>
+            </>
+          )}
           <Link
             href={publicPage ? `/${slug}/begin` : `/${slug}/appointments`}
             className="mt-4 inline-block text-link underline"

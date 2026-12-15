@@ -834,6 +834,23 @@ export const RequestNameChangeRequest = z.strictObject({
 });
 export type RequestNameChangeRequest = z.input<typeof RequestNameChangeRequest>;
 
+/**
+ * Client Portal Review 3 R15: POST /portal/{firmSlug}/me/profile/email-change: a 6-digit code to
+ * the new sign-in email. 409 EMAIL_TAKEN when another login at the firm uses it; 400 SAME_EMAIL.
+ */
+export const RequestEmailChangeRequest = z.strictObject({ email: Email });
+export type RequestEmailChangeRequest = z.input<typeof RequestEmailChangeRequest>;
+
+/**
+ * POST /portal/{firmSlug}/me/profile/email-change/verify: the code from the new address. The
+ * sign-in email changes everywhere at once (login and portal account), or nowhere.
+ */
+export const VerifyEmailChangeRequest = z.strictObject({
+  email: Email,
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+});
+export type VerifyEmailChangeRequest = z.input<typeof VerifyEmailChangeRequest>;
+
 /** GET /portal/{firmSlug}/me/tax-years: the status name and note per year, newest first. */
 export const MyTaxYearList = z.object({
   items: z.array(

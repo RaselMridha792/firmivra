@@ -66,10 +66,11 @@ test('shows the counts and opens booking from a calendar day and history from Vi
   page,
 }) => {
   await page.goto(portal('/lvp/appointments'));
-  // Two upcoming (Mon, Tue), none pending or completed, one cancelled (Wed).
+  // Two upcoming (Mon, Tue), one of them booked by the firm and waiting for the client's
+  // confirmation (Client Portal Review 3 R17), none completed, one cancelled (Wed).
   await expect(page.getByTestId('appointment-stat')).toHaveText([
     /^2Upcoming Appointments/,
-    /^0Appointment Request Pending/,
+    /^1Waiting for Your Confirmation/,
     /^0Completed This Year/,
     /^1Cancelled/,
   ]);
@@ -161,10 +162,11 @@ test('an ended appointment staff have not closed shows as Past', async ({ page }
   await page.clock.setFixedTime(new Date('2026-07-13T10:31:00-04:00'));
   await page.getByRole('link', { name: 'My Profile' }).click();
   await page.getByRole('link', { name: 'Appointments' }).click();
-  // Whether the row is still in the cached upcoming list or already in the past one, it reads Past.
+  // Whether the row is still in the cached upcoming list or already in the past one, it reads
+  // Ended (Client Portal Review 3 R16: the timing, apart from its Booked lifecycle).
   const ended = page.getByTestId(/^(my|past)-appointment$/).filter({ hasText: '10:00 AM' });
   await expect(ended).toHaveCount(1);
-  await expect(ended).toContainText('Past');
+  await expect(ended).toContainText('Ended');
   await expect(ended.getByRole('link')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'July 13, 2026, past appointment' })).toBeVisible();
 });

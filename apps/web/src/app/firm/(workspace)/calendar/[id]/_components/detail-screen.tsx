@@ -103,6 +103,7 @@ const ACTIONS: Record<string, string> = {
   CANCELLED: 'Canceled',
   COMPLETED: 'Marked completed',
   NO_SHOW: 'Marked no-show',
+  CONFIRMED: 'Confirmed',
 };
 
 function Card({

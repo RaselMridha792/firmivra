@@ -80,6 +80,8 @@ export const NotificationTargetKind = z.enum([
   'announcement',
   /** Firm Sign Review 3 (FS-R31): a completed signature request, firm site only. */
   'esign_request',
+  /** Client Portal Review 3 R15: a client record itself, firm site only (the client's page). */
+  'client',
 ]);
 export type NotificationTargetKind = z.infer<typeof NotificationTargetKind>;
 
@@ -161,6 +163,12 @@ export const NOTIFICATION_EVENTS = {
   'tax-return.intake-received': { category: 'SERVICES', kind: 'tax_return', to: 'client' },
   /** A client finished signing up and waits for the firm (R3's queue; Owner and Admin). */
   'client.signup-submitted': { category: 'SERVICES', kind: 'client_account', to: 'staff' },
+  /**
+   * Client Portal Review 3 R15: a client turned off their own portal login. Bell only, for the
+   * client's assigned member, or the Owners and Admins when nobody is assigned (the caller names
+   * them).
+   */
+  'client.portal-cancelled': { category: 'SERVICES', kind: 'client', to: 'staff' },
   // ----- Messages and notes (R11) -----
   'message.received': { category: 'MESSAGES', kind: 'message_thread', to: 'both' },
   /** The client's own reminder on a private note (never the firm's). */
@@ -186,6 +194,11 @@ export const NOTIFICATION_EVENTS = {
    * staff approve or reject it.
    */
   'appointment.waitlist-requested': { category: 'APPOINTMENTS', kind: 'appointment', to: 'staff' },
+  /**
+   * Client Portal Review 3 R17: the client accepted an appointment the firm booked. A bell item
+   * for the client's assigned member and the Owners and Admins; it opens the appointment.
+   */
+  'appointment.confirmed': { category: 'APPOINTMENTS', kind: 'appointment', to: 'staff' },
   // ----- Invoices (R7; never an amount) -----
   'invoice.sent': { category: 'BILLING', kind: 'invoice', to: 'client' },
   /**

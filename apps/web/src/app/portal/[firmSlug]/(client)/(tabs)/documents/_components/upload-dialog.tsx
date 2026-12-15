@@ -19,6 +19,11 @@ type Kind = 'tax' | 'business';
 export interface Preset {
   serviceId: string;
   requestId: string;
+  /**
+   * Client Portal Review 3 R07: Replace file on a request the firm hasn't reviewed yet (SUBMITTED).
+   * Upload targets list only open requests, so the form names this one from the request itself.
+   */
+  replacing?: { title: string; serviceTitle: string; taxYear: number | null };
 }
 
 const ACCEPT = Object.entries(UPLOAD_LIMITS.types)
@@ -52,6 +57,8 @@ export function UploadDialog({
   const [kind, setKind] = useState<Kind | null>(null);
   const kindOf = (t: UploadTargets): Kind | null => {
     if (!preset) return kind;
+    // A replacement skips the reason: its one service comes from the request (replacementTarget).
+    if (preset.replacing) return 'tax';
     if (t.tax.some((s) => s.serviceId === preset.serviceId)) return 'tax';
     return t.business.some((s) => s.serviceId === preset.serviceId) ? 'business' : null;
   };
@@ -73,7 +80,7 @@ export function UploadDialog({
                 <UploadForm
                   key={`${chosen}-${preset?.requestId ?? ''}`}
                   slug={slug}
-                  targets={t[chosen]}
+                  targets={preset?.replacing ? replacementTarget(t, preset) : t[chosen]}
                   maxBytes={documentMaxBytes(t.maxFileSizeMb)}
                   preset={preset}
                   portalTabId={portalTabId}
@@ -92,6 +99,19 @@ export function UploadDialog({
       </Modal>
     </div>
   );
+}
+
+/** The one service a replacement goes to: as listed when it is, else named from the request. */
+function replacementTarget(t: UploadTargets, preset: Preset): UploadTargets[Kind] {
+  const listed = [...t.tax, ...t.business].find((s) => s.serviceId === preset.serviceId);
+  return [
+    {
+      serviceId: preset.serviceId,
+      title: listed?.title ?? preset.replacing?.serviceTitle ?? '',
+      taxYear: listed?.taxYear ?? preset.replacing?.taxYear ?? null,
+      openRequests: [],
+    },
+  ];
 }
 
 function Reasons({
@@ -251,26 +271,40 @@ function UploadForm({
   return (
     <form noValidate onSubmit={submit} className="grid gap-4" data-testid="upload-form">
       <fieldset className="contents" disabled={upload.isPending}>
-        <Select
-          label="Service"
-          value={serviceId}
-          onChange={(e) => {
-            setServiceId(e.target.value);
-            setRequestId('');
-          }}
-          options={targets.map((t) => ({ value: t.serviceId, label: t.title }))}
-        />
-        {service && service.openRequests.length > 0 ? (
-          <Select
-            label="For a document request (optional)"
-            value={requestId}
-            onChange={(e) => setRequestId(e.target.value)}
-            options={[
-              { value: '', label: 'No request' },
-              ...service.openRequests.map((r) => ({ value: r.id, label: r.title })),
-            ]}
-          />
-        ) : null}
+        {preset?.replacing ? (
+          <p className="text-sm text-text" data-testid="upload-replacing">
+            <span className="font-medium">Replacing your file for: </span>
+            <span className="wrap-anywhere">
+              {preset.replacing.title} ({preset.replacing.serviceTitle})
+            </span>
+            <span className="block text-xs text-muted">
+              Your earlier file is kept. Your firm reviews the new one.
+            </span>
+          </p>
+        ) : (
+          <>
+            <Select
+              label="Service"
+              value={serviceId}
+              onChange={(e) => {
+                setServiceId(e.target.value);
+                setRequestId('');
+              }}
+              options={targets.map((t) => ({ value: t.serviceId, label: t.title }))}
+            />
+            {service && service.openRequests.length > 0 ? (
+              <Select
+                label="For a document request (optional)"
+                value={requestId}
+                onChange={(e) => setRequestId(e.target.value)}
+                options={[
+                  { value: '', label: 'No request' },
+                  ...service.openRequests.map((r) => ({ value: r.id, label: r.title })),
+                ]}
+              />
+            ) : null}
+          </>
+        )}
         <Select
           label="Category"
           value={categoryId}

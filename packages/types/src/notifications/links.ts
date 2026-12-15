@@ -36,6 +36,8 @@ const FIRM: Record<NotificationTargetKind, ((clientId: string) => string) | stri
   announcement: null,
   // Firm Sign Review 3: the request detail page, by its own id (below).
   esign_request: null,
+  // Client Portal Review 3 R15: the client's own page.
+  client: (c) => `/clients/${c}`,
 };
 
 /** Portal pages, by kind, after `/{firmSlug}`. */
@@ -69,6 +71,8 @@ const PORTAL: Record<NotificationTargetKind, string | null> = {
   announcement: '/announcements',
   // A completed request is the firm's; the portal has no page for this kind.
   esign_request: null,
+  // R15: a client record is the firm's page.
+  client: null,
 };
 
 /**
@@ -89,6 +93,20 @@ export function notificationLink(target: unknown, where: NotificationSite): stri
     if (kind === 'intake') return `/${slug.data}/intake/${id}`;
     // Client Portal Review 3 R11: a message opens that conversation, not the list.
     if (kind === 'message_thread') return `/${slug.data}/messages?thread=${id}`;
+    // Client Portal Review 3 R05: a service opens My Services on that service, an announcement
+    // that announcement, a note's reminder the Notes card (each login has one note).
+    if (kind === 'engagement') return `/${slug.data}/services?service=${id}`;
+    if (kind === 'announcement') return `/${slug.data}/announcements?announcement=${id}`;
+    if (kind === 'client_note_reminder') return `/${slug.data}/messages#notes`;
+    // Client Portal Review 3 R02: an invoice opens that invoice, an appointment that appointment
+    // (the page checks it is this client's upcoming one), a shared file the firm's files.
+    if (kind === 'invoice') return `/${slug.data}/invoices/${id}`;
+    if (kind === 'appointment') return `/${slug.data}/appointments?action=view&id=${id}`;
+    if (kind === 'document') return `/${slug.data}/documents?source=firm&doc=${id}`;
+    // A document request opens that request's upload (a packet's id opens its packet's page).
+    if (kind === 'document_request') return `/${slug.data}/documents?request=${id}`;
+    // Client Portal Review 3 R09: a return opens Tax Returns on that return (it has no page).
+    if (kind === 'tax_return') return `/${slug.data}/taxes?return=${id}`;
     const page = PORTAL[kind];
     return page ? `/${slug.data}${page}` : null;
   }

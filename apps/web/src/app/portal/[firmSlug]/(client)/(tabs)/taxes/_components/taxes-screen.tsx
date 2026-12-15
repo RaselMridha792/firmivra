@@ -12,11 +12,12 @@ import {
   UserRound,
 } from 'lucide-react';
 import { useParams } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
+import { useListParams, usePagedRows, useScrollRestore } from '../../../_components/list-state';
 import { TaxYearStatus } from './tax-cards';
 
 const STATUS: Record<MyTaxReturn['status'], [string, 'info' | 'success' | 'warning' | 'danger']> = {
@@ -66,14 +67,41 @@ const day = (date: string) =>
  */
 export function TaxesScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
-  const [year, setYear] = useState('');
-  const [kind, setKind] = useState<Kind | null>(null);
+  // Client Portal Review 3 R02: the year and kind are in the address, so Back keeps them.
+  const list$ = useListParams();
+  const year = /^\d{4}$/.test(list$.get('year')) ? list$.get('year') : '';
+  const setYear = (next: string) => list$.set({ year: next, page: null });
+  const kind = KINDS.find(([k]) => k === list$.get('kind'))?.[0] ?? null;
+  const setKind = (next: Kind | null) => list$.set({ kind: next, page: null });
+  const filtered = Boolean(year || kind);
   const filter = KINDS.find(([k]) => k === kind)?.[4] ?? {};
   const query: MyTaxReturnsQuery = { ...filter, taxYear: year ? Number(year) : undefined };
   const all = useApiQuery(['my-tax-returns', slug, {}], () => api.myTaxReturns(slug).list());
   const list = useApiQuery(['my-tax-returns', slug, query], () =>
     api.myTaxReturns(slug).list(query),
   );
+  useScrollRestore(list.isSuccess);
+  // Client Portal Review 3 R09: `?return=<id>` (from a notice) opens the list on that return:
+  // its year chosen, the row marked and scrolled to. A return no longer listed says so.
+  const focusId = list$.get('return');
+  const focused = (all.data ?? []).find((r) => r.id === focusId) ?? null;
+  const focusGone = Boolean(focusId) && all.isSuccess && focused === null;
+  const yearSetRef = useRef(false);
+  useEffect(() => {
+    if (!focused || yearSetRef.current) return;
+    yearSetRef.current = true;
+    if (year !== String(focused.taxYear)) {
+      list$.set({ year: String(focused.taxYear), kind: null, page: null });
+    }
+  }, [focused, year, list$]);
+  const scrolledRef = useRef(false);
+  useEffect(() => {
+    if (!focused || scrolledRef.current || !list.isSuccess) return;
+    const row = document.getElementById(`return-${focused.id}`);
+    if (!row) return;
+    scrolledRef.current = true;
+    row.scrollIntoView({ block: 'center' });
+  });
   const years = [...new Set((all.data ?? []).map((r) => r.taxYear))];
   const download = useApiMutation(async (id: string) => {
     const link = await api.myDocuments(slug).download(id);
@@ -83,7 +111,12 @@ export function TaxesScreen() {
     {
       id: 'year',
       label: 'Tax Year',
-      cell: (r) => (r.quarter ? `${r.taxYear} Q${r.quarter}` : r.taxYear),
+      cell: (r) => (
+        <span id={`return-${r.id}`} className="flex flex-wrap items-center gap-2">
+          {r.quarter ? `${r.taxYear} Q${r.quarter}` : r.taxYear}
+          {r.id === focusId ? <Badge tone="info">This return</Badge> : null}
+        </span>
+      ),
     },
     {
       id: 'type',
@@ -123,6 +156,8 @@ export function TaxesScreen() {
         ),
     },
   ];
+  // Client Portal Review 3 R02: the page is in the address, so Back and a reload keep it.
+  const paged = usePagedRows(list.data ?? [], columns);
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4">
       <Card className="grid min-w-0 grid-cols-1 gap-4">
@@ -153,24 +188,44 @@ export function TaxesScreen() {
             />
           </div>
         </div>
+        {focusGone ? (
+          <p role="status" className="text-sm text-text">
+            That return isn&apos;t in your list any more. Here are all your returns.
+          </p>
+        ) : null}
         {download.isError ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(download.error, DOCUMENT_ERRORS)}
           </p>
         ) : null}
         <PageState query={list} isEmpty={() => false}>
-          {(rows) => (
+          {() => (
             <Table
               caption="Your tax returns"
-              rows={rows}
+              rows={paged.rows}
               columns={columns}
               rowKey={(r) => r.id}
-              pageSize={10}
-              emptyTitle="No tax returns yet"
-              emptyText="Your returns will appear here once your firm adds them."
+              pageSize={paged.pageSize}
+              server={paged.server}
+              // R09: with a year or kind chosen, an empty list means no match, not no returns.
+              emptyTitle={filtered ? 'No returns match' : 'No tax returns yet'}
+              emptyText={
+                filtered
+                  ? 'No return matches this year or kind. Clear the filters to see all your returns.'
+                  : 'Your returns will appear here once your firm adds them.'
+              }
             />
           )}
         </PageState>
+        {filtered ? (
+          <Button
+            variant="secondary"
+            className="justify-self-start border-firm-primary text-firm-text hover:bg-folder-surface"
+            onClick={() => list$.set({ year: null, kind: null, page: null, return: null })}
+          >
+            Clear filters
+          </Button>
+        ) : null}
         <div role="group" aria-label="Kind of return" className="grid gap-3 md:grid-cols-3">
           {KINDS.map(([k, Icon, title, text]) => (
             <button
@@ -191,7 +246,11 @@ export function TaxesScreen() {
         </div>
       </Card>
       {/* The Tax Return Payment card is in the right column (Taxes tab.png). */}
-      <TaxYearStatus slug={slug} />
+      <TaxYearStatus
+        slug={slug}
+        returns={all.data ?? []}
+        returnStatus={(status) => STATUS[status][0]}
+      />
     </div>
   );
 }

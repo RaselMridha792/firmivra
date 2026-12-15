@@ -478,6 +478,12 @@ export const MyDocument = z.object({
   uploadedBy: z.object({ name: z.string() }).nullable(),
   /** When the file was stored ("Upload Date"). */
   uploadedAt: DateTime,
+  /**
+   * Client Portal Review 3 R06 (the file's details): its version (1 for an original, then each
+   * replacement), and the request it answers. The API sends them; optional for older readers.
+   */
+  version: z.number().int().positive().optional(),
+  request: z.object({ id: z.uuid(), title: z.string() }).nullable().optional(),
 });
 export type MyDocument = z.infer<typeof MyDocument>;
 
@@ -595,6 +601,12 @@ export const MyDocumentRequest = z.object({
     .object({ id: z.uuid(), reference: z.string(), title: z.string() })
     .nullable()
     .optional(),
+  /**
+   * Client Portal Review 3 R07: the files the client sent for this request, newest first (each
+   * replacement is kept): View opens one with `download(id)`. The API sends it; optional for older
+   * readers.
+   */
+  files: z.array(MyDocument).max(20).optional(),
 });
 export type MyDocumentRequest = z.infer<typeof MyDocumentRequest>;
 /** At most 200: open ones first, then the newest. */

@@ -118,6 +118,8 @@ export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<N
   'task.acknowledgement-reminder',
   'task.acknowledged',
   'task.comment',
+  // Client Portal Review 3 R15: the client's assigned member, or the Owners and Admins.
+  'client.portal-cancelled',
   // P4-8: a tax plan's assigned staff, when the client asks or approves in the portal.
   'tax-plan.client-request',
   'tax-plan.client-approved',
@@ -392,6 +394,14 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
     });
     return r && { clientId: null, values: { name: short(r.user.name) } };
   },
+  // R15: a client record itself (a client turned off their own portal login).
+  client: async (tx, businessId, id) => {
+    const r = await tx.client.findFirst({
+      where: { businessId, id },
+      select: { id: true, displayName: true },
+    });
+    return r && { clientId: r.id, values: { name: short(r.displayName) } };
+  },
   membership: async (tx, businessId, id) => {
     const r = await tx.membership.findFirst({
       where: { businessId, id },
@@ -498,6 +508,9 @@ interface Recipient {
  */
 const EMAIL_EVENTS = new Set<NotificationEvent>([
   'document.requested',
+  // Client Portal Review 3 R08: a shared file's email went nowhere. It goes to the client login's
+  // own email (no fallback to another address), without the file's name or content.
+  'document.shared',
   // BK-CP2: a Bookkeeping report published (the sender passes `email: false` when its Report
   // Delivery is the portal only).
   'report.published',

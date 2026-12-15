@@ -870,6 +870,21 @@ export function createDocumentLibraryMock(options: {
         document: { id, fileName: d.fileName, versionNo: d.versionNo, direction: d.direction },
         shares: structuredClone(grants.get(id) ?? []),
         clientLogins: d.direction === 'INTERNAL' ? [] : loginsOf(d.client.id),
+        // Client Portal Review 3 R08, as the API: access that needs no grant.
+        inherited: [
+          { name: 'Owners and Admins', reason: 'Their role sees every client file' },
+          ...(d.direction === 'INTERNAL'
+            ? []
+            : loginsOf(d.client.id)
+                .filter((l) => l.primary)
+                .map((l) => ({
+                  name: l.name,
+                  reason:
+                    d.direction === 'FIRM_TO_CLIENT'
+                      ? 'Household login: sees files shared with the client'
+                      : "Household login: sees the household's uploads",
+                }))),
+        ],
       };
     },
     share: async (id, body) => {

@@ -1,4 +1,5 @@
-import type { Provider } from '@nestjs/common';
+import type { Logger, Provider } from '@nestjs/common';
+import type { TxClient } from '@firmivra/db';
 import { sniffLogoType } from '../../settings/logo-checks.js';
 import {
   DOCUMENTS_CONFIG,
@@ -25,6 +26,36 @@ export function pdfLogo(bytes: Uint8Array | null | undefined): PdfLogo | null {
   if (!bytes) return null;
   const type = sniffLogoType(bytes);
   return type === 'image/png' || type === 'image/jpeg' ? { type, bytes } : null;
+}
+
+/** R10: the logo for a white page: the firm's light-background logo, else its main one. */
+export async function pdfLogoKey(tx: TxClient, businessId: string): Promise<string | null> {
+  const settings = await tx.businessSettings.findUnique({
+    where: { businessId },
+    select: { logoKey: true, logoLightKey: true },
+  });
+  return settings?.logoLightKey ?? settings?.logoKey ?? null;
+}
+
+/**
+ * R10: the firm's stored logo for its PDF (the firm's and the portal's Download PDF). The logo is
+ * never a reason the PDF fails: a file the store can't give back leaves the firm's name, and the
+ * log names the firm and the error only.
+ */
+export async function readPdfLogo(
+  read: InvoiceLogoReader,
+  businessId: string,
+  key: string | null,
+  logger: Logger,
+): Promise<PdfLogo | null> {
+  if (!key || !key.startsWith(`tenant/${businessId}/`)) return null;
+  try {
+    return pdfLogo(await read(key));
+  } catch (error) {
+    const name = error instanceof Error ? error.name : 'unknown';
+    logger.warn(`Invoice PDF: logo not read for business ${businessId}: ${name}`);
+    return null;
+  }
 }
 
 /** For InvoicesModule: the documents bucket, as LogoService reads it. */

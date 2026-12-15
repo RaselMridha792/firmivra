@@ -1,12 +1,12 @@
 'use client';
 
-import { ResetPasswordRequest } from '@firmivra/types';
+import { PASSWORD_RULES, ResetPasswordRequest } from '@firmivra/types';
 import { Button, Input } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Check } from 'lucide-react';
+import { ArrowRight, Check, Circle } from 'lucide-react';
 import Link from 'next/link';
-import { type FieldErrors, type Resolver, useForm } from 'react-hook-form';
+import { type FieldErrors, type Resolver, useForm, useWatch } from 'react-hook-form';
 import { useAuthReady } from '../../../../../../components/auth/use-auth-ready';
 import { portalAuth } from '../../../../../../lib/auth';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -53,6 +53,7 @@ export function ResetPasswordScreen() {
     portalAuth(slug).resetPassword(body),
   );
   const errors = form.formState.errors;
+  const password = useWatch({ control: form.control, name: 'password' }) ?? '';
   return (
     <SignUpFrame
       heading="Choose a New"
@@ -107,6 +108,23 @@ export function ResetPasswordScreen() {
                 error={errors.password?.message}
                 {...form.register('password')}
               />
+              {/* Client Portal Review 3 R15: the rules the new password must meet, ticked as typed. */}
+              <ul aria-label="Password rules" className="grid gap-1 text-sm">
+                {PASSWORD_RULES.map((rule) => {
+                  const met = rule.test(password);
+                  const Icon = met ? Check : Circle;
+                  return (
+                    <li
+                      key={rule.id}
+                      className={`flex items-center gap-2 ${met ? 'text-success' : 'text-muted'}`}
+                    >
+                      <Icon aria-hidden className="size-4 shrink-0" />
+                      {rule.label}
+                      <span className="sr-only">{met ? ', done' : ', not yet'}</span>
+                    </li>
+                  );
+                })}
+              </ul>
               <Input
                 label="Confirm New Password"
                 type="password"

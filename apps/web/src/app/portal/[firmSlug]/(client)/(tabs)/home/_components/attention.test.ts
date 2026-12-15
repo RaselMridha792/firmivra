@@ -8,7 +8,14 @@ import type {
   MyRequestPacketRow,
 } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
-import { attentionItems, daysUntil, localToday } from './attention';
+import {
+  attentionFilter,
+  attentionItems,
+  attentionStatus,
+  dayIn,
+  daysUntil,
+  localToday,
+} from './attention';
 
 const TODAY = '2026-12-07';
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -101,6 +108,37 @@ describe('Needs Your Attention on the portal Home (Client Portal Review 3 R01)',
     ]);
   });
 
+  // Client Portal Review 3 R02: a single request and an unread conversation open that exact one.
+  it('opens the exact request and the exact conversation', () => {
+    const items = attentionItems(
+      {
+        ...empty,
+        requests: [
+          {
+            id: id(5),
+            title: 'W-2',
+            status: 'REQUESTED',
+            dueOn: null,
+            packet: null,
+          } as MyDocumentRequest,
+        ],
+        threads: [
+          {
+            id: id(6),
+            subject: 'Question',
+            unreadCount: 1,
+            lastMessageAt: null,
+          } as unknown as MyMessageThread,
+        ],
+      },
+      TODAY,
+    );
+    expect(items.map((i) => i.href)).toEqual([
+      `/test-firm-b/documents?request=${id(5)}`,
+      `/test-firm-b/messages?thread=${id(6)}`,
+    ]);
+  });
+
   it('leaves out what needs nothing: paid, canceled and upcoming invoices, submitted forms', () => {
     const items = attentionItems(
       {
@@ -162,5 +200,88 @@ describe('Needs Your Attention on the portal Home (Client Portal Review 3 R01)',
         overdue: false,
       },
     ]);
+  });
+});
+
+describe('View Items (Client Portal Review 3 R01)', () => {
+  it('says where each item stands: overdue, due within a day, or not due yet', () => {
+    const items = attentionItems(
+      {
+        ...empty,
+        invoices: [
+          invoice(1, { dueOn: '2026-12-01', overdue: true }),
+          invoice(2, { dueOn: '2026-12-08' }),
+          invoice(3, { dueOn: '2026-12-20' }),
+          invoice(4, { dueOn: null }),
+        ],
+      },
+      TODAY,
+    );
+    expect(items.map((i) => [i.title, attentionStatus(i, TODAY)])).toEqual([
+      ['Invoice INV-1', 'overdue'],
+      ['Invoice INV-2', 'due-soon'],
+      ['Invoice INV-3', 'open'],
+      ['Invoice INV-4', 'open'],
+    ]);
+  });
+
+  it('a past due date is overdue even before the firm marks it', () => {
+    const [item] = attentionItems(
+      { ...empty, invoices: [invoice(1, { dueOn: '2026-12-06' })] },
+      TODAY,
+    );
+    expect(attentionStatus(item!, TODAY)).toBe('overdue');
+  });
+
+  it('defaults to All, and reads only a known filter from the address', () => {
+    expect(attentionFilter(null)).toBe('all');
+    expect(attentionFilter('')).toBe('all');
+    expect(attentionFilter('overdue')).toBe('overdue');
+    expect(attentionFilter('due-soon')).toBe('due-soon');
+    expect(attentionFilter('open')).toBe('open');
+    expect(attentionFilter('OVERDUE')).toBe('all');
+    expect(attentionFilter('completed')).toBe('all');
+  });
+
+  it('only a completed action clears: a paid invoice leaves, an unpaid one stays', () => {
+    expect(attentionItems({ ...empty, invoices: [invoice(1, {})] }, TODAY)).toHaveLength(1);
+    expect(
+      attentionItems(
+        { ...empty, invoices: [invoice(1, { status: 'PAID', balanceDueCents: 0 })] },
+        TODAY,
+      ),
+    ).toEqual([]);
+  });
+});
+
+// Client Portal Review 3 R16: an appointment's date is its date where the client sees it.
+describe("appointment dates in the client's time zone", () => {
+  // 9:30 PM in New York on Dec 14 is already Dec 15 in UTC.
+  const evening = '2026-12-15T02:30:00.000Z';
+
+  it('takes the date in the given zone, not UTC', () => {
+    expect(dayIn(evening, 'America/New_York')).toBe('2026-12-14');
+    expect(dayIn(evening, 'Asia/Dhaka')).toBe('2026-12-15');
+  });
+
+  it("dates an appointment to confirm on the client's day", () => {
+    const items = attentionItems(
+      {
+        ...empty,
+        timeZone: 'America/New_York',
+        appointments: [
+          {
+            id: id(7),
+            status: 'SCHEDULED',
+            needsConfirmation: true,
+            startsAt: evening,
+            staffName: 'Sam Staff (fake)',
+            type: { name: 'Consultation' },
+          } as unknown as MyAppointment,
+        ],
+      },
+      TODAY,
+    );
+    expect(items.map((i) => i.dueOn)).toEqual(['2026-12-14']);
   });
 });

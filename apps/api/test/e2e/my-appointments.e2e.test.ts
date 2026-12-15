@@ -1,7 +1,7 @@
 // End-to-end: R12 step 2, the client's own appointments in the portal (contract in
 // packages/types/src/appointments): bookable types, free starts without staff, booking (the
 // client's assigned staff member when free, else the free member with the fewest appointments
-// that day), reschedule and cancel until the 24-hour cutoff (409 CHANGE_WINDOW_CLOSED after it;
+// that day), reschedule and cancel until the start (Client Portal Review 3 R17; 409 CHANGE_WINDOW_CLOSED after it;
 // the firm can still change it), and the history the firm reads. The client comes from the
 // session, never the URL: another client or another firm's client gets 404 and changes nothing.
 import { randomUUID } from 'node:crypto';
@@ -156,7 +156,8 @@ const day = (n: number) => addDays(today, n);
 /** An instant on firm-local day `n` at a firm-local time ("10:30"). */
 const at = (n: number, time: string) =>
   new Date(zonedInstant(TZ, day(n), minutesOf(time))).toISOString();
-const minus24h = (iso: string) => new Date(Date.parse(iso) - 24 * HOUR).toISOString();
+// R17: the client may change an appointment until its start.
+const untilStart = (iso: string) => new Date(Date.parse(iso)).toISOString();
 
 async function asOwner<T>(
   businessId: string,
@@ -370,7 +371,7 @@ describe('bookable types', () => {
         durationMinutes: 30,
         locationKind: 'VIDEO',
         methods: ['VIDEO'],
-        cancelCutoffHours: 24,
+        cancelCutoffHours: 0,
       },
       {
         id: long.id,
@@ -378,7 +379,7 @@ describe('bookable types', () => {
         durationMinutes: 60,
         locationKind: 'PHONE',
         methods: ['PHONE'],
-        cancelCutoffHours: 24,
+        cancelCutoffHours: 0,
       },
     ]);
     const theirs = exact(
@@ -517,7 +518,7 @@ describe('booking', () => {
       status: 'SCHEDULED',
       locationKind: 'VIDEO',
       locationDetails: null,
-      changeableUntil: minus24h(at(3, '09:00')),
+      changeableUntil: untilStart(at(3, '09:00')),
       // Review 2 (B9): the type gives no client instructions.
       instructions: null,
       // A1: the client's own, not one they attend.
@@ -532,6 +533,15 @@ describe('booking', () => {
       bookedByClient: true,
       engagementId: null,
     });
+    // Client Portal Review 3 R16: a free slot the client books is confirmed at once, so the
+    // firm's calendar shows Confirmed, not Pending.
+    const stored = await asOwner(ids.firmP, (tx) =>
+      tx.appointment.findFirstOrThrow({
+        where: { businessId: ids.firmP, id: mine.id },
+        select: { confirmedAt: true },
+      }),
+    );
+    expect(stored.confirmedAt).not.toBeNull();
     expect(seen.history.map((e) => [e.action, e.by.kind, e.by.name, e.from, e.reason])).toEqual([
       ['BOOKED', 'CLIENT', names.clientA, null, null],
     ]);
@@ -553,7 +563,10 @@ describe('booking', () => {
         title: consult.name,
         startsAt: new Date(at(3, '09:00')),
         timeZone: TZ,
-        link: expect.stringMatching(new RegExp(`/${ids.slugP}/appointments$`)),
+        // Client Portal Review 3 R02: the confirmation opens that appointment.
+        link: expect.stringMatching(
+          new RegExp(`/${ids.slugP}/appointments\\?action=view&id=${mine.id}$`),
+        ),
       },
     });
   });
@@ -672,7 +685,9 @@ describe('the client’s list', () => {
     expect(upcoming.map((i) => i.startsAt)).toEqual(upcoming.map((i) => i.startsAt).sort());
     expect(upcoming.every((i) => i.status === 'SCHEDULED')).toBe(true);
     expect(upcomingIds).not.toContain(dropped.id);
-    expect(upcoming.find((i) => i.id === soon.id)?.changeableUntil).toBe(minus24h(at(8, '09:00')));
+    expect(upcoming.find((i) => i.id === soon.id)?.changeableUntil).toBe(
+      untilStart(at(8, '09:00')),
+    );
 
     const past = exact(MyAppointmentList, await portal('get', '?when=past', people.clientB)).items;
     expect(past.map((i) => i.id)).toEqual([dropped.id, before.id]);
@@ -704,7 +719,7 @@ describe('reschedule and cancel', () => {
       staffName: names.staffP1,
       startsAt: at(10, '10:00'),
       endsAt: at(10, '10:30'),
-      changeableUntil: minus24h(at(10, '10:00')),
+      changeableUntil: untilStart(at(10, '10:00')),
     });
     expect(outbox.map((m) => [m.template, m.to])).toEqual([
       ['appointment.changed', people.clientA.email],
@@ -778,7 +793,7 @@ describe('reschedule and cancel', () => {
     }
   });
 
-  it('after the 24-hour cutoff the client gets 409 CHANGE_WINDOW_CLOSED; the firm can still change it', async () => {
+  it('R17: the client may cancel the same day, until the start', async () => {
     // Three hours from now, on the minute: the firm may book any free time.
     const startsAt = new Date(Math.ceil((Date.now() + 3 * HOUR) / 60_000) * 60_000).toISOString();
     const soon = await firmBook({
@@ -788,20 +803,13 @@ describe('reschedule and cancel', () => {
       startsAt,
     });
     const listed = exact(MyAppointmentList, await portal('get', '', people.clientA)).items;
-    expect(listed.find((i) => i.id === soon.id)?.changeableUntil).toBeNull();
-    for (const [path, body] of [
-      ['reschedule', { startsAt: at(12, '09:00') }],
-      ['cancel', {}],
-    ] as const) {
-      expectError(
-        await portal('post', `/${soon.id}/${path}`, people.clientA, body),
-        409,
-        'CHANGE_WINDOW_CLOSED',
-      );
-    }
-    expect((await firmDetail(soon.id)).status).toBe('SCHEDULED');
-    const byFirm = exact(Appointment, await firm('post', `/appointments/${soon.id}/cancel`, {}));
-    expect(byFirm.status).toBe('CANCELLED');
+    expect(listed.find((i) => i.id === soon.id)?.changeableUntil).toBe(startsAt);
+    const cancelled = exact(
+      MyAppointment,
+      await portal('post', `/${soon.id}/cancel`, people.clientA, {}),
+    );
+    expect(cancelled.status).toBe('CANCELLED');
+    expect((await firmDetail(soon.id)).status).toBe('CANCELLED');
   });
 
   it('another client, or another firm’s client, gets 404 and changes nothing; bad input is 400', async () => {
@@ -982,7 +990,7 @@ describe('meeting methods (A1), on the portal', () => {
       durationMinutes: 30,
       locationKind: 'PHONE',
       methods: ['PHONE', 'IN_PERSON', 'VIDEO'],
-      cancelCutoffHours: 24,
+      cancelCutoffHours: 0,
     });
     await setMethods(['VIDEO', 'PHONE']);
     expect(await bookable()).toMatchObject({ locationKind: 'VIDEO', methods: ['VIDEO', 'PHONE'] });
@@ -1082,6 +1090,23 @@ describe('confirmation (Review 2, row 8)', () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]?.metadata).toMatchObject({ by: 'CLIENT' });
+    // Client Portal Review 3 R17: the firm sees the confirmation in the appointment's history,
+    // and the assigned staff member gets one bell (a second confirm adds none).
+    const history = (await firmDetail(a.id)).history;
+    expect(history.filter((e) => e.action === 'CONFIRMED')).toEqual([
+      expect.objectContaining({
+        action: 'CONFIRMED',
+        by: expect.objectContaining({ kind: 'CLIENT' }),
+      }),
+    ]);
+    const bells = await asOwner(ids.firmP, (tx) =>
+      tx.notification.findMany({
+        where: { businessId: ids.firmP, type: 'appointment.confirmed', entityId: a.id },
+        select: { recipientUserId: true },
+      }),
+    );
+    expect(bells.map((b) => b.recipientUserId)).toContain(people.staffP1.id);
+    expect(new Set(bells.map((b) => b.recipientUserId)).size).toBe(bells.length);
   });
 
   it("one the client booked never asks; another client's is 404; a cancelled one is 409", async () => {

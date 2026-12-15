@@ -167,7 +167,7 @@ export function cancelByOf(
   return addDays(next, -CANCEL_NOTICE_DAYS);
 }
 
-function toMyService(row: Row, timeZone: string): MyService {
+function toMyService(row: Row, timeZone: string, history: MyService['history'] = []): MyService {
   return {
     id: row.id,
     service: { name: row.service.name, kind: row.service.kind },
@@ -186,8 +186,12 @@ function toMyService(row: Row, timeZone: string): MyService {
       row.status === 'CANCELLED' && row.cancelledAt
         ? addDays(dateIn(timeZone, row.cancelledAt), DOCUMENT_ACCESS_DAYS)
         : null,
+    history,
   };
 }
+
+/** Client Portal Review 3 R12: at most this many status changes show per service. */
+const MY_HISTORY = 20;
 
 /**
  * A client's services and their lifecycle (R10 step 6; contract in packages/types/src/engagements).
@@ -749,7 +753,24 @@ export class EngagementsService {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select,
       });
-      return { clientId: me.clientId, items: rows.map((r) => toMyService(r, me.timeZone)) };
+      // R12: each service's status and stage changes (who made them is not shown), newest first.
+      const changes = await tx.engagementStatusHistory.findMany({
+        where: { businessId, engagementId: { in: rows.map((r) => r.id) } },
+        orderBy: [{ changedAt: 'desc' }, { id: 'desc' }],
+        select: { engagementId: true, status: true, stage: true, changedAt: true },
+        take: rows.length * MY_HISTORY,
+      });
+      const byService = new Map<string, MyService['history']>();
+      for (const c of changes) {
+        const list = byService.get(c.engagementId) ?? [];
+        if (list.length < MY_HISTORY)
+          list.push({ status: c.status, stage: c.stage, changedAt: c.changedAt.toISOString() });
+        byService.set(c.engagementId, list);
+      }
+      return {
+        clientId: me.clientId,
+        items: rows.map((r) => toMyService(r, me.timeZone, byService.get(r.id) ?? [])),
+      };
     });
     await this.audit.log(
       'portal.services_viewed',

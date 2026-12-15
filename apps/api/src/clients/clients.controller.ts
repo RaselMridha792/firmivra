@@ -42,6 +42,9 @@ import { FieldEncryptionModule } from '../field-encryption/field-encryption.serv
 import { type ClientsActor, ClientsService } from './clients.service.js';
 import { MyProfileController } from './my-profile.controller.js';
 import { NotificationsModule } from '../notifications/notifications.controller.js';
+import { SignInModule } from '../auth/sign-in.controller.js';
+import { VerificationCodesService } from '../client-auth/verification-codes.service.js';
+import { EmailChangeService } from './email-change.service.js';
 import { ReportsModule } from '../reports/reports.module.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { ClientTimelineController, ClientTimelineService } from './client-timeline.controller.js';
@@ -215,7 +218,8 @@ export class ClientsController {
 
 @Module({
   // The export writes under the firm's reports prefix (ReportsModule's file store).
-  imports: [FieldEncryptionModule, NotificationsModule, ReportsModule],
+  // R15: the login provider (SignInModule) and the code store, for a verified email change.
+  imports: [FieldEncryptionModule, NotificationsModule, ReportsModule, SignInModule],
   controllers: [
     ClientsController,
     ClientTaxYearsController,
@@ -230,6 +234,8 @@ export class ClientsController {
     ClientsService,
     TaxYearsService,
     MyProfileService,
+    EmailChangeService,
+    VerificationCodesService,
     ClientTimelineService,
     ClientServicesService,
     ClientOfficeService,

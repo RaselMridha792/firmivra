@@ -254,6 +254,9 @@ export const cases: CaseModule['cases'] = {
 };
 
 export const excluded: CaseModule['excluded'] = {
+  // Client Portal Review 3 R12. Firm Q's slug lists only firm Q's: test/e2e/public-packages.e2e.test.ts.
+  'GET /api/v1/portal/:firmSlug/packages':
+    "Public: the slug's firm's live packages for Request a New Service (name, price, included and not included services, add-ons; never internal notes); another firm's packages are never in it",
   // SP-1. Firm Q's slug never reaches firm P's package: test/e2e/public-packages.e2e.test.ts.
   'GET /api/v1/portal/:firmSlug/packages/:id':
     "Public: what a visitor may see of one of the slug's firm's packages while it is live (name, price, included and not included services, add-ons; never internal notes); another firm's package is 404",

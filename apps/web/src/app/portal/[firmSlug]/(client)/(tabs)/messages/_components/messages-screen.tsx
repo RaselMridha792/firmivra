@@ -11,7 +11,7 @@ import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
 import { fromLabel, when } from './message-parts';
 import { NewMessageDialog, ThreadDialog } from './thread-dialogs';
-import { usePagedRows, useListParams } from '../../../_components/list-state';
+import { usePagedRows, useListParams, useScrollRestore } from '../../../_components/list-state';
 import { useMessagesAllowed } from '../../../_components/my-contact';
 import styles from './messages-screen.module.css';
 
@@ -45,6 +45,11 @@ export function MessagesScreen() {
   const searchParams = useSearchParams();
   const askPackage = searchParams.get('askPackage');
   const packageName = searchParams.get('packageName')?.slice(0, 120) ?? 'this package';
+  // Client Portal Review 3 R13: Contact Support names the page, and the item only if asked;
+  // the client reads and can change both before sending.
+  const support = searchParams.get('support') === '1';
+  const supportPage = searchParams.get('page')?.slice(0, 80) ?? 'the portal';
+  const supportRef = searchParams.get('ref')?.slice(0, 200) ?? null;
   const packageDraft = useMemo<CreateMyMessageThreadRequest | undefined>(
     () =>
       askPackage
@@ -52,10 +57,28 @@ export function MessagesScreen() {
             subject: `Question about ${packageName}`,
             body: `I'm interested in ${packageName}. Could you tell me more?`,
           }
-        : undefined,
-    [askPackage, packageName],
+        : support
+          ? {
+              subject: `Help with ${supportPage}`,
+              body: `I need help with ${supportPage}.${supportRef ? `\nReference: ${supportRef}` : ''}\n\n`,
+            }
+          : undefined,
+    [askPackage, packageName, support, supportPage, supportRef],
   );
-  const [openId, setOpenId] = useState<string | null>(() => searchParams.get('thread'));
+  // Client Portal Review 3 R02: Send a Message (`?compose=1`) opens a new, empty message.
+  const compose = searchParams.get('compose') === '1';
+  const opened = Boolean(askPackage) || support || compose;
+  const [composing, setComposing] = useState(() => opened);
+  const urlThread = searchParams.get('thread');
+  const [openId, setOpenId] = useState<string | null>(urlThread);
+  // A notice or Home item clicked while Messages is already open changes only the address: open
+  // that conversation (and the composer) then too, not only on the first load.
+  const [seen, setSeen] = useState({ thread: urlThread, opened });
+  if (seen.thread !== urlThread || seen.opened !== opened) {
+    setSeen({ thread: urlThread, opened });
+    if (urlThread) setOpenId(urlThread);
+    if (opened) setComposing(true);
+  }
   const closeThread = () => {
     setOpenId(null);
     if (searchParams.has('thread')) list$.set({ thread: null });
@@ -65,16 +88,16 @@ export function MessagesScreen() {
     setSearch('');
     list$.set({ show: null, q: null, page: null });
   };
-  const [composing, setComposing] = useState(() => Boolean(searchParams.get('askPackage')));
   const closeCompose = () => {
     setComposing(false);
-    if (searchParams.has('askPackage')) router.replace(`/${slug}/messages`);
+    if (opened) router.replace(`/${slug}/messages`);
   };
   const canMessage = useMessagesAllowed(slug);
   const term = useDeferredValue(search.trim());
   const list = useApiQuery(['my-messages', slug, 'list', filter, term], () =>
     api.myMessages(slug).list({ filter, search: term || undefined, limit: 100 }),
   );
+  useScrollRestore(list.isSuccess);
   const filters: [Filter, string][] = [
     ['all', 'All Messages'],
     ['from-firm', `Messages from ${business.name}`],
@@ -203,10 +226,10 @@ export function MessagesScreen() {
         open={composing}
         onClose={closeCompose}
         draft={packageDraft}
-        title={packageDraft ? 'Ask About This Package' : undefined}
+        title={askPackage ? 'Ask About This Package' : support ? 'Contact Support' : undefined}
         onSent={(id) => {
           setComposing(false);
-          if (searchParams.has('askPackage')) router.replace(`/${slug}/messages`);
+          if (opened) router.replace(`/${slug}/messages`);
           setOpenId(id);
         }}
       />

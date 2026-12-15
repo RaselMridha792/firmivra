@@ -13,8 +13,9 @@ const tones = {
 } as const;
 
 /**
- * The four counts above the calendar. The API has no appointment requests yet (a booking is
- * scheduled at once), so "Request Pending" is 0 until it does.
+ * The four counts above the calendar. Client Portal Review 3 R17: the pending count is the
+ * firm's invitations still waiting for the client's confirmation (a booking the client makes is
+ * confirmed at once), not a fixed 0.
  */
 export function AppointmentStats({
   upcoming,
@@ -28,7 +29,12 @@ export function AppointmentStats({
     list ? String(list.filter(keep).length) : '–';
   const stats: [string, string, LucideIcon, keyof typeof tones][] = [
     [upcoming ? String(upcoming.length) : '–', 'Upcoming Appointments', CalendarDays, 'info'],
-    [upcoming ? '0' : '–', 'Appointment Request Pending', Clock, 'warning'],
+    [
+      count(upcoming, (a) => a.needsConfirmation),
+      'Waiting for Your Confirmation',
+      Clock,
+      'warning',
+    ],
     [
       count(past, (a) => a.status === 'COMPLETED' && new Date(a.startsAt).getFullYear() === year),
       'Completed This Year',
