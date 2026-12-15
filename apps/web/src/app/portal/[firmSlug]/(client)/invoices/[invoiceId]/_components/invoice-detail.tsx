@@ -2,9 +2,10 @@
 
 import { type MyInvoiceDetail, paymentTermLabel } from '@firmivra/types';
 import { Button, Card } from '@firmivra/ui';
-import { ArrowLeft, CircleCheck, Printer, ReceiptText } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Download, Printer, ReceiptText } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
+import { useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { openLinkInNewTab } from '../../../../../../../lib/open-link';
@@ -22,8 +23,9 @@ import {
 import { alreadyPaid, receiptsOf } from './receipts';
 
 /**
- * One invoice ("View"): lines, totals and payments. "Download" is the browser's print of this
- * page (Save as PDF); the portal's menus and footer are left out of the print.
+ * One invoice ("View"): lines, totals and payments. Download PDF (Client Portal Review 3 R10) saves
+ * the firm's PDF of the invoice from the API; Print is the browser's print of this page, without
+ * the portal's menus and footer.
  */
 export function InvoiceDetail() {
   const { firmSlug: slug, invoiceId } = useParams<{ firmSlug: string; invoiceId: string }>();
@@ -46,6 +48,25 @@ export function InvoiceDetail() {
 function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDetail }) {
   const { business } = usePortal();
   const pay = usePay(slug);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  // R10: the PDF behind a 5-minute link that saves it under the invoice's number.
+  const downloadPdf = async () => {
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      const link = await api.myInvoices(slug).pdf(i.id);
+      const save = document.createElement('a');
+      save.href = link.url;
+      save.download = i.number + '.pdf';
+      save.rel = 'noopener';
+      save.click();
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
   const m = (cents: number) => money(cents, i.currency);
   const receipts = receiptsOf(i);
   const paid = alreadyPaid(i);
@@ -224,8 +245,21 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
         </section>
       ) : null}
       <PayError pay={pay} />
+      {saveFailed ? (
+        <p role="alert" className="text-sm text-danger print:hidden">
+          The PDF could not be made just now. Try again shortly.
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2 print:hidden">
         {i.canPay && !paid ? <PayButton invoice={i} pay={pay} /> : null}
+        <Button
+          variant="secondary"
+          onClick={() => void downloadPdf()}
+          disabled={saving}
+          className="cursor-pointer"
+        >
+          <Download aria-hidden className="size-4" /> {saving ? 'Preparing PDF…' : 'Download PDF'}
+        </Button>
         <Button variant="secondary" onClick={() => window.print()} className="cursor-pointer">
           <Printer aria-hidden className="size-4" /> Print or save as PDF
         </Button>

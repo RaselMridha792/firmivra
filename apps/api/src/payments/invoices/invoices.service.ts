@@ -1,12 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import {
-  BadRequestException,
-  HttpException,
-  HttpStatus,
-  Inject,
-  Injectable,
-  Logger,
-} from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import {
   INVOICE_ERRORS,
   invoiceTotals,
@@ -60,8 +52,13 @@ import { requestedEngagement } from '../../engagements/requested-engagement.js';
 import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
 import { checkDraftExtras, writeAttachments } from './invoice-extras.js';
 import { InvoiceNotices } from './invoice-notices.js';
-import { INVOICE_LOGO_READER, type InvoiceLogoReader, pdfLogo } from './invoice-logo.js';
-import { renderInvoicePdf } from './invoice-pdf.js';
+import {
+  INVOICE_LOGO_READER,
+  type InvoiceLogoReader,
+  pdfLogoKey,
+  readPdfLogo,
+} from './invoice-logo.js';
+import { invoicePdfLink } from './invoice-pdf-link.js';
 import { endDraftRecurrence, startRecurrence, syncDraftRecurrence } from './invoice-recurrence.js';
 import {
   conflict,
@@ -1210,54 +1207,22 @@ export class InvoicesService {
         where: { id: businessId },
         select: { name: true },
       });
-      // R10: the logo for light backgrounds (a white page), else the main one.
-      const settings = await tx.businessSettings.findUnique({
-        where: { businessId },
-        select: { logoKey: true, logoLightKey: true },
-      });
       const { today } = await firmToday(tx, businessId);
       return {
         invoice: await invoiceOf(tx, businessId, row, today),
         firm: business.name,
-        logoKey: settings?.logoLightKey ?? settings?.logoKey ?? null,
+        logoKey: await pdfLogoKey(tx, businessId),
       };
     });
-    const bytes = await renderInvoicePdf(invoice, firm, await this.logoOf(businessId, logoKey));
-    const key = `tenant/${businessId}/reports/invoice-${randomUUID()}.pdf`;
-    let url: string;
-    try {
-      await this.files.put(key, bytes, 'application/pdf');
-      url = await this.files.presignDownload({
-        key,
-        fileName: `${invoice.number.replace(/[^A-Za-z0-9-]+/g, '-')}.pdf`,
-        contentType: 'application/pdf',
-      });
-    } catch {
-      throw new HttpException(
-        {
-          code: 'FILE_STORE_UNAVAILABLE',
-          message: 'The file could not be saved. Try again shortly.',
-        },
-        HttpStatus.SERVICE_UNAVAILABLE,
-      );
-    }
+    const link = await invoicePdfLink(
+      this.files,
+      businessId,
+      invoice,
+      firm,
+      await readPdfLogo(this.readLogo, businessId, logoKey, this.logger),
+    );
     await this.audit.log('invoice.pdf_exported', { type: 'invoice', id });
-    return { url, expiresAt: new Date(Date.now() + 300_000).toISOString() };
-  }
-
-  /**
-   * R10: the firm's stored logo for its PDF. The logo is never a reason the PDF fails: a file the
-   * store can't give back leaves the firm's name, and the log names the firm and the error only.
-   */
-  private async logoOf(businessId: string, key: string | null) {
-    if (!key || !key.startsWith(`tenant/${businessId}/`)) return null;
-    try {
-      return pdfLogo(await this.readLogo(key));
-    } catch (error) {
-      const name = error instanceof Error ? error.name : 'unknown';
-      this.logger.warn(`Invoice PDF: logo not read for business ${businessId}: ${name}`);
-      return null;
-    }
+    return link;
   }
 
   /**

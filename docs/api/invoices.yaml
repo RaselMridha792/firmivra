@@ -328,7 +328,7 @@ info:
     | --- | --- |
     | Firm: Invoices (`/invoices`) | `GET business/invoices` (status, search, paged), then the actions below |
     | Firm: client record > Invoices | `GET business/invoices?clientId=`, `POST business/invoices`, `PUT .../{id}`, `POST .../{id}/send`, `POST .../{id}/cancel`, `GET .../{id}`, `POST .../{id}/payments/{paymentId}/refunds`, `POST .../{id}/offline-payments`, `POST .../{id}/offline-payments/{offlinePaymentId}/void` |
-    | Portal: Receipts & Invoices (`/{firm}/invoices`) | `GET me/invoices` (`section=CURRENT` and `PAST`, view, status, search), `GET me/invoices/{id}` (View), `POST me/invoices/{id}/checkout` (Pay Now) |
+    | Portal: Receipts & Invoices (`/{firm}/invoices`) | `GET me/invoices` (`section=CURRENT` and `PAST`, view, status, search), `GET me/invoices/{id}` (View), `GET me/invoices/{id}/pdf` (Download PDF), `POST me/invoices/{id}/checkout` (Pay Now) |
     | Firm: Settings > Payments (`/settings/payments`) | `GET business/payments/setup`, `POST .../onboarding` (Connect, Continue), `POST .../onboarding/refresh` (back from `?stripe=refresh`), `POST .../sync` (back from `?stripe=return`, Check status) |
     | Portal: Make a Payment, Home's Payments card | `GET me/invoices?view=DUE`, then Pay Now on the chosen invoice (`canPay`) |
 servers:
@@ -553,6 +553,19 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /portal/{firmSlug}/me/invoices/{id}/pdf:
+    get:
+      tags: [portal]
+      operationId: getMyInvoicePdf
+      summary: Download PDF (Client Portal Review 3 R10). The firm's invoice PDF (what the client is billed, never the firm's notes or history), behind a 5-minute link
+      parameters: [{ $ref: '#/components/parameters/FirmSlug' }, { $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: 'InvoicePdfLink (url, expiresAt): saves the file under the invoice number' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { description: '`FILE_STORE_UNAVAILABLE`: the file could not be saved' }
   /portal/{firmSlug}/me/invoices/{id}/checkout:
     post:
       tags: [portal]

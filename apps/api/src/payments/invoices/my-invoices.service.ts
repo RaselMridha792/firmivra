@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import {
   type ListMyInvoicesQuery,
@@ -7,12 +7,22 @@ import {
   type MyInvoice,
   type MyInvoiceDetail,
   type MyInvoiceList,
+  type InvoicePdfLink,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../../audit/audit.service.js';
 import { DATABASE } from '../../database/database.module.js';
+import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
+import {
+  INVOICE_LOGO_READER,
+  type InvoiceLogoReader,
+  pdfLogoKey,
+  readPdfLogo,
+} from './invoice-logo.js';
+import { invoicePdfLink } from './invoice-pdf-link.js';
 import {
   firmToday,
+  invoiceOf,
   type InvoiceRow,
   invoiceSelect,
   notFound,
@@ -71,7 +81,11 @@ export class MyInvoicesService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
+    @Inject(REPORT_FILES) private readonly files: ReportFiles,
+    @Inject(INVOICE_LOGO_READER) private readonly readLogo: InvoiceLogoReader,
   ) {}
+
+  private readonly logger = new Logger(MyInvoicesService.name);
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
@@ -148,6 +162,36 @@ export class MyInvoicesService {
     });
     await this.audit.log('my_invoice.viewed', { type: 'invoice', id });
     return detail;
+  }
+
+  /**
+   * Client Portal Review 3 R10: the portal's Download PDF. The same PDF as the firm's (what the
+   * client is billed, never the firm's notes or history), for one of the client's own shown
+   * invoices only (404 otherwise: a draft, a scheduled one not yet sent, another client's).
+   */
+  async pdf(businessId: string, clientAccountId: string, id: string): Promise<InvoicePdfLink> {
+    const { invoice, firm, logoKey } = await this.inFirm(businessId, async (tx) => {
+      const { row } = await this.mine(tx, businessId, clientAccountId, id);
+      const business = await tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { name: true },
+      });
+      const { today } = await firmToday(tx, businessId);
+      return {
+        invoice: await invoiceOf(tx, businessId, row, today),
+        firm: business.name,
+        logoKey: await pdfLogoKey(tx, businessId),
+      };
+    });
+    const link = await invoicePdfLink(
+      this.files,
+      businessId,
+      invoice,
+      firm,
+      await readPdfLogo(this.readLogo, businessId, logoKey, this.logger),
+    );
+    await this.audit.log('my_invoice.pdf_exported', { type: 'invoice', id });
+    return link;
   }
 
   /** One of the client's own shown invoices (404 otherwise), as the client sees it. */
