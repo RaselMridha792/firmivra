@@ -6,7 +6,7 @@ import { ArrowLeft, ArrowRight, CaretRight, CheckCircle } from '@phosphor-icons/
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useFirm } from '../../../../../../components/firm-context';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -15,6 +15,7 @@ import { useFirmDocumentMaxBytes } from '../../../../../../lib/document-limit';
 import { uploadFile } from '../../../../../../lib/upload';
 import { DocumentInfo, UploadForPicker } from './document-info';
 import { LeadUpload } from './lead-upload';
+import { clearHandedFiles, peekHandedFiles } from '../../_components/dropped-files';
 import { FilePicker } from './file-picker';
 import { DetailsStep, OrganizeStep, ReviewStep } from './upload-steps';
 import { baseName, EMPTY_INFO, savedName, type QueuedFile, type SharedInfo } from './upload-state';
@@ -28,6 +29,17 @@ const STEPS = [
 type StepId = (typeof STEPS)[number]['id'];
 
 let nextKey = 0;
+const queued = (file: File): QueuedFile => ({
+  key: `file-${nextKey++}`,
+  file,
+  name: '',
+  categoryId: '',
+  serviceId: '',
+  taxYear: '',
+  state: 'QUEUED' as const,
+  percent: 0,
+  error: null,
+});
 
 /**
  * Upload Document (Documents design, Frame 1): choose files, say whose they are and how to file
@@ -43,7 +55,10 @@ export function UploadDocumentScreen() {
   const manager = role === 'OWNER' || role === 'ADMIN';
 
   const [step, setStep] = useState<StepId>('files');
-  const [files, setFiles] = useState<QueuedFile[]>([]);
+  // Client Portal Review 3 R06: files dropped on Documents' Quick Upload card start the queue.
+  const [files, setFiles] = useState<QueuedFile[]>(() => peekHandedFiles().files.map(queued));
+  const [handedProblem] = useState(() => peekHandedFiles().problem);
+  useEffect(() => clearHandedFiles(), []);
   // DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB.
   const maxBytes = useFirmDocumentMaxBytes();
   // Opened from a lead's Documents & Forms (`?leadId=`, Leads R2 4): Upload For is that lead.
@@ -91,20 +106,7 @@ export function UploadDocumentScreen() {
   };
 
   function addFiles(picked: File[]) {
-    setFiles((list) => [
-      ...list,
-      ...picked.map((file) => ({
-        key: `file-${nextKey++}`,
-        file,
-        name: '',
-        categoryId: '',
-        serviceId: '',
-        taxYear: '',
-        state: 'QUEUED' as const,
-        percent: 0,
-        error: null,
-      })),
-    ]);
+    setFiles((list) => [...list, ...picked.map(queued)]);
   }
 
   /** The required fields of this step; empty when it may move on. */
@@ -249,6 +251,7 @@ export function UploadDocumentScreen() {
                     files={files}
                     disabled={locked}
                     onAdd={addFiles}
+                    initialProblem={handedProblem}
                     onRemove={(key) => setFiles((list) => list.filter((f) => f.key !== key))}
                     onClear={() => setFiles([])}
                   />
