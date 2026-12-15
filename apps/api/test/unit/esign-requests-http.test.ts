@@ -716,10 +716,15 @@ describe('Firm Sign send over HTTP', () => {
       'SENT',
     ]);
     expect(detail.originalSha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(mailed.slice(before).map((m) => m.template)).toEqual(['esign.request']);
+    // FS-N10: the sender also gets their SENT status notice.
+    expect(mailed.slice(before).map((m) => m.template)).toEqual([
+      'esign.request',
+      'esign.staff-update',
+    ]);
     const again = await send('post', path(id), ownerA(), { confirm: true });
     expect(errorOf(again)).toEqual([409, 'INVALID_STATE']);
-    expect(mailed.length).toBe(before + 1);
+    // One invitation plus the sender's SENT notice (FS-N10).
+    expect(mailed.length).toBe(before + 2);
   });
 
   it('refuses a bad body (400), a request not ready (409 NOT_READY with the problems)', async () => {

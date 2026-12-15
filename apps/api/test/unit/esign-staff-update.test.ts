@@ -10,7 +10,7 @@ const request: EsignRequestRecord = {
   id: '0199b6e0-0000-7000-8000-000000000010',
   title: 'Review 3 staff notices',
   status: 'SENT',
-  source: 'UPLOAD',
+  source: 'TAB',
   clientId: null,
   engagementId: null,
   senderUserId: '0199b6a0-0000-7000-8000-0000000000f1',
