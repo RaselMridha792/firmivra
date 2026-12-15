@@ -6,9 +6,10 @@ const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const portal = (path: string) => `http://portal.localhost:${port}${path}`;
 
 const pages: [path: string, lit: string][] = [
-  ['/lvp/intake', 'Home'],
-  ['/lvp/documents', 'Home'],
-  ['/lvp/invoices', 'Home'],
+  // Each of these has its own menu line (CP Review One); Home is lit on Home itself (below).
+  ['/lvp/intake', 'Intake Forms'],
+  ['/lvp/documents', 'My Documents'],
+  ['/lvp/invoices', 'Invoices & Payments'],
   ['/lvp/messages', 'Messages'],
   ['/lvp/appointments', 'Appointments'],
   ['/lvp/services', 'My Services'],
@@ -42,7 +43,7 @@ for (const path of ['/lvp/business', '/lvp/taxes', '/lvp/resources/external-link
   });
 }
 
-test('Home opens the Intake Form tab and stays lit there', async ({ page }) => {
+test('Home opens the Home tab and stays lit there', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(portal('/lvp/messages'));
   const menu = page.getByRole('navigation', { name: 'Main' });
@@ -51,8 +52,8 @@ test('Home opens the Intake Form tab and stays lit there', async ({ page }) => {
     'page',
   );
   await menu.getByRole('link', { name: 'Home' }).click();
-  // The dev server compiles the /home redirect on its first visit.
-  await expect(page).toHaveURL(/\/lvp\/intake$/, { timeout: 60_000 });
+  // The dev server compiles /home on its first visit.
+  await expect(page).toHaveURL(/\/lvp\/home$/, { timeout: 60_000 });
   await expect(menu.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
   await expect(menu.getByRole('link', { name: 'Intake Forms' })).not.toHaveAttribute(
     'aria-current',
