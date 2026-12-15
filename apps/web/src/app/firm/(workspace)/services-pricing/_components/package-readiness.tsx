@@ -1,7 +1,7 @@
 'use client';
 
 import type { CatalogStatus } from '@firmivra/types';
-import { ChecklistCard } from '@firmivra/ui';
+import { ChecklistCard, Skeleton } from '@firmivra/ui';
 import { ListChecks } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { usePackageBookable } from './package-parts';
@@ -52,10 +52,42 @@ function stateText(p: PackageReadinessInput): string {
  * be activated and to be seen by clients, with where to set each thing up, and what Draft, Active
  * and Live mean. The API checks the same things on Save & Activate.
  */
-export function PackageReadiness({ input }: { input: PackageReadinessInput }) {
+export function PackageReadiness({
+  input,
+  loading = false,
+  loadError = false,
+}: {
+  input: PackageReadinessInput;
+  loading?: boolean;
+  loadError?: boolean;
+}) {
   const p = input;
   const bookable = usePackageBookable(p.bookingTypeId);
   const canBook = bookable && p.priced;
+  if (loading)
+    return (
+      <div
+        data-testid="package-readiness-loading"
+        role="status"
+        aria-busy="true"
+        className="grid gap-2 rounded-lg border border-divider bg-surface p-4"
+      >
+        <span className="sr-only">Loading package readiness and appointment types.</span>
+        <Skeleton className="h-6 w-2/5" />
+        <Skeleton className="h-5 w-full" />
+        <Skeleton className="h-5 w-4/5" />
+      </div>
+    );
+  if (loadError)
+    return (
+      <p
+        data-testid="package-readiness-unavailable"
+        role="status"
+        className="rounded-lg bg-canvas p-3 text-sm text-text"
+      >
+        Package or appointment type details could not be loaded. Try again before publishing.
+      </p>
+    );
   const items = [
     {
       id: 'details',

@@ -6,49 +6,14 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
-import { CATALOG_ERRORS, CATALOG_KEY, money } from './catalog-shared';
-
-/** A calendar day ("2026-12-01") as "Dec 1, 2026", read at noon so no time zone moves it. */
-const dayText = (day: string) =>
-  new Date(`${day}T12:00:00`).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+import { CATALOG_ERRORS, CATALOG_KEY } from './catalog-shared';
+import { checkText } from './promotion-check-text';
 
 const WHO: Record<NonNullable<PromotionCodeCheck['promotion']>['eligibility'], string | null> = {
   ALL_CLIENTS: null,
   NEW_CLIENTS: 'It is for new clients only.',
   EXISTING_CLIENTS: 'It is for existing clients only.',
 };
-
-/** The answer in the firm's words: what applies, or the one exact reason it does not (R13). */
-export function checkText(c: PromotionCodeCheck): string {
-  const name = c.promotion ? `“${c.promotion.name}”` : '';
-  const list = c.scope.join(', ');
-  switch (c.result) {
-    case 'APPLIES':
-      return c.discountCents === null
-        ? `Applies: ${name}. The amount off is worked out once the price is quoted.`
-        : `Applies: ${money(c.discountCents)} off ${money(c.priceCents)} with ${name}.`;
-    case 'UNKNOWN_CODE':
-      return 'No promotion uses this code. Check the spelling.';
-    case 'NOT_ACTIVE':
-      return `${name} is not live: it is a draft or has ended. Activate it to use the code.`;
-    case 'NOT_STARTED':
-      return `${name} has not started yet${c.promotion?.startsOn ? `: it starts on ${dayText(c.promotion.startsOn)}` : ''}.`;
-    case 'EXPIRED':
-      return `${name} has expired${c.promotion?.endsOn ? `: it ended on ${dayText(c.promotion.endsOn)}` : ''}.`;
-    case 'WRONG_CATEGORY':
-      return `${name} is for other categories${list ? `: ${list}` : ''}.`;
-    case 'WRONG_SERVICE':
-      return `${name} is for other services${list ? `: ${list}` : ''}.`;
-    case 'WRONG_PACKAGE':
-      return `${name} is for other packages${list ? `: ${list}` : ''}.`;
-    case 'DOES_NOT_STACK':
-      return `${name} does not stack with “${c.conflict?.name ?? 'another promotion'}”, which already applies to this item.`;
-  }
-}
 
 /**
  * Services & Pricing Review Two R9/R13 (decided Nov 19), "Check a Code": a staff test of whether
