@@ -621,10 +621,27 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
     internal: (
       <div className="flex flex-col gap-3" data-testid="internal-access">
         <h2 className="text-lg font-bold text-heading">Internal Access</h2>
-        <p className="text-sm text-muted">
-          Owners and Admins, and the staff assigned to {d.client.name}, see this document by their
-          role. These team members were given access to it on its own.
-        </p>
+        {/* Client Portal Review 3 R08: inherited access, then the grants, each named as such. */}
+        <h3 className="text-sm font-semibold text-heading">Access without a grant</h3>
+        {(access.data?.inherited ?? []).length ? (
+          <ul className="flex flex-col divide-y divide-divider" data-testid="inherited-access">
+            {(access.data?.inherited ?? []).map((i) => (
+              <li
+                key={i.name + i.reason}
+                className="flex flex-wrap justify-between gap-2 py-2 text-sm"
+              >
+                <span className="font-medium text-heading">{i.name}</span>
+                <span className="text-muted">{i.reason}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">
+            Owners and Admins, and the staff assigned to {d.client.name}, see this document by their
+            role.
+          </p>
+        )}
+        <h3 className="text-sm font-semibold text-heading">Given access on its own</h3>
         {shares.filter((s) => s.recipient.kind === 'MEMBER').length ? (
           <ul className="flex flex-col divide-y divide-divider">
             {shares.filter((s) => s.recipient.kind === 'MEMBER').map(shareRow)}

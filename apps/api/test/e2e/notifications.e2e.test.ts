@@ -361,7 +361,8 @@ describe('Notifier: who gets an event', () => {
         data: {
           name: people.primary1.name,
           invoiceNumber: 'R6-1',
-          link: `${process.env['PORTAL_BASE_URL']!.replace(/\/+$/, '')}/${ids.slugA}/invoices`,
+          // Client Portal Review 3 R02: the notice opens that invoice.
+          link: `${process.env['PORTAL_BASE_URL']!.replace(/\/+$/, '')}/${ids.slugA}/invoices/${ids.invoice1}`,
         },
       },
     ]);

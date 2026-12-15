@@ -57,6 +57,8 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     signInLink: 'https://portal.example.test/sample/sign-in',
   },
   'client.signup-declined': { name: 'Robin Example' },
+  'client.email-change-code': { code: '482913' },
+  'client.email-changed': { maskedEmail: 'r***@example.test' },
   'firm-application.received': {},
   'firm-application.info-requested': {
     name: 'Jordan Sample',
@@ -77,6 +79,7 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     legalName: 'Sample Tax Partners LLC',
     reason: 'Not an accounting firm.',
   },
+  'document.shared': { name: 'Robin Example', link },
   'document.requested': {
     name: 'Robin Example',
     title: '2025 W-2',

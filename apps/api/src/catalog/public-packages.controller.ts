@@ -19,6 +19,18 @@ export class PublicPackagesController {
     private readonly packages: CatalogPackagesService,
   ) {}
 
+  /**
+   * Client Portal Review 3 R12: every LIVE package of the firm, for the portal's Request a New
+   * Service (search, category, details, price or quote). Public like the single package: the
+   * firm's website shows the same packages. Reading it enrolls and charges nothing.
+   */
+  @Get()
+  @Public()
+  async list(@Param('firmSlug') firmSlug: string): Promise<PublicPackage[]> {
+    const firm = await this.portal.activeFirm(firmSlug);
+    return this.packages.publicPackages(firm.id);
+  }
+
   @Get(':id')
   @Public()
   async get(

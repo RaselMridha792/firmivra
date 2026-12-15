@@ -5169,6 +5169,10 @@ enum VerificationChannel {
 /// `created_at` (its clock, for the resend gap) and keeps `expires_at` within 15 minutes. After
 /// insert only `attempts` (+1 at a time) and `consumed_at` (once, only on the newest unexpired
 /// code for that account and channel) change; a used code is final; nothing is deleted.
+/// Client Portal Review 3 R15c (Rasel, Dec 12): also used for a signed-in client's change of
+/// sign-in email. The code goes to the new address (channel EMAIL, `target` = that address in
+/// lower case) and is accepted only for that same address, with the same expiry, attempt and
+/// hash rules as sign-up.
 model VerificationCode {
   id              String              @id @default(uuid(7)) @db.Uuid
   businessId      String              @map("business_id") @db.Uuid

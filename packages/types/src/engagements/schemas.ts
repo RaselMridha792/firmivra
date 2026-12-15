@@ -233,6 +233,16 @@ export const MyService = z.object({
   cancelledAt: DateTime.nullable(),
   /** Cancelled services: the client keeps document access until this date (60 days). */
   documentAccessUntil: CalendarDate.nullable(),
+  /**
+   * Client Portal Review 3 R12: the service's status and stage changes, newest first (at most
+   * 20). Who changed it is not shown to the client.
+   */
+  history: z
+    .array(
+      z.object({ status: EngagementStatus, stage: z.string().nullable(), changedAt: DateTime }),
+    )
+    .max(20)
+    .default([]),
 });
 export type MyService = z.infer<typeof MyService>;
 

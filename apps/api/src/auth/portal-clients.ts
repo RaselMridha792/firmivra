@@ -23,6 +23,23 @@ const maySignIn = (a: {
       a.emailVerifiedAt !== null &&
       (a.phoneVerifiedAt !== null || a.legalAcceptances.length > 0)));
 
+/**
+ * Client Portal Review 3 R15: a login turned off (DISABLED, by the client's own Cancel or the
+ * firm's Deactivate Portal), by email: its Cognito user, so sign-in can say it is turned off once
+ * the password proves who it is. A wrong password still gets the usual answer.
+ */
+export async function turnedOffPortalLogin(
+  db: Database,
+  businessId: string,
+  email: string,
+): Promise<string | undefined> {
+  const account = await db.forBusiness(businessId).clientAccount.findUnique({
+    where: { businessId_email: { businessId, email } },
+    select: { status: true, user: { select: { cognitoSub: true } } },
+  });
+  return account?.status === 'DISABLED' ? account.user.cognitoSub : undefined;
+}
+
 export interface PortalClient {
   userId: string;
   cognitoSub: string;

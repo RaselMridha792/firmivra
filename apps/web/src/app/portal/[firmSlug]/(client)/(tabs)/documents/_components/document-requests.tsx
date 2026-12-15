@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
+import { openLinkInNewTab } from '../../../../../../../lib/open-link';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { MY_TASK_LABELS, MY_TASK_TONES, taskDue } from '../../../_components/my-task-shared';
 
@@ -22,7 +23,7 @@ const STATUS: Record<
 > = {
   REQUESTED: ['Requested', 'info'],
   REJECTED: ['Needs a new file', 'danger'],
-  SUBMITTED: ['Received', 'info'],
+  SUBMITTED: ['Waiting for review', 'info'],
   ACCEPTED: ['Accepted', 'success'],
   NOT_AVAILABLE: ["You don't have it", 'neutral'],
   CANCELLED: ['Cancelled', 'neutral'],
@@ -50,6 +51,10 @@ const PACKET_TONES = {
   EXPIRED: 'neutral',
 } as const;
 const open = (r: MyDocumentRequest) => r.status === 'REQUESTED' || r.status === 'REJECTED';
+/** R07: before the firm reviews it, a sent file can be replaced on the same request. */
+const replaceable = (r: MyDocumentRequest) => r.status === 'SUBMITTED';
+const fileDay = (iso: string) =>
+  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
 /**
  * "Your Next Steps": the documents the firm asked for. An open one can be uploaded (it opens the
@@ -158,6 +163,11 @@ function RequestRow({
     { invalidate: ['my-documents', slug, 'requests'] },
   );
   const [label, tone] = STATUS[r.status];
+  // R07: the request's own file, opened on the click so the browser doesn't block the tab.
+  const view = useApiMutation((id: string) =>
+    openLinkInNewTab(() => api.myDocuments(slug).view(id)),
+  );
+  const files = r.files ?? [];
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -178,11 +188,67 @@ function RequestRow({
         </p>
       ) : null}
       {r.instructions ? <p className="text-sm text-text">{r.instructions}</p> : null}
-      {r.statusNote ? <p className="text-sm text-text">Note: {r.statusNote}</p> : null}
+      {/* R07: the firm's reason when it asked for a new file, in its own words. */}
+      {r.statusNote ? (
+        <p
+          className={`text-sm break-words ${r.status === 'REJECTED' ? 'text-danger' : 'text-text'}`}
+          data-testid="request-reason"
+        >
+          {r.status === 'REJECTED' ? 'Your firm asked for a new file: ' : 'Note: '}
+          {r.statusNote}
+        </p>
+      ) : null}
+      {files.length ? (
+        <ul
+          className="grid gap-1"
+          data-testid="request-files"
+          aria-label={`Files sent for ${r.title}`}
+        >
+          {files.map((f, i) => (
+            <li key={f.id} className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+              <span className="min-w-0 flex-1 break-all text-text">
+                {f.fileName}
+                <span className="text-muted">
+                  {' '}
+                  · sent {fileDay(f.uploadedAt)}
+                  {i === 0 && files.length > 1 ? ' · newest' : ''}
+                  {i > 0 ? ' · earlier file' : ''}
+                </span>
+              </span>
+              <Button
+                variant="secondary"
+                disabled={f.status !== 'READY' || view.isPending}
+                onClick={() => view.mutate(f.id)}
+              >
+                {f.status === 'CHECKING'
+                  ? 'Checking…'
+                  : f.status === 'BLOCKED'
+                    ? "Can't be opened"
+                    : 'View'}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {view.isError ? (
+        <p role="alert" className="text-sm text-danger">
+          {errorMessage(view.error, DOCUMENT_ERRORS)}
+        </p>
+      ) : null}
+      {replaceable(r) ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" onClick={onUpload}>
+            Replace file
+          </Button>
+          <span className="text-xs text-muted">
+            Sent the wrong file? Replace it before your firm reviews it. Earlier files are kept.
+          </span>
+        </div>
+      ) : null}
       {open(r) && !answering ? (
         <div className="flex flex-wrap gap-2">
           <Button onClick={onUpload} className="bg-firm-button! hover:bg-firm-button-hover!">
-            Upload
+            {r.status === 'REJECTED' ? 'Upload a new file' : 'Upload'}
           </Button>
           <Button variant="secondary" onClick={() => setAnswering(true)}>
             I don&apos;t have this

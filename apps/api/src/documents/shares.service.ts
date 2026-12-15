@@ -60,6 +60,7 @@ export class DocumentSharesService {
         versionNo: true,
         direction: true,
         trashedAt: true,
+        uploadedByUserId: true,
       },
     });
     if (!doc) throw notFound();
@@ -98,7 +99,7 @@ export class DocumentSharesService {
     const businessId = tenant.businessId;
     return this.inFirm(tenant, async (tx) => {
       const doc = await this.document(tx, tenant, userId, id);
-      const [shares, logins] = await Promise.all([
+      const [shares, logins, client] = await Promise.all([
         tx.documentShare.findMany({
           where: { businessId, documentId: id, revokedAt: null },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -107,9 +108,43 @@ export class DocumentSharesService {
         tx.clientAccount.findMany({
           where: { businessId, clientId: doc.clientId, status: 'ACTIVE' },
           orderBy: [{ portalRole: 'asc' }, { createdAt: 'asc' }],
-          select: { id: true, email: true, portalRole: true, user: { select: { name: true } } },
+          select: {
+            id: true,
+            email: true,
+            portalRole: true,
+            userId: true,
+            user: { select: { name: true } },
+          },
+        }),
+        tx.client.findFirst({
+          where: { businessId, id: doc.clientId },
+          select: {
+            assignedMember: { select: { status: true, user: { select: { name: true } } } },
+          },
         }),
       ]);
+      // R08: access that needs no grant, as the portal and the firm's own rules give it.
+      const inherited: DocumentAccess['inherited'] = [
+        { name: 'Owners and Admins', reason: 'Their role sees every client file' },
+      ];
+      const assigned = client?.assignedMember;
+      if (assigned?.status === 'ACTIVE')
+        inherited.push({ name: assigned.user.name, reason: 'Assigned to this client' });
+      if (doc.direction !== 'INTERNAL') {
+        for (const l of logins) {
+          if (l.portalRole === 'PRIMARY' || l.portalRole === 'SPOUSE') {
+            inherited.push({
+              name: l.user.name,
+              reason:
+                doc.direction === 'FIRM_TO_CLIENT'
+                  ? 'Household login: sees files shared with the client'
+                  : "Household login: sees the household's uploads",
+            });
+          } else if (doc.direction === 'CLIENT_TO_FIRM' && l.userId === doc.uploadedByUserId) {
+            inherited.push({ name: l.user.name, reason: 'Uploaded this file' });
+          }
+        }
+      }
       const names = await memberNames(
         tx,
         businessId,
@@ -129,6 +164,7 @@ export class DocumentSharesService {
           email: l.email,
           primary: l.portalRole === 'PRIMARY',
         })),
+        inherited,
       };
     });
   }

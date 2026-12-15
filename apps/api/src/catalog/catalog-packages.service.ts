@@ -8,6 +8,7 @@ import type {
   PublicLink,
   PublicLinkState,
   PublicPackage,
+  PublicPackageDetails,
   ServicePackage,
   ServicePackageRow,
   ServicePackageUsage,
@@ -172,6 +173,33 @@ const bookable = (t: { archivedAt: Date | null; clientBookable: boolean }) =>
  * out from the services' current prices on every read, never stored. Only an active service joins
  * a package; one deactivated later stays in it, flagged, until it is replaced.
  */
+/**
+ * What a client sees of a LIVE package (SP-1 S7, S12; Client Portal Review 3 R12): the included
+ * services and the ones not included, the price and savings, and the add-ons when clients may add
+ * them. Never internal notes or staff fields.
+ */
+function publicDetails(p: PackageShape): PublicPackageDetails {
+  const pricing = pricingOf(p);
+  return {
+    name: p.name,
+    shortDescription: p.shortDescription,
+    category: p.category?.name ?? null,
+    packagePriceCents: pricing.packagePriceCents,
+    savingsCents: pricing.savingsCents,
+    included: p.items.filter((i) => i.included).map((i) => ({ name: i.service.name })),
+    notIncluded: p.items.filter((i) => !i.included).map((i) => ({ name: i.service.name })),
+    // S12: Book opens the Booking type's booking while clients can book it online.
+    bookingTypeId: p.appointmentType && bookable(p.appointmentType) ? p.appointmentType.id : null,
+    addOns: p.allowClientAddOns
+      ? p.addOns.map((a) => ({
+          name: a.name,
+          description: a.description,
+          priceCents: a.priceCents,
+        }))
+      : [],
+  };
+}
+
 @Injectable()
 export class CatalogPackagesService {
   constructor(
@@ -311,30 +339,28 @@ export class CatalogPackagesService {
     if (!p) throw errors.notFound();
     const state = packagePublicState(p);
     if (state !== 'LIVE') return { id: p.id, state, details: null };
-    const pricing = pricingOf(p);
-    return {
-      id: p.id,
-      state,
-      details: {
-        name: p.name,
-        shortDescription: p.shortDescription,
-        category: p.category?.name ?? null,
-        packagePriceCents: pricing.packagePriceCents,
-        savingsCents: pricing.savingsCents,
-        included: p.items.filter((i) => i.included).map((i) => ({ name: i.service.name })),
-        notIncluded: p.items.filter((i) => !i.included).map((i) => ({ name: i.service.name })),
-        // S12: Book opens the Booking type's booking while clients can book it online.
-        bookingTypeId:
-          p.appointmentType && bookable(p.appointmentType) ? p.appointmentType.id : null,
-        addOns: p.allowClientAddOns
-          ? p.addOns.map((a) => ({
-              name: a.name,
-              description: a.description,
-              priceCents: a.priceCents,
-            }))
-          : [],
+    return { id: p.id, state, details: publicDetails(p) };
+  }
+
+  /**
+   * Client Portal Review 3 R12: the firm's LIVE packages (Active, Visible to Clients, Display on
+   * Website/Portal) for the portal's Request a New Service, by name. The same client view as the
+   * public link: never internal notes or staff fields. Reading it enrolls and charges nothing.
+   */
+  async publicPackages(businessId: string): Promise<PublicPackage[]> {
+    const rows = await this.database.forBusiness(businessId).servicePackage.findMany({
+      where: {
+        businessId,
+        archivedAt: null,
+        status: 'ACTIVE',
+        visibleToClients: true,
+        displayOnPortal: true,
       },
-    };
+      include: packageInclude,
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      take: 200,
+    });
+    return rows.map((p) => ({ id: p.id, state: 'LIVE' as const, details: publicDetails(p) }));
   }
 
   /**

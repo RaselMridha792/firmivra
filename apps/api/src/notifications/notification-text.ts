@@ -208,6 +208,10 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'New client sign-up',
     body: `${text(p, 'name') ?? 'A new client'} is waiting for approval.`,
   }),
+  'client.portal-cancelled': (p) => ({
+    title: 'Client portal turned off',
+    body: `${text(p, 'name') ?? 'A client'} turned off their client portal login. Their records are kept.`,
+  }),
   'message.received': (p, side) => ({
     title: 'New message',
     body: side === 'staff' ? `${who(p)} sent a message.` : 'You have a new message.',
@@ -222,6 +226,8 @@ const TEXT: Record<NotificationEvent, Writer> = {
   'appointment.cancelled': appointment('Appointment cancelled'),
   // Appointments A3 (R55): staff decide on the appointment's own page.
   'appointment.waitlist-requested': appointment('Earlier time requested'),
+  // Client Portal Review 3 R17: the client accepted the firm's invitation.
+  'appointment.confirmed': appointment('Appointment confirmed by the client'),
   // Appointments A3 (R55): the offered time is in the portal and the email.
   'appointment.waitlist-offer': (p) => {
     const when = dateTime(text(p, 'startsAt'), text(p, 'timeZone'));

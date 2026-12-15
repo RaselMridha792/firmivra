@@ -218,6 +218,21 @@ afterAll(async () => {
 });
 
 describe('sharing (Frame 5)', () => {
+  it('Client Portal Review 3 R08: names the access that needs no grant, apart from grants', async () => {
+    const shared = ok(await call('get', `/documents/${ids.shared}/access`, ownerA), DocumentAccess);
+    expect(shared.inherited).toEqual([
+      { name: 'Owners and Admins', reason: 'Their role sees every client file' },
+      { name: 'Fake staffA', reason: 'Assigned to this client' },
+      { name: 'Fake client', reason: 'Household login: sees files shared with the client' },
+    ]);
+    // An internal file: never the client's logins.
+    const internal = ok(
+      await call('get', `/documents/${ids.internal}/access`, ownerA),
+      DocumentAccess,
+    );
+    expect(internal.inherited.map((i) => i.name)).toEqual(['Owners and Admins', 'Fake staffA']);
+  });
+
   it('grants, changes and revokes access, within the rules', async () => {
     const before = ok(await call('get', `/documents/${ids.shared}/access`, staffA), DocumentAccess);
     expect(before.shares).toEqual([]);

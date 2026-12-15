@@ -19,7 +19,6 @@ import {
   Info,
   MessageSquare,
   RefreshCw,
-  Save,
   Send,
   Upload,
 } from 'lucide-react';
@@ -89,7 +88,7 @@ type Tab = 'checklist' | 'messages' | 'activity';
  * firmivra-frame-7-client-document-request-upload.jpg): one request the firm sent, its checklist,
  * an upload for each item (the portal's ordinary upload with the item's request), and Submit for
  * Review once every required item is answered. Contract: packages/types/src/documents/
- * portal-packets.ts. Every upload is saved when it finishes, so Save Progress has nothing to send.
+ * portal-packets.ts. Every upload is saved when it finishes, so there is no Save Progress (R07).
  */
 export function PacketScreen() {
   const { firmSlug: slug, packetId } = useParams<{ firmSlug: string; packetId: string }>();
@@ -130,7 +129,7 @@ export function PacketScreen() {
   });
   // R07: the tab opens on the click, so the browser does not block it.
   const download = useApiMutation((id: string) =>
-    openLinkInNewTab(() => api.myDocuments(slug).download(id)),
+    openLinkInNewTab(() => api.myDocuments(slug).view(id)),
   );
 
   const send = (item: MyRequestPacketItem, files: File[]) => {
@@ -504,7 +503,10 @@ export function PacketScreen() {
                   <AlertCircle aria-hidden className="size-4" />
                   {remaining} required {remaining === 1 ? 'item' : 'items'} remaining
                 </p>
-                <p className="text-muted">Upload all required items to enable Submit for Review.</p>
+                <p className="text-muted">
+                  Upload all required items to enable Submit for Review. Each file is saved as soon
+                  as it finishes uploading.
+                </p>
               </>
             ) : (
               <p className="font-semibold text-success">
@@ -529,22 +531,8 @@ export function PacketScreen() {
           ) : null}
         </div>
         <div className="flex gap-3">
-          {/* R07: only an open request has progress to save (none once submitted or complete). */}
-          {p && p.status === 'OPEN' && p.view !== 'EXPIRED' ? (
-            <Button
-              variant="secondary"
-              onClick={() =>
-                setNotice({
-                  tone: 'ok',
-                  text: 'Your progress is saved: each upload is kept as soon as it finishes.',
-                })
-              }
-            >
-              <span className="inline-flex items-center gap-2 text-action">
-                <Save aria-hidden className="size-4" /> Save Progress
-              </span>
-            </Button>
-          ) : null}
+          {/* Client Portal Review 3 R07: no Save Progress: each upload is kept as it finishes,
+              so the button had nothing to do. The line below says so instead. */}
           <Button
             className="bg-firm-button! hover:bg-firm-button-hover!"
             disabled={!p?.canSubmit || submit.isPending}
@@ -630,7 +618,11 @@ function ItemRow({
             >
               <span className="inline-flex items-center gap-1.5 text-sm">
                 <Eye aria-hidden className="size-4" />{' '}
-                {newest.status === 'CHECKING' ? 'Checking…' : 'View'}
+                {newest.status === 'CHECKING'
+                  ? 'Checking…'
+                  : newest.status === 'BLOCKED'
+                    ? "Can't be opened"
+                    : 'View'}
               </span>
             </Button>
           ) : null}

@@ -549,8 +549,19 @@ describe('portal uploads (household rules, q12)', () => {
       return [d?.x, q?.x];
     });
     expect(docXmin).toBe(reqXmin);
-    const again = await upload(people.primary, { serviceId: ids.e1, requestId: r.id });
-    expectError(again.res, 409, 'REQUEST_CLOSED');
+    // Client Portal Review 3 R07: before the firm reviews it, a replacement goes on the same
+    // request; both files are kept, and the history says it came after a submit.
+    const again = await mine(people.primary, { requestId: r.id }, pdf('replacement'));
+    expect(again.requestId).toBe(r.id);
+    expect((await requestRow(r.id)).status).toBe('SUBMITTED');
+    const answers = (await auditOf(r.id)).filter((a) => a.action === 'document_request.submitted');
+    expect(answers.map((a) => (a.metadata as { from: string }).from).sort()).toEqual([
+      'REQUESTED',
+      'SUBMITTED',
+    ]);
+    expect(
+      await asOwner(firms.a.id, (tx) => tx.document.count({ where: { requestId: r.id } })),
+    ).toBe(2);
     // The AUTHORIZED login sees its own upload.
     expect((await myList(people.authorized)).items.map((d) => d.id)).toContain(doc.id);
   });
@@ -1246,7 +1257,7 @@ describe('document requests', () => {
     expect(exact(MyDocumentRequest, await answer(r.id)).status).toBe('NOT_AVAILABLE');
   });
 
-  it('takes one answer per request when two logins confirm at once (the request lock)', async () => {
+  it("puts two logins' answers to one request in order when they confirm at once (the request lock; R07 keeps both)", async () => {
     const r = await newRequest();
     const ticketOf = async (who: Person, label: string) => {
       const bytes = pdf(label);
@@ -1273,20 +1284,22 @@ describe('document requests', () => {
         ),
       ),
     );
-    expect(results.map((res) => res.status).sort()).toEqual([200, 409]);
-    const refused = results.findIndex((res) => res.status === 409);
-    expectError(results[refused]!, 409, 'REQUEST_CLOSED');
-    expect(storage.objects.has(tickets[refused]!.key)).toBe(false);
-    expect(storage.objects.has(tickets[1 - refused]!.key)).toBe(true);
+    // R07: the second is a replacement, so both are taken; the lock still puts them in order,
+    // so exactly one answers the open request and the other follows it.
+    expect(results.map((res) => res.status)).toEqual([200, 200]);
+    for (const t of tickets) expect(storage.objects.has(t.key)).toBe(true);
     const submitted = (await auditOf(r.id)).filter(
       (a) => a.action === 'document_request.submitted',
     );
-    expect(submitted).toHaveLength(1);
+    expect(submitted.map((a) => (a.metadata as { from: string }).from).sort()).toEqual([
+      'REQUESTED',
+      'SUBMITTED',
+    ]);
     expect((await requestRow(r.id)).status).toBe('SUBMITTED');
     const saved = await asOwner(firms.a.id, (tx) =>
       tx.document.count({ where: { requestId: r.id } }),
     );
-    expect(saved).toBe(1);
+    expect(saved).toBe(2);
   });
 
   it('keeps a cancel and a confirm at once consistent', async () => {
@@ -1512,8 +1525,14 @@ describe('scan results (q22, q24)', () => {
     for (const d of [infected, failed, internal, internalScanned, theirs]) {
       expect(await bellsOf(d.id, 'document.shared')).toEqual([]);
     }
-    // No email copy: the catalog has no template for document.shared.
-    expect(outbox).toEqual([]);
+    // Client Portal Review 3 R08: one email copy per file told (local, waiting, locked), to the
+    // PRIMARY login's own email, never naming the file; none for the rest.
+    expect(outbox.map((m) => [m.template, m.to])).toEqual([
+      ['document.shared', people.primary.email],
+      ['document.shared', people.primary.email],
+      ['document.shared', people.primary.email],
+    ]);
+    expect(JSON.stringify(outbox)).not.toContain('W-2_2025');
   });
 
   it('C2-055: a firm file made client-visible later tells the PRIMARY login: at once when clean, by its scan result while checked', async () => {

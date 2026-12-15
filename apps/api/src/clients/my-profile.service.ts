@@ -269,6 +269,65 @@ export class MyProfileService {
    * "Request Name Change": a NAME_CHANGE task for the client's assigned staff member, one open at
    * a time (409 NAME_CHANGE_PENDING). The firm makes the change after checking the documents.
    */
+  /**
+   * Client Portal Review 3 R15: the client turns off their own portal login. Their records are
+   * kept and nothing else is cancelled (services, subscriptions, invoices). The audit row is the
+   * same one the firm's Deactivate Portal writes, so the firm's Reactivate turns this login back
+   * on; the client can't. The bell notice goes to the client's assigned member, or to the Owners
+   * and Admins when nobody is assigned. The login is refused from the next request on (sign-in,
+   * refresh and `GET me` check its status).
+   */
+  async cancelPortal(businessId: string, clientAccountId: string): Promise<{ ok: true }> {
+    const { clientId, notify } = await this.inFirm(businessId, async (tx) => {
+      const { client } = await this.mine(tx, businessId, clientAccountId, true);
+      const { count } = await tx.clientAccount.updateMany({
+        where: { businessId, id: clientAccountId, status: 'ACTIVE' },
+        data: { status: 'DISABLED' },
+      });
+      if (count === 0) {
+        throw new ConflictException({
+          code: 'NOT_ACTIVE',
+          message: 'This client portal account is already turned off.',
+        });
+      }
+      await this.audit.logIn(
+        tx,
+        'client_portal.deactivated',
+        { type: 'client', id: client.id },
+        { clientAccountIds: [clientAccountId], byClient: true },
+        { businessId },
+      );
+      const assignee = client.assignedUserId
+        ? await tx.membership.findFirst({
+            where: { businessId, userId: client.assignedUserId, status: 'ACTIVE' },
+            select: { userId: true },
+          })
+        : null;
+      const managers = assignee
+        ? []
+        : await tx.membership.findMany({
+            where: { businessId, status: 'ACTIVE', role: { in: ['OWNER', 'ADMIN'] } },
+            select: { userId: true },
+            orderBy: { createdAt: 'asc' },
+            take: 20,
+          });
+      return {
+        clientId: client.id,
+        notify: assignee ? [assignee.userId] : managers.map((m) => m.userId),
+      };
+    });
+    if (notify.length > 0) {
+      await this.notifier.notify({
+        businessId,
+        event: 'client.portal-cancelled',
+        recordId: clientId,
+        toUserIds: notify,
+        channels: { inApp: true, email: false, sms: false },
+      });
+    }
+    return { ok: true };
+  }
+
   async requestNameChange(
     businessId: string,
     clientAccountId: string,

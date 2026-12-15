@@ -527,6 +527,20 @@ describe('firm: change and lifecycle', () => {
     expect(items[0]!.changedBy?.userId).toBe(people.ownerA.id);
   });
 
+  it('Client Portal Review 3 R12: the client sees the same changes in My Services, never by whom', async () => {
+    const res = expectOk(await portal('get', '', people.primary));
+    const mine = z.strictObject({ items: z.array(Mine) }).parse(res.body).items;
+    const lifecycle = mine.find((s) => s.id === e.id);
+    expect(lifecycle?.history.map((h) => [h.status, h.stage])).toEqual([
+      ['ACTIVE', 'Review'],
+      ['CANCELLED', 'Review'],
+      ['ACTIVE', 'Review'],
+      ['ACTIVE', 'Intake'],
+    ]);
+    expect(JSON.stringify(res.body)).not.toContain('changedBy');
+    expect(JSON.stringify(res.body)).not.toContain(people.ownerA.id);
+  });
+
   it('activity (Clients Review 2, G8): what was done, from the audit rows, never a view', async () => {
     // A read first: it never shows in the activity.
     expectOk(await firm('get', `/engagements/${e.id}`, people.ownerA));

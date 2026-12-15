@@ -17,6 +17,9 @@ import {
   forbidden,
   holdEngagement,
   isOpen,
+  LIVE_DOCUMENT,
+  documentSelect,
+  toMyDocument,
   lockClient,
   lockReachableClient,
   lockRequest,
@@ -330,7 +333,36 @@ export class DocumentRequestsService {
             select: myRequestSelect,
           })
         : [];
-      return { items: [...open, ...closed].map(toMyRequest), clientId: login.clientId };
+      // R07: each request's own files, newest first (every replacement kept), for View.
+      const rows = [...open, ...closed];
+      const files = login.household
+        ? await tx.document.findMany({
+            where: {
+              businessId: caller.businessId,
+              clientId: login.clientId,
+              requestId: { in: rows.map((r) => r.id) },
+              direction: 'CLIENT_TO_FIRM',
+              ...LIVE_DOCUMENT,
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: 500,
+            select: documentSelect,
+          })
+        : [];
+      const people = await peopleOf(
+        tx,
+        files.map((f) => f.uploadedByUserId),
+      );
+      return {
+        items: rows.map((r) => ({
+          ...toMyRequest(r),
+          files: files
+            .filter((f) => f.requestId === r.id)
+            .slice(0, 20)
+            .map((f) => toMyDocument(f, people)),
+        })),
+        clientId: login.clientId,
+      };
     });
     if (clientId) {
       await this.audit.log(

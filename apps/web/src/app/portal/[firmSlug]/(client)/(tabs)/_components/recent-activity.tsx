@@ -81,6 +81,8 @@ function activityIcon(item: NotificationItem): { glyph: ActivityGlyph; color: st
     case 'esign_request':
       return { glyph: 'service', color: 'text-firm-text' };
     // 'bookkeeping_client' (BK-CP3: a client's answer to its terms) is the firm's: never here.
+    // R15: a client record (a client turned off their portal) is the firm's: never here.
+    case 'client':
     case 'client_account':
     case 'membership':
     case 'bookkeeping_client':

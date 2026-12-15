@@ -210,6 +210,27 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
           ) : null}
         </dl>
 
+        {/* Client Portal Review 3 R12: how the service has moved, not only how it is billed. */}
+        {s.history.length > 0 ? (
+          <div data-testid="service-history">
+            <h3 className="text-xs font-semibold tracking-eyebrow text-muted uppercase">History</h3>
+            <ol className="mt-1 grid gap-1 text-sm">
+              {s.history.map((h) => (
+                <li
+                  key={h.changedAt + h.status + (h.stage ?? '')}
+                  className="flex flex-wrap justify-between gap-2"
+                >
+                  <span className="font-medium text-heading">
+                    {STATUS[h.status][0]}
+                    {h.stage ? `: ${h.stage}` : ''}
+                  </span>
+                  <span className="text-muted">{day(h.changedAt.slice(0, 10))}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
+
         {s.cancelRequestedAt && s.status !== 'CANCELLED' ? (
           <p
             role="status"
@@ -217,6 +238,16 @@ export function ServiceCard({ slug, service: s }: { slug: string; service: MySer
           >
             Cancellation requested. The firm will confirm it.
           </p>
+        ) : null}
+
+        {/* R12: a service that can't take the cancellation form can still be asked about. */}
+        {!canAsk && !s.cancelRequestedAt && (s.status === 'ACTIVE' || s.status === 'PENDING') ? (
+          <Link
+            href={`/${slug}/messages?${new URLSearchParams({ support: '1', page: `My Services (${s.title})`, ref: 'cancellation request' }).toString()}`}
+            className="justify-self-start text-sm font-semibold text-link underline"
+          >
+            Ask about cancelling this service
+          </Link>
         ) : null}
 
         {canAsk && !asking ? (
