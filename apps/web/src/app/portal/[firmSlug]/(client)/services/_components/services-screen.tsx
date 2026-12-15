@@ -1,7 +1,7 @@
 'use client';
 
 import type { MyService } from '@firmivra/types';
-import { Badge, Card, Tabs } from '@firmivra/ui';
+import { Card, Tabs } from '@firmivra/ui';
 import {
   ArrowRight,
   CalendarDays,
@@ -27,11 +27,18 @@ import { MyContactLinks, useMessagesAllowed } from '../../_components/my-contact
 import {
   PayButton,
   PayError,
+  InvoiceStatus,
   money,
   usePay,
 } from '../../(tabs)/invoices/_components/invoice-parts';
+import { getZoneName, usePortalTimezone } from '../../appointments/_components/shared';
 import { ServiceCard } from './service-card';
-import { type ServiceGroup, serviceGroupOf, servicesUnderWay } from './service-groups';
+import {
+  activityWhen,
+  type ServiceGroup,
+  serviceGroupOf,
+  servicesUnderWay,
+} from './service-groups';
 
 type Group = ServiceGroup;
 const GROUPS: [Group, string, string][] = [
@@ -54,11 +61,11 @@ const dateLabel = (value: string) => {
     options,
   );
 };
-const timeLabel = (value: string) =>
-  new Date(value).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 type ActivityItem = {
   id: string;
   kind: 'upload' | 'shared' | 'message' | 'appointment' | 'service';
+  /** An appointment: the client's time zone (as on the Appointments page). */
+  timeZone?: string;
   title: string;
   detail: string;
   at: string;
@@ -101,7 +108,10 @@ const loadInsights = async (slug: string) => {
 export function ServicesScreen() {
   const { firmSlug: slug } = useParams<{ firmSlug: string }>();
   const messagesAllowed = useMessagesAllowed(slug);
-  const { business } = usePortal();
+  const portal = usePortal();
+  const { business } = portal;
+  // Client Portal Review 3 R12: appointment times as the Appointments page shows them.
+  const { clientTimezone } = usePortalTimezone(slug, portal.timezone || 'America/New_York');
   const [tab, setTab] = useState<Group>('active');
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [showAllMilestones, setShowAllMilestones] = useState(false);
@@ -251,6 +261,7 @@ export function ServicesScreen() {
                               : 'Appointment scheduled',
                       detail: a.type?.name ?? 'Appointment',
                       at: a.startsAt,
+                      timeZone: clientTimezone,
                     })),
                     ...items
                       .filter((s) => s.cancelRequestedAt || s.cancelledAt)
@@ -288,12 +299,7 @@ export function ServicesScreen() {
                                 }
                                 title={s.title}
                                 detail={s.detail}
-                                aside={
-                                  <time className="grid text-right text-xs text-muted">
-                                    {dateLabel(s.at)}
-                                    <span>{timeLabel(s.at)}</span>
-                                  </time>
-                                }
+                                aside={<ActivityTime at={s.at} timeZone={s.timeZone} />}
                               />
                             ))}
                           </ul>
@@ -355,27 +361,8 @@ export function ServicesScreen() {
                             {(showAllPayments ? payments : payments.slice(0, 3)).map((invoice) => (
                               <InsightRow
                                 key={invoice.id}
-                                prefix={
-                                  <Badge
-                                    tone={
-                                      invoice.overdue
-                                        ? 'danger'
-                                        : invoice.status === 'UPCOMING'
-                                          ? 'info'
-                                          : invoice.status === 'DUE_SOON'
-                                            ? 'warning'
-                                            : 'neutral'
-                                    }
-                                  >
-                                    {invoice.overdue
-                                      ? 'Overdue'
-                                      : invoice.status === 'UPCOMING'
-                                        ? 'Upcoming'
-                                        : invoice.status === 'DUE_SOON'
-                                          ? 'Due Now'
-                                          : 'Pending'}
-                                  </Badge>
-                                }
+                                // Client Portal Review 3 R12: the status the Invoices page shows.
+                                prefix={<InvoiceStatus invoice={invoice} />}
                                 title={invoice.title}
                                 detail={dateLabel(invoice.dueOn ?? invoice.issuedOn)}
                                 aside={
@@ -412,6 +399,17 @@ export function ServicesScreen() {
         }}
       </PageState>
     </div>
+  );
+}
+
+/** When an activity happened: an appointment in the client's time zone, named (R12). */
+function ActivityTime({ at, timeZone }: { at: string; timeZone?: string }) {
+  const { day, time } = activityWhen(at, timeZone, timeZone ? getZoneName(timeZone) : undefined);
+  return (
+    <time dateTime={at} className="grid text-right text-xs text-muted">
+      {day}
+      <span>{time}</span>
+    </time>
   );
 }
 

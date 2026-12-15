@@ -1,6 +1,6 @@
 import type { MyService } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
-import { serviceCounts, serviceGroupOf, servicesUnderWay } from './service-groups';
+import { activityWhen, serviceCounts, serviceGroupOf, servicesUnderWay } from './service-groups';
 
 const s = (status: string, recurring = false, stage: string | null = null) =>
   ({ status, recurring, stage }) as Pick<MyService, 'status' | 'recurring' | 'stage'>;
@@ -26,5 +26,29 @@ describe('service groups (My Services tabs; R03 Intake summary counts the same)'
       'Preparing return',
       'Monthly close',
     ]);
+  });
+});
+
+describe('Recent Activity times (Client Portal Review 3 R12)', () => {
+  // 9:30 PM in Kolkata is 11:00 AM in New York (EST) on the same day.
+  const at = '2026-12-07T16:00:00.000Z';
+
+  it('shows an appointment in the time zone the client chose, with its name', () => {
+    expect(activityWhen(at, 'America/New_York', 'Eastern')).toEqual({
+      day: 'Dec 7, 2026',
+      time: '11 AM Eastern',
+    });
+    expect(activityWhen(at, 'Asia/Kolkata', 'Kolkata')).toEqual({
+      day: 'Dec 7, 2026',
+      time: '9:30 PM Kolkata',
+    });
+  });
+
+  it('crosses into the next day where the client is', () => {
+    expect(activityWhen('2026-12-07T20:00:00.000Z', 'Asia/Dhaka').day).toBe('Dec 8, 2026');
+  });
+
+  it('reads a calendar date as that day', () => {
+    expect(activityWhen('2026-12-07', 'America/Los_Angeles').day).toBe('Dec 7, 2026');
   });
 });
