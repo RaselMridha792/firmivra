@@ -12,6 +12,13 @@ import { Button, Card, Checkbox, Input, Radio, Select } from '@firmivra/ui';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { BackToCalculators } from './back-to-calculators';
+import {
+  type SpouseItemizes,
+  spouseItemizes,
+  spouseUnsure,
+  UNSURE_SPOUSE_NOTE,
+} from './mfs-spouse';
+import { SpouseItemizesQuestion } from './spouse-question';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
@@ -36,7 +43,8 @@ interface Form {
   blind: boolean;
   spouseAge65: boolean;
   spouseBlind: boolean;
-  mfsSpouseItemizes: boolean;
+  /** Client Portal Review 3 R14: Yes, No or Unsure, as on Quarterly. */
+  mfsSpouseItemizes: SpouseItemizes;
 }
 const EMPTY: Form = {
   filingStatus: 'SINGLE',
@@ -48,7 +56,7 @@ const EMPTY: Form = {
   blind: false,
   spouseAge65: false,
   spouseBlind: false,
-  mfsSpouseItemizes: false,
+  mfsSpouseItemizes: '',
 };
 
 /** A blank optional amount is $0; anything else must be a number, which the contract then checks. */
@@ -64,7 +72,7 @@ const inputFor = (form: Form) => ({
   ...(form.filingStatus === 'MARRIED_JOINT'
     ? { spouse: { age65OrOlder: form.spouseAge65, blind: form.spouseBlind } }
     : {}),
-  mfsSpouseItemizes: form.filingStatus === 'MARRIED_SEPARATE' && form.mfsSpouseItemizes,
+  mfsSpouseItemizes: spouseItemizes(form.filingStatus, form.mfsSpouseItemizes),
 });
 
 const initialResult = () => estimateTaxBracket(TaxBracketInput.parse(inputFor(EMPTY)));
@@ -229,14 +237,13 @@ function Calculator({ disclaimer }: { disclaimer: string }) {
                 />
               </>
             ) : null}
-            {form.filingStatus === 'MARRIED_SEPARATE' ? (
-              <Checkbox
-                label="My spouse will itemize deductions"
-                checked={form.mfsSpouseItemizes}
-                onChange={(e) => set('mfsSpouseItemizes', e.target.checked)}
-              />
-            ) : null}
           </fieldset>
+          {form.filingStatus === 'MARRIED_SEPARATE' ? (
+            <SpouseItemizesQuestion
+              value={form.mfsSpouseItemizes}
+              onChange={(next) => set('mfsSpouseItemizes', next)}
+            />
+          ) : null}
           <div className="flex flex-wrap gap-3">
             <Button type="submit" variant="dark">
               Calculate My {CURRENT_TAX_YEAR} Federal Tax
@@ -260,7 +267,11 @@ function Calculator({ disclaimer }: { disclaimer: string }) {
       <div className="flex flex-col gap-6">
         {/* An estimate never sits next to input it doesn't match: none while the input is invalid. */}
         {hasCalculated && live === null ? null : (
-          <Results result={live ?? result} showBreakdown={hasCalculated} />
+          <Results
+            result={live ?? result}
+            showBreakdown={hasCalculated}
+            unsureSpouse={spouseUnsure(form.filingStatus, form.mfsSpouseItemizes)}
+          />
         )}
         {!hasCalculated ? <BracketChart form={form} /> : null}
         <p className="text-sm text-text">{disclaimer}</p>
@@ -269,7 +280,15 @@ function Calculator({ disclaimer }: { disclaimer: string }) {
   );
 }
 
-function Results({ result, showBreakdown }: { result: TaxBracketResult; showBreakdown: boolean }) {
+function Results({
+  result,
+  showBreakdown,
+  unsureSpouse,
+}: {
+  result: TaxBracketResult;
+  showBreakdown: boolean;
+  unsureSpouse: boolean;
+}) {
   const rows: [string, string][] = [
     ['Annual Income', formatCents(result.annualIncome)],
     [
@@ -287,6 +306,11 @@ function Results({ result, showBreakdown }: { result: TaxBracketResult; showBrea
   return (
     <>
       <Card title="Your estimate" data-testid="tax-bracket-result">
+        {unsureSpouse ? (
+          <p role="status" className="mb-3 text-sm text-text">
+            {UNSURE_SPOUSE_NOTE}
+          </p>
+        ) : null}
         {result.notices.map((n) => (
           <p key={n} role="status" className="mb-3 text-sm text-danger">
             {NOTICES[n]}
