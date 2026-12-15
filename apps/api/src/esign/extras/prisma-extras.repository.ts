@@ -164,10 +164,43 @@ export class PrismaExtrasRepository implements EsignExtrasRepository {
       where: { ...where, sentAt: { gte: f.sentFrom, lt: f.sentBefore }, status: 'COMPLETED' },
       select: { senderUserId: true, sentAt: true, completedAt: true },
     });
+    // FS-N14: signer and delivery figures over the same requests, in the same firm scope.
+    const inRange = { ...where, sentAt: { gte: f.sentFrom, lt: f.sentBefore } };
+    const [requests, waiting, failed] = await Promise.all([
+      this.db(businessId).esignRequest.findMany({
+        where: inRange,
+        select: { id: true, senderUserId: true },
+      }),
+      this.db(businessId).esignRecipient.groupBy({
+        by: ['requestId'],
+        where: {
+          request: inRange,
+          kind: 'SIGNER',
+          status: { notIn: ['SIGNED', 'DECLINED'] },
+        },
+        _count: { _all: true },
+      }),
+      this.db(businessId).esignEmail.groupBy({
+        by: ['requestId'],
+        where: { request: inRange, status: 'FAILED' },
+        _count: { _all: true },
+      }),
+    ]);
+    const senderOf = new Map(requests.map((q) => [q.id, q.senderUserId]));
     const rows = new Map<string, EsignReportRow>();
     const rowOf = (senderUserId: string) => {
       let row = rows.get(senderUserId);
-      if (!row) rows.set(senderUserId, (row = { senderUserId, counts: {}, completionMs: 0 }));
+      if (!row)
+        rows.set(
+          senderUserId,
+          (row = {
+            senderUserId,
+            counts: {},
+            completionMs: 0,
+            pendingSigners: 0,
+            deliveryFailures: 0,
+          }),
+        );
       return row;
     };
     for (const g of groups) rowOf(g.senderUserId).counts[g.status] = g._count._all;
@@ -175,7 +208,10 @@ export class PrismaExtrasRepository implements EsignExtrasRepository {
       if (q.sentAt && q.completedAt)
         rowOf(q.senderUserId).completionMs += +q.completedAt - +q.sentAt;
     }
-    return [...rows.values()];
+    for (const r of waiting) rowOf(senderOf.get(r.requestId) ?? '').pendingSigners += r._count._all;
+    for (const e of failed)
+      rowOf(senderOf.get(e.requestId) ?? '').deliveryFailures += e._count._all;
+    return [...rows.values()].filter((r) => r.senderUserId !== '');
   }
 
   async startInPerson(

@@ -1303,9 +1303,18 @@ export class InMemoryExtrasRepository implements EsignExtrasRepository {
         senderUserId: q.senderUserId,
         counts: {},
         completionMs: 0,
+        pendingSigners: 0,
+        deliveryFailures: 0,
       };
       row.counts[q.status] = (row.counts[q.status] ?? 0) + 1;
       if (q.status === 'COMPLETED' && q.completedAt) row.completionMs += +q.completedAt - +q.sentAt;
+      const parts = await this.requests.parts(businessId, q.id);
+      row.pendingSigners += parts.recipients.filter(
+        (r) => r.kind === 'SIGNER' && r.status !== 'SIGNED' && r.status !== 'DECLINED',
+      ).length;
+      row.deliveryFailures += [...this.requests.outbox.of(businessId).values()].filter(
+        (e) => e.status === 'FAILED',
+      ).length;
       rows.set(q.senderUserId, row);
     }
     return [...rows.values()];

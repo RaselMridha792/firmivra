@@ -4,6 +4,7 @@ import { ESIGN_ERRORS, type EsignTemplateDetail } from '@firmivra/types';
 import { Badge, Button, Card, Modal } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { EsignGate } from '../../../../../../../components/esign/esign-gate';
 import { canCreate } from '../../../../../../../components/esign/esign-role';
@@ -38,6 +39,13 @@ function Detail({ id, canUse }: { id: string; canUse: boolean }) {
 
 function Template({ t, canUse }: { t: EsignTemplateDetail; canUse: boolean }) {
   const [editing, setEditing] = useState(false);
+  const router = useRouter();
+  // FS-R36: editing content means a draft copy of this template; the request's Save as template
+  // dialog then publishes it as the template's next version. Existing requests keep the old one.
+  const startEdit = useApiMutation(
+    (id: string) => api.esign.templates.use(id, { title: `${t.name} — new version` }),
+    { invalidate: TEMPLATES },
+  );
   const roles = [...t.roles].sort((a, b) => a.routingOrder - b.routingOrder);
   const fields = t.fields.map((f) => ({ ...f, recipientId: f.roleKey, filled: false }));
   const people = t.roles.map((r) => ({ id: r.key, name: roleName(r), colorIndex: r.colorIndex }));
@@ -81,6 +89,18 @@ function Template({ t, canUse }: { t: EsignTemplateDetail; canUse: boolean }) {
             {canUse && <DuplicateTemplate t={t} />}
             {editable && (
               <>
+                <Button
+                  variant="secondary"
+                  disabled={startEdit.isPending}
+                  onClick={() =>
+                    startEdit.mutate(t.id, {
+                      onSuccess: (draft) =>
+                        router.push(`/firm-sign/requests/${draft.id}/prepare?step=fields`),
+                    })
+                  }
+                >
+                  Edit content and publish version
+                </Button>
                 <Button variant="secondary" onClick={() => setEditing(true)}>
                   Edit details
                 </Button>
@@ -90,6 +110,11 @@ function Template({ t, canUse }: { t: EsignTemplateDetail; canUse: boolean }) {
           </div>
         )}
       </div>
+      {startEdit.error && (
+        <p role="alert" className="text-sm text-danger">
+          {errorMessage(startEdit.error, ESIGN_ERRORS)}
+        </p>
+      )}
       {editing && editable && <TemplateDetailsForm t={t} onClose={() => setEditing(false)} />}
 
       <Card>

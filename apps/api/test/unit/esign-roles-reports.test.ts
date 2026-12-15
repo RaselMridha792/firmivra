@@ -159,6 +159,8 @@ describe('Firm Sign reports', () => {
       voided: 1,
       completionRate: 2 / 7,
       averageCompletionHours: 15.5,
+      pendingSigners: 0,
+      deliveryFailures: 0,
     });
     expect(report.bySender.map((s) => [s.sender.name, s.sent, s.completed])).toEqual([
       ['staff-a', 4, 0],
@@ -179,7 +181,16 @@ describe('Firm Sign reports', () => {
       from: '2025-01-01',
       to: '2025-01-31',
       totals: {
-        ...{ sent: 0, completed: 0, outstanding: 0, declined: 0, expired: 0, voided: 0 },
+        ...{
+          sent: 0,
+          completed: 0,
+          outstanding: 0,
+          declined: 0,
+          expired: 0,
+          voided: 0,
+          pendingSigners: 0,
+          deliveryFailures: 0,
+        },
         completionRate: null,
         averageCompletionHours: null,
       },

@@ -55,6 +55,8 @@ function totals(rows: EsignReportRow[]): EsignReportTotals {
     voided: count('VOIDED'),
     completionRate: sent ? completed / sent : null,
     averageCompletionHours: completed ? Math.round((ms / completed / HOUR_MS) * 10) / 10 : null,
+    pendingSigners: rows.reduce((n, r) => n + r.pendingSigners, 0),
+    deliveryFailures: rows.reduce((n, r) => n + r.deliveryFailures, 0),
   };
 }
 
