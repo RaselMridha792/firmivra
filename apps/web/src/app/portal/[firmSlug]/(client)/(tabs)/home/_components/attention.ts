@@ -155,7 +155,8 @@ export function attentionItems(sources: AttentionSources, today: string): Attent
         r.status === 'REJECTED'
           ? 'Your firm asked for a new file'
           : 'Document requested by your firm',
-      href: `/${slug}/documents`,
+      // Client Portal Review 3 R02: opens this request's upload, not the Documents page.
+      href: `/${slug}/documents?request=${r.id}`,
       action: 'Upload',
       dueOn: r.dueOn,
       overdue: false,
@@ -199,7 +200,8 @@ export function attentionItems(sources: AttentionSources, today: string): Attent
       key: `thread:${t.id}`,
       title: t.subject,
       detail: `${t.unreadCount} unread ${t.unreadCount === 1 ? 'message' : 'messages'}`,
-      href: `/${slug}/messages`,
+      // Client Portal Review 3 R02: opens this conversation, not the list.
+      href: `/${slug}/messages?thread=${t.id}`,
       action: 'Read',
       dueOn: null,
       overdue: false,

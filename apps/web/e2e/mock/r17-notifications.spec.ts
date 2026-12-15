@@ -15,7 +15,8 @@ test('notifications filter, open their page, and mark all read', async ({ page }
   await expect(page.getByRole('button', { name: /Your firm shared a document/ })).toHaveCount(0);
 
   await page.getByRole('button', { name: /New document request/ }).click();
-  await expect(page).toHaveURL(/\/lvp\/documents$/);
+  // Client Portal Review 3 R02: a request notice opens that request's upload.
+  await expect(page).toHaveURL(/\/lvp\/documents\?request=[0-9a-f-]{36}$/);
   await page.goBack();
   await page.getByRole('button', { name: 'All', exact: true }).click();
   const opened = page.getByRole('button', { name: /New document request/ });
@@ -41,7 +42,11 @@ test('Recent Activity under the tabs shows the 5 newest and opens their pages', 
   const recent = page.getByRole('list', { name: 'Recent activity' });
   await expect(recent.getByRole('listitem')).toHaveCount(5);
   await recent.getByRole('link', { name: /New document request/ }).click();
-  await expect(page).toHaveURL(/\/lvp\/documents$/);
+  await expect(page).toHaveURL(/\/lvp\/documents\?request=[0-9a-f-]{36}$/);
+  // It opens that request's upload window: close it to reach View All.
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toBeHidden();
   await page.getByRole('link', { name: 'View All' }).first().click();
   await expect(page).toHaveURL(/\/lvp\/notifications$/);
 });

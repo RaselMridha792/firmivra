@@ -102,7 +102,7 @@ export function ActionItems({ slug }: { slug: string }) {
                       {/* A button, as Business Tab.png draws each action item's step (R61). */}
                       <Link
                         className="rounded-control bg-firm-button px-3 py-1 text-xs font-semibold text-on-firm-button hover:bg-firm-button-hover"
-                        href={`/${slug}/documents`}
+                        href={`/${slug}/documents?request=${r.id}`}
                       >
                         Upload Now
                       </Link>

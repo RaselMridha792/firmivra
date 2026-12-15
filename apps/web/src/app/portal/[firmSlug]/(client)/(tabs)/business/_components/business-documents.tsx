@@ -8,7 +8,7 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
-import { useListParams } from '../../../_components/list-state';
+import { useListParams, useScrollRestore } from '../../../_components/list-state';
 
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const size = (bytes: number) =>
@@ -26,7 +26,7 @@ const PAGE = 5;
 
 /**
  * "Your Business Documents": the files the firm shared (source FIRM), with search and (R05)
- * Category, Service, Year and Status filters kept in the address, and Show all in place.
+ * Category, Service, Year and Status filters and Show all kept in the address.
  */
 export function BusinessDocuments({ slug }: { slug: string }) {
   const list$ = useListParams();
@@ -39,11 +39,14 @@ export function BusinessDocuments({ slug }: { slug: string }) {
   const service = list$.get('bsvc');
   const year = list$.get('byear');
   const status = list$.get('bstatus');
-  const [all, setAll] = useState(false);
+  // Client Portal Review 3 R02: Show all is in the address too, so Back returns to the full list.
+  const all = list$.get('ball') === '1';
+  const setAll = (next: boolean) => list$.set({ ball: next ? '1' : null });
   const term = useDeferredValue(search.trim());
   const list = useApiQuery(['my-documents', slug, 'FIRM', term], () =>
     api.myDocuments(slug).list({ source: 'FIRM', search: term || undefined, limit: 100 }),
   );
+  useScrollRestore(list.isSuccess);
   const download = useApiMutation(async (id: string) => {
     const link = await api.myDocuments(slug).download(id);
     window.location.assign(link.url);

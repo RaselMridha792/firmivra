@@ -17,7 +17,7 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
-import { useListParams } from '../../../_components/list-state';
+import { useListParams, usePagedRows, useScrollRestore } from '../../../_components/list-state';
 import {
   InvoiceStatus,
   MakePaymentButton,
@@ -66,15 +66,16 @@ export function InvoicesScreen() {
   const view: MyInvoiceView = VIEWS.some(([v]) => v === shownView)
     ? (shownView as MyInvoiceView)
     : 'ALL';
-  const setView = (next: MyInvoiceView) => list$.set({ show: next === 'ALL' ? null : next });
+  const setView = (next: MyInvoiceView) =>
+    list$.set({ show: next === 'ALL' ? null : next, page: null, pastPage: null });
   const askedStatus = list$.get('status');
   const status =
     askedStatus === OVERDUE || MyInvoiceStatus.safeParse(askedStatus).success ? askedStatus : '';
-  const setStatus = (next: string) => list$.set({ status: next });
+  const setStatus = (next: string) => list$.set({ status: next, page: null, pastPage: null });
   const [search, setSearchText] = useState(() => list$.get('q'));
   const setSearch = (next: string) => {
     setSearchText(next);
-    list$.set({ q: next.trim() ? next : null });
+    list$.set({ q: next.trim() ? next : null, page: null, pastPage: null });
   };
   const term = useDeferredValue(search.trim());
   const query = {
@@ -84,6 +85,7 @@ export function InvoicesScreen() {
     limit: 100,
   };
   const list = useApiQuery(['my-invoices', slug, query], () => api.myInvoices(slug).list(query));
+  useScrollRestore(list.isSuccess);
   const pay = usePay(slug);
   const { refetch } = list;
   useEffect(() => {
@@ -244,13 +246,21 @@ function InvoiceTable({
       ),
     },
   ];
+  // Client Portal Review 3 R02: each table's page is in the address, so Back and a reload keep it.
+  const paged = usePagedRows(
+    rows.filter((i) => i.section === section),
+    columns,
+    10,
+    current ? '' : 'past',
+  );
   return (
     <Table
       caption={current ? 'Current invoices' : 'Past invoices'}
-      rows={rows.filter((i) => i.section === section)}
+      rows={paged.rows}
       columns={columns}
       rowKey={(i) => i.id}
-      pageSize={10}
+      pageSize={paged.pageSize}
+      server={paged.server}
       tableClassName="text-firm-text"
       emptyTitle={current ? 'Nothing to pay' : 'No past invoices'}
       emptyText={

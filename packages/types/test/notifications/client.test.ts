@@ -274,6 +274,10 @@ describe('notification links', () => {
     expect(notificationLink(target('appointment'), portal)).toBe(
       `/lvp/appointments?action=view&id=${id}`,
     );
+    // Client Portal Review 3 R02: a document request opens that request's upload.
+    expect(notificationLink(target('document_request'), portal)).toBe(
+      `/lvp/documents?request=${id}`,
+    );
     expect(notificationLink(target('tax_return'), portal)).toBe('/lvp/taxes');
     expect(notificationLink(target('client_note_reminder'), portal)).toBe('/lvp/messages');
     expect(notificationLink(target('user'), portal)).toBe('/lvp/profile');

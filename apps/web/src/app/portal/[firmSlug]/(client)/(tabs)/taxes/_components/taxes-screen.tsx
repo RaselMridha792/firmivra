@@ -16,7 +16,7 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
-import { useListParams } from '../../../_components/list-state';
+import { useListParams, usePagedRows, useScrollRestore } from '../../../_components/list-state';
 import { TaxYearStatus } from './tax-cards';
 
 const STATUS: Record<MyTaxReturn['status'], [string, 'info' | 'success' | 'warning' | 'danger']> = {
@@ -69,9 +69,9 @@ export function TaxesScreen() {
   // Client Portal Review 3 R02: the year and kind are in the address, so Back keeps them.
   const list$ = useListParams();
   const year = /^\d{4}$/.test(list$.get('year')) ? list$.get('year') : '';
-  const setYear = (next: string) => list$.set({ year: next });
+  const setYear = (next: string) => list$.set({ year: next, page: null });
   const kind = KINDS.find(([k]) => k === list$.get('kind'))?.[0] ?? null;
-  const setKind = (next: Kind | null) => list$.set({ kind: next });
+  const setKind = (next: Kind | null) => list$.set({ kind: next, page: null });
   const filtered = Boolean(year || kind);
   const filter = KINDS.find(([k]) => k === kind)?.[4] ?? {};
   const query: MyTaxReturnsQuery = { ...filter, taxYear: year ? Number(year) : undefined };
@@ -79,6 +79,7 @@ export function TaxesScreen() {
   const list = useApiQuery(['my-tax-returns', slug, query], () =>
     api.myTaxReturns(slug).list(query),
   );
+  useScrollRestore(list.isSuccess);
   const years = [...new Set((all.data ?? []).map((r) => r.taxYear))];
   const download = useApiMutation(async (id: string) => {
     const link = await api.myDocuments(slug).download(id);
@@ -128,6 +129,8 @@ export function TaxesScreen() {
         ),
     },
   ];
+  // Client Portal Review 3 R02: the page is in the address, so Back and a reload keep it.
+  const paged = usePagedRows(list.data ?? [], columns);
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4">
       <Card className="grid min-w-0 grid-cols-1 gap-4">
@@ -164,13 +167,14 @@ export function TaxesScreen() {
           </p>
         ) : null}
         <PageState query={list} isEmpty={() => false}>
-          {(rows) => (
+          {() => (
             <Table
               caption="Your tax returns"
-              rows={rows}
+              rows={paged.rows}
               columns={columns}
               rowKey={(r) => r.id}
-              pageSize={10}
+              pageSize={paged.pageSize}
+              server={paged.server}
               // R09: with a year or kind chosen, an empty list means no match, not no returns.
               emptyTitle={filtered ? 'No returns match' : 'No tax returns yet'}
               emptyText={
@@ -185,7 +189,7 @@ export function TaxesScreen() {
           <Button
             variant="secondary"
             className="justify-self-start border-firm-primary text-firm-text hover:bg-folder-surface"
-            onClick={() => list$.set({ year: null, kind: null })}
+            onClick={() => list$.set({ year: null, kind: null, page: null })}
           >
             Clear filters
           </Button>
