@@ -1092,6 +1092,23 @@ describe('packages', () => {
     expect(known).toMatchObject({ totalSelectedCents: 10_000, quoteRequired: false });
   });
 
+  it('R4: each service in a package says how often it bills, so it reads "per month"', async () => {
+    const cat = await mkCategory();
+    const monthly = await mkService(cat.id, {
+      pricingType: 'RECURRING',
+      billingFrequency: 'MONTHLY',
+      basePriceCents: 20_000,
+    });
+    const fixed = await mkService(cat.id, { basePriceCents: 10_000 });
+    const pkg = await mkPackage(cat.id, [monthly.id, fixed.id]);
+    const read = exact(ServicePackage, await call('get', `/packages/${pkg.id}`, people.staffA));
+    for (const p of [pkg, read])
+      expect(p.services.map((s) => [s.serviceId, s.pricingType, s.billingFrequency])).toEqual([
+        [monthly.id, 'RECURRING', 'MONTHLY'],
+        [fixed.id, 'FIXED', null],
+      ]);
+  });
+
   it('flags a deactivated service, refuses to activate with it, and saves with a version', async () => {
     const cat = await mkCategory();
     const s1 = await mkService(cat.id);

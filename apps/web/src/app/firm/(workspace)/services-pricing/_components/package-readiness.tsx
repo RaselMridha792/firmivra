@@ -4,6 +4,7 @@ import type { CatalogStatus } from '@firmivra/types';
 import { ChecklistCard, Skeleton } from '@firmivra/ui';
 import { ListChecks } from '@phosphor-icons/react';
 import Link from 'next/link';
+import { Fragment, type ReactNode } from 'react';
 import { usePackageBookable } from './package-parts';
 
 export interface PackageReadinessInput {
@@ -35,16 +36,71 @@ export const activationReady = (p: PackageReadinessInput) =>
   p.priced &&
   !p.discountError;
 
-/** Draft, Active, hidden or live: what clients can see now (R8). */
-function stateText(p: PackageReadinessInput): string {
+/** The Package Settings toggles, so the readiness panel can link straight to one that is off. */
+export const PACKAGE_SETTING_ID = {
+  visibleToClients: 'package-setting-visible',
+  displayOnWebsite: 'package-setting-website',
+} as const;
+
+/** A direct link to a Package Settings toggle on the same form: scrolls to it and focuses it. */
+function SettingLink({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <a
+      href={`#${id}`}
+      className="font-semibold text-link"
+      onClick={(event) => {
+        const toggle = document.getElementById(id);
+        if (!toggle) return;
+        event.preventDefault();
+        toggle.scrollIntoView({ block: 'center' });
+        toggle.focus();
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+/** The client-visibility settings that are off, by name, each linked to its toggle. */
+const hiddenBy = (p: PackageReadinessInput) =>
+  (
+    [
+      ['Visible to Clients', p.visibleToClients, PACKAGE_SETTING_ID.visibleToClients],
+      ['Display on Website/Portal', p.displayOnWebsite, PACKAGE_SETTING_ID.displayOnWebsite],
+    ] as const
+  ).filter(([, on]) => !on);
+
+/**
+ * Draft, Active, hidden or live (R8, Review 3 dev check Dec 15): where clients see it now and, when
+ * Active but hidden, which setting keeps it hidden, with a link to that setting.
+ */
+function StateText({ p }: { p: PackageReadinessInput }) {
   if (p.status === null || p.status === 'DRAFT')
-    return 'Draft: only your team sees it. Save & Activate once the first three are done.';
-  if (p.status === 'ARCHIVED') return 'Archived: not offered. Restore it to offer it again.';
+    return (
+      <>
+        Draft: only your team sees it. Clients can&apos;t find or book it yet. Save &amp; Activate
+        once the first three are done.
+      </>
+    );
+  if (p.status === 'ARCHIVED') return <>Archived: not offered. Restore it to offer it again.</>;
   if (p.status === 'INACTIVE')
-    return 'Inactive: not offered to clients. Activate it to offer it again.';
-  if (!p.visibleToClients || !p.displayOnWebsite)
-    return 'Active, but hidden: clients see it once both "Visible to Clients" and "Display on Website/Portal" are on.';
-  return 'Live: clients can open its page from your client portal and its public link.';
+    return <>Inactive: not offered to clients. Activate it to offer it again.</>;
+  const off = hiddenBy(p);
+  if (off.length)
+    return (
+      <>
+        Active, but hidden: clients don&apos;t see it in your client portal or on its public link
+        yet. Turn on{' '}
+        {off.map(([label, , id], i) => (
+          <Fragment key={id}>
+            {i ? ' and ' : null}
+            <SettingLink id={id}>{label}</SettingLink>
+          </Fragment>
+        ))}{' '}
+        in Package Settings.
+      </>
+    );
+  return <>Live: clients can open its page from your client portal and its public link.</>;
 }
 
 /**
@@ -104,8 +160,27 @@ export function PackageReadiness({
       label: 'A package price (typed, or worked out from the discount)',
       done: p.priced && !p.discountError,
     },
-    { id: 'visible', label: 'Visible to Clients', done: p.visibleToClients },
-    { id: 'website', label: 'Display on Website/Portal', done: p.displayOnWebsite },
+    // R8: a setting that is off links to its toggle.
+    {
+      id: 'visible',
+      label: p.visibleToClients ? (
+        'Visible to Clients'
+      ) : (
+        <SettingLink id={PACKAGE_SETTING_ID.visibleToClients}>Visible to Clients</SettingLink>
+      ),
+      done: p.visibleToClients,
+    },
+    {
+      id: 'website',
+      label: p.displayOnWebsite ? (
+        'Display on Website/Portal'
+      ) : (
+        <SettingLink id={PACKAGE_SETTING_ID.displayOnWebsite}>
+          Display on Website/Portal
+        </SettingLink>
+      ),
+      done: p.displayOnWebsite,
+    },
     {
       id: 'booking',
       label: (
@@ -124,7 +199,7 @@ export function PackageReadiness({
     <div className="space-y-2" data-testid="package-readiness">
       <ChecklistCard title="Ready to Publish?" icon={ListChecks} iconTone="blue" items={items} />
       <p className="rounded-lg bg-canvas p-3 text-sm text-text" data-testid="package-state">
-        {stateText(p)}
+        <StateText p={p} />
       </p>
       <p className="text-xs text-muted">
         Clients reach a live package from your client portal (set up in{' '}

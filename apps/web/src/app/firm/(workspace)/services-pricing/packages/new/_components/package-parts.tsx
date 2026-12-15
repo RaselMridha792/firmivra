@@ -22,7 +22,13 @@ import { useDeferredValue, useState, type ReactNode } from 'react';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { PageState } from '../../../../../../../components/page-state';
-import { CATALOG_ICONS, IconTile, money, tone } from '../../../_components/catalog-shared';
+import {
+  CATALOG_ICONS,
+  IconTile,
+  money,
+  servicePriceText,
+  tone,
+} from '../../../_components/catalog-shared';
 import { usePackageBookable, ViewFullPage } from '../../../_components/package-parts';
 
 export function Panel({
@@ -176,10 +182,7 @@ export function ServicePicker({
                   <div className="min-w-0">
                     <p className="break-words font-semibold">{row.name}</p>
                     <p className="text-xs text-muted">
-                      {row.category?.name} ·{' '}
-                      {row.price.type === 'CUSTOM_QUOTE'
-                        ? 'Quote required'
-                        : money(row.price.amountCents)}
+                      {row.category?.name} · {servicePriceText(row.price)}
                     </p>
                     {row.price.type !== 'FIXED' && row.price.type !== 'RECURRING' ? (
                       <p className="text-xs text-warning">
@@ -363,9 +366,7 @@ export function SelectedServices({
             <span className="lg:col-span-2">
               <Badge tone={tone(row.category?.tone)}>{row.category?.name ?? 'Uncategorized'}</Badge>
             </span>
-            <span className="text-sm lg:col-span-2">
-              {row.price.type === 'CUSTOM_QUOTE' ? 'Quote required' : money(row.price.amountCents)}
-            </span>
+            <span className="text-sm lg:col-span-2">{servicePriceText(row.price)}</span>
             <span className="flex items-center gap-2 text-sm lg:col-span-2">
               <Toggle
                 label={`Included in package: ${row.name}`}

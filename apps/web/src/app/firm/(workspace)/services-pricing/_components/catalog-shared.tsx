@@ -105,6 +105,35 @@ export const PER_CADENCE: Record<BillingFrequency, string> = {
 export const recurringPrice = (amount: string, frequency: BillingFrequency | null | undefined) =>
   `${amount} per ${PER_CADENCE[frequency ?? 'MONTHLY']}`;
 
+/**
+ * R4: a service's price as the services list reads it, for the package screens too: "$99.00+",
+ * "$75.00/hour", "$100.00 per month", "Quote required".
+ */
+export const servicePriceText = (price: {
+  type: PricingType;
+  amountCents: number | null;
+  frequency: BillingFrequency | null;
+}) => {
+  if (price.type === 'CUSTOM_QUOTE' || price.amountCents === null) return 'Quote required';
+  const amount = money(price.amountCents);
+  if (price.type === 'STARTING_AT') return `${amount}+`;
+  if (price.type === 'HOURLY') return `${amount}/hour`;
+  if (price.type === 'RECURRING') return recurringPrice(amount, price.frequency);
+  return amount;
+};
+
+/** The same, for a service inside a package. */
+export const packageServicePrice = (s: {
+  pricingType: PricingType;
+  individualPriceCents: number | null;
+  billingFrequency: BillingFrequency | null;
+}) =>
+  servicePriceText({
+    type: s.pricingType,
+    amountCents: s.individualPriceCents,
+    frequency: s.billingFrequency,
+  });
+
 type ServiceExportFilters = Pick<
   CatalogServicesQuery,
   'status' | 'search' | 'categoryId' | 'pricingType' | 'sort' | 'direction'

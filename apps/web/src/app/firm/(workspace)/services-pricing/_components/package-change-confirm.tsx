@@ -7,6 +7,14 @@ import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { CATALOG_KEY } from './catalog-shared';
 
+/** Review 3 R12: one appointment "uses" and "stays"; none is said plainly. */
+const bookingLine = (count: number, typeName: string) =>
+  count === 0
+    ? `No upcoming appointments use the ${typeName} booking type.`
+    : count === 1
+      ? `1 upcoming appointment uses the ${typeName} booking type; it stays scheduled.`
+      : `${count} upcoming appointments use the ${typeName} booking type; they stay scheduled.`;
+
 /**
  * Services & Pricing Review Two R12: before a package is deactivated or archived, the firm sees
  * what changes for clients and what stays as it was, and confirms. Cancel changes nothing.
@@ -72,7 +80,7 @@ export function PackageChangeConfirm({
               </li>
               <li>
                 {data.bookingTypeName
-                  ? `${data.upcomingAppointments} upcoming appointment${data.upcomingAppointments === 1 ? '' : 's'} use the ${data.bookingTypeName} booking type; they stay scheduled.`
+                  ? bookingLine(data.upcomingAppointments, data.bookingTypeName)
                   : 'No booking type is attached, so this package has no related appointment bookings.'}
               </li>
               {data.appointmentTimes.length ? (
@@ -90,7 +98,7 @@ export function PackageChangeConfirm({
               ) : null}
               <li>
                 {data.automations
-                  ? `${data.automations} automation${data.automations === 1 ? '' : 's'} reference this package: ${data.automationNames.join(', ')}.`
+                  ? `${data.automations === 1 ? '1 automation references' : `${data.automations} automations reference`} this package: ${data.automationNames.join(', ')}.`
                   : 'No automations reference this package directly.'}
               </li>
             </ul>
