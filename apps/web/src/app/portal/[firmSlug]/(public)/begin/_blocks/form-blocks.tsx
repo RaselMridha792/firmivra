@@ -63,7 +63,7 @@ export function SectionPanel({
     <Card
       data-intake-panel
       aria-labelledby={titleId}
-      className={`min-w-0 border-folder-border! p-3! shadow-none! ${aside ? 'grid items-start gap-x-3 lg:grid-cols-2' : ''} ${bar ? 'bg-accent-soft! sm:flex sm:items-center sm:gap-4' : ''} ${tint ? 'bg-accent-soft!' : ''} ${plain ? 'border-0! bg-transparent! px-0!' : ''} ${tone === 'danger' ? 'border-danger! bg-danger-soft!' : tone === 'warm' ? 'border-accent! bg-accent-soft!' : ''} ${className}`}
+      className={`min-w-0 border-folder-border! p-3! ${plain ? 'shadow-none!' : 'shadow-md! transition-shadow focus-within:shadow-lg! sm:p-4!'} ${aside ? 'grid items-start gap-x-3 lg:grid-cols-2' : ''} ${bar ? 'bg-accent-soft! sm:flex sm:items-center sm:gap-4' : ''} ${tint ? 'bg-accent-soft!' : ''} ${plain ? 'border-0! bg-transparent! px-0!' : ''} ${tone === 'danger' ? 'border-danger! bg-danger-soft!' : tone === 'warm' ? 'border-accent! bg-accent-soft!' : ''} ${className}`}
     >
       <header
         className={`flex items-center gap-3 ${size === 'none' ? 'sr-only' : bar ? 'mb-2 sm:mb-0 sm:w-5/12' : 'mb-2'}`}
@@ -336,7 +336,7 @@ export function IntakeStepper({
   return (
     <ol
       aria-label="Intake progress"
-      className={`mb-3 flex ${boxed ? 'rounded-card border border-folder-border bg-surface px-2 py-3 shadow-sm' : ''}`}
+      className={`mt-4 mb-6 flex ${boxed ? 'rounded-card border border-folder-border bg-surface px-2 py-3 shadow-sm' : ''}`}
     >
       {steps.map(({ id, label, skipped, hint }, index) => {
         // A step's description is a tip on its title (on hover, and while its number has focus),
@@ -408,7 +408,7 @@ export function ReviewCard({
   className?: string;
 }) {
   return (
-    <Card className={`min-w-0 border-folder-border! p-3! shadow-none! ${className}`}>
+    <Card className={`min-w-0 border-folder-border! p-3! shadow-md! ${className}`}>
       <header className="mb-2 flex items-center gap-3">
         {icon && <span className="shrink-0 text-accent">{icon}</span>}
         <h3 className="min-w-0 flex-1 font-display text-lg font-bold text-heading">{title}</h3>
