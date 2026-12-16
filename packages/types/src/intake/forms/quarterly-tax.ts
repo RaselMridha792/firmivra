@@ -34,12 +34,16 @@ const federalPayments = (['Q1', 'Q2', 'Q3', 'Q4'] as const).flatMap((q) => {
   ];
 });
 
-/** One state's estimated payments: the amount and date of each quarter. */
-const statePayments = (['q1', 'q2', 'q3', 'q4'] as const).flatMap((q) => {
-  const label = QUARTERS[q.toUpperCase() as keyof typeof QUARTERS];
+/**
+ * One state's estimated payments: the amount and date of each quarter chosen on Step 1 (Intake
+ * guide A QT-02.2; a row field's condition reads the form's earlier answer).
+ */
+const statePayments = (['Q1', 'Q2', 'Q3', 'Q4'] as const).flatMap((q) => {
+  const key = q.toLowerCase();
+  const showIf = has('quarters', [q]);
   return [
-    f.currency(`${q}Amount`, `${label} Amount Paid`),
-    f.date(`${q}Date`, `${label} Date Paid`),
+    f.currency(`${key}Amount`, `${QUARTERS[q]} Amount Paid`, { showIf }),
+    f.date(`${key}Date`, `${QUARTERS[q]} Date Paid`, { showIf }),
   ];
 });
 
@@ -319,7 +323,7 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
           ],
           {
             subtitle:
-              'Enter the estimated state tax payments you already made. Fill in only the quarter(s) you chose on Step 1.',
+              'Enter the estimated state tax payments you already made for the quarter(s) you chose. Leave a quarter blank if you did not pay it.',
             showIf: has('estimatedPaidTo', ['STATE']),
           },
         ),

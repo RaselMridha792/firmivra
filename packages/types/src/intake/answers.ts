@@ -230,6 +230,46 @@ export function shownIntakeKeys(
 }
 
 /**
+ * True when a group row's field is shown. Its condition reads the row when it names one of the
+ * row's fields, otherwise an earlier answer of the form (Intake guide A QT-02.2: a state's
+ * payments only for the quarters chosen on Step 1). `earlier` holds only shown answers, so a
+ * condition reading a hidden field does not hold.
+ */
+export function intakeRowConditionHolds(
+  group: { fields: readonly IntakeField[] },
+  sub: IntakeField,
+  row: Readonly<Values>,
+  earlier: Readonly<Values>,
+): boolean {
+  if (!sub.showIf) return true;
+  return intakeConditionHolds(sub.showIf, intakeRowConditionReadsForm(group, sub) ? earlier : row);
+}
+
+/**
+ * True when a group row field's condition reads the form's earlier answer rather than its row (as
+ * the definition check reads it: an earlier field of the row first, then the form). Such a field
+ * is shown or hidden in every row alike.
+ */
+export function intakeRowConditionReadsForm(
+  group: { fields: readonly IntakeField[] },
+  sub: IntakeField,
+): boolean {
+  const condition = sub.showIf;
+  if (!condition) return false;
+  const at = group.fields.findIndex((f) => f.key === sub.key);
+  return !group.fields.slice(0, at).some((f) => f.key === condition.field);
+}
+
+/** The answers of the shown top-level fields: what a group row's condition can read. */
+export function shownIntakeAnswers(
+  definition: IntakeFormDefinition,
+  answers: Readonly<Values>,
+): Values {
+  const { fields } = shownIntakeKeys(definition, answers);
+  return Object.fromEntries(Object.entries(answers).filter(([key]) => fields.has(key)));
+}
+
+/**
  * The scan statuses a file counts with toward a required slot on submit: clean, or still being
  * scanned (the firm sees the scan result before it uses the file). An infected file, or one the
  * scan could not read, never answers a required slot. An allow-list, so a new status counts only
@@ -652,6 +692,7 @@ function checkGroup(
   path: Path,
   options: IntakeCheckOptions,
   today: string,
+  earlier: Readonly<Values>,
 ): Found {
   if (isEmpty(raw)) return { problems: [] };
   if (!Array.isArray(raw)) {
@@ -680,8 +721,9 @@ function checkGroup(
       }
     }
     for (const sub of f.fields) {
-      // On submit a sub-field hidden by its row's answers is dropped, unchecked.
-      if (options.mode === 'submit' && !intakeConditionHolds(sub.showIf, row)) continue;
+      // On submit a sub-field hidden by its row's (or the form's earlier) answers is dropped,
+      // unchecked.
+      if (options.mode === 'submit' && !intakeRowConditionHolds(f, sub, row, earlier)) continue;
       const subPath = [...rowPath, sub.key];
       const found = checkScalar(sub, rowRaw[sub.key], subPath, today);
       problems.push(...found.problems);
@@ -750,12 +792,13 @@ function checkAny(
   path: Path,
   options: IntakeCheckOptions,
   today: string,
+  earlier: Readonly<Values> = {},
 ): Found {
   switch (f.type) {
     case 'grid':
       return checkGrid(f, raw, path);
     case 'group':
-      return checkGroup(f, raw, path, options, today);
+      return checkGroup(f, raw, path, options, today, earlier);
     case 'upload':
       return checkUpload(f, raw, path);
     case 'info':
@@ -864,7 +907,8 @@ export function checkIntakeAnswers(
   for (const step of definition.steps) {
     for (const f of intakeStepFields(step)) {
       if (!shown.has(f.key)) continue;
-      const found = checkAny(f, answers[f.key], [f.key], options, today);
+      // The checked answers so far are the shown earlier ones a group row's condition reads.
+      const found = checkAny(f, answers[f.key], [f.key], options, today, out);
       issues.push(...found.problems.map((p) => ({ step: step.key, ...p })));
       if (found.problems.length) continue;
       if (found.value !== undefined) out[f.key] = found.value;

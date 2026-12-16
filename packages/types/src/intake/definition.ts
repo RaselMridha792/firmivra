@@ -450,7 +450,9 @@ function checkField(
       if (sub.key === 'id' || inRow.has(sub.key)) {
         problem(ctx, subPath, `"${f.key}" has a repeated or reserved field key "${sub.key}"`);
       }
-      checkField(ctx, subPath, sub, inRow);
+      // A row field's condition reads an earlier field of its row or, failing that, an earlier
+      // field of the form (the row's own field wins on a shared key, as intakeRowConditionHolds).
+      checkField(ctx, subPath, sub, new Map([...earlier, ...inRow]));
       inRow.set(sub.key, sub);
     });
     for (const key of f.uniqueBy ?? []) {

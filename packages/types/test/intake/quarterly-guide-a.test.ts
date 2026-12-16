@@ -3,7 +3,11 @@ import {
   checkIntakeAnswers,
   flaggedAnswers,
   intakeFields,
+  IntakeFormDefinition,
+  intakeRowConditionHolds,
+  intakeRowConditionReadsForm,
   QUARTERLY_TAX_FORM,
+  shownIntakeAnswers,
   shownIntakeKeys,
 } from '../../src/index.js';
 
@@ -106,6 +110,70 @@ describe('QT-02 agencies, payments and earlier data', () => {
     // An answer for a quarter not chosen is dropped on submit.
     const result = submit({ ...base, q2FederalAmount: 100 });
     expect(result.answers).not.toHaveProperty('q2FederalAmount');
+  });
+
+  it("keeps a state's payments to the quarters chosen (QT-02.2)", () => {
+    const paidState = {
+      ...base,
+      jurisdictions: ['FEDERAL', 'STATE'],
+      jurisdictionStates: ['GA'],
+      estimatedPaidTo: ['FEDERAL', 'STATE'],
+    };
+    const row = {
+      id: 'r1',
+      state: 'GA',
+      q1Amount: 30_000,
+      q1Date: '2026-04-15',
+      q2Amount: 31_000,
+      q3Amount: 32_000,
+      q3Date: '2026-09-15',
+    };
+    const result = submit({ ...paidState, statePayments: [row] });
+    expect(result.issues).toEqual([]);
+    // Q1 and Q3 were chosen; the Q2 amount a stale screen left is dropped, not stored.
+    expect(result.answers['statePayments']).toEqual([
+      {
+        id: 'r1',
+        state: 'GA',
+        q1Amount: 30_000,
+        q1Date: '2026-04-15',
+        q3Amount: 32_000,
+        q3Date: '2026-09-15',
+      },
+    ]);
+    const group = intakeFields(form).find((f) => f.key === 'statePayments');
+    if (group?.type !== 'group') throw new Error('statePayments is a group');
+    const earlier = shownIntakeAnswers(form, paidState);
+    const showsQuarter = (key: string) =>
+      intakeRowConditionHolds(
+        group,
+        group.fields.find((f) => f.key === key)!,
+        row,
+        earlier,
+      );
+    expect(['q1Amount', 'q2Amount', 'q3Amount', 'q4Date'].map(showsQuarter)).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+    // The row's own State field never depends on the quarters.
+    expect(intakeRowConditionReadsForm(group, group.fields[0]!)).toBe(false);
+    expect(intakeRowConditionReadsForm(group, group.fields[1]!)).toBe(true);
+  });
+
+  it("lets a row's condition read an earlier field of the form, never an unknown one", () => {
+    const withCondition = (field: string) => {
+      const copy = structuredClone(form);
+      const group = copy.steps
+        .flatMap((s) => s.sections.flatMap((c) => c.fields))
+        .find((f) => f.key === 'statePayments');
+      if (group?.type !== 'group') throw new Error('statePayments is a group');
+      group.fields[1]!.showIf = { field, includesAny: ['Q1'] };
+      return IntakeFormDefinition.safeParse(copy).success;
+    };
+    expect(withCondition('quarters')).toBe(true);
+    expect(withCondition('nowhere')).toBe(false);
   });
 
   it('asks state and local payments only when paid there', () => {

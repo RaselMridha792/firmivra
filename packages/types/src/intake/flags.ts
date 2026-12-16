@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { intakeConditionHolds, shownIntakeKeys } from './answers.js';
+import { intakeRowConditionHolds, shownIntakeAnswers, shownIntakeKeys } from './answers.js';
 import {
   fillIntakeText,
   type IntakeField,
@@ -46,6 +46,7 @@ export function flaggedAnswers(
   values: { taxYear?: number | null } = {},
 ): IntakeFlag[] {
   const { fields: shown } = shownIntakeKeys(definition, answers);
+  const earlier = shownIntakeAnswers(definition, answers);
   const label = (text: string) => fillIntakeText(text, values);
   const flags: IntakeFlag[] = [];
   for (const step of definition.steps) {
@@ -59,7 +60,7 @@ export function flaggedAnswers(
             if (typeof row !== 'object' || row === null) return;
             const cells = row as Values;
             for (const sub of f.fields) {
-              if (!intakeConditionHolds(sub.showIf, cells)) continue;
+              if (!intakeRowConditionHolds(f, sub, cells, earlier)) continue;
               const answer = flaggedChoices(sub, cells[sub.key]);
               if (answer.length === 0) continue;
               flags.push({
