@@ -111,10 +111,14 @@ export const MOCK_FAIL_KEY = 'fv-mock-fail';
  * in "@after" ("leadPipeline.update@after") does the call, then answers 500: a change that went
  * through although its answer was lost (Leads R2 7). A name ending in "@slow"
  * ("leadPipeline.activity@slow") answers 1.5 s late, as one slow query on dev does, so a spec can
- * check a screen that refetches several queries at once (Leads R2 5). Reads the key on every call,
- * so clearing it lets Try again succeed. Mock mode is off in production builds.
+ * check a screen that refetches several queries at once (Leads R2 5). A name ending in "@busy"
+ * ("servicesPricing.services@busy") answers 503 SERVICE_BUSY the first time in this page load, then
+ * as usual: the API's busy moment (Services & Pricing live check, Dec 16). Reads the key on every
+ * call, so clearing it lets Try again succeed. Mock mode is off in production builds.
  */
 export function failable<T extends object>(module: string, client: T): T {
+  /** The "@busy" calls that already answered busy once in this page load. */
+  const busyOnce = new Set<string>();
   return new Proxy(client, {
     get(target, prop, receiver) {
       const value: unknown = Reflect.get(target, prop, receiver);
@@ -129,6 +133,12 @@ export function failable<T extends object>(module: string, client: T): T {
         const failure = () =>
           new ApiRequestError(500, 'INTERNAL_ERROR', 'Something went wrong on our side.');
         if (failing.includes(`${module}.${prop}`)) return Promise.reject(failure());
+        if (failing.includes(`${module}.${prop}@busy`) && !busyOnce.has(prop)) {
+          busyOnce.add(prop);
+          return mockDelay().then(() => {
+            throw new ApiRequestError(503, 'SERVICE_BUSY', 'The service is busy.', undefined, 5);
+          });
+        }
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         if (failing.includes(`${module}.${prop}@after`))
           return Promise.resolve(result).then(() => Promise.reject(failure()));
