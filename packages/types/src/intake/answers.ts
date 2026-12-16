@@ -694,7 +694,40 @@ function checkGroup(
     }
     rows.push(row);
   });
+  if (options.mode === 'submit' && f.uniqueBy) problems.push(...repeatedRows(f, rows, path));
   return rows.length ? { value: rows as IntakeAnswerValue, problems } : { problems };
+}
+
+/**
+ * AT-04.1: a row whose `uniqueBy` answers (all given) match an earlier row's is the same person
+ * entered twice. Text compares without case or extra spaces.
+ */
+function repeatedRows(
+  f: Extract<IntakeField, { type: 'group' }>,
+  rows: readonly Record<string, unknown>[],
+  path: Path,
+): Found['problems'] {
+  const keys = f.uniqueBy ?? [];
+  const seen = new Map<string, number>();
+  const problems: Found['problems'] = [];
+  rows.forEach((row, index) => {
+    const parts = keys.map((k) => row[k]);
+    if (parts.some((v) => typeof v !== 'string' || v.trim() === '')) return;
+    const id = JSON.stringify(
+      parts.map((v) => (v as string).trim().replace(/\s+/g, ' ').toLowerCase()),
+    );
+    const before = seen.get(id);
+    if (before === undefined) {
+      seen.set(id, index);
+      return;
+    }
+    problems.push({
+      path: [...path, index],
+      label: f.label,
+      message: `This ${f.itemLabel.toLowerCase()} is already listed as ${f.itemLabel} ${String(before + 1)}`,
+    });
+  });
+  return problems;
 }
 
 function checkUpload(f: Extract<IntakeField, { type: 'upload' }>, raw: unknown, path: Path): Found {

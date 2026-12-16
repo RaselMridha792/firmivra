@@ -392,6 +392,53 @@ describe('intake.submitted-notice', () => {
     });
     expect(escaped.html).not.toContain('<img src=x>');
   });
+
+  it('names only the client, never an answer or a file (Intake guide A SH-05.1 to SH-05.3)', () => {
+    const named = email('intake.submitted-notice', {
+      ...SAMPLE_DATA['intake.submitted-notice'],
+      clientName: 'Sample Client',
+    });
+    expect(named.subject).toBe(
+      'Intake form submitted: Personal Tax Intake Form from Sample Client',
+    );
+    expect(named.text).toContain('Sample Client submitted Personal Tax Intake Form');
+    // One link only: the signed-in workspace.
+    expect(named.text.match(/https?:\/\/\S+/g)?.filter((l) => !l.includes('unsubscribe'))).toEqual([
+      'https://app.example.test/intake-forms',
+    ]);
+    const probed = email('intake.submitted-notice', {
+      ...SAMPLE_DATA['intake.submitted-notice'],
+      clientName: 'Sample Client',
+      ssn: '123-45-6789',
+      fileName: 'w2.pdf',
+      income: 5_000_000,
+    } as never);
+    expect(probed).toEqual(named);
+  });
+});
+
+describe('lead.received', () => {
+  it('names only the client, never an answer or a file (Intake guide A SH-05.1 to SH-05.3)', () => {
+    const plain = email('lead.received');
+    expect(plain.subject).toBe('New Begin Online request: Annual Tax');
+    const named = email('lead.received', {
+      ...SAMPLE_DATA['lead.received'],
+      clientName: 'Sample Client',
+    });
+    expect(named.subject).toBe('New Begin Online request: Annual Tax from Sample Client');
+    expect(named.text).toContain('Sample Client sent');
+    expect(named.text).toContain('this email has none of them');
+    expect(named.text.match(/https?:\/\/\S+/g)?.filter((l) => !l.includes('unsubscribe'))).toEqual([
+      'https://app.example.test/leads/1',
+    ]);
+    const probed = email('lead.received', {
+      ...SAMPLE_DATA['lead.received'],
+      clientName: 'Sample Client',
+      ssn: '123-45-6789',
+      fileName: 'w2.pdf',
+    } as never);
+    expect(probed).toEqual(named);
+  });
 });
 
 describe('message.received', () => {

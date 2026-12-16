@@ -1,5 +1,6 @@
 export * from './definition.js';
 export * from './answers.js';
+export * from './flags.js';
 export * from './schemas.js';
 export { createMyIntakesClient, type MyIntakesClient } from './client.js';
 export * from './link.js';
