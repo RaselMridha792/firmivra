@@ -306,6 +306,8 @@ describe('checkIntakeAnswers: submit', () => {
       // Intake Review 3 AT: each dependent says how long they lived with you and who else could claim them.
       ['dependents.0.monthsLivedWithYou', 'This is required'],
       ['dependents.0.otherCanClaim', 'This is required'],
+      // Intake guide A AT-05.3: the client's own view of the Child Tax Credit, Not sure allowed.
+      ['dependents.0.childTaxCreditAnswer', 'This is required'],
       ['governmentId', "Upload a file or tell us why you don't have it"],
       ['socialSecurityCard', "Tell us why you don't have this document"],
       ['dependentDocuments', "Upload a file or tell us why you don't have it"],

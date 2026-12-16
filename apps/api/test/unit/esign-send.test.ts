@@ -100,13 +100,15 @@ const signer = (extra: Partial<EsignRecipientRecord> = {}): EsignRecipientRecord
   reminderCount: 0,
   ...extra,
 });
+// FS-N07: each placed field gets its own box, so the geometry check passes.
+let signSeq = 0;
 const sign = (recipientId: string): EsignField => ({
   id: randomUUID(),
   recipientId,
   type: 'SIGNATURE',
   pageIndex: 0,
-  x: 0.1,
-  y: 0.1,
+  x: 0.05 + (signSeq % 4) * 0.22,
+  y: 0.1 + (Math.floor(signSeq++ / 4) % 6) * 0.12,
   w: 0.2,
   h: 0.05,
   required: true,
@@ -177,7 +179,9 @@ describe('sending a request', () => {
       ['Fake spouse', 'WAITING', false],
     ]);
     const events = await w.repo.events(w.a, id);
+    // FS-002: creation is the first history row, then the send event.
     expect(events.map((e) => [e.type, e.actorKind, e.actorName])).toEqual([
+      ['CREATED', 'STAFF', 'owner-a'],
       ['SENT', 'STAFF', 'owner-a'],
     ]);
     expect(notify.sent.map((m) => m.to)).toEqual(['primary@client.test']);

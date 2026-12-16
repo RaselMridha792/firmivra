@@ -8,10 +8,12 @@ export const DAY = 24 * HOUR;
 /** Slots start on this grid (System Wiring section 2). */
 export const GRID_MINUTES = 15;
 /**
- * The client's change window, in hours before the start. Per type once R0 adds
- * appointment_types.cancel_cutoff_hours; until then every type (and no type) uses this.
+ * The change window every appointment type reports and accepts, in hours before the start, until
+ * R0 adds appointment_types.cancel_cutoff_hours. Client Portal Review 3 R17: the start, the same
+ * as the portal enforces (CLIENT_CHANGE_CUTOFF_HOURS), so the firm's screens never promise a
+ * 24-hour rule that no longer applies (the lead's Dec 13 review).
  */
-export const DEFAULT_CUTOFF_HOURS = 24;
+export const DEFAULT_CUTOFF_HOURS = 0;
 /**
  * Client Portal Review 3 R17 (decided): a client may cancel any time before the start, and
  * same-day rescheduling is allowed by default, so the client's own change window runs until the

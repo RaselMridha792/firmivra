@@ -799,3 +799,20 @@ describe('the in-memory fakes', () => {
     expect((await w.directory.member(w.a, w.users.goneA))?.active).toBe(false);
   });
 });
+
+describe('draft history (FS-002)', () => {
+  it('records CREATED v1 and each material edit with actor, time and version', async () => {
+    const d = await draft();
+    await svc.update(w.a, owner, d.id, { title: 'Engagement letter 2026' });
+    await svc.update(w.a, owner, d.id, { internalNote: 'Internal only' });
+    const events = await w.repo.events(w.a, d.id);
+    expect(events.map((e) => [e.type, e.version])).toEqual([
+      ['CREATED', 1],
+      ['EDITED', 2],
+      ['EDITED', 3],
+    ]);
+    expect(events.every((e) => e.actorKind === 'STAFF')).toBe(true);
+    expect(events.every((e) => e.createdAt instanceof Date)).toBe(true);
+    expect(events[1]?.reason).toBe('title');
+  });
+});

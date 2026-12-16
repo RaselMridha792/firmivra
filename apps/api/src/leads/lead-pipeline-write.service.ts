@@ -12,6 +12,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { stopSequences } from './lead-sequence-stop.js';
 import { routeNewLead } from './lead-routing.service.js';
+import { addressChanged } from '../communications/communications.common.js';
 import { CommunicationsService } from '../communications/communications.service.js';
 import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
@@ -245,6 +246,11 @@ export class LeadPipelineWriteService {
           data.declineReason = lead.declineReason ?? NOT_QUALIFIED_REASON;
       }
       await tx.lead.update({ where: { id }, data });
+      // Communications Review 3 R09: a new address is tried again even if the old one bounced.
+      if (data.email && data.email !== lead.email)
+        await addressChanged(tx, businessId, { leadId: id }, 'EMAIL', actor.userId);
+      if (body.phone && body.phone !== lead.phone)
+        await addressChanged(tx, businessId, { leadId: id }, 'SMS', actor.userId);
       if (body.serviceIds)
         await this.setServices(tx, businessId, id, lead.serviceId, [...new Set(body.serviceIds)]);
       if (body.tags) await this.setTags(tx, businessId, actor, [id], body.tags, true);

@@ -47,25 +47,75 @@ const noSidewaysScroll = async (page: Page) =>
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);
 
-test('R15c: the sign-in email changes only after the code; a taken email is refused', async ({
+test('R15c: the current password comes first; a taken email answers like any other; the change signs out', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(portal('/lvp/profile'));
   await page.getByRole('button', { name: 'Change Email' }).click({ timeout: 60_000 });
   const dialog = page.getByTestId('email-change-dialog');
-  await dialog.getByLabel('New email address').fill('taken@example.test');
-  await dialog.getByRole('button', { name: 'Send Code' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('Another login already uses this email');
+  const password = dialog.getByLabel('Current password');
+  await expect(password).toHaveAttribute('type', 'password');
 
+  // No password: nothing is sent.
   await dialog.getByLabel('New email address').fill('new-address@example.test');
   await dialog.getByRole('button', { name: 'Send Code' }).click();
-  await expect(dialog).toContainText('We sent a 6-digit code to');
+  await expect(dialog).toContainText('Enter your current password.');
+  // A wrong password is refused.
+  await password.fill('Wrong-password-1');
+  await dialog.getByRole('button', { name: 'Send Code' }).click();
+  // On the password field itself, not as a general error.
+  await expect(dialog.getByText('Your current password is not right')).toBeVisible();
+  await expect(password).toHaveAttribute('aria-invalid', 'true');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+
+  // A taken email gets the same answer as any other, and its code never works.
+  await password.fill('Fake-current-1');
+  await dialog.getByLabel('New email address').fill('taken@example.test');
+  await dialog.getByRole('button', { name: 'Send Code' }).click();
+  await expect(dialog).toContainText('If that address can be used');
+  await expect(dialog).not.toContainText('Another login');
+  await dialog.getByLabel('Verification code').fill('000000');
+  await dialog.getByRole('button', { name: 'Confirm New Email' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('not right or has expired');
+
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Change Email' }).click();
+  await dialog.getByLabel('New email address').fill('new-address@example.test');
+  await dialog.getByLabel('Current password').fill('Fake-current-1');
+  await dialog.getByRole('button', { name: 'Send Code' }).click();
+  await expect(dialog).toContainText('If that address can be used');
   await dialog.getByLabel('Verification code').fill('000000');
   await dialog.getByRole('button', { name: 'Confirm New Email' }).click();
   await expect(dialog.getByRole('status')).toContainText(
     'Your sign-in email is now new-address@example.test',
   );
+  await expect(dialog.getByRole('status')).toContainText('signed out on every device');
+  await expect(dialog.getByRole('button', { name: 'Sign In Again' })).toBeVisible();
+});
+
+test('R15: Login & Security shows where codes go, masked and verified; a new number is not', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(portal('/lvp/profile'));
+  const channels = page.getByTestId('security-channels');
+  await expect(channels).toContainText('j•••@example.test', { timeout: 60_000 });
+  await expect(channels).not.toContainText('jamie.sample');
+  await expect(channels.getByRole('listitem').filter({ hasText: 'Email:' })).toContainText(
+    'Verified',
+  );
+  const text = channels.getByRole('listitem').filter({ hasText: 'Text:' });
+  await expect(text).toContainText('(•••) •••-0123');
+  await expect(text).toContainText('Verified');
+  await noSidewaysScroll(page);
+
+  // A new number is saved, and shows as not verified until a text code proves it.
+  const phone = page.getByLabel('Phone Number');
+  await phone.fill('(770) 555-0188');
+  await page.getByRole('button', { name: /Save/ }).first().click();
+  await expect(text).toContainText('(•••) •••-0188');
+  await expect(text).toContainText('Not verified yet');
 });
 
 test('R15b: Cancel My Client Portal Account says what happens and can be kept', async ({
@@ -143,8 +193,11 @@ test('R14: Quarterly asks Yes/No/Unsure, never reads a blank prior year as $0, l
   for (const answer of ['Yes', 'No', 'Unsure']) {
     await expect(spouse.getByLabel(answer, { exact: true })).toBeVisible();
   }
-  await spouse.getByLabel('Unsure', { exact: true }).check();
   const result = page.getByTestId('quarterly-result');
+  // The lead's Dec 13 review: a blank answer is not a quiet No; the estimate says what it assumes.
+  await expect(result).toContainText('Answer "Will your spouse itemize deductions?" above');
+  await spouse.getByLabel('Unsure', { exact: true }).check();
+  await expect(result).not.toContainText('Answer "Will your spouse');
   await expect(result).toContainText('assumes your spouse does not itemize');
   await expect(result).toContainText('each of 4 installments');
   await expect(result).toContainText(/January 15, \d{4}/);

@@ -70,7 +70,7 @@ describe('appointment schemas', () => {
     expect(CreateAppointmentTypeRequest.parse(type)).toMatchObject({
       locationKind: 'VIDEO',
       clientBookable: false,
-      cancelCutoffHours: 24,
+      cancelCutoffHours: 0,
     });
     expect(CreateAppointmentTypeRequest.safeParse({ ...type, durationMinutes: 20 }).success).toBe(
       false,

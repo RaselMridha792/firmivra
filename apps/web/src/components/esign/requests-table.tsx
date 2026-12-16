@@ -13,6 +13,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Ellipsis, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { useFirmTimeZone } from '../../app/firm/(workspace)/intake-forms/_components/expiry';
 import { api } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
 import { shouldRetry, useApiQuery } from '../../lib/query';
@@ -34,8 +35,8 @@ const firstOfLast = (days: number) =>
   new Date(Date.now() - (days - 1) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 /** format.ts's date, kept on one line in a table cell. */
-const cellDate = (iso: string | null) => (
-  <span className="whitespace-nowrap">{shortDate(iso)}</span>
+const cellDate = (iso: string | null, zone?: string) => (
+  <span className="whitespace-nowrap">{shortDate(iso, zone)}</span>
 );
 
 /** Who a request waits on, and how many have signed when there is more than one signer. */
@@ -81,6 +82,8 @@ export function RequestsTable({
   detailed = false,
   compact = false,
 }: RequestsTableProps) {
+  // FS-D05: every date in this table uses the firm's saved zone, not the viewer's.
+  const zone = useFirmTimeZone();
   // FS-R34 / FS-D03: keep the list's own filters when opening a request and coming back.
   const storageKey = detailed ? 'firmivra-esign-request-filters' : null;
   const saved = (): Partial<RequestsFilters> => {
@@ -195,11 +198,17 @@ export function RequestsTable({
     ...(detailed
       ? [{ id: 'waiting', label: 'Waiting On', cell: (r: EsignRequestRow) => waitingOn(r) }]
       : []),
-    { id: 'sent', label: 'Sent Date', cell: (r) => cellDate(r.sentAt) },
+    { id: 'sent', label: 'Sent Date', cell: (r) => cellDate(r.sentAt, zone) },
     // The list is sorted and filtered on this date, so every row shows it.
-    { id: 'activity', label: 'Last Activity', cell: (r) => cellDate(r.lastActivityAt) },
+    { id: 'activity', label: 'Last Activity', cell: (r) => cellDate(r.lastActivityAt, zone) },
     ...(detailed
-      ? [{ id: 'expires', label: 'Expires', cell: (r: EsignRequestRow) => cellDate(r.expiresAt) }]
+      ? [
+          {
+            id: 'expires',
+            label: 'Expires',
+            cell: (r: EsignRequestRow) => cellDate(r.expiresAt, zone),
+          },
+        ]
       : []),
     {
       id: 'actions',

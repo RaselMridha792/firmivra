@@ -378,6 +378,113 @@ describe('segments', () => {
     );
   });
 
+  it('reads a rule saved in the older shape, and never turns one it cannot read into everyone (Communications Review 3 R03)', async () => {
+    const now = SegmentDetail.parse(ok(await dynamic({ name: mark('Now') }), 201));
+    const stored = (name: string, criteria: object, criteriaSummary: string) =>
+      inFirm('a', (tx) =>
+        tx.communicationSegment.create({
+          data: {
+            businessId: firms.a,
+            name,
+            type: 'DYNAMIC',
+            audience: 'CLIENTS',
+            criteria,
+            criteriaSummary,
+            ownerUserId: ownerA.id,
+          },
+          select: { id: true },
+        }),
+      );
+    // Older: { all: [{ field, is }] } is read as its rule, with the summary of that rule.
+    const older = await stored(
+      mark('Older'),
+      { all: [{ field: 'status', is: 'ACTIVE' }] },
+      'Everyone',
+    );
+    const read = await seg(older.id);
+    expect(read.criteria).toEqual({
+      logic: 'AND',
+      conditions: [{ field: 'client.status', op: 'IS', value: 'ACTIVE' }],
+      groups: [],
+    });
+    expect(read.memberCount).toBe((await seg(now.id)).memberCount);
+    expect(read.criteriaSummary).toMatch(/Client status/);
+    expect(read.criteriaUnreadable).toBe(false);
+    // A rename keeps the rule.
+    const renamed = SegmentDetail.parse(
+      ok(
+        await call('patch', `/segments/${older.id}`, ownerA, {
+          etag: read.etag,
+          name: mark('Older renamed'),
+        }),
+      ),
+    );
+    expect(renamed.memberCount).toBe(read.memberCount);
+    // A rule it cannot read matches nobody, says so, and is never saved as everyone.
+    const broken = await stored(
+      mark('Broken'),
+      { all: [{ field: 'favourite_colour', is: 'BLUE' }] },
+      'Favourite colour is Blue',
+    );
+    const b = await seg(broken.id);
+    expect(b).toMatchObject({
+      criteriaUnreadable: true,
+      memberCount: 0,
+      criteriaSummary: 'Favourite colour is Blue',
+    });
+    const listed = SegmentPage.parse(
+      ok(await call('get', `/segments?search=${encodeURIComponent('Broken')}`, ownerA)),
+    );
+    expect(listed.items.find((x) => x.id === broken.id)?.criteriaUnreadable).toBe(true);
+    expectError(
+      await call('patch', `/segments/${broken.id}`, ownerA, { etag: b.etag, audience: 'BOTH' }),
+      409,
+      'CRITERIA_UNREADABLE',
+    );
+    // Nor is it replaced by an empty rule (Match switched to OR with no rules would be everyone).
+    for (const criteria of [{ logic: 'OR' }, { logic: 'AND', conditions: [], groups: [] }])
+      expectError(
+        await call('patch', `/segments/${broken.id}`, ownerA, { etag: b.etag, criteria }),
+        409,
+        'CRITERIA_UNREADABLE',
+      );
+    expect(
+      await inFirm('a', (tx) =>
+        tx.communicationSegment.findUnique({
+          where: { id: broken.id },
+          select: { criteria: true, criteriaSummary: true },
+        }),
+      ),
+    ).toEqual({
+      criteria: { all: [{ field: 'favourite_colour', is: 'BLUE' }] },
+      criteriaSummary: 'Favourite colour is Blue',
+    });
+    expect(await seg(broken.id)).toMatchObject({ criteriaUnreadable: true, memberCount: 0 });
+    const described = SegmentDetail.parse(
+      ok(
+        await call('patch', `/segments/${broken.id}`, ownerA, {
+          etag: b.etag,
+          description: 'Still to be fixed',
+        }),
+      ),
+    );
+    expect(described.memberCount).toBe(0);
+    const kept = await inFirm('a', (tx) =>
+      tx.communicationSegment.findUnique({ where: { id: broken.id }, select: { criteria: true } }),
+    );
+    expect(kept?.criteria).toEqual({ all: [{ field: 'favourite_colour', is: 'BLUE' }] });
+    // New rules fix it.
+    const fixed = SegmentDetail.parse(
+      ok(
+        await call('patch', `/segments/${broken.id}`, ownerA, {
+          etag: described.etag,
+          criteria: { conditions: [{ field: 'client.status', op: 'IS', value: 'ACTIVE' }] },
+        }),
+      ),
+    );
+    expect(fixed).toMatchObject({ criteriaUnreadable: false, memberCount: read.memberCount });
+  });
+
   it('lists with filters and pages', async () => {
     const name = mark('Findable');
     ok(await dynamic({ name }), 201);
@@ -1112,6 +1219,55 @@ describe('campaigns', () => {
     ]);
   });
 
+  it('sends to a segment and keeps the segment as it was at send time (Communications Review 3 R02)', async () => {
+    // Pat Two has an email address; Pat One is the one with a portal account.
+    const cases = [
+      ['EMAIL', people2.p2],
+      ['ANNOUNCEMENT', people2.p1],
+    ] as const;
+    for (const [channel, clientId] of cases) {
+      const seg = SegmentDetail.parse(
+        ok(
+          await call('post', '/segments', ownerA, {
+            name: mark(`Send list ${channel}`),
+            type: 'STATIC',
+            clientIds: [clientId],
+          }),
+          201,
+        ),
+      );
+      const d = await draft({ channel, name: mark(`Seg ${channel}`) });
+      await edit(
+        d.id,
+        channel === 'EMAIL'
+          ? { subject: 'Hello', body: '<p>Hi</p>' }
+          : { subject: 'Holiday hours', body: '<p>We close early.</p>' },
+      );
+      ok(await audienceOf(d.id, { segmentIds: [seg.id] }));
+      const sent = detailOf(
+        await call('post', `/${d.id}/send`, ownerA, {
+          idempotencyKey: key(),
+          etag: (await getDetail(d.id)).etag,
+          expectedFinalCount: 1,
+        }),
+      );
+      expect(sent.status).toBe(channel === 'EMAIL' ? 'SENDING' : 'SENT');
+      const [entry] = await inFirm('a', (tx) =>
+        tx.communicationAudienceEntry.findMany({
+          where: { communicationId: d.id, kind: 'SEGMENT' },
+        }),
+      );
+      expect(entry).toMatchObject({ segmentId: seg.id, segmentName: seg.name });
+      const recipients = await inFirm('a', (tx) =>
+        tx.communicationRecipient.findMany({ where: { communicationId: d.id } }),
+      );
+      expect(recipients.map((r) => r.clientId)).toEqual([clientId]);
+      // Stopped again, so the delivery tests below see only their own campaigns.
+      if (channel === 'EMAIL')
+        ok(await call('post', `/${d.id}/cancel`, ownerA, { reason: 'Test only' }));
+    }
+  });
+
   it('schedules for later, reschedules before the lock, and cancels', async () => {
     const d = await draft({ name: mark('Later') });
     await edit(d.id, { subject: 'Later', body: '<p>Later</p>' });
@@ -1542,6 +1698,100 @@ describe('delivery and results', () => {
     );
   });
 
+  it('retries a temporary bounce, and leaves a permanent one out until the address changes (Communications Review 3 R09)', async () => {
+    const c = await sentCampaign({ who: [people2.p2, people2.p4], name: mark('Bounces') });
+    await runJob();
+    const sent = await recipientsOf(c.id);
+    const of = (clientId: string) => sent.find((x) => x.clientId === clientId)!;
+    const at = new Date();
+    const bounce = (clientId: string, detailCode: string) =>
+      delivery().applyEvent(firms.a, {
+        communicationId: c.id,
+        recipientId: of(clientId).id,
+        type: 'BOUNCED',
+        providerEventId: `b-${detailCode}-${c.id}`,
+        occurredAt: at,
+        detailCode,
+      });
+    expect(await bounce(people2.p2, 'transient')).toBe('applied');
+    expect(await bounce(people2.p4, 'permanent')).toBe('applied');
+    const rows = await recipientsOf(c.id);
+    expect(rows.map((x) => [x.clientId, x.status, x.failureCode]).sort()).toEqual(
+      [
+        [people2.p2, 'BOUNCED', 'bounced_soft'],
+        [people2.p4, 'BOUNCED', 'bounced_hard'],
+      ].sort(),
+    );
+    // Only the permanent bounce marks the address as bounced.
+    const standing = async (clientId: string) =>
+      ConsentView.parse(ok(await call('get', `/consent?clientId=${clientId}`, ownerA))).items.find(
+        (i) => i.channel === 'EMAIL',
+      )?.status ?? null;
+    expect(await standing(people2.p2)).toBe(null);
+    expect(await standing(people2.p4)).toBe('BOUNCED');
+    const res = CommunicationResults.parse(ok(await call('get', `/${c.id}/results`, ownerA)));
+    expect(res).toMatchObject({ canResendFailed: true, resendableCount: 1, hardBouncedCount: 1 });
+    expect(res.failureReasons.map((f) => [f.code, f.label]).sort()).toEqual([
+      ['bounced_hard', 'Bounced: the address does not work'],
+      ['bounced_soft', 'Bounced for now (mailbox full or busy)'],
+    ]);
+    // Resend takes the temporary bounce only.
+    const again = detailOf(await call('post', `/${c.id}/resend-failed`, ownerA), 201);
+    expect(again.audience).toMatchObject({ finalCount: 1, selectedCount: 1 });
+    const picked = await inFirm('a', (tx) =>
+      tx.communicationAudienceEntry.findMany({
+        where: { communicationId: again.id },
+        select: { clientId: true },
+      }),
+    );
+    expect(picked.map((p) => p.clientId)).toEqual([people2.p2]);
+    // A new address on the client's profile is tried again; an opt-out would have stayed.
+    const fixed = await request(app.getHttpServer())
+      .patch(`/api/v1/business/clients/${people2.p4}`)
+      .set('x-business-id', firms.a)
+      .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+      .send({ email: `p4-fixed-${run}@camp.test` });
+    expect(fixed.status, JSON.stringify(fixed.body)).toBe(200);
+    const after = ConsentView.parse(
+      ok(await call('get', `/consent?clientId=${people2.p4}`, ownerA)),
+    ).items.find((i) => i.channel === 'EMAIL');
+    expect(after).toMatchObject({ status: 'BOUNCED', source: 'address_changed' });
+    // Without a temporary failure there is nothing to resend.
+    const hardOnly = await sentCampaign({ who: [people2.p4], name: mark('Hard only') });
+    await runJob();
+    const [h] = await recipientsOf(hardOnly.id);
+    await delivery().applyEvent(firms.a, {
+      communicationId: hardOnly.id,
+      recipientId: h!.id,
+      type: 'BOUNCED',
+      providerEventId: `h-${hardOnly.id}`,
+      occurredAt: at,
+      detailCode: 'no_such_user',
+    });
+    const r2 = CommunicationResults.parse(ok(await call('get', `/${hardOnly.id}/results`, ownerA)));
+    expect(r2).toMatchObject({ canResendFailed: false, resendableCount: 0, hardBouncedCount: 1 });
+    // The new address bounced for good too, so it counts again.
+    expect(
+      ConsentView.parse(
+        ok(await call('get', `/consent?clientId=${people2.p4}`, ownerA)),
+      ).items.find((i) => i.channel === 'EMAIL'),
+    ).toMatchObject({ status: 'BOUNCED', source: 'provider' });
+    expectError(
+      await call('post', `/${hardOnly.id}/resend-failed`, ownerA),
+      409,
+      'NO_ELIGIBLE_RECIPIENTS',
+    );
+    await inFirm('a', async (tx) => {
+      await tx.client.update({
+        where: { businessId_id: { businessId: firms.a, id: people2.p4 } },
+        data: { email: mailAddress('p4') },
+      });
+      await tx.communicationConsent.deleteMany({
+        where: { clientId: { in: [people2.p2, people2.p4] } },
+      });
+    });
+  });
+
   it('keeps going while a connection needs attention, and does not send while paused', async () => {
     const c = await sentCampaign({ who: [people2.p2] });
     ok(await call('post', `/${c.id}/pause`, ownerA));
@@ -1785,10 +2035,23 @@ describe('test send, templates and files', () => {
     const rows = await auditRows(d.id);
     expect(rows.map((r) => r.action)).toContain('communication.test_sent');
     expect(JSON.stringify(rows)).not.toContain(ownerA.email);
-    // A provider refusal is a gateway error, not a crash.
+    // Communications Review 3 R01: the provider's acceptance is kept by its message id.
+    const sent = rows.find((r) => r.action === 'communication.test_sent');
+    expect(sent?.metadata).toMatchObject({ providerMessageId: expect.stringMatching(/^g-/) });
+    // A provider refusal is a gateway error, not a crash: it says what to do next, and is
+    // audited by its reason only.
     gmail.fail.set(ownerA.email, new DeliveryError('mailbox_full', false));
-    expectError(await call('post', `/${d.id}/test-send`, ownerA, {}), 502, 'PROVIDER_ERROR');
+    const refused = await call('post', `/${d.id}/test-send`, ownerA, {});
+    expectError(refused, 502, 'PROVIDER_ERROR');
+    expect((refused.body as { error: { message: string } }).error.message).toMatch(
+      /did not accept the test.*Integrations/,
+    );
     gmail.fail.clear();
+    const failed = (await auditRows(d.id)).filter((r) => r.action === 'communication.test_failed');
+    expect(failed.map((r) => r.metadata)).toEqual([
+      { communicationId: d.id, channel: 'EMAIL', reason: 'mailbox_full' },
+    ]);
+    expect(JSON.stringify(failed)).not.toContain(ownerA.email);
     const ann = await draft({ channel: 'ANNOUNCEMENT' });
     expect((await call('post', `/${ann.id}/test-send`, ownerA, {})).status).toBe(400);
     expectError(await call('post', `/${d.id}/test-send`, staffA, {}), 404, 'NOT_FOUND');

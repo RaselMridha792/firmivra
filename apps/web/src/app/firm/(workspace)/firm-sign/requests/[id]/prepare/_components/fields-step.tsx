@@ -2,6 +2,7 @@
 
 import {
   ESIGN_ERRORS,
+  ESIGN_READINESS_TEXT,
   type EsignFieldType,
   type EsignPutFieldsBody,
   type EsignRecipient,
@@ -19,7 +20,7 @@ import {
 } from '../../../../../../../../components/esign/recipient-colors';
 import { api } from '../../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../../lib/errors';
-import { useApiMutation } from '../../../../../../../../lib/query';
+import { useApiMutation, useApiQuery } from '../../../../../../../../lib/query';
 import { FIELD_KEYS_ID, FieldBox } from './field-box';
 import { DEFAULT_SIZE, duplicate, type FieldDraft, fromField, newKey, toBody } from './field-draft';
 import { FieldPanel, SENDER, senderCanFill, senderText } from './field-panel';
@@ -78,6 +79,23 @@ export function FieldsStep({ r }: { r: EsignRequestDetail }) {
 
 function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient[] }) {
   const queryClient = useQueryClient();
+  // FS-N07: the signer preview is the readiness check's field geometry, shown on the boxes.
+  const readiness = useApiQuery(['esign', 'requests', r.id, 'readiness'], () =>
+    api.esign.readiness(r.id),
+  );
+  const geometry = (readiness.data?.problems ?? []).filter(
+    (p) =>
+      p.fieldId &&
+      (p.code === 'FIELD_OVERLAP' || p.code === 'FIELD_CLIPPED' || p.code === 'FIELD_OFF_PAGE'),
+  );
+  const warnings = new Map<string, string>();
+  for (const p of geometry) {
+    const text = ESIGN_READINESS_TEXT[p.code];
+    warnings.set(
+      p.fieldId!,
+      warnings.get(p.fieldId!) ? `${warnings.get(p.fieldId!)} ${text}` : text,
+    );
+  }
   const [fields, setFields] = useState<FieldDraft[]>(() => r.fields.map(fromField));
   const [dirty, setDirty] = useState(false);
   const [activeKey, setActiveKey] = useState<string | null>(null);
@@ -187,158 +205,171 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
   };
 
   return (
-    <div className="grid grid-cols-[15rem_1fr] items-start gap-6">
-      <Card className="sticky top-4 flex flex-col gap-4">
-        <h2 className="font-display text-2xl text-heading">Fields</h2>
-        <Select
-          label="Add fields for"
-          value={owner}
-          onChange={(e) => setOwner(e.target.value)}
-          options={[
-            ...signers.map((s) => ({ value: s.id, label: s.name })),
-            { value: SENDER, label: 'You, before sending' },
-          ]}
-        />
-        <div className="flex flex-col gap-2" role="group" aria-label="Add a field">
-          {PALETTE.map((type) => (
-            <Button
-              key={type}
-              variant="secondary"
-              // The sender fills only text before sending; signing is the signers'.
-              disabled={!ready || save.isPending || (owner === SENDER && !senderCanFill(type))}
-              onClick={() => add(type)}
-            >
-              {FIELD_TYPE_LABELS[type]}
-            </Button>
+    <div className="flex flex-col gap-4">
+      {geometry.length > 0 && (
+        <Card data-testid="field-preview-warnings" className="flex flex-col gap-1 text-sm">
+          <p className="font-semibold text-danger">Fix these before sending</p>
+          {geometry.map((p, i) => (
+            <p key={`${p.fieldId}-${p.code}-${i}`} className="text-text">
+              {ESIGN_READINESS_TEXT[p.code]}
+            </p>
           ))}
-          <Button
-            variant="secondary"
-            data-testid="field-title-tool"
-            disabled={!ready || save.isPending || owner === SENDER}
-            onClick={() => add('TEXT', 'Title')}
-          >
-            Title
-          </Button>
-          <Button
-            variant="secondary"
-            data-testid="field-timestamp-tool"
-            disabled={!ready || save.isPending || owner === SENDER}
-            onClick={() => add('TEXT', 'Timestamp')}
-          >
-            Timestamp
-          </Button>
-        </div>
-        <p className="text-sm text-muted">
-          New fields go on Page {page + 1}. Click a page, or Tab to it, to choose it.
-        </p>
-        <p id={FIELD_KEYS_ID} className="text-xs text-muted">
-          Drag a field to move it and its corner to resize it. With the keyboard: arrows move it
-          (Shift for bigger steps), Alt and the arrows resize it, D duplicates it and Delete removes
-          it.
-        </p>
-        {active && (
-          <FieldPanel
-            f={active}
-            signers={signers}
-            values={values}
-            mergeFailed={merge.isError}
-            onChange={(c) => patch(active.key, c)}
-            onDuplicate={() => copy(active)}
-            onRemove={() => remove(active.key)}
+        </Card>
+      )}
+      <div className="grid grid-cols-[15rem_1fr] items-start gap-6">
+        <Card className="sticky top-4 flex flex-col gap-4">
+          <h2 className="font-display text-2xl text-heading">Fields</h2>
+          <Select
+            label="Add fields for"
+            value={owner}
+            onChange={(e) => setOwner(e.target.value)}
+            options={[
+              ...signers.map((s) => ({ value: s.id, label: s.name })),
+              { value: SENDER, label: 'You, before sending' },
+            ]}
           />
-        )}
-      </Card>
-      <div
-        ref={listRef}
-        className={`flex min-w-0 flex-col gap-6 ${save.isPending ? 'pointer-events-none' : ''}`}
-      >
-        {!ready && (
-          <p className="text-sm text-muted">Pages show once every file has been checked.</p>
-        )}
-        {ready &&
-          width > 0 &&
-          r.pagePlan.map((p, i) => {
-            const doc = r.documents.find((d) => d.id === p.documentId);
-            if (!doc) return null;
-            return (
-              <section key={`${p.documentId}:${p.page}`}>
-                <p className="mb-2 text-sm text-muted">
-                  Page {i + 1}
-                  {i === page && ' · new fields go here'}
-                </p>
-                <div
-                  ref={(el) => {
-                    if (el) framesRef.current.set(i, el);
-                    else framesRef.current.delete(i);
-                  }}
-                  data-testid="field-page"
-                  tabIndex={0}
-                  role="group"
-                  aria-label={`Page ${i + 1}`}
-                  onFocus={() => setPage(i)}
-                  className={`relative w-fit ${i === page ? 'outline-2 outline-offset-4 outline-focus' : ''}`}
-                  onPointerDown={() => {
-                    setPage(i);
-                    setActiveKey(null);
-                  }}
-                >
-                  <PageThumb
-                    url={api.esign.documentContentUrl(r.id, doc.id)}
-                    isPdf={doc.contentType === 'application/pdf'}
-                    page={p.page}
-                    rotation={p.rotation}
-                    size={doc.pageSizes[p.page] ?? { width: 612, height: 792 }}
-                    label={`Page ${i + 1}: ${doc.fileName}, page ${p.page + 1}`}
-                    width={width}
-                  />
-                  {fields
-                    .filter((f) => f.pageIndex === i)
-                    .map((f) => {
-                      const { colour, name } = colourOf(f);
-                      return (
-                        <FieldBox
-                          key={f.key}
-                          f={f}
-                          colour={colour}
-                          owner={name}
-                          text={f.recipientId === null ? senderText(f, values) : undefined}
-                          active={f.key === activeKey}
-                          focus={f.key === focusKey}
-                          frame={() => framesRef.current.get(i)?.getBoundingClientRect()}
-                          onSelect={() => {
-                            setActiveKey(f.key);
-                            setPage(i);
-                          }}
-                          onChange={(c) => patch(f.key, c)}
-                          onRemove={() => remove(f.key)}
-                          onDuplicate={() => copy(f)}
-                        />
-                      );
-                    })}
-                </div>
-              </section>
-            );
-          })}
-        {(problem || save.error) && (
-          <p role="alert" className="text-sm text-danger">
-            {problem ?? errorMessage(save.error, ESIGN_ERRORS)}
+          <div className="flex flex-col gap-2" role="group" aria-label="Add a field">
+            {PALETTE.map((type) => (
+              <Button
+                key={type}
+                variant="secondary"
+                // The sender fills only text before sending; signing is the signers'.
+                disabled={!ready || save.isPending || (owner === SENDER && !senderCanFill(type))}
+                onClick={() => add(type)}
+              >
+                {FIELD_TYPE_LABELS[type]}
+              </Button>
+            ))}
+            <Button
+              variant="secondary"
+              data-testid="field-title-tool"
+              disabled={!ready || save.isPending || owner === SENDER}
+              onClick={() => add('TEXT', 'Title')}
+            >
+              Title
+            </Button>
+            <Button
+              variant="secondary"
+              data-testid="field-timestamp-tool"
+              disabled={!ready || save.isPending || owner === SENDER}
+              onClick={() => add('TEXT', 'Timestamp')}
+            >
+              Timestamp
+            </Button>
+          </div>
+          <p className="text-sm text-muted">
+            New fields go on Page {page + 1}. Click a page, or Tab to it, to choose it.
           </p>
-        )}
-        <div className="flex flex-wrap items-center gap-3">
-          <Button disabled={!dirty || save.isPending} onClick={submit}>
-            {save.isPending ? 'Saving…' : 'Save fields'}
-          </Button>
-          {dirty ? (
-            <p className="text-sm text-muted">Save your changes to continue.</p>
-          ) : (
-            <NextStepLink id={r.id} step="settings" label="Next: Settings" />
+          <p id={FIELD_KEYS_ID} className="text-xs text-muted">
+            Drag a field to move it and its corner to resize it. With the keyboard: arrows move it
+            (Shift for bigger steps), Alt and the arrows resize it, D duplicates it and Delete
+            removes it.
+          </p>
+          {active && (
+            <FieldPanel
+              f={active}
+              signers={signers}
+              values={values}
+              mergeFailed={merge.isError}
+              onChange={(c) => patch(active.key, c)}
+              onDuplicate={() => copy(active)}
+              onRemove={() => remove(active.key)}
+            />
+          )}
+        </Card>
+        <div
+          ref={listRef}
+          className={`flex min-w-0 flex-col gap-6 ${save.isPending ? 'pointer-events-none' : ''}`}
+        >
+          {!ready && (
+            <p className="text-sm text-muted">Pages show once every file has been checked.</p>
+          )}
+          {ready &&
+            width > 0 &&
+            r.pagePlan.map((p, i) => {
+              const doc = r.documents.find((d) => d.id === p.documentId);
+              if (!doc) return null;
+              return (
+                <section key={`${p.documentId}:${p.page}`}>
+                  <p className="mb-2 text-sm text-muted">
+                    Page {i + 1}
+                    {i === page && ' · new fields go here'}
+                  </p>
+                  <div
+                    ref={(el) => {
+                      if (el) framesRef.current.set(i, el);
+                      else framesRef.current.delete(i);
+                    }}
+                    data-testid="field-page"
+                    tabIndex={0}
+                    role="group"
+                    aria-label={`Page ${i + 1}`}
+                    onFocus={() => setPage(i)}
+                    className={`relative w-fit ${i === page ? 'outline-2 outline-offset-4 outline-focus' : ''}`}
+                    onPointerDown={() => {
+                      setPage(i);
+                      setActiveKey(null);
+                    }}
+                  >
+                    <PageThumb
+                      url={api.esign.documentContentUrl(r.id, doc.id)}
+                      isPdf={doc.contentType === 'application/pdf'}
+                      page={p.page}
+                      rotation={p.rotation}
+                      size={doc.pageSizes[p.page] ?? { width: 612, height: 792 }}
+                      label={`Page ${i + 1}: ${doc.fileName}, page ${p.page + 1}`}
+                      width={width}
+                    />
+                    {fields
+                      .filter((f) => f.pageIndex === i)
+                      .map((f) => {
+                        const { colour, name } = colourOf(f);
+                        return (
+                          <FieldBox
+                            key={f.key}
+                            f={f}
+                            colour={colour}
+                            owner={name}
+                            text={f.recipientId === null ? senderText(f, values) : undefined}
+                            active={f.key === activeKey}
+                            focus={f.key === focusKey}
+                            frame={() => framesRef.current.get(i)?.getBoundingClientRect()}
+                            onSelect={() => {
+                              setActiveKey(f.key);
+                              setPage(i);
+                            }}
+                            onChange={(c) => patch(f.key, c)}
+                            onRemove={() => remove(f.key)}
+                            onDuplicate={() => copy(f)}
+                            warning={f.id ? warnings.get(f.id) : undefined}
+                          />
+                        );
+                      })}
+                  </div>
+                </section>
+              );
+            })}
+          {(problem || save.error) && (
+            <p role="alert" className="text-sm text-danger">
+              {problem ?? errorMessage(save.error, ESIGN_ERRORS)}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button disabled={!dirty || save.isPending} onClick={submit}>
+              {save.isPending ? 'Saving…' : 'Save fields'}
+            </Button>
+            {dirty ? (
+              <p className="text-sm text-muted">Save your changes to continue.</p>
+            ) : (
+              <NextStepLink id={r.id} step="settings" label="Next: Settings" />
+            )}
+          </div>
+          {fields.length === 0 && (
+            <p className="text-sm text-muted">
+              No fields yet: each signer then gets a signature page at the end.
+            </p>
           )}
         </div>
-        {fields.length === 0 && (
-          <p className="text-sm text-muted">
-            No fields yet: each signer then gets a signature page at the end.
-          </p>
-        )}
       </div>
     </div>
   );

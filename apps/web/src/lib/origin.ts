@@ -56,6 +56,14 @@ const LABELS: Record<string, string> = {
   team: 'Staff Management',
 };
 
+/** Communications' list tabs by their `?tab=` (R07). */
+const COMMS_TABS: Record<string, string> = {
+  campaigns: 'Bulk Campaigns',
+  announcements: 'Announcements',
+  scheduled: 'Scheduled',
+  sent: 'Sent History',
+};
+
 /** "Payroll", "Bookkeeping"…: the place the origin path belongs to. */
 export function originLabel(origin: string): string {
   // Dashboard Review 2 (R2 NEW6): a page the dashboard opened goes back to it, with its periods.
@@ -66,6 +74,10 @@ export function originLabel(origin: string): string {
   if (/^\/compliance\/recurring(?:[/?#]|$)/.test(origin)) return 'Recurring Deadline Setup';
   // TP-F01: a template opened from a library goes back to that library's filters and page.
   if (/^\/templates\/library\/[a-z-]+(?:[?#]|$)/.test(origin)) return 'Template Library';
+  // Communications Review 3 R07: a communication opened from a list goes back to that list.
+  const comms = /^\/communications(?:\?([^#]*))?(?:#|$)/.exec(origin);
+  if (comms)
+    return COMMS_TABS[new URLSearchParams(comms[1] ?? '').get('tab') ?? ''] ?? 'Communications';
   const first = origin.split(/[/?#]/)[1] ?? '';
   return LABELS[first] ?? 'Previous Page';
 }

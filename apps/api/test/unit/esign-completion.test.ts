@@ -641,3 +641,60 @@ describe('cross-firm', () => {
     expect(pdf.finalized).toHaveLength(tries);
   });
 });
+
+describe('resend a signed copy (FS-D04)', () => {
+  const ownerA = () => ({ userId: w.users.ownerA });
+  /** The refusal's status and code, or null when it went through. */
+  const refusal = (work: Promise<unknown>) =>
+    work.then(
+      () => null,
+      (e: { getStatus?: () => number; getResponse?: () => unknown }) => [
+        e.getStatus?.(),
+        (e.getResponse?.() as { code?: string } | undefined)?.code,
+      ],
+    );
+
+  it('writes one COPY_SENT event, a fresh link and one email, in the firm scope', async () => {
+    const me = person();
+    const id = await sent(w.a, [me], [field(me.id, 'SIGNATURE')]);
+    await sign(w.a, id, me);
+    expect(await status(w.a, id)).toBe('COMPLETED');
+    notify.sent.length = 0;
+    const before = (await w.repo.events(w.a, id)).filter((e) => e.type === 'COPY_SENT').length;
+    expect(await completion.resendCopy(w.a, ownerA(), id)).toEqual({ ok: true });
+    const after = (await w.repo.events(w.a, id)).filter((e) => e.type === 'COPY_SENT');
+    expect(after).toHaveLength(before + 1);
+    // The timeline names who sent it.
+    expect(after.at(-1)?.actorName).toBe('owner-a');
+    expect(notify.sent.filter((m) => m.template === 'esign.completed')).toHaveLength(1);
+    expect(repo.copyExpiry.of(w.a).get(me.id)).toBeInstanceOf(Date);
+    expect(await completion.resendCopy(w.a, ownerA(), id, me.id)).toEqual({ ok: true });
+  });
+
+  it('answers 404 for another firm and a recipient not on the request, before the state', async () => {
+    const me = person();
+    const id = await sent(w.a, [me], [field(me.id, 'SIGNATURE')]);
+    // SENT, not COMPLETED: found, so 409; never 409 for another firm's id or a stranger.
+    expect(await refusal(completion.resendCopy(w.a, ownerA(), id, me.id))).toEqual([
+      409,
+      'INVALID_STATE',
+    ]);
+    const ownerB = { userId: w.users.ownerB };
+    expect(await refusal(completion.resendCopy(w.b, ownerB, id))).toEqual([404, 'NOT_FOUND']);
+    expect(await refusal(completion.resendCopy(w.b, ownerB, id, me.id))).toEqual([
+      404,
+      'NOT_FOUND',
+    ]);
+    expect(await refusal(completion.resendCopy(w.a, ownerA(), id, randomUUID()))).toEqual([
+      404,
+      'NOT_FOUND',
+    ]);
+    await sign(w.a, id, me);
+    expect(await status(w.a, id)).toBe('COMPLETED');
+    expect(await refusal(completion.resendCopy(w.b, ownerB, id))).toEqual([404, 'NOT_FOUND']);
+    expect(await refusal(completion.resendCopy(w.a, ownerA(), id, randomUUID()))).toEqual([
+      404,
+      'NOT_FOUND',
+    ]);
+  });
+});

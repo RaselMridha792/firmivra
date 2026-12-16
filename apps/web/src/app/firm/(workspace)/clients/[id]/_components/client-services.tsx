@@ -4,7 +4,8 @@ import type { ClientService, ClientServiceWorkspace, EngagementStatus } from '@f
 import { Badge, Button, Card, Toast } from '@firmivra/ui';
 import { Plus } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../../../components/firm-context';
 import { OriginLink } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
@@ -164,6 +165,14 @@ export function ServicesTable({ clientId }: { clientId: string }) {
   const [opened, setOpened] = useState<{ id: string; dialog: ServiceDialog }>();
   const [notice, setNotice] = useState<{ text: string; tone: 'success' | 'error' }>();
   const onNotice = (text: string, tone: 'success' | 'error') => setNotice({ text, tone });
+  // Tasks Review 3 R02: a task's Related To opens this tab at its service (?engagement=<id>);
+  // that row is marked and scrolled to.
+  const wanted = useSearchParams().get('engagement')?.toLowerCase() ?? null;
+  const wantedRowRef = useRef<HTMLTableRowElement>(null);
+  const loaded = items.length > 0;
+  useEffect(() => {
+    if (wanted && loaded) wantedRowRef.current?.scrollIntoView({ block: 'center' });
+  }, [wanted, loaded]);
   const editLink = (id: string, text: string, label: string) =>
     archived ? (
       text
@@ -240,7 +249,9 @@ export function ServicesTable({ clientId }: { clientId: string }) {
                     return (
                       <tr
                         key={s.id}
-                        className="border-b border-divider"
+                        ref={s.id.toLowerCase() === wanted ? wantedRowRef : undefined}
+                        aria-current={s.id.toLowerCase() === wanted ? 'true' : undefined}
+                        className={`border-b border-divider ${s.id.toLowerCase() === wanted ? 'bg-accent-soft' : ''}`}
                         data-testid="client-service"
                       >
                         <td className="px-3 py-2 font-medium text-text">{s.service.name}</td>

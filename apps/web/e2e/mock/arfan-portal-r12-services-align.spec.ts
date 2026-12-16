@@ -47,7 +47,7 @@ test('Upcoming Payments shows each invoice with the Invoices page’s status', a
   await expect(invoiceRow).toContainText(label);
 });
 
-test('an appointment in Recent Activity is in the time zone the client chose, named', async ({
+test('an appointment in Recent Activity names the firm zone and the zone the client chose', async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -65,7 +65,10 @@ test('an appointment in Recent Activity is in the time zone the client chose, na
   const n = await appointments.count();
   expect(n).toBeGreaterThan(0);
   for (const row of await appointments.all()) {
-    await expect(row.locator('time')).toContainText(/\d{1,2}(:\d{2})? [AP]M Mountain$/);
+    // The lead's Dec 13 review (#1890): when the zones differ, both, as the Appointments page.
+    await expect(row.locator('time')).toContainText(
+      /\d{1,2}(:\d{2})? [AP]M Eastern firm \/ \d{1,2}(:\d{2})? [AP]M Mountain client$/,
+    );
   }
   // Anything else stays a plain time, with no zone name.
   const other = activity

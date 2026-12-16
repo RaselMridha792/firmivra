@@ -31,7 +31,8 @@ export function receiptsOf(invoice: MyInvoiceDetail): Receipt[] {
     .filter((p) => p.status === 'SUCCEEDED' || p.status === 'REFUNDED')
     .map((p) => ({
       id: p.id,
-      method: 'Card',
+      // R10: a bank debit says so; an older payment Stripe never described stays Card.
+      method: p.method === 'ACH' ? 'Bank transfer (ACH)' : 'Card',
       paidOn: p.paidAt ?? p.createdAt,
       amountCents: p.amountCents,
       tipCents: p.tipCents,

@@ -125,7 +125,7 @@ export interface ReviewLook {
   /** Steps the review leaves out (their files are listed on their own). */
   skipSteps?: string[];
   /** The rows by sections instead of by step: each row's title and the sections it holds. */
-  rows?: { title: string; sections: string[]; icon?: LucideIcon }[];
+  rows?: { title: string; sections: string[]; icon?: LucideIcon; open?: boolean }[];
   /** By-step cards two to a row. */
   twoColumns?: boolean;
   /** The review's own panels' titles, numbered with the agreement's (Bookkeeping). */

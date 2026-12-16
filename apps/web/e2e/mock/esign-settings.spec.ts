@@ -17,6 +17,7 @@ test('change the email, expiry and reminders, with a wrong number caught first',
 
   await page
     .getByRole('textbox', { name: 'Subject', exact: true })
+    .first()
     .fill('Please sign your synthetic letter');
   await page.getByLabel('Expires after (days)').fill('abc');
   await page.getByLabel('Most reminders (0 turns them off)').fill('0');
@@ -44,7 +45,7 @@ test('change the email, expiry and reminders, with a wrong number caught first',
   // What was saved is what the request now holds.
   await steps.getByRole('link', { name: 'Documents' }).click();
   await steps.getByRole('link', { name: 'Settings' }).click();
-  await expect(page.getByRole('textbox', { name: 'Subject', exact: true })).toHaveValue(
+  await expect(page.getByRole('textbox', { name: 'Subject', exact: true }).first()).toHaveValue(
     'Please sign your synthetic letter',
   );
   await expect(page.getByLabel('Expires after (days)')).toHaveValue('14');

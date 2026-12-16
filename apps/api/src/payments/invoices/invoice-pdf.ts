@@ -124,6 +124,9 @@ export async function renderInvoicePdf(
     write(s, xEnd - font.widthOfTextAtSize(s, size), size, font, color);
 
   const drawn = await embedLogo(doc, logo);
+  // The firm's name line under a logo: 'Billed to' starts a clear gap below it, however tall the
+  // logo is (the lead's Dec 13 review: a square logo put the name on top of it).
+  let nameLine = y;
   if (drawn) {
     const top = y + 14;
     page.drawImage(drawn.image, {
@@ -132,9 +135,10 @@ export async function renderInvoicePdf(
       width: drawn.width,
       height: drawn.height,
     });
+    nameLine = top - drawn.height - 12;
     page.drawText(fit(firmName, regular, 10, 300), {
       x: PAGE.margin,
-      y: top - drawn.height - 12,
+      y: nameLine,
       size: 10,
       font: regular,
       color: GREY,
@@ -146,6 +150,7 @@ export async function renderInvoicePdf(
   y -= 26;
   writeRight(winAnsi(invoice.number), right, 11, bold);
   y -= 30;
+  y = Math.min(y, nameLine - 24);
 
   write('Billed to', PAGE.margin, 9, regular, GREY);
   const facts: [string, string][] = [

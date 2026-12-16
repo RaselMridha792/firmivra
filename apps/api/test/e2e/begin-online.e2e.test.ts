@@ -1473,14 +1473,35 @@ describe('Begin Online submit', () => {
         ['lead.received', team.owner.email],
       ].sort(),
     );
+    // Intake guide A SH-05.1 / SH-06.2: the office email names the client (their only detail)
+    // and replies go to the client; the visitor's confirmation echoes nothing of theirs.
+    const named = await asOwner(firms.a.id, (tx) =>
+      tx.lead.findUniqueOrThrow({
+        where: { id: leadId },
+        select: { firstName: true, lastName: true },
+      }),
+    );
     const received = mails.find((m) => m.template === 'lead.received')!;
     expect(received.data).toEqual({
       serviceName: expect.any(String),
       link: expect.stringMatching(new RegExp(`/leads/${leadId}$`)),
+      clientName: `${named.firstName} ${named.lastName}`,
     });
-    expect(JSON.stringify(mails.map((m) => m.data))).not.toMatch(
-      /Avery|Example|3456|Atlanta|30301/,
-    );
+    expect(received.replyTo).toBe(email);
+    const confirmation = mails.find((m) => m.template === 'lead.confirmation')!;
+    expect(confirmation.replyTo).toBeUndefined();
+    expect(JSON.stringify(confirmation.data)).not.toMatch(/Avery|Example|Sample/);
+    expect(JSON.stringify(mails.map((m) => m.data))).not.toMatch(/3456|6789|Atlanta|30301/);
+    const notified = await asOwner(firms.a.id, async (tx) => {
+      const submitted = await tx.auditLog.findFirstOrThrow({
+        where: { entityId: leadId, action: 'begin_online.submitted' },
+      });
+      const { intakeId } = submitted.metadata as { intakeId: string };
+      return tx.auditLog.findFirstOrThrow({
+        where: { entityType: 'intake', entityId: intakeId, action: 'intake.office_notified' },
+      });
+    });
+    expect(notified.metadata).toEqual({ sent: 1, failed: 0, replyToClient: true });
 
     const audit = await asOwner(firms.a.id, (tx) =>
       tx.auditLog.findFirstOrThrow({

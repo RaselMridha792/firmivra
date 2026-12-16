@@ -13,6 +13,7 @@ import {
   MY_INVOICE_SECTIONS,
   type MyInvoice,
   type MyInvoiceDetail,
+  type MyInvoicePayment,
   type PaymentMethodKey,
   myInvoiceStatus,
 } from '@firmivra/types';
@@ -369,6 +370,13 @@ export function toPayment(p: PaymentRow): InvoicePayment {
   };
 }
 
+/** R10: the client's payment, with how they paid (card or bank), never the last 4 digits. */
+function toMyPayment(p: PaymentRow): MyInvoicePayment {
+  const method =
+    p.methodType === 'card' ? 'CARD' : p.methodType === 'us_bank_account' ? 'ACH' : null;
+  return { ...toPayment(p), method };
+}
+
 function toFirmPayment(p: PaymentRow): FirmInvoicePayment {
   return {
     ...toPayment(p),
@@ -545,7 +553,7 @@ export function toMyInvoiceDetail(row: InvoiceRow, mine: MyInvoice): MyInvoiceDe
     // The client's: the terms and the note to them. Never `internalNote`.
     paymentTerms: termOf(row.paymentTerms),
     notesToClient: row.notesToClient,
-    payments: shownPayments(row).map(toPayment),
+    payments: shownPayments(row).map(toMyPayment),
     // Live ones only, and only their method, amount and day.
     offlinePayments: live(row).map((o) => ({
       id: o.id,

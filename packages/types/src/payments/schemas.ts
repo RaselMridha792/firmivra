@@ -367,6 +367,16 @@ export const MyOfflinePayment = OfflinePayment.pick({
 });
 export type MyOfflinePayment = z.infer<typeof MyOfflinePayment>;
 
+/**
+ * A card or bank payment on the client's "View" (Client Portal Review 3 R10, the lead's Dec 13
+ * review): how they paid, so a bank debit's receipt is not labelled Card. CARD or ACH once Stripe
+ * says; null before the checkout completes (and for older payments). Never the last 4 digits.
+ */
+export const MyInvoicePayment = InvoicePayment.extend({
+  method: z.enum(['CARD', 'ACH']).nullable().default(null),
+});
+export type MyInvoicePayment = z.infer<typeof MyInvoicePayment>;
+
 /** Amounts on an invoice's detail, both sides. */
 const AmountDetail = {
   lines: z.array(InvoiceLine).max(INVOICE_LIMITS.maxLines),
@@ -1056,7 +1066,7 @@ export const MyInvoiceDetail = MyInvoice.extend({
   paymentTerms: PaymentTerm.nullable(),
   notesToClient: z.string().nullable(),
   /** Newest first. */
-  payments: z.array(InvoicePayment),
+  payments: z.array(MyInvoicePayment),
   /** Check and cash payments the firm recorded, live ones only; newest first. */
   offlinePayments: z.array(MyOfflinePayment),
 });

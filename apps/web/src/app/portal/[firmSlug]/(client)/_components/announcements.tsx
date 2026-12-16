@@ -4,7 +4,7 @@ import type { AnnouncementPlace, MyAnnouncement } from '@firmivra/types';
 import { Badge, Card } from '@firmivra/ui';
 import { ChevronRight, Megaphone, X } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 
@@ -30,6 +30,48 @@ function readDismissed(slug: string): string[] {
   }
 }
 
+/** Announcements already counted as viewed in this page session (the API records once). */
+const viewed = new Set<string>();
+
+/**
+ * Communications Review 3 R02: a card counts as a view once it has been on the client's screen
+ * (at least half of it) for a second: the firm's Results then show it opened. Recorded once.
+ */
+function useCountsAsViewed(slug: string, id: string) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    const key = `${slug}:${id}`;
+    if (!el || viewed.has(key) || typeof IntersectionObserver === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) {
+          timer ??= setTimeout(() => {
+            if (viewed.has(key)) return;
+            viewed.add(key);
+            observer.disconnect();
+            void api
+              .myAnnouncements(slug)
+              .opened(id)
+              .catch(() => viewed.delete(key));
+          }, 1000);
+        } else if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      },
+      { threshold: 0.5 },
+    );
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (timer) clearTimeout(timer);
+    };
+  }, [slug, id]);
+  return ref;
+}
+
 /**
  * The newest live announcement for this place (its own page, or the dashboard: every My Client
  * Portal tab) that the client has not dismissed here. Nothing when there is none.
@@ -41,6 +83,21 @@ export function AnnouncementCard({ slug, place }: { slug: string; place: Announc
     (a) => (a.where === place || a.where === 'dashboard') && !dismissed.includes(a.id),
   );
   if (!first) return null;
+  return <Announcement slug={slug} first={first} dismissed={dismissed} onDismiss={setDismissed} />;
+}
+
+function Announcement({
+  slug,
+  first,
+  dismissed,
+  onDismiss: setDismissed,
+}: {
+  slug: string;
+  first: MyAnnouncement;
+  dismissed: string[];
+  onDismiss: (ids: string[]) => void;
+}) {
+  const ref = useCountsAsViewed(slug, first.id);
   const dismiss = () => {
     const next = [...dismissed, first.id].slice(-50);
     setDismissed(next);
@@ -51,28 +108,30 @@ export function AnnouncementCard({ slug, place }: { slug: string; place: Announc
     }
   };
   return (
-    <Card data-testid="announcement-card" className="relative">
-      <div className="flex items-center gap-2 pr-10">
-        <Megaphone aria-hidden className="size-6 shrink-0 text-purple" />
-        <Badge tone="purple">Announcement</Badge>
-      </div>
-      <button
-        type="button"
-        aria-label="Dismiss announcement"
-        onClick={dismiss}
-        className="absolute top-4 right-4 grid size-9 place-items-center rounded-control text-muted hover:bg-folder-surface focus-visible:outline-2 focus-visible:outline-focus"
-      >
-        <X aria-hidden className="size-5" />
-      </button>
-      <AnnouncementText announcement={first} clamp />
-      <Link
-        href={`/${slug}/announcements`}
-        className="mt-4 flex min-h-11 items-center justify-between gap-2 rounded-control border border-action px-4 text-sm font-semibold text-action hover:bg-accent-soft"
-      >
-        View All Announcements
-        <ChevronRight aria-hidden className="size-4 shrink-0" />
-      </Link>
-    </Card>
+    <div ref={ref}>
+      <Card data-testid="announcement-card" className="relative">
+        <div className="flex items-center gap-2 pr-10">
+          <Megaphone aria-hidden className="size-6 shrink-0 text-purple" />
+          <Badge tone="purple">Announcement</Badge>
+        </div>
+        <button
+          type="button"
+          aria-label="Dismiss announcement"
+          onClick={dismiss}
+          className="absolute top-4 right-4 grid size-9 place-items-center rounded-control text-muted hover:bg-folder-surface focus-visible:outline-2 focus-visible:outline-focus"
+        >
+          <X aria-hidden className="size-5" />
+        </button>
+        <AnnouncementText announcement={first} clamp />
+        <Link
+          href={`/${slug}/announcements`}
+          className="mt-4 flex min-h-11 items-center justify-between gap-2 rounded-control border border-action px-4 text-sm font-semibold text-action hover:bg-accent-soft"
+        >
+          View All Announcements
+          <ChevronRight aria-hidden className="size-4 shrink-0" />
+        </Link>
+      </Card>
+    </div>
   );
 }
 

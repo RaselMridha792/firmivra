@@ -76,12 +76,19 @@ const ANNUAL_TAX: FormLook = {
       yesNoList: true,
       groups: {
         dependents: {
+          // Intake guide A AT-03 to AT-06: the months, then their three follow-ups (each shown
+          // only for some answers), who else could claim, the two tick boxes on one line, and the
+          // Child Tax Credit question last.
           rows: [
             'name:8 dateOfBirth:4',
             'relationship:7 ssn:5',
             'monthsLivedWithYou',
+            'livedMoreThanHalf',
+            'temporaryAbsence',
+            'specialSituation',
             'otherCanClaim',
-            'livesWithYou+fullTimeStudent+disabled+childTaxCredit',
+            'fullTimeStudent+disabled',
+            'childTaxCreditAnswer',
           ],
         },
       },
@@ -130,6 +137,36 @@ const QUARTERLY_TAX: FormLook = {
     banded: true,
     aside: true,
     icons: { business: Building2, taxesIncome: ChartNoAxesColumnIncreasing, expenses: FileText },
+    // Intake guide A QT-03.1: the year, quarters, agencies and service first, open; then the steps.
+    rows: [
+      { title: 'Filing Summary', sections: ['quarterly'], icon: CalendarDays, open: true },
+      {
+        title: 'Business Information',
+        sections: ['business', 'ownership', 'industry', 'years', 'records', 'additional'],
+        icon: Building2,
+      },
+      {
+        title: 'Taxes and Income',
+        sections: [
+          'filingPeriod',
+          'federalPayments',
+          'grossReceipts',
+          'statePayments',
+          'localPayments',
+          'payrollWages',
+          'payrollTaxes',
+          'priorYear',
+          'additionalTax',
+          'incomeDocuments',
+        ],
+        icon: ChartNoAxesColumnIncreasing,
+      },
+      {
+        title: 'Business Expenses',
+        sections: ['expenses', 'expenseDocuments', 'expenseNotes'],
+        icon: FileText,
+      },
+    ],
   },
   stacks: [
     {
@@ -141,7 +178,14 @@ const QUARTERLY_TAX: FormLook = {
     {
       columns: [
         ['filingPeriod', 'grossReceipts', 'priorYear'],
-        ['federalPayments', 'statePayments', 'payrollWages', 'payrollTaxes', 'additionalTax'],
+        [
+          'federalPayments',
+          'statePayments',
+          'localPayments',
+          'payrollWages',
+          'payrollTaxes',
+          'additionalTax',
+        ],
       ],
     },
   ],
@@ -155,8 +199,17 @@ const QUARTERLY_TAX: FormLook = {
     records: { icon: Settings },
     additional: { icon: MessageSquareMore },
     // Step 2, Taxes & Income.
-    filingPeriod: { icon: CalendarDays, rows: ['taxYearStart taxYearEnd'] },
-    federalPayments: { icon: Flag },
+    filingPeriod: { icon: CalendarDays },
+    federalPayments: {
+      icon: Flag,
+      rows: [
+        'q1FederalAmount q1FederalDate',
+        'q2FederalAmount q2FederalDate',
+        'q3FederalAmount q3FederalDate',
+        'q4FederalAmount q4FederalDate',
+      ],
+    },
+    localPayments: { icon: MapPin },
     grossReceipts: { icon: ChartNoAxesColumnIncreasing },
     statePayments: {
       icon: MapPin,

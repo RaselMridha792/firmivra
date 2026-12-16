@@ -275,3 +275,38 @@ describe('timing', () => {
     expect(canRemindNow(new Date('2026-10-05T11:00:00Z'), now)).toBe(true);
   });
 });
+
+describe('field geometry before send (FS-N07)', () => {
+  it('flags an overlap, a clipped field and a field off the packet', () => {
+    const s = signer();
+    const field = (id: string, pageIndex: number, x: number, y: number, w: number, h: number) => ({
+      id,
+      recipientId: s.id,
+      type: 'SIGNATURE' as const,
+      required: true,
+      mergeKey: null,
+      pageIndex,
+      x,
+      y,
+      w,
+      h,
+    });
+    const result = readiness(
+      base({
+        recipients: [s],
+        fields: [
+          field('first', 0, 0.1, 0.1, 0.2, 0.1),
+          field('overlap', 0, 0.2, 0.15, 0.2, 0.1),
+          field('clipped', 0, 0.9, 0.9, 0.2, 0.2),
+          field('gone', 2, 0.1, 0.1, 0.2, 0.1),
+        ],
+        pages: [{ width: 612, height: 792 }],
+      }),
+    );
+    expect(result.problems.map((p) => [p.code, p.fieldId])).toEqual([
+      ['FIELD_CLIPPED', 'clipped'],
+      ['FIELD_OFF_PAGE', 'gone'],
+      ['FIELD_OVERLAP', 'overlap'],
+    ]);
+  });
+});

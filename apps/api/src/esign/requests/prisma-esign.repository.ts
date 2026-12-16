@@ -426,6 +426,12 @@ export class PrismaEsignRepository implements EsignRepository {
     });
   }
 
+  async appendEvents(businessId: string, id: string, events: EsignEventRecord[]) {
+    await inFirm(this.database, businessId, async (tx) => {
+      await addEvents(tx, businessId, id, events);
+    });
+  }
+
   async emailOutcome(
     businessId: string,
     emailId: string,

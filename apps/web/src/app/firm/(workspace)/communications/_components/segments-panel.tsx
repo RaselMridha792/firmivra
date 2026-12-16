@@ -93,6 +93,8 @@ export function SegmentDialog({
   // CM-F15: all of the rules (AND) or any of them (OR); saved groups are kept as they are.
   const [logic, setLogic] = useState<'AND' | 'OR'>(segment?.criteria?.logic ?? 'AND');
   const groups = segment?.criteria?.groups ?? [];
+  /** R03: the saved rule could not be read (the API sends no rules for it). */
+  const unreadable = segment?.criteriaUnreadable ?? false;
   const [picked, setPicked] = useState<string[]>([]);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -141,7 +143,13 @@ export function SegmentDialog({
               busy ||
               !canManage ||
               !name.trim() ||
-              (type === 'STATIC' && !segment && picked.length === 0)
+              (type === 'STATIC' && !segment && picked.length === 0) ||
+              // R03: an unreadable rule is replaced only by rules, never saved as everyone (not by
+              // a new audience, nor by switching Match with no rules).
+              (type === 'DYNAMIC' &&
+                unreadable &&
+                criteria.conditions.length === 0 &&
+                groups.length === 0)
             }
             onClick={async () => {
               setBusy(true);
@@ -228,6 +236,18 @@ export function SegmentDialog({
             ]}
           />
         </div>
+        {type === 'DYNAMIC' && unreadable ? (
+          <p
+            role="alert"
+            className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+            data-testid="segment-unreadable-notice"
+          >
+            This segment&rsquo;s saved rule
+            {segment?.criteriaSummary ? ` (“${segment.criteriaSummary}”)` : ''} cannot be shown
+            here, so it matches nobody for now. Set its rules again to save them; nothing else about
+            who it reaches changes until you do.
+          </p>
+        ) : null}
         {type === 'DYNAMIC' ? (
           <div className="flex flex-col gap-2" data-testid="criteria">
             <div className="flex flex-wrap items-end justify-between gap-2">
@@ -252,7 +272,7 @@ export function SegmentDialog({
                 {groups.length === 1 ? '' : 's'}, kept as they are.
               </p>
             ) : null}
-            {conds.length === 0 ? (
+            {conds.length === 0 && !unreadable ? (
               <p className={quiet}>No rules yet: everyone in the group is included.</p>
             ) : null}
             {conds.map((c, i) => {
@@ -625,6 +645,12 @@ export function SegmentsPanel({ canManage, onNotice }: { canManage: boolean; onN
             <span className="block text-xs text-muted">
               {r.criteriaSummary ?? r.description ?? 'Chosen people'}
             </span>
+            {/* Communications Review 3 R03: a saved rule the editor cannot read matches nobody. */}
+            {r.criteriaUnreadable ? (
+              <span className="block text-xs text-warning" data-testid="segment-unreadable">
+                Saved rule cannot be read: it matches nobody until its rules are set again.
+              </span>
+            ) : null}
           </span>
         </span>
       ),

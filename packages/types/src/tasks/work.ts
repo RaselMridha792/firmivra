@@ -200,7 +200,16 @@ export const AddTaskAttachmentRequest = z.strictObject({
 });
 export type AddTaskAttachmentRequest = z.input<typeof AddTaskAttachmentRequest>;
 
-export const UpdateTaskAttachmentRequest = z.strictObject({ clientVisible: z.boolean() });
+/**
+ * Tasks Review 3 R01: Show to Client on a file that is staff only in Firm Documents (a file
+ * dropped on a task is) is 409 ATTACHMENT_INTERNAL unless `shareDocument` is true: then the file
+ * is shared with the client first (Firm Documents' rules and audit: not in a firm folder, not in
+ * Trash), and shown on the task in the same save.
+ */
+export const UpdateTaskAttachmentRequest = z.strictObject({
+  clientVisible: z.boolean(),
+  shareDocument: z.boolean().optional(),
+});
 export type UpdateTaskAttachmentRequest = z.input<typeof UpdateTaskAttachmentRequest>;
 
 // ---------- Tasks ----------
@@ -562,8 +571,17 @@ export type UpdateTaskDetailRequest = z.input<typeof UpdateTaskDetailRequest>;
  * attachments or history). The body is optional. `idempotencyKey` makes a retry return the copy
  * the first one made; a key that duplicated another task is 409 IDEMPOTENCY_KEY_REUSED.
  */
+/**
+ * Tasks Review 3 R06: the copy starts with no reminders and hidden from the client, whatever the
+ * source has; `keepReminders` and `keepClientVisible` copy the source's, by the member's explicit
+ * choice. The source is never changed.
+ */
 export const DuplicateTaskRequest = z
-  .strictObject({ idempotencyKey: IdempotencyKey.optional() })
+  .strictObject({
+    idempotencyKey: IdempotencyKey.optional(),
+    keepReminders: z.boolean().optional(),
+    keepClientVisible: z.boolean().optional(),
+  })
   .optional();
 export type DuplicateTaskRequest = z.input<typeof DuplicateTaskRequest>;
 
@@ -966,6 +984,11 @@ export type TaskOccurrence = z.infer<typeof TaskOccurrence>;
 
 export const TaskOccurrencesQuery = z.strictObject({
   state: TaskOccurrenceState.optional(),
+  /**
+   * Tasks Review 3 R04: true lists only the made occurrences whose task staff completed (the
+   * Completed filter, apart from Made); false the made ones whose task is not completed.
+   */
+  completed: QueryBool.optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(100).optional().default(20),
 });
@@ -1025,6 +1048,16 @@ export const TaskWorkErrorCode = z.enum([
   'TASK_CLOSED',
   /** 409: the document is not one of the task's client's, or is internal and made visible. */
   'ATTACHMENT_NOT_ALLOWED',
+  /**
+   * 409 (Tasks Review 3 R01): Show to Client on a file that is staff only in Firm Documents,
+   * without `shareDocument`: ask, then send it again with `shareDocument: true`.
+   */
+  'ATTACHMENT_INTERNAL',
+  /**
+   * 409 (R01): the file cannot be shared with the client: it is in a firm folder or in Trash (the
+   * message says which and what to do).
+   */
+  'ATTACHMENT_NOT_SHAREABLE',
   /**
    * 409: the idempotency key was already used in the firm by another member, on another route,
    * for another task, or for a draft since published. Nothing is saved or shown: make a new key.

@@ -269,7 +269,7 @@ export function DocumentsScreen({
           className="flex min-w-0 flex-col gap-4 lg:col-span-3 lg:grid lg:grid-cols-3 lg:items-start 2xl:col-span-1 2xl:flex 2xl:flex-col"
           data-testid="documents-rail"
         >
-          <QuickUploadCard />
+          <QuickUploadCard clientId={clientId} />
           <DocumentRequestsCard />
           <RecentActivityCard />
         </div>

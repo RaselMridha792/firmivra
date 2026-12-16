@@ -1,8 +1,10 @@
 // R55 Communications: the segment criteria catalog, the filters it builds, and address masks.
 import { describe, expect, it } from 'vitest';
 import {
+  bounceCode,
   fieldsFor,
   mask,
+  readCriteria,
   summarize,
   validateCriteria,
   whereFor,
@@ -117,5 +119,57 @@ describe('phone numbers and the delivery job switch', () => {
     expect(communicationJobsOn({ NODE_ENV: 'test', COMMUNICATION_JOBS: 'on' })).toBe(true);
     expect(communicationJobsOn({ NODE_ENV: 'production', COMMUNICATION_JOBS: 'off' })).toBe(false);
     expect(() => communicationJobsOn({ COMMUNICATION_JOBS: 'yes' })).toThrow();
+  });
+});
+
+describe('Communications Review 3', () => {
+  it('R03: reads a rule saved in the older shape as the rule it is', () => {
+    expect(readCriteria({ all: [{ field: 'status', is: 'ACTIVE' }] }, 'CLIENTS')).toEqual(
+      crit({ conditions: [{ field: 'client.status', op: 'IS', value: 'ACTIVE' }] }),
+    );
+    expect(
+      readCriteria(
+        {
+          any: [
+            { field: 'status', is: 'ACTIVE' },
+            { field: 'type', is: 'BUSINESS' },
+          ],
+        },
+        'CLIENTS',
+      ),
+    ).toEqual(
+      crit({
+        logic: 'OR',
+        conditions: [
+          { field: 'client.status', op: 'IS', value: 'ACTIVE' },
+          { field: 'client.accountType', op: 'IS', value: 'BUSINESS' },
+        ],
+      }),
+    );
+    // The current shape and an empty rule read as before.
+    const now = crit({ conditions: [{ field: 'client.status', op: 'IS', value: 'ON_HOLD' }] });
+    expect(readCriteria(now, 'CLIENTS')).toEqual(now);
+    expect(readCriteria({}, 'CLIENTS')).toEqual(crit());
+    expect(readCriteria(null, 'CLIENTS')).toEqual(crit());
+  });
+
+  it('R03: a rule it cannot read is null, never "everyone"', () => {
+    expect(readCriteria({ all: [{ field: 'favourite_colour', is: 'BLUE' }] }, 'CLIENTS')).toBe(
+      null,
+    );
+    expect(readCriteria({ all: [{ field: 'status', is: 'NOPE' }] }, 'CLIENTS')).toBe(null);
+    expect(readCriteria({ all: [] }, 'CLIENTS')).toBe(null);
+    expect(readCriteria({ rules: 'status=ACTIVE' }, 'CLIENTS')).toBe(null);
+    expect(readCriteria('status=ACTIVE', 'CLIENTS')).toBe(null);
+    expect(readCriteria([], 'CLIENTS')).toBe(null);
+  });
+
+  it('R09: tells a temporary bounce from a permanent one, and treats an unknown one as permanent', () => {
+    for (const d of ['transient', 'Transient', 'soft_bounce', 'mailbox_full', 'quota_exceeded'])
+      expect(bounceCode(d), d).toBe('bounced_soft');
+    for (const d of ['permanent', 'hard_bounce', 'no_such_user', 'unknown_user', 'suppressed'])
+      expect(bounceCode(d), d).toBe('bounced_hard');
+    expect(bounceCode(undefined)).toBe('bounced');
+    expect(bounceCode('general')).toBe('bounced');
   });
 });

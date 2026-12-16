@@ -1,7 +1,7 @@
 'use client';
 
 import { type MyProfile, PASSWORD_RULES, UpdateMyProfileRequest, US_STATES } from '@firmivra/types';
-import { Button, Card, Input, Select } from '@firmivra/ui';
+import { Badge, Button, Card, Input, Select } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -25,6 +25,7 @@ import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { CancelPortalDialog, EmailChangeDialog } from './account-dialogs';
+import { maskEmail, maskPhone } from './channel-mask';
 import { NameChangeDialog, PROFILE_ERRORS } from './name-change-dialog';
 import { NotificationPreferencesCard } from './notification-preferences';
 import {
@@ -80,12 +81,11 @@ function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile
           <AdditionalCard slug={slug} profile={p} />
         </div>
         <div className="grid min-w-0 content-start gap-4">
-          <NotificationPreferencesCard slug={slug} />
-          <LoginSecurityCard
+          <NotificationPreferencesCard
             slug={slug}
-            email={p.email}
-            onChangeEmail={() => setChangingEmail(true)}
+            textNumber={p.portalRole === 'PRIMARY' && p.phone ? maskPhone(p.phone) : null}
           />
+          <LoginSecurityCard slug={slug} profile={p} onChangeEmail={() => setChangingEmail(true)} />
           <CancelAccountCard onCancel={() => setCancelling(true)} />
         </div>
       </div>
@@ -390,14 +390,17 @@ function AdditionalCard({ slug, profile: p }: { slug: string; profile: MyProfile
 
 function LoginSecurityCard({
   slug,
-  email,
+  profile,
   onChangeEmail,
 }: {
   slug: string;
-  email: string;
+  profile: MyProfile;
   onChangeEmail: () => void;
 }) {
   const queryClient = useQueryClient();
+  const email = profile.email;
+  // R15: the primary login's texts go to the profile's phone; another login's go to their own.
+  const textTo = profile.portalRole === 'PRIMARY' ? profile.phone : null;
   return (
     <Card className="grid gap-3 bg-folder-surface">
       <SectionHeading
@@ -419,6 +422,25 @@ function LoginSecurityCard({
         >
           Change Email
         </Button>
+      </div>
+      {/* Client Portal Review 3 R15: where security codes and notices go, masked, each with
+          whether it was proved by a code. */}
+      <div className="grid gap-2 text-sm text-text" data-testid="security-channels">
+        <p className="font-medium">Security codes and notices go to:</p>
+        <ul className="grid gap-2">
+          <ChannelRow
+            label="Email"
+            destination={maskEmail(email)}
+            verified={profile.emailVerified === true}
+          />
+          {textTo ? (
+            <ChannelRow
+              label="Text"
+              destination={maskPhone(textTo)}
+              verified={profile.phoneVerified === true}
+            />
+          ) : null}
+        </ul>
       </div>
       {/* Client Portal Review 3 R15: what Update Password really does (a 6-digit code by email,
           not a link), and the real rules. */}
@@ -442,6 +464,27 @@ function LoginSecurityCard({
         Update Password
       </Link>
     </Card>
+  );
+}
+
+/** One place security codes go: its kind, the masked address or number, and its state. */
+function ChannelRow({
+  label,
+  destination,
+  verified,
+}: {
+  label: string;
+  destination: string;
+  verified: boolean;
+}) {
+  return (
+    <li className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <span className="font-medium">{label}:</span>
+      <span className="break-all">{destination}</span>
+      <Badge tone={verified ? 'success' : 'neutral'}>
+        {verified ? 'Verified' : 'Not verified yet'}
+      </Badge>
+    </li>
   );
 }
 

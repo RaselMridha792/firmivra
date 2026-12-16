@@ -6,6 +6,7 @@
  * `createClientSignUpsMock()`. They check input with the same schemas and throw the API's error
  * codes, so a screen built on them works unchanged against the real API.
  */
+import { MOCK_WRONG_PASSWORD } from './mock-password';
 import {
   ApiError,
   ApiRequestError,
@@ -340,7 +341,7 @@ function buildFixtures() {
 /** The code that works everywhere in the mocks (as in AUTH_MODE=local). */
 export const MOCK_CODE = '000000';
 /** Sign-in with this password answers INVALID_CREDENTIALS; any other password works. */
-export const MOCK_WRONG_PASSWORD = 'Wrong-password-1';
+export { MOCK_WRONG_PASSWORD };
 
 /**
  * NEXT_PUBLIC_API_MOCK_SIGNUP_PHONE=required walks the SMS code step after verify-email, like the

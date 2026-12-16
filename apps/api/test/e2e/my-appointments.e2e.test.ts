@@ -362,7 +362,7 @@ describe('who may call', () => {
 });
 
 describe('bookable types', () => {
-  it('lists only client-bookable, active types, each with the 24-hour change window', async () => {
+  it('lists only client-bookable, active types, each changeable until the start (R17)', async () => {
     const items = exact(BookableTypeList, await portal('get', '/types', people.clientA)).items;
     expect(items).toEqual([
       {
@@ -810,6 +810,37 @@ describe('reschedule and cancel', () => {
     );
     expect(cancelled.status).toBe('CANCELLED');
     expect((await firmDetail(soon.id)).status).toBe('CANCELLED');
+  });
+
+  it('R17: once it has started, the client can no longer change or cancel it (409 CHANGE_WINDOW_CLOSED)', async () => {
+    const startsAt = new Date(Math.ceil((Date.now() + 4 * HOUR) / 60_000) * 60_000).toISOString();
+    const started = await firmBook({
+      clientId: ids.cA,
+      staffUserId: people.ownerP.id,
+      typeId: consult.id,
+      startsAt,
+    });
+    // It began ten minutes ago (written directly: nobody books in the past).
+    const begun = new Date(Math.floor((Date.now() - 10 * 60_000) / 60_000) * 60_000);
+    await asOwner(ids.firmP, (tx) =>
+      tx.appointment.updateMany({
+        where: { id: started.id },
+        data: { startsAt: begun, endsAt: new Date(begun.getTime() + 30 * 60_000) },
+      }),
+    );
+    const listed = exact(MyAppointmentList, await portal('get', '', people.clientA)).items;
+    expect(listed.find((i) => i.id === started.id)?.changeableUntil ?? null).toBeNull();
+    for (const [path, body] of [
+      ['cancel', {}],
+      ['reschedule', { startsAt: at(12, '14:00') }],
+    ] as const) {
+      expectError(
+        await portal('post', `/${started.id}/${path}`, people.clientA, body),
+        409,
+        'CHANGE_WINDOW_CLOSED',
+      );
+    }
+    expect((await firmDetail(started.id)).status).toBe('SCHEDULED');
   });
 
   it('another client, or another firm’s client, gets 404 and changes nothing; bad input is 400', async () => {

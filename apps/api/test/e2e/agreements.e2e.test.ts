@@ -394,7 +394,10 @@ describe('firm agreements', () => {
       const id = FirmAgreementSummary.parse(created.body).id;
       if (n < 3) {
         const published = await asA('post', `/${id}/versions`, {
-          ...version(null, firms.a.cleanFile, { title: `Extra ${n}` }),
+          ...version(null, firms.a.cleanFile, {
+            title: `Extra ${n}`,
+            bodyMarkdown: `# Extra ${n}\n\nThe whole text of service agreement ${n}.`,
+          }),
           acknowledgments: [],
         });
         expect(published.status).toBe(201);
@@ -413,6 +416,11 @@ describe('firm agreements', () => {
       pdf: { available: true, sha256: sha(4) },
     });
     expect(parsed.agreements.slice(1).map((a) => a.title)).toEqual(['Extra 1', 'Extra 2']);
+    // Intake guide A SH-02.2 and SH-04.3: each agreement comes with its full text to show.
+    expect(parsed.agreements.slice(1).map((a) => a.bodyMarkdown)).toEqual([
+      '# Extra 1\n\nThe whole text of service agreement 1.',
+      '# Extra 2\n\nThe whole text of service agreement 2.',
+    ]);
     expect(JSON.stringify(res.body)).not.toContain(firms.a.files[3]);
     expect(JSON.stringify(res.body)).not.toContain('versionIds');
   });

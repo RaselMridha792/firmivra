@@ -135,7 +135,7 @@ export const errors = {
   cutoffNotSupported: () =>
     conflict(
       'CUTOFF_NOT_SUPPORTED',
-      'For now every appointment type has a 24-hour change window: send 24 or leave it out.',
+      'For now clients can change or cancel any appointment until it starts: send 0 or leave it out.',
     ),
   /**
    * A calendar lock stayed busy (another change of the same calendar held it for 2 s): answered

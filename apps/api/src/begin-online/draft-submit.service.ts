@@ -1,7 +1,12 @@
 import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Request } from 'express';
 import type { Database } from '@firmivra/db';
-import type { BeginSubmitted, IntakeAnswersInput, IntakeSignatureInput } from '@firmivra/types';
+import {
+  Email,
+  type BeginSubmitted,
+  type IntakeAnswersInput,
+  type IntakeSignatureInput,
+} from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
@@ -150,7 +155,7 @@ export class DraftSubmitService {
         // Leads R2 17: a request with no owner yet goes where the firm's rules send it.
         const owner = await tx.lead.findUniqueOrThrow({
           where: { id: leadId },
-          select: { assignedUserId: true, priority: true },
+          select: { assignedUserId: true, priority: true, firstName: true, lastName: true },
         });
         if (!owner.assignedUserId) {
           await routeNewLead(tx, this.audit, businessId, leadId, {
@@ -183,12 +188,14 @@ export class DraftSubmitService {
         });
         const tickets = await ticketKeys(tx, businessId, leadId, createdAt);
         const keys = [...new Set([...removed.map((r) => r.s3Key), ...tickets])];
-        return { submittedAt, email: lead.email, keys, staff };
+        const clientName =
+          [owner.firstName, owner.lastName].filter(Boolean).join(' ').trim() || null;
+        return { submittedAt, email: lead.email, keys, staff, clientName };
       })
       .catch(rethrowExpired);
 
     await this.removeObjects(businessId, done.keys);
-    await this.emails(draft, done.email, done.staff);
+    await this.emails(draft, done.email, done.staff, done.clientName);
     return { received: true, form: draft.form, submittedAt: done.submittedAt.toISOString() };
   }
 
@@ -205,15 +212,21 @@ export class DraftSubmitService {
     }
   }
 
-  /** A failed email never fails the submit: the lead is in the firm's list either way. */
+  /**
+   * A failed email never fails the submit: the lead is in the firm's list either way.
+   * Intake guide A SH-05.1 / SH-06.2: the office email names the client (their only detail in it)
+   * and replies go to the client; SH-06.3: the intake's History shows how many were sent (the link path's row).
+   */
   private async emails(
     draft: Draft,
     email: string,
     staff: { userId: string; user: { email: string } }[],
+    clientName: string | null,
   ): Promise<void> {
     const businessId = draft.firm.id;
     const serviceName = draft.service.name;
     const link = `${this.env.APP_BASE_URL.replace(/\/+$/, '')}/leads/${draft.leadId}`;
+    const replyTo = Email.safeParse(email).success ? email : null;
     const sends = [
       this.notify.send({
         template: 'lead.confirmation',
@@ -227,7 +240,8 @@ export class DraftSubmitService {
           to: m.user.email,
           businessId,
           recipient: { userId: m.userId },
-          data: { serviceName, link },
+          data: { serviceName, link, clientName },
+          ...(replyTo ? { replyTo } : {}),
         }),
       ),
     ];
@@ -237,5 +251,20 @@ export class DraftSubmitService {
         this.logger.warn(`Lead ${draft.leadId}: an email was not sent: ${nameOf(r.reason)}`);
       }
     }
+    // Counts only: never the addresses or the client's details.
+    const office = results.slice(1);
+    const failed = office.filter((r) => r.status === 'rejected').length;
+    await this.audit
+      .log(
+        'intake.office_notified',
+        { type: 'intake', id: draft.intakeId },
+        office.length === 0
+          ? { sent: 0, failed: 0, reason: 'NO_RECIPIENT' }
+          : { sent: office.length - failed, failed, replyToClient: replyTo !== null },
+        { businessId },
+      )
+      .catch((error: unknown) => {
+        this.logger.warn(`Lead ${draft.leadId}: the email audit row failed: ${nameOf(error)}`);
+      });
   }
 }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { spouseItemizes, spouseUnsure } from './mfs-spouse';
+import {
+  spouseItemizes,
+  spouseNote,
+  UNANSWERED_SPOUSE_NOTE,
+  UNSURE_SPOUSE_NOTE,
+} from './mfs-spouse';
 
 // Client Portal Review 3 R14: the spouse question means the same on every calculator.
 describe('the Married Filing Separately spouse question', () => {
@@ -10,13 +15,20 @@ describe('the Married Filing Separately spouse question', () => {
     }
   });
 
-  it('marks an estimate that rests on Unsure', () => {
-    expect(spouseUnsure('MARRIED_SEPARATE', 'UNSURE')).toBe(true);
-    expect(spouseUnsure('MARRIED_SEPARATE', 'YES')).toBe(false);
+  it('says when the estimate rests on Unsure', () => {
+    expect(spouseNote('MARRIED_SEPARATE', 'UNSURE')).toBe(UNSURE_SPOUSE_NOTE);
+    expect(spouseNote('MARRIED_SEPARATE', 'YES')).toBeNull();
+    expect(spouseNote('MARRIED_SEPARATE', 'NO')).toBeNull();
+  });
+
+  it('never treats a blank answer as a quiet No: it asks for the answer', () => {
+    expect(spouseNote('MARRIED_SEPARATE', '')).toBe(UNANSWERED_SPOUSE_NOTE);
+    expect(UNANSWERED_SPOUSE_NOTE).toContain('Will your spouse itemize deductions?');
   });
 
   it('ignores an answer left over from another filing status', () => {
     expect(spouseItemizes('SINGLE', 'YES')).toBe(false);
-    expect(spouseUnsure('MARRIED_JOINT', 'UNSURE')).toBe(false);
+    expect(spouseNote('MARRIED_JOINT', 'UNSURE')).toBeNull();
+    expect(spouseNote('SINGLE', '')).toBeNull();
   });
 });
