@@ -240,7 +240,7 @@ test.describe('a submit stores the cleaned answers', () => {
     expect((await api.get(row.item.id)).answers['catchUpFrom']).toBe('2026-01');
     // ...the submit drops it, as the API's locked version holds only shown fields' answers.
     const block = intakeBlockFixture('lvp', 'BOOKKEEPING', 'portal');
-    const submitted = await api.submit(row.item.id, { signature: signFor(block) });
+    const submitted = await api.submit(row.item.id, { signature: signFor(block), consent: true });
     expect(submitted.status).toBe('SUBMITTED');
     expect(submitted.answers).not.toHaveProperty('catchUpFrom');
     expect((await api.get(row.item.id)).answers).not.toHaveProperty('catchUpFrom');
@@ -296,9 +296,11 @@ test.describe('a submit checks the signature against the agreement block', () =>
   test('intake: a missing signature is 400 and nothing is submitted', async () => {
     const api = createMyIntakesMock();
     const row = bookkeeping();
-    await expect(api.submit(row.item.id, {} as never)).rejects.toMatchObject({
+    // Consent given (Review Two row 21), the signature is optional in the schema (#1859): the
+    // submit itself asks for it.
+    await expect(api.submit(row.item.id, { consent: true })).rejects.toMatchObject({
       status: 400,
-      code: 'VALIDATION_FAILED',
+      code: 'SIGNATURE_REQUIRED',
     });
     expect((await api.get(row.item.id)).status).toBe('NEEDS_CORRECTION');
   });
@@ -348,7 +350,10 @@ test.describe('a submit checks the signature against the agreement block', () =>
       ],
     ];
     for (const [signature, status, code] of cases) {
-      await expect(api.submit(row.item.id, { signature })).rejects.toMatchObject({ status, code });
+      await expect(api.submit(row.item.id, { signature, consent: true })).rejects.toMatchObject({
+        status,
+        code,
+      });
     }
     expect((await api.get(row.item.id)).status).toBe('NEEDS_CORRECTION');
     // Only the required boxes ticked is enough.
@@ -360,7 +365,7 @@ test.describe('a submit checks the signature against the agreement block', () =>
           .map((k) => ({ agreementId: a.agreementId, key: k.key })),
       ),
     };
-    const submitted = await api.submit(row.item.id, { signature: required });
+    const submitted = await api.submit(row.item.id, { signature: required, consent: true });
     expect(submitted.status).toBe('SUBMITTED');
     expect(submitted.signature?.printedName).toBe('Jamie Sample');
   });
