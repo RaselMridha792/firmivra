@@ -48,7 +48,7 @@ export function toAppointmentType(stored: TypeRow): AppointmentType {
     ...row,
     methods: legacyMethods(typeMethods(stored)),
     locationKind: legacyKind(row.locationKind),
-    // appointment_types.cancel_cutoff_hours is requested from R0; until then, the default.
+    // appointment_types.cancel_cutoff_hours is requested from R0; until then, the start (R17).
     cancelCutoffHours: DEFAULT_CUTOFF_HOURS,
     archivedAt: row.archivedAt?.toISOString() ?? null,
   };

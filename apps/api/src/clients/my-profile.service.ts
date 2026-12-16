@@ -48,6 +48,9 @@ const accountSelect = {
   portalRole: true,
   email: true,
   clientId: true,
+  // Client Portal Review 3 R15: which channels the login proved (shown, never the dates).
+  emailVerifiedAt: true,
+  phoneVerifiedAt: true,
 } satisfies Prisma.ClientAccountSelect;
 
 const clientSelect = {
@@ -124,6 +127,7 @@ export class MyProfileService {
       portalRole: account.portalRole,
       fullName: name || p?.businessName || client.displayName,
       email: account.email,
+      emailVerified: account.emailVerifiedAt !== null,
     };
     // q21 (Rasel, Oct 8): an AUTHORIZED login sees the name only; the rest reads as empty, as for
     // a client with nothing on file. A SPOUSE sees everything but the date of birth.
@@ -132,6 +136,7 @@ export class MyProfileService {
         ...named,
         ...NO_DATE_OF_BIRTH,
         phone: null,
+        phoneVerified: false,
         address: NO_ADDRESS,
         preferredContactMethod: null,
         referralSource: null,
@@ -145,6 +150,10 @@ export class MyProfileService {
         ? await readDateOfBirth(this.fe, businessId, client.id, p?.dobEnc)
         : NO_DATE_OF_BIRTH),
       phone: client.phone,
+      // R15: the primary login's texts go to this number (users.phone follows it); a verified
+      // number that can no longer take texts is not shown as verified.
+      phoneVerified:
+        primary && account.phoneVerifiedAt !== null && loginPhoneOf(client.phone) !== null,
       address: {
         line1: p?.addressLine1 ?? null,
         line2: p?.addressLine2 ?? null,

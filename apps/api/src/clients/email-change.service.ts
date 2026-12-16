@@ -11,8 +11,15 @@ import {
 } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import { AuditService } from '../audit/audit.service.js';
-import { IDENTITY_PROVIDER, type IdentityProvider } from '../auth/identity/identity-provider.js';
+import { httpError } from '../auth/auth-errors.js';
+import {
+  AuthFlowError,
+  IDENTITY_PROVIDER,
+  type IdentityProvider,
+} from '../auth/identity/identity-provider.js';
 import { VerificationCodesService } from '../client-auth/verification-codes.service.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 
@@ -21,6 +28,12 @@ const taken = () =>
   new ConflictException({
     code: 'EMAIL_TAKEN',
     message: 'Another login already uses this email. Choose a different email.',
+  });
+const wrongPassword = () =>
+  new BadRequestException({
+    code: 'VALIDATION_FAILED',
+    message: 'Your current password is not right',
+    details: [{ path: 'currentPassword', message: 'Your current password is not right' }],
   });
 const codeInvalid = () =>
   new BadRequestException({
@@ -42,6 +55,11 @@ export function maskEmail(email: string): string {
  * sign-up's. The change is all or nothing: the login's Cognito user, `users.email` and
  * `client_accounts.email` change in one step, and a Cognito failure changes nothing. The old
  * address is told, with the new one masked.
+ *
+ * The lead's Dec 13 review: the current password comes first, so a stolen session or an unlocked
+ * device can't move the sign-in email; the answer never says whether another login has the email
+ * (that address gets a notice instead of a code); and after the change every session of the login
+ * ends, on every device.
  */
 @Injectable()
 export class EmailChangeService {
@@ -53,6 +71,7 @@ export class EmailChangeService {
     private readonly codes: VerificationCodesService,
     @Inject(IDENTITY_PROVIDER) private readonly identity: IdentityProvider,
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -68,6 +87,7 @@ export class EmailChangeService {
         email: true,
         clientId: true,
         user: { select: { id: true, cognitoSub: true } },
+        business: { select: { slug: true } },
       },
     });
     if (!account) throw notFound();
@@ -83,9 +103,36 @@ export class EmailChangeService {
     return other !== null;
   }
 
-  /** Step 1: a code to the new address, after the checks. */
-  async request(businessId: string, clientAccountId: string, email: string): Promise<{ ok: true }> {
-    const account = await this.inFirm(businessId, async (tx) => {
+  /**
+   * The login's password, checked with a fresh sign-in to the client pool; the tokens a completed
+   * sign-in makes are revoked at once. MFA asked means the password was right.
+   */
+  private async passwordOk(sub: string, password: string): Promise<boolean> {
+    try {
+      const step = await this.identity.signIn('CLIENT', sub, password);
+      if (step.kind === 'tokens' && step.tokens.refreshToken) {
+        await this.identity.revoke('CLIENT', step.tokens.refreshToken);
+      }
+      return true;
+    } catch (error) {
+      if (!(error instanceof AuthFlowError)) throw error;
+      if (error.code === 'INVALID_CREDENTIALS') return false;
+      throw httpError(error.code);
+    }
+  }
+
+  /**
+   * Step 1: the current password, then a code to the new address. An address another login uses
+   * gets an "already in use" notice instead, with the same answer and the same limits, so the
+   * client can't learn which emails have logins. `verify` still refuses a taken address.
+   */
+  async request(
+    businessId: string,
+    clientAccountId: string,
+    email: string,
+    currentPassword: string,
+  ): Promise<{ ok: true }> {
+    const { account, inUse } = await this.inFirm(businessId, async (tx) => {
       const found = await this.login(tx, businessId, clientAccountId);
       if (found.email === email) {
         throw new BadRequestException({
@@ -93,9 +140,17 @@ export class EmailChangeService {
           message: 'This is already your sign-in email.',
         });
       }
-      if (await this.isTaken(tx, businessId, found.id, email)) throw taken();
-      return found;
+      return { account: found, inUse: await this.isTaken(tx, businessId, found.id, email) };
     });
+    if (!(await this.passwordOk(account.user.cognitoSub, currentPassword))) {
+      await this.audit.log(
+        'portal.email_change_failed',
+        { type: 'client_account', id: account.id },
+        { reason: 'CURRENT_PASSWORD' },
+        { businessId },
+      );
+      throw wrongPassword();
+    }
     const owner = { businessId, clientAccountId, attemptUserId: account.user.id };
     const issued = await this.codes.issue(owner, 'EMAIL', email);
     if (!issued.sent) {
@@ -110,12 +165,24 @@ export class EmailChangeService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    await this.notify.send({
-      template: 'client.email-change-code',
-      to: email,
-      businessId,
-      data: { code: issued.code },
-    });
+    // A taken address: the code is never sent, so it can't be used; verify refuses it anyway.
+    await this.notify.send(
+      inUse
+        ? {
+            template: 'client.email-in-use',
+            to: email,
+            businessId,
+            data: {
+              signInLink: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${account.business.slug}/sign-in`,
+            },
+          }
+        : {
+            template: 'client.email-change-code',
+            to: email,
+            businessId,
+            data: { code: issued.code },
+          },
+    );
     await this.audit.log(
       'portal.email_change_requested',
       { type: 'client_account', id: account.id },
@@ -167,6 +234,9 @@ export class EmailChangeService {
           this.logger.warn(
             `Sign-in email change for account ${account.id} not made: the login provider refused (${(e as Error).name})`,
           );
+          // The call can fail after the provider applied the new email (a timeout, a lost
+          // answer): set the old one back, so the login and the database can't disagree.
+          cognitoChanged = true;
           throw new ServiceUnavailableException({
             code: 'EMAIL_CHANGE_FAILED',
             message:
@@ -209,6 +279,9 @@ export class EmailChangeService {
         message: 'We could not change your sign-in email. Nothing was changed. Try again later.',
       });
     }
+    // Every session of this login ends, on every device (this one too): the client signs in
+    // again with the new email. The provider never throws here.
+    await this.identity.signOutUser('CLIENT', account.user.cognitoSub);
     await this.notify
       .send({
         template: 'client.email-changed',
@@ -223,14 +296,23 @@ export class EmailChangeService {
       );
   }
 
-  /** The database refused after Cognito changed: Cognito goes back to the old address. */
+  /**
+   * The change didn't go through after Cognito may have applied it: Cognito goes back to the old
+   * address. Setting the old address again is harmless when Cognito never changed, so this runs
+   * whenever Cognito might have, and is tried twice.
+   */
   private async restoreCognito(accountId: string, sub: string, oldEmail: string) {
-    try {
-      await this.identity.updateContact('CLIENT', sub, { email: oldEmail, emailVerified: true });
-    } catch (e) {
-      this.logger.error(
-        `Account ${accountId}: the login provider kept the new email after the database refused (${(e as Error).name})`,
-      );
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        await this.identity.updateContact('CLIENT', sub, { email: oldEmail, emailVerified: true });
+        return;
+      } catch (e) {
+        if (attempt === 2) {
+          this.logger.error(
+            `Account ${accountId}: the login provider may still have the new email after the change failed (${(e as Error).name})`,
+          );
+        }
+      }
     }
   }
 }

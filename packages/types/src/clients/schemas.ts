@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Email } from '../auth/schemas.js';
+import { Email, PASSWORD_MAX_LENGTH } from '../auth/schemas.js';
 import { Phone } from '../client-auth/schemas.js';
 import {
   ClientAccountType,
@@ -804,7 +804,18 @@ export const MyProfile = z.object({
   dateOfBirthUnavailable: z.boolean(),
   /** The login email; changing it is an account (sign-in) change, not a profile edit. */
   email: z.string(),
+  /**
+   * Client Portal Review 3 R15 (verified channel destinations): the login proved it reads this
+   * email (a code at sign-up or at an email change). Optional for older readers.
+   */
+  emailVerified: z.boolean().optional(),
   phone: z.string().nullable(),
+  /**
+   * R15: the primary login proved `phone` by a text code, and it is a number texts can go to.
+   * Cleared when the number changes. False for a spouse or authorized login, whose texts go to
+   * their own number (not this one). Optional for older readers.
+   */
+  phoneVerified: z.boolean().optional(),
   address: Address,
   preferredContactMethod: ContactMethod.nullable(),
   referralSource: z.string().nullable(),
@@ -836,9 +847,17 @@ export type RequestNameChangeRequest = z.input<typeof RequestNameChangeRequest>;
 
 /**
  * Client Portal Review 3 R15: POST /portal/{firmSlug}/me/profile/email-change: a 6-digit code to
- * the new sign-in email. 409 EMAIL_TAKEN when another login at the firm uses it; 400 SAME_EMAIL.
+ * the new sign-in email, after the current password (400 VALIDATION_FAILED on `currentPassword`
+ * when wrong). The answer is the same whether or not another login uses the email: that address
+ * gets an "already in use" notice instead of a code. 400 SAME_EMAIL.
  */
-export const RequestEmailChangeRequest = z.strictObject({ email: Email });
+export const RequestEmailChangeRequest = z.strictObject({
+  email: Email,
+  currentPassword: z
+    .string()
+    .min(1, 'Enter your current password')
+    .max(PASSWORD_MAX_LENGTH, `Use at most ${PASSWORD_MAX_LENGTH} characters`),
+});
 export type RequestEmailChangeRequest = z.input<typeof RequestEmailChangeRequest>;
 
 /**

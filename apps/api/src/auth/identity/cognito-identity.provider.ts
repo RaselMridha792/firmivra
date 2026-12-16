@@ -399,6 +399,11 @@ export class CognitoIdentityProvider implements IdentityProvider {
     return !!user && !['FORCE_CHANGE_PASSWORD', 'UNCONFIRMED'].includes(user.UserStatus ?? '');
   }
 
+  async signOutUser(pool: IdentityPool, sub: string): Promise<void> {
+    const user = await this.userBySub(this.pool(pool), sub).catch(() => undefined);
+    if (user?.Username) await this.signOutEverywhere(pool, user.Username);
+  }
+
   async disableUser(pool: IdentityPool, sub: string): Promise<void> {
     const p = this.pool(pool);
     const user = await this.userBySub(p, sub);

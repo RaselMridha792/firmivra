@@ -62,7 +62,12 @@ export class MyProfileController {
     @Body(new ZodValidationPipe(RequestEmailChangeRequest))
     body: z.output<typeof RequestEmailChangeRequest>,
   ): Promise<OkResponse> {
-    return this.emails.request(tenant.businessId, accountOf(tenant), body.email);
+    return this.emails.request(
+      tenant.businessId,
+      accountOf(tenant),
+      body.email,
+      body.currentPassword,
+    );
   }
 
   /** R15: the code from the new address; answers the profile with the new email. */

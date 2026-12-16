@@ -56,6 +56,7 @@ import { PortalTabsModule, PortalTabsService } from './portal-tabs.js';
 
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
 const DEACTIVATED = 'client_portal.deactivated';
+const REACTIVATED = 'client_portal.reactivated';
 
 @Injectable()
 export class PortalAccessService {
@@ -149,7 +150,12 @@ export class PortalAccessService {
     });
   }
 
-  /** The logins the latest Deactivate Portal turned off, ACTIVE again (never a declined one). */
+  /**
+   * Every login turned off since the last Reactivate, ACTIVE again (never a declined one): the
+   * firm's Deactivate Portal and a client's own Cancel My Client Portal Account both write a
+   * `client_portal.deactivated` row, so a login the client cancelled before the firm deactivated
+   * comes back too (the lead's Dec 13 review of R15b).
+   */
   async reactivate(
     tenant: TenantContext,
     userId: string,
@@ -158,15 +164,32 @@ export class PortalAccessService {
     const businessId = tenant.businessId;
     return this.inFirm(tenant, async (tx) => {
       await this.client(tx, tenant, userId, clientId, true);
-      const last = await tx.auditLog.findFirst({
-        where: { businessId, action: DEACTIVATED, entityType: 'client', entityId: clientId },
+      const lastOn = await tx.auditLog.findFirst({
+        where: { businessId, action: REACTIVATED, entityType: 'client', entityId: clientId },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { createdAt: true },
+      });
+      const offs = await tx.auditLog.findMany({
+        where: {
+          businessId,
+          action: DEACTIVATED,
+          entityType: 'client',
+          entityId: clientId,
+          ...(lastOn ? { createdAt: { gt: lastOn.createdAt } } : {}),
+        },
         select: { metadata: true },
       });
-      const listed = (last?.metadata as { clientAccountIds?: unknown } | null)?.clientAccountIds;
-      const ids = Array.isArray(listed)
-        ? listed.filter((id): id is string => typeof id === 'string')
-        : [];
+      const ids = [
+        ...new Set(
+          offs.flatMap((row) => {
+            const listed = (row.metadata as { clientAccountIds?: unknown } | null)
+              ?.clientAccountIds;
+            return Array.isArray(listed)
+              ? listed.filter((id): id is string => typeof id === 'string')
+              : [];
+          }),
+        ),
+      ];
       const { count } = ids.length
         ? await tx.clientAccount.updateMany({
             where: { id: { in: ids }, clientId, status: 'DISABLED' },
@@ -181,7 +204,7 @@ export class PortalAccessService {
       }
       await this.audit.logIn(
         tx,
-        'client_portal.reactivated',
+        REACTIVATED,
         { type: 'client', id: clientId },
         { count },
         { businessId },
