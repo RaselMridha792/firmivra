@@ -15,9 +15,24 @@ import {
  * useApiQuery and changes data with useApiMutation, both around an `api.<module>.<fn>()` call.
  */
 
-/** Retry a network failure once. An answer from the API (4xx or 5xx) won't change: don't retry. */
+/**
+ * A moment's failure, not the API's answer: the API's 503 SERVICE_BUSY ("the database is busy,
+ * not broken", with Retry-After), or a gateway's 502, 503 or 504 that carries no API code.
+ */
+export function isMomentary(error: unknown): boolean {
+  if (!(error instanceof ApiRequestError)) return false;
+  if (error.code === 'SERVICE_BUSY') return true;
+  return [502, 503, 504].includes(error.status) && error.code === `HTTP_${error.status}`;
+}
+
+/**
+ * Retry a read once after a network failure or a momentary one (isMomentary). Any other answer
+ * from the API (4xx or 5xx) won't change: don't retry. Services & Pricing live check (Dec 16): a
+ * momentary server error on dev left a Staff member's Services list on "Something went wrong on our
+ * side" until Try again, although the same list loaded at once a moment later.
+ */
 export const shouldRetry = (failureCount: number, error: unknown): boolean =>
-  !(error instanceof ApiRequestError) && failureCount < 1;
+  failureCount < 1 && (!(error instanceof ApiRequestError) || isMomentary(error));
 
 /**
  * Reads data. `key` names the data in the cache, for example ['tax-statuses'] or

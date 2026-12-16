@@ -193,7 +193,11 @@ describe('submit for approval', () => {
     expect(outbox.map((e) => [e.recipientId, e.status])).toEqual(
       approvers.map((a) => [a.id, 'SENT']),
     );
-    expect((await w.repo.events(w.a, id)).map((e) => e.type)).toEqual(['APPROVAL_REQUESTED']);
+    // FS-002: creation is the first history row.
+    expect((await w.repo.events(w.a, id)).map((e) => e.type)).toEqual([
+      'CREATED',
+      'APPROVAL_REQUESTED',
+    ]);
     const audit = w.audit.entries.at(-1)!;
     expect(audit.action).toBe('esign.approval_requested');
     expect(audit.metadata).toEqual({
@@ -267,6 +271,7 @@ describe('deciding', () => {
     expect(notify.sent.map((m) => [m.template, m.to])).toEqual([['esign.request', signer.email]]);
     const types = (await w.repo.events(w.a, id)).map((e) => [e.type, e.actorName]);
     expect(types).toEqual([
+      ['CREATED', 'owner-a'],
       ['APPROVAL_REQUESTED', 'owner-a'],
       ['APPROVED', 'manager-a'],
       ['APPROVED', 'admin-a'],

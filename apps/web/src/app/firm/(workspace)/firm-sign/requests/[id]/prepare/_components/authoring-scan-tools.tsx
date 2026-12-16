@@ -156,6 +156,8 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
   const inputId = useId();
   const previewRef = useRef<HTMLCanvasElement>(null);
   const [source, setSource] = useState<HTMLCanvasElement | null>(null);
+  const [original, setOriginal] = useState<File | null>(null);
+  const [keepOriginal, setKeepOriginal] = useState(false);
   const [turns, setTurns] = useState(0);
   const [tilt, setTilt] = useState(0);
   const [crop, setCrop] = useState<Crop>(NO_CROP);
@@ -195,6 +197,7 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
       c.height = Math.max(1, Math.round(img.naturalHeight * scale));
       c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height);
       undo();
+      setOriginal(file);
       setSource(c);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'That photo could not be read');
@@ -213,9 +216,20 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
       await addPage(r.id, new File([blob], name.replace(/:/g, '-'), { type: 'image/jpeg' }), (p) =>
         setBusy(`Adding the page: ${p}%`),
       );
+      if (keepOriginal && original) {
+        const originalName = `Original ${original.name.replace(/[^\w.-]+/g, ' ')}`;
+        await addPage(r.id, new File([original], originalName, { type: original.type }), (p) =>
+          setBusy(`Adding the original: ${p}%`),
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: requestKey(r.id) });
-      setAdded('Page added. It shows under Documents once its check finishes.');
+      setAdded(
+        keepOriginal && original
+          ? 'Cleaned page and original photo added. They show under Documents once their checks finish.'
+          : 'Page added. It shows under Documents once its check finishes.',
+      );
       setSource(null);
+      setOriginal(null);
       undo();
     } catch (e) {
       setError(errorMessage(e, ERRORS));
@@ -268,6 +282,15 @@ function ScanPage({ r }: { r: EsignRequestDetail }) {
             <Button variant="secondary" onClick={undo} data-testid="scan-undo">
               <Undo2 aria-hidden className="size-4" /> Undo changes
             </Button>
+            <label className="flex min-h-11 items-center gap-2" data-testid="scan-keep-original">
+              <input
+                type="checkbox"
+                checked={keepOriginal}
+                onChange={(e) => setKeepOriginal(e.target.checked)}
+                className="size-5 rounded-sm"
+              />
+              Keep the original photo as a separate page
+            </label>
           </div>
           <label className="flex flex-col gap-1">
             Straighten: {tilt}°

@@ -344,7 +344,13 @@ describe("a lead's secure intake link", () => {
       (m) => m.template === 'intake.submitted-notice' && m.to === notified,
     );
     expect(notices).toHaveLength(1);
-    expect(notices[0]!.data).toMatchObject({ formTitle: 'Tax Planning Intake' });
+    // Intake guide A SH-05.1/SH-06.2: the lead's name only, and a reply goes to the lead.
+    expect(notices[0]!.data).toEqual({
+      formTitle: 'Tax Planning Intake',
+      clientName: 'Lee Lead sign (fake)',
+      link: expect.any(String),
+    });
+    expect(notices[0]!.replyTo).toBe(`lee-sign-${run}@lead.test`);
     // IF-N2: the exact record, behind sign-in.
     expect(String((notices[0]!.data as { link: string }).link)).toMatch(
       new RegExp(`/intake-forms/${id}$`),

@@ -50,6 +50,10 @@ export interface EsignReportRow {
   counts: Partial<Record<EsignRequestStatus, number>>;
   /** Sum of completed_at - sent_at over the COMPLETED ones, in milliseconds. */
   completionMs: number;
+  /** FS-N14: signers not yet SIGNED on these requests (not declined). */
+  pendingSigners: number;
+  /** FS-N14: queued emails whose send attempt failed. */
+  deliveryFailures: number;
 }
 
 /** An in-person signing's lock on a staff member's Firm Sign access in one firm. */

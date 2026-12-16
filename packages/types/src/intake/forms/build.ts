@@ -4,6 +4,7 @@ import {
   type IntakeField,
   type IntakeGridField,
   type IntakeGroupField,
+  type IntakeLink,
   type IntakeOption,
   type IntakeScalarField,
   type IntakeSection,
@@ -46,6 +47,10 @@ export const has = (field: string, values: string[]): IntakeCondition => ({
 /** `{ CODE: 'Label' }` to options, in order. */
 export const opts = (labels: Readonly<Record<string, string>>): IntakeOption[] =>
   Object.entries(labels).map(([value, label]) => ({ value, label }));
+
+/** The same options with these codes flagged for the preparer's review (`flaggedAnswers`). */
+export const flagging = (options: IntakeOption[], codes: readonly string[]): IntakeOption[] =>
+  options.map((o) => (codes.includes(o.value) ? { ...o, flag: true } : o));
 
 // ---------- Fields ----------
 type Text = Common & { maxLength?: number };
@@ -180,7 +185,14 @@ export const f = {
     key: string,
     label: string,
     fields: IntakeScalarField[],
-    o: Common & { itemLabel: string; addLabel: string; minItems?: number; maxItems?: number },
+    o: Common & {
+      itemLabel: string;
+      addLabel: string;
+      addPrompt?: string;
+      uniqueBy?: string[];
+      minItems?: number;
+      maxItems?: number;
+    },
   ): IntakeGroupField => ({
     ...base(key, label, o),
     type: 'group',
@@ -189,6 +201,8 @@ export const f = {
     maxItems: o.maxItems ?? 20,
     itemLabel: o.itemLabel,
     addLabel: o.addLabel,
+    ...(o.addPrompt === undefined ? {} : { addPrompt: o.addPrompt }),
+    ...(o.uniqueBy === undefined ? {} : { uniqueBy: o.uniqueBy }),
   }),
   upload: (
     key: string,
@@ -201,7 +215,17 @@ export const f = {
     ...(o.examples === undefined ? {} : { examples: o.examples }),
     maxFiles: o.maxFiles ?? INTAKE_LIMITS.maxFilesPerSlot,
   }),
-  info: (key: string, label: string, text: string, o: { showIf?: IntakeCondition } = {}) =>
+  info: (
+    key: string,
+    label: string,
+    text: string,
+    o: {
+      showIf?: IntakeCondition;
+      collapsed?: boolean;
+      points?: string[];
+      links?: IntakeLink[];
+    } = {},
+  ) =>
     ({
       key,
       type: 'info',
@@ -209,6 +233,9 @@ export const f = {
       text,
       required: false,
       ...(o.showIf === undefined ? {} : { showIf: o.showIf }),
+      ...(o.collapsed ? { collapsed: true } : {}),
+      ...(o.points === undefined ? {} : { points: o.points }),
+      ...(o.links === undefined ? {} : { links: o.links }),
     }) satisfies IntakeField,
 };
 

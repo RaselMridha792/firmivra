@@ -20,10 +20,13 @@ export interface Preset {
   serviceId: string;
   requestId: string;
   /**
-   * Client Portal Review 3 R07: Replace file on a request the firm hasn't reviewed yet (SUBMITTED).
-   * Upload targets list only open requests, so the form names this one from the request itself.
+   * Client Portal Review 3 R07: the request the file answers, named in the form from the request
+   * itself. Upload targets list only some requests (open ones), so a dropdown could fall back to
+   * "No request" (the lead's Dec 13 review); a request's own Upload never asks again.
    */
-  replacing?: { title: string; serviceTitle: string; taxYear: number | null };
+  request: { title: string; serviceTitle: string; taxYear: number | null };
+  /** R07: Replace file on a request the firm hasn't reviewed yet (SUBMITTED). */
+  replacing?: boolean;
 }
 
 const ACCEPT = Object.entries(UPLOAD_LIMITS.types)
@@ -57,10 +60,8 @@ export function UploadDialog({
   const [kind, setKind] = useState<Kind | null>(null);
   const kindOf = (t: UploadTargets): Kind | null => {
     if (!preset) return kind;
-    // A replacement skips the reason: its one service comes from the request (replacementTarget).
-    if (preset.replacing) return 'tax';
-    if (t.tax.some((s) => s.serviceId === preset.serviceId)) return 'tax';
-    return t.business.some((s) => s.serviceId === preset.serviceId) ? 'business' : null;
+    // A request's Upload skips the reason: its one service comes from the request (requestTarget).
+    return t.tax.some((s) => s.serviceId === preset.serviceId) ? 'tax' : 'business';
   };
   const close = () => {
     setKind(null);
@@ -80,7 +81,7 @@ export function UploadDialog({
                 <UploadForm
                   key={`${chosen}-${preset?.requestId ?? ''}`}
                   slug={slug}
-                  targets={preset?.replacing ? replacementTarget(t, preset) : t[chosen]}
+                  targets={preset ? requestTarget(t, preset) : t[chosen]}
                   maxBytes={documentMaxBytes(t.maxFileSizeMb)}
                   preset={preset}
                   portalTabId={portalTabId}
@@ -101,14 +102,14 @@ export function UploadDialog({
   );
 }
 
-/** The one service a replacement goes to: as listed when it is, else named from the request. */
-function replacementTarget(t: UploadTargets, preset: Preset): UploadTargets[Kind] {
+/** The one service a request's file goes to: as listed when it is, else named from the request. */
+function requestTarget(t: UploadTargets, preset: Preset): UploadTargets[Kind] {
   const listed = [...t.tax, ...t.business].find((s) => s.serviceId === preset.serviceId);
   return [
     {
       serviceId: preset.serviceId,
-      title: listed?.title ?? preset.replacing?.serviceTitle ?? '',
-      taxYear: listed?.taxYear ?? preset.replacing?.taxYear ?? null,
+      title: listed?.title ?? preset.request.serviceTitle,
+      taxYear: listed?.taxYear ?? preset.request.taxYear,
       openRequests: [],
     },
   ];
@@ -271,15 +272,22 @@ function UploadForm({
   return (
     <form noValidate onSubmit={submit} className="grid gap-4" data-testid="upload-form">
       <fieldset className="contents" disabled={upload.isPending}>
-        {preset?.replacing ? (
-          <p className="text-sm text-text" data-testid="upload-replacing">
-            <span className="font-medium">Replacing your file for: </span>
+        {preset ? (
+          <p
+            className="text-sm text-text"
+            data-testid={preset.replacing ? 'upload-replacing' : 'upload-for-request'}
+          >
+            <span className="font-medium">
+              {preset.replacing ? 'Replacing your file for: ' : 'For your document request: '}
+            </span>
             <span className="wrap-anywhere">
-              {preset.replacing.title} ({preset.replacing.serviceTitle})
+              {preset.request.title} ({preset.request.serviceTitle})
             </span>
-            <span className="block text-xs text-muted">
-              Your earlier file is kept. Your firm reviews the new one.
-            </span>
+            {preset.replacing ? (
+              <span className="block text-xs text-muted">
+                Your earlier file is kept. Your firm reviews the new one.
+              </span>
+            ) : null}
           </p>
         ) : (
           <>

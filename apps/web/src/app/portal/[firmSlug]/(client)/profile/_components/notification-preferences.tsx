@@ -22,7 +22,14 @@ import { usePortal } from '../../../layout';
  * the firm turns them back on. The SMS switch only stores the choice until SMS sending is on.
  * Account notices are always sent.
  */
-export function NotificationPreferencesCard({ slug }: { slug: string }) {
+export function NotificationPreferencesCard({
+  slug,
+  textNumber = null,
+}: {
+  slug: string;
+  /** R15: the masked number the primary login's texts go to; null names "your profile". */
+  textNumber?: string | null;
+}) {
   const { business } = usePortal();
   const prefs = useApiQuery(['my-notification-preferences', slug], () =>
     api.myNotifications(slug).preferences(),
@@ -82,9 +89,9 @@ export function NotificationPreferencesCard({ slug }: { slug: string }) {
               </p>
               {p.channels.includes('SMS') ? (
                 <p data-testid="sms-consent" className="text-xs text-muted">
-                  By checking Text, you agree to receive notification texts from {business.name} at
-                  the phone number on your profile. Message and data rates may apply. Reply STOP to
-                  stop.
+                  By checking Text, you agree to receive notification texts from {business.name} at{' '}
+                  {textNumber ?? 'the phone number on your profile'}. Message and data rates may
+                  apply. Reply STOP to stop.
                 </p>
               ) : null}
               {p.smsStopped ? (

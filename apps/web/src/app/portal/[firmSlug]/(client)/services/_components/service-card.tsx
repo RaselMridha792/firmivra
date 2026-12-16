@@ -193,7 +193,7 @@ export function ServiceCard({
           View Details
         </Button>
         <Link
-          href={'/' + slug + '/documents'}
+          href={'/' + slug + '/documents?upload=1'}
           className="inline-flex min-h-10 min-w-36 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-action bg-surface px-4 py-2 text-center text-sm font-semibold text-action hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         >
           <FileText aria-hidden className="size-4" />

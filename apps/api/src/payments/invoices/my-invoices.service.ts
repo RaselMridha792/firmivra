@@ -16,7 +16,7 @@ import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
 import {
   INVOICE_LOGO_READER,
   type InvoiceLogoReader,
-  pdfLogoKey,
+  pdfLogoKeys,
   readPdfLogo,
 } from './invoice-logo.js';
 import { invoicePdfLink } from './invoice-pdf-link.js';
@@ -170,7 +170,7 @@ export class MyInvoicesService {
    * invoices only (404 otherwise: a draft, a scheduled one not yet sent, another client's).
    */
   async pdf(businessId: string, clientAccountId: string, id: string): Promise<InvoicePdfLink> {
-    const { invoice, firm, logoKey } = await this.inFirm(businessId, async (tx) => {
+    const { invoice, firm, logoKeys } = await this.inFirm(businessId, async (tx) => {
       const { row } = await this.mine(tx, businessId, clientAccountId, id);
       const business = await tx.business.findUniqueOrThrow({
         where: { id: businessId },
@@ -180,7 +180,7 @@ export class MyInvoicesService {
       return {
         invoice: await invoiceOf(tx, businessId, row, today),
         firm: business.name,
-        logoKey: await pdfLogoKey(tx, businessId),
+        logoKeys: await pdfLogoKeys(tx, businessId),
       };
     });
     const link = await invoicePdfLink(
@@ -188,7 +188,7 @@ export class MyInvoicesService {
       businessId,
       invoice,
       firm,
-      await readPdfLogo(this.readLogo, businessId, logoKey, this.logger),
+      await readPdfLogo(this.readLogo, businessId, logoKeys, this.logger),
     );
     await this.audit.log('my_invoice.pdf_exported', { type: 'invoice', id });
     return link;

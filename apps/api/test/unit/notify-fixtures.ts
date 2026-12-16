@@ -59,6 +59,7 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
   'client.signup-declined': { name: 'Robin Example' },
   'client.email-change-code': { code: '482913' },
   'client.email-changed': { maskedEmail: 'r***@example.test' },
+  'client.email-in-use': { signInLink: 'https://portal.example.test/fake/sign-in' },
   'firm-application.received': {},
   'firm-application.info-requested': {
     name: 'Jordan Sample',

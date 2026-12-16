@@ -96,7 +96,14 @@ export function usePagedRows<T>(rows: T[], columns: Column<T>[], pageSize = 10, 
  * Back that landed on another page doesn't count for a list opened later.
  */
 let backAt = 0;
-if (typeof window !== 'undefined') window.addEventListener('popstate', () => (backAt = Date.now()));
+/** The page that Back or Forward landed on: only that page's list scrolls back (the lead's review). */
+let backTo = '';
+if (typeof window !== 'undefined') {
+  window.addEventListener('popstate', () => {
+    backAt = Date.now();
+    backTo = window.location.pathname;
+  });
+}
 
 /**
  * Client Portal Review 3 R02: Back brings a list back to where the client had scrolled. The
@@ -119,9 +126,9 @@ export function useScrollRestore(ready: boolean) {
     };
   }, [key]);
   useEffect(() => {
-    if (!ready || Date.now() - backAt > 5000) return;
+    if (!ready || Date.now() - backAt > 5000 || backTo !== pathname) return;
     backAt = 0;
     const saved = Number(sessionStorage.getItem(key));
     if (saved > 0) window.scrollTo({ top: saved });
-  }, [ready, key]);
+  }, [ready, key, pathname]);
 }

@@ -50,6 +50,8 @@ export function splitRelated(choice: string): { kind: RelatedKind; id: string } 
 }
 
 interface Related {
+  /** Tasks Review 3 R02: the client, whose Services tab opens an engagement with no workspace. */
+  client?: { id: string } | null;
   engagement: {
     id: string;
     title: string;
@@ -71,8 +73,28 @@ export function relatedChoice(t: Related): string {
 }
 
 /**
+ * Tasks Review 3 R02: where an engagement with no workspace of its own opens (a tax or another
+ * service): the client's Services tab at that service. `recordHref` turns it into the service's
+ * own record (a tax return, a tax plan) when the client's services name one the member may open.
+ */
+export const servicesTabHref = (clientId: string, engagementId: string): string =>
+  `/clients/${clientId}/services?engagement=${encodeURIComponent(engagementId)}`;
+
+/** The engagement a `servicesTabHref` names, or null for any other href. */
+export function servicesTabTarget(href: string): { clientId: string; engagementId: string } | null {
+  const m = /^\/clients\/([^/?]+)\/services\?engagement=([^&]+)$/.exec(href);
+  return m ? { clientId: m[1]!, engagementId: decodeURIComponent(m[2]!) } : null;
+}
+
+/** F03 (R56): the page of the exact tax return a task was made on. */
+export const taxReturnPath = (taxReturnId: string): string => `/tax-returns/${taxReturnId}`;
+
+/**
  * Each Related To a task has, the records first with the page that opens them (an engagement's
- * workspace, the plan, the deadline), then the custom note, labelled as one and never a link.
+ * workspace, else R02 the client's service; the plan, the deadline), then the custom note,
+ * labelled as one and never a link. A task on a tax return opens that exact return from its
+ * engagement too: the engagement's own record is its newest return (a later year, another
+ * quarter), never the one the task is about.
  */
 export function relatedLinks(
   t: Related,
@@ -82,7 +104,10 @@ export function relatedLinks(
     out.push({
       key: 'engagement',
       label: t.engagement.title,
-      href: workspacePath(t.engagement.workspace),
+      href:
+        workspacePath(t.engagement.workspace) ??
+        (t.taxReturn ? taxReturnPath(t.taxReturn.id) : null) ??
+        (t.client ? servicesTabHref(t.client.id, t.engagement.id) : null),
       custom: false,
     });
   // F03 (R56): the exact tax return, opening that return.
@@ -90,7 +115,7 @@ export function relatedLinks(
     out.push({
       key: 'taxReturn',
       label: t.taxReturn.name,
-      href: `/tax-returns/${t.taxReturn.id}`,
+      href: taxReturnPath(t.taxReturn.id),
       custom: false,
     });
   if (t.taxPlan)

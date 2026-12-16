@@ -35,10 +35,11 @@ import {
   WarningCircle,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
 import { HtmlFrame } from '../../templates/_components/html-preview';
 import { CommsHelp } from './communications-help';
@@ -87,6 +88,7 @@ const RECIPIENT_TONE: Record<string, 'success' | 'info' | 'danger' | 'warning' |
 
 /** /communications/[id]: Communication Details & Results. */
 export function ResultsScreen({ id }: { id: string }) {
+  const cameFrom = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
   const router = useRouter();
   const [tab, setTab] = useState<TabId>('Overview');
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
@@ -100,9 +102,11 @@ export function ResultsScreen({ id }: { id: string }) {
   if (results.isError)
     return (
       <div className="flex flex-col gap-3" data-testid="results-error">
-        <Link href="/communications" className="text-sm font-medium text-link">
-          ← Back to Communications
-        </Link>
+        {cameFrom ? null : (
+          <Link href="/communications" className="text-sm font-medium text-link">
+            ← Back to Communications
+          </Link>
+        )}
         <p role="alert" className={quiet}>
           These results are not available. The communication may have been removed, or we could not
           load it.
@@ -130,11 +134,15 @@ export function ResultsScreen({ id }: { id: string }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="results-page">
-      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
-        <Link href="/communications" className="text-link">
-          ← Sent History
-        </Link>
-      </nav>
+      {/* Communications Review 3 R07: opened from a list, the page's Back (above) returns to
+          that exact list; opened directly, this goes to Sent History, not the Overview. */}
+      {cameFrom ? null : (
+        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
+          <Link href="/communications?tab=sent" className="text-link">
+            ← Sent History
+          </Link>
+        </nav>
+      )}
       {/* Leads row 14: Firmivra Mail on a test site sends only to the firm's own team. */}
       {r.note ? (
         <p
@@ -393,8 +401,19 @@ export function ResultsScreen({ id }: { id: string }) {
                     }
                   >
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-4" /> Resend to{' '}
-                    {m.failed.count} Failed Recipients
+                    {r.resendableCount} Failed{' '}
+                    {r.resendableCount === 1 ? 'Recipient' : 'Recipients'}
                   </button>
+                ) : null}
+                {r.hardBouncedCount > 0 ? (
+                  // Communications Review 3 R09: a permanent bounce is not retried.
+                  <p className="mt-3 text-sm text-muted" data-testid="hard-bounce-note">
+                    {r.hardBouncedCount === 1
+                      ? '1 address bounced for good and is left out of Resend.'
+                      : `${r.hardBouncedCount} addresses bounced for good and are left out of Resend.`}{' '}
+                    Fix the address on the client&apos;s or lead&apos;s profile first; the next
+                    message then goes to the new address.
+                  </p>
                 ) : null}
               </section>
             </>

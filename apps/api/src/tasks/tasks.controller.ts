@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   Param,
@@ -41,6 +42,7 @@ import {
 } from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { TasksService } from '../workspaces/tasks.service.js';
 import { actorOf } from '../workspaces/common.js';
 import { TasksQuery } from '../workspaces/input.js';
@@ -83,7 +85,21 @@ export class TasksController {
     private readonly bulk: TaskBulkService,
     private readonly templates: TaskTemplatesService,
     private readonly series: TaskSeriesService,
+    private readonly grants: PermissionGrantsService,
   ) {}
+
+  /**
+   * Tasks Review 3 R01: Show to Client that shares a staff-only file needs what Firm Documents'
+   * own visibility switch needs (DOCUMENTS EDIT), in the role guard's order: an Owner always; then
+   * the member's own change, their custom role's grid, their role's grid.
+   */
+  private async mayShareDocuments(tenant: TenantContext, userId: string): Promise<boolean> {
+    if (tenant.kind !== 'staff') return false;
+    if (tenant.role === 'OWNER') return true;
+    const own = await this.grants.memberCell(tenant.businessId, userId, 'DOCUMENTS', 'EDIT');
+    if (own !== undefined) return own;
+    return this.grants.canTenant(tenant, 'DOCUMENTS', 'EDIT');
+  }
 
   // Static routes first: ':id' would take "summary" for an id.
 
@@ -325,7 +341,7 @@ export class TasksController {
   }
 
   @Patch(':id/attachments/:attachmentId')
-  updateAttachment(
+  async updateAttachment(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
@@ -333,6 +349,12 @@ export class TasksController {
     @Body(new ZodValidationPipe(UpdateTaskAttachmentRequest))
     body: z.output<typeof UpdateTaskAttachmentRequest>,
   ): Promise<TaskAttachment> {
+    if (body.shareDocument && !(await this.mayShareDocuments(tenant, auth.userId))) {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Sharing files with the client is not permitted for your role',
+      });
+    }
     return this.writer.updateAttachment(
       tenant.businessId,
       actorOf(auth, tenant),

@@ -44,7 +44,10 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     taxYear: 2026,
     quarters: ['Q1'],
     firstTimeQuarterly: true,
-    paidEstimated: false,
+    // Intake guide A QT-01.2 and QT-02.1: the service and the agencies on Step 1.
+    serviceScope: ['PREPARATION'],
+    jurisdictions: ['FEDERAL'],
+    estimatedPaidTo: ['NONE'],
     filedBefore: false,
     expectedIncome: 5_000_000,
     expectsChanges: false,
@@ -52,10 +55,9 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     recordsOrganized: 'SOMEWHAT',
     multipleLocations: false,
     multipleStates: false,
-    taxYearStart: '2026-01-01',
-    taxYearEnd: '2026-12-31',
     calendarYear: 'CALENDAR',
     multipleStreams: false,
+    lastYearKnown: 'KNOWN',
     lastYearIncome: 0,
     lastYearLiability: 0,
     filedLastYear: false,
@@ -264,10 +266,21 @@ describe('the follow-up questions show only for the answer they follow', () => {
 
   it('Quarterly Tax: one row of state payments per state, a state required', () => {
     const row = { id: 'r1', q1Amount: 50_000, q1Date: '2026-04-15' };
-    const missing = submit(QUARTERLY_TAX_FORM, { ...minimal.QUARTERLY_TAX, statePayments: [row] });
-    expect(issuePaths(missing)).toEqual(['statePayments.0.state']);
-    const ok = submit(QUARTERLY_TAX_FORM, {
+    // Intake guide A QT-02.2: the state payments show once a state payment was made.
+    const paidState = {
       ...minimal.QUARTERLY_TAX,
+      jurisdictions: ['STATE'],
+      jurisdictionStates: ['GA'],
+      estimatedPaidTo: ['STATE'],
+    };
+    const missing = submit(QUARTERLY_TAX_FORM, { ...paidState, statePayments: [row] });
+    expect(issuePaths(missing)).toEqual(['statePayments.0.state']);
+    expect(issuePaths(submit(QUARTERLY_TAX_FORM, paidState))).toEqual(['statePayments']);
+    expect(
+      submit(QUARTERLY_TAX_FORM, { ...minimal.QUARTERLY_TAX, statePayments: [row] }).answers,
+    ).not.toHaveProperty('statePayments');
+    const ok = submit(QUARTERLY_TAX_FORM, {
+      ...paidState,
       statePayments: [{ ...row, state: 'GA' }],
     });
     expect(ok.issues).toEqual([]);

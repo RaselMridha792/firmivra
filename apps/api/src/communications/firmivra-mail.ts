@@ -108,8 +108,9 @@ export class FirmivraMailProvider implements CommunicationProvider {
       this.logger.log(`campaign email for firm ${message.businessId} (EMAIL_MODE=log, not sent)`);
       return { messageId };
     }
+    let accepted: string | void;
     try {
-      await this.mail.transport.send({
+      accepted = await this.mail.transport.send({
         // The firm's name on the platform's own address.
         from: { name: message.fromName, address: this.mail.from.address },
         to: message.to,
@@ -118,10 +119,16 @@ export class FirmivraMailProvider implements CommunicationProvider {
         html: message.body,
         text: textOf(message.body),
       });
-    } catch {
+    } catch (error) {
+      // Communications Review 3 R01: the provider's refusal is logged by its kind only (never the
+      // address or the content), so a failed send can be traced.
+      this.logger.warn(
+        `campaign email for firm ${message.businessId} refused by the provider (${(error as Error).name})`,
+      );
       throw new DeliveryError('provider_error', true);
     }
-    return { messageId };
+    // The provider's own id when it gives one (SES's MessageId): its acceptance, traceable there.
+    return { messageId: accepted ? accepted : messageId };
   }
 
   /** The firm's own team (an ACTIVE member's login, exactly), or a listed test address. */

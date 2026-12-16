@@ -34,6 +34,11 @@ export function myAnnouncementsMock(): MyAnnouncementsClient {
     // As the API (C26): only one of the client's live announcements can be opened.
     opened: async (id: string) => {
       if (!LIVE.includes(id)) throw new ApiRequestError(404, 'NOT_FOUND', 'Not found');
+      // Communications Review 3 R02: each view the portal records, in order, for the browser check.
+      if (typeof window !== 'undefined') {
+        const w = window as unknown as { __fvAnnouncementViews?: string[] };
+        w.__fvAnnouncementViews = [...(w.__fvAnnouncementViews ?? []), id];
+      }
       return { ok: true as const };
     },
   };

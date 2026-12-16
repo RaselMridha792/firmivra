@@ -28,13 +28,19 @@ export function pdfLogo(bytes: Uint8Array | null | undefined): PdfLogo | null {
   return type === 'image/png' || type === 'image/jpeg' ? { type, bytes } : null;
 }
 
-/** R10: the logo for a white page: the firm's light-background logo, else its main one. */
-export async function pdfLogoKey(tx: TxClient, businessId: string): Promise<string | null> {
+/**
+ * R10: the logos to try on a white page, in order: the firm's light-background logo, then its
+ * main one. The PDF draws the first it can (PNG or JPEG), so a WebP light logo never hides a PNG
+ * main logo (the lead's Dec 13 review).
+ */
+export async function pdfLogoKeys(tx: TxClient, businessId: string): Promise<string[]> {
   const settings = await tx.businessSettings.findUnique({
     where: { businessId },
     select: { logoKey: true, logoLightKey: true },
   });
-  return settings?.logoLightKey ?? settings?.logoKey ?? null;
+  return [...new Set([settings?.logoLightKey, settings?.logoKey])].filter(
+    (k): k is string => typeof k === 'string' && k.length > 0,
+  );
 }
 
 /**
@@ -45,17 +51,20 @@ export async function pdfLogoKey(tx: TxClient, businessId: string): Promise<stri
 export async function readPdfLogo(
   read: InvoiceLogoReader,
   businessId: string,
-  key: string | null,
+  keys: readonly string[],
   logger: Logger,
 ): Promise<PdfLogo | null> {
-  if (!key || !key.startsWith(`tenant/${businessId}/`)) return null;
-  try {
-    return pdfLogo(await read(key));
-  } catch (error) {
-    const name = error instanceof Error ? error.name : 'unknown';
-    logger.warn(`Invoice PDF: logo not read for business ${businessId}: ${name}`);
-    return null;
+  for (const key of keys) {
+    if (!key.startsWith(`tenant/${businessId}/`)) continue;
+    try {
+      const logo = pdfLogo(await read(key));
+      if (logo) return logo;
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'unknown';
+      logger.warn(`Invoice PDF: logo not read for business ${businessId}: ${name}`);
+    }
   }
+  return null;
 }
 
 /** For InvoicesModule: the documents bucket, as LogoService reads it. */

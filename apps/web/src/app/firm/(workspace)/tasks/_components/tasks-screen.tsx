@@ -304,17 +304,10 @@ export function TasksScreen({
         </div>
       )}
       <header className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-4">
-          <span className="flex size-20 shrink-0 items-center justify-center rounded-xl bg-navigation text-on-action">
-            <CheckSquare aria-hidden weight="fill" className="size-10" />
-          </span>
-          <div className="min-w-0">
-            <h1 className="font-display text-4xl font-bold text-heading">Tasks</h1>
-            <p className="text-base text-muted">
-              Stay organized. Get things done. Deliver exceptional service.
-            </p>
-          </div>
-        </div>
+        {/* Tasks Review 3 R07: the plain title of the other pages, with no tile or slogan. */}
+        <h1 data-testid="page-title" className="font-display text-3xl font-bold text-heading">
+          Tasks
+        </h1>
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"

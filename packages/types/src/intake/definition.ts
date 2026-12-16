@@ -94,6 +94,11 @@ export const IntakeOption = z.object({
   details: z.array(OptionText).max(INTAKE_LIMITS.maxBullets).optional(),
   /** A tag on a card, e.g. "Most Popular". */
   badge: OptionText.optional(),
+  /**
+   * Intake guide A (AT-02.3, AT-03.5): this answer goes to the preparer's review list (`flaggedAnswers`):
+   * the client is never blocked or told it is wrong.
+   */
+  flag: z.boolean().optional(),
 });
 export type IntakeOption = z.infer<typeof IntakeOption>;
 
@@ -265,6 +270,13 @@ export const IntakeGroupField = field('group', {
   itemLabel: Label,
   /** "Add Another Dependent". */
   addLabel: Label,
+  /** A question above the add button (AT-04.1: "Do you have any other dependents to report..."). */
+  addPrompt: Label.optional(),
+  /**
+   * Fields of a row that together name one person or thing: on submit two rows with the same
+   * answers to all of them are one record entered twice (AT-04.1).
+   */
+  uniqueBy: z.array(IntakeKey).min(1).max(5).optional(),
 });
 export type IntakeGroupField = z.infer<typeof IntakeGroupField>;
 
@@ -287,6 +299,22 @@ export const IntakeUploadField = field('upload', {
 });
 export type IntakeUploadField = z.infer<typeof IntakeUploadField>;
 
+/** A link of an info text: https only, `{taxYear}` filled in as the form is shown. */
+export const IntakeLink = z.object({
+  label: OptionText,
+  href: z
+    .string()
+    .max(500)
+    .regex(/^https:\/\/[^\s"<>]+$/, 'Not an https link'),
+  /**
+   * Intake guide A AT-06.1: a link for one tax year's edition (an IRS PDF for {taxYear}), shown
+   * only for a year before the current one; the IRS posts a year's edition only once it is out,
+   * so the current year links to the current edition instead.
+   */
+  pastYearOnly: z.boolean().optional(),
+});
+export type IntakeLink = z.infer<typeof IntakeLink>;
+
 /** Text to read, with no answer ("For your security, please do not enter passwords"). */
 export const IntakeInfoField = z.object({
   key: IntakeKey,
@@ -295,6 +323,12 @@ export const IntakeInfoField = z.object({
   text: Help,
   required: z.literal(false),
   showIf: IntakeCondition.optional(),
+  /** Closed until opened, with the label as its button (AT-05.1 "Who qualifies as a dependent?"). */
+  collapsed: z.boolean().optional(),
+  /** Bullet points under the text. */
+  points: z.array(OptionText).max(INTAKE_LIMITS.maxBullets).optional(),
+  /** Links under the text, opened in a new tab: https only; `{taxYear}` is filled in (AT-06.1). */
+  links: z.array(IntakeLink).max(5).optional(),
 });
 export type IntakeInfoField = z.infer<typeof IntakeInfoField>;
 
@@ -416,9 +450,15 @@ function checkField(
       if (sub.key === 'id' || inRow.has(sub.key)) {
         problem(ctx, subPath, `"${f.key}" has a repeated or reserved field key "${sub.key}"`);
       }
-      checkField(ctx, subPath, sub, inRow);
+      // A row field's condition reads an earlier field of its row or, failing that, an earlier
+      // field of the form (the row's own field wins on a shared key, as intakeRowConditionHolds).
+      checkField(ctx, subPath, sub, new Map([...earlier, ...inRow]));
       inRow.set(sub.key, sub);
     });
+    for (const key of f.uniqueBy ?? []) {
+      if (!inRow.has(key))
+        problem(ctx, path, `"${f.key}" uniqueBy names a field it does not have: "${key}"`);
+    }
   }
 }
 

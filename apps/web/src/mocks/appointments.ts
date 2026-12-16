@@ -72,7 +72,8 @@ const DAY = 24 * 60 * MINUTE;
  * then.
  */
 function onlyDayCutoff(hours: number | undefined): void {
-  if (hours !== undefined && hours !== 24) throw errors.cutoffNotSupported();
+  // Client Portal Review 3 R17: as the API, the start (0) only, until a per-type cutoff exists.
+  if (hours !== undefined && hours !== 0) throw errors.cutoffNotSupported();
 }
 
 /** The signed-in member in mock mode (mocks/me.ts) and Sam Staff (mocks/clients.ts). */
@@ -174,7 +175,7 @@ function seed(): Store {
       durationMinutes: 30,
       locationKind: 'VIDEO',
       clientBookable: true,
-      cancelCutoffHours: 24,
+      cancelCutoffHours: 0,
       sortOrder: n - 1,
       archivedAt: null,
       ...fields,
@@ -187,9 +188,8 @@ function seed(): Store {
       name: 'Bookkeeping review',
       durationMinutes: 60,
       locationKind: 'IN_PERSON',
-      cancelCutoffHours: 48,
     }),
-    type(3, { name: 'Internal planning', clientBookable: false, cancelCutoffHours: 0 }),
+    type(3, { name: 'Internal planning', clientBookable: false }),
     type(4, { name: 'Old intake call', archivedAt: at }),
   ];
   const hours = new Map<string, WorkingHoursRange[]>([

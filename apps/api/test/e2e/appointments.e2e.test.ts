@@ -359,12 +359,12 @@ afterAll(async () => {
 });
 
 describe('appointment types', () => {
-  it('Owner and Admin create (defaults: video, not bookable, 24 h); Staff read but cannot change', async () => {
+  it('Owner and Admin create (defaults: video, not bookable, until the start); Staff read but cannot change', async () => {
     expect(consult).toMatchObject({
       durationMinutes: 30,
       locationKind: 'VIDEO',
       clientBookable: false,
-      cancelCutoffHours: 24,
+      cancelCutoffHours: 0,
       archivedAt: null,
     });
     const byAdmin = await createType(
@@ -417,14 +417,14 @@ describe('appointment types', () => {
     expect(other.name).toBe(consult.name);
   });
 
-  it('updates only what is sent; a cutoff other than 24 hours is refused for now; bad input is 400', async () => {
+  it('updates only what is sent; a cutoff other than the start is refused for now (R17); bad input is 400', async () => {
     const t = await createType({ name: `Editable ${run}`, durationMinutes: 30 });
     const updated = exact(
       AppointmentType,
       await call('patch', `/appointment-types/${t.id}`, people.adminA, {
         durationMinutes: 90,
         clientBookable: true,
-        cancelCutoffHours: 24,
+        cancelCutoffHours: 0,
       }),
     );
     expect(updated).toMatchObject({ name: t.name, durationMinutes: 90, clientBookable: true });
@@ -437,14 +437,15 @@ describe('appointment types', () => {
         }),
       ).name,
     ).toBe(t.name.toUpperCase());
-    // Until R0 adds appointment_types.cancel_cutoff_hours, every type has the 24-hour window.
+    // Until R0 adds appointment_types.cancel_cutoff_hours, every type changes until the start
+    // (Client Portal Review 3 R17), on the firm's side as on the portal.
     for (const [method, path, body] of [
       [
         'post',
         '/appointment-types',
         { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 48 },
       ],
-      ['patch', `/appointment-types/${t.id}`, { cancelCutoffHours: 0 }],
+      ['patch', `/appointment-types/${t.id}`, { cancelCutoffHours: 24 }],
     ] as const) {
       expectError(await call(method, path, people.ownerA, body), 409, 'CUTOFF_NOT_SUPPORTED');
     }
@@ -509,7 +510,7 @@ describe('appointment type audit (#102 review)', () => {
       AppointmentType,
       await call('patch', `/appointment-types/${t.id}`, people.ownerA, {
         durationMinutes: 30,
-        cancelCutoffHours: 24,
+        cancelCutoffHours: 0,
       }),
     );
     exact(

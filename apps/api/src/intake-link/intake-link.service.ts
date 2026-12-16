@@ -474,8 +474,10 @@ export class IntakeLinkService {
       notify: this.notify,
       env: this.env,
       logger: this.logger,
+      audit: this.audit,
     };
-    await sendSubmittedNotice(deps, businessId, id);
+    // Intake guide A SH-06.2: the office's Reply-To is the lead who submitted.
+    await sendSubmittedNotice(deps, businessId, id, before.lead?.email ?? null);
     // Send confirmation email to client: to the lead who sent it, when the firm has it on.
     await sendClientConfirmation(deps, businessId, id, before.lead?.email ?? null);
     // Intake Review 2 23-c to 23-f: the firm's Automation Rules (the lead becomes a client, a

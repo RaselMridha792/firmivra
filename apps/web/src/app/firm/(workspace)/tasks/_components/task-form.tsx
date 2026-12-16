@@ -1342,10 +1342,17 @@ function Form({
           </Section>
         </aside>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Tasks Review 3 R08: Save Task / Save Changes is the one primary button, last; Save as Draft
+          and Save as Template sit together, set apart, as the secondary ways to save (the firm's
+          outline style), each as before; Cancel stands apart on the other side. */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-3"
+        data-testid="task-form-actions"
+      >
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="secondary"
+            data-testid="task-cancel"
             onClick={() =>
               guard.leave(
                 task
@@ -1358,19 +1365,6 @@ function Form({
           >
             Cancel
           </Button>
-          <Button variant="outline" onClick={() => setTpl(true)}>
-            <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save as Template
-          </Button>
-          {editing ? null : (
-            <Button
-              variant="outline"
-              disabled={saveDraft.isPending || save.isPending || !!loadNote}
-              onClick={keepDraft}
-              data-testid="task-save-draft"
-            >
-              Save as Draft
-            </Button>
-          )}
           {draft ? (
             <Button
               variant="danger"
@@ -1382,13 +1376,26 @@ function Form({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button
-            disabled={save.isPending || !!loadNote}
-            onClick={() => submit(false)}
-            data-testid="task-save"
+          <div
+            role="group"
+            aria-label="Other ways to save"
+            data-testid="task-secondary-saves"
+            className="flex flex-wrap items-center gap-2 sm:border-r sm:border-divider sm:pr-3"
           >
-            {editing ? 'Save Changes' : 'Save Task'}
-          </Button>
+            {editing ? null : (
+              <Button
+                variant="outline"
+                disabled={saveDraft.isPending || save.isPending || !!loadNote}
+                onClick={keepDraft}
+                data-testid="task-save-draft"
+              >
+                Save as Draft
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => setTpl(true)} data-testid="task-save-template">
+              <FloppyDisk aria-hidden weight="fill" className="size-4" /> Save as Template
+            </Button>
+          </div>
           {editing || draft ? null : (
             <Button
               variant="outline"
@@ -1399,6 +1406,13 @@ function Form({
               Save &amp; Create Another
             </Button>
           )}
+          <Button
+            disabled={save.isPending || !!loadNote}
+            onClick={() => submit(false)}
+            data-testid="task-save"
+          >
+            {editing ? 'Save Changes' : 'Save Task'}
+          </Button>
         </div>
       </div>
       {picking ? (

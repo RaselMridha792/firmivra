@@ -18,9 +18,10 @@ import { useState, type ReactNode } from 'react';
 import { requiredOpenText } from './task-table';
 import { safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { api } from '../../../../../lib/api';
-import { errorMessage } from '../../../../../lib/errors';
+import { errorCode, errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import {
+  PRIORITY_LABEL,
   PriorityPill,
   StatusPill,
   TASKS_KEY,
@@ -32,7 +33,10 @@ import {
 } from './task-shared';
 import { beforeText } from './task-form-parts';
 import { ReminderHistory } from './task-reminder-history';
-import { relatedLinks } from './new-task-href';
+import { relatedLinks, servicesTabTarget } from './new-task-href';
+import { EngagementRecordLink } from './related-record';
+import { NextStepPanel } from './task-next-step';
+import { DuplicateDialog } from './duplicate-dialog';
 import { useFirm } from '../../../../../components/firm-context';
 import { OriginLink } from '../../../../../components/origin-link';
 import { useMe } from '../../../../../components/signed-in';
@@ -59,20 +63,48 @@ const btn =
  */
 function AttachmentRow({
   taskId,
+  taskVisible,
   attachment: a,
   onDone,
   onFail,
 }: {
   taskId: string;
+  /** The task itself is visible to the client: only then does the portal show its files. */
+  taskVisible: boolean;
   attachment: TaskDetail['attachments'][number];
   onDone: (text: string) => void;
   onFail: (e: unknown) => void;
 }) {
   const options = { invalidate: [...TASKS_KEY] };
   const visible = useApiMutation(
-    () => api.taskWork.updateAttachment(taskId, a.id, { clientVisible: !a.clientVisible }),
+    (share: boolean) =>
+      api.taskWork.updateAttachment(taskId, a.id, {
+        clientVisible: !a.clientVisible,
+        ...(share ? { shareDocument: true } : {}),
+      }),
     options,
   );
+  // Tasks Review 3 R01: a staff-only file (one dropped on a task is) is shared with the client
+  // first, after this question; the answer says what the client sees, or why it failed.
+  const [asking, setAsking] = useState(false);
+  const toggle = (share: boolean) =>
+    visible.mutate(share, {
+      onSuccess: () => {
+        setAsking(false);
+        onDone(
+          a.clientVisible
+            ? `${a.fileName} is staff only on this task now.`
+            : taskVisible
+              ? `${a.fileName} is visible to the client now${share ? ': it is shared with them in Documents too' : ''}.`
+              : `${a.fileName} is set to show to the client${share ? ' and shared with them in Documents' : ''}. They see it on this task once the task itself is visible to them (Client Visible is off).`,
+        );
+      },
+      onError: (e) => {
+        if (!share && errorCode(e) === 'ATTACHMENT_INTERNAL') return setAsking(true);
+        setAsking(false);
+        onFail(e);
+      },
+    });
   const remove = useApiMutation(() => api.taskWork.removeAttachment(taskId, a.id), options);
   const [busy, setBusy] = useState(false);
   const download = async () => {
@@ -106,17 +138,7 @@ function AttachmentRow({
           type="button"
           className={action}
           disabled={visible.isPending}
-          onClick={() =>
-            visible.mutate(undefined, {
-              onSuccess: () =>
-                onDone(
-                  a.clientVisible
-                    ? `${a.fileName} is staff only now.`
-                    : `${a.fileName} is visible to the client now.`,
-                ),
-              onError: onFail,
-            })
-          }
+          onClick={() => toggle(false)}
         >
           {a.clientVisible ? 'Make Staff Only' : 'Show to Client'}
         </button>
@@ -136,6 +158,30 @@ function AttachmentRow({
           Remove
         </button>
       </span>
+      {asking ? (
+        <Modal
+          open
+          title="Share this file with the client?"
+          subtitle={a.fileName}
+          onClose={() => setAsking(false)}
+        >
+          <div className="flex flex-col gap-4 text-sm" data-testid="share-attachment">
+            <p className="text-text">
+              This file is staff only in Firm Documents. Showing it on the task shares it with the
+              client: it appears in their Documents too, and they are told once it is ready. You can
+              make it staff only again from Firm Documents.
+            </p>
+            <div className="flex flex-wrap justify-end gap-3">
+              <Button variant="secondary" onClick={() => setAsking(false)}>
+                Cancel
+              </Button>
+              <Button disabled={visible.isPending} onClick={() => toggle(true)}>
+                Share and Show to Client
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </li>
   );
 }
@@ -158,15 +204,14 @@ export function TaskDetailScreen({
   const { me } = useMe();
   const manages = role === 'OWNER' || role === 'ADMIN';
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
-  const [dialog, setDialog] = useState<'template' | 'recurring' | 'archive' | 'scope' | null>(
-    convertToRecurring ? 'recurring' : null,
-  );
+  const [dialog, setDialog] = useState<
+    'template' | 'recurring' | 'archive' | 'scope' | 'duplicate' | null
+  >(convertToRecurring ? 'recurring' : null);
   const options = { invalidate: [...TASKS_KEY] };
   const done = (text: string) => () => setMessage({ text, tone: 'success' });
   const fail = (e: unknown) => setMessage({ text: errorMessage(e, TASK_ERRORS), tone: 'error' });
   const complete = useApiMutation(() => api.taskWork.complete(id), options);
   const reopen = useApiMutation(() => api.taskWork.reopen(id), options);
-  const duplicate = useApiMutation(() => api.taskWork.duplicate(id), options);
   const archive = useApiMutation(() => api.taskWork.archive(id), options);
   const restore = useApiMutation(() => api.taskWork.restore(id), options);
   const item = useApiMutation(
@@ -177,6 +222,8 @@ export function TaskDetailScreen({
   const note = query.isPending ? 'Loading…' : 'This task is not available right now.';
   const total = t?.checklistItems.length ?? 0;
   const doneCount = t?.checklistItems.filter((c) => c.completedAt).length ?? 0;
+  // R09: Complete waits for the prerequisite; the next-step panel says which and how.
+  const prerequisiteOpen = !!t?.dependsOn && t.dependsOn.status !== 'DONE';
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="task-detail">
@@ -226,8 +273,18 @@ export function TaskDetailScreen({
                 <button
                   type="button"
                   className={btn}
-                  disabled={complete.isPending || !!requiredOpenText(t.checklist.requiredOpen)}
-                  aria-describedby={t.checklist.requiredOpen ? 'complete-blocked' : undefined}
+                  disabled={
+                    complete.isPending ||
+                    !!requiredOpenText(t.checklist.requiredOpen) ||
+                    prerequisiteOpen
+                  }
+                  aria-describedby={
+                    t.checklist.requiredOpen
+                      ? 'complete-blocked'
+                      : prerequisiteOpen
+                        ? 'task-next-step'
+                        : undefined
+                  }
                   onClick={() =>
                     complete.mutate(undefined, {
                       onSuccess: done('Task completed.'),
@@ -255,16 +312,7 @@ export function TaskDetailScreen({
                 <ArrowCounterClockwise aria-hidden weight="fill" className="size-4" /> Reopen
               </button>
             )}
-            <button
-              type="button"
-              className={btn}
-              onClick={() =>
-                duplicate.mutate(undefined, {
-                  onSuccess: (copy) => router.push(`/tasks/${copy.id}/edit`),
-                  onError: fail,
-                })
-              }
-            >
+            <button type="button" className={btn} onClick={() => setDialog('duplicate')}>
               <Copy aria-hidden weight="fill" className="size-4" /> Duplicate
             </button>
             <button type="button" className={btn} onClick={() => setDialog('template')}>
@@ -302,6 +350,8 @@ export function TaskDetailScreen({
       {message ? (
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}
+      {/* Tasks Review 3 R09: the next action and any blocker, before the details. */}
+      {t ? <NextStepPanel task={t} /> : null}
       <div className="grid items-start gap-4 lg:grid-cols-2">
         {t ? <AcknowledgmentCard taskId={t.id} /> : null}
         <Card title="Details" testId="detail-info">
@@ -337,7 +387,17 @@ export function TaskDetailScreen({
                     relatedLinks(t).length ? (
                       <span key="related" className="flex flex-col gap-1" data-testid="related-to">
                         {relatedLinks(t).map((l) =>
-                          l.href ? (
+                          // R02: a service with no workspace opens its own record (or the
+                          // client's Services tab at it).
+                          l.href && servicesTabTarget(l.href) ? (
+                            <EngagementRecordLink
+                              key={l.key}
+                              href={l.href}
+                              clientId={t.client.id}
+                              label={l.label}
+                              className={linkText}
+                            />
+                          ) : l.href ? (
                             <OriginLink key={l.key} href={l.href} className={linkText}>
                               {l.label}
                             </OriginLink>
@@ -475,10 +535,12 @@ export function TaskDetailScreen({
                 <AttachmentRow
                   key={a.id}
                   taskId={id}
+                  taskVisible={t.clientVisible}
                   attachment={a}
                   onDone={(text) => done(text)()}
                   onFail={(e) =>
                     setMessage({
+                      // R01: a file in Trash or a firm folder says so in the firm's words.
                       text: errorMessage(e, { ...DOCUMENT_ERRORS, ...TASK_ERRORS }),
                       tone: 'error',
                     })
@@ -559,6 +621,18 @@ export function TaskDetailScreen({
             {t.title} leaves the task lists. It stays under Archived, where Restore brings it back.
           </p>
         </Modal>
+      ) : null}
+      {/* R06: the copy's reminders and client visibility are chosen, off by default. */}
+      {dialog === 'duplicate' && t ? (
+        <DuplicateDialog
+          taskId={t.id}
+          onClose={() => setDialog(null)}
+          onDuplicated={(copy) => router.push(`/tasks/${copy.id}/edit`)}
+          onFailed={(text) => {
+            setDialog(null);
+            setMessage({ text, tone: 'error' });
+          }}
+        />
       ) : null}
       {dialog === 'template' && t ? (
         <TemplateDialog
@@ -660,7 +734,10 @@ function ConvertDialog({
         },
         applyChecklist: applyChecklist && task.checklistItems.length > 0,
       }),
-    { invalidate: [...TASKS_KEY] },
+    // Tasks Review 3 live check (Dec 16): the refetch shows the task with its series, which
+    // closes this dialog; a mutate() callback would then be dropped and the page would stay on
+    // the task. The hook's onSuccess runs even after the dialog is gone.
+    { invalidate: [...TASKS_KEY], onSuccess: (s) => onDone(s.id) },
   );
   return (
     <Modal
@@ -673,10 +750,7 @@ function ConvertDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={convert.isPending}
-            onClick={() => convert.mutate(undefined, { onSuccess: (s) => onDone(s.id) })}
-          >
+          <Button disabled={convert.isPending} onClick={() => convert.mutate(undefined)}>
             Convert
           </Button>
         </>
@@ -718,11 +792,91 @@ function ConvertDialog({
             : `Each occurrence gets its own copy of the ${task.checklistItems.length} step${task.checklistItems.length === 1 ? '' : 's'}.`}
         </p>
       </div>
+      <CarryOver task={task} checklist={applyChecklist && task.checklistItems.length > 0} />
       {convert.isError ? (
         <p role="alert" className="mt-2 text-sm text-danger">
           {errorMessage(convert.error, TASK_ERRORS)}
         </p>
       ) : null}
     </Modal>
+  );
+}
+
+/**
+ * Tasks Review 3 R03: before Convert, what each new task of the series starts with, and what does
+ * not carry over and why, so nothing is cleared without a word. This task keeps all of it.
+ */
+function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolean }) {
+  const carried: [string, string][] = [
+    ['Title', t.title],
+    ['Client', t.client.displayName],
+    ['Task type', t.type?.name ?? 'None'],
+    ['Assigned to', t.assignedTo?.name ?? 'Unassigned'],
+    ...(t.additionalAssignees.length
+      ? [['Also assigned', t.additionalAssignees.map((a) => a.name).join(', ')] as [string, string]]
+      : []),
+    ['Priority', PRIORITY_LABEL[t.priority]],
+    ['Service', t.service?.name ?? 'None'],
+    ...(t.engagement ? [['Related To', t.engagement.title] as [string, string]] : []),
+    [
+      'Checklist',
+      checklist
+        ? `${t.checklistItems.length} step${t.checklistItems.length === 1 ? '' : 's'}`
+        : 'None',
+    ],
+    ['Reminders', t.reminders.length ? String(t.reminders.length) : 'None'],
+    ['Client visible', t.clientVisible ? 'Yes' : 'No'],
+  ];
+  const kept = 'A recurring series cannot hold it yet, so new tasks start without it.';
+  const notCarried: [string, string][] = [
+    ...(t.taxReturn
+      ? [[`Related To: ${t.taxReturn.name}`, `The tax return. ${kept}`] as [string, string]]
+      : []),
+    ...(t.taxPlan ? [[`Related To: Tax plan ${t.taxPlan.name}`, kept] as [string, string]] : []),
+    ...(t.deadline ? [[`Related To: Deadline ${t.deadline.name}`, kept] as [string, string]] : []),
+    ...(t.relatedText ? [[`Related To: Custom: ${t.relatedText}`, kept] as [string, string]] : []),
+    ...(t.attachments.length
+      ? [['Files', 'Files belong to one task; attach them to each new task.'] as [string, string]]
+      : []),
+    ...(t.dependsOn
+      ? [
+          ['Prerequisite', 'A prerequisite is one task; set it on each new task.'] as [
+            string,
+            string,
+          ],
+        ]
+      : []),
+    ...(t.internalNotes
+      ? [['Internal notes', 'Notes stay with this task.'] as [string, string]]
+      : []),
+  ];
+  return (
+    <div className="mt-4 flex flex-col gap-3 text-sm" data-testid="convert-carry-over">
+      <div>
+        <h3 className="font-semibold text-heading">Each new task starts with</h3>
+        <dl className="mt-1 grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
+          {carried.map(([k, v]) => (
+            <div key={k} className="contents">
+              <dt className="text-muted">{k}</dt>
+              <dd className="text-heading wrap-anywhere">{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+      {notCarried.length ? (
+        <div data-testid="convert-not-carried">
+          <h3 className="font-semibold text-heading">Not carried over</h3>
+          <ul className="mt-1 flex flex-col gap-1">
+            {notCarried.map(([k, why]) => (
+              <li key={k}>
+                <span className="font-medium text-heading wrap-anywhere">{k}</span>
+                <span className="text-text">: {why}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-muted">This task keeps all of it.</p>
+        </div>
+      ) : null}
+    </div>
   );
 }

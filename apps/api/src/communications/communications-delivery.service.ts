@@ -18,6 +18,7 @@ import {
   type DeliveryMessage,
   DeliveryError,
 } from './communications-provider.js';
+import { BOUNCED_SOFT, bounceCode } from './communications.common.js';
 import { CommunicationsService } from './communications.service.js';
 import { HELD_ON_DEV } from './firmivra-mail.js';
 
@@ -566,11 +567,14 @@ export class CommunicationDelivery implements OnApplicationBootstrap, OnModuleDe
           if (progressed || recipient.status === 'OPENED') data.status = 'CLICKED';
           if (!recipient.deliveredAt) data.deliveredAt = at;
           break;
-        case 'BOUNCED':
+        case 'BOUNCED': {
+          // R09: a temporary bounce leaves the address usable; a permanent one marks it bounced.
+          const kind = bounceCode(e.detailCode);
           data.status = 'BOUNCED';
-          data.failureCode = 'bounced';
-          consent = 'BOUNCED';
+          data.failureCode = kind;
+          if (kind !== BOUNCED_SOFT) consent = 'BOUNCED';
           break;
+        }
         case 'FAILED':
           data.status = 'FAILED';
           data.failureCode = e.detailCode ? safeCode(e.detailCode) : 'provider_error';

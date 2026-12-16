@@ -36,3 +36,20 @@ test('R07: Replace file has no sideways scroll at phone width', async ({ page })
   await expect(page.getByTestId('upload-replacing')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+// The lead's Dec 13 review: an open request's own Upload names that request too, so the form
+// never falls back to "No request" when the request is not in the upload list.
+test("R07: a request's Upload names its request and asks for no service or request", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/documents'));
+  await page
+    .getByRole('button', { name: 'Upload', exact: true })
+    .first()
+    .click({ timeout: 60_000 });
+  const form = page.getByTestId('upload-form');
+  await expect(form.getByTestId('upload-for-request')).toContainText('For your document request:');
+  await expect(form.getByLabel('Service')).toHaveCount(0);
+  await expect(form.getByText('No request')).toHaveCount(0);
+});

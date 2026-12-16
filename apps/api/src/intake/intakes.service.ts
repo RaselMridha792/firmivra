@@ -849,13 +849,15 @@ export class IntakesService {
       notify: this.notify,
       env: this.env,
       logger: this.logger,
+      audit: this.audit,
     };
-    await sendSubmittedNotice(deps, businessId, id);
-    // Send confirmation email to client: to the login that sent it, when the firm has it on.
     const account = await this.database.forBusiness(businessId).clientAccount.findFirst({
       where: { businessId, id: login.clientAccountId },
       select: { email: true },
     });
+    // Intake guide A SH-06.2: the office's Reply-To is the client who submitted.
+    await sendSubmittedNotice(deps, businessId, id, account?.email ?? null);
+    // Send confirmation email to client: to the login that sent it, when the firm has it on.
     await sendClientConfirmation(deps, businessId, id, account?.email ?? null);
     // Intake Review 2 23-c to 23-f: the firm's Automation Rules (a follow-up task), once per form.
     await this.automations.afterSubmit(businessId, id);

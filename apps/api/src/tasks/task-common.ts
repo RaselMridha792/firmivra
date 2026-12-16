@@ -76,6 +76,13 @@ export const taskErrors = {
       'ATTACHMENT_NOT_ALLOWED',
       "Attach one of this client's documents; an internal document cannot be shown to the client",
     ),
+  /** R01: Show to Client on a staff-only file asks first (shareDocument). */
+  attachmentInternal: () =>
+    code(
+      'ATTACHMENT_INTERNAL',
+      'This file is staff only in Firm Documents. Share it with the client to show it on the task.',
+    ),
+  attachmentNotShareable: (message: string) => code('ATTACHMENT_NOT_SHAREABLE', message),
   seriesNotActive: () => code('SERIES_NOT_ACTIVE', 'This recurring task is not active'),
   occurrenceClosed: () => code('OCCURRENCE_CLOSED', 'This occurrence is already made or skipped'),
   keyReused: () =>

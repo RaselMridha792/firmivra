@@ -657,6 +657,12 @@ export const CommunicationResults = z.object({
   ),
   canExport: z.boolean(),
   canResendFailed: z.boolean(),
+  /**
+   * Communications Review 3 R09: how many Resend to Failed takes again (sends that failed and
+   * temporary bounces), and how many bounced for good and are left out until the address is fixed.
+   */
+  resendableCount: z.number().int().default(0),
+  hardBouncedCount: z.number().int().default(0),
   /** Leads row 14: where the campaign's emails go while its channel holds; null otherwise. */
   note: z.string().nullable().default(null),
 });
@@ -829,6 +835,12 @@ export const SegmentRow = z.object({
   audience: SegmentAudience,
   /** "Active clients in GA with a tax return in progress". */
   criteriaSummary: z.string().nullable(),
+  /**
+   * Communications Review 3 R03: the saved rule is in a shape the editor cannot read. It then
+   * matches nobody (never everyone) until its rules are set again; `criteriaSummary` is the
+   * summary it was saved with.
+   */
+  criteriaUnreadable: z.boolean().default(false),
   memberCount: z.number().int(),
   lastRefreshedAt: DateTime.nullable(),
   /** Scheduled communications that use it (it cannot be removed while they do). */
@@ -1024,6 +1036,8 @@ export const CommunicationErrorCode = z.enum([
   'TEST_SEND_REFUSED',
   /** 400: a criteria field or operator the catalog does not offer for the audience. */
   'INVALID_CRITERIA',
+  /** 409: the segment's saved rule cannot be read; set its rules again first (R03). */
+  'CRITERIA_UNREADABLE',
   /** 409: a segment or list with this name exists. */
   'DUPLICATE_NAME',
   /** 409: a scheduled communication uses the segment: archive it after, or replace it. */

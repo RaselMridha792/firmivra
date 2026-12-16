@@ -301,6 +301,7 @@ function appointment(
 
 /** Firm Sign's staff updates in plain words. */
 const ESIGN_EVENT_TEXT: Record<EsignStaffEvent, (signer: string, title: string) => string> = {
+  SENT: (_signer, title) => `"${title}" was sent to its recipients.`,
   VIEWED: (signer, title) => `${signer} opened "${title}".`,
   SIGNED: (signer, title) => `${signer} signed "${title}".`,
   COMPLETED: (_signer, title) => `Everyone has signed "${title}". The signed copy is filed.`,
@@ -498,6 +499,24 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       blocks: [
         text(`Your sign-in email was changed to ${d.maskedEmail}.`),
         text(`If this wasn't you, contact ${firm}.`),
+      ],
+    };
+  },
+
+  // R15: someone asked to make this address another login's sign-in email. No code, no name.
+  'client.email-in-use': (d, b, o) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `This email already has a ${firm} client portal account`,
+      blocks: [
+        text(
+          `Someone asked to make this address the sign-in email of a ${firm} client portal login. This address already has its own account, so nothing was changed.`,
+        ),
+        button('Sign in', link(d, 'signInLink', o)),
+        small(
+          'If you forgot your password, you can reset it from the sign-in page. If this was not you, you can ignore this email.',
+        ),
       ],
     };
   },
@@ -974,29 +993,44 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     };
   },
 
-  'lead.received': (d, b, o) => ({
-    channel: 'email',
-    subject: `New Begin Online request: ${required(d, 'serviceName')}`,
-    blocks: [
-      text('Hello,'),
-      text(`${b.name} has a new Begin Online request for ${required(d, 'serviceName')}.`),
-      button('Review the request', link(d, 'link', o)),
-    ],
-  }),
+  'lead.received': (d, b, o) => {
+    const client = typeof d.clientName === 'string' ? oneLine(d.clientName) : '';
+    const service = required(d, 'serviceName');
+    return {
+      channel: 'email',
+      subject: client
+        ? `New Begin Online request: ${service} from ${client}`
+        : `New Begin Online request: ${service}`,
+      blocks: [
+        text('Hello,'),
+        text(
+          client
+            ? `${client} sent ${b.name} a new Begin Online request for ${service}. The answers and files stay in Firmivra; this email has none of them.`
+            : `${b.name} has a new Begin Online request for ${service}.`,
+        ),
+        button('Review the request', link(d, 'link', o)),
+      ],
+    };
+  },
 
-  'intake.submitted-notice': (d, b, o) => ({
-    channel: 'email',
-    subject: `Intake form submitted: ${required(d, 'formTitle')}`,
-    blocks: [
-      text('Hello,'),
-      text(
-        `A client submitted ${required(d, 'formTitle')} to ${b.name}. The answers and files stay in Firmivra; this email has none of them.`,
-      ),
-      button('Sign in to view the submission', link(d, 'link', o)),
-      small('The link asks you to sign in to Firmivra and opens only for staff who may see it.'),
-      text(`${b.name} added your address to its intake form notifications.`),
-    ],
-  }),
+  'intake.submitted-notice': (d, b, o) => {
+    const client = typeof d.clientName === 'string' ? oneLine(d.clientName) : '';
+    return {
+      channel: 'email',
+      subject: client
+        ? `Intake form submitted: ${required(d, 'formTitle')} from ${client}`
+        : `Intake form submitted: ${required(d, 'formTitle')}`,
+      blocks: [
+        text('Hello,'),
+        text(
+          `${client || 'A client'} submitted ${required(d, 'formTitle')} to ${b.name}. The answers and files stay in Firmivra; this email has none of them.`,
+        ),
+        button('Sign in to view the submission', link(d, 'link', o)),
+        small('The link asks you to sign in to Firmivra and opens only for staff who may see it.'),
+        text(`${b.name} added your address to its intake form notifications.`),
+      ],
+    };
+  },
 
   'intake.received': (d, b) => {
     const firm = b.name;

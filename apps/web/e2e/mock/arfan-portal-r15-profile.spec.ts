@@ -41,7 +41,11 @@ test('Login & Security states the reset email and the password rules', async ({ 
     page.getByText("We'll email a 6-digit code to your sign-in email.", { exact: false }),
   ).toBeVisible();
   await expect(page.getByText('secure link', { exact: false })).toHaveCount(0);
-  await expect(page.getByText('Enter your current password')).toHaveCount(0);
+  // The password text promises no current-password field (the closed Change Email window, which
+  // does ask for it, is not on screen).
+  await expect(page.getByText('Enter your current password').filter({ visible: true })).toHaveCount(
+    0,
+  );
 });
 
 test('R15c: Update Password starts the code with the sign-in email filled in, and the reset page lists the rules', async ({

@@ -100,6 +100,17 @@ const UNDELIVERED: Record<string, string> = {
   LEAD_EMAIL_FAILED: 'the email could not be sent',
 };
 
+/**
+ * Intake guide A SH-06.3: the office email's result after a submit, in History (counts only).
+ */
+function officeNoticeLabel(metadata: unknown): string {
+  const m = (metadata ?? {}) as { sent?: number; failed?: number; reason?: string };
+  if (m.reason === 'NO_RECIPIENT') return 'Office email not sent: no notification address is set';
+  if ((m.failed ?? 0) > 0 && (m.sent ?? 0) === 0) return 'Office email could not be sent';
+  if ((m.failed ?? 0) > 0) return `Office email sent to ${m.sent}, not sent to ${m.failed}`;
+  return m.sent === 1 ? 'Office notified by email' : `Office notified by email (${m.sent ?? 0})`;
+}
+
 /** A Resend or Remind in History, with its true result (19b). Older rows: delivered only. */
 function nudgeLabel(action: string, metadata: unknown): string {
   const m = (metadata ?? {}) as { delivered?: boolean; status?: string; code?: string };
@@ -265,6 +276,8 @@ export class IntakeRecordService {
         event = { kind: 'OPENED', label: 'Opened by the recipient' };
       } else if (l.action === 'intake.reminder_skipped') {
         event = { kind: 'REMINDER', label: skippedLabel(l.metadata) };
+      } else if (l.action === 'intake.office_notified') {
+        event = { kind: 'SUBMITTED', label: officeNoticeLabel(l.metadata) };
       } else if (l.action === 'intake.resent' || l.action === 'intake.reminded') {
         event = { ...event!, label: nudgeLabel(l.action, l.metadata) };
       } else if (l.action === 'intake.updated') {
