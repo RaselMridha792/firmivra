@@ -389,7 +389,8 @@ function ComposerForm({
     const base = formOf(current);
     const patch: Record<string, unknown> = {};
     if (form.name !== base.name) patch.name = form.name.trim() || 'Untitled communication';
-    if (form.senderId !== base.senderId) patch.senderId = form.senderId || null;
+    // R01: a new draft keeps the sender the API gave it; From has no "none" to choose.
+    if (form.senderId && form.senderId !== base.senderId) patch.senderId = form.senderId;
     if (form.replyTo !== base.replyTo) patch.replyTo = form.replyTo.trim() || null;
     if (form.subject !== base.subject) patch.subject = form.subject.trim() || null;
     if (form.previewText !== base.previewText) patch.previewText = form.previewText.trim() || null;
@@ -672,7 +673,14 @@ function ComposerForm({
                 onChange={(e) => set({ senderId: e.target.value })}
                 options={
                   mine.length
-                    ? mine.map((s) => ({ value: s.id, label: s.label }))
+                    ? [
+                        // R01: a saved draft with no sender says so instead of showing the first
+                        // one (a new one gets the firm's sender when it is first saved).
+                        ...(form.senderId || isNew
+                          ? []
+                          : [{ value: '', label: 'Choose a sender' }]),
+                        ...mine.map((s) => ({ value: s.id, label: s.label })),
+                      ]
                     : [{ value: '', label: 'No sender connected' }]
                 }
               />
@@ -1264,7 +1272,8 @@ function testSendProblem(e: unknown, sms: boolean): string {
     return sms
       ? `${e.message}. Use the mobile number on your profile, or add one there first.`
       : `${e.message}. Use your own sign-in address; to see it as a client would, use Preview.`;
-  if (e.code === 'PROVIDER_ERROR') return e.message;
+  // R01: the API says which next step (no sender chosen, sender not connected, provider refused).
+  if (e.code === 'PROVIDER_ERROR' || e.code === 'CHANNEL_UNAVAILABLE') return e.message;
   return errorMessage(e, COMM_ERRORS);
 }
 

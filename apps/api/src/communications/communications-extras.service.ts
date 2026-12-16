@@ -168,7 +168,10 @@ export class CommunicationExtrasService {
       if (!conn || !adapter || !['CONNECTED', 'SYNCING'].includes(conn.status))
         throw new ConflictException({
           code: 'CHANNEL_UNAVAILABLE',
-          message: 'Choose a connected sender to send a test',
+          // R01: which next step: no sender chosen, or the chosen one is not connected now.
+          message: conn
+            ? 'The sender of this draft is not connected now. Reconnect it in Integrations, or choose another under From.'
+            : 'This draft has no sender yet. Choose one under From, save, and send the test again.',
           details: { route: 'INTEGRATIONS' },
         });
       const [business, custom] = await Promise.all([
