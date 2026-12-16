@@ -1,5 +1,5 @@
 # Checks every pull request into main: format, lint, typecheck, test (six shards), build and the web
-# app's mock Playwright suite (mock-e2e, eight shards), in parallel jobs.
+# app's mock Playwright suite (mock-e2e, ten shards), in parallel jobs.
 # A PR that changes only files in apps/, infra/ or docs/ checks only the packages it changed and
 # their dependents; any other change (packages/, the lockfile, root config, CI itself) checks all.
 # mock-e2e runs only when the PR changes apps/web/, packages/, a root file or this workflow.
@@ -280,13 +280,13 @@ jobs:
   # development build in mock mode and serves it with `next start`, instead of `next dev`, which
   # compiles every route on its first visit. Playwright splits the spec files over the shards.
   mock-e2e:
-    name: mock e2e (shard ${{ matrix.shard }}/8)
+    name: mock e2e (shard ${{ matrix.shard }}/10)
     runs-on: ubuntu-24.04
     strategy:
       # Every shard runs to the end, so one run lists all the failing specs.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -347,18 +347,29 @@ jobs:
       - run: pnpm --filter @firmivra/web exec playwright install --with-deps chromium
         if: steps.web.outputs.run == 'true'
 
-      # MOCK_HTTPS=1 also starts the HTTPS mock server (`next dev`, a self-signed certificate) for
-      # the embed spec that needs it (r55-intake-share); it compiles only the pages that spec opens.
-      # retries is 1 on CI (playwright.mock.config.ts): a spec that passes on its retry is "flaky".
+      # Two workers; in start mode the specs that start a server of their own run one at a time
+      # (playwright.mock.config.ts). retries is 1 on CI: a spec that passes on its retry is "flaky".
       - name: Mock e2e
         if: steps.web.outputs.run == 'true'
         working-directory: apps/web
-        run: pnpm exec playwright test -c playwright.mock.config.ts --project=chromium --shard="$SHARD"/8 --workers=2 --reporter=list,html
+        run: pnpm exec playwright test -c playwright.mock.config.ts --shard="$SHARD"/10 --workers=2 --reporter=list,html
         env:
           SHARD: ${{ matrix.shard }}
           MOCK_SERVER: start
+          PLAYWRIGHT_HTML_OPEN: never
+
+      # The one test that needs the HTTPS mock server (MOCK_HTTPS=1, `next dev` with a self-signed
+      # certificate): r55-intake-share's form framed by a website. It is skipped in the run above,
+      # where the HTTPS port (WEB_PORT + 2) belongs to the specs that start servers of their own.
+      # `next dev` here: it compiles only this spec's pages, cheaper than a second build.
+      - name: Mock e2e over HTTPS
+        if: ${{ !cancelled() && steps.web.outputs.run == 'true' && matrix.shard == 1 }}
+        working-directory: apps/web
+        run: pnpm exec playwright test -c playwright.mock.config.ts e2e/mock/r55-intake-share.spec.ts --project=chromium --reporter=list,html --output=test-results-https
+        env:
           MOCK_HTTPS: '1'
           PLAYWRIGHT_HTML_OPEN: never
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-https
 
       # The HTML report holds each failed test's trace: download it and run
       # `pnpm exec playwright show-report <folder>`.
@@ -367,8 +378,8 @@ jobs:
         with:
           name: mock-e2e-report-${{ matrix.shard }}
           path: |
-            apps/web/playwright-report/
-            apps/web/test-results/
+            apps/web/playwright-report*/
+            apps/web/test-results*/
           retention-days: 7
 
   # The required status check. `always()` makes it run, and fail, when a job above failed or was

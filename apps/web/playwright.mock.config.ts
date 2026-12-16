@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
 import { config } from 'dotenv';
 
@@ -48,6 +50,19 @@ const httpsMockServer = {
   },
 };
 
+const chromium = { name: 'chromium', use: { ...devices['Desktop Chrome'] } };
+
+// Start mode runs two workers on CI. The specs that start a mock server of their own (`spawn(`)
+// put it on the same ports (WEB_PORT + 2 and up), so two of them must never run at once: they
+// get their own project, one at a time.
+const testDir = fileURLToPath(new URL('./e2e/mock/', import.meta.url));
+const ownServerSpecs = readdirSync(testDir).filter(
+  (file) => file.endsWith('.spec.ts') && readFileSync(testDir + file, 'utf8').includes('spawn('),
+);
+const ownServer = new RegExp(
+  `[\\\\/](${ownServerSpecs.map((file) => file.replaceAll('.', '\\.')).join('|')})$`,
+);
+
 /**
  * Screens in mock mode (NEXT_PUBLIC_API_MOCK=all): no API, no database, no sign-in. Starts the
  * HTTP mock server at WEB_PORT + 1. Set MOCK_HTTPS=1 to also start the HTTPS server at +2 for
@@ -61,6 +76,11 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   reporter: [['list']],
   use: { trace: 'retain-on-failure' },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: builtServer
+    ? [
+        { ...chromium, testIgnore: ownServer },
+        { ...chromium, name: 'chromium-own-server', testMatch: ownServer, workers: 1 },
+      ]
+    : [chromium],
   webServer: httpsMockEnabled ? [httpMockServer, httpsMockServer] : httpMockServer,
 });
