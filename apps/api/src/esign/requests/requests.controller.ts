@@ -207,15 +207,22 @@ export class EsignRequestsController {
     return this.requests.download(tenant.businessId, actorOf(auth, tenant), id, file);
   }
 
-  /** FS-D04: a fresh signed-copy link to one recipient or every external recipient. */
+  /**
+   * FS-D04: a fresh signed-copy link to one recipient or every external recipient. Only someone
+   * who may change the request (write: not a Firm Sign Viewer; Owner, Admin, the sender or the
+   * client's assigned member), else 403 or 404 as on every other write.
+   */
   @Post(':id/resend-copy')
   @HttpCode(200)
-  resendCopy(
+  async resendCopy(
+    @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
     @Body(new ZodValidationPipe(EsignResendCopyBody)) body: z.output<typeof EsignResendCopyBody>,
   ): Promise<OkResponse> {
-    return this.completion.resendCopy(tenant.businessId, id, body.recipientId);
+    const actor = actorOf(auth, tenant);
+    await this.requests.reach(tenant.businessId, actor, id, 'write');
+    return this.completion.resendCopy(tenant.businessId, actor, id, body.recipientId);
   }
 
   /** `confirm: true` is the review screen's explicit confirmation (the pipe checks it). */

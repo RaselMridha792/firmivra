@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { ESIGN_COPY_LINK_DAYS, ESIGN_ERRORS, type OkResponse } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
@@ -59,7 +66,7 @@ export class EsignCompletionService {
       EsignRepository,
       'findRequest' | 'parts' | 'events' | 'emailOutcome'
     >,
-    @Inject(ESIGN_DIRECTORY) private readonly directory: Pick<EsignDirectory, 'firm'>,
+    @Inject(ESIGN_DIRECTORY) private readonly directory: Pick<EsignDirectory, 'firm' | 'member'>,
     @Inject(engine.PDF_ENGINE) private readonly pdf: Pick<PdfEngine, 'finalize' | 'certificate'>,
     @Inject(engine.ESIGN_STORE) private readonly store: Pick<EsignStore, 'keyFor' | 'read' | 'put'>,
     @Inject(engine.LINK_TOKENS) private readonly tokens: Pick<LinkTokens, 'issue'>,
@@ -202,19 +209,32 @@ export class EsignCompletionService {
    * Firm Sign Review 3 (FS-D04): POST .../resend-copy. A COMPLETED request only: a fresh
    * 30-day copy link (only its hash is stored), one COPY_SENT event and one queued email per
    * selected recipient. The link and email are written together under the request's lock, so a
-   * failed send can be retried without a stale link or a missing audit event.
+   * failed send can be retried without a stale link or a missing audit event. The controller
+   * checks the caller may change the request first; here a request not in this firm, or a
+   * recipient not on it, is 404 before its state is said (409), so nothing leaks across firms.
    */
-  async resendCopy(businessId: string, id: string, recipientId?: string): Promise<OkResponse> {
-    const q = await this.requests.findRequest(businessId, id);
-    if (q?.status !== 'COMPLETED') {
+  async resendCopy(
+    businessId: string,
+    actor: { userId: string },
+    id: string,
+    recipientId?: string,
+  ): Promise<OkResponse> {
+    const [q, parts] = await Promise.all([
+      this.requests.findRequest(businessId, id),
+      this.requests.parts(businessId, id),
+    ]);
+    if (!q || (recipientId && !parts.recipients.some((r) => r.id === recipientId))) {
+      throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
+    }
+    if (q.status !== 'COMPLETED') {
       throw new ConflictException({
         code: 'INVALID_STATE',
         message: ESIGN_ERRORS.INVALID_STATE,
       });
     }
-    const [parts, firm] = await Promise.all([
-      this.requests.parts(businessId, id),
+    const [firm, member] = await Promise.all([
       this.directory.firm(businessId),
+      this.directory.member(businessId, actor.userId),
     ]);
     const targets = this.notices(firm.slug, parts.recipients).filter((n) =>
       recipientId ? n.r.id === recipientId : true,
@@ -232,7 +252,7 @@ export class EsignCompletionService {
       type: 'COPY_SENT',
       createdAt: at,
       actorKind: 'STAFF',
-      actorName: '',
+      actorName: member?.name ?? '',
       recipient: null,
       reason: null,
       authMethod: null,

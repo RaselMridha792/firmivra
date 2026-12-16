@@ -4,7 +4,6 @@ import { ESIGN_ERRORS, type EsignTemplateDetail } from '@firmivra/types';
 import { Badge, Button, Card, Modal } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { EsignGate } from '../../../../../../../components/esign/esign-gate';
 import { canCreate } from '../../../../../../../components/esign/esign-role';
@@ -39,13 +38,6 @@ function Detail({ id, canUse }: { id: string; canUse: boolean }) {
 
 function Template({ t, canUse }: { t: EsignTemplateDetail; canUse: boolean }) {
   const [editing, setEditing] = useState(false);
-  const router = useRouter();
-  // FS-R36: editing content means a draft copy of this template; the request's Save as template
-  // dialog then publishes it as the template's next version. Existing requests keep the old one.
-  const startEdit = useApiMutation(
-    (id: string) => api.esign.templates.use(id, { title: `${t.name} — new version` }),
-    { invalidate: TEMPLATES },
-  );
   const roles = [...t.roles].sort((a, b) => a.routingOrder - b.routingOrder);
   const fields = t.fields.map((f) => ({ ...f, recipientId: f.roleKey, filled: false }));
   const people = t.roles.map((r) => ({ id: r.key, name: roleName(r), colorIndex: r.colorIndex }));
@@ -89,18 +81,18 @@ function Template({ t, canUse }: { t: EsignTemplateDetail; canUse: boolean }) {
             {canUse && <DuplicateTemplate t={t} />}
             {editable && (
               <>
-                <Button
-                  variant="secondary"
-                  disabled={startEdit.isPending}
-                  onClick={() =>
-                    startEdit.mutate(t.id, {
-                      onSuccess: (draft) =>
-                        router.push(`/firm-sign/requests/${draft.id}/prepare?step=fields`),
-                    })
-                  }
-                >
-                  Edit content and publish version
-                </Button>
+                {/* FS-R36: editing content goes through Use template (the client and who fills
+                    each role are chosen there, as the API needs them), then opens the draft on
+                    its fields step; that request's Save as template publishes it as this
+                    template's next version. Existing requests keep the version they used. */}
+                {canUse && (
+                  <Link
+                    href={`/firm-sign/new?templateId=${t.id}&step=fields`}
+                    className="inline-flex min-h-11 items-center justify-center rounded-control border border-border bg-surface px-4 py-2 text-sm font-medium text-text hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  >
+                    Edit content and publish version
+                  </Link>
+                )}
                 <Button variant="secondary" onClick={() => setEditing(true)}>
                   Edit details
                 </Button>
@@ -110,11 +102,6 @@ function Template({ t, canUse }: { t: EsignTemplateDetail; canUse: boolean }) {
           </div>
         )}
       </div>
-      {startEdit.error && (
-        <p role="alert" className="text-sm text-danger">
-          {errorMessage(startEdit.error, ESIGN_ERRORS)}
-        </p>
-      )}
       {editing && editable && <TemplateDetailsForm t={t} onClose={() => setEditing(false)} />}
 
       <Card>

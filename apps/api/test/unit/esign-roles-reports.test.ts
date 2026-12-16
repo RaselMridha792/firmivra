@@ -8,7 +8,12 @@ import { EsignReportQuery, type EsignRequestStatus } from '@firmivra/types';
 import { dayStart, EsignReportsService } from '../../src/esign/extras/reports.service.js';
 import { EsignRolesService } from '../../src/esign/extras/roles.service.js';
 import type { EsignActor } from '../../src/esign/requests/requests.service.js';
-import { esignWorld, type EsignWorld, InMemoryExtrasRepository } from './esign-fakes.js';
+import {
+  esignWorld,
+  type EsignWorld,
+  InMemoryExtrasRepository,
+  sentRecipient,
+} from './esign-fakes.js';
 
 let w: EsignWorld;
 let roles: EsignRolesService;
@@ -123,6 +128,7 @@ describe('Firm Sign reports', () => {
         completedAt: hours === null ? null : new Date(+at + hours * HOUR),
       });
     });
+    return r.id;
   }
   const query = (q: object) =>
     EsignReportQuery.parse({ from: '2026-10-01', to: '2026-10-31', ...q });
@@ -168,6 +174,29 @@ describe('Firm Sign reports', () => {
     ]);
     expect(report.bySender[1]!.averageCompletionHours).toBe(15.5);
     expect(report.bySender[0]!.completionRate).toBe(0);
+  });
+
+  it('counts pending signers only on requests still out for signature', async () => {
+    const { ownerA } = w.users;
+    // August: outside the other cases' range. One unsigned signer on each request.
+    for (const status of [
+      'SENT',
+      'VIEWED',
+      'VOIDED',
+      'EXPIRED',
+      'DECLINED',
+      'COMPLETED',
+    ] as const) {
+      const id = await sent(ownerA, '2026-08-10T15:00:00Z', status);
+      w.repo.seed(w.a, id, (row) => {
+        row.parts.recipients = [sentRecipient(w)];
+      });
+    }
+    const aug = { from: '2026-08-01', to: '2026-08-31' };
+    const report = await reports.report(w.a, as(ownerA, 'OWNER'), query(aug));
+    expect([report.totals.sent, report.totals.pendingSigners]).toEqual([6, 2]);
+    const voided = query({ ...aug, status: 'VOIDED' });
+    expect((await reports.report(w.a, as(ownerA, 'OWNER'), voided)).totals.pendingSigners).toBe(0);
   });
 
   it('narrows by status and sender; an empty range has null rates', async () => {

@@ -333,7 +333,8 @@ export const cases: CaseModule['cases'] = {
   'GET /api/v1/esign/requests/:id/download': { params: { id: 'esignSent' } },
   'GET /api/v1/esign/requests/:id/events': { params: { id: 'esignDraft' } },
   'POST /api/v1/esign/requests/:id/send': { params: { id: 'esignDraft' }, body: { confirm: true } },
-  // FS-D04: not COMPLETED, so the route must 409 before it touches any recipient id.
+  // FS-D04: the firm's own SENT request and its own recipient: found, but not COMPLETED (409).
+  // Another firm's request, or a recipient not on this request, is 404 before the state is said.
   'POST /api/v1/esign/requests/:id/resend-copy': {
     params: { id: 'esignSent' },
     body: { recipientId: '' },

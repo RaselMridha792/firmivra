@@ -171,10 +171,13 @@ export class PrismaExtrasRepository implements EsignExtrasRepository {
         where: inRange,
         select: { id: true, senderUserId: true },
       }),
+      // Pending signers: only on requests still out for signature. A VOIDED, EXPIRED or
+      // DECLINED request (or a COMPLETED one) waits on no one. AND keeps the report's own
+      // status filter as well.
       this.db(businessId).esignRecipient.groupBy({
         by: ['requestId'],
         where: {
-          request: inRange,
+          request: { AND: [inRange, { status: { in: [...ESIGN_OPEN_STATUSES] } }] },
           kind: 'SIGNER',
           status: { notIn: ['SIGNED', 'DECLINED'] },
         },

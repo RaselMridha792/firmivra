@@ -1309,9 +1309,11 @@ export class InMemoryExtrasRepository implements EsignExtrasRepository {
       row.counts[q.status] = (row.counts[q.status] ?? 0) + 1;
       if (q.status === 'COMPLETED' && q.completedAt) row.completionMs += +q.completedAt - +q.sentAt;
       const parts = await this.requests.parts(businessId, q.id);
-      row.pendingSigners += parts.recipients.filter(
-        (r) => r.kind === 'SIGNER' && r.status !== 'SIGNED' && r.status !== 'DECLINED',
-      ).length;
+      // As the query: only a request still out for signature waits on its signers.
+      if (ESIGN_OPEN_STATUSES.some((s) => s === q.status))
+        row.pendingSigners += parts.recipients.filter(
+          (r) => r.kind === 'SIGNER' && r.status !== 'SIGNED' && r.status !== 'DECLINED',
+        ).length;
       row.deliveryFailures += [...this.requests.outbox.of(businessId).values()].filter(
         (e) => e.status === 'FAILED',
       ).length;
