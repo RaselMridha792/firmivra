@@ -51,6 +51,7 @@ import {
 } from './communications-provider.js';
 import { type SegCtx, CommunicationSegmentsService } from './communications-segments.service.js';
 import { CommunicationsService } from './communications.service.js';
+import { HELD_ON_DEV } from './firmivra-mail.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -89,6 +90,14 @@ const unavailable = () =>
     message: 'File storage is busy. Try again in a moment.',
     retryAfter: 5,
   });
+
+/** R01: why a test did not go, and what to do, by the provider's reason. */
+const TEST_FAILED: Record<string, string> = {
+  [HELD_ON_DEV]:
+    'This site sends test email only to active team members and approved test addresses. Check that your own membership is active.',
+  provider_error:
+    'The mail provider did not accept the test. Try again in a few minutes; if it keeps failing, check the sender in Integrations.',
+};
 
 /** Test sends, saving a draft as a template, and the files that go with an email or announcement. */
 @Injectable()
@@ -195,19 +204,40 @@ export class CommunicationExtrasService {
       };
       return { adapter, message, communicationId: c.id };
     });
+    let accepted: { messageId: string };
     try {
-      await prepared.adapter.send(prepared.message);
+      accepted = await prepared.adapter.send(prepared.message);
     } catch (error) {
+      // Communications Review 3 R01: a failed test is traced and audited, by its reason only
+      // (never the address or the content), and the firm is told what to do next.
+      const reason = error instanceof DeliveryError ? error.code : 'provider_error';
+      this.logger.warn(
+        `test send for communication ${prepared.communicationId} failed (${reason}, ${(error as Error).name})`,
+      );
+      await this.audit.log(
+        'communication.test_failed',
+        { type: 'communication', id: prepared.communicationId },
+        {
+          communicationId: prepared.communicationId,
+          channel: prepared.message.channel,
+          reason,
+        },
+      );
       throw new BadGatewayException({
         code: 'PROVIDER_ERROR',
-        message: 'The provider could not send the test',
-        ...(error instanceof DeliveryError ? { details: { code: error.code } } : {}),
+        message: TEST_FAILED[reason] ?? TEST_FAILED['provider_error'],
+        details: { code: reason },
       });
     }
     await this.audit.log(
       'communication.test_sent',
       { type: 'communication', id: prepared.communicationId },
-      { communicationId: prepared.communicationId, channel: prepared.message.channel },
+      {
+        communicationId: prepared.communicationId,
+        channel: prepared.message.channel,
+        // R01: the provider's acceptance, by its own message id.
+        providerMessageId: accepted.messageId,
+      },
     );
     return { ok: true };
   }

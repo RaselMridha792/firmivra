@@ -1254,6 +1254,20 @@ function ComposerForm({
   );
 }
 
+/**
+ * Communications Review 3 R01: why a test did not go, with the next step: another address than
+ * your own, no connected sender, or what the provider said.
+ */
+function testSendProblem(e: unknown, sms: boolean): string {
+  if (!(e instanceof ApiRequestError)) return errorMessage(e, COMM_ERRORS);
+  if (e.code === 'TEST_SEND_REFUSED')
+    return sms
+      ? `${e.message}. Use the mobile number on your profile, or add one there first.`
+      : `${e.message}. Use your own sign-in address; to see it as a client would, use Preview.`;
+  if (e.code === 'PROVIDER_ERROR') return e.message;
+  return errorMessage(e, COMM_ERRORS);
+}
+
 function TestDialog({
   detail,
   onClose,
@@ -1263,9 +1277,14 @@ function TestDialog({
   onClose: () => void;
   onNotice: (t: string, tone: 'success' | 'error') => void;
 }) {
-  const [value, setValue] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { me } = useMe();
   const sms = detail.channel === 'SMS';
+  // Communications Review 3 R01: a test goes only to your own address or number, so it starts
+  // filled in with it.
+  const own = sms ? '' : me.user.email;
+  const [value, setValue] = useState(own);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
   return (
     <Modal
       open
@@ -1286,10 +1305,10 @@ function TestDialog({
                   detail.id,
                   sms ? { toPhone: value.trim() } : { toEmail: value.trim() },
                 );
-                onNotice('Test sent.', 'success');
+                onNotice(`Test sent to ${value.trim()}.`, 'success');
                 onClose();
               } catch (e) {
-                onNotice(errorMessage(e, COMM_ERRORS), 'error');
+                setProblem(testSendProblem(e, sms));
                 setBusy(false);
               }
             }}
@@ -1299,12 +1318,27 @@ function TestDialog({
         </>
       }
     >
-      <Input
-        label={sms ? 'Send a test to (+15551234567)' : 'Send a test to'}
-        type={sms ? 'text' : 'email'}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-      />
+      <div className="flex flex-col gap-2" data-testid="test-dialog">
+        <Input
+          label={sms ? 'Send a test to (+15551234567)' : 'Send a test to'}
+          type={sms ? 'text' : 'email'}
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setProblem(undefined);
+          }}
+        />
+        <p className="text-sm text-muted">
+          {sms
+            ? 'A test goes only to the mobile number on your own profile.'
+            : 'A test goes only to your own sign-in address, so a client never gets one.'}
+        </p>
+        {problem ? (
+          <p role="alert" className="text-sm text-danger" data-testid="test-problem">
+            {problem}
+          </p>
+        ) : null}
+      </div>
     </Modal>
   );
 }

@@ -8,7 +8,7 @@ import type {
   SelectAllAudienceResult,
 } from '@firmivra/types';
 import type { z } from 'zod';
-import { mask } from './communications.common.js';
+import { ADDRESS_CHANGED, mask } from './communications.common.js';
 import type { AudienceCandidatesQ, SelectAllAudienceBody } from './communications-input.js';
 import { type SegCtx, CommunicationSegmentsService } from './communications-segments.service.js';
 
@@ -81,10 +81,17 @@ export class CommunicationAudienceService {
         channel,
         OR: [{ clientId: { in: clientIds } }, { leadId: { in: leadIds } }],
       },
-      select: { clientId: true, leadId: true, status: true },
+      select: { clientId: true, leadId: true, status: true, source: true },
     });
+    // Communications Review 3 R09: a bounce on an address that has changed since no longer
+    // leaves the person out.
     const consent = new Map(
-      rows.map((r) => [r.clientId ? `C:${r.clientId}` : `L:${r.leadId}`, r.status]),
+      rows.map((r) => [
+        r.clientId ? `C:${r.clientId}` : `L:${r.leadId}`,
+        (r.status === 'BOUNCED' || r.status === 'INVALID') && r.source === ADDRESS_CHANGED
+          ? null
+          : r.status,
+      ]),
     );
     for (const p of people) {
       const address = addressOf(p, channel);

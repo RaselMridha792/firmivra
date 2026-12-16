@@ -18,7 +18,47 @@ import {
   MISSING_CHANNEL,
   plain,
   quiet,
+  zonedText,
 } from './communications-shared';
+
+/**
+ * Communications Review 3 R08: an announcement's portal window, apart from when it is published:
+ * where in the portal it shows, from and until when, and in which time zone. Read as saved; the
+ * window itself is not changed here.
+ */
+function AnnouncementWindow({ detail }: { detail: CommunicationDetail }) {
+  const locations = useApiQuery([...COMM_KEY, 'locations'], () =>
+    api.communications.announcementLocations(),
+  );
+  const where = detail.visibility
+    ? (locations.data?.find((l) => l.key === detail.visibility)?.label ?? detail.visibility)
+    : 'Not chosen';
+  const tz = detail.timezone;
+  return (
+    <>
+      <dt className="text-muted">Published</dt>
+      <dd className="text-heading" data-testid="review-published">
+        Immediately, when you send it
+      </dd>
+      <dt className="text-muted">Shows in</dt>
+      <dd className="text-heading" data-testid="review-where">
+        {where}
+      </dd>
+      <dt className="text-muted">Shows from</dt>
+      <dd className="text-heading" data-testid="review-shows-from">
+        {detail.publishStartsAt ? zonedText(detail.publishStartsAt, tz) : 'As soon as it is sent'}
+      </dd>
+      <dt className="text-muted">Shows until</dt>
+      <dd className="text-heading" data-testid="review-shows-until">
+        {detail.publishEndsAt ? zonedText(detail.publishEndsAt, tz) : 'No end date'}
+      </dd>
+      <dt className="text-muted">Time zone</dt>
+      <dd className="text-heading" data-testid="review-time-zone">
+        {tz}
+      </dd>
+    </>
+  );
+}
 
 /** Review & Send: the final checks, the exact count, and the one explicit confirmation. */
 export function ReviewDialog({
@@ -98,10 +138,16 @@ export function ReviewDialog({
               <dd className="text-heading" data-testid="review-count">
                 {r.audience.finalCount} of {r.audience.selectedCount} selected
               </dd>
-              <dt className="text-muted">When</dt>
-              <dd className="text-heading">
-                {scheduledFor ? dateTimeText(scheduledFor) : 'Immediately'}
-              </dd>
+              {r.channel === 'ANNOUNCEMENT' ? (
+                <AnnouncementWindow detail={detail} />
+              ) : (
+                <>
+                  <dt className="text-muted">When</dt>
+                  <dd className="text-heading">
+                    {scheduledFor ? dateTimeText(scheduledFor) : 'Immediately'}
+                  </dd>
+                </>
+              )}
             </dl>
             <LeftOut audience={r.audience} channel={r.channel} />
             <ul className="flex flex-col gap-1" aria-label="Checks" data-testid="review-checks">

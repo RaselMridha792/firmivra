@@ -20,6 +20,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
+import { useOriginNavigate } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { COMM_ERRORS, COMM_KEY, hrefOf } from './communications-shared';
@@ -230,6 +231,7 @@ export function CommunicationMenu({
   canManage?: boolean;
 }) {
   const router = useRouter();
+  const openWithOrigin = useOriginNavigate();
   const act = useAct(onNotice);
   const [dialog, setDialog] = useState<'reschedule' | 'cancel' | 'archive' | 'template'>();
   const open: ActionMenuItem = {
@@ -240,7 +242,9 @@ export function CommunicationMenu({
           ? 'View Schedule'
           : 'View Results',
     icon: row.opens === 'COMPOSER' ? PencilSimple : Eye,
-    onSelect: () => router.push(hrefOf(row)),
+    // Communications Review 3 R07: results open with this list as their origin.
+    onSelect: () =>
+      row.opens === 'COMPOSER' ? router.push(hrefOf(row)) : openWithOrigin(hrefOf(row)),
   };
   const items: ActionMenuItem[] = [open];
   if (canManage) {
