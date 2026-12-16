@@ -1,6 +1,8 @@
 'use client';
 
 import {
+  ApiRequestError,
+  ImportAutomationTemplateRequest,
   LOG_RETENTION_DAYS,
   type AutomationPreview,
   type AutomationRuleRow,
@@ -583,7 +585,43 @@ export function ResumeBacklogDialog({
   );
 }
 
-/** Import Automation Templates: paste the exported file's text. */
+/** Automations Review 3 R24: the largest template file read (an export is a few kilobytes). */
+const MAX_TEMPLATE_BYTES = 256 * 1024;
+
+const where = (path: readonly PropertyKey[]) =>
+  path.length ? path.map(String).join(' › ') : 'the file';
+
+/**
+ * R24: why a pasted or uploaded template cannot be imported, in plain words, or null when it can
+ * be sent. The same check for both, before the API's own (which also checks the firm's records).
+ */
+export function templateProblem(text: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return 'This is not a template file: it is not the text Firmivra exports.';
+  }
+  const o = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
+  if (o['format'] !== 'firmivra.automation-template')
+    return 'This is not a Firmivra automation template. Export one from Automation Templates and import that file.';
+  if (o['schemaVersion'] !== 1)
+    return `This template comes from another version of Firmivra (version ${String(o['schemaVersion'])}). This account imports version 1.`;
+  const checked = ImportAutomationTemplateRequest.safeParse(parsed);
+  if (checked.success) return null;
+  const first = checked.error.issues[0];
+  return `This template cannot be used here: ${where(first?.path ?? [])}: ${first?.message ?? 'not valid'}.`;
+}
+
+/** R24: the API's reason, with the part of the template it is about when it says. */
+function importRefusal(e: unknown): string {
+  const detail = e instanceof ApiRequestError ? e.details?.[0] : undefined;
+  return detail
+    ? `This template cannot be used here: ${detail.path || 'the file'}: ${detail.message}.`
+    : errorMessage(e, AUTOMATION_ERRORS);
+}
+
+/** Import Automation Templates: paste the exported text, or R24 choose the exported file. */
 export function ImportDialog({
   onClose,
   onDone,
@@ -592,17 +630,26 @@ export function ImportDialog({
   onDone: (name: string) => void;
 }) {
   const [text, setText] = useState('');
+  const [fileName, setFileName] = useState<string>();
   const [error, setError] = useState<string>();
   const send = useApiMutation(
     (body: Parameters<typeof api.automations.importTemplate>[0]) =>
       api.automations.importTemplate(body),
     { invalidate: [...AUTOMATIONS_KEY] },
   );
+  const choose = async (file: File | undefined) => {
+    setError(undefined);
+    if (!file) return;
+    if (file.size > MAX_TEMPLATE_BYTES)
+      return setError('This file is too large to be a template (an export is a few kilobytes).');
+    setFileName(file.name);
+    setText(await file.text());
+  };
   return (
     <Modal
       open
       title="Import Automation Templates"
-      subtitle="Paste the text of a template exported from Firmivra."
+      subtitle="Choose a template file exported from Firmivra, or paste its text."
       onClose={onClose}
       footer={
         <>
@@ -612,17 +659,16 @@ export function ImportDialog({
           <Button
             disabled={!text.trim() || send.isPending}
             onClick={() => {
-              let parsed: unknown;
-              try {
-                parsed = JSON.parse(text);
-              } catch {
-                return setError('That is not a valid template file.');
-              }
+              const problem = templateProblem(text);
+              if (problem) return setError(problem);
               setError(undefined);
-              send.mutate(parsed as Parameters<typeof api.automations.importTemplate>[0], {
-                onSuccess: (t) => onDone(t.name),
-                onError: (e) => setError(errorMessage(e, AUTOMATION_ERRORS)),
-              });
+              send.mutate(
+                JSON.parse(text) as Parameters<typeof api.automations.importTemplate>[0],
+                {
+                  onSuccess: (t) => onDone(t.name),
+                  onError: (e) => setError(importRefusal(e)),
+                },
+              );
             }}
           >
             Import
@@ -630,15 +676,40 @@ export function ImportDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-2" data-testid="import-form">
+      <div className="flex flex-col gap-3" data-testid="import-form">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="import-file" className="text-sm font-medium text-text">
+            Upload the exported file (.json)
+          </label>
+          <input
+            id="import-file"
+            type="file"
+            accept=".json,application/json"
+            data-testid="import-file"
+            className="text-sm text-text file:mr-3 file:rounded-control file:border file:border-border file:bg-surface file:px-3 file:py-2 file:text-sm file:text-text"
+            onChange={(e) => void choose(e.target.files?.[0])}
+          />
+          {fileName ? (
+            <p className="text-xs text-muted" data-testid="import-file-name">
+              Read from {fileName}.
+            </p>
+          ) : null}
+        </div>
         <Textarea
           label="Template file"
           value={text}
           rows={8}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setFileName(undefined);
+            setText(e.target.value);
+          }}
         />
+        <p className="text-xs text-muted">
+          Importing adds a template to your list. It never turns a rule on: you use the template,
+          review the draft and activate it yourself.
+        </p>
         {error ? (
-          <p role="alert" className="text-sm text-danger">
+          <p role="alert" className="text-sm text-danger" data-testid="import-error">
             {error}
           </p>
         ) : null}

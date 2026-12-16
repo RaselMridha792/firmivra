@@ -220,14 +220,32 @@ export function TemplatesScreen() {
         <section className={card} aria-label="Exported template" data-testid="exported">
           <h2 className="mb-2 font-display text-lg font-bold text-heading">Exported template</h2>
           <p className="mb-2 text-sm text-text">
-            Copy this text and paste it into Import Template on another Firmivra account.
+            Download the file, or copy this text, and import it into another Firmivra account.
           </p>
           <pre className="max-h-64 overflow-auto rounded-lg bg-canvas p-3 text-xs text-heading">
             {exported}
           </pre>
-          <button type="button" className={`${subtle} mt-2`} onClick={() => setExported(undefined)}>
-            Close
-          </button>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {/* R24: the same text as a file, for Import Template's file choice. */}
+            <button
+              type="button"
+              className={outlined}
+              data-testid="download-exported"
+              onClick={() => {
+                const url = URL.createObjectURL(new Blob([exported], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'firmivra-automation-template.json';
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              <DownloadSimple aria-hidden weight="bold" className="size-4" /> Download file
+            </button>
+            <button type="button" className={subtle} onClick={() => setExported(undefined)}>
+              Close
+            </button>
+          </div>
         </section>
       ) : null}
       {importing ? (

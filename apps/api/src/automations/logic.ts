@@ -244,6 +244,31 @@ const OLD_OPERATORS: Record<string, AutomationOperator> = {
   NOT_IN: 'EXCLUDES',
 };
 
+/**
+ * R24: settings the first shape named differently (its Create task wrote the task template as
+ * `templateId`). Read under today's names, so the engine applies them and a template exports.
+ */
+const OLD_CONFIG_KEYS: Record<string, Record<string, string>> = {
+  CREATE_TASK: { templateId: 'taskTemplateId' },
+};
+
+/** R24: condition fields the first shape named differently (`client.type` is `clientType`). */
+const OLD_FIELDS: Record<string, string> = { 'client.type': 'clientType' };
+export const currentField = (field: string): string => OLD_FIELDS[field] ?? field;
+
+export function currentConfig<T>(type: string, config: Record<string, T>): Record<string, T> {
+  const renames = OLD_CONFIG_KEYS[type];
+  if (!renames) return config;
+  const out = { ...config };
+  for (const [old, now] of Object.entries(renames)) {
+    if (old in out && !(now in out)) {
+      out[now] = out[old] as T;
+      delete out[old];
+    }
+  }
+  return out;
+}
+
 export function currentActionType(type: string): string {
   const old = OLD_ACTION_TYPES[type];
   if (old) return old;
@@ -418,7 +443,7 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
     conditions: (Array.isArray(v.conditions) ? v.conditions : []).map((c) => {
       const x = c as { field: string; operator: AutomationOperator; value?: unknown };
       return {
-        field: x.field,
+        field: currentField(x.field),
         operator: currentOperator(x.operator),
         value: (x.value ?? null) as string | number | boolean | string[] | null,
       };
@@ -432,16 +457,17 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
         dependsOn?: string | null;
         onlyIf?: { field: string; operator: AutomationOperator; value?: unknown }[];
       };
+      const type = currentActionType(x.type);
       return {
         id: x.id,
-        type: currentActionType(x.type),
-        config: x.config ?? {},
+        type,
+        config: currentConfig(type, x.config ?? {}),
         delayMinutes: x.delayMinutes ?? 0,
         dependsOn: x.dependsOn ?? null,
         ...(Array.isArray(x.onlyIf) && x.onlyIf.length
           ? {
               onlyIf: x.onlyIf.map((c) => ({
-                field: c.field,
+                field: currentField(c.field),
                 operator: currentOperator(c.operator),
                 ...(c.value === undefined || c.value === null
                   ? {}
@@ -676,6 +702,8 @@ export function forTemplate(def: Def): Def {
     const config: Record<string, string | number | boolean | string[] | null> = {};
     for (const [key, value] of Object.entries(a.config)) {
       const f = info?.fields.find((x) => x.key === key);
+      // R24: a setting the action no longer has does nothing, so a template leaves it out.
+      if (info && !f) continue;
       if (
         f?.type === 'TEMPLATE' ||
         f?.type === 'MEMBER' ||

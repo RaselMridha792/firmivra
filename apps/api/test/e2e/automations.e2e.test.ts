@@ -1412,7 +1412,7 @@ describe('re-run, logs and export', () => {
     expect(d.error).toMatchObject({ code: 'EMAIL_UNDELIVERABLE' });
     expect(d.retryableActionKeys).toEqual(['a2']);
     expect(d.ruleSnapshot.conditions).toEqual([
-      { field: 'client.type', operator: 'IS', value: 'BUSINESS' },
+      { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
     ]);
     expect(d.ruleSnapshot.actions.map((a) => a.type)).toEqual(['CREATE_TASK', 'SEND_CLIENT_EMAIL']);
   });
@@ -1943,6 +1943,56 @@ describe('templates', () => {
         ok(await call('post', `/templates/${saved.id}/restore`, ownerA)),
       ).archived,
     ).toBe(false);
+  });
+
+  it('exports a template saved in the first shape; importing it adds a template, never a rule (Automations Review 3 R24)', async () => {
+    const taskTemplateId = randomUUID();
+    // The R38 seed's shape: lower-case action types and operators, and Create task naming its
+    // task template `templateId`.
+    const first = await inFirm('a', (tx) =>
+      tx.automationTemplate.create({
+        data: {
+          businessId: firms.a,
+          name: mark('First shape template'),
+          category: 'COMPLIANCE_DEADLINES',
+          definition: {
+            trigger: {
+              module: 'COMPLIANCE_DEADLINES',
+              event: 'deadline.approaching',
+              timing: 'BEFORE',
+              offsetValue: 14,
+              offsetUnit: 'DAY',
+            },
+            matchMode: 'ALL',
+            conditions: [{ field: 'client.type', operator: 'is', value: 'BUSINESS' }],
+            actions: [
+              { id: 'a1', type: 'create_task', config: { templateId: taskTemplateId } },
+              { id: 'a2', type: 'send_email', config: { template: 'Reminder' }, delayMinutes: 0 },
+            ],
+            settings: { logAll: true, notifyOnFailure: true, preventDuplicatesDays: 7 },
+          },
+        },
+      }),
+    );
+    const exported = ok(await call('get', `/templates/${first.id}/export`, ownerA)) as {
+      template: { name: string; definition: { actions: { type: string }[] } };
+    };
+    expect(exported.template.definition.actions.map((a) => a.type)).toEqual([
+      'CREATE_TASK',
+      'SEND_CLIENT_EMAIL',
+    ]);
+    // The firm's own task template stays behind: whoever imports it chooses their own.
+    expect(JSON.stringify(exported)).not.toContain(taskTemplateId);
+
+    const rules = () =>
+      inFirm('a', (tx) => tx.automationRule.count({ where: { businessId: firms.a } }));
+    const before = await rules();
+    exported.template.name = mark('First shape imported');
+    const imported = AutomationTemplateDetail.parse(
+      ok(await call('post', '/templates/import', ownerA, exported), 201),
+    );
+    expect(imported).toMatchObject({ name: exported.template.name, archived: false });
+    expect(await rules()).toBe(before);
   });
 });
 
