@@ -22,6 +22,7 @@ import {
 import type { ReactNode } from 'react';
 import { SectionPanel } from './form-blocks';
 import { type Fill, InfoNote, ScalarInput, splitBracket } from './intake-fields';
+import { shownLinks } from './intake-links';
 import { GridInput } from './intake-grid';
 import { GroupInput } from './intake-group';
 import { type FormLook, fullRows, NO_LOOK, type PanelLook, type RowsLook } from './intake-layout';
@@ -107,6 +108,9 @@ export function FieldInput({
           text={fill(field.text)}
           list={look?.list}
           card={look?.noteCard}
+          collapsed={field.collapsed}
+          points={field.points?.map(fill)}
+          links={shownLinks(field.links, fill)}
         />
       );
     case 'grid':

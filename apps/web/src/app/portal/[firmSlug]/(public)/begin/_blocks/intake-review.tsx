@@ -4,6 +4,7 @@ import {
   type IntakeField,
   type IntakeFormDefinition,
   type IntakeScalarField,
+  type IntakeStep,
   type IntakeUpload,
   US_STATES,
 } from '@firmivra/types';
@@ -276,7 +277,12 @@ export function IntakeReview({
           <div className="grid gap-2">
             {(
               lookRows ??
-              steps.map((step) => ({ title: '', sections: step.sections.map((s) => s.key) }))
+              steps.map((step) => ({
+                title: '',
+                sections: step.sections.map((s) => s.key),
+                icon: undefined,
+                open: false,
+              }))
             ).map((row) => {
               const step = steps.find((st) => st.sections.some((s) => s.key === row.sections[0]));
               if (!step) return null;
@@ -288,7 +294,8 @@ export function IntakeReview({
                   key={row.sections.join('|')}
                   title={row.title || fill(step.title)}
                   note={lookRows ? undefined : look.review?.notes?.[step.key]}
-                  icon={lookRows ? undefined : look.review?.icons?.[step.key]}
+                  icon={lookRows ? row.icon : look.review?.icons?.[step.key]}
+                  open={row.open === true}
                   onEdit={() => onEdit(step.key)}
                   rows={lineRows(
                     sections.flatMap((s) =>
@@ -306,6 +313,8 @@ export function IntakeReview({
         {titles?.files && (
           <FileRows
             definition={definition}
+            values={values}
+            shownFields={shownFields}
             uploads={uploads}
             fill={fill}
             onEdit={onEdit}
@@ -319,13 +328,24 @@ export function IntakeReview({
   if (look.review?.byStep) {
     const review = look.review;
     const lists = new Set(Object.values(look.panels).flatMap((p) => p.quiet ?? []));
+    const byStep = (keep: (key: string) => boolean) =>
+      steps.flatMap((step) => {
+        const sections = step.sections.map((s) => s.key).filter(keep);
+        return sections.length
+          ? [{ title: '', sections, icon: review.icons?.[step.key], open: false }]
+          : [];
+      });
+    // Intake guide A QT-03.1: the look's rows (Quarterly's Filing Summary first) when they name
+    // this form's sections; a section no row names still shows, under its step. A form made in
+    // the form builder has its own sections and is listed step by step.
+    const named = new Set(review.rows?.flatMap((row) => row.sections));
+    const rowsFit = review.rows?.some((row) =>
+      steps.some((st) => st.sections.some((s) => row.sections.includes(s.key))),
+    );
     const groups =
-      review.rows ??
-      steps.map((step) => ({
-        title: '',
-        sections: step.sections.map((s) => s.key),
-        icon: review.icons?.[step.key],
-      }));
+      review.rows && rowsFit
+        ? [...review.rows, ...byStep((key) => !named.has(key))]
+        : byStep(() => true);
     return (
       <div
         className={`grid content-start gap-3 ${review.twoColumns ? 'lg:grid-cols-2' : ''}`}
@@ -657,17 +677,23 @@ function StepRow({
   title,
   note,
   icon: Icon,
+  open,
   onEdit,
   rows,
 }: {
   title: string;
   note: string | undefined;
   icon: LucideIcon | undefined;
+  /** Open at first (Quarterly's Filing Summary). */
+  open: boolean;
   onEdit: () => void;
   rows: [string, string, string][];
 }) {
   return (
-    <details className="group rounded-control border border-folder-border bg-folder-surface">
+    <details
+      open={open}
+      className="group rounded-control border border-folder-border bg-folder-surface"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-3 px-3 py-2">
         {Icon && (
           <span
@@ -712,6 +738,8 @@ function StepRow({
 /** The files as a list: the document's name, the file, the date and a button to its step. */
 function FileRows({
   definition,
+  values,
+  shownFields,
   uploads,
   fill,
   onEdit,
@@ -719,6 +747,8 @@ function FileRows({
   note,
 }: {
   definition: IntakeFormDefinition;
+  values: ScreenValues;
+  shownFields: ReadonlySet<string>;
   uploads: readonly IntakeUpload[];
   fill: Fill;
   onEdit: (stepKey: string) => void;
@@ -775,6 +805,69 @@ function FileRows({
       ) : (
         <p className="text-sm text-muted">No documents uploaded yet.</p>
       )}
+      <OutstandingItems
+        slots={[...slots.values()].filter(({ f }) => shownFields.has(f.key))}
+        values={values}
+        uploads={uploads}
+        fill={fill}
+        onEdit={onEdit}
+      />
     </SectionPanel>
+  );
+}
+
+/**
+ * Intake guide A AT-07.2: the documents not uploaded, each with the client's reason, and the
+ * required ones still missing both, so the review shows what is outstanding before signing.
+ */
+function OutstandingItems({
+  slots,
+  values,
+  uploads,
+  fill,
+  onEdit,
+}: {
+  slots: readonly { step: IntakeStep; f: Extract<IntakeField, { type: 'upload' }> }[];
+  values: ScreenValues;
+  uploads: readonly IntakeUpload[];
+  fill: Fill;
+  onEdit: (stepKey: string) => void;
+}) {
+  const items = slots.flatMap(({ step, f }) => {
+    if (uploads.some((u) => u.slot === f.key)) return [];
+    const answer = values[f.key] as ScreenUpload | undefined;
+    if (answer?.notAvailable) {
+      return [{ step, f, text: answer.reason.trim() || 'No reason given yet' }];
+    }
+    return f.required ? [{ step, f, text: 'Not uploaded yet' }] : [];
+  });
+  if (items.length === 0) return null;
+  return (
+    <div className="mt-3 grid gap-2" data-testid="outstanding-items">
+      <p className="font-display text-sm font-bold text-heading">Outstanding items</p>
+      <ul className="grid gap-2">
+        {items.map(({ step, f, text }) => (
+          <li
+            key={f.key}
+            className="flex flex-wrap items-center gap-3 rounded-control border border-folder-border bg-folder-surface p-2 text-sm"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block font-semibold text-heading">{fill(f.label)}</span>
+              <span className="block break-words">{text}</span>
+            </span>
+            {!step.review && (
+              <Button
+                variant="outline"
+                onClick={() => onEdit(step.key)}
+                aria-label={`Edit ${fill(f.label)}`}
+                className="min-h-8 px-3! py-1! text-sm!"
+              >
+                Edit
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

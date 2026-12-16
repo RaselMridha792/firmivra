@@ -37,6 +37,10 @@ export function GroupInput({
   const setCell = (index: number, key: string, v: ScreenScalar) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, [key]: v } : row)));
   const groupError = errors[issueKey([field.key])];
+  const cellError = (index: number, key: string) => errors[issueKey([field.key, index, key])];
+  // Intake guide A AT-04.1: a row's own problem (the same person entered twice), on a line of its
+  // own at the top of the row.
+  const rowError = (index: number) => errors[issueKey([field.key, index])];
   // A required group opens with its first row, as its mockup shows it ("Dependent 1").
   const needsRow = look !== undefined && field.required && rows.length === 0;
   const bare = look?.bare === true && rows.length === 1;
@@ -95,7 +99,7 @@ export function GroupInput({
                           name={`${field.key}-${row.id}-${sub.key}`}
                           value={row[sub.key] ?? null}
                           onChange={(v) => setCell(index, sub.key, v)}
-                          error={errors[issueKey([field.key, index, sub.key])]}
+                          error={cellError(index, sub.key)}
                           fill={fill}
                           look={{ quiet: true, ...(sub.type === 'yesNo' ? { row: true } : {}) }}
                         />
@@ -120,6 +124,21 @@ export function GroupInput({
           </table>
         </div>
         {groupError && <p className="text-sm text-danger">{groupError}</p>}
+        {rows.map((row, index) =>
+          rowError(index) ? (
+            <p
+              key={row.id}
+              role="alert"
+              className="text-sm text-danger"
+              data-testid="group-row-error"
+            >
+              {item} {index + 1}: {rowError(index)}
+            </p>
+          ) : null,
+        )}
+        {rows.length < field.maxItems && field.addPrompt && (
+          <AddPrompt text={fill(field.addPrompt)} />
+        )}
         {rows.length < field.maxItems && (
           <Button
             variant="outline"
@@ -166,6 +185,15 @@ export function GroupInput({
               </Button>
             )}
           </summary>
+          {rowError(index) && (
+            <p
+              role="alert"
+              className={`text-sm text-danger ${bare ? '' : 'px-2 pt-2'}`}
+              data-testid="group-row-error"
+            >
+              {rowError(index)}
+            </p>
+          )}
           {look ? (
             <div className={bare ? '' : 'p-2'}>
               <FieldRows
@@ -178,7 +206,7 @@ export function GroupInput({
                     name={`${field.key}-${row.id}-${sub.key}`}
                     value={row[sub.key] ?? null}
                     onChange={(v) => setCell(index, sub.key, v)}
-                    error={errors[issueKey([field.key, index, sub.key])]}
+                    error={cellError(index, sub.key)}
                     fill={fill}
                     look={fieldLook}
                   />
@@ -201,7 +229,7 @@ export function GroupInput({
                       name={`${field.key}-${row.id}-${sub.key}`}
                       value={row[sub.key] ?? null}
                       onChange={(v) => setCell(index, sub.key, v)}
-                      error={errors[issueKey([field.key, index, sub.key])]}
+                      error={cellError(index, sub.key)}
                       fill={fill}
                     />
                   </div>
@@ -211,6 +239,9 @@ export function GroupInput({
         </details>
       ))}
       {groupError && <p className="text-sm text-danger">{groupError}</p>}
+      {rows.length < field.maxItems && field.addPrompt && (
+        <AddPrompt text={fill(field.addPrompt)} />
+      )}
       {rows.length < field.maxItems && (
         <div className={look?.bare ? 'flex justify-end' : ''}>
           <Button
@@ -224,5 +255,14 @@ export function GroupInput({
         </div>
       )}
     </div>
+  );
+}
+
+/** Intake guide A AT-04.1: the question above the add button ("Do you have any other dependents..."). */
+function AddPrompt({ text }: { text: string }) {
+  return (
+    <p className="text-sm font-medium text-heading" data-testid="group-add-prompt">
+      {text}
+    </p>
   );
 }
