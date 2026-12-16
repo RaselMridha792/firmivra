@@ -85,10 +85,19 @@ async function tokenFor(who: Who) {
   tokens.set(who.id, token);
   return token;
 }
-const post = async (who: Who, path: string, body: object = {}) =>
+/** The ALB's view: CloudFront's address is the last X-Forwarded-For entry, the viewer before it. */
+const CLOUDFRONT = '10.0.0.5';
+const viewers = new Map<string, string>();
+/** One viewer IP per person: email-change allows 5 tries in 15 minutes from one address. */
+const viewerOf = (who: Who) => {
+  if (!viewers.has(who.id)) viewers.set(who.id, `203.0.113.${viewers.size + 1}`);
+  return viewers.get(who.id)!;
+};
+const post = async (who: Who, path: string, body: object = {}, viewer = viewerOf(who)) =>
   request(app.getHttpServer())
     .post(`/api/v1/portal/${ids.slug}/me/profile${path}`)
     .set('authorization', `Bearer ${await tokenFor(who)}`)
+    .set('x-forwarded-for', `${viewer}, ${CLOUDFRONT}`)
     .send(body);
 const codeOf = (res: Response) => (res.body as { error?: { code: string } }).error?.code;
 const account = (who: Who) =>
@@ -279,6 +288,18 @@ describe('R15c: change the sign-in email with a code', () => {
     expect([wrong.status, codeOf(wrong)]).toEqual([400, 'VALIDATION_FAILED']);
     expect(JSON.stringify(wrong.body)).toContain('currentPassword');
     expect(outbox).toEqual([]);
+  });
+
+  it('allows 5 password checks in 15 minutes from one address; the 6th is 429 and sends nothing', async () => {
+    const viewer = '198.51.100.61';
+    const wrong = { email: 'limit.check@example.test', currentPassword: 'not-the-password-1!' };
+    for (let i = 0; i < 5; i += 1) {
+      expect((await post(people.prober, '/email-change', wrong, viewer)).status).toBe(400);
+    }
+    const blocked = await post(people.prober, '/email-change', wrong, viewer);
+    expect(blocked.status).toBe(429);
+    expect(codeOf(blocked)).toBe('RATE_LIMITED');
+    expect(outbox.filter((m) => m.to === wrong.email)).toEqual([]);
   });
 
   it('refuses the same email (400); a taken email answers like any other and gets a notice, no code', async () => {
