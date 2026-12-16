@@ -1,6 +1,11 @@
 'use client';
 
-import { notificationLink, type AutomationRunRow, type AutomationRunsQuery } from '@firmivra/types';
+import {
+  notificationLink,
+  type AutomationRunDetail,
+  type AutomationRunRow,
+  type AutomationRunsQuery,
+} from '@firmivra/types';
 import {
   Button,
   type Column,
@@ -413,6 +418,28 @@ export function LogsScreen({
   );
 }
 
+/** Automations Review 3 R06: what a run did, in one line, before the step-by-step log. */
+function actionCounts(actions: AutomationRunDetail['actions']): string {
+  const n = (s: string) => actions.filter((a) => a.status === s).length;
+  const parts = [
+    `${n('SUCCESS')} of ${actions.length} ${actions.length === 1 ? 'action' : 'actions'} succeeded`,
+    n('FAILED') ? `${n('FAILED')} failed` : '',
+    n('SKIPPED') ? `${n('SKIPPED')} skipped` : '',
+    n('PENDING') + n('RUNNING') ? `${n('PENDING') + n('RUNNING')} still to run` : '',
+  ].filter(Boolean);
+  return `${parts.join(', ')}.`;
+}
+
+/** Whether running the action again is safe: a success is never repeated by Re-run. */
+function retryNote(a: AutomationRunDetail['actions'][number]): string {
+  if (a.status === 'FAILED')
+    return a.retryable
+      ? 'Safe to retry: Re-run repeats only this action.'
+      : 'Not retried as it is: fix the cause first.';
+  if (a.status === 'SUCCESS') return 'Done: Re-run never repeats it.';
+  return '—';
+}
+
 function LogDetails({
   id,
   onRerun,
@@ -478,6 +505,11 @@ function LogDetails({
               {d.error.remediation ? ` Reason: ${d.error.remediation}` : ''}
             </p>
           ) : null}
+          {d.actions.length > 0 ? (
+            <p className="mt-3 text-sm text-heading" data-testid="run-action-counts">
+              {actionCounts(d.actions)}
+            </p>
+          ) : null}
           {d.rerun.count > 0 ? (
             <p className="mt-2 text-xs text-muted">
               Re-run {d.rerun.count} time(s){d.rerun.lastBy ? ` by ${d.rerun.lastBy.name}` : ''}:{' '}
@@ -508,6 +540,7 @@ function LogDetails({
                     <th className="px-3 py-2">Action</th>
                     <th className="px-3 py-2">Status</th>
                     <th className="px-3 py-2">Details</th>
+                    <th className="px-3 py-2">Retry</th>
                   </tr>
                 </thead>
                 <tbody data-testid="action-log">
@@ -533,6 +566,9 @@ function LogDetails({
                         />
                       </td>
                       <td className="px-3 py-2">{a.detail ?? '—'}</td>
+                      <td className="px-3 py-2" data-testid="action-retry">
+                        {retryNote(a)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

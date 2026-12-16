@@ -12,6 +12,8 @@ import { quietUntil } from '../../src/automations/engine.service.js';
 import {
   appliesTo,
   conditionHolds,
+  currentActionType,
+  currentOperator,
   fill,
   forTemplate,
   loopProblems,
@@ -488,5 +490,25 @@ describe('who may do what', () => {
     expect(mayAct('STAFF', 'TASKS')).toBe(true);
     expect(mayAct('STAFF', 'PAYROLL')).toBe(false);
     expect(mayAct('READ_ONLY', 'TASKS')).toBe(false);
+  });
+});
+
+describe('Automations Review 3 R06: rules saved in the first shape', () => {
+  it('reads lower-case action types and operators as the codes used today', () => {
+    expect(currentActionType('send_email')).toBe('SEND_CLIENT_EMAIL');
+    expect(currentActionType('create_task')).toBe('CREATE_TASK');
+    expect(currentActionType('ADD_CLIENT_NOTE')).toBe('ADD_CLIENT_NOTE');
+    expect(currentActionType('???')).toBe('UNKNOWN_ACTION');
+    expect(currentOperator('is')).toBe('IS');
+    expect(currentOperator('not_contains')).toBe('NOT_CONTAINS');
+    expect(currentOperator('equals')).toBe('IS');
+    expect(currentOperator('IS_NOT')).toBe('IS_NOT');
+  });
+
+  it('checks an older condition the same way as a new one', () => {
+    const fields = { 'client.type': 'BUSINESS' };
+    const old = { field: 'client.type', operator: 'is' as never, value: 'BUSINESS' };
+    expect(conditionHolds(fields, old)).toBe(true);
+    expect(conditionHolds(fields, { ...old, value: 'INDIVIDUAL' })).toBe(false);
   });
 });

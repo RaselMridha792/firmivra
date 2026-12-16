@@ -1172,8 +1172,11 @@ export function createAutomationsMock({
       status: AutomationRunDetail['status'],
       base: Date,
     ): AutomationActionLog[] =>
-      (r.detail.definition?.actions ?? []).map((a, i) => {
-        const failed = status === 'FAILED' && i === 0;
+      (r.detail.definition?.actions ?? []).map((a, i, all) => {
+        // Automations Review 3 R06: a Partial run's last action failed, the others went through.
+        const failed =
+          (status === 'FAILED' && i === 0) ||
+          (status === 'PARTIAL_SUCCESS' && all.length > 1 && i === all.length - 1);
         const skipped = (status === 'FAILED' && i > 0) || status === 'SKIPPED';
         const st = failed
           ? 'FAILED'
@@ -1249,7 +1252,7 @@ export function createAutomationsMock({
         parentRunId: null,
         finishedAt: status === 'PENDING' ? null : new Date(at.getTime() + 5000).toISOString(),
         error:
-          status === 'FAILED'
+          status === 'FAILED' || (status === 'PARTIAL_SUCCESS' && bad > 0)
             ? {
                 code: 'INVALID_EMAIL',
                 message: 'Email could not be delivered.',
@@ -1261,8 +1264,8 @@ export function createAutomationsMock({
         ruleChanged: false,
         related: [{ kind: 'deadline', id: uuid('2d00', n + 1), label: 'View Deadline' }],
         rerun: { count: 0, lastAt: null, lastBy: null, lastReason: null },
-        retryableActionKeys: status === 'FAILED' ? [acts[0]!.actionKey] : [],
-        canRerun: status === 'FAILED',
+        retryableActionKeys: acts.filter((a) => a.retryable).map((a) => a.actionKey),
+        canRerun: acts.some((a) => a.retryable),
       };
       runs.push(detail);
       r.detail.stats.runs += 1;

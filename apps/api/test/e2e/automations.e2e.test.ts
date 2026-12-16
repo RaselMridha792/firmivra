@@ -1336,6 +1336,87 @@ describe('the run engine', () => {
 });
 
 describe('re-run, logs and export', () => {
+  it('opens a Partial run of a rule saved in the first shape, action by action (Automations Review 3 R06)', async () => {
+    const live = await createRule(clientCreated([note({ id: 'a' })]), {
+      name: mark('First shape'),
+    });
+    const now = new Date();
+    // The R38 seed's shape: lower-case action types and operators.
+    const runId = await inFirm('a', async (tx) => {
+      const v = await tx.automationRuleVersion.create({
+        data: {
+          businessId: firms.a,
+          ruleId: live.id,
+          version: 2,
+          triggerModule: 'CLIENTS',
+          triggerEvent: 'client.created',
+          conditions: [{ field: 'client.type', operator: 'is', value: 'BUSINESS' }],
+          actions: [
+            { id: 'a1', type: 'create_task', config: {} },
+            { id: 'a2', type: 'send_email', config: { template: 'Reminder' }, delayMinutes: 0 },
+          ],
+          settings: { preventDuplicatesDays: 7 },
+        },
+      });
+      const r = await tx.automationRun.create({
+        data: {
+          businessId: firms.a,
+          ruleId: live.id,
+          ruleVersionId: v.id,
+          status: 'PARTIAL_SUCCESS',
+          sourceModule: 'CLIENTS',
+          sourceEventKey: `client.created:${clients.c1}:first-shape`,
+          clientId: clients.c1,
+          recordKind: 'client',
+          recordId: clients.c1,
+          correlationId: randomUUID(),
+          startedAt: now,
+          finishedAt: now,
+          errorCode: 'EMAIL_UNDELIVERABLE',
+          message: 'Invalid email address',
+        },
+      });
+      for (const [key, position, type, status] of [
+        ['a1', 0, 'create_task', 'SUCCESS'],
+        ['a2', 1, 'send_email', 'FAILED'],
+      ] as const)
+        await tx.automationActionExecution.create({
+          data: {
+            businessId: firms.a,
+            runId: r.id,
+            actionKey: key,
+            position,
+            actionType: type,
+            status,
+            idempotencyKey: randomUUID(),
+            finishedAt: now,
+            attempts: 1,
+            ...(status === 'FAILED'
+              ? {
+                  errorCode: 'EMAIL_UNDELIVERABLE',
+                  retryable: true,
+                  detail: 'Invalid email address',
+                }
+              : { resultKind: 'task', resultId: randomUUID() }),
+          },
+        });
+      return r.id;
+    });
+    // It parses as the page reads it, with today's codes and a label for each action.
+    const d = await runDetail(runId);
+    expect(d.status).toBe('PARTIAL_SUCCESS');
+    expect(d.actions.map((a) => [a.type, a.label, a.status])).toEqual([
+      ['CREATE_TASK', 'Create task', 'SUCCESS'],
+      ['SEND_CLIENT_EMAIL', 'Send client email', 'FAILED'],
+    ]);
+    expect(d.error).toMatchObject({ code: 'EMAIL_UNDELIVERABLE' });
+    expect(d.retryableActionKeys).toEqual(['a2']);
+    expect(d.ruleSnapshot.conditions).toEqual([
+      { field: 'client.type', operator: 'IS', value: 'BUSINESS' },
+    ]);
+    expect(d.ruleSnapshot.actions.map((a) => a.type)).toEqual(['CREATE_TASK', 'SEND_CLIENT_EMAIL']);
+  });
+
   it('retries only the failed, retryable actions, with a reason, and never repeats a success', async () => {
     const live = await createRule(
       clientCreated([note({ id: 'a' }), note({ id: 'b', config: { body: 'Second' } })]),

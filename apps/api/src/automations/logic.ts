@@ -221,6 +221,49 @@ const OPERATOR_WORDS: Record<AutomationOperator, string> = {
   NOT_CONTAINS: 'does not contain',
 };
 
+/**
+ * Automations Review 3 R06: rules saved in the first shape (the R38 seed) wrote lower-case codes,
+ * such as `send_email` and `is`. They are read as today's codes everywhere (the rule, its runs and
+ * the engine), so their runs open instead of failing the page's check.
+ */
+const OLD_ACTION_TYPES: Record<string, string> = {
+  send_email: 'SEND_CLIENT_EMAIL',
+  send_sms: 'SEND_CLIENT_SMS',
+  send_text: 'SEND_CLIENT_SMS',
+  send_message: 'SEND_CLIENT_MESSAGE',
+  add_note: 'ADD_CLIENT_NOTE',
+  add_tag: 'ADD_CLIENT_TAGS',
+  add_tags: 'ADD_CLIENT_TAGS',
+  remove_tag: 'REMOVE_CLIENT_TAGS',
+  remove_tags: 'REMOVE_CLIENT_TAGS',
+};
+const OLD_OPERATORS: Record<string, AutomationOperator> = {
+  EQUALS: 'IS',
+  NOT_EQUALS: 'IS_NOT',
+  IN: 'INCLUDES',
+  NOT_IN: 'EXCLUDES',
+};
+
+export function currentActionType(type: string): string {
+  const old = OLD_ACTION_TYPES[type];
+  if (old) return old;
+  const code = type
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]+/g, '_');
+  return /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : 'UNKNOWN_ACTION';
+}
+
+export function currentOperator(op: string): AutomationOperator {
+  const code = String(op)
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]+/g, '_');
+  return code in OPERATOR_WORDS
+    ? (code as AutomationOperator)
+    : (OLD_OPERATORS[code] ?? (op as AutomationOperator));
+}
+
 export function triggerSummary(t: {
   event: string;
   timing: string;
@@ -256,8 +299,9 @@ export function appliesTo(
       c.value === undefined
         ? ''
         : ` ${Array.isArray(c.value) ? c.value.map(word).join(', ') : word(c.value)}`;
-    const unit = c.operator === 'WITHIN_LAST' || c.operator === 'WITHIN_NEXT' ? ' days' : '';
-    return `${f?.label ?? c.field} ${OPERATOR_WORDS[c.operator]}${value}${unit}`;
+    const op = currentOperator(c.operator);
+    const unit = op === 'WITHIN_LAST' || op === 'WITHIN_NEXT' ? ' days' : '';
+    return `${f?.label ?? c.field} ${OPERATOR_WORDS[op] ?? op.toLowerCase()}${value}${unit}`;
   });
   return parts.join(matchMode === 'ANY' ? ' or ' : ' and ');
 }
@@ -375,7 +419,7 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
       const x = c as { field: string; operator: AutomationOperator; value?: unknown };
       return {
         field: x.field,
-        operator: x.operator,
+        operator: currentOperator(x.operator),
         value: (x.value ?? null) as string | number | boolean | string[] | null,
       };
     }),
@@ -390,7 +434,7 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
       };
       return {
         id: x.id,
-        type: x.type,
+        type: currentActionType(x.type),
         config: x.config ?? {},
         delayMinutes: x.delayMinutes ?? 0,
         dependsOn: x.dependsOn ?? null,
@@ -398,7 +442,7 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
           ? {
               onlyIf: x.onlyIf.map((c) => ({
                 field: c.field,
-                operator: c.operator,
+                operator: currentOperator(c.operator),
                 ...(c.value === undefined || c.value === null
                   ? {}
                   : { value: c.value as string | number | boolean | string[] }),
@@ -474,7 +518,8 @@ export function conditionHolds(
   const v = fields[c.field] ?? null;
   const set = v !== null && v !== '' && !(Array.isArray(v) && v.length === 0);
   const want = c.value;
-  switch (c.operator) {
+  const op = currentOperator(c.operator);
+  switch (op) {
     case 'EXISTS':
       return set;
     case 'NOT_EXISTS':
@@ -488,7 +533,7 @@ export function conditionHolds(
       const wanted = Array.isArray(want) ? want : [want];
       const have = Array.isArray(v) ? v : [v];
       const hit = have.some((x) => wanted.some((w) => same(x, w)));
-      return c.operator === 'INCLUDES' ? hit : !hit;
+      return op === 'INCLUDES' ? hit : !hit;
     }
     case 'GREATER_THAN':
       return typeof v === 'number' && typeof want === 'number' && v > want;
@@ -517,7 +562,7 @@ export function conditionHolds(
       const diff = Math.round(
         (Date.parse(`${v}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000,
       );
-      return c.operator === 'WITHIN_LAST' ? diff <= 0 && -diff <= want : diff >= 0 && diff <= want;
+      return op === 'WITHIN_LAST' ? diff <= 0 && -diff <= want : diff >= 0 && diff <= want;
     }
   }
 }

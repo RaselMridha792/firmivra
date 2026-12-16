@@ -20,7 +20,7 @@ import { type AutoCtx, AutomationsReadService, runInclude } from './automations-
 import type { ExportBody, RerunBody, RunsQuery } from './automations-input.js';
 import { actionOf } from './catalog.js';
 import { AutomationEngine } from './engine.service.js';
-import { matches, viewOf } from './logic.js';
+import { currentActionType, matches, viewOf } from './logic.js';
 import { loadCandidates } from './matching.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
@@ -235,8 +235,8 @@ export class RunsService {
       actions: run.executions.map((e) => ({
         actionKey: e.actionKey,
         position: e.position,
-        type: e.actionType,
-        label: actionOf(e.actionType)?.label ?? e.actionType,
+        type: currentActionType(e.actionType),
+        label: actionOf(currentActionType(e.actionType))?.label ?? e.actionType,
         status: e.status,
         attempts: e.attempts,
         retryable: e.retryable,
