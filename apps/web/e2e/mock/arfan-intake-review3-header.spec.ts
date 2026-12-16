@@ -39,6 +39,33 @@ for (const path of FORMS) {
   });
 }
 
+test('a step description shows as a tip on its title, not under it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await start(page, 'annual-tax');
+  await expect(page.getByTestId('step-line')).toBeVisible();
+  // The first step whose description is set (a hidden tip is still in the page).
+  const step = page
+    .getByRole('list', { name: 'Intake progress' })
+    .locator('li:has([role="tooltip"])')
+    .first();
+  const tip = step.getByRole('tooltip');
+  await expect(tip).toBeHidden();
+  const title = step.getByTestId('step-title');
+  await expect(title).toHaveCSS('cursor', 'pointer');
+  const colour = await title.evaluate((el) => getComputedStyle(el).color);
+  await title.hover();
+  await expect(title).not.toHaveCSS('color', colour);
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText(/\w/);
+  // The number is set larger than the title under it.
+  const size = (el: Element) => parseFloat(getComputedStyle(el).fontSize);
+  const numberSize = await step.getByRole('button', { name: /^Go to / }).evaluate(size);
+  expect(numberSize).toBeGreaterThan(await title.evaluate(size));
+  await page.screenshot({ path: 'test-results/review3-header-step-tip.png' });
+  await page.mouse.move(0, 0);
+  await expect(tip).toBeHidden();
+});
+
 test('the header has no sideways scroll at phone width', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await start(page, 'annual-tax');
@@ -57,7 +84,7 @@ test('a form the firm sent has the same header in the portal', async ({ page }) 
     .getByRole('listitem')
     .filter({ hasText: 'Not Started' })
     .first();
-  await row.getByRole('link', { name: /Open form/ }).click();
+  await row.getByRole('link', { name: /^(Start|Continue|Open form)/ }).click();
   const form = page.getByTestId('assigned-intake');
   await expect(form.getByRole('heading', { level: 1 })).toContainText('Intake Form', {
     timeout: 60_000,

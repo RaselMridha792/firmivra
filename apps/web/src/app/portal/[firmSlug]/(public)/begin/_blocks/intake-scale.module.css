@@ -166,6 +166,11 @@
   width: var(--intake-control);
 }
 
+/* The step titles a little smaller than the form's text, the numbers above them larger (PM, Dec 16). */
+.scale [aria-label='Intake progress'] > li {
+  font-size: calc(var(--intake-font) * 0.85);
+}
+
 .scale [aria-label='Intake progress'] [aria-hidden='true'] {
   top: calc(var(--intake-control) / 2);
 }
