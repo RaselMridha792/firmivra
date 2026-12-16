@@ -11,6 +11,7 @@ import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useFirm } from '../../../../../components/firm-context';
 import { OriginLink } from '../../../../../components/origin-link';
 import { PRIORITY_LABEL, TASKS_KEY, TASK_ERRORS, dayText, shortName } from './task-shared';
+import { SeriesEngagementLink } from './related-record';
 
 const quiet = 'rounded-lg bg-canvas p-4 text-center text-sm text-muted';
 const TONE = {
@@ -73,9 +74,13 @@ export function SeriesDetailScreen({ id }: { id: string }) {
   const { role } = useFirm();
   const manages = role === 'OWNER' || role === 'ADMIN';
   // T-C03: upcoming, made, skipped or failed occurrences, one state at a time or all.
-  const [state, setState] = useState<TaskOccurrence['state'] | ''>('');
+  // Tasks Review 3 R04: Completed (made tasks staff finished) apart from Made (every made one).
+  const [state, setState] = useState<TaskOccurrence['state'] | 'COMPLETED' | ''>('');
   const occ = useApiQuery([...TASKS_KEY, 'series', id, 'occurrences', state], () =>
-    api.taskWork.occurrences(id, { pageSize: 50, ...(state ? { state } : {}) }),
+    api.taskWork.occurrences(id, {
+      pageSize: 50,
+      ...(state === 'COMPLETED' ? { completed: true } : state ? { state } : {}),
+    }),
   );
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [skipAll, setSkipAll] = useState(false);
@@ -192,18 +197,18 @@ export function SeriesDetailScreen({ id }: { id: string }) {
                     s.assignedTo ? shortName(s.assignedTo.name) : "The client's team",
                   ],
                   ['Also assigned', s.extraAssignees.map((a) => a.name).join(', ') || '—'],
-                  // Review 3 (N05): show the engagement if the series has one.
+                  // Review 3 (N05): show the engagement if the series has one. Tasks Review 3
+                  // R03: by its service's name, opening that service (not always Bookkeeping).
                   ...(s.engagementId
                     ? [
                         [
                           'Related To',
-                          <OriginLink
+                          <SeriesEngagementLink
                             key="engagement"
-                            href={`/bookkeeping/clients/${s.engagementId}`}
+                            clientId={s.client.id}
+                            engagementId={s.engagementId}
                             className="font-medium text-link hover:underline"
-                          >
-                            Bookkeeping
-                          </OriginLink>,
+                          />,
                         ],
                       ]
                     : []),
@@ -286,11 +291,14 @@ export function SeriesDetailScreen({ id }: { id: string }) {
                 label="Occurrence status"
                 hideLabel
                 value={state}
-                onChange={(e) => setState(e.target.value as TaskOccurrence['state'] | '')}
+                onChange={(e) =>
+                  setState(e.target.value as TaskOccurrence['state'] | 'COMPLETED' | '')
+                }
                 options={[
                   { value: '', label: 'All occurrences' },
                   { value: 'SCHEDULED', label: 'Upcoming' },
                   { value: 'GENERATED', label: 'Made' },
+                  { value: 'COMPLETED', label: 'Completed' },
                   { value: 'SKIPPED', label: 'Skipped' },
                   { value: 'FAILED', label: 'Failed' },
                 ]}
@@ -302,7 +310,9 @@ export function SeriesDetailScreen({ id }: { id: string }) {
                   ? 'Loading…'
                   : occ.isError
                     ? 'Occurrences are not available right now.'
-                    : 'No occurrences yet.'}
+                    : state === 'COMPLETED'
+                      ? 'No task of this series is completed yet.'
+                      : 'No occurrences yet.'}
               </p>
             ) : (
               <div className="relative overflow-x-auto rounded-lg border border-divider">
@@ -329,8 +339,13 @@ export function SeriesDetailScreen({ id }: { id: string }) {
                         </td>
                         <td className="px-3 py-2 text-right">
                           {o.state === 'GENERATED' && o.taskId ? (
-                            <Link href={`/tasks/${o.taskId}`} className="text-link underline">
-                              Open task
+                            // R04: the exact task this occurrence made.
+                            <Link
+                              href={`/tasks/${o.taskId}`}
+                              className="text-link underline"
+                              aria-label={`Open task ${o.task?.title ?? ''}`.trim()}
+                            >
+                              {o.task?.title ?? 'Open task'}
                             </Link>
                           ) : o.state === 'SCHEDULED' ? (
                             <button
