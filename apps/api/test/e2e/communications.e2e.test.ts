@@ -1200,6 +1200,55 @@ describe('campaigns', () => {
     ]);
   });
 
+  it('sends to a segment and keeps the segment as it was at send time (Communications Review 3 R02)', async () => {
+    // Pat Two has an email address; Pat One is the one with a portal account.
+    const cases = [
+      ['EMAIL', people2.p2],
+      ['ANNOUNCEMENT', people2.p1],
+    ] as const;
+    for (const [channel, clientId] of cases) {
+      const seg = SegmentDetail.parse(
+        ok(
+          await call('post', '/segments', ownerA, {
+            name: mark(`Send list ${channel}`),
+            type: 'STATIC',
+            clientIds: [clientId],
+          }),
+          201,
+        ),
+      );
+      const d = await draft({ channel, name: mark(`Seg ${channel}`) });
+      await edit(
+        d.id,
+        channel === 'EMAIL'
+          ? { subject: 'Hello', body: '<p>Hi</p>' }
+          : { subject: 'Holiday hours', body: '<p>We close early.</p>' },
+      );
+      ok(await audienceOf(d.id, { segmentIds: [seg.id] }));
+      const sent = detailOf(
+        await call('post', `/${d.id}/send`, ownerA, {
+          idempotencyKey: key(),
+          etag: (await getDetail(d.id)).etag,
+          expectedFinalCount: 1,
+        }),
+      );
+      expect(sent.status).toBe(channel === 'EMAIL' ? 'SENDING' : 'SENT');
+      const [entry] = await inFirm('a', (tx) =>
+        tx.communicationAudienceEntry.findMany({
+          where: { communicationId: d.id, kind: 'SEGMENT' },
+        }),
+      );
+      expect(entry).toMatchObject({ segmentId: seg.id, segmentName: seg.name });
+      const recipients = await inFirm('a', (tx) =>
+        tx.communicationRecipient.findMany({ where: { communicationId: d.id } }),
+      );
+      expect(recipients.map((r) => r.clientId)).toEqual([clientId]);
+      // Stopped again, so the delivery tests below see only their own campaigns.
+      if (channel === 'EMAIL')
+        ok(await call('post', `/${d.id}/cancel`, ownerA, { reason: 'Test only' }));
+    }
+  });
+
   it('schedules for later, reschedules before the lock, and cancels', async () => {
     const d = await draft({ name: mark('Later') });
     await edit(d.id, { subject: 'Later', body: '<p>Later</p>' });
