@@ -35,6 +35,7 @@ import {
 } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
@@ -51,13 +52,16 @@ import {
   shortName,
 } from './task-shared';
 import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
-import { relatedLabel, relatedLinks } from './new-task-href';
+import { relatedLabel, relatedLinks, servicesTabTarget } from './new-task-href';
+import { recordHref } from './related-record';
+import { DuplicateDialog } from './duplicate-dialog';
 import { usePendingAcknowledgements } from './task-collab';
 
 type Dialog =
   | { kind: 'reassign' | 'due' | 'priority' | 'progress'; ids: string[] }
   | { kind: 'confirm'; action: 'CANCEL' | 'ARCHIVE'; ids: string[] }
-  | { kind: 'template'; task: TaskRow };
+  | { kind: 'template'; task: TaskRow }
+  | { kind: 'duplicate'; id: string };
 
 interface MenuItem {
   label: string;
@@ -68,11 +72,8 @@ interface MenuItem {
   disabled?: string;
 }
 
-/** T-C12: "2 required checklist items are open", or undefined when Complete may be used. */
-export function requiredOpenText(requiredOpen: number): string | undefined {
-  if (requiredOpen <= 0) return undefined;
-  return `${requiredOpen} required checklist item${requiredOpen === 1 ? ' is' : 's are'} open`;
-}
+import { requiredOpenText } from './next-step';
+export { requiredOpenText };
 
 /** What a table of tasks offers: sort, page, select, row menu and the bulk bar. */
 /**
@@ -138,6 +139,23 @@ export function TaskTable({
   const toOrigin = useOriginNavigate();
   // From a service workspace, a task's own pages get Back to the workspace (SH1).
   const go = (href: string) => (compact ? toOrigin(href) : router.push(href));
+  const queries = useQueryClient();
+  /**
+   * Tasks Review 3 R02: View Related Record opens the record itself; a service with no workspace
+   * first looks up the client's services (cached with the Services tab) for its own record.
+   */
+  const openRelated = async (t: TaskRow) => {
+    const href = relatedHref(t)!;
+    const at = servicesTabTarget(href);
+    if (!at) return go(href);
+    const services = await queries
+      .fetchQuery({
+        queryKey: ['clients', at.clientId, 'services'],
+        queryFn: () => api.clients.services(at.clientId),
+      })
+      .catch(() => undefined);
+    go(recordHref(href, services));
+  };
   const list = useApiQuery([...TASKS_KEY, 'overview', query], () => api.taskWork.overview(query));
   const [selected, setSelected] = useState<string[]>([]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -207,7 +225,6 @@ export function TaskTable({
     ) : (
       <StatusPill task={t} />
     );
-  const duplicate = useApiMutation((id: string) => api.taskWork.duplicate(id), options);
   const bulk = useApiMutation(
     (body: Parameters<typeof api.taskWork.bulk>[0]) => api.taskWork.bulk(body),
     options,
@@ -312,7 +329,7 @@ export function TaskTable({
             {
               label: 'View Related Record',
               icon: ArrowSquareOut,
-              onSelect: () => go(relatedHref(t)!),
+              onSelect: () => void openRelated(t),
             },
           ]
         : []),
@@ -362,11 +379,8 @@ export function TaskTable({
       {
         label: 'Duplicate',
         icon: Copy,
-        onSelect: () =>
-          duplicate.mutate(t.id, {
-            onSuccess: (copy) => go(`/tasks/${copy.id}/edit`),
-            onError: fail,
-          }),
+        // R06: asks first; the copy's reminders and client visibility start off.
+        onSelect: () => setDialog({ kind: 'duplicate', id: t.id }),
       },
       {
         label: 'Convert to Recurring',
@@ -554,7 +568,10 @@ export function TaskTable({
           />
         </div>
       )}
-      {dialog && dialog.kind !== 'template' && dialog.kind !== 'confirm' ? (
+      {dialog &&
+      dialog.kind !== 'template' &&
+      dialog.kind !== 'confirm' &&
+      dialog.kind !== 'duplicate' ? (
         <ChangeDialog
           kind={dialog.kind}
           ids={dialog.ids}
@@ -612,6 +629,17 @@ export function TaskTable({
         >
           <p className="text-sm text-text">{dialog.ids.length} task(s).</p>
         </Modal>
+      ) : null}
+      {dialog?.kind === 'duplicate' ? (
+        <DuplicateDialog
+          taskId={dialog.id}
+          onClose={() => setDialog(null)}
+          onDuplicated={(copy) => go(`/tasks/${copy.id}/edit`)}
+          onFailed={(text) => {
+            setDialog(null);
+            setMessage({ text, tone: 'error' });
+          }}
+        />
       ) : null}
       {dialog?.kind === 'template' ? (
         <TemplateDialog

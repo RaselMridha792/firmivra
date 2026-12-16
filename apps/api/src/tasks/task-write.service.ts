@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import type {
   Database,
   Prisma,
@@ -16,6 +16,8 @@ import type {
 import type { z } from 'zod';
 import { addDays, timeOfDayFromDb, timeOfDayToDb } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
+import { Notifier } from '../notifications/notifier.js';
+import { tellShared } from '../storage/uploads.service.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import {
   type ReassignAuthority,
@@ -132,6 +134,140 @@ const UPDATE_FIELDS = [
 
 const nameChangePending = () =>
   conflict('NAME_CHANGE_PENDING', 'This client already has an open name change');
+
+/**
+ * Tasks Review 3 R05: what a task's audit row records of a change: the value before and after for
+ * the fields that have one (priority, status, dates, who, the type, the records it is about), and
+ * only "changed" for free text and lists (title, details, notes, checklist, reminders), never
+ * their content. A field the edit form sent as it was is not a change.
+ */
+type Audited = Pick<
+  TaskDetail,
+  | 'additionalAssignees'
+  | 'checklistItems'
+  | 'reminders'
+  | 'priority'
+  | 'status'
+  | 'progress'
+  | 'dueOn'
+  | 'dueTime'
+  | 'allDay'
+  | 'startOn'
+  | 'clientVisible'
+  | 'assignedTo'
+  | 'type'
+  | 'service'
+  | 'engagement'
+  | 'taxPlan'
+  | 'deadline'
+  | 'taxReturn'
+  | 'dependsOn'
+  | 'title'
+  | 'details'
+  | 'internalNotes'
+  | 'blockedReason'
+  | 'relatedText'
+>;
+const AUDITED_VALUES: Record<string, (t: Audited) => unknown> = {
+  priority: (t) => t.priority,
+  status: (t) => t.status,
+  progress: (t) => t.progress,
+  dueOn: (t) => t.dueOn,
+  dueTime: (t) => t.dueTime,
+  allDay: (t) => t.allDay,
+  startOn: (t) => t.startOn,
+  clientVisible: (t) => t.clientVisible,
+  assignedUserId: (t) => t.assignedTo?.name ?? null,
+  typeId: (t) => t.type?.name ?? null,
+  serviceId: (t) => t.service?.name ?? null,
+  engagementId: (t) => t.engagement?.id ?? null,
+  taxPlanId: (t) => t.taxPlan?.id ?? null,
+  deadlineId: (t) => t.deadline?.id ?? null,
+  taxReturnId: (t) => t.taxReturn?.id ?? null,
+  dependsOnTaskId: (t) => t.dependsOn?.id ?? null,
+  additionalAssigneeIds: (t) =>
+    t.additionalAssignees
+      .map((a) => a.name)
+      .sort()
+      .join(', ') || null,
+};
+const AUDITED_TEXT: Record<string, (t: Audited) => unknown> = {
+  title: (t) => t.title,
+  details: (t) => t.details,
+  internalNotes: (t) => t.internalNotes,
+  blockedReason: (t) => t.blockedReason,
+  relatedText: (t) => t.relatedText,
+  // Lists, compared by what they hold (in order), recorded as "changed" only.
+  checklist: (t) =>
+    JSON.stringify(
+      t.checklistItems.map((i) => [
+        i.label,
+        i.required,
+        i.assignedTo?.userId ?? null,
+        i.completedAt !== null,
+      ]),
+    ),
+  reminders: (t) =>
+    JSON.stringify(
+      t.reminders.map((r) => [
+        r.daysBefore,
+        r.timeOfDay,
+        r.amount,
+        r.unit,
+        r.inApp,
+        [...r.channels].sort(),
+      ]),
+    ),
+};
+
+/** R05: each sent field that changed, as `{ from, to }` or "changed" (text and lists). */
+function changesOf(
+  fields: readonly string[],
+  before: Audited,
+  after: Audited,
+): Record<string, { from: unknown; to: unknown } | 'changed'> {
+  const out: Record<string, { from: unknown; to: unknown } | 'changed'> = {};
+  for (const field of fields) {
+    const value = AUDITED_VALUES[field];
+    const text = AUDITED_TEXT[field];
+    if (value) {
+      const from = value(before);
+      const to = value(after);
+      if (from !== to) out[field] = { from, to };
+    } else if (text) {
+      if (text(before) !== text(after)) out[field] = 'changed';
+    } else {
+      // Any other field sent: recorded as changed.
+      out[field] = 'changed';
+    }
+  }
+  return out;
+}
+
+/** R05: the refusals of a task's rules that are audited on their own (`task.update_failed`). */
+const REFUSALS = new Set([
+  'SAVE_CONFLICT',
+  'REQUIRED_ITEMS_OPEN',
+  'DEPENDENCY_OPEN',
+  'DEPENDENCY_CYCLE',
+  'TYPE_ARCHIVED',
+  'INVALID_REMINDER',
+  'TASK_CLOSED',
+  'NAME_CHANGE_PENDING',
+  'ENGAGEMENT_MISMATCH',
+  'VALIDATION_FAILED',
+  'ATTACHMENT_NOT_ALLOWED',
+  'ATTACHMENT_NOT_SHAREABLE',
+]);
+
+function refusalOf(error: unknown): { code: string; message: string } | null {
+  if (!(error instanceof HttpException)) return null;
+  const body = error.getResponse();
+  if (typeof body !== 'object' || body === null) return null;
+  const { code, message } = body as { code?: unknown; message?: unknown };
+  if (typeof code !== 'string' || !REFUSALS.has(code)) return null;
+  return { code, message: typeof message === 'string' ? message : code };
+}
 const engagementMismatch = () =>
   conflict('ENGAGEMENT_MISMATCH', "The engagement is not this client's");
 const taskClosed = () => conflict('TASK_CLOSED', 'Reopen or restore the task before changing it');
@@ -183,7 +319,46 @@ export class TaskWriteService {
     private readonly audit: AuditService,
     private readonly reader: TaskReadService,
     private readonly grants: PermissionGrantsService,
+    private readonly notifier: Notifier,
   ) {}
+
+  private readonly logger = new Logger(TaskWriteService.name);
+
+  /**
+   * Tasks Review 3 R05: a change the task's rules refused writes its own entry,
+   * `task.update_failed` (the log shows it as Failed), apart from the saves: what was tried, the
+   * fields sent, the refusal's code and words, and the task's client, so a log filtered to the
+   * task shows it. Only refusals met after the task was opened for the member (never a 404), and
+   * nothing of the task's content. The refusal then goes on to the caller.
+   */
+  private refused(businessId: string, id: string, attempted: string, fields: readonly string[]) {
+    return async (error: unknown): Promise<never> => {
+      const why = refusalOf(error);
+      if (why) {
+        try {
+          const row = await this.inFirm(businessId, (tx) =>
+            tx.task.findFirst({ where: { businessId, id }, select: { id: true, clientId: true } }),
+          );
+          if (row) {
+            await this.audit.log(
+              'task.update_failed',
+              { type: 'task', id: row.id },
+              {
+                clientId: row.clientId,
+                attempted,
+                ...(fields.length ? { fields: [...fields] } : {}),
+                reason: why.code,
+                message: why.message,
+              },
+            );
+          }
+        } catch (e) {
+          this.logger.warn(`task.update_failed for task ${id} not written (${(e as Error).name})`);
+        }
+      }
+      throw error;
+    };
+  }
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
@@ -384,8 +559,12 @@ export class TaskWriteService {
   ): Promise<TaskDetail> {
     const { version, ...changes } = body;
     let reassign = 'free' as ReassignAuthority;
+    const seen: { before?: TaskDetail } = {};
+    const fields = sentFields(changes, UPDATE_FIELDS);
     const task = await this.inFirm(businessId, async (tx) => {
       const { client, current } = await this.open(tx, businessId, actor, id);
+      // R05: the task as it was, for the before and after of each change.
+      seen.before = await this.reader.read(tx, businessId, null, id);
       if (version !== undefined && version !== current.updatedAt.toISOString()) {
         throw taskErrors.saveConflict();
       }
@@ -497,14 +676,17 @@ export class TaskWriteService {
         await this.afterAssignment(tx, businessId, actor, id);
       }
       return this.reader.read(tx, businessId, null, id);
-    }).catch(this.mapErrors(changes));
+    })
+      .catch(this.mapErrors(changes))
+      .catch(this.refused(businessId, id, 'update', fields));
     // The stored id, not the URL's spelling (see the older service).
     await this.audit.log(
       'task.updated',
       { type: 'task', id: task.id },
       {
         clientId: task.client.id,
-        fields: sentFields(changes, UPDATE_FIELDS),
+        fields,
+        ...(seen.before ? { changes: changesOf(fields, seen.before, task) } : {}),
         ...(changes.status === undefined ? {} : { status: changes.status }),
         ...(changes.assignedUserId === undefined
           ? {}
@@ -788,7 +970,9 @@ export class TaskWriteService {
       });
       if (next === 'DONE') await this.unblock(tx, businessId, id);
       return { task: await this.reader.read(tx, businessId, null, id), from: current.status };
-    }).catch(this.mapErrors({}));
+    })
+      .catch(this.mapErrors({}))
+      .catch(this.refused(businessId, id, action.replace(/^task\./, ''), []));
     if (from !== next) {
       await this.audit.log(
         action,
@@ -830,7 +1014,7 @@ export class TaskWriteService {
         select: { id: true },
       });
       return { task: await this.reader.read(tx, businessId, null, id), from: current.progress };
-    });
+    }).catch(this.refused(businessId, id, 'progress', ['progress']));
     if (from !== progress) {
       await this.audit.log(
         'task.progress_changed',
@@ -859,7 +1043,11 @@ export class TaskWriteService {
       actor,
       { key, scope, index: TASK_KEY_INDEX },
       (tx, copy) => this.reader.read(tx, businessId, actor, copy),
-      (tx) => this.copy(tx, businessId, actor, id, keyColumns(key, scope)),
+      (tx) =>
+        this.copy(tx, businessId, actor, id, keyColumns(key, scope), {
+          reminders: body?.keepReminders === true,
+          clientVisible: body?.keepClientVisible === true,
+        }),
       this.mapErrors({}),
     );
   }
@@ -871,6 +1059,7 @@ export class TaskWriteService {
     actor: ClientsActor,
     id: string,
     keyed: ReturnType<typeof keyColumns>,
+    keep: { reminders: boolean; clientVisible: boolean },
   ): Promise<TaskDetail> {
     const { client, current } = await this.open(tx, businessId, actor, id);
     const [items, reminders, extra] = await Promise.all([
@@ -907,7 +1096,8 @@ export class TaskWriteService {
         typeId: type,
         serviceId: current.serviceId,
         priority: current.priority,
-        clientVisible: current.clientVisible,
+        // R06: hidden from the client unless the member chose to keep it visible.
+        clientVisible: keep.clientVisible && current.clientVisible,
         internalNotes: current.internalNotes,
         templateId: current.templateId,
         ...keyed,
@@ -924,9 +1114,10 @@ export class TaskWriteService {
         assignedUserId: i.assignedUserId,
       })),
     });
-    // Days rules and Custom ones alike (the copy keeps the due date and time).
+    // Days rules and Custom ones alike (the copy keeps the due date and time); R06: only when
+    // the member chose to keep them.
     await tx.taskReminder.createMany({
-      data: reminders.map((r) => ({
+      data: (keep.reminders ? reminders : []).map((r) => ({
         businessId,
         taskId: created.id,
         ...reminderRow(reminderFromRow(r)),
@@ -944,7 +1135,12 @@ export class TaskWriteService {
       tx,
       'task.duplicated',
       { type: 'task', id: task.id },
-      { clientId: task.client.id, from: current.id },
+      {
+        clientId: task.client.id,
+        from: current.id,
+        reminders: keep.reminders ? reminders.length : 0,
+        clientVisible: task.clientVisible,
+      },
     );
     return task;
   }
@@ -1113,15 +1309,57 @@ export class TaskWriteService {
     actor: ClientsActor,
     id: string,
     attachmentId: string,
-    body: { clientVisible: boolean },
+    body: { clientVisible: boolean; shareDocument?: boolean | undefined },
   ): Promise<TaskAttachment> {
-    const attachment = await this.inFirm(businessId, async (tx) => {
+    const { attachment, shared } = await this.inFirm(businessId, async (tx) => {
       await this.open(tx, businessId, actor, id);
       const row = await tx.taskAttachment.findFirst({
         where: { businessId, taskId: id, id: attachmentId },
-        select: { id: true },
+        select: {
+          id: true,
+          document: {
+            select: {
+              id: true,
+              clientId: true,
+              direction: true,
+              trashedAt: true,
+              scanStatus: true,
+              folder: { select: { scope: true } },
+            },
+          },
+        },
       });
       if (!row) throw notFound();
+      // Tasks Review 3 R01: a staff-only file is shared with the client first, when asked, by
+      // Firm Documents' rules (C2-052): never from a firm folder or Trash; audited from and to.
+      const doc = row.document;
+      let shared: { scanStatus: string } | null = null;
+      if (body.clientVisible && doc.direction === 'INTERNAL') {
+        if (!body.shareDocument) throw taskErrors.attachmentInternal();
+        if (doc.trashedAt) {
+          throw taskErrors.attachmentNotShareable(
+            'This file is in Trash. Restore it in Firm Documents before showing it to the client.',
+          );
+        }
+        if (doc.folder?.scope === 'FIRM') {
+          throw taskErrors.attachmentNotShareable(
+            'This file is in a firm folder. Move it out of the firm folder in Firm Documents before showing it to the client.',
+          );
+        }
+        await tx.document.update({
+          where: { id: doc.id },
+          data: { direction: 'FIRM_TO_CLIENT' },
+          select: { id: true },
+        });
+        await this.audit.logIn(
+          tx,
+          'document.visibility_changed',
+          { type: 'document', id: doc.id },
+          { clientId: doc.clientId, from: 'INTERNAL', to: 'FIRM_TO_CLIENT', taskId: id },
+          { businessId },
+        );
+        shared = { scanStatus: doc.scanStatus };
+      }
       try {
         await tx.taskAttachment.update({
           where: { id: attachmentId },
@@ -1137,13 +1375,29 @@ export class TaskWriteService {
         select: { id: true },
       });
       const detail = await this.reader.read(tx, businessId, null, id);
-      return detail.attachments.find((a) => a.id.toLowerCase() === attachmentId.toLowerCase())!;
-    });
+      return {
+        attachment: detail.attachments.find(
+          (a) => a.id.toLowerCase() === attachmentId.toLowerCase(),
+        )!,
+        shared,
+      };
+    }).catch(this.refused(businessId, id, 'attachment', ['clientVisible']));
     await this.audit.log(
       'task.attachment_updated',
       { type: 'task', id },
-      { attachmentId: attachment.id, clientVisible: attachment.clientVisible },
+      {
+        attachmentId: attachment.id,
+        clientVisible: attachment.clientVisible,
+        ...(shared ? { sharedDocument: true } : {}),
+      },
     );
+    // As Firm Documents' share: the client is told now when the file is clean, else by its scan.
+    if (shared?.scanStatus === 'CLEAN')
+      await tellShared(this.notifier, this.logger, {
+        businessId,
+        documentId: attachment.documentId,
+        uploadedByUserId: actor.userId,
+      });
     return attachment;
   }
 

@@ -1037,7 +1037,10 @@ describe('task reminders (Tasks T-D12)', () => {
         .get(`/api/v1/business/tasks/${t.open}/notices`)
         .set('x-business-id', businessId)
         .set('authorization', `Bearer ${await token(who)}`);
-    const res = await history(people.owner);
+    // What is next depends on the time: read the history at 6:00 Chicago on the 15th (12:00 UTC),
+    // after the day reminder went and before the 90-minute one, whatever day the suite runs.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T12:00:00Z') });
+    const res = await history(people.owner).finally(() => vi.useRealTimers());
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const body = res.body as TaskNotices;
     expect(body.timeZone).toBe('America/Chicago');
