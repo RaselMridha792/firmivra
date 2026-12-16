@@ -12,12 +12,7 @@ import { Button, Card, Checkbox, Input, Radio, Select } from '@firmivra/ui';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { BackToCalculators } from './back-to-calculators';
-import {
-  type SpouseItemizes,
-  spouseItemizes,
-  spouseUnsure,
-  UNSURE_SPOUSE_NOTE,
-} from './mfs-spouse';
+import { type SpouseItemizes, spouseItemizes, spouseNote } from './mfs-spouse';
 import { SpouseItemizesQuestion } from './spouse-question';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
@@ -270,7 +265,7 @@ function Calculator({ disclaimer }: { disclaimer: string }) {
           <Results
             result={live ?? result}
             showBreakdown={hasCalculated}
-            unsureSpouse={spouseUnsure(form.filingStatus, form.mfsSpouseItemizes)}
+            unsureSpouse={spouseNote(form.filingStatus, form.mfsSpouseItemizes)}
           />
         )}
         {!hasCalculated ? <BracketChart form={form} /> : null}
@@ -287,7 +282,7 @@ function Results({
 }: {
   result: TaxBracketResult;
   showBreakdown: boolean;
-  unsureSpouse: boolean;
+  unsureSpouse: string | null;
 }) {
   const rows: [string, string][] = [
     ['Annual Income', formatCents(result.annualIncome)],
@@ -308,7 +303,7 @@ function Results({
       <Card title="Your estimate" data-testid="tax-bracket-result">
         {unsureSpouse ? (
           <p role="status" className="mb-3 text-sm text-text">
-            {UNSURE_SPOUSE_NOTE}
+            {unsureSpouse}
           </p>
         ) : null}
         {result.notices.map((n) => (

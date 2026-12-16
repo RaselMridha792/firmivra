@@ -1372,7 +1372,10 @@ export class Notifier {
                   ? { name: recipient.name, title: str('title'), dueOn: str('dueOn') || null, link }
                   : template === 'report.published'
                     ? { name: recipient.name, title: str('title') || 'your service', link }
-                    : template === 'payroll-report.published'
+                    : template === 'payroll-report.published' ||
+                        // R08: the file's name never goes in the email (the lead's Dec 13 review:
+                        // it fell into the appointment default and read an appointment).
+                        template === 'document.shared'
                       ? { name: recipient.name, link }
                       : template === 'announcement.published'
                         ? { name: recipient.name, title: str('title'), link }

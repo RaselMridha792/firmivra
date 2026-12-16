@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { testDatabaseUrls } from '@firmivra/db/testing';
-import { AcceptedPayments } from '@firmivra/types';
+import { AcceptedPayments, MyInvoiceDetail } from '@firmivra/types';
 import { InvoiceJobs } from '../../src/payments/invoices/invoice-jobs.js';
 import { chargeOf, FakeStripeGateway } from '../../src/payments/stripe/fake-stripe.js';
 import { codeOf, expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
@@ -244,6 +244,15 @@ describe('part 2: after a bank payment', () => {
     );
     expect(view.status).toBe('OPEN');
     expect(view.payments[0]).toMatchObject({ methodType: 'us_bank_account', last4: '1357' });
+    // Client Portal Review 3 R10: the client's own view says it was a bank payment (so its
+    // receipt isn't labelled Card), and never the last 4 digits or the processor's words.
+    const mine = expectOk(await t.portal('get', `/${invoiceId}`, t.people.primary)).body;
+    expect(MyInvoiceDetail.parse(mine).payments[0]).toMatchObject({
+      id: payment.id,
+      method: 'ACH',
+    });
+    expect(JSON.stringify(mine)).not.toContain('1357');
+    expect(JSON.stringify(mine)).not.toContain('us_bank_account');
     // Both sides: the client's login and the firm's members each get the bell item.
     expect((await bell(invoiceId, 'payment.failed')).length).toBeGreaterThanOrEqual(2);
   });

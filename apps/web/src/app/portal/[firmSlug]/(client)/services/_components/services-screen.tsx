@@ -31,7 +31,7 @@ import {
   money,
   usePay,
 } from '../../(tabs)/invoices/_components/invoice-parts';
-import { getZoneName, usePortalTimezone } from '../../appointments/_components/shared';
+import { getZoneName, usePortalTimezone, when } from '../../appointments/_components/shared';
 import { ServiceCard } from './service-card';
 import {
   activityWhen,
@@ -48,7 +48,8 @@ const GROUPS: [Group, string, string][] = [
   ['cancelled', 'Cancelled', 'No cancelled services.'],
 ];
 const QUICK_LINKS = [
-  { label: 'Upload Documents', path: 'documents', icon: FileText },
+  // Client Portal Review 3 R06: opens the upload itself, not the Documents list.
+  { label: 'Upload Documents', path: 'documents?upload=1', icon: FileText },
   { label: 'Schedule an Appointment', path: 'appointments', icon: CalendarDays },
   { label: 'View Invoices & Payments', path: 'invoices', icon: Receipt },
 ];
@@ -66,6 +67,8 @@ type ActivityItem = {
   kind: 'upload' | 'shared' | 'message' | 'appointment' | 'service';
   /** An appointment: the client's time zone (as on the Appointments page). */
   timeZone?: string;
+  /** The firm's zone, for an appointment: shown beside the client's when they differ (R12). */
+  firmTimeZone?: string;
   title: string;
   detail: string;
   at: string;
@@ -111,7 +114,8 @@ export function ServicesScreen() {
   const portal = usePortal();
   const { business } = portal;
   // Client Portal Review 3 R12: appointment times as the Appointments page shows them.
-  const { clientTimezone } = usePortalTimezone(slug, portal.timezone || 'America/New_York');
+  const firmTimezone = portal.timezone || 'America/New_York';
+  const { clientTimezone } = usePortalTimezone(slug, firmTimezone);
   // Client Portal Review 3 R05: `?service=<id>` (from the Business tab) opens on that service: its
   // tab chosen, the card marked with its details open, scrolled to. One no longer listed says so.
   const focusId = useSearchParams().get('service');
@@ -285,6 +289,7 @@ export function ServicesScreen() {
                       detail: a.type?.name ?? 'Appointment',
                       at: a.startsAt,
                       timeZone: clientTimezone,
+                      firmTimeZone: firmTimezone,
                     })),
                     ...items
                       .filter((s) => s.cancelRequestedAt || s.cancelledAt)
@@ -322,7 +327,13 @@ export function ServicesScreen() {
                                 }
                                 title={s.title}
                                 detail={s.detail}
-                                aside={<ActivityTime at={s.at} timeZone={s.timeZone} />}
+                                aside={
+                                  <ActivityTime
+                                    at={s.at}
+                                    timeZone={s.timeZone}
+                                    firmTimeZone={s.firmTimeZone}
+                                  />
+                                }
                               />
                             ))}
                           </ul>
@@ -425,8 +436,26 @@ export function ServicesScreen() {
   );
 }
 
-/** When an activity happened: an appointment in the client's time zone, named (R12). */
-function ActivityTime({ at, timeZone }: { at: string; timeZone?: string }) {
+/**
+ * When an activity happened: an appointment in the client's time zone, named (R12), and the
+ * firm's too when the two differ, as Home and Appointments show it (the lead's Dec 13 review).
+ */
+function ActivityTime({
+  at,
+  timeZone,
+  firmTimeZone,
+}: {
+  at: string;
+  timeZone?: string;
+  firmTimeZone?: string;
+}) {
+  if (timeZone && firmTimeZone && timeZone !== firmTimeZone) {
+    return (
+      <time dateTime={at} className="max-w-48 text-right text-xs break-words text-muted">
+        {when(at, timeZone, firmTimeZone)}
+      </time>
+    );
+  }
   const { day, time } = activityWhen(at, timeZone, timeZone ? getZoneName(timeZone) : undefined);
   return (
     <time dateTime={at} className="grid text-right text-xs text-muted">

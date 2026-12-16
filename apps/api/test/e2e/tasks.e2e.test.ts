@@ -649,6 +649,8 @@ describe('audit', () => {
     expect(rows.find((r) => r.action === 'task.updated')?.metadata).toEqual({
       clientId: clients.c3,
       fields: ['status', 'title'],
+      // Tasks Review 3 R05: the status before and after; the title only as changed.
+      changes: { status: { from: 'OPEN', to: 'DONE' }, title: 'changed' },
       status: 'DONE',
     });
     expect(rows.filter((r) => r.action === 'tasks.listed').map((r) => r.metadata)).toContainEqual({

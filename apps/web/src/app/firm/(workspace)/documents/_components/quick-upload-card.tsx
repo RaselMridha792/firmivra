@@ -14,19 +14,24 @@ import { handFiles } from './dropped-files';
  * Opens Frame 1, Upload Document (`/documents/upload`). The accepted-type text is the API's real
  * UPLOAD_LIMITS, not the design's text (which lists .doc and .xls — the API refuses both): R34 PR.
  * Client Portal Review 3 R06: files dropped here are checked as Upload Document checks a pick, then
- * open it with them queued (and a note on any it refused); none allowed says so here.
+ * open it with them queued (and a note on any it refused); none allowed says so here. With a
+ * client selected on Documents, a click or a drop opens it for that client (the lead's Dec 13
+ * review: the page already takes `?clientId=`).
  */
-export function QuickUploadCard() {
+export function QuickUploadCard({ clientId }: { clientId?: string | null }) {
   // DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB.
   const maxBytes = useFirmDocumentMaxBytes();
   const router = useRouter();
   const [over, setOver] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const href = clientId
+    ? `/documents/upload?clientId=${encodeURIComponent(clientId)}`
+    : '/documents/upload';
   return (
     <Card className="p-4" data-testid="quick-upload-card">
       <h2 className="mb-3 text-lg font-bold text-heading">Quick Upload</h2>
       <Link
-        href="/documents/upload"
+        href={href}
         data-testid="quick-upload-dropzone"
         onDragOver={(event) => {
           event.preventDefault();
@@ -44,7 +49,7 @@ export function QuickUploadCard() {
             return;
           }
           handFiles(checked.accepted, checked.problem);
-          router.push('/documents/upload');
+          router.push(href);
         }}
         className={`flex flex-col items-center gap-3 rounded-lg border border-dashed border-action px-4 py-8 text-center hover:bg-folder-surface ${over ? 'bg-folder-surface' : ''}`}
       >

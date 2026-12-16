@@ -74,6 +74,11 @@ export interface NotifyTemplates {
   'client.email-change-code': IgnoredFirmName & { code: string };
   /** R15: to the old address: the sign-in email changed (the new one masked, n***@example.com). */
   'client.email-changed': IgnoredFirmName & { maskedEmail: string };
+  /**
+   * R15: to an address another login already uses, in place of a code, so the answer to the
+   * client who asked never says whether an email has a login (the lead's Dec 13 review).
+   */
+  'client.email-in-use': IgnoredFirmName & { signInLink: string };
 
   // ----- Begin Online, leads and messages (R11) -----
   /**
@@ -451,6 +456,7 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'client.signup-declined': 'email',
   'client.email-change-code': 'email',
   'client.email-changed': 'email',
+  'client.email-in-use': 'email',
   'firm-application.received': 'email',
   'firm-application.info-requested': 'email',
   'firm-application.response-code': 'email',
@@ -528,6 +534,7 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'client.signup-declined': 'firm',
   'client.email-change-code': 'firm',
   'client.email-changed': 'firm',
+  'client.email-in-use': 'firm',
   'firm-application.received': 'platform',
   'firm-application.info-requested': 'platform',
   'firm-application.response-code': 'platform',
@@ -601,6 +608,7 @@ export const ALWAYS_SENT: ReadonlySet<NotifyTemplate> = new Set<NotifyTemplate>(
   'client.signup-declined',
   'client.email-change-code',
   'client.email-changed',
+  'client.email-in-use',
   'firm-application.received',
   'firm-application.info-requested',
   'firm-application.response-code',
@@ -647,6 +655,7 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'client.signup-declined': 'ACCOUNT',
   'client.email-change-code': 'ACCOUNT',
   'client.email-changed': 'ACCOUNT',
+  'client.email-in-use': 'ACCOUNT',
   'firm-application.received': 'ACCOUNT',
   'firm-application.info-requested': 'ACCOUNT',
   'firm-application.response-code': 'ACCOUNT',

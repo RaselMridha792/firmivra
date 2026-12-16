@@ -1,6 +1,7 @@
+import { ApiRequestError } from '@firmivra/types';
 import { MutationObserver, QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
-import { apiMutationOptions } from './query';
+import { apiMutationOptions, isMomentary, shouldRetry } from './query';
 
 // Appointments Review 2 rows 8 / P8 (R61's live FAIL): after Confirm in the portal, the list
 // reload removes the prompt, and with it the component that called `mutate`. A callback passed
@@ -40,5 +41,36 @@ describe('useApiMutation onSuccess outlives the component', () => {
     );
     await expect(observer.mutate(undefined)).rejects.toThrow('Fake: refused');
     expect(done).not.toHaveBeenCalled();
+  });
+});
+
+// Services & Pricing live check (Dec 16): a momentary server error left a Staff member's Services
+// list on "Something went wrong on our side" until Try again. A read is tried once more after the
+// API's SERVICE_BUSY or a gateway's 502/503/504; every other answer stays as it is.
+describe('shouldRetry', () => {
+  const busy = new ApiRequestError(503, 'SERVICE_BUSY', 'The service is busy.', 'r1', 5);
+  const gateway = (status: number) => new ApiRequestError(status, `HTTP_${status}`, 'Bad Gateway');
+
+  it('tries a read once more after a busy API, a gateway error or a network failure', () => {
+    for (const error of [busy, gateway(502), gateway(503), gateway(504), new TypeError('fetch')]) {
+      expect(isMomentary(error) || error instanceof TypeError).toBe(true);
+      expect(shouldRetry(0, error)).toBe(true);
+      expect(shouldRetry(1, error)).toBe(false);
+    }
+  });
+
+  it("never tries again after the API's own answer", () => {
+    for (const error of [
+      new ApiRequestError(500, 'INTERNAL_ERROR', 'Something went wrong'),
+      new ApiRequestError(503, 'ENCRYPTION_UNAVAILABLE', 'Not available'),
+      new ApiRequestError(503, 'PAYMENT_PROVIDER_UNAVAILABLE', 'Not available'),
+      new ApiRequestError(500, 'HTTP_500', 'Internal Server Error'),
+      new ApiRequestError(404, 'NOT_FOUND', 'Not found'),
+      new ApiRequestError(403, 'FORBIDDEN', 'No'),
+      new ApiRequestError(429, 'RATE_LIMITED', 'Too many'),
+    ]) {
+      expect(isMomentary(error)).toBe(false);
+      expect(shouldRetry(0, error)).toBe(false);
+    }
   });
 });

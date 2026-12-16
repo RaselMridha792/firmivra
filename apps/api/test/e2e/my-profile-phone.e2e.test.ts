@@ -177,6 +177,14 @@ describe("My Profile phone: the PRIMARY login's own number follows", () => {
   it('the same number again changes nothing', async () => {
     const res = await patchProfile(people.primary, { phone: OLD });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
+    // Client Portal Review 3 R15: the portal shows both channels as verified.
+    expect(res.body).toMatchObject({ emailVerified: true, phoneVerified: true });
+    // A spouse's texts go to their own number, so the client's phone is not "verified" for them.
+    const spouseToken = await tokenFor(people.spouse);
+    const spouse = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${ids.slugA}/me/profile`)
+      .set('authorization', `Bearer ${spouseToken}`);
+    expect(spouse.body).toMatchObject({ phone: OLD, emailVerified: true, phoneVerified: false });
     expect(await smsChoices(ids.firmA, people.primary)).toEqual([
       { category: 'DOCUMENTS', sms: true },
     ]);
@@ -186,7 +194,7 @@ describe("My Profile phone: the PRIMARY login's own number follows", () => {
   it('a new number: saved on the login unverified, SMS choices cleared', async () => {
     const res = await patchProfile(people.primary, { phone: '(770) 555-0171' });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(res.body).toMatchObject({ phone: NEW });
+    expect(res.body).toMatchObject({ phone: NEW, phoneVerified: false, emailVerified: true });
     expect((await user(people.primary)).phone).toBe(NEW);
     expect((await account(people.primary)).phoneVerifiedAt).toBeNull();
     expect(await smsChoices(ids.firmA, people.primary)).toEqual([
@@ -219,7 +227,7 @@ describe("My Profile phone: the PRIMARY login's own number follows", () => {
     await optIn(ids.firmA, people.primary);
     const res = await patchProfile(people.primary, { phone: NON_US });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(res.body).toMatchObject({ phone: NON_US });
+    expect(res.body).toMatchObject({ phone: NON_US, phoneVerified: false });
     expect((await user(people.primary)).phone).toBeNull();
     expect(await smsChoices(ids.firmA, people.primary)).toEqual([
       { category: 'DOCUMENTS', sms: false },

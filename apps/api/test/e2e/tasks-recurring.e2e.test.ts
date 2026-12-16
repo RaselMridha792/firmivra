@@ -928,6 +928,39 @@ describe('the generation job', () => {
     expect(done.endedAt).not.toBeNull();
     expect((await occurrences(s.id)).total).toBe(2);
   });
+
+  it('Tasks Review 3 R04: Completed lists the made tasks staff finished, apart from Made', async () => {
+    const s = await mkSeries({
+      title: mark('Completed filter'),
+      recurrence: { unit: 'DAY', startOn: '2030-04-01' },
+    });
+    // One run a day: each makes that day's task.
+    for (const day of ['2030-04-01', '2030-04-02', '2030-04-03']) await runJob(day);
+    const made = await occurrences(s.id, '&state=GENERATED');
+    expect(made.total).toBe(3);
+    const finished = made.items[0]!;
+    ok(await call('post', `/tasks/${finished.taskId}/complete`, people.ownerA));
+
+    const completed = await occurrences(s.id, '&completed=true');
+    expect(completed.items.map((o) => [o.taskId, o.state, o.task?.status])).toEqual([
+      [finished.taskId, 'GENERATED', 'DONE'],
+    ]);
+    // Made stays every made one; Completed's opposite is the made ones still open.
+    expect((await occurrences(s.id, '&state=GENERATED')).total).toBe(3);
+    const open = await occurrences(s.id, '&completed=false');
+    expect(open.total).toBe(2);
+    expect(open.items.every((o) => o.state === 'GENERATED' && o.task?.status === 'OPEN')).toBe(
+      true,
+    );
+    // Upcoming, Skipped and Failed stay as they were; with Completed, Upcoming lists none.
+    expect((await occurrences(s.id, '&state=SCHEDULED')).total).toBeGreaterThan(0);
+    expect((await occurrences(s.id, '&state=SCHEDULED&completed=true')).total).toBe(0);
+    expectError(
+      await call('get', `/task-series/${s.id}/occurrences?completed=maybe`, people.ownerA),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
 });
 
 describe('a failed occurrence (Tasks Review Two T-D15)', () => {

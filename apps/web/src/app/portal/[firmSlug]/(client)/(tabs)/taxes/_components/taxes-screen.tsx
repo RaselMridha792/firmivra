@@ -70,9 +70,11 @@ export function TaxesScreen() {
   // Client Portal Review 3 R02: the year and kind are in the address, so Back keeps them.
   const list$ = useListParams();
   const year = /^\d{4}$/.test(list$.get('year')) ? list$.get('year') : '';
-  const setYear = (next: string) => list$.set({ year: next, page: null });
+  // The client's own choice ends a notice's focus (the lead's Dec 13 review of R09): otherwise a
+  // reload or Back would jump back to the return's year.
+  const setYear = (next: string) => list$.set({ year: next, page: null, return: null });
   const kind = KINDS.find(([k]) => k === list$.get('kind'))?.[0] ?? null;
-  const setKind = (next: Kind | null) => list$.set({ kind: next, page: null });
+  const setKind = (next: Kind | null) => list$.set({ kind: next, page: null, return: null });
   const filtered = Boolean(year || kind);
   const filter = KINDS.find(([k]) => k === kind)?.[4] ?? {};
   const query: MyTaxReturnsQuery = { ...filter, taxYear: year ? Number(year) : undefined };

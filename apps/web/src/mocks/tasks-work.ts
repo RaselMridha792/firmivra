@@ -537,6 +537,13 @@ export function mockTaskWorkStore(): TaskDetail[] {
   return store.tasks;
 }
 
+/**
+ * Tasks Review 3 R01: the documents the client sees (shared from Firm Documents or by Show to
+ * Client). Any other attached file is staff only, as a file dropped on a task is.
+ */
+let sharedMockDocs: Set<string> | undefined;
+const sharedDocs = () => (sharedMockDocs ??= new Set<string>());
+
 /** `api.taskWork` in mock mode. */
 export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
   const role = options.role ?? 'OWNER';
@@ -735,6 +742,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       addedBy: me,
       addedAt: nowIso(),
     };
+    if (row.clientVisible) sharedDocs().add(row.documentId.toLowerCase());
     t.attachments.push(row);
     return row;
   };
@@ -1451,7 +1459,8 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     },
     duplicate: async (id, body = {}) => {
       await mockDelay();
-      const key = parseInput(DuplicateTaskRequest, body)?.idempotencyKey;
+      const options = parseInput(DuplicateTaskRequest, body);
+      const key = options?.idempotencyKey;
       const scope = `duplicate:${id.toLowerCase()}`;
       const first = keyed(key, scope);
       if (first) return copy(touchless(find(first.id)));
@@ -1464,6 +1473,9 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       t.completedAt = null;
       t.completedBy = null;
       t.attachments = [];
+      // R06, as the API: no reminders and hidden from the client unless chosen.
+      if (!options?.keepReminders) t.reminders = [];
+      if (!options?.keepClientVisible) t.clientVisible = false;
       t.checklistItems = src.checklistItems.map((c, i) => ({
         ...c,
         id: uuid('0d10', s.next++ + i),
@@ -1561,9 +1573,20 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     },
     updateAttachment: async (id, attachmentId, body) => {
       await mockDelay();
-      const { clientVisible } = parseInput(UpdateTaskAttachmentRequest, body);
+      const { clientVisible, shareDocument } = parseInput(UpdateTaskAttachmentRequest, body);
       const a = find(id).attachments.find((x) => x.id === attachmentId);
       if (!a) throw fail(404, 'NOT_FOUND', 'Not found');
+      // R01: as the API: a staff-only file is shared with the client first, when asked.
+      const doc = a.documentId.toLowerCase();
+      if (clientVisible && !sharedDocs().has(doc)) {
+        if (!shareDocument)
+          throw fail(
+            409,
+            'ATTACHMENT_INTERNAL',
+            'This file is staff only in Firm Documents. Share it with the client to show it on the task.',
+          );
+        sharedDocs().add(doc);
+      }
       a.clientVisible = clientVisible;
       return copy(a);
     },
@@ -1864,7 +1887,19 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     occurrences: async (id, query = {}) => {
       await mockDelay();
       const q = parseInput(TaskOccurrencesQuery, query);
-      const rows = series(id).occurrences.filter((o) => !q.state || o.state === q.state);
+      // R04, as the API: Completed is a made occurrence whose task is done now.
+      const doneNow = (o: TaskOccurrence) =>
+        !!o.taskId && s.tasks.find((t) => t.id === o.taskId)?.status === 'DONE';
+      const rows = series(id)
+        .occurrences.filter((o) => !q.state || o.state === q.state)
+        .filter(
+          (o) =>
+            q.completed === undefined || (o.state === 'GENERATED' && doneNow(o) === q.completed),
+        )
+        .map((o) => {
+          const t = o.taskId ? s.tasks.find((x) => x.id === o.taskId) : undefined;
+          return t ? { ...o, task: { id: t.id, title: t.title, status: t.status } } : o;
+        });
       const start = (q.page - 1) * q.pageSize;
       return {
         items: copy(rows.slice(start, start + q.pageSize)),
@@ -1908,6 +1943,26 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         b.recurrence.unit,
         t.engagementId ?? null,
       );
+      // As the API: the task's type, priority, assignees and visibility carry over (R03).
+      made.detail.type = t.type;
+      made.detail.priority = t.priority;
+      made.detail.assignedTo = t.assignedTo;
+      made.detail.extraAssignees = t.additionalAssignees;
+      made.detail.clientVisible = t.clientVisible;
+      // The task is the series' first occurrence, made.
+      if (t.dueOn)
+        made.occurrences.unshift({
+          id: uuid('0b20', s.next++),
+          scheduledOn: t.dueOn,
+          dueOn: t.dueOn,
+          state: 'GENERATED',
+          taskId: t.id,
+          skipReason: null,
+          generatedAt: nowIso(),
+          task: { id: t.id, title: t.title, status: t.status },
+          failureCode: null,
+          attempts: 0,
+        });
       // T-C11, as the API: the task's checklist for every occurrence unless told not to.
       made.detail.checklist = b.applyChecklist
         ? t.checklistItems.map((i) => ({ label: i.label, required: i.required }))

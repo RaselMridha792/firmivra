@@ -131,6 +131,7 @@ function BrandImage({
   label,
   url,
   recommended,
+  note,
   testId,
 }: {
   firm: FirmSettings;
@@ -138,6 +139,8 @@ function BrandImage({
   label: string;
   url: string | null;
   recommended: string;
+  /** A line under the recommendation. */
+  note?: string;
   testId: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -200,6 +203,7 @@ function BrandImage({
         }}
       />
       <p className="text-xs text-muted">Recommended: {recommended}</p>
+      {note ? <p className="text-xs text-muted">{note}</p> : null}
       {image.error ? (
         <p role="alert" className="text-xs text-danger">
           {errorMessage(image.error, BRAND_ERRORS)}
@@ -234,6 +238,8 @@ export function LogoAssetsCard({
           label="Company Logo *"
           url={firm.logoLightUrl}
           recommended={`400 x 200 px (${LOGO_LIMITS.typeNames})`}
+          // Client Portal Review 3 R10: the invoice PDF draws PNG and JPEG only (the lead's review).
+          note="Invoice PDFs show a PNG or JPEG logo. A WebP logo shows on screen but not on the PDF."
           testId="brand-logo"
         />
         <BrandImage

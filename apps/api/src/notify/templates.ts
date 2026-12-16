@@ -502,6 +502,24 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     };
   },
 
+  // R15: someone asked to make this address another login's sign-in email. No code, no name.
+  'client.email-in-use': (d, b, o) => {
+    const firm = b.name;
+    return {
+      channel: 'email',
+      subject: `This email already has a ${firm} client portal account`,
+      blocks: [
+        text(
+          `Someone asked to make this address the sign-in email of a ${firm} client portal login. This address already has its own account, so nothing was changed.`,
+        ),
+        button('Sign in', link(d, 'signInLink', o)),
+        small(
+          'If you forgot your password, you can reset it from the sign-in page. If this was not you, you can ignore this email.',
+        ),
+      ],
+    };
+  },
+
   // No reason, even if the firm wrote one (Rasel, q18).
   'client.signup-declined': (d, b) => {
     const firm = b.name;

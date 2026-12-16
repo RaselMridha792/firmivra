@@ -209,7 +209,7 @@ export const CreateAppointmentTypeRequest = z
     locationKind: LocationKind.optional(),
     methods: TypeMeetingMethods.optional(),
     clientBookable: z.boolean().default(false),
-    cancelCutoffHours: CutoffHours.default(24),
+    cancelCutoffHours: CutoffHours.default(0),
     sortOrder: SortOrder.optional(),
   })
   .superRefine(locationIsFirstMethod)
@@ -849,9 +849,9 @@ export const AppointmentErrorCode = z.enum([
    */
   'CLIENT_ARCHIVED',
   /**
-   * 409, for now: a type's cancelCutoffHours can only be 24 until R0 adds
-   * appointment_types.cancel_cutoff_hours (every type answers 24 until then). Then any value in
-   * range works and this code goes away.
+   * 409, for now: a type's cancelCutoffHours can only be 0 (the start, Client Portal Review 3 R17)
+   * until R0 adds appointment_types.cancel_cutoff_hours (every type answers 0 until then). Then
+   * any value in range works and this code goes away.
    */
   'CUTOFF_NOT_SUPPORTED',
   /**

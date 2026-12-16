@@ -41,6 +41,7 @@ const people = {
   adminA: person('admin-a'),
   staffA: person('staff-a'),
   staffA2: person('staff-a2'),
+  staffA3: person('staff-a3'),
   clientA: person('client-a'),
   ownerB: person('owner-b'),
   ownerC: person('owner-c'),
@@ -157,6 +158,7 @@ beforeAll(async () => {
     ['a', people.adminA.id, 'ADMIN'],
     ['a', people.staffA.id, 'STAFF'],
     ['a', people.staffA2.id, 'STAFF'],
+    ['a', people.staffA3.id, 'STAFF'],
     ['b', people.ownerB.id, 'OWNER'],
     ['c', people.ownerC.id, 'OWNER'],
   ] as const;
@@ -790,7 +792,8 @@ describe('actions', () => {
       attachments: [],
       dependsOn: null,
     });
-    expect(copy.reminders).toHaveLength(1);
+    // Tasks Review 3 R06: the copy's reminders are off unless asked for.
+    expect(copy.reminders).toHaveLength(0);
     expect(copy.id).not.toBe(t.id);
 
     const archived = detail(await act(t.id, 'archive'));
@@ -841,12 +844,13 @@ describe('attachments', () => {
         201,
       ),
     );
+    // Tasks Review 3 R01: a staff-only file asks first (shareDocument), see below.
     expectError(
       await call('patch', `/tasks/${t.id}/attachments/${internal.id}`, people.ownerA, {
         clientVisible: true,
       }),
       409,
-      'ATTACHMENT_NOT_ALLOWED',
+      'ATTACHMENT_INTERNAL',
     );
     OkResponse.parse(
       ok(await call('delete', `/tasks/${t.id}/attachments/${added.id}`, people.ownerA)),
@@ -1244,6 +1248,8 @@ describe('audit', () => {
     expect(rows.find((r) => r.action === 'task.updated')?.metadata).toEqual({
       clientId: clients.c1,
       fields: ['internalNotes', 'priority'],
+      // Tasks Review 3 R05: each changed value before and after; free text only as changed.
+      changes: { internalNotes: 'changed', priority: { from: 'MEDIUM', to: 'HIGH' } },
     });
     expect(rows.find((r) => r.action === 'task.created')?.metadata).toMatchObject({
       clientId: clients.c1,
@@ -1442,7 +1448,7 @@ describe('Custom reminders', () => {
     const t = await timed({
       reminders: [{ amount: 90, unit: 'MINUTES', channels: ['EMAIL'] }, { daysBefore: 1 }],
     });
-    const copy = detail(await act(t.id, 'duplicate'), 201);
+    const copy = detail(await act(t.id, 'duplicate', people.ownerA, { keepReminders: true }), 201);
     expect(copy).toMatchObject({ dueOn: '2030-06-10', dueTime: '14:30' });
     expect(copy.reminders.map(shape)).toEqual([
       [1, null, null, null, true, []],
@@ -2152,5 +2158,275 @@ describe('a task names its exact tax return (Tax Returns Review Two F03)', () =>
       await call('patch', `/tasks/drafts/${other.id}`, people.ownerA, { clientId: clients.c2 }),
     ) as { taxReturn: unknown };
     expect(moved.taxReturn).toBeNull();
+  });
+});
+
+// Octavia's Tasks Review 3 (Tumit): Show to Client shares a staff-only file when asked (R01), a
+// change keeps its before and after and a refused one is logged apart (R05), Duplicate starts
+// with reminders and client visibility off (R06).
+describe('Tasks Review 3', () => {
+  type Tx = Parameters<Parameters<typeof inFirm>[1]>[0];
+  const fileOf = (tx: Tx, clientId: string, extra: object = {}) =>
+    tx.document
+      .create({
+        data: {
+          businessId: firms.a,
+          clientId,
+          engagementId: engagements.e1,
+          direction: 'INTERNAL',
+          fileName: 'fake.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          sha256: 'a'.repeat(64),
+          s3Key: `tenant/${firms.a}/r55/${randomUUID()}`,
+          ...extra,
+        },
+        select: { id: true },
+      })
+      .then((d) => d.id);
+  const directionOf = (id: string) =>
+    inFirm('a', (tx) =>
+      tx.document.findUniqueOrThrow({ where: { id }, select: { direction: true } }),
+    ).then((d) => d.direction);
+  const show = (taskId: string, attachmentId: string, body: object, who: Who = people.ownerA) =>
+    call('patch', `/tasks/${taskId}/attachments/${attachmentId}`, who, body);
+
+  it('R01: Show to Client asks first, then shares a staff-only file; a firm folder or Trash says why', async () => {
+    const [plain, inFolder, trashed] = await inFirm('a', async (tx) => {
+      const folder = await tx.documentFolder.create({
+        data: { businessId: firms.a, name: mark('Firm folder'), scope: 'FIRM' },
+        select: { id: true },
+      });
+      return [
+        await fileOf(tx, clients.c1),
+        await fileOf(tx, clients.c1, { folderId: folder.id }),
+        await fileOf(tx, clients.c1),
+      ];
+    });
+    const t = await create({
+      clientId: clients.c1,
+      title: mark('R01 files'),
+      clientVisible: true,
+      attachments: [{ documentId: plain }, { documentId: inFolder }, { documentId: trashed }],
+    });
+    await inFirm('a', (tx) =>
+      tx.document.update({ where: { id: trashed }, data: { trashedAt: new Date() } }),
+    );
+    const row = (doc: string) => t.attachments.find((a) => a.documentId === doc)!.id;
+
+    // Asked first: nothing changes until the member says share.
+    expectError(await show(t.id, row(plain), { clientVisible: true }), 409, 'ATTACHMENT_INTERNAL');
+    expect(await directionOf(plain)).toBe('INTERNAL');
+    const shown = TaskAttachment.parse(
+      ok(await show(t.id, row(plain), { clientVisible: true, shareDocument: true })),
+    );
+    expect(shown.clientVisible).toBe(true);
+    expect(await directionOf(plain)).toBe('FIRM_TO_CLIENT');
+    // Shared once: the switch then works both ways without asking again.
+    expect(
+      TaskAttachment.parse(ok(await show(t.id, row(plain), { clientVisible: false })))
+        .clientVisible,
+    ).toBe(false);
+    expect(
+      TaskAttachment.parse(ok(await show(t.id, row(plain), { clientVisible: true }))).clientVisible,
+    ).toBe(true);
+
+    // Firm Documents' rules: a firm folder's file and a file in Trash are never shared.
+    for (const doc of [inFolder, trashed]) {
+      expectError(
+        await show(t.id, row(doc), { clientVisible: true, shareDocument: true }),
+        409,
+        'ATTACHMENT_NOT_SHAREABLE',
+      );
+      expect(await directionOf(doc)).toBe('INTERNAL');
+    }
+
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: { in: [t.id, plain] } },
+        orderBy: { createdAt: 'asc' },
+      }),
+    );
+    expect(audit.find((r) => r.action === 'document.visibility_changed')?.metadata).toEqual({
+      clientId: clients.c1,
+      from: 'INTERNAL',
+      to: 'FIRM_TO_CLIENT',
+      taskId: t.id,
+    });
+    expect(
+      audit.find(
+        (r) =>
+          r.action === 'task.attachment_updated' &&
+          (r.metadata as { sharedDocument?: boolean }).sharedDocument,
+      ),
+    ).toBeTruthy();
+    // Each refusal is its own entry on the task.
+    const refused = audit.filter((r) => r.action === 'task.update_failed');
+    expect(refused).toHaveLength(2);
+    expect(refused[0]?.metadata).toMatchObject({
+      clientId: clients.c1,
+      attempted: 'attachment',
+      reason: 'ATTACHMENT_NOT_SHAREABLE',
+    });
+  });
+
+  it('R01: sharing from a task needs what Firm Documents needs (DOCUMENTS EDIT)', async () => {
+    const { clientId, file } = await inFirm('a', async (tx) => {
+      const c = await tx.client.create({
+        data: {
+          businessId: firms.a,
+          displayName: 'Task Client c4 (fake)',
+          assignedUserId: people.staffA3.id,
+        },
+        select: { id: true },
+      });
+      const member = await tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: people.staffA3.id },
+        select: { id: true },
+      });
+      await tx.memberPermission.create({
+        data: {
+          businessId: firms.a,
+          membershipId: member.id,
+          module: 'DOCUMENTS',
+          capability: 'EDIT',
+          granted: false,
+        },
+      });
+      const { serviceId } = await tx.engagement.findUniqueOrThrow({
+        where: { id: engagements.e1 },
+        select: { serviceId: true },
+      });
+      const e = await tx.engagement.create({
+        data: { businessId: firms.a, clientId: c.id, serviceId, title: 'c4 (fake)' },
+        select: { id: true },
+      });
+      return { clientId: c.id, file: await fileOf(tx, c.id, { engagementId: e.id }) };
+    });
+    const t = await create(
+      { clientId, title: mark('R01 grant'), attachments: [{ documentId: file }] },
+      people.staffA3,
+    );
+    expectError(
+      await show(
+        t.id,
+        t.attachments[0]!.id,
+        { clientVisible: true, shareDocument: true },
+        people.staffA3,
+      ),
+      403,
+      'FORBIDDEN',
+    );
+    expect(await directionOf(file)).toBe('INTERNAL');
+  });
+
+  it('R05: a change records before and after; a refused one is logged apart, with why', async () => {
+    const first = await create({ clientId: clients.c1, title: mark('R05 first') });
+    const t = await create({
+      clientId: clients.c1,
+      title: mark('R05 second'),
+      dueOn: '2030-08-01',
+      dependsOnTaskId: first.id,
+    });
+    await patch(t.id, { priority: 'HIGH', dueOn: '2030-08-15', title: mark('R05 renamed') });
+    // A loop: the first may not wait for the second.
+    expectError(
+      await call('patch', `/tasks/${first.id}`, people.ownerA, { dependsOnTaskId: t.id }),
+      400,
+      'DEPENDENCY_CYCLE',
+    );
+    // Completing while the prerequisite is open.
+    expectError(await act(t.id, 'complete'), 409, 'DEPENDENCY_OPEN');
+    const rows = (id: string) =>
+      inFirm('a', (tx) =>
+        tx.auditLog.findMany({ where: { entityId: id }, orderBy: { createdAt: 'asc' } }),
+      );
+    const updated = (await rows(t.id)).find((r) => r.action === 'task.updated');
+    expect(updated?.metadata).toMatchObject({
+      fields: ['dueOn', 'priority', 'title'],
+      changes: {
+        priority: { from: 'MEDIUM', to: 'HIGH' },
+        dueOn: { from: '2030-08-01', to: '2030-08-15' },
+        title: 'changed',
+      },
+    });
+    expect(JSON.stringify(updated?.metadata)).not.toContain('R05 renamed');
+    // The edit form sends every field: a list sent as it was is no change; a new one is.
+    await patch(t.id, {
+      checklist: [],
+      additionalAssigneeIds: [],
+      priority: 'HIGH',
+      reminders: [{ daysBefore: 2 }],
+    });
+    const second = (await rows(t.id)).filter((r) => r.action === 'task.updated')[1];
+    expect((second?.metadata as { changes: unknown }).changes).toEqual({ reminders: 'changed' });
+    const cycle = (await rows(first.id)).filter((r) => r.action === 'task.update_failed');
+    expect(cycle.map((r) => r.metadata)).toEqual([
+      {
+        clientId: clients.c1,
+        attempted: 'update',
+        fields: ['dependsOnTaskId'],
+        reason: 'DEPENDENCY_CYCLE',
+        message: 'That would make the tasks wait for each other',
+      },
+    ]);
+    // The refused change left the first task as it was.
+    expect((await get(first.id)).dependsOn).toBeNull();
+    const open = (await rows(t.id)).filter((r) => r.action === 'task.update_failed');
+    expect(open.map((r) => r.metadata)).toEqual([
+      expect.objectContaining({ attempted: 'completed', reason: 'DEPENDENCY_OPEN' }),
+    ]);
+    // A task another firm cannot reach writes nothing there.
+    expectError(
+      await call('patch', `/tasks/${t.id}`, people.ownerB, { priority: 'LOW' }, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await rows(t.id)).filter((r) => r.action === 'task.update_failed')).toHaveLength(1);
+  });
+
+  it('R06: Duplicate starts with reminders and client visibility off unless asked; the source stays', async () => {
+    const t = await create({
+      clientId: clients.c1,
+      title: mark('R06 source'),
+      dueOn: '2030-09-01',
+      clientVisible: true,
+      reminders: [{ daysBefore: 1 }, { daysBefore: 3 }],
+    });
+    const plain = detail(await act(t.id, 'duplicate'), 201);
+    expect(plain).toMatchObject({ clientVisible: false, reminders: [] });
+    const kept = detail(
+      await act(t.id, 'duplicate', people.ownerA, {
+        keepReminders: true,
+        keepClientVisible: true,
+      }),
+      201,
+    );
+    expect(kept.clientVisible).toBe(true);
+    expect(kept.reminders).toHaveLength(2);
+    const onlyReminders = detail(
+      await act(t.id, 'duplicate', people.ownerA, { keepReminders: true }),
+      201,
+    );
+    expect(onlyReminders).toMatchObject({ clientVisible: false });
+    expect(onlyReminders.reminders).toHaveLength(2);
+    // The source is not changed.
+    const source = await get(t.id);
+    expect(source.clientVisible).toBe(true);
+    expect(source.reminders).toHaveLength(2);
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findFirst({ where: { entityId: plain.id, action: 'task.duplicated' } }),
+    );
+    expect(audit?.metadata).toEqual({
+      clientId: clients.c1,
+      from: t.id,
+      reminders: 0,
+      clientVisible: false,
+    });
+    expectError(
+      await act(t.id, 'duplicate', people.ownerA, { keepReminders: 'yes' }),
+      400,
+      'VALIDATION_FAILED',
+    );
   });
 });

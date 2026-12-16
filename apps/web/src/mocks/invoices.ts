@@ -722,8 +722,10 @@ function toMyDetail(r: Row, day: string, paymentsEnabled: boolean): MyInvoiceDet
     // No failure codes or refund rows for the client: the page says a payment failed and offers
     // Pay again, and shows what was refunded.
     payments: r.payments.map((p) => {
-      const { failureCode: _f, refunds: _r, methodType: _m, last4: _l, disputed: _d, ...rest } = p;
-      return { ...rest, tipCents: p.tipCents ?? 0, refundedCents: refunded(p) };
+      const { failureCode: _f, refunds: _r, methodType, last4: _l, disputed: _d, ...rest } = p;
+      const method =
+        methodType === 'card' ? 'CARD' : methodType === 'us_bank_account' ? 'ACH' : null;
+      return { ...rest, method, tipCents: p.tipCents ?? 0, refundedCents: refunded(p) };
     }),
     // Live ones only: method, amount and day (no reference, note or who recorded it).
     offlinePayments: live(r).map(({ id, method, amountCents, currency, receivedOn }) => ({

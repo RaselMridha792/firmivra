@@ -77,6 +77,8 @@ export interface IdentityProvider {
   revoke(pool: IdentityPool, refreshToken: string): Promise<void>;
   /** Ends every session of the person, on every device. Never throws. */
   signOutEverywhere(pool: IdentityPool, username: string): Promise<void>;
+  /** The same, by the login's sub (Client Portal Review 3 R15: after a sign-in email change). */
+  signOutUser(pool: IdentityPool, sub: string): Promise<void>;
   /** Emails a reset code. Same outcome whether or not `sub` exists; never throws for that. */
   forgotPassword(pool: IdentityPool, sub: string | undefined): Promise<void>;
   /**

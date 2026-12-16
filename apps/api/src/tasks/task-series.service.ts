@@ -299,6 +299,15 @@ export class TaskSeriesService {
         businessId,
         seriesId: id,
         ...(q.state ? { state: q.state } : {}),
+        // R04: Completed is a made occurrence whose task is done now (Made stays every made one).
+        ...(q.completed === undefined
+          ? {}
+          : {
+              AND: [
+                { state: 'GENERATED' },
+                { task: { is: q.completed ? { status: 'DONE' } : { status: { not: 'DONE' } } } },
+              ],
+            }),
       };
       const [rows, total] = await Promise.all([
         tx.taskOccurrence.findMany({
