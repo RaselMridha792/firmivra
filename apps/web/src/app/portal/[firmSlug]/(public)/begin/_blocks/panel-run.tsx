@@ -1,14 +1,19 @@
 'use client';
 
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import { panelColumns, panelRows, ROW } from './panel-columns';
+import { panelColumns, panelRows, ROW, type Column } from './panel-columns';
+
+/** Rows a better split must save before cards move while the form is open (about 120px). */
+const SLACK = 30;
 
 /**
  * Cards in two columns, each as tall as its own fields (PM, Dec 16): a short card no longer
- * stretches to its neighbour's height, and the next card starts right under the shorter column.
- * The page keeps the cards in their order (1, 2, 3, 4) for reading and the keyboard; on a narrow
- * screen they stay one column. Cards grow and shrink as answers show or hide fields, so their
- * rows are measured again whenever a card or the page changes size.
+ * stretches to its neighbour's height, and the cards are split between the columns so both end
+ * close together (panelColumns). Each column keeps its cards in order, and the page keeps them in
+ * order for reading and the keyboard; on a narrow screen they stay one column. Cards grow and
+ * shrink as answers show or hide fields, so their rows are measured again whenever a card or the
+ * page changes size; the card being typed in keeps its column, and the others move only when that
+ * saves real space.
  */
 export function PanelRun({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -20,7 +25,9 @@ export function PanelRun({ children }: { children: ReactNode }) {
     const set = (el: HTMLElement, name: string, value: string) => {
       if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value);
     };
+    let previous: Column[] | undefined;
     const clear = () => {
+      previous = undefined;
       for (const name of ['grid-auto-rows', 'grid-auto-flow', 'row-gap']) {
         grid.style.removeProperty(name);
       }
@@ -43,7 +50,13 @@ export function PanelRun({ children }: { children: ReactNode }) {
       set(grid, 'row-gap', '0px');
       const all = cards();
       const rows = all.map((card) => panelRows(card.getBoundingClientRect().height, gap));
-      const columns = panelColumns(rows);
+      const pinned = all.findIndex((card) => card.contains(document.activeElement));
+      const columns = panelColumns(rows, {
+        previous,
+        pinned: pinned < 0 ? undefined : pinned,
+        slack: SLACK,
+      });
+      previous = columns;
       all.forEach((card, i) => {
         set(card, 'grid-column', String(columns[i]));
         set(card, 'grid-row-end', `span ${String(rows[i])}`);
