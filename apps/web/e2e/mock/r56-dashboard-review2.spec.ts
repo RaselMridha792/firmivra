@@ -96,12 +96,23 @@ test('T1, B07: a message preview opens that client’s conversation, with Back t
     .getByRole('listitem')
     .first()
     .getByRole('link');
-  await expect(preview).toHaveAttribute('href', /^\/clients\/[^/?]+\/messages\?from=%2F/, {
-    timeout: 60_000,
-  });
+  // Review 3 R05: the preview names its thread, so it opens that exact conversation.
+  await expect(preview).toHaveAttribute(
+    'href',
+    /^\/clients\/[^/?]+\/messages\?thread=[^&]+&from=%2F/,
+    { timeout: 60_000 },
+  );
   await preview.click();
   // The first visit compiles the page in dev mode: give it time.
-  await expect(page).toHaveURL(/\/clients\/[^/?]+\/messages\?from=%2F/, { timeout: 60_000 });
+  await expect(page).toHaveURL(/\/clients\/[^/?]+\/messages\?thread=[^&]+&from=%2F/, {
+    timeout: 60_000,
+  });
+  // The thread opens in its dialog; closing it leaves the conversation list and the way back.
+  const thread = page.getByRole('dialog');
+  await expect(thread.getByRole('list', { name: 'Conversation' })).toBeVisible({
+    timeout: 60_000,
+  });
+  await thread.getByRole('button', { name: /Close/ }).first().click();
   await page.getByTestId('back-to-origin').click();
   await expect(page.getByTestId('firm-dashboard')).toBeVisible();
 });

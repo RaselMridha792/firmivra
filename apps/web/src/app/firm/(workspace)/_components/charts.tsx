@@ -187,10 +187,31 @@ const RING = [
 ];
 const DOT = ['bg-info', 'bg-gold', 'bg-sky', 'bg-purple', 'bg-success', 'bg-orange', 'bg-accent'];
 
+/** A point on the ring, `turn` of the way round clockwise from the top (0 to 1). */
+const pointAt = (turn: number) => {
+  const r = 40;
+  const a = turn * 2 * Math.PI;
+  return { x: 50 + r * Math.sin(a), y: 50 - r * Math.cos(a) };
+};
+
+/**
+ * Review 3 R01: each slice is its own arc, so a hover or a click lands on exactly that slice in
+ * every browser (a dashed full circle per slice left that to the browser's hit testing). A whole
+ * ring is two half arcs, since one arc cannot end where it starts.
+ */
+function arcPath(from: number, to: number): string {
+  if (to - from >= 0.9999) return 'M 50 10 A 40 40 0 1 1 50 90 A 40 40 0 1 1 50 10';
+  const a = pointAt(from);
+  const b = pointAt(to);
+  return `M ${a.x} ${a.y} A 40 40 0 ${to - from > 0.5 ? 1 : 0} 1 ${b.x} ${b.y}`;
+}
+
 /**
  * The revenue period's money by service: a plain SVG donut and its legend. Review 2 (C4): a
  * segment or its legend line opens that service's payments; hovering or focusing one shows its
- * amount in the middle.
+ * amount in the middle. Review 3 (R01): a tooltip beside the slice names the service, its amount
+ * and its share, on hovering a slice or hovering or focusing its legend line, the labeled
+ * keyboard way to the same payments; Other included.
  */
 export function ServiceBreakdown({ summary, action }: Props) {
   const [hovered, setHovered] = useState<number | null>(null);
@@ -207,15 +228,23 @@ export function ServiceBreakdown({ summary, action }: Props) {
       {({ revenue }) => {
         if (!revenue) return null;
         const total = revenue.byService.reduce((sum, s) => sum + s.cents, 0);
-        const C = 2 * Math.PI * 40;
         const shown = hovered === null ? undefined : revenue.byService[hovered];
         const hrefOf = (s: { serviceId: string | null }) =>
           paymentsHref(revenue.from, revenue.to, s.serviceId);
+        const share = (cents: number) => Math.round((cents / total) * 100);
         let start = 0;
+        const slices = revenue.byService.map((s) => {
+          const from = start;
+          start += total > 0 ? s.cents / total : 0;
+          return { s, from, to: start };
+        });
+        const tip = hovered === null ? undefined : slices[hovered];
+        // The middle of the slice is in the ring's upper half: its tooltip goes above the ring.
+        const above = tip ? pointAt((tip.from + tip.to) / 2).y < 50 : false;
         return (
           <div className="flex flex-wrap items-center gap-4">
             <div className="relative size-36 shrink-0">
-              <svg viewBox="0 0 100 100" className="size-full -rotate-90" aria-hidden>
+              <svg viewBox="0 0 100 100" className="size-full" aria-hidden>
                 <circle
                   cx="50"
                   cy="50"
@@ -224,27 +253,24 @@ export function ServiceBreakdown({ summary, action }: Props) {
                   strokeWidth="14"
                   className="stroke-canvas"
                 />
-                {revenue.byService.map((s, i) => {
-                  const length = (s.cents / total) * C;
-                  const arc = (
-                    <circle
-                      key={s.serviceId ?? 'other'}
-                      cx="50"
-                      cy="50"
-                      r="40"
-                      fill="none"
-                      strokeWidth="14"
-                      strokeDasharray={`${length} ${C - length}`}
-                      strokeDashoffset={-start}
-                      className={`${RING[i % RING.length]} cursor-pointer`}
-                      onClick={() => go(hrefOf(s))}
-                      onMouseEnter={() => setHovered(i)}
-                      onMouseLeave={() => setHovered(null)}
-                    />
-                  );
-                  start += length;
-                  return arc;
-                })}
+                {total > 0
+                  ? slices.map(({ s, from, to }, i) =>
+                      to - from > 0 ? (
+                        <path
+                          key={s.serviceId ?? 'other'}
+                          d={arcPath(from, to)}
+                          fill="none"
+                          strokeWidth={hovered === i ? 17 : 14}
+                          data-testid="service-slice"
+                          data-service={s.serviceId ?? 'NONE'}
+                          className={`${RING[i % RING.length]} cursor-pointer transition-[stroke-width]`}
+                          onClick={() => go(hrefOf(s))}
+                          onMouseEnter={() => setHovered(i)}
+                          onMouseLeave={() => setHovered(null)}
+                        />
+                      ) : null,
+                    )
+                  : null}
               </svg>
               {total > 0 ? (
                 <p
@@ -259,6 +285,17 @@ export function ServiceBreakdown({ summary, action }: Props) {
                   </span>
                 </p>
               ) : null}
+              {tip ? (
+                // Above the ring for a slice in its upper half, below it for one in its lower
+                // half, centred on the ring, so it stays inside the card at any width.
+                <span
+                  role="tooltip"
+                  data-testid="service-tooltip"
+                  className={`pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-control bg-navigation px-2 py-1 text-xs text-on-action shadow-md ${above ? 'bottom-full mb-1' : 'top-full mt-1'}`}
+                >
+                  {tip.s.name ?? 'Other'}: {money(tip.s.cents)} ({share(tip.s.cents)}%)
+                </span>
+              ) : null}
             </div>
             {total > 0 ? (
               <ul className="flex min-w-0 flex-1 flex-col gap-2 text-sm">
@@ -266,7 +303,7 @@ export function ServiceBreakdown({ summary, action }: Props) {
                   <li key={s.serviceId ?? 'other'}>
                     <DashboardLink
                       href={hrefOf(s)}
-                      aria-label={`${s.name ?? 'Other'}: ${money(s.cents)}, ${Math.round((s.cents / total) * 100)}%. Open the payments`}
+                      aria-label={`${s.name ?? 'Other'}: ${money(s.cents)}, ${share(s.cents)}%. Open the payments`}
                       onMouseEnter={() => setHovered(i)}
                       onMouseLeave={() => setHovered(null)}
                       onFocus={() => setHovered(i)}
@@ -278,9 +315,7 @@ export function ServiceBreakdown({ summary, action }: Props) {
                         className={`size-3 shrink-0 rounded-full ${DOT[i % DOT.length]}`}
                       />
                       <span className="min-w-0 flex-1 text-text">{s.name ?? 'Other'}</span>
-                      <span className="font-semibold text-heading">
-                        {Math.round((s.cents / total) * 100)}%
-                      </span>
+                      <span className="font-semibold text-heading">{share(s.cents)}%</span>
                     </DashboardLink>
                   </li>
                 ))}

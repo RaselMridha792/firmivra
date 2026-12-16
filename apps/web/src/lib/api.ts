@@ -236,13 +236,15 @@ import { createClientPortalMock } from '../mocks/client-portal';
 import { createAdminWebsiteMock } from '../mocks/admin-website';
 import { createWorkspacesMock, myReportsMock } from '../mocks/workspaces';
 import { MOCK_ROLE, failable, mocked, mockedEmpty } from './mock';
+import { announcingFetch, announcingTasksMock } from './data-changes';
 import { sessionFetch } from './session';
 
 /**
  * Same origin (/api/v1 on the current host). sessionFetch refreshes the session once on a 401
- * and opens the sign-in page if that fails (lib/session.ts).
+ * and opens the sign-in page if that fails (lib/session.ts). Each successful write names its area
+ * to the browser's other tabs (lib/data-changes.ts, Dashboard Review 3 R03).
  */
-const options = { baseUrl: '/api/v1', fetch: sessionFetch };
+const options = { baseUrl: '/api/v1', fetch: announcingFetch(sessionFetch) };
 const request = createRequest(options);
 /** Exports (CSV) through the same session refresh, so an expired access cookie never shows raw JSON. */
 const download = createDownload(options);
@@ -548,7 +550,7 @@ export const api = {
   // Dashboard Review Two V6: completing a task can be made to fail (`fv-mock-fail`).
   tasks:
     dev && mocked('tasks')
-      ? failable('tasks', createTasksMock({ role: MOCK_ROLE }))
+      ? failable('tasks', announcingTasksMock(createTasksMock({ role: MOCK_ROLE })))
       : createTasksClient(request),
   /**
    * Payroll (R39): payroll clients, workers, runs, filings and reports. Mock:
@@ -590,7 +592,7 @@ export const api = {
    */
   taskWork:
     dev && mocked('taskWork')
-      ? createTaskWorkMock({ role: MOCK_ROLE, empty: mockedEmpty('taskWork') })
+      ? announcingTasksMock(createTaskWorkMock({ role: MOCK_ROLE, empty: mockedEmpty('taskWork') }))
       : createTaskWorkClient(request),
   /**
    * Templates (R55): the library, categories, merge fields, branding, import and the starter

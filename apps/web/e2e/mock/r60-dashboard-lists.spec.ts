@@ -79,7 +79,7 @@ test('an appointment row opens that appointment, with its menu and a scrolling l
   await expect(page.getByTestId('back-to-origin')).toHaveText('Back to Dashboard');
 });
 
-test('opening the bell marks the notifications it shows as read', async ({ page }) => {
+test('opening the bell leaves the unread count as it was (Dashboard R02)', async ({ page }) => {
   await openDashboard(page);
   const bell = page.getByRole('button', { name: /^Notifications/ });
   const unread = async () =>
@@ -90,6 +90,7 @@ test('opening the bell marks the notifications it shows as read', async ({ page 
   await bell.click();
   await expect(page.getByRole('menu')).toBeVisible();
   await page.keyboard.press('Escape');
-  // The ones the list showed are read now; the badge counts only the rest.
-  await expect.poll(unread, { timeout: 30_000 }).toBeLessThan(before);
+  // Only opening one notice marks it read (R02); opening the bell changes nothing.
+  await page.waitForTimeout(1_000);
+  expect(await unread()).toBe(before);
 });
