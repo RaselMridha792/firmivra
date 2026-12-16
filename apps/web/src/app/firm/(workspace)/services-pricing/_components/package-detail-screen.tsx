@@ -27,6 +27,7 @@ import {
   STATUS_LABEL,
   STATUS_TONE,
   money,
+  packageServicePrice,
   percent,
   tone,
 } from './catalog-shared';
@@ -242,11 +243,7 @@ export function PackageDetailScreen({ id }: { id: string }) {
                             '—'
                           )}
                         </td>
-                        <td className="px-3 py-2 text-heading">
-                          {s.individualPriceCents === null
-                            ? 'Quote required'
-                            : money(s.individualPriceCents)}
-                        </td>
+                        <td className="px-3 py-2 text-heading">{packageServicePrice(s)}</td>
                         <td className="px-3 py-2 text-heading">{yes(s.included)}</td>
                       </tr>
                     ))}
