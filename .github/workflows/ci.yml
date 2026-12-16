@@ -1,5 +1,5 @@
 # Checks every pull request into main: format, lint, typecheck, test (six shards), build and the web
-# app's mock Playwright suite (mock-e2e, ten shards), in parallel jobs.
+# app's mock Playwright suite (mock-e2e, eight shards), in parallel jobs.
 # A PR that changes only files in apps/, infra/ or docs/ checks only the packages it changed and
 # their dependents; any other change (packages/, the lockfile, root config, CI itself) checks all.
 # mock-e2e runs only when the PR changes apps/web/, packages/, a root file or this workflow.
@@ -280,13 +280,14 @@ jobs:
   # development build in mock mode and serves it with `next start`, instead of `next dev`, which
   # compiles every route on its first visit. Playwright splits the spec files over the shards.
   mock-e2e:
-    name: mock e2e (shard ${{ matrix.shard }}/10)
+    name: mock e2e (shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-24.04
     strategy:
       # Every shard runs to the end, so one run lists all the failing specs.
       fail-fast: false
+      # Eight shards: with the other eleven jobs a PR runs 19, under GitHub Free's 20 at once.
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -352,7 +353,7 @@ jobs:
       - name: Mock e2e
         if: steps.web.outputs.run == 'true'
         working-directory: apps/web
-        run: pnpm exec playwright test -c playwright.mock.config.ts --shard="$SHARD"/10 --workers=2 --reporter=list,html
+        run: pnpm exec playwright test -c playwright.mock.config.ts --shard="$SHARD"/8 --workers=2 --reporter=list,html
         env:
           SHARD: ${{ matrix.shard }}
           MOCK_SERVER: start

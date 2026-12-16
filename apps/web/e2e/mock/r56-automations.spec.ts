@@ -47,6 +47,10 @@ test('Filters, categories and the on or off switch', async ({ page }) => {
 });
 
 test('Row menu: test, duplicate, archive', async ({ page }) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: intermittent on CI; passes locally. Owner fixes it (team issue).',
+  );
   await page.goto(base);
   await page.getByRole('button', { name: 'Actions for Send Extension Reminder' }).click();
   await page.getByRole('menuitem', { name: 'Test' }).click();

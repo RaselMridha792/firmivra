@@ -18,7 +18,10 @@ test('the builder and the results say emails go only to the firm’s own team', 
   await page.getByRole('tab', { name: 'Sent History' }).click();
   await page.getByRole('link', { name: '2026 Tax Season Reminder' }).click();
   await expect(page.getByTestId('result-kpis')).toBeVisible();
-  await page.goto(`${page.url()}?mockState=email-held`);
+  // The list's links carry ?from= (#1914), so the mock state joins the query rather than starting one.
+  const results = new URL(page.url());
+  results.searchParams.set('mockState', 'email-held');
+  await page.goto(results.toString());
   await expect(page.getByTestId('hold-note')).toHaveText(NOTE, { timeout: 60_000 });
 
   // Without the test site's hold, neither says it.
