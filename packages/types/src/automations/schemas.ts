@@ -891,7 +891,8 @@ export type RerunAutomationRequest = z.input<typeof RerunAutomationRequest>;
  */
 export const ExportAutomationLogsRequest = z.strictObject({
   filter: AutomationRunsQuery.omit({ page: true, pageSize: true }),
-  format: z.literal('CSV').optional().default('CSV'),
+  /** Automations Review 3 R25: CSV or PDF, with the same rows and the chosen filters. */
+  format: z.enum(['CSV', 'PDF']).optional().default('CSV'),
 });
 export type ExportAutomationLogsRequest = z.input<typeof ExportAutomationLogsRequest>;
 export const AutomationLogExport = DownloadLink.extend({

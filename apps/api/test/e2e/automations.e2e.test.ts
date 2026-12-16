@@ -1663,7 +1663,7 @@ describe('the logs', () => {
     ).toMatchObject({ total: 0 });
   });
 
-  it('exports the filtered runs as a CSV of ids and safe columns, for those who may', async () => {
+  it('exports the filtered runs as CSV or PDF, in words, for those who may (Automations Review 3 R25)', async () => {
     const link = AutomationLogExport.parse(
       ok(await call('post', '/runs/export', ownerA, { filter: { tab: 'failed' } })),
     );
@@ -1675,10 +1675,32 @@ describe('the logs', () => {
     expect(csv.startsWith(String.fromCharCode(0xfeff))).toBe(true);
     const lines = csv.trim().split('\r\n');
     expect(lines).toHaveLength(link.rowCount + 1);
-    expect(lines[0]).toContain('"Run","Rule"');
-    expect(csv).toContain(clients.c2);
-    expect(csv).not.toMatch(/Riley|Jamie|INV-U/);
-    expect(csv).toMatch(/"FAILED"/);
+    // Names and words, never ids or codes, except the run's own id (last) to find it again
+    // (trim() drops the BOM).
+    expect(lines[0]).toBe(
+      '"Rule","Version","Status","Module","Record","Client","Actions","Succeeded","Failed","Error","Started","Created","Run ID"',
+    );
+    expect(csv).toContain('"Riley Example (fake)"');
+    expect(csv).not.toContain(clients.c2);
+    expect(csv).not.toMatch(/INV-U|"FAILED"|"PARTIAL_SUCCESS"|"INVOICES_PAYMENTS"/);
+    expect(lines.slice(1).every((l) => /"(Failed|Partial)"/.test(l))).toBe(true);
+    expect(lines.slice(1).every((l) => /,"[0-9a-f-]{36}"$/.test(l))).toBe(true);
+    // The same runs as a PDF, with the chosen filter.
+    const pdf = AutomationLogExport.parse(
+      ok(await call('post', '/runs/export', ownerA, { filter: { tab: 'failed' }, format: 'PDF' })),
+    );
+    expect(pdf.rowCount).toBe(link.rowCount);
+    expect(pdf.fileName).toMatch(/^automation-logs-\d{4}-\d{2}-\d{2}\.pdf$/);
+    const pdfKey = decodeURIComponent(pdf.url.slice('memory:'.length).split('?')[0]!);
+    expect(pdfKey).toMatch(/\.pdf$/);
+    expect((files.objects.get(pdfKey) ?? Buffer.alloc(0)).subarray(0, 5).toString('latin1')).toBe(
+      '%PDF-',
+    );
+    expectError(
+      await call('post', '/runs/export', ownerA, { filter: {}, format: 'XLSX' }),
+      400,
+      'VALIDATION_FAILED',
+    );
     expect(
       await inFirm('a', (tx) =>
         tx.auditLog.count({ where: { action: 'automation_logs.exported' } }),

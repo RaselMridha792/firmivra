@@ -119,7 +119,7 @@ test('Logs: counts, a failed run, its error and a re-run', async ({ page }) => {
   await page.getByRole('dialog').getByRole('button', { name: 'Re-run' }).click();
   await expect(page.getByText('Run repeated.')).toBeVisible();
   await page.getByTestId('export-logs').click();
-  await expect(page.getByText(/automation-logs\.csv: \d+ row/)).toBeVisible();
+  await expect(page.getByText(/automation-logs\.csv: \d+ runs? exported/)).toBeVisible();
   await page.getByRole('button', { name: 'View Automation Settings' }).click();
   await page.getByLabel('Prevent duplicates (days)').fill('10');
   await page.getByLabel('Default missed-run policy').selectOption('REPLAY_WINDOW');

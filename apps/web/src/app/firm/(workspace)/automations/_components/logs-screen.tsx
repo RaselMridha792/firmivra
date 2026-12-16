@@ -23,6 +23,7 @@ import {
   CheckCircle,
   Clock,
   DownloadSimple,
+  FilePdf,
   Gear,
   MagnifyingGlass,
   Play,
@@ -119,10 +120,22 @@ export function LogsScreen({
   const catalog = useApiQuery([...AUTOMATIONS_KEY, 'catalog'], () => api.automations.catalog());
   const rows = list.data?.items ?? [];
   const activeId = picked ?? rows[0]?.id;
+  // Automations Review 3 R25: CSV or PDF of the runs as filtered here, saved as a file.
   const exportLogs = useApiMutation(
-    () => api.automations.exportLogs({ filter: { ...filter, tab } }),
+    (format: 'CSV' | 'PDF') => api.automations.exportLogs({ filter: { ...filter, tab }, format }),
     {},
   );
+  const startExport = (format: 'CSV' | 'PDF') =>
+    exportLogs.mutate(format, {
+      onSuccess: (x) => {
+        saveFile(x.url, x.fileName);
+        notice(
+          `${x.fileName}: ${x.rowCount} ${x.rowCount === 1 ? 'run' : 'runs'} exported.`,
+          'success',
+        );
+      },
+      onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
+    });
   const s = summary.data;
   const pct = (n: number | undefined) =>
     s && s.total > 0 && n !== undefined ? `${Math.round((n / s.total) * 100)}%` : undefined;
@@ -229,15 +242,18 @@ export function LogsScreen({
             className="inline-flex min-h-11 items-center gap-2 rounded-control bg-action px-5 text-sm font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
             disabled={exportLogs.isPending}
             data-testid="export-logs"
-            onClick={() =>
-              exportLogs.mutate(undefined, {
-                onSuccess: (x) =>
-                  notice(`${x.fileName}: ${x.rowCount} row(s) exported.`, 'success'),
-                onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
-              })
-            }
+            onClick={() => startExport('CSV')}
           >
-            <DownloadSimple aria-hidden weight="bold" className="size-4" /> Export Logs
+            <DownloadSimple aria-hidden weight="bold" className="size-4" /> Export CSV
+          </button>
+          <button
+            type="button"
+            className={outlined}
+            disabled={exportLogs.isPending}
+            data-testid="export-logs-pdf"
+            onClick={() => startExport('PDF')}
+          >
+            <FilePdf aria-hidden weight="bold" className="size-4" /> Export PDF
           </button>
         </div>
       </header>
@@ -416,6 +432,15 @@ export function LogsScreen({
       ) : null}
     </div>
   );
+}
+
+/** R25: saves an export's short-lived link as a file, from the click that asked for it. */
+function saveFile(url: string, fileName: string) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener';
+  a.click();
 }
 
 /** Automations Review 3 R06: what a run did, in one line, before the step-by-step log. */

@@ -1941,11 +1941,23 @@ export function createAutomationsMock({
       run(() => {
         const input = parseInput(ExportAutomationLogsRequest, body);
         const rows = filterRuns(parseInput(AutomationRunsQuery, input.filter));
+        // R25: a real file the browser saves, like the API's link (the PDF is a stand-in).
+        const words: Record<string, string> = { PARTIAL_SUCCESS: 'Partial' };
+        const pdf = input.format === 'PDF';
+        const csv = [
+          '"Rule","Status","Client","Run ID"',
+          ...rows.map(
+            (r) =>
+              `"${r.rule.name}","${words[r.status] ?? r.status.charAt(0) + r.status.slice(1).toLowerCase()}","${r.client?.name ?? ''}","${r.id}"`,
+          ),
+        ].join('\r\n');
         return {
-          url: 'mock:download/automation-logs.csv',
+          url: pdf
+            ? 'data:application/pdf;base64,JVBERi0xLjQKJSVFT0YK'
+            : `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`,
           expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
           rowCount: rows.length,
-          fileName: 'automation-logs.csv',
+          fileName: `automation-logs.${pdf ? 'pdf' : 'csv'}`,
         };
       }),
     settings: () => run(() => settings),
