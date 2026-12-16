@@ -18,6 +18,7 @@ import {
   type IntakeAnswers,
   type IntakeFormDefinition,
   type IntakeFormKey,
+  type IntakeSection,
   intakeFields,
   intakeFileSizeProblem,
   IntakeId,
@@ -112,11 +113,38 @@ const now = () => new Date().toISOString();
 export const MOCK_INTAKE_FILE_SIZE_MB = 10;
 
 // ---------- Shared by the intake and Begin Online mocks ----------
+/**
+ * A section the firm added in the form builder: a spec puts a built-in form's key in
+ * sessionStorage 'firmivra-mock:builder-section', and the form gets this optional question at the
+ * end of its first step. No review row of the form's look (begin/_blocks/looks.ts) names it.
+ */
+const MOCK_BUILDER_SECTION: IntakeSection = {
+  key: 'firmQuestions',
+  title: 'Questions From Your Firm',
+  fields: [
+    {
+      key: 'firmBank',
+      label: 'Which bank does the business use?',
+      type: 'text',
+      required: false,
+      maxLength: 200,
+    },
+  ],
+};
+
 /** A form the mock firm offers: 404 for one INTAKE_FORMS doesn't have. */
 export function mockForm(form: IntakeFormKey): IntakeFormDefinition {
   const definition = INTAKE_FORMS[form];
   if (!definition) throw notFound();
-  return definition;
+  const builder =
+    typeof window !== 'undefined' &&
+    sessionStorage.getItem('firmivra-mock:builder-section') === form;
+  const [first, ...rest] = definition.steps;
+  if (!builder || !first) return definition;
+  return {
+    ...definition,
+    steps: [{ ...first, sections: [...first.sections, MOCK_BUILDER_SECTION] }, ...rest],
+  };
 }
 
 /** 400 VALIDATION_FAILED with the first problem, as `parseInput` reports one. */

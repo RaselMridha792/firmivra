@@ -3,6 +3,7 @@ import { FILING_STATUSES } from '../options.js';
 import {
   address,
   f,
+  flagging,
   fullName,
   has,
   is,
@@ -34,6 +35,12 @@ const quarterlyAndAnnual = [
 ];
 
 const yes = (key: string, label: string) => f.yesNo(key, label);
+
+const YES_NO_NOT_SURE = opts({ YES: 'Yes', NO: 'No', NOT_SURE: 'Not sure' });
+/** Months near half a year, or not known: the residency follow-up shows and goes to review. */
+const BORDERLINE_MONTHS = ['6', '7', 'NOT_SURE'];
+/** Anything short of the whole year: temporary absences and special rules are asked. */
+const PART_YEAR = [...Array.from({ length: 12 }, (_, n) => String(n)), 'NOT_SURE'];
 
 export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
   key: 'ANNUAL_TAX',
@@ -77,18 +84,44 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
             }),
             R,
           ),
+          // Intake guide A AT-02: tax residency for the tax year, not immigration status. Each
+          // answer stays distinct; "Not sure" goes to the preparer's review list.
           f.radio(
             'legalStatus',
-            'Your Legal Status in the U.S.',
-            opts({
-              US_CITIZEN: 'U.S. Citizen',
-              PERMANENT_RESIDENT: 'Permanent Resident (Green Card)',
-              US_RESIDENT_FOR_TAX: 'U.S. resident for tax purposes',
-              NON_RESIDENT_ALIEN: 'Non-Resident Alien',
-              OTHER: 'Other',
-              NOT_SURE: 'Not sure, please review',
-            }),
-            R,
+            'What was your U.S. tax residency status for the tax year?',
+            flagging(
+              opts({
+                US_CITIZEN: 'U.S. citizen',
+                PERMANENT_RESIDENT: 'Green card holder (lawful permanent resident)',
+                US_RESIDENT_FOR_TAX:
+                  'U.S. resident for tax purposes (I meet the substantial presence test)',
+                NON_RESIDENT_ALIEN: 'Nonresident alien',
+                NOT_SURE: 'Not sure, please review my tax residency',
+              }),
+              ['NOT_SURE'],
+            ),
+            {
+              ...R,
+              help: 'A work permit or visa does not by itself decide tax residency. If you are not sure, choose "Not sure" and your preparer will review it.',
+            },
+          ),
+          f.info(
+            'residencyHelp',
+            'How tax residency is decided',
+            'Your preparer confirms your status for the tax year you chose.',
+            {
+              collapsed: true,
+              links: [
+                {
+                  label: 'IRS: the substantial presence test',
+                  href: 'https://www.irs.gov/individuals/international-taxpayers/substantial-presence-test',
+                },
+                {
+                  label: 'IRS Publication 519 (U.S. Tax Guide for Aliens)',
+                  href: 'https://www.irs.gov/publications/p519',
+                },
+              ],
+            },
           ),
           f.yesNo('armedForces', 'Did you serve in the U.S. Armed Forces?', R),
         ],
@@ -117,6 +150,53 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
       ),
       section('dependents', 'Dependents', [
         f.yesNo('hasDependents', 'Do you have any dependents?', R),
+        // Intake guide A AT-05/AT-06: the rules in a closed panel under Dependents. The answers
+        // below are the client's statement for the preparer, never an eligibility decision.
+        f.info(
+          'dependentsHelp',
+          'Who qualifies as a dependent?',
+          'The IRS has two kinds of dependents, and the credits are separate questions. Your answers are your own statement for your preparer to review: they do not decide eligibility and never stop you from submitting. Rules and amounts change by year; your preparer checks them for {taxYear}.',
+          {
+            collapsed: true,
+            points: [
+              'Qualifying child: your child, stepchild, foster child, brother or sister, or a descendant of one of them (for example a grandchild, niece or nephew).',
+              'Age: under 19 at the end of the year, or under 24 and a full-time student, and younger than you (or your spouse); any age if permanently and totally disabled.',
+              'Residency: lived with you for more than half the year. Temporary absences (school, medical care, military service, detention) count as time with you.',
+              'Support: the child did not provide more than half of their own support for the year.',
+              "Qualifying relative: not anyone's qualifying child, related to you or lived with you all year, with gross income under that year's limit.",
+              'Support for a qualifying relative: you provided more than half of their total support for the year.',
+              'Every dependent: a U.S. citizen, U.S. national, U.S. resident alien, or a resident of Canada or Mexico, and generally not filing a joint return.',
+              "Identification: each dependent needs an SSN, ITIN or ATIN. The Child Tax Credit needs an SSN valid for employment, issued by the return's due date.",
+              'Child Tax Credit: generally a qualifying child under 17 at the end of the year. Credit for Other Dependents: other dependents, such as older children or qualifying relatives.',
+            ],
+            links: [
+              // AT-06.1: the current edition always; a past year's own edition when it is out.
+              {
+                label: 'IRS Publication 501 (Dependents), current edition',
+                href: 'https://www.irs.gov/publications/p501',
+              },
+              {
+                label: 'IRS Publication 501 for {taxYear}',
+                href: 'https://www.irs.gov/pub/irs-prior/p501--{taxYear}.pdf',
+                pastYearOnly: true,
+              },
+              {
+                label:
+                  'IRS instructions for Schedule 8812 (child and dependent credits), current edition',
+                href: 'https://www.irs.gov/instructions/i1040s8',
+              },
+              {
+                label: 'IRS instructions for Schedule 8812 for {taxYear}',
+                href: 'https://www.irs.gov/pub/irs-prior/i1040s8--{taxYear}.pdf',
+                pastYearOnly: true,
+              },
+              {
+                label: 'IRS: Child Tax Credit and Credit for Other Dependents',
+                href: 'https://www.irs.gov/credits-deductions/individuals/child-tax-credit',
+              },
+            ],
+          },
+        ),
         f.group(
           'dependents',
           'Dependents',
@@ -140,32 +220,70 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
               R,
             ),
             f.ssn('ssn', 'SSN (if applicable)'),
-            // Intake Review 3 AT: months lived with you and whether anyone else could claim them.
+            // AT-03.1 to AT-03.3: months lived with you; near half a year, or not sure, the
+            // follow-up questions show, and those answers go to the preparer's review list.
             f.select(
               'monthsLivedWithYou',
               'During the tax year, how many months did this dependent live with you?',
-              [
-                ...Array.from({ length: 13 }, (_, n) => ({ value: String(n), label: String(n) })),
-                { value: 'NOT_SURE', label: 'Not sure' },
-              ],
-              R,
+              flagging(
+                [
+                  ...Array.from({ length: 13 }, (_, n) => ({ value: String(n), label: String(n) })),
+                  { value: 'NOT_SURE', label: 'Not sure' },
+                ],
+                BORDERLINE_MONTHS,
+              ),
+              {
+                ...R,
+                help: 'Count time away for school, medical care or military service as time with you.',
+              },
             ),
             f.radio(
+              'livedMoreThanHalf',
+              'Did this dependent live with you for more than half of the tax year?',
+              flagging(YES_NO_NOT_SURE, ['NOT_SURE']),
+              { ...R, showIf: oneOf('monthsLivedWithYou', BORDERLINE_MONTHS) },
+            ),
+            f.radio(
+              'temporaryAbsence',
+              'Was this dependent away for part of the year for school, medical care, military service or another temporary reason?',
+              flagging(YES_NO_NOT_SURE, ['YES', 'NOT_SURE']),
+              { ...R, showIf: oneOf('monthsLivedWithYou', PART_YEAR) },
+            ),
+            f.radio(
+              'specialSituation',
+              'Does a special situation apply, such as divorced or separated parents, or a child born or who died during the year?',
+              flagging(YES_NO_NOT_SURE, ['YES', 'NOT_SURE']),
+              { ...R, showIf: oneOf('monthsLivedWithYou', PART_YEAR) },
+            ),
+            // AT-03.4 and AT-03.5.
+            f.radio(
               'otherCanClaim',
-              'Could anyone else claim this person?',
-              opts({ YES: 'Yes', NO: 'No', NOT_SURE: 'Not sure' }),
+              'Could anyone else claim this person for this tax year?',
+              flagging(YES_NO_NOT_SURE, ['YES', 'NOT_SURE']),
               R,
             ),
-            f.checkbox('livesWithYou', 'Lives with you'),
             f.checkbox('fullTimeStudent', 'Full-time student'),
-            f.checkbox('disabled', 'Disabled'),
-            f.checkbox('childTaxCredit', 'Qualifies for Child Tax Credit'),
+            f.checkbox('disabled', 'Permanently and totally disabled'),
+            // AT-05.3 and AT-05.4: the client's belief, for the preparer; never a filing block.
+            f.radio(
+              'childTaxCreditAnswer',
+              'Based on this information, do you believe this dependent qualifies for the Child Tax Credit?',
+              flagging(YES_NO_NOT_SURE, ['NOT_SURE']),
+              {
+                ...R,
+                help: 'Your answer is for your preparer to review. It does not decide the credit and does not stop you from submitting.',
+              },
+            ),
           ],
           {
             ...R,
             showIf: is('hasDependents', true),
             itemLabel: 'Dependent',
             addLabel: 'Add Another Dependent',
+            // AT-04.1: another dependent is one more row, never a second record of the same one.
+            addPrompt:
+              'Do you have any other dependents to report, such as an older child, a parent, or another person you support?',
+            uniqueBy: ['firstName', 'lastName', 'dateOfBirth'],
           },
         ),
       ]),
@@ -522,10 +640,12 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
         section('certify', 'Certification', [
           f.checkbox(
             'certifyDocuments',
-            'Yes, I certify that I have uploaded all required documents and that the information provided is true and accurate to the best of my knowledge. I understand that failure to provide the required documents may delay the preparation of my tax return.',
+            // AT-07.1: no longer "uploaded all required documents", which a client who explained a
+            // missing one could not truthfully tick.
+            'I certify that the information I provided is true and accurate to the best of my knowledge. I understand that missing documents may delay the preparation of my tax return.',
             R,
           ),
-          // Intake Review 3 AT: the documents step ends with this acknowledgement.
+          // AT-07.2: the documents step ends with this acknowledgement; the review lists what is missing.
           f.checkbox(
             'documentsAccountedFor',
             'I uploaded the requested documents or identified the missing items and explained why.',

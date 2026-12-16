@@ -1,11 +1,15 @@
-import { ApiRequestError } from '@firmivra/types';
+import { ApiRequestError, QUARTERLY_TAX_FORM, shownIntakeKeys } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
 import type { IntakeFormDefinition, IntakeStep } from '@firmivra/types';
 import {
   ADDED_REVIEW_KEY,
   checkFirmFileSize,
   firmFileSize,
+  allAnswers,
   isAddedReview,
+  screenValues,
+  shownRowValues,
+  stepAnswers,
   withReviewStep,
 } from './intake-values';
 
@@ -71,5 +75,35 @@ describe('a form with no review step of its own (Client Portal Review 3 R03)', (
   it('leaves a form that ends on its own review step as it is', () => {
     const own = form([step('about', false), step('review', true)]);
     expect(withReviewStep(own)).toBe(own);
+  });
+});
+
+describe("a state's payments only for the quarters chosen on Step 1 (Intake guide A QT-02.2)", () => {
+  const form = QUARTERLY_TAX_FORM;
+  const taxes = form.steps[1]!;
+  const row = { id: 'r1', state: 'GA', q1Amount: '300', q2Amount: '320', q3Amount: '330' };
+  const values = {
+    ...screenValues(form, {}),
+    quarters: ['Q1', 'Q2'],
+    estimatedPaidTo: ['STATE'],
+    statePayments: [row],
+  };
+  const shown = shownIntakeKeys(form, allAnswers(form, values)).fields;
+
+  it('saves a chosen quarter, and not one left on screen after Step 1 changed', () => {
+    const saved = stepAnswers(taxes, values, shown)['statePayments'];
+    expect(saved).toEqual([{ id: 'r1', state: 'GA', q1Amount: 30_000, q2Amount: 32_000 }]);
+  });
+
+  it('lists only the chosen quarters on the review', () => {
+    const listed = shownRowValues(form, values, shown)['statePayments'] as Record<
+      string,
+      unknown
+    >[];
+    expect(listed[0]).toMatchObject({ q1Amount: '300', q2Amount: '320', q3Amount: '' });
+    // Ticking Q3 on Step 1 brings it back.
+    const more = { ...values, quarters: ['Q1', 'Q2', 'Q3'] };
+    const again = shownRowValues(form, more, shown)['statePayments'] as Record<string, unknown>[];
+    expect(again[0]).toMatchObject({ q3Amount: '330' });
   });
 });

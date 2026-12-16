@@ -89,15 +89,25 @@ export interface NotifyTemplates {
   /** To the visitor after they send a request. Fixed text and the firm's own service name only. */
   'lead.confirmation': IgnoredFirmName & { serviceName: string };
   /** To the firm's owner and admins: a new Begin Online request. No answers and no names. */
-  'lead.received': IgnoredFirmName & { serviceName: string; link: string };
+  'lead.received': IgnoredFirmName & {
+    serviceName: string;
+    link: string;
+    /** SH-05.1: the client's name, their only detail in the office email. */
+    clientName?: string | null;
+  };
   /**
    * To the extra addresses a firm lists under Intake Form Settings > Notify additional emails
-   * (Octavia's I7): a client submitted an intake form. The form's title only: no client name, no
-   * answers (the address may be anyone's). `link`: the workspace's Intake Forms. An INTAKE notice,
+   * (Octavia's I7): a client submitted an intake form. The form's title and the client's name
+   * (Intake guide A SH-05.1), never an answer, file or amount. `link`: the workspace's Intake Forms. An INTAKE notice,
    * not an always-sent one: it is sent with no `recipient` (the address has no account), so no
    * preference applies to it.
    */
-  'intake.submitted-notice': IgnoredFirmName & { formTitle: string; link: string };
+  'intake.submitted-notice': IgnoredFirmName & {
+    formTitle: string;
+    link: string;
+    /** The client's or lead's name; null when it has none. */
+    clientName?: string | null;
+  };
   /**
    * Intake Forms Review Two row 21/23: Intake Form Settings > Send confirmation email to client.
    * The person who submitted a form (a client in the portal, or a lead through the emailed link)

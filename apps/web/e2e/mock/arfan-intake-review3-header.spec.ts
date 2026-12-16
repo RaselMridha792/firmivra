@@ -57,7 +57,8 @@ test('a form the firm sent has the same header in the portal', async ({ page }) 
     .getByRole('listitem')
     .filter({ hasText: 'Not Started' })
     .first();
-  await row.getByRole('link', { name: /Open form/ }).click();
+  // Client Portal Review 3 (on main since Dec 15): a form not started opens with Start.
+  await row.getByRole('link', { name: /^Start: / }).click();
   const form = page.getByTestId('assigned-intake');
   await expect(form.getByRole('heading', { level: 1 })).toContainText('Intake Form', {
     timeout: 60_000,

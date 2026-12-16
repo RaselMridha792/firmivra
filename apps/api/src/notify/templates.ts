@@ -992,29 +992,44 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     };
   },
 
-  'lead.received': (d, b, o) => ({
-    channel: 'email',
-    subject: `New Begin Online request: ${required(d, 'serviceName')}`,
-    blocks: [
-      text('Hello,'),
-      text(`${b.name} has a new Begin Online request for ${required(d, 'serviceName')}.`),
-      button('Review the request', link(d, 'link', o)),
-    ],
-  }),
+  'lead.received': (d, b, o) => {
+    const client = typeof d.clientName === 'string' ? oneLine(d.clientName) : '';
+    const service = required(d, 'serviceName');
+    return {
+      channel: 'email',
+      subject: client
+        ? `New Begin Online request: ${service} from ${client}`
+        : `New Begin Online request: ${service}`,
+      blocks: [
+        text('Hello,'),
+        text(
+          client
+            ? `${client} sent ${b.name} a new Begin Online request for ${service}. The answers and files stay in Firmivra; this email has none of them.`
+            : `${b.name} has a new Begin Online request for ${service}.`,
+        ),
+        button('Review the request', link(d, 'link', o)),
+      ],
+    };
+  },
 
-  'intake.submitted-notice': (d, b, o) => ({
-    channel: 'email',
-    subject: `Intake form submitted: ${required(d, 'formTitle')}`,
-    blocks: [
-      text('Hello,'),
-      text(
-        `A client submitted ${required(d, 'formTitle')} to ${b.name}. The answers and files stay in Firmivra; this email has none of them.`,
-      ),
-      button('Sign in to view the submission', link(d, 'link', o)),
-      small('The link asks you to sign in to Firmivra and opens only for staff who may see it.'),
-      text(`${b.name} added your address to its intake form notifications.`),
-    ],
-  }),
+  'intake.submitted-notice': (d, b, o) => {
+    const client = typeof d.clientName === 'string' ? oneLine(d.clientName) : '';
+    return {
+      channel: 'email',
+      subject: client
+        ? `Intake form submitted: ${required(d, 'formTitle')} from ${client}`
+        : `Intake form submitted: ${required(d, 'formTitle')}`,
+      blocks: [
+        text('Hello,'),
+        text(
+          `${client || 'A client'} submitted ${required(d, 'formTitle')} to ${b.name}. The answers and files stay in Firmivra; this email has none of them.`,
+        ),
+        button('Sign in to view the submission', link(d, 'link', o)),
+        small('The link asks you to sign in to Firmivra and opens only for staff who may see it.'),
+        text(`${b.name} added your address to its intake form notifications.`),
+      ],
+    };
+  },
 
   'intake.received': (d, b) => {
     const firm = b.name;

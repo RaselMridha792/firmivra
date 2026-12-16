@@ -3,7 +3,8 @@
 import {
   type IntakeGroupField,
   type IntakeScalarField,
-  intakeConditionHolds,
+  intakeRowConditionHolds,
+  intakeRowConditionReadsForm,
 } from '@firmivra/types';
 import { Button } from '@firmivra/ui';
 import { ChevronDown, Info, Plus, Trash2 } from 'lucide-react';
@@ -15,7 +16,8 @@ import { emptyRow, issueKey, type ScreenRow, type ScreenScalar } from './intake-
 
 /**
  * A group field: repeating rows of the same fields ("Dependent 1", "+ Add Another Dependent").
- * A row's field can depend on another field in the same row (showIf).
+ * A row's field can depend on another field in the same row, or on an earlier answer of the form
+ * (showIf; Intake guide A QT-02.2).
  */
 export function GroupInput({
   field,
@@ -24,6 +26,7 @@ export function GroupInput({
   errors,
   fill,
   look,
+  earlier = {},
 }: {
   field: IntakeGroupField;
   rows: ScreenRow[];
@@ -32,11 +35,24 @@ export function GroupInput({
   fill: Fill;
   /** The rows its mockup draws a row's fields in; the group's own label is then left out. */
   look?: RowsLook | undefined;
+  /** The shown answers of the rest of the form, which a row's condition can read. */
+  earlier?: Readonly<Record<string, unknown>>;
 }) {
+  const shows = (sub: IntakeScalarField, row: ScreenRow) =>
+    intakeRowConditionHolds(field, sub, row, earlier);
+  // A table's column the form's earlier answers hide is left out for every row.
+  const columns = field.fields.filter(
+    (sub) =>
+      !intakeRowConditionReadsForm(field, sub) || intakeRowConditionHolds(field, sub, {}, earlier),
+  );
   const item = fill(field.itemLabel);
   const setCell = (index: number, key: string, v: ScreenScalar) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, [key]: v } : row)));
   const groupError = errors[issueKey([field.key])];
+  const cellError = (index: number, key: string) => errors[issueKey([field.key, index, key])];
+  // Intake guide A AT-04.1: a row's own problem (the same person entered twice), on a line of its
+  // own at the top of the row.
+  const rowError = (index: number) => errors[issueKey([field.key, index])];
   // A required group opens with its first row, as its mockup shows it ("Dependent 1").
   const needsRow = look !== undefined && field.required && rows.length === 0;
   const bare = look?.bare === true && rows.length === 1;
@@ -65,7 +81,7 @@ export function GroupInput({
           >
             <thead className="bg-folder-surface text-heading">
               <tr>
-                {field.fields.map((sub) => (
+                {columns.map((sub) => (
                   <th key={sub.key} scope="col" className="px-2 py-1 font-semibold">
                     {fill(sub.label)}
                     {sub.required ? '\u00a0*' : ''}
@@ -83,19 +99,19 @@ export function GroupInput({
                   data-testid={`${field.key}-${index + 1}`}
                   className="border-t border-folder-border"
                 >
-                  {field.fields.map((sub) => (
+                  {columns.map((sub) => (
                     <td
                       key={sub.key}
                       data-label={fill(sub.label)}
                       className="px-1 py-1 align-middle"
                     >
-                      {intakeConditionHolds(sub.showIf, row) && (
+                      {shows(sub, row) && (
                         <ScalarInput
                           field={sub}
                           name={`${field.key}-${row.id}-${sub.key}`}
                           value={row[sub.key] ?? null}
                           onChange={(v) => setCell(index, sub.key, v)}
-                          error={errors[issueKey([field.key, index, sub.key])]}
+                          error={cellError(index, sub.key)}
                           fill={fill}
                           look={{ quiet: true, ...(sub.type === 'yesNo' ? { row: true } : {}) }}
                         />
@@ -120,6 +136,21 @@ export function GroupInput({
           </table>
         </div>
         {groupError && <p className="text-sm text-danger">{groupError}</p>}
+        {rows.map((row, index) =>
+          rowError(index) ? (
+            <p
+              key={row.id}
+              role="alert"
+              className="text-sm text-danger"
+              data-testid="group-row-error"
+            >
+              {item} {index + 1}: {rowError(index)}
+            </p>
+          ) : null,
+        )}
+        {rows.length < field.maxItems && field.addPrompt && (
+          <AddPrompt text={fill(field.addPrompt)} />
+        )}
         {rows.length < field.maxItems && (
           <Button
             variant="outline"
@@ -166,10 +197,19 @@ export function GroupInput({
               </Button>
             )}
           </summary>
+          {rowError(index) && (
+            <p
+              role="alert"
+              className={`text-sm text-danger ${bare ? '' : 'px-2 pt-2'}`}
+              data-testid="group-row-error"
+            >
+              {rowError(index)}
+            </p>
+          )}
           {look ? (
             <div className={bare ? '' : 'p-2'}>
               <FieldRows
-                fields={field.fields.filter((sub) => intakeConditionHolds(sub.showIf, row))}
+                fields={field.fields.filter((sub) => shows(sub, row))}
                 look={look}
                 render={(sub, fieldLook) => (
                   <ScalarInput
@@ -178,7 +218,7 @@ export function GroupInput({
                     name={`${field.key}-${row.id}-${sub.key}`}
                     value={row[sub.key] ?? null}
                     onChange={(v) => setCell(index, sub.key, v)}
-                    error={errors[issueKey([field.key, index, sub.key])]}
+                    error={cellError(index, sub.key)}
                     fill={fill}
                     look={fieldLook}
                   />
@@ -188,7 +228,7 @@ export function GroupInput({
           ) : (
             <div className="grid gap-2 p-2 sm:grid-cols-2">
               {field.fields
-                .filter((sub) => intakeConditionHolds(sub.showIf, row))
+                .filter((sub) => shows(sub, row))
                 .map((sub) => (
                   <div
                     key={sub.key}
@@ -201,7 +241,7 @@ export function GroupInput({
                       name={`${field.key}-${row.id}-${sub.key}`}
                       value={row[sub.key] ?? null}
                       onChange={(v) => setCell(index, sub.key, v)}
-                      error={errors[issueKey([field.key, index, sub.key])]}
+                      error={cellError(index, sub.key)}
                       fill={fill}
                     />
                   </div>
@@ -211,6 +251,9 @@ export function GroupInput({
         </details>
       ))}
       {groupError && <p className="text-sm text-danger">{groupError}</p>}
+      {rows.length < field.maxItems && field.addPrompt && (
+        <AddPrompt text={fill(field.addPrompt)} />
+      )}
       {rows.length < field.maxItems && (
         <div className={look?.bare ? 'flex justify-end' : ''}>
           <Button
@@ -224,5 +267,14 @@ export function GroupInput({
         </div>
       )}
     </div>
+  );
+}
+
+/** Intake guide A AT-04.1: the question above the add button ("Do you have any other dependents..."). */
+function AddPrompt({ text }: { text: string }) {
+  return (
+    <p className="text-sm font-medium text-heading" data-testid="group-add-prompt">
+      {text}
+    </p>
   );
 }

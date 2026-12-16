@@ -1,10 +1,17 @@
 'use client';
 
-import type { IntakeAnswers, IntakeField, IntakeSection } from '@firmivra/types';
+import {
+  flaggedAnswers,
+  type IntakeAnswers,
+  type IntakeField,
+  type IntakeFormDefinition,
+  type IntakeSection,
+} from '@firmivra/types';
 import type { TileTone } from '@firmivra/ui';
 import {
   Bank,
   CheckCircle,
+  Flag,
   ClipboardText,
   CurrencyDollar,
   FileText,
@@ -123,6 +130,9 @@ export function OverviewTab() {
             <Quiet>The answers are not available right now.</Quiet>
           </InfoCard>
         ) : null}
+        {responses ? (
+          <FlagsCard id={id} definition={responses.definition} answers={answers} />
+        ) : null}
         {withAnswers.map((section, i) => (
           <SectionCard key={section.key} section={section} answers={answers} index={i} />
         ))}
@@ -172,6 +182,53 @@ export function OverviewTab() {
         </section>
       </div>
       <Rail />
+    </div>
+  );
+}
+
+/**
+ * Intake guide A (AT-02.3, AT-03.3, AT-03.5, AT-05.4, AT-06.4): the answers the form sends to the
+ * preparer ("Not sure", another person could claim a dependent, months near half a year), for
+ * review and due diligence; the preparer's notes go on the Notes tab. None while nothing is flagged.
+ */
+function FlagsCard({
+  id,
+  definition,
+  answers,
+}: {
+  id: string;
+  definition: IntakeFormDefinition;
+  answers: IntakeAnswers;
+}) {
+  const taxYear = typeof answers['taxYear'] === 'number' ? answers['taxYear'] : null;
+  const flags = flaggedAnswers(definition, answers, { taxYear });
+  if (flags.length === 0) return null;
+  return (
+    <div className="@6xl:col-span-2">
+      <InfoCard
+        icon={Flag}
+        tone="amber"
+        title="Review These Answers"
+        edit={false}
+        testId="card-flags"
+      >
+        <p className="mb-2 text-sm text-text">
+          The client was not sure, or the answer needs a preparer&apos;s check. These never stopped
+          the client from submitting.
+        </p>
+        <ul className="grid gap-2 text-sm">
+          {flags.map((f) => (
+            <li key={f.path.join('.')} className="rounded-md bg-canvas px-3 py-2">
+              {f.item ? <span className="font-semibold text-heading">{f.item}: </span> : null}
+              <span className="text-text">{f.label}</span>{' '}
+              <span className="font-semibold text-heading">{f.answer.join(', ')}</span>
+            </li>
+          ))}
+        </ul>
+        <Link href={`/intake-forms/${id}/notes`} className="mt-2 inline-block text-sm text-link">
+          Add a preparer note on the Notes tab
+        </Link>
+      </InfoCard>
     </div>
   );
 }

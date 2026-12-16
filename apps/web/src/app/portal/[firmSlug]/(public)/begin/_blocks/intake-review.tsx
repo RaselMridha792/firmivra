@@ -4,6 +4,7 @@ import {
   type IntakeField,
   type IntakeFormDefinition,
   type IntakeScalarField,
+  type IntakeStep,
   type IntakeUpload,
   US_STATES,
 } from '@firmivra/types';
@@ -30,6 +31,7 @@ import {
   type ScreenUpload,
   type ScreenValue,
   type ScreenValues,
+  shownRowValues,
   toCents,
 } from './intake-values';
 
@@ -224,6 +226,69 @@ function sectionRows(
   });
 }
 
+/** A review row (or by-step card): its title, the sections it lists, its icon and its line. */
+interface ReviewGroup {
+  title: string;
+  sections: string[];
+  icon: LucideIcon | undefined;
+  open: boolean;
+  note: string | undefined;
+}
+
+/** The step holding any of the sections: a row whose first section was removed keeps the rest. */
+const stepOf = (steps: readonly IntakeStep[], sections: readonly string[]) =>
+  steps.find((st) => st.sections.some((s) => sections.includes(s.key)));
+
+/**
+ * The review's rows. Client Portal Review 3 R03 and Intake guide A QT-03.1: the look's rows when
+ * they name this form's sections, then each section no row names (one the firm added in the form
+ * builder) under its own title, so the client sees every answer before signing. A form made in
+ * the form builder has its own sections, so its answers are listed step by step.
+ */
+function reviewGroups(
+  steps: readonly IntakeStep[],
+  review: ReviewLook,
+  shownFields: ReadonlySet<string>,
+): ReviewGroup[] {
+  const rows = review.rows?.filter((row) => stepOf(steps, row.sections));
+  if (!rows?.length) {
+    return steps.map((step) => ({
+      title: step.title,
+      sections: step.sections.map((s) => s.key),
+      icon: review.icons?.[step.key],
+      open: false,
+      note: review.notes?.[step.key],
+    }));
+  }
+  const named = new Set(rows.flatMap((row) => row.sections));
+  // Under the section's own title (its step's would repeat a row's), when a question of it shows.
+  const unnamed = steps.flatMap((step) =>
+    step.sections.flatMap((s) =>
+      named.has(s.key) || !s.fields.some((f) => f.type !== 'info' && shownFields.has(f.key))
+        ? []
+        : [
+            {
+              title: s.title,
+              sections: [s.key],
+              icon: review.icons?.[step.key],
+              open: false,
+              note: undefined,
+            },
+          ],
+    ),
+  );
+  return [
+    ...rows.map((row) => ({
+      title: row.title,
+      sections: row.sections,
+      icon: row.icon,
+      open: row.open === true,
+      note: undefined,
+    })),
+    ...unnamed,
+  ];
+}
+
 /**
  * The review step's summary as its mockup draws it: the step's own heading with "Edit
  * Information", then a card per panel the answers show (two to a row), each with an Edit button
@@ -231,7 +296,7 @@ function sectionRows(
  */
 export function IntakeReview({
   definition,
-  values,
+  values: screen,
   shownSteps,
   shownFields,
   uploads,
@@ -251,18 +316,14 @@ export function IntakeReview({
   /** The step's number and subtitle for its "Review Your Information" heading. */
   heading?: { number: number; subtitle: string | undefined } | undefined;
 }) {
+  // A row's field an earlier answer hides is not listed (QT-02.2: a state's unchosen quarters).
+  const values = shownRowValues(definition, screen, shownFields);
   const steps = definition.steps.filter(
     (s) => !s.review && shownSteps.has(s.key) && !look.review?.skipSteps?.includes(s.key),
   );
   if (look.review?.collapsed) {
     const titles = look.review.titles;
-    // Client Portal Review 3 R03: the look's rows name the built-in form's sections. A form made
-    // in the form builder has its own sections, so its answers are listed step by step instead.
-    const lookRows = look.review.rows?.some((row) =>
-      steps.some((st) => st.sections.some((s) => row.sections.includes(s.key))),
-    )
-      ? look.review.rows
-      : undefined;
+    const groups = reviewGroups(steps, look.review, shownFields);
     return (
       <div className="grid content-start gap-3" data-testid="intake-review">
         <SectionPanel
@@ -274,21 +335,19 @@ export function IntakeReview({
           badgeDark
         >
           <div className="grid gap-2">
-            {(
-              lookRows ??
-              steps.map((step) => ({ title: '', sections: step.sections.map((s) => s.key) }))
-            ).map((row) => {
-              const step = steps.find((st) => st.sections.some((s) => s.key === row.sections[0]));
+            {groups.map((group) => {
+              const step = stepOf(steps, group.sections);
               if (!step) return null;
               const sections = steps.flatMap((st) =>
-                st.sections.filter((s) => row.sections.includes(s.key)),
+                st.sections.filter((s) => group.sections.includes(s.key)),
               );
               return (
                 <StepRow
-                  key={row.sections.join('|')}
-                  title={row.title || fill(step.title)}
-                  note={lookRows ? undefined : look.review?.notes?.[step.key]}
-                  icon={lookRows ? undefined : look.review?.icons?.[step.key]}
+                  key={group.sections.join('|')}
+                  title={fill(group.title || step.title)}
+                  note={group.note}
+                  icon={group.icon}
+                  open={group.open}
                   onEdit={() => onEdit(step.key)}
                   rows={lineRows(
                     sections.flatMap((s) =>
@@ -306,6 +365,8 @@ export function IntakeReview({
         {titles?.files && (
           <FileRows
             definition={definition}
+            values={values}
+            shownFields={shownFields}
             uploads={uploads}
             fill={fill}
             onEdit={onEdit}
@@ -319,20 +380,14 @@ export function IntakeReview({
   if (look.review?.byStep) {
     const review = look.review;
     const lists = new Set(Object.values(look.panels).flatMap((p) => p.quiet ?? []));
-    const groups =
-      review.rows ??
-      steps.map((step) => ({
-        title: '',
-        sections: step.sections.map((s) => s.key),
-        icon: review.icons?.[step.key],
-      }));
+    const groups = reviewGroups(steps, review, shownFields);
     return (
       <div
         className={`grid content-start gap-3 ${review.twoColumns ? 'lg:grid-cols-2' : ''}`}
         data-testid="intake-review"
       >
         {groups.map((group, i) => {
-          const step = steps.find((st) => st.sections.some((s) => s.key === group.sections[0]));
+          const step = stepOf(steps, group.sections);
           if (!step) return null;
           const sections = steps.flatMap((st) =>
             st.sections.filter((s) => group.sections.includes(s.key)),
@@ -340,7 +395,7 @@ export function IntakeReview({
           return (
             <StepCard
               key={group.sections.join('|')}
-              title={group.title || fill(step.title)}
+              title={fill(group.title || step.title)}
               index={i}
               review={review}
               icon={group.icon}
@@ -657,17 +712,23 @@ function StepRow({
   title,
   note,
   icon: Icon,
+  open,
   onEdit,
   rows,
 }: {
   title: string;
   note: string | undefined;
   icon: LucideIcon | undefined;
+  /** Open at first (Quarterly's Filing Summary). */
+  open: boolean;
   onEdit: () => void;
   rows: [string, string, string][];
 }) {
   return (
-    <details className="group rounded-control border border-folder-border bg-folder-surface">
+    <details
+      open={open}
+      className="group rounded-control border border-folder-border bg-folder-surface"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-3 px-3 py-2">
         {Icon && (
           <span
@@ -712,6 +773,8 @@ function StepRow({
 /** The files as a list: the document's name, the file, the date and a button to its step. */
 function FileRows({
   definition,
+  values,
+  shownFields,
   uploads,
   fill,
   onEdit,
@@ -719,6 +782,8 @@ function FileRows({
   note,
 }: {
   definition: IntakeFormDefinition;
+  values: ScreenValues;
+  shownFields: ReadonlySet<string>;
   uploads: readonly IntakeUpload[];
   fill: Fill;
   onEdit: (stepKey: string) => void;
@@ -775,6 +840,69 @@ function FileRows({
       ) : (
         <p className="text-sm text-muted">No documents uploaded yet.</p>
       )}
+      <OutstandingItems
+        slots={[...slots.values()].filter(({ f }) => shownFields.has(f.key))}
+        values={values}
+        uploads={uploads}
+        fill={fill}
+        onEdit={onEdit}
+      />
     </SectionPanel>
+  );
+}
+
+/**
+ * Intake guide A AT-07.2: the documents not uploaded, each with the client's reason, and the
+ * required ones still missing both, so the review shows what is outstanding before signing.
+ */
+function OutstandingItems({
+  slots,
+  values,
+  uploads,
+  fill,
+  onEdit,
+}: {
+  slots: readonly { step: IntakeStep; f: Extract<IntakeField, { type: 'upload' }> }[];
+  values: ScreenValues;
+  uploads: readonly IntakeUpload[];
+  fill: Fill;
+  onEdit: (stepKey: string) => void;
+}) {
+  const items = slots.flatMap(({ step, f }) => {
+    if (uploads.some((u) => u.slot === f.key)) return [];
+    const answer = values[f.key] as ScreenUpload | undefined;
+    if (answer?.notAvailable) {
+      return [{ step, f, text: answer.reason.trim() || 'No reason given yet' }];
+    }
+    return f.required ? [{ step, f, text: 'Not uploaded yet' }] : [];
+  });
+  if (items.length === 0) return null;
+  return (
+    <div className="mt-3 grid gap-2" data-testid="outstanding-items">
+      <p className="font-display text-sm font-bold text-heading">Outstanding items</p>
+      <ul className="grid gap-2">
+        {items.map(({ step, f, text }) => (
+          <li
+            key={f.key}
+            className="flex flex-wrap items-center gap-3 rounded-control border border-folder-border bg-folder-surface p-2 text-sm"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block font-semibold text-heading">{fill(f.label)}</span>
+              <span className="block break-words">{text}</span>
+            </span>
+            {!step.review && (
+              <Button
+                variant="outline"
+                onClick={() => onEdit(step.key)}
+                aria-label={`Edit ${fill(f.label)}`}
+                className="min-h-8 px-3! py-1! text-sm!"
+              >
+                Edit
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
