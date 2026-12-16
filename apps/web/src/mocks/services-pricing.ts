@@ -517,6 +517,7 @@ function buildPackage(
         category: sv?.category ?? null,
         individualPriceCents: sv?.totalPriceCents ?? null,
         pricingType: sv?.price.type ?? 'FIXED',
+        billingFrequency: sv?.price.frequency ?? null,
         included,
         inactive: sv?.status !== 'ACTIVE',
       };
@@ -722,6 +723,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
           category: sv.category,
           individualPriceCents: sv.totalPriceCents,
           pricingType: sv.price.type,
+          billingFrequency: sv.price.frequency,
           included: included ?? true,
           inactive: sv.status !== 'ACTIVE',
         };
@@ -1058,11 +1060,15 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     packageUsage: async (id) => {
       await mockDelay();
       const p = pkg(id);
+      // Review 3 R12: a package with a Booking type has one upcoming booking of it in the mock.
+      const booked = p.bookingType
+        ? [{ id: uuid('ab00', 2), startsAt: new Date(Date.now() + 9 * 86_400_000).toISOString() }]
+        : [];
       return {
         services: p.services.map((service) => ({ id: service.serviceId, name: service.name })),
         bookingTypeName: p.bookingType?.name ?? null,
-        upcomingAppointments: 0,
-        appointmentTimes: [],
+        upcomingAppointments: booked.length,
+        appointmentTimes: booked,
         automations: 0,
         automationNames: [],
       };

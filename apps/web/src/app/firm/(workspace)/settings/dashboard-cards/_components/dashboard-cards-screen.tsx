@@ -26,7 +26,7 @@ import { NOT_LOADED, SettingsCard, SettingsHeader } from '../../_components/sett
 // D4 and D5 (Octavia's Oct 25 dashboard review): Settings > Dashboard Cards. Owner and Admin choose
 // the service cards the dashboard shows after its fixed cards: a service, what it counts, a status
 // and a label, together, so the label, the number and the list it opens always agree. A card is
-// switched off, never removed; up to six.
+// switched off, never removed; up to six. Review 3 (R04): the first card added keeps the defaults.
 
 const KEY = ['dashboard', 'cards'] as const;
 /** A change refetches the cards and the dashboard's summary (both under 'dashboard'). */
@@ -40,6 +40,17 @@ const CARD_ERRORS: Record<string, string> = {
 };
 
 const EVERY_RETURN = '';
+
+/** Saves the default cards (Returns In Progress, Accepted Returns) as the firm's own. */
+async function saveDefaults(): Promise<void> {
+  for (const d of DEFAULT_DASHBOARD_CARDS)
+    await api.dashboard.cards.create({
+      serviceId: null,
+      metric: d.metric,
+      statusKey: d.statusKey,
+      label: d.label,
+    });
+}
 
 type Draft = {
   serviceId: string;
@@ -95,15 +106,7 @@ export function DashboardCardsScreen() {
     AFTER,
   );
   const order = useApiMutation((ids: string[]) => api.dashboard.cards.order({ ids }), AFTER);
-  const defaults = useApiMutation(async () => {
-    for (const d of DEFAULT_DASHBOARD_CARDS)
-      await api.dashboard.cards.create({
-        serviceId: null,
-        metric: d.metric,
-        statusKey: d.statusKey,
-        label: d.label,
-      });
-  }, AFTER);
+  const defaults = useApiMutation(saveDefaults, AFTER);
 
   const items = settings.data?.items ?? [];
   const full = items.length >= DASHBOARD_CARD_SLOTS;
@@ -149,7 +152,7 @@ export function DashboardCardsScreen() {
           <div className="flex flex-col gap-3" data-testid="using-defaults">
             <p className="text-sm text-text">
               Your dashboard shows the default cards: <strong>Returns In Progress</strong> and{' '}
-              <strong>Accepted Returns</strong>. Saving a card replaces them.
+              <strong>Accepted Returns</strong>. Adding a card keeps them, followed by yours.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -284,17 +287,18 @@ function CardDialog({
           })
         : null,
   );
-  const save = useApiMutation(
-    () =>
-      card
-        ? api.dashboard.cards.update(card.id, {
-            ...body,
-            enabled: d.enabled,
-            version: card.version,
-          })
-        : api.dashboard.cards.create(body),
-    AFTER,
-  );
+  const save = useApiMutation(async () => {
+    if (card)
+      return api.dashboard.cards.update(card.id, {
+        ...body,
+        enabled: d.enabled,
+        version: card.version,
+      });
+    // Review 3 R04 (refs D5): the firm's first card joins the default cards, not replaces them.
+    // Asked again here, so a retry after a failed add never saves the defaults twice.
+    if ((await api.dashboard.cards.list()).usingDefaults) await saveDefaults();
+    return api.dashboard.cards.create(body);
+  }, AFTER);
   const label = d.label.trim() ? problem === 'LABEL_MISMATCH' : false;
   return (
     <Modal

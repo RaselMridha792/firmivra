@@ -97,6 +97,9 @@ const actions: {
   },
 ];
 
+/** Review 3 R03: how often an open, visible dashboard refetches its numbers and Tasks Due. */
+const DASHBOARD_REFRESH_MS = 60_000;
+
 /**
  * The firm dashboard (Octavia's "Firm dashboard"): every number and row comes from the API.
  * `initial`: the periods its address names (Dashboard Review 2, K2), which stay in the address.
@@ -131,6 +134,10 @@ export function DashboardScreen({ initial }: { initial: DashboardPlace }) {
     queryKey: ['dashboard', 'summary', query],
     queryFn: () => dashboardCalls.summary(query),
     placeholderData: keepPreviousData,
+    // Review 3 R03 (refs V4): a change saved in any tab refetches at once (lib/data-changes.ts);
+    // besides, coming back to this tab refetches, and so does every minute it stays in view.
+    refetchOnWindowFocus: true,
+    refetchInterval: DASHBOARD_REFRESH_MS,
   });
   const firmToday = summary.data?.today;
   // Back from a page the dashboard opened: once the numbers are in, the scroll position too.

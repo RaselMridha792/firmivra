@@ -28,6 +28,55 @@ test('R8/R11: package readiness explains the client action; preview keeps staff 
   await expect(page.getByTestId('package-save')).toBeVisible();
 });
 
+test('R8/R11: an active but hidden package says where clients see it and links to the setting that is off', async ({
+  page,
+}) => {
+  await page.goto(app(`${firstPackage}/edit`));
+  await expect(page.getByTestId('package-readiness')).toBeVisible({ timeout: 60_000 });
+  const state = page.getByTestId('package-state');
+  const visible = page.getByRole('switch', { name: 'Visible to Clients' });
+  await expect(state).toHaveText(
+    'Live: clients can open its page from your client portal and its public link.',
+  );
+
+  await visible.click();
+  await expect(state).toContainText(
+    "Active, but hidden: clients don't see it in your client portal or on its public link yet. Turn on Visible to Clients in Package Settings.",
+  );
+  // Only the setting that is off is named and linked, in the state line and in the checklist.
+  await expect(state.getByRole('link', { name: 'Display on Website/Portal' })).toHaveCount(0);
+  await expect(
+    page.getByTestId('package-readiness').getByRole('link', { name: 'Visible to Clients' }),
+  ).toHaveCount(2);
+  await state.getByRole('link', { name: 'Visible to Clients' }).click();
+  await expect(visible).toBeFocused();
+  await expect(page).toHaveURL(/\/edit$/);
+
+  await page.getByRole('switch', { name: 'Display on Website/Portal' }).click();
+  await expect(state).toContainText(
+    'Turn on Visible to Clients and Display on Website/Portal in Package Settings.',
+  );
+});
+
+test('R4: a recurring service in a package reads "per month" in the editor, its picker and the package page', async ({
+  page,
+}) => {
+  const perMonth = /\$[\d,]+\.\d{2} per month/;
+  await page.goto(app(`${firstPackage}/edit`));
+  await expect(page.locator('tr', { hasText: 'Bookkeeping Services' })).toContainText(perMonth, {
+    timeout: 60_000,
+  });
+  await page.getByRole('button', { name: 'Add Service' }).click();
+  const picker = page.getByRole('dialog');
+  await expect(picker.locator('li', { hasText: 'Payroll Services' })).toContainText(perMonth);
+  await expect(picker).not.toContainText(/\/ ?month/);
+
+  await page.goto(app(firstPackage));
+  await expect(page.locator('tr', { hasText: 'Bookkeeping Services' })).toContainText(perMonth, {
+    timeout: 60_000,
+  });
+});
+
 test('Y2/R12: a used service cannot be deleted; archive shows packages, appointments and automations', async ({
   page,
 }) => {
@@ -68,6 +117,30 @@ test('R12: package deactivation lists included services and confirms before chan
   await expect(page.getByRole('button', { name: 'Deactivate' })).toBeVisible();
 });
 
+test('R12: a package with a Booking type names its one upcoming booking in the singular', async ({
+  page,
+}) => {
+  await page.goto(app(`${firstPackage}/edit`));
+  const select = page.getByTestId('package-booking-type');
+  await expect(select.getByRole('option', { name: 'Tax consultation' })).toBeAttached({
+    timeout: 60_000,
+  });
+  await select.selectOption({ label: 'Tax consultation' });
+  await page.getByTestId('package-save').click();
+  await expect(page).toHaveURL(app(firstPackage));
+
+  await page.getByRole('button', { name: 'Deactivate' }).click();
+  const dialog = page.getByRole('dialog', { name: /^Deactivate Small Business Tax Bundle\?/ });
+  const impact = dialog.getByTestId('package-change-impact');
+  await expect(impact).toContainText(
+    '1 upcoming appointment uses the Tax consultation booking type; it stays scheduled.',
+  );
+  await expect(impact).toContainText(/Upcoming appointment times:.*(EST|EDT)/);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Deactivate' })).toBeVisible();
+});
+
 test('Q2: promotion dates save exact firm-zone times, show the zone, and survive reactivation', async ({
   page,
 }) => {
@@ -91,7 +164,10 @@ test('Q2: promotion dates save exact firm-zone times, show the zone, and survive
   await expect(validRange.getByTestId('promotion-valid-start')).toHaveText(
     'Jan 15, 2030, 10:30 AM EST',
   );
-  await expect(validRange.getByTestId('promotion-valid-end')).toHaveText('to 11:45 AM EST');
+  // Q2/Y4 (dev check Dec 15): a same-day window names the date on both ends too.
+  await expect(validRange.getByTestId('promotion-valid-end')).toHaveText(
+    'to Jan 15, 2030, 11:45 AM EST',
+  );
   await expect(row).toContainText('Scheduled');
   await expect(row).toContainText(/EST|EDT/);
 

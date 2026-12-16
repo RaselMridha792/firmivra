@@ -22,7 +22,7 @@ import { api } from '../../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { BookingTypeSelect } from '../../../_components/booking-type-select';
-import { PackageReadiness } from '../../../_components/package-readiness';
+import { PACKAGE_SETTING_ID, PackageReadiness } from '../../../_components/package-readiness';
 import { CATALOG_ERRORS, money } from '../../../_components/catalog-shared';
 import {
   FixFields,
@@ -570,6 +570,7 @@ export function PackageBuilder() {
                 <span>{label}</span>
                 <span className="flex shrink-0 items-center gap-2">
                   <Toggle
+                    id={key === 'allowClientAddOns' ? undefined : PACKAGE_SETTING_ID[key]}
                     label={label}
                     checked={!!value[key]}
                     onChange={(next) => put(key, next)}
