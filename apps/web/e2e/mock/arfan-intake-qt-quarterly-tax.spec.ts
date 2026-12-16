@@ -55,7 +55,12 @@ test('Quarterly Tax: the service and the agencies on Step 1', async ({ page }) =
   await page.getByLabel('Something else').check();
   await expect(page.getByLabel('Please describe what you need *')).toBeVisible();
   // The old "Have you paid estimated taxes" yes/no and its free-text details are gone.
-  await expect(page.getByText('Please list the estimated payments')).toHaveCount(0);
+  await expect(
+    page.getByText("Did you pay any estimated taxes for the quarter(s) you're filing?"),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText('If yes, please provide the amount(s) and date(s) paid.'),
+  ).toHaveCount(0);
 
   // 390 px: no sideways scroll.
   await page.setViewportSize({ width: 390, height: 900 });
@@ -137,4 +142,36 @@ test("Quarterly Tax: a state's payments only for the quarters chosen", async ({ 
   await page.getByTestId('intake-next').click();
   await expect(state.getByLabel('Q3 (Jul – Sep) Amount Paid')).toBeVisible({ timeout: 30_000 });
   await expect(state.getByLabel('Q4 (Oct – Dec) Amount Paid')).toHaveCount(0);
+});
+
+// Intake guide A QT-03.1: a section the firm added in the form builder, which no review row names,
+// still shows on the review with its answer, after the look's rows.
+test('Quarterly Tax: a section added in the form builder shows on the review', async ({ page }) => {
+  await page.addInitScript(() =>
+    sessionStorage.setItem('firmivra-mock:builder-section', 'QUARTERLY_TAX'),
+  );
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/lvp/begin/quarterly-tax`);
+  await page.getByLabel('First Name *').fill('Avery');
+  await page.getByLabel('Last Name *').fill('Example');
+  await page.getByLabel('Email Address *').fill('avery@example.test');
+  await page.getByRole('button', { name: 'Start My Form' }).click();
+  const line = page.getByTestId('step-line');
+  await expect(line).toHaveText(/^Step 1 of 4/, { timeout: 60_000 });
+
+  await page.getByLabel('Which bank does the business use?').fill('Sample Community Bank');
+  await page.getByLabel('No payments yet').check();
+  for (const next of [2, 3, 4]) {
+    await fillRest(page);
+    await page.getByTestId('intake-next').click();
+    await expect(line).toHaveText(new RegExp(`^Step ${String(next)} of 4`), { timeout: 30_000 });
+  }
+
+  const rows = page.getByTestId('intake-review').locator('details');
+  await expect(rows.first()).toContainText('Filing Summary');
+  const extra = rows.filter({ hasText: 'Questions From Your Firm' });
+  await expect(extra).toHaveCount(1);
+  await extra.getByText('Questions From Your Firm').click();
+  await expect(extra.getByText('Sample Community Bank')).toBeVisible();
+  await page.screenshot({ path: 'test-results/qt-review-builder-section.png', fullPage: true });
 });

@@ -76,12 +76,19 @@ const ANNUAL_TAX: FormLook = {
       yesNoList: true,
       groups: {
         dependents: {
+          // Intake guide A AT-03 to AT-06: the months, then their three follow-ups (each shown
+          // only for some answers), who else could claim, the two tick boxes on one line, and the
+          // Child Tax Credit question last.
           rows: [
             'name:8 dateOfBirth:4',
             'relationship:7 ssn:5',
             'monthsLivedWithYou',
+            'livedMoreThanHalf',
+            'temporaryAbsence',
+            'specialSituation',
             'otherCanClaim',
-            'livesWithYou+fullTimeStudent+disabled+childTaxCredit',
+            'fullTimeStudent+disabled',
+            'childTaxCreditAnswer',
           ],
         },
       },

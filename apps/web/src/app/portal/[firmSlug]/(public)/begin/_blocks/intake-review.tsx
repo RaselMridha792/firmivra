@@ -226,6 +226,69 @@ function sectionRows(
   });
 }
 
+/** A review row (or by-step card): its title, the sections it lists, its icon and its line. */
+interface ReviewGroup {
+  title: string;
+  sections: string[];
+  icon: LucideIcon | undefined;
+  open: boolean;
+  note: string | undefined;
+}
+
+/** The step holding any of the sections: a row whose first section was removed keeps the rest. */
+const stepOf = (steps: readonly IntakeStep[], sections: readonly string[]) =>
+  steps.find((st) => st.sections.some((s) => sections.includes(s.key)));
+
+/**
+ * The review's rows. Client Portal Review 3 R03 and Intake guide A QT-03.1: the look's rows when
+ * they name this form's sections, then each section no row names (one the firm added in the form
+ * builder) under its own title, so the client sees every answer before signing. A form made in
+ * the form builder has its own sections, so its answers are listed step by step.
+ */
+function reviewGroups(
+  steps: readonly IntakeStep[],
+  review: ReviewLook,
+  shownFields: ReadonlySet<string>,
+): ReviewGroup[] {
+  const rows = review.rows?.filter((row) => stepOf(steps, row.sections));
+  if (!rows?.length) {
+    return steps.map((step) => ({
+      title: step.title,
+      sections: step.sections.map((s) => s.key),
+      icon: review.icons?.[step.key],
+      open: false,
+      note: review.notes?.[step.key],
+    }));
+  }
+  const named = new Set(rows.flatMap((row) => row.sections));
+  // Under the section's own title (its step's would repeat a row's), when a question of it shows.
+  const unnamed = steps.flatMap((step) =>
+    step.sections.flatMap((s) =>
+      named.has(s.key) || !s.fields.some((f) => f.type !== 'info' && shownFields.has(f.key))
+        ? []
+        : [
+            {
+              title: s.title,
+              sections: [s.key],
+              icon: review.icons?.[step.key],
+              open: false,
+              note: undefined,
+            },
+          ],
+    ),
+  );
+  return [
+    ...rows.map((row) => ({
+      title: row.title,
+      sections: row.sections,
+      icon: row.icon,
+      open: row.open === true,
+      note: undefined,
+    })),
+    ...unnamed,
+  ];
+}
+
 /**
  * The review step's summary as its mockup draws it: the step's own heading with "Edit
  * Information", then a card per panel the answers show (two to a row), each with an Edit button
@@ -260,13 +323,7 @@ export function IntakeReview({
   );
   if (look.review?.collapsed) {
     const titles = look.review.titles;
-    // Client Portal Review 3 R03: the look's rows name the built-in form's sections. A form made
-    // in the form builder has its own sections, so its answers are listed step by step instead.
-    const lookRows = look.review.rows?.some((row) =>
-      steps.some((st) => st.sections.some((s) => row.sections.includes(s.key))),
-    )
-      ? look.review.rows
-      : undefined;
+    const groups = reviewGroups(steps, look.review, shownFields);
     return (
       <div className="grid content-start gap-3" data-testid="intake-review">
         <SectionPanel
@@ -278,27 +335,19 @@ export function IntakeReview({
           badgeDark
         >
           <div className="grid gap-2">
-            {(
-              lookRows ??
-              steps.map((step) => ({
-                title: '',
-                sections: step.sections.map((s) => s.key),
-                icon: undefined,
-                open: false,
-              }))
-            ).map((row) => {
-              const step = steps.find((st) => st.sections.some((s) => s.key === row.sections[0]));
+            {groups.map((group) => {
+              const step = stepOf(steps, group.sections);
               if (!step) return null;
               const sections = steps.flatMap((st) =>
-                st.sections.filter((s) => row.sections.includes(s.key)),
+                st.sections.filter((s) => group.sections.includes(s.key)),
               );
               return (
                 <StepRow
-                  key={row.sections.join('|')}
-                  title={row.title || fill(step.title)}
-                  note={lookRows ? undefined : look.review?.notes?.[step.key]}
-                  icon={lookRows ? row.icon : look.review?.icons?.[step.key]}
-                  open={row.open === true}
+                  key={group.sections.join('|')}
+                  title={fill(group.title || step.title)}
+                  note={group.note}
+                  icon={group.icon}
+                  open={group.open}
                   onEdit={() => onEdit(step.key)}
                   rows={lineRows(
                     sections.flatMap((s) =>
@@ -331,31 +380,14 @@ export function IntakeReview({
   if (look.review?.byStep) {
     const review = look.review;
     const lists = new Set(Object.values(look.panels).flatMap((p) => p.quiet ?? []));
-    const byStep = (keep: (key: string) => boolean) =>
-      steps.flatMap((step) => {
-        const sections = step.sections.map((s) => s.key).filter(keep);
-        return sections.length
-          ? [{ title: '', sections, icon: review.icons?.[step.key], open: false }]
-          : [];
-      });
-    // Intake guide A QT-03.1: the look's rows (Quarterly's Filing Summary first) when they name
-    // this form's sections; a section no row names still shows, under its step. A form made in
-    // the form builder has its own sections and is listed step by step.
-    const named = new Set(review.rows?.flatMap((row) => row.sections));
-    const rowsFit = review.rows?.some((row) =>
-      steps.some((st) => st.sections.some((s) => row.sections.includes(s.key))),
-    );
-    const groups =
-      review.rows && rowsFit
-        ? [...review.rows, ...byStep((key) => !named.has(key))]
-        : byStep(() => true);
+    const groups = reviewGroups(steps, review, shownFields);
     return (
       <div
         className={`grid content-start gap-3 ${review.twoColumns ? 'lg:grid-cols-2' : ''}`}
         data-testid="intake-review"
       >
         {groups.map((group, i) => {
-          const step = steps.find((st) => st.sections.some((s) => s.key === group.sections[0]));
+          const step = stepOf(steps, group.sections);
           if (!step) return null;
           const sections = steps.flatMap((st) =>
             st.sections.filter((s) => group.sections.includes(s.key)),
@@ -363,7 +395,7 @@ export function IntakeReview({
           return (
             <StepCard
               key={group.sections.join('|')}
-              title={group.title || fill(step.title)}
+              title={fill(group.title || step.title)}
               index={i}
               review={review}
               icon={group.icon}
