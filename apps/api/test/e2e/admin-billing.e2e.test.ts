@@ -453,7 +453,12 @@ describe('invoices, payments and refunds', () => {
   it('GET /revenue (SA-BIL-A1): collected gross by payment date and type; the Dashboard tile matches', async () => {
     const revenue = async (query: string) =>
       BillingRevenue.parse(ok(await call('get', `/revenue?${query}`)));
-    const day = `from=${t0}&to=${t0}`;
+    // A refund counts on its billing day (America/New_York), which is not the UTC date between
+    // midnight UTC and midnight New York: query and pay on that day.
+    const billingDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format();
+    const dayBefore = new Date(`${billingDay}T00:00:00Z`);
+    dayBefore.setUTCDate(dayBefore.getUTCDate() - 1);
+    const day = `from=${billingDay}&to=${billingDay}`;
     const [allBefore, recurringBefore] = await Promise.all([
       revenue(day),
       revenue(`${day}&type=RECURRING`),
@@ -466,7 +471,7 @@ describe('invoices, payments and refunds', () => {
         await call('post', `/invoices/${inv.id}/payments`, {
           requestId: randomUUID(),
           amountCents: 3_000,
-          paidOn: t0,
+          paidOn: billingDay,
           method: 'CARD',
         }),
         201,
@@ -487,7 +492,8 @@ describe('invoices, payments and refunds', () => {
     expect(all.current.payments - allBefore.current.payments).toBe(1);
     expect(all.current.refundedCents - allBefore.current.refundedCents).toBe(500);
     // One day compared: the day before.
-    expect(all.previous).toMatchObject({ from: plus(-1), to: plus(-1) });
+    const previous = dayBefore.toISOString().slice(0, 10);
+    expect(all.previous).toMatchObject({ from: previous, to: previous });
     const recurring = await revenue(`${day}&type=RECURRING`);
     expect(recurring.current.collectedCents).toBe(recurringBefore.current.collectedCents);
 
