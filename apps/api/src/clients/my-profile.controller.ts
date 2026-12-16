@@ -1,4 +1,5 @@
 import { Body, Controller, Get, HttpCode, Patch, Post } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import type { z } from 'zod';
 import {
   type MyProfile,
@@ -57,6 +58,8 @@ export class MyProfileController {
   /** R15: a code to the new sign-in email (the primary and other logins alike: their own). */
   @Post('email-change')
   @HttpCode(200)
+  // It checks the current password: 5 tries in 15 minutes from one address, like staff password change.
+  @Throttle({ default: { limit: 5, ttl: 15 * 60_000 } })
   requestEmailChange(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(RequestEmailChangeRequest))
