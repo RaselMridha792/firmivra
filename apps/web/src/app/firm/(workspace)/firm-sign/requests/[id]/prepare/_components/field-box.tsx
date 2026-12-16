@@ -26,6 +26,7 @@ export function FieldBox({
   onChange,
   onRemove,
   onDuplicate,
+  warning,
 }: {
   f: FieldDraft;
   colour: string;
@@ -42,6 +43,8 @@ export function FieldBox({
   onChange: (patch: Patch) => void;
   onRemove: () => void;
   onDuplicate: () => void;
+  /** FS-N07: why this placement would block a signer, from the readiness check. */
+  warning?: string;
 }) {
   const dragRef = useRef<{ mode: 'move' | 'resize'; px: number; py: number; f: FieldDraft } | null>(
     null,
@@ -116,8 +119,9 @@ export function FieldBox({
       tabIndex={0}
       data-testid="field-box"
       data-active={active || undefined}
+      data-warning={warning || undefined}
       aria-pressed={active}
-      aria-label={`${title}${f.required ? ' (required)' : ''}, ${owner}`}
+      aria-label={`${title}${f.required ? ' (required)' : ''}, ${owner}${warning ? `. ${warning}` : ''}`}
       aria-describedby={FIELD_KEYS_ID}
       onFocus={onSelect}
       onKeyDown={key}
@@ -134,7 +138,8 @@ export function FieldBox({
         top: `${f.y * 100}%`,
         width: `${f.w * 100}%`,
         height: `${f.h * 100}%`,
-        borderColor: colour,
+        borderColor: warning ? 'var(--color-danger)' : colour,
+        borderStyle: warning ? 'solid' : 'dashed',
         backgroundColor: washOf(colour),
         color: colour,
       }}
