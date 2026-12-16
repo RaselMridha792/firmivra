@@ -65,3 +65,35 @@ test('a sent request cannot be prepared', async ({ page }) => {
   await expect(page.getByText('This request has been sent')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open the request' })).toBeVisible();
 });
+
+test('an unsupported file says which types are accepted (FS-C04)', async ({ page }) => {
+  await page.goto(app('/firm-sign/new'));
+  await page.getByLabel('Document name').fill('Synthetic file type check');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByLabel('Upload files').setInputFiles({
+    name: 'old-format.doc',
+    mimeType: 'application/msword',
+    buffer: Buffer.from('not a supported document'),
+  });
+  await expect(page.getByRole('alert').filter({ hasText: 'old-format.doc:' })).toContainText(
+    "This file type can't be sent. Use a PDF, JPG, PNG or Word (.docx) file.",
+  );
+});
+
+test('scan exposes cleanup, undo and keep-original (FS-N05/FS-N06)', async ({ page }) => {
+  await page.goto(app('/firm-sign/new'));
+  await page.getByLabel('Document name').fill('Synthetic scan check');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByTestId('scan-tool').locator('summary').click();
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  await page
+    .getByTestId('scan-input')
+    .setInputFiles({ name: 'synthetic.png', mimeType: 'image/png', buffer: png });
+  await expect(page.getByTestId('scan-preview')).toBeVisible();
+  await expect(page.getByTestId('scan-undo')).toBeVisible();
+  await expect(page.getByTestId('scan-keep-original')).toBeVisible();
+  await expect(page.getByText('Straighten:')).toBeVisible();
+});

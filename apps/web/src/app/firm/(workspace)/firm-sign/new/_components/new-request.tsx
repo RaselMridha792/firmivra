@@ -19,7 +19,7 @@ import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../../lib/origin';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
-import { requestKey } from '../../requests/[id]/prepare/_components/steps';
+import { requestKey, stepHref, type StepId } from '../../requests/[id]/prepare/_components/steps';
 import { ClientPicker } from './client-picker';
 import { TEMPLATES, templateKey } from '../../templates/_components/keys';
 import {
@@ -41,9 +41,12 @@ export function NewRequest({
   engagementId,
   taxReturnId,
   authorizationId,
+  step,
 }: {
   clientId?: string;
   templateId?: string;
+  /** The wizard step the new draft opens on (FS-R36: a template's content edit, 'fields'). */
+  step?: StepId;
   /** The service the request is for (a tax return's Signatures). */
   engagementId?: string;
   /** F03db: a tax return's signature line (Form 8879, ...) the new request is linked to. */
@@ -75,6 +78,7 @@ export function NewRequest({
                 : undefined
             }
             canListMembers={isOwnerOrAdmin(role)}
+            step={step}
           />
         ) : (
           <Card>
@@ -93,6 +97,7 @@ function StartForm({
   fromEngagement,
   forReturn,
   canListMembers,
+  step,
 }: {
   fromClient?: string;
   fromTemplate?: string;
@@ -100,6 +105,7 @@ function StartForm({
   fromEngagement?: string;
   forReturn?: { taxReturnId: string; authorizationId?: string };
   canListMembers: boolean;
+  step?: StepId;
 }) {
   const router = useRouter();
   // FS-R33 / FS-D02: one entry, three clear ways to start. 'upload' means add files in the
@@ -222,7 +228,7 @@ function StartForm({
     return !(linkFailedRef.current && linkFailedRef.current.id === id);
   }
   function prepareHref(id: string) {
-    const href = `/firm-sign/requests/${id}/prepare`;
+    const href = step ? stepHref(id, step) : `/firm-sign/requests/${id}/prepare`;
     return back ? withOrigin(href, back) : href;
   }
 
@@ -435,9 +441,11 @@ function StartForm({
             </p>
           )}
           <p className="text-sm text-muted">
-            {templateId
-              ? "The template's documents, fields and settings are copied; the template itself doesn't change. Next you check them and send."
-              : "The signed copy is filed in the client's documents. Next you add the documents and the people who sign."}
+            {templateId && step === 'fields'
+              ? "The template's documents, fields and settings are copied into a draft. Next you change its fields; Save as template on that request publishes them as the template's next version."
+              : templateId
+                ? "The template's documents, fields and settings are copied; the template itself doesn't change. Next you check them and send."
+                : "The signed copy is filed in the client's documents. Next you add the documents and the people who sign."}
           </p>
           {(formError || error) && (
             <p role="alert" className="text-sm text-danger">

@@ -106,8 +106,9 @@ test('FS-004: Final review summary includes sender, auth method, explicit recipi
   await expect(summary).toContainText('Approvers');
   await expect(summary).toContainText('None required');
 
-  // Verify recipient role, delivery, and auth method are summarized
+  // Verify recipient role, delivery, auth method and exact identity are summarized (FS-006)
   await expect(summary).toContainText('Alex Signer');
+  await expect(summary).toContainText('Email: alex@example.com');
   await expect(summary).toContainText('Role: Client (Signer)');
   await expect(summary).toContainText('Delivery: by email');
   await expect(summary).toContainText('Auth: Email verification code');

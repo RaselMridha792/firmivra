@@ -9,11 +9,13 @@ import {
 import { Button, Card } from '@firmivra/ui';
 import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
+import { useState } from 'react';
 import { EsignGate } from '../../../../../../../components/esign/esign-gate';
 import { canCreate, isOwnerOrAdmin } from '../../../../../../../components/esign/esign-role';
 import { shortDate } from '../../../../../../../components/esign/format';
 import { StatusBadge } from '../../../../../../../components/esign/status-badge';
 import { PageState } from '../../../../../../../components/page-state';
+import { useFirmTimeZone } from '../../../../intake-forms/_components/expiry';
 import { useMe } from '../../../../../../../components/signed-in';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
@@ -144,18 +146,18 @@ const LINK_BUTTON =
   'inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-medium text-on-action transition-colors hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
 
 /** When it ended (by its status), or when it expires while it is not closed. */
-function ended(r: EsignRequestDetail): [string, string] {
+function ended(r: EsignRequestDetail, zone?: string): [string, string] {
   switch (r.status) {
     case 'COMPLETED':
-      return ['Completed', shortDate(r.completedAt)];
+      return ['Completed', shortDate(r.completedAt, zone)];
     case 'VOIDED':
-      return ['Voided', shortDate(r.voidedAt)];
+      return ['Voided', shortDate(r.voidedAt, zone)];
     case 'DECLINED':
-      return ['Declined', shortDate(r.declinedAt)];
+      return ['Declined', shortDate(r.declinedAt, zone)];
     case 'EXPIRED':
-      return ['Expired', shortDate(r.expiredAt)];
+      return ['Expired', shortDate(r.expiredAt, zone)];
     default:
-      return ['Expires', shortDate(r.expiresAt)];
+      return ['Expires', shortDate(r.expiresAt, zone)];
   }
 }
 
@@ -164,6 +166,7 @@ const APPROVER_ONLY = ['APPROVE', 'DOWNLOAD'];
 
 function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | null }) {
   const { me } = useMe();
+  const zone = useFirmTimeZone();
   const signers = r.recipients.filter((x) => x.kind === 'SIGNER').length;
   // A caller who reaches the request only as its approver may not open the client's record.
   const clientLink =
@@ -173,9 +176,9 @@ function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | nul
   const rows: [string, string][] = [
     ['Engagement', r.engagement?.title ?? '–'],
     [r.status === 'DRAFT' ? 'Prepared by' : 'Sent by', r.sender.name],
-    ['Created', shortDate(r.createdAt)],
-    ['Sent', shortDate(r.sentAt)],
-    ended(r),
+    ['Created', shortDate(r.createdAt, zone)],
+    ['Sent', shortDate(r.sentAt, zone)],
+    ended(r, zone),
     ...(signers > 1
       ? [
           ['Signing order', r.routing === 'SEQUENTIAL' ? 'One after another' : 'All at once'] as [
@@ -215,6 +218,7 @@ function Facts({ r, role }: { r: EsignRequestDetail; role: EsignAccessRole | nul
 
 /** Why it ended, and the request it replaced or was replaced by. */
 function Notices({ r }: { r: EsignRequestDetail }) {
+  const zone = useFirmTimeZone();
   const approvals = r.approvalNotes.filter((a) => a.note);
   const any =
     r.voidedAt || r.replacedByRequestId || r.replacesRequestId || r.expiredAt || approvals.length;
@@ -224,7 +228,7 @@ function Notices({ r }: { r: EsignRequestDetail }) {
     <Card data-testid="notices" className="flex flex-col gap-2 text-sm text-text">
       {r.voidedAt && (
         <p>
-          Voided {shortDate(r.voidedAt)}
+          Voided {shortDate(r.voidedAt, zone)}
           {r.voidedBy && ` by ${r.voidedBy.name}`}
           {r.voidReason && `. Reason: ${r.voidReason}`}
         </p>
@@ -250,7 +254,7 @@ function Notices({ r }: { r: EsignRequestDetail }) {
           .
         </p>
       )}
-      {r.expiredAt && <p>Expired {shortDate(r.expiredAt)} before everyone signed.</p>}
+      {r.expiredAt && <p>Expired {shortDate(r.expiredAt, zone)} before everyone signed.</p>}
       {approvals.map((a) => (
         <p key={`${a.recipientId}-${a.decision}-${a.note}`}>
           {nameOf(a.recipientId)} {a.decision === 'APPROVE' ? 'approved' : 'asked for changes'}:{' '}
@@ -283,6 +287,19 @@ function Downloads({ r }: { r: EsignRequestDetail }) {
   const download = useApiMutation((file: EsignDownloadFile) => api.esign.download(r.id, file), {
     invalidate: ['esign', 'requests', r.id, 'events'],
   });
+  // FS-D04 / FS-010: the user can see which file is being prepared and retry a failed link.
+  const [requested, setRequested] = useState<EsignDownloadFile | null>(null);
+  const labels = Object.fromEntries(files) as Record<EsignDownloadFile, string>;
+  const run = (file: EsignDownloadFile) => {
+    setRequested(file);
+    download.reset();
+    download.mutate(file, {
+      onSuccess: ({ url }) => {
+        save(url);
+        setRequested(null);
+      },
+    });
+  };
   return (
     <Card>
       <h2 className="mb-4 font-display text-2xl text-heading">Download</h2>
@@ -294,17 +311,31 @@ function Downloads({ r }: { r: EsignRequestDetail }) {
               key={file}
               variant={primary ? 'primary' : 'secondary'}
               disabled={download.isPending}
-              onClick={() => download.mutate(file, { onSuccess: ({ url }) => save(url) })}
+              onClick={() => run(file)}
             >
               {label}
             </Button>
           );
         })}
       </div>
-      {download.error && (
-        <p role="alert" className="mt-2 text-sm text-danger">
-          {errorMessage(download.error, ESIGN_ERRORS)}
+      {download.isPending && requested && (
+        <p role="status" aria-live="polite" className="mt-2 text-sm text-muted">
+          Preparing {labels[requested]}…
         </p>
+      )}
+      {download.error && (
+        <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-danger">
+          <span>{errorMessage(download.error, ESIGN_ERRORS)}</span>
+          {requested && (
+            <Button
+              variant="secondary"
+              disabled={download.isPending}
+              onClick={() => run(requested)}
+            >
+              Try again
+            </Button>
+          )}
+        </div>
       )}
     </Card>
   );

@@ -49,7 +49,14 @@ import {
   type NotifyMessage,
   type NotifyService,
 } from '../../src/notify/notify.types.js';
-import { esignWorld, fakeHasher, fakePdf, NO_KIOSK, NoDatabaseModule } from './esign-fakes.js';
+import {
+  esignWorld,
+  fakeHasher,
+  fakePdf,
+  NO_KIOSK,
+  NoDatabaseModule,
+  sentRecipient,
+} from './esign-fakes.js';
 import { ConfigModule } from '../../src/config/config.module.js';
 import { loadEnv } from '../../src/config/env.js';
 
@@ -716,10 +723,15 @@ describe('Firm Sign send over HTTP', () => {
       'SENT',
     ]);
     expect(detail.originalSha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(mailed.slice(before).map((m) => m.template)).toEqual(['esign.request']);
+    // FS-N10: the sender also gets their SENT status notice.
+    expect(mailed.slice(before).map((m) => m.template)).toEqual([
+      'esign.request',
+      'esign.staff-update',
+    ]);
     const again = await send('post', path(id), ownerA(), { confirm: true });
     expect(errorOf(again)).toEqual([409, 'INVALID_STATE']);
-    expect(mailed.length).toBe(before + 1);
+    // One invitation plus the sender's SENT notice (FS-N10).
+    expect(mailed.length).toBe(before + 2);
   });
 
   it('refuses a bad body (400), a request not ready (409 NOT_READY with the problems)', async () => {
@@ -767,6 +779,60 @@ describe('Firm Sign send over HTTP', () => {
     } finally {
       w.modules.set(w.a, 'esign', true);
     }
+  });
+});
+
+describe('Firm Sign resend a signed copy over HTTP (FS-D04)', () => {
+  const path = (id: string) => `/esign/requests/${id}/resend-copy`;
+  const staffA = (): Caller => ({ user: w.users.staffA, firm: w.a, role: 'STAFF' });
+  /** A request for client one (assigned to staff-a) in `status`, with one signer. */
+  const request = async (status: 'SENT' | 'COMPLETED') => {
+    const created = await send('post', '/esign/requests', ownerA(), {
+      title: 'Fake signed letter',
+      source: 'CLIENT_RECORD',
+      clientId: w.ids.c1,
+    });
+    const { id } = EsignRequestDetail.parse(created.body);
+    const signer = sentRecipient(w, { status: status === 'COMPLETED' ? 'SIGNED' : 'SENT' });
+    w.repo.seed(w.a, id, (row) => {
+      row.record.status = status;
+      row.record.sentAt = new Date();
+      row.parts.recipients = [signer];
+    });
+    return { id, signerId: signer.id };
+  };
+
+  it('refuses another firm, unassigned Staff and a client (404), and a Firm Sign Viewer (403)', async () => {
+    const { id, signerId } = await request('COMPLETED');
+    for (const who of [ownerB(), staffA2(), clientA()]) {
+      for (const body of [{}, { recipientId: signerId }]) {
+        expect(errorOf(await send('post', path(id), who, body))).toEqual([404, 'NOT_FOUND']);
+      }
+    }
+    w.repo.roles.of(w.a).set(w.users.staffA, 'VIEWER');
+    try {
+      const res = await send('post', path(id), staffA(), { recipientId: signerId });
+      expect(errorOf(res)).toEqual([403, 'FORBIDDEN']);
+    } finally {
+      w.repo.roles.of(w.a).set(w.users.staffA, 'STAFF');
+    }
+    // A recipient not on the request: 404, never the request's state.
+    const stranger = await send('post', path(id), ownerA(), { recipientId: randomUUID() });
+    expect(errorOf(stranger)).toEqual([404, 'NOT_FOUND']);
+  });
+
+  it('lets the assigned member and the Owner through to the state check (409 until COMPLETED)', async () => {
+    const { id, signerId } = await request('SENT');
+    for (const who of [ownerA(), staffA()]) {
+      expect(errorOf(await send('post', path(id), who, { recipientId: signerId }))).toEqual([
+        409,
+        'INVALID_STATE',
+      ]);
+    }
+    expect(errorOf(await send('post', path(id), ownerB(), { recipientId: signerId }))).toEqual([
+      404,
+      'NOT_FOUND',
+    ]);
   });
 });
 

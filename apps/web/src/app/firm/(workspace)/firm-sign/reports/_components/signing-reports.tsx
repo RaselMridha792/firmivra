@@ -108,6 +108,8 @@ function Reports() {
       'Completion rate',
       'Average hours',
       'Outstanding',
+      'Pending signers',
+      'Delivery failures',
       'Expired',
     ];
     const rows = data.bySender.map((r) => [
@@ -117,6 +119,8 @@ function Reports() {
       percent(r.completionRate),
       r.averageCompletionHours ?? '',
       r.outstanding,
+      r.pendingSigners,
+      r.deliveryFailures,
       r.expired,
     ]);
     const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
@@ -216,6 +220,8 @@ function Totals({ t }: { t: EsignReportTotals }) {
     ['Completion rate', percent(t.completionRate)],
     ['Average time to complete', duration(t.averageCompletionHours)],
     ['Outstanding', t.outstanding],
+    ['Pending signers', t.pendingSigners],
+    ['Delivery failures', t.deliveryFailures],
     ['Completed', t.completed],
     ['Declined', t.declined],
     ['Expired', t.expired],

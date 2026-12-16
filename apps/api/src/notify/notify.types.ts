@@ -406,6 +406,8 @@ export interface EsignRecipientData extends EsignNamed {
 
 /** The timeline events a sender is told about (declined has its own template). */
 export const ESIGN_STAFF_EVENTS = [
+  /** FS-N10: the request was sent (one notice to the initiating staff member). */
+  'SENT',
   'VIEWED',
   'SIGNED',
   'COMPLETED',
