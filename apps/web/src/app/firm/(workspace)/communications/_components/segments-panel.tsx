@@ -144,11 +144,12 @@ export function SegmentDialog({
               !canManage ||
               !name.trim() ||
               (type === 'STATIC' && !segment && picked.length === 0) ||
-              // R03: an unreadable rule is replaced only by rules, never saved as everyone.
+              // R03: an unreadable rule is replaced only by rules, never saved as everyone (not by
+              // a new audience, nor by switching Match with no rules).
               (type === 'DYNAMIC' &&
                 unreadable &&
                 criteria.conditions.length === 0 &&
-                audience !== segment?.audience)
+                groups.length === 0)
             }
             onClick={async () => {
               setBusy(true);
@@ -271,7 +272,7 @@ export function SegmentDialog({
                 {groups.length === 1 ? '' : 's'}, kept as they are.
               </p>
             ) : null}
-            {conds.length === 0 ? (
+            {conds.length === 0 && !unreadable ? (
               <p className={quiet}>No rules yet: everyone in the group is included.</p>
             ) : null}
             {conds.map((c, i) => {

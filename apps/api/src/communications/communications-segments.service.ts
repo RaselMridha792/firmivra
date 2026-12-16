@@ -702,6 +702,16 @@ export class CommunicationSegmentsService {
         body.audience !== s.audience
       )
         throw comErrors.criteriaUnreadable();
+      // Nor does an empty rule replace it: `{ logic: 'OR' }` with no conditions and no groups would
+      // save the segment as everyone in the audience.
+      if (
+        s.type === 'DYNAMIC' &&
+        stored === null &&
+        body.criteria !== undefined &&
+        body.criteria.conditions.length === 0 &&
+        body.criteria.groups.length === 0
+      )
+        throw comErrors.criteriaUnreadable();
       const criteria =
         s.type === 'DYNAMIC' ? ((body.criteria as Criteria | undefined) ?? stored) : null;
       if (criteria) validateCriteria(criteria, audience);

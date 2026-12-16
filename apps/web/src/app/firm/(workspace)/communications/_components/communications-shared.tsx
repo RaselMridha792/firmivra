@@ -114,6 +114,8 @@ export const COMM_ERRORS: Record<string, string> = {
   TEMPLATE_NOT_ALLOWED: 'That template cannot be used here.',
   TEST_SEND_REFUSED: 'The test could not be sent.',
   INVALID_CRITERIA: 'One of the filters is not valid.',
+  CRITERIA_UNREADABLE:
+    "This segment's saved rule cannot be read. Add at least one rule, then save it again.",
   DUPLICATE_NAME: 'This name is already used. Choose another.',
   SEGMENT_IN_USE: 'A scheduled communication uses this segment.',
   SCHEDULE_IN_PAST: 'Choose a time in the future.',

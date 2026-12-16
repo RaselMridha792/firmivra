@@ -2015,11 +2015,15 @@ export function createCommunicationsMock({
           s.d.name = input.name;
         }
         // R03: as the API, an unreadable rule changes its audience only with new rules.
+        // Nor does an empty rule (no conditions, no groups) replace it as everyone.
         if (
           s.d.criteriaUnreadable &&
-          input.criteria === undefined &&
-          input.audience !== undefined &&
-          input.audience !== s.d.audience
+          ((input.criteria === undefined &&
+            input.audience !== undefined &&
+            input.audience !== s.d.audience) ||
+            (input.criteria !== undefined &&
+              (input.criteria.conditions ?? []).length === 0 &&
+              (input.criteria.groups ?? []).length === 0))
         )
           throw fail(
             409,

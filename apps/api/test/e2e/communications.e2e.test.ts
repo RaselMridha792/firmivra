@@ -441,6 +441,25 @@ describe('segments', () => {
       409,
       'CRITERIA_UNREADABLE',
     );
+    // Nor is it replaced by an empty rule (Match switched to OR with no rules would be everyone).
+    for (const criteria of [{ logic: 'OR' }, { logic: 'AND', conditions: [], groups: [] }])
+      expectError(
+        await call('patch', `/segments/${broken.id}`, ownerA, { etag: b.etag, criteria }),
+        409,
+        'CRITERIA_UNREADABLE',
+      );
+    expect(
+      await inFirm('a', (tx) =>
+        tx.communicationSegment.findUnique({
+          where: { id: broken.id },
+          select: { criteria: true, criteriaSummary: true },
+        }),
+      ),
+    ).toEqual({
+      criteria: { all: [{ field: 'favourite_colour', is: 'BLUE' }] },
+      criteriaSummary: 'Favourite colour is Blue',
+    });
+    expect(await seg(broken.id)).toMatchObject({ criteriaUnreadable: true, memberCount: 0 });
     const described = SegmentDetail.parse(
       ok(
         await call('patch', `/segments/${broken.id}`, ownerA, {

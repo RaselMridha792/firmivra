@@ -74,6 +74,11 @@ test('R03: a segment whose rule cannot be read says so and is never saved as eve
   await dialog.getByLabel('Who').selectOption('BOTH');
   await expect(save).toBeDisabled();
   await dialog.getByLabel('Who').selectOption('CLIENTS');
+  // Nor is switching Match with no rules (that would be everyone), and the editor never says that
+  // everyone is included while the notice says the rule matches nobody.
+  await dialog.getByLabel('Match').selectOption('OR');
+  await expect(save).toBeDisabled();
+  await expect(dialog.getByText('No rules yet: everyone in the group is included.')).toHaveCount(0);
   // New rules fix it.
   await dialog.getByRole('button', { name: 'Add rule' }).click();
   const value = dialog.getByLabel('Value').first();
@@ -169,7 +174,13 @@ test('R08: Review & Send for an announcement shows where and when it shows', asy
     .getByRole('textbox', { name: /Message/ })
     .fill('We close early on Friday.');
   const window = page.getByTestId('announcement-window');
-  await window.getByLabel('Show Until').fill('2027-01-15T17:00');
+  // 30 days from today at 5 PM local time, as the datetime-local input takes it.
+  const until = new Date();
+  until.setDate(until.getDate() + 30);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  await window
+    .getByLabel('Show Until')
+    .fill(`${until.getFullYear()}-${pad(until.getMonth() + 1)}-${pad(until.getDate())}T17:00`);
   await window.getByLabel('Where').selectOption({ label: 'Portal dashboard' });
   await page.getByRole('button', { name: 'Choose Recipients' }).click();
   await page.waitForURL(/\/edit$/);
@@ -184,7 +195,9 @@ test('R08: Review & Send for an announcement shows where and when it shows', asy
   await expect(review.getByTestId('review-published')).toHaveText('Immediately, when you send it');
   await expect(review.getByTestId('review-where')).toHaveText('Portal dashboard');
   await expect(review.getByTestId('review-shows-from')).toHaveText('As soon as it is sent');
-  await expect(review.getByTestId('review-shows-until')).toContainText('Jan 15, 2027');
+  await expect(review.getByTestId('review-shows-until')).toContainText(
+    until.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+  );
   await expect(review.getByTestId('review-time-zone')).not.toBeEmpty();
 });
 
