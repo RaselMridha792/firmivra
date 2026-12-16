@@ -902,6 +902,9 @@ export type AutomationLogExport = z.infer<typeof AutomationLogExport>;
 
 // ---------- Settings ----------
 
+/** Automations Review 3 R26: how long run logs are kept, in days (the database's own range). */
+export const LOG_RETENTION_DAYS = { min: 90, max: 3_650 } as const;
+
 /**
  * GET and PUT /business/automations/settings: quiet hours for client messages, the default
  * duplicate window, the loop depth, the default safety threshold, who is told when a rule fails,
@@ -944,7 +947,16 @@ export const SaveAutomationSettingsRequest = z
     safetyThreshold: z.number().int().min(1).max(100_000).optional(),
     failureAlertUserIds: z.array(z.uuid()).max(20).optional(),
     minutesSavedPerAction: z.number().int().min(0).max(240).optional(),
-    logRetentionDays: z.number().int().min(30).max(2_555).optional(),
+    /**
+     * Automations Review 3 R26: the database keeps 90 to 3,650 days, so the form, this check and
+     * the API all use that range (a shorter or longer one needs the database check changed first).
+     */
+    logRetentionDays: z
+      .number()
+      .int()
+      .min(LOG_RETENTION_DAYS.min, 'Keep logs between 90 and 3,650 days')
+      .max(LOG_RETENTION_DAYS.max, 'Keep logs between 90 and 3,650 days')
+      .optional(),
     /** AU-F29: Owner or Admin only (403 otherwise). */
     manualConfirmationEnabled: z.boolean().optional(),
     /** R11/R12: Owner or Admin only. */

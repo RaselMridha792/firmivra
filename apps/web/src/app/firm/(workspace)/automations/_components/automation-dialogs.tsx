@@ -1,6 +1,10 @@
 'use client';
 
-import type { AutomationPreview, AutomationRuleRow } from '@firmivra/types';
+import {
+  LOG_RETENTION_DAYS,
+  type AutomationPreview,
+  type AutomationRuleRow,
+} from '@firmivra/types';
 import {
   ActionMenu,
   type ActionMenuItem,
@@ -363,17 +367,30 @@ function SettingsForm({
       }),
     { invalidate: [...AUTOMATIONS_KEY] },
   );
+  // R26: the same range as the API and the database, checked before Save.
+  const days = Number(f.retention);
+  const retentionError =
+    f.retention.trim() === '' ||
+    !Number.isInteger(days) ||
+    days < LOG_RETENTION_DAYS.min ||
+    days > LOG_RETENTION_DAYS.max
+      ? 'Enter a whole number of days from 90 to 3,650.'
+      : undefined;
   const num = (
     label: string,
     key: 'dedupe' | 'depth' | 'threshold' | 'minutes' | 'retention',
     hint: string,
+    error?: string,
+    range?: { min: number; max: number },
   ) => (
     <div className="flex flex-col gap-1">
       <Input
         label={label}
         type="number"
-        min={0}
+        min={range?.min ?? 0}
+        max={range?.max}
         value={f[key]}
+        error={error}
         onChange={(e) => setF({ ...f, [key]: e.target.value })}
       />
       <p className="text-xs text-muted">{hint}</p>
@@ -391,7 +408,7 @@ function SettingsForm({
             Cancel
           </Button>
           <Button
-            disabled={save.isPending}
+            disabled={save.isPending || retentionError !== undefined}
             onClick={() => save.mutate(undefined, { onSuccess: onDone })}
           >
             Save Settings
@@ -430,7 +447,13 @@ function SettingsForm({
           {num('Longest chain', 'depth', 'How many rules can start each other.')}
           {num('Safety threshold', 'threshold', 'Warn when more records than this match a rule.')}
           {num('Minutes saved per action', 'minutes', 'Used for the Time Saved card.')}
-          {num('Keep logs (days)', 'retention', 'Between 30 and 2,555 days.')}
+          {num(
+            'Keep logs (days)',
+            'retention',
+            'Between 90 and 3,650 days.',
+            retentionError,
+            LOG_RETENTION_DAYS,
+          )}
         </div>
         <fieldset className="grid gap-3 rounded-lg border border-border p-3 sm:grid-cols-2">
           <legend className="px-1 text-sm font-medium text-text">Missed runs and conflicts</legend>

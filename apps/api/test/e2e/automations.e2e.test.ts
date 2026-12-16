@@ -1952,7 +1952,10 @@ describe('settings and the overview', () => {
     );
     for (const bad of [
       {},
-      { logRetentionDays: 30 },
+      // Automations Review 3 R26: the database's 90 to 3,650 days, at both ends.
+      { logRetentionDays: 29 },
+      { logRetentionDays: 89 },
+      { logRetentionDays: 3_651 },
       { defaultDedupeDays: 120 },
       { maxDepth: 11 },
       { quietHours: { start: '25:00', end: '07:00' } },
@@ -1990,6 +1993,15 @@ describe('settings and the overview', () => {
       missedRunWindowDays: 14,
       conflictPolicy: 'SKIP_BOTH',
     });
+    // R26: both ends of the range save; the error for one outside it names the field.
+    for (const days of [90, 3_650, 400])
+      expect(
+        AutomationSettingsView.parse(
+          ok(await call('put', '/settings', ownerA, { logRetentionDays: days })),
+        ).logRetentionDays,
+      ).toBe(days);
+    const outside = await call('put', '/settings', ownerA, { logRetentionDays: 29 });
+    expect(JSON.stringify(outside.body)).toContain('logRetentionDays');
     expect(saved.failureAlertUsers.map((u) => u.userId)).toEqual([adminA.id]);
     expect(saved.updatedAt).not.toBeNull();
     // A new default applies to new rules only.
