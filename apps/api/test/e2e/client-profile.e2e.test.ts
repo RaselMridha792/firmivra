@@ -436,7 +436,9 @@ describe('portal: My Profile', () => {
       dateOfBirth: null,
       dateOfBirthUnavailable: false,
       email: people.authorized.email,
+      emailVerified: false,
       phone: null,
+      phoneVerified: false,
       address: {
         line1: null,
         line2: null,

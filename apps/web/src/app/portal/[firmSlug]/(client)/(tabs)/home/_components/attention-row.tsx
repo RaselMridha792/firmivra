@@ -1,7 +1,14 @@
 import { Badge, type BadgeTone } from '@firmivra/ui';
 import { ArrowRight } from 'lucide-react';
 import Link from 'next/link';
-import { type AttentionItem, daysUntil } from './attention';
+import { type AttentionItem, daysUntil, type Resolution } from './attention';
+
+/** R01: a done item's status on View Items. */
+const RESOLVED_BADGE: Readonly<Record<Resolution, { text: string; tone: BadgeTone }>> = {
+  submitted: { text: 'Submitted', tone: 'info' },
+  completed: { text: 'Completed', tone: 'success' },
+  canceled: { text: 'Canceled', tone: 'neutral' },
+};
 
 const dayLabel = (date: string) =>
   new Date(`${date.slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', {
@@ -25,7 +32,7 @@ export function dueBadge(
 
 /** One pending item: what it is, when it is due, and the action that opens it. */
 export function AttentionRow({ item, today }: { item: AttentionItem; today: string }) {
-  const badge = dueBadge(item, today);
+  const badge = item.resolved ? RESOLVED_BADGE[item.resolved] : dueBadge(item, today);
   return (
     <Link
       href={item.href}

@@ -37,6 +37,7 @@ import { mockFirmTags, mockResolveTags } from './tags';
 import { taxStatusFixtures } from './tax-statuses';
 import { teamFixtures } from './team';
 import { serviceMockEngagements } from './service-engagements';
+import { MOCK_WRONG_PASSWORD } from './mock-password';
 
 /**
  * Mock data for `api.clients` and `api.myProfile(slug)` (R10). Synthetic data only. Inputs are
@@ -1131,7 +1132,10 @@ export function createMyProfileMock(
     dateOfBirth: primary ? c.profile.dateOfBirth : null,
     dateOfBirthUnavailable: primary && c.profile.dateOfBirthUnavailable,
     email: c.email,
+    // R15: the sign-in email was proved at sign-up; the primary login's number was proved by text.
+    emailVerified: true,
     phone: nameOnly ? null : c.phone,
+    phoneVerified: primary && c.phone !== null,
     address: nameOnly ? emptyAddress : c.profile.address,
     preferredContactMethod: nameOnly ? null : c.profile.preferredContactMethod,
     referralSource: nameOnly ? null : c.profile.referralSource,
@@ -1151,9 +1155,12 @@ export function createMyProfileMock(
       const { address, ...data } = parseInput(UpdateMyProfileRequest, body);
       if (!primary) throw forbidden();
       const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
+      // As the API: a new number is not verified until a text code proves it.
+      const phoneMoved = data.phone !== undefined && (data.phone || null) !== me.phone;
       me = {
         ...me,
         ...defined,
+        ...(phoneMoved ? { phoneVerified: false } : {}),
         address: {
           ...me.address,
           ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),
@@ -1173,10 +1180,17 @@ export function createMyProfileMock(
     },
     requestEmailChange: async (body) => {
       await pause();
-      const { email } = parseInput(RequestEmailChangeRequest, body);
+      const { email, currentPassword } = parseInput(RequestEmailChangeRequest, body);
       if (email === me.email) throw fail(400, 'SAME_EMAIL', 'This is already your sign-in email.');
-      if (email === 'taken@example.test') throw fail(409, 'EMAIL_TAKEN', 'Email taken');
-      pendingEmail = email;
+      // As the API: the current password first, and a taken address answers the same as any
+      // other (it gets a notice, never a code), so it can't be verified.
+      if (currentPassword === MOCK_WRONG_PASSWORD) {
+        const wrong = 'Your current password is not right';
+        throw new ApiRequestError(400, 'VALIDATION_FAILED', wrong, undefined, undefined, [
+          { path: 'currentPassword', message: wrong },
+        ]);
+      }
+      pendingEmail = email === 'taken@example.test' ? null : email;
       return { ok: true };
     },
     verifyEmailChange: async (body) => {
@@ -1186,7 +1200,7 @@ export function createMyProfileMock(
         throw fail(400, 'CODE_INVALID', 'That code is not right or has expired');
       }
       pendingEmail = null;
-      me = { ...me, email };
+      me = { ...me, email, emailVerified: true };
       return structuredClone(me);
     },
     cancelPortal: async () => {

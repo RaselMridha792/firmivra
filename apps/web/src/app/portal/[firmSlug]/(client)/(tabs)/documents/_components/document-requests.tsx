@@ -83,14 +83,22 @@ export function DocumentRequests({
     api.myDocuments(slug).packets(),
   );
   const router = useRouter();
-  // The named request comes into view with its upload open, once; one no longer waiting says so.
-  // A notice may name a packet (its requests share one page): that page opens instead.
-  const focusedRef = useRef(false);
+  // The named request comes into view with its upload open, once per address: a notice or link
+  // for another request while Documents is open opens that one too (the lead's Dec 13 review).
+  // One no longer waiting says so. A notice may name a packet, or a request inside one (Business
+  // Action Items, a notice): its packet's page opens instead, as a packet's requests share it.
+  const focusedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!focusId || focusedRef.current || !requests.data || !packets.data) return;
-    focusedRef.current = true;
-    if (packets.data.some((p) => p.id === focusId)) {
-      router.replace(`/${slug}/requests/${focusId}`);
+    if (!focusId) {
+      // Cleared (the upload closed): the same link clicked again opens it again.
+      focusedRef.current = null;
+      return;
+    }
+    if (focusedRef.current === focusId || !requests.data || !packets.data) return;
+    focusedRef.current = focusId;
+    const inPacket = requests.data.find((x) => x.id === focusId && x.packet)?.packet?.id;
+    if (inPacket || packets.data.some((p) => p.id === focusId)) {
+      router.replace(`/${slug}/requests/${inPacket ?? focusId}`);
       return;
     }
     const r = requests.data.find((x) => x.id === focusId && !x.packet);

@@ -15,6 +15,7 @@ import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
   ClientPortalDocumentsSummary,
+  DownloadLink,
   FirmDocument,
   FirmDocumentRequest,
   FirmDocumentRequestList,
@@ -75,8 +76,11 @@ class MemoryStorage implements DocumentStorage {
     this.objects.delete(key);
     return Promise.resolve();
   }
-  presignDownload(file: { key: string }) {
-    return Promise.resolve(`memory:${file.key}?download`);
+  presignDownload(file: { key: string; disposition?: 'attachment' | 'inline' }) {
+    // R07 View: the link says whether the browser opens the file in the tab.
+    return Promise.resolve(
+      `memory:${file.key}?${file.disposition === 'inline' ? 'inline' : 'download'}`,
+    );
   }
 }
 const storage = new MemoryStorage();
@@ -564,6 +568,30 @@ describe('portal uploads (household rules, q12)', () => {
     ).toBe(2);
     // The AUTHORIZED login sees its own upload.
     expect((await myList(people.authorized)).items.map((d) => d.id)).toContain(doc.id);
+    // R07 (the lead's Dec 13 review): the client's request list carries the files sent for it,
+    // newest first, so View opens each one.
+    const listed = exact(
+      MyDocumentRequestList,
+      await call('get', '/me/document-requests', people.primary),
+    ).items.find((i) => i.id === r.id);
+    expect(listed?.files?.map((f) => f.id)).toEqual([again.id, doc.id]);
+    // R06: a file's details name the request it answers and its version, as stored.
+    const versions = await asOwner(firms.a.id, (tx) =>
+      tx.document.findMany({ where: { requestId: r.id }, select: { id: true, versionNo: true } }),
+    );
+    for (const file of [doc, again]) {
+      const details = exact(
+        MyDocument,
+        await call('get', `/me/documents/${file.id}`, people.primary),
+      );
+      expect(details.request).toEqual({ id: r.id, title: 'W-2 from your employer' });
+      expect(details.version).toBe(versions.find((v) => v.id === file.id)?.versionNo);
+    }
+    // A file sent without a request has none.
+    const loose = await mine(people.primary, { fileName: 'Loose.pdf' });
+    expect(
+      exact(MyDocument, await call('get', `/me/documents/${loose.id}`, people.primary)).request,
+    ).toBeNull();
   });
 
   it('refuses at confirm a request closed after the ticket, deleting and auditing the upload', async () => {
@@ -810,6 +838,21 @@ describe('portal lists, views and downloads', () => {
       clientId: ids.c1,
       clientAccountId: accounts.spouse,
     });
+  });
+
+  it('R07: View (?view=1) opens a PDF in the tab; any other type still downloads', async () => {
+    const shown = await mine(people.primary, { fileName: 'Shown.pdf' });
+    const lease = await mine(
+      people.primary,
+      { fileName: 'Lease.docx', contentType: DOCX },
+      office('docx'),
+    );
+    const link = async (id: string, query = '') =>
+      exact(DownloadLink, await call('get', `/me/documents/${id}/download${query}`, people.primary))
+        .url;
+    expect(await link(shown.id, '?view=1')).toMatch(/\?inline$/);
+    expect(await link(shown.id)).toMatch(/\?download$/);
+    expect(await link(lease.id, '?view=1')).toMatch(/\?download$/);
   });
 
   it('downloads only CLEAN files and says BLOCKED in the words the client may see', async () => {
@@ -1533,6 +1576,9 @@ describe('scan results (q22, q24)', () => {
       ['document.shared', people.primary.email],
     ]);
     expect(JSON.stringify(outbox)).not.toContain('W-2_2025');
+    // Its own data (the lead's Dec 13 review): the client's name and the link, nothing of an
+    // appointment's (no Invalid Date startsAt).
+    for (const m of outbox) expect(Object.keys(m.data).sort()).toEqual(['link', 'name']);
   });
 
   it('C2-055: a firm file made client-visible later tells the PRIMARY login: at once when clean, by its scan result while checked', async () => {

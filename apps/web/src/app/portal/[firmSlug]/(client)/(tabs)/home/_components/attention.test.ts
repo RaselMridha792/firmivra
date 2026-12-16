@@ -15,6 +15,8 @@ import {
   dayIn,
   daysUntil,
   localToday,
+  matchesFilter,
+  resolvedItems,
 } from './attention';
 
 const TODAY = '2026-12-07';
@@ -240,7 +242,9 @@ describe('View Items (Client Portal Review 3 R01)', () => {
     expect(attentionFilter('due-soon')).toBe('due-soon');
     expect(attentionFilter('open')).toBe('open');
     expect(attentionFilter('OVERDUE')).toBe('all');
-    expect(attentionFilter('completed')).toBe('all');
+    expect(attentionFilter('completed')).toBe('completed');
+    expect(attentionFilter('needs-action')).toBe('needs-action');
+    expect(attentionFilter('done')).toBe('all');
   });
 
   it('only a completed action clears: a paid invoice leaves, an unpaid one stays', () => {
@@ -283,5 +287,51 @@ describe("appointment dates in the client's time zone", () => {
       TODAY,
     );
     expect(items.map((i) => i.dueOn)).toEqual(['2026-12-14']);
+  });
+});
+
+describe('View Items keeps done items under their status (Client Portal Review 3 R01)', () => {
+  const sources = {
+    ...empty,
+    invoices: [
+      invoice(1, {}),
+      invoice(2, { status: 'PAID', balanceDueCents: 0 }),
+      invoice(3, { status: 'CANCELED', balanceDueCents: 0 }),
+    ],
+    requests: [
+      { id: id(4), title: 'W-2 (fake)', status: 'SUBMITTED' } as MyDocumentRequest,
+      { id: id(5), title: '1099 (fake)', status: 'ACCEPTED' } as MyDocumentRequest,
+      // A packet's items show as their packet.
+      {
+        id: id(6),
+        title: 'In a packet',
+        status: 'ACCEPTED',
+        packet: { id: id(8) },
+      } as MyDocumentRequest,
+    ],
+    intakes: [{ id: id(7), title: 'Annual Tax (fake)', status: 'EXPIRED' } as MyIntakeListItem],
+  };
+
+  it('lists submitted, then completed, then canceled items, each opening its own page', () => {
+    const done = resolvedItems(sources);
+    expect(done.map((i) => [i.key, i.resolved])).toEqual([
+      [`request:${id(4)}`, 'submitted'],
+      [`invoice:${id(2)}`, 'completed'],
+      [`request:${id(5)}`, 'completed'],
+      [`invoice:${id(3)}`, 'canceled'],
+      [`intake:${id(7)}`, 'canceled'],
+    ]);
+    expect(done[0]?.href).toBe(`/test-firm-b/documents?request=${id(4)}`);
+    // Never on Home's Needs Your Attention.
+    expect(attentionItems(sources, TODAY).map((i) => i.key)).toEqual([`invoice:${id(1)}`]);
+  });
+
+  it('filters by action status: All, Needs action, or one status', () => {
+    const all = [...attentionItems(sources, TODAY), ...resolvedItems(sources)];
+    const count = (f: Parameters<typeof matchesFilter>[1]) =>
+      all.filter((i) => matchesFilter(i, f, TODAY)).length;
+    expect([count('all'), count('needs-action'), count('submitted')]).toEqual([6, 1, 1]);
+    expect([count('completed'), count('canceled'), count('open')]).toEqual([2, 2, 1]);
+    expect(attentionStatus(all[1]!, TODAY)).toBe('submitted');
   });
 });

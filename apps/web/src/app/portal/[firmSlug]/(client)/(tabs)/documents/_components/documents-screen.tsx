@@ -60,9 +60,17 @@ export function DocumentsScreen() {
   const setYear = (value: string) => list$.set({ year: value, page: null });
   // Client Portal Review 3 R02: Home's Upload opens the upload (`?upload=1`), and a request's
   // link opens that request's upload (`?request=`).
+  const uploadAsked = list$.get('upload') === '1';
   const [uploading, setUploading] = useState<{ preset?: Preset } | null>(() =>
-    list$.get('upload') === '1' ? {} : null,
+    uploadAsked ? {} : null,
   );
+  // Asked again while Documents is open (Quick Links, Home's Upload): the address changes only,
+  // so open it then too, not only on the first load (the lead's Dec 13 review).
+  const [seenUpload, setSeenUpload] = useState(uploadAsked);
+  if (seenUpload !== uploadAsked) {
+    setSeenUpload(uploadAsked);
+    if (uploadAsked) setUploading({});
+  }
   const focusRequest = list$.get('request') || undefined;
   const [requestGone, setRequestGone] = useState(false);
   const onFocused = useCallback((waiting: boolean) => setRequestGone(!waiting), []);
@@ -72,16 +80,9 @@ export function DocumentsScreen() {
         preset: {
           serviceId: r.service.id,
           requestId: r.id,
+          request: { title: r.title, serviceTitle: r.service.title, taxYear: r.taxYear ?? null },
           // Client Portal Review 3 R07: Replace file on a request the firm hasn't reviewed.
-          ...(r.status === 'SUBMITTED'
-            ? {
-                replacing: {
-                  title: r.title,
-                  serviceTitle: r.service.title,
-                  taxYear: r.taxYear ?? null,
-                },
-              }
-            : {}),
+          ...(r.status === 'SUBMITTED' ? { replacing: true } : {}),
         },
       }),
     [],
@@ -243,8 +244,10 @@ export function DocumentTable({
   rows: MyDocument[];
   firm: boolean;
   /**
-   * Client Portal Review 3 R08: a share notice names one file (`?doc=`). Its details open at once;
-   * a file this login can't see says so, never another file.
+   * Client Portal Review 3 R08: a share notice names one file (`?doc=`). Its details open at once,
+   * loaded by its id (not looked for in the first page of rows, the lead's Dec 13 review), and
+   * again when another notice changes the address; a file this login can't see says so, never
+   * another file.
    */
   openId?: string;
   onOpenedClose?: () => void;
@@ -258,10 +261,13 @@ export function DocumentTable({
   const [deleting, setDeleting] = useState<MyDocument | null>(null);
   const [requested, setRequested] = useState<string | null>(null);
   // R06: one file's details (source, service, request, version, status) and its actions.
-  const [details, setDetails] = useState<MyDocument | null>(() =>
-    openId ? (rows.find((d) => d.id === openId) ?? null) : null,
+  const [chosen, setChosen] = useState<MyDocument | null>(null);
+  const linked = useApiQuery(['my-document', slug, openId ?? null], () =>
+    openId ? api.myDocuments(slug).get(openId) : Promise.resolve(null),
   );
-  const missing = Boolean(openId) && !rows.some((d) => d.id === openId);
+  const linkedDoc = openId ? (linked.data ?? rows.find((d) => d.id === openId) ?? null) : null;
+  const details = chosen ?? linkedDoc;
+  const missing = Boolean(openId) && linked.isError && !rows.some((d) => d.id === openId);
   const draft = useMemo(
     () =>
       deleting
@@ -288,7 +294,7 @@ export function DocumentTable({
           <button
             type="button"
             className="min-w-0 text-left hover:underline focus-visible:outline-2 focus-visible:outline-firm-primary"
-            onClick={() => setDetails(d)}
+            onClick={() => setChosen(d)}
             aria-label={`Details of ${d.fileName}`}
           >
             <FileNameWithIcon fileName={d.fileName} />
@@ -379,13 +385,13 @@ export function DocumentTable({
         firmName={business.name}
         doc={details}
         onClose={() => {
-          setDetails(null);
+          setChosen(null);
           if (openId) onOpenedClose?.();
         }}
         onRequestDeletion={
           canMessage
             ? (d) => {
-                setDetails(null);
+                setChosen(null);
                 setRequested(null);
                 setDeleting(d);
               }
