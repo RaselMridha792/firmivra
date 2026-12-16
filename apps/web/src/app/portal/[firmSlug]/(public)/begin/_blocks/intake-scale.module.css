@@ -138,7 +138,7 @@
   gap: var(--intake-gap);
 }
 
-.scale [data-intake-panels] {
+.scale :is([data-intake-panels], [data-intake-run]) {
   gap: calc(var(--intake-gap) * 2);
 }
 
