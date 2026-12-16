@@ -1,6 +1,6 @@
 // Intake Forms Review 3, QT rows: Quarterly Tax's four steps carry the review's names, and Step 1
 // asks the tax year with the quarters. Mock mode. Synthetic data only.
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test.describe.configure({ timeout: 180_000 });
 
@@ -63,4 +63,78 @@ test('Quarterly Tax: the service and the agencies on Step 1', async ({ page }) =
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );
   expect(wide).toBe(false);
+});
+
+// Intake guide A QT-02.2: a state's payments ask only the quarters chosen on Step 1, and follow a
+// change to them.
+/** Answers every empty shown field of the step (made-up values), leaving the choices made. */
+async function fillRest(page: Page) {
+  const root = page.getByTestId('intake-page').locator('form');
+  for (let round = 0; round < 3; round += 1) {
+    for (const input of await root.locator('input:visible').all()) {
+      const type = (await input.getAttribute('type')) ?? 'text';
+      if (['radio', 'checkbox', 'file'].includes(type) || (await input.inputValue())) continue;
+      const kind = (await input.getAttribute('data-type')) ?? '';
+      const value =
+        type === 'email'
+          ? 'owner@example.test'
+          : type === 'tel'
+            ? '4045550123'
+            : type === 'password'
+              ? '123456789'
+              : type === 'url'
+                ? 'example.test'
+                : kind === 'zip'
+                  ? '30303'
+                  : kind === 'year'
+                    ? '2026'
+                    : kind === 'currency' || (await input.getAttribute('inputmode')) === 'decimal'
+                      ? '100'
+                      : 'Synthetic answer';
+      await input.fill(value);
+    }
+    for (const area of await root.locator('textarea:visible').all()) {
+      if (!(await area.inputValue())) await area.fill('Synthetic details.');
+    }
+    for (const select of await root.locator('select:visible').all()) {
+      if (!(await select.inputValue())) await select.selectOption({ index: 1 });
+    }
+    for (const set of await root.locator('fieldset:visible').all()) {
+      const choices = set.locator('input[type=radio], input[type=checkbox]');
+      if ((await choices.count()) === 0 || (await set.locator('input:checked').count()) > 0)
+        continue;
+      await choices.first().check();
+    }
+  }
+}
+
+test("Quarterly Tax: a state's payments only for the quarters chosen", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/lvp/begin/quarterly-tax`);
+  await page.getByLabel('First Name *').fill('Avery');
+  await page.getByLabel('Last Name *').fill('Example');
+  await page.getByLabel('Email Address *').fill('avery@example.test');
+  await page.getByRole('button', { name: 'Start My Form' }).click();
+  const stepper = page.locator('[aria-label="Intake progress"]');
+  await expect(stepper).toBeVisible({ timeout: 60_000 });
+
+  await page.getByLabel('Q1 (Jan – Mar)').check();
+  await page.getByLabel('Q2 (Apr – Jun)').check();
+  await page.getByLabel('Yes, to a state').check();
+  await fillRest(page);
+  await page.getByTestId('intake-next').click();
+
+  const state = page.locator('[data-group="statePayments"]');
+  await expect(state).toBeVisible({ timeout: 30_000 });
+  await expect(state.getByLabel('Q1 (Jan – Mar) Amount Paid')).toBeVisible();
+  await expect(state.getByLabel('Q2 (Apr – Jun) Date Paid')).toBeVisible();
+  await expect(state.getByLabel('Q3 (Jul – Sep) Amount Paid')).toHaveCount(0);
+  await expect(state.getByLabel('Q4 (Oct – Dec) Date Paid')).toHaveCount(0);
+
+  // Choosing Q3 on Step 1 adds it to the state's row.
+  await stepper.getByRole('button', { name: /Business Information/ }).click();
+  await page.getByRole('checkbox', { name: 'Q3 (Jul – Sep)', exact: true }).check();
+  await page.getByTestId('intake-next').click();
+  await expect(state.getByLabel('Q3 (Jul – Sep) Amount Paid')).toBeVisible({ timeout: 30_000 });
+  await expect(state.getByLabel('Q4 (Oct – Dec) Amount Paid')).toHaveCount(0);
 });

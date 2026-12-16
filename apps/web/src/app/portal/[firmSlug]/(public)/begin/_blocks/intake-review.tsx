@@ -31,6 +31,7 @@ import {
   type ScreenUpload,
   type ScreenValue,
   type ScreenValues,
+  shownRowValues,
   toCents,
 } from './intake-values';
 
@@ -232,7 +233,7 @@ function sectionRows(
  */
 export function IntakeReview({
   definition,
-  values,
+  values: screen,
   shownSteps,
   shownFields,
   uploads,
@@ -252,6 +253,8 @@ export function IntakeReview({
   /** The step's number and subtitle for its "Review Your Information" heading. */
   heading?: { number: number; subtitle: string | undefined } | undefined;
 }) {
+  // A row's field an earlier answer hides is not listed (QT-02.2: a state's unchosen quarters).
+  const values = shownRowValues(definition, screen, shownFields);
   const steps = definition.steps.filter(
     (s) => !s.review && shownSteps.has(s.key) && !look.review?.skipSteps?.includes(s.key),
   );
