@@ -38,6 +38,7 @@ import { DATABASE } from '../database/database.module.js';
 import { lockClientEmails } from '../client-auth/client-records.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
 import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
+import { addressChanged } from '../communications/communications.common.js';
 import { reassignClientTasks } from '../workspaces/tasks.service.js';
 import { uuidv7 } from './client-ids.js';
 import {
@@ -1416,6 +1417,11 @@ export class ClientsService {
           ? await this.companyInUse(tx, businessId, actor, type, name, id, allowDuplicatePhone)
           : [];
       await tx.client.update({ where: { businessId_id: { businessId, id } }, data });
+      // Communications Review 3 R09: a new address is tried again even if the old one bounced.
+      if (body.email && body.email !== current.email)
+        await addressChanged(tx, businessId, { clientId: id }, 'EMAIL', actor.userId);
+      if (body.phone && body.phone !== current.phone)
+        await addressChanged(tx, businessId, { clientId: id }, 'SMS', actor.userId);
       // A new assignee: the open tasks the previous Staff assignee held move along (R12).
       const before = current.assignedMember?.userId ?? null;
       const reassigned = body.assignedUserId !== undefined && body.assignedUserId !== before;

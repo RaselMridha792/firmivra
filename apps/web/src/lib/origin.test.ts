@@ -63,6 +63,11 @@ describe('withOrigin', () => {
     expect(originLabel('/templates/0199c0f0-3e00-7000-8000-000000000001/edit')).toBe('Templates');
     // IP-F11: Templates or Reports opened from Invoices go back to its list, filters and all.
     expect(originLabel('/invoices?tab=OVERDUE&q=0098&page=2')).toBe('Invoices & Payments');
+    // Communications Review 3 R07: a communication opened from a list goes back to that list.
+    expect(originLabel('/communications?tab=sent&q=Fake&page=2')).toBe('Sent History');
+    expect(originLabel('/communications?tab=scheduled')).toBe('Scheduled');
+    expect(originLabel('/communications')).toBe('Communications');
+    expect(originLabel('/communications?tab=segments')).toBe('Communications');
   });
 });
 

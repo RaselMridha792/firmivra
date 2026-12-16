@@ -1657,6 +1657,26 @@ export class CommunicationsService {
     });
   }
 
+  /**
+   * Keeps each chosen segment's name and rule as they were at send time. It runs while the
+   * campaign is still a draft or scheduled: the database refuses audience changes once it sends.
+   */
+  private async snapshotSegments(ctx: SegCtx, c: Row) {
+    const entries = await ctx.tx.communicationAudienceEntry.findMany({
+      where: { businessId: ctx.businessId, communicationId: c.id, kind: 'SEGMENT' },
+    });
+    for (const e of entries) {
+      const seg = e.segmentId ? await this.segments.peopleOf(ctx, e.segmentId) : null;
+      await ctx.tx.communicationAudienceEntry.update({
+        where: { id: e.id },
+        data: {
+          segmentName: seg?.name ?? e.segmentName,
+          criteriaSnapshot: (seg?.criteria ?? {}) as Prisma.InputJsonValue,
+        },
+      });
+    }
+  }
+
   private async record(
     ctx: SegCtx,
     c: Row,
@@ -1694,19 +1714,6 @@ export class CommunicationsService {
       ],
       skipDuplicates: true,
     });
-    const entries = await ctx.tx.communicationAudienceEntry.findMany({
-      where: { businessId: ctx.businessId, communicationId: c.id, kind: 'SEGMENT' },
-    });
-    for (const e of entries) {
-      const seg = e.segmentId ? await this.segments.peopleOf(ctx, e.segmentId) : null;
-      await ctx.tx.communicationAudienceEntry.update({
-        where: { id: e.id },
-        data: {
-          segmentName: seg?.name ?? e.segmentName,
-          criteriaSnapshot: (seg?.criteria ?? {}) as Prisma.InputJsonValue,
-        },
-      });
-    }
     if (audience.eligible.length && channel !== 'ANNOUNCEMENT')
       await ctx.tx.communicationEvent.create({
         data: {
@@ -1783,6 +1790,7 @@ export class CommunicationsService {
   ): Promise<Row> {
     const now = new Date();
     const announce = c.channel === 'ANNOUNCEMENT';
+    await this.snapshotSegments(ctx, c);
     let saved = await this.freeze(ctx, c, audience, {
       status: 'SENDING',
       startedAt: now,

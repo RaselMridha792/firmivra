@@ -31,9 +31,11 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useDeferredValue, useState } from 'react';
+import { type ReactNode, useDeferredValue, useEffect, useState } from 'react';
+import { OriginLink } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../lib/errors';
+import { pageOf, writeListQuery } from '../../../../../lib/list-query';
 import { useApiQuery } from '../../../../../lib/query';
 import { CommsHelp } from './communications-help';
 import { ChannelNotice } from './channel-notice';
@@ -42,7 +44,9 @@ import {
   CHANNELS,
   COMM_ERRORS,
   COMM_KEY,
+  COMMS_VIEW,
   ChannelTile,
+  type CommsView,
   StatusPill,
   card,
   channelOf,
@@ -89,15 +93,42 @@ type Create = (channel: Channel, templateId?: string, chooseRecipients?: boolean
 const kpiLink =
   'block h-full w-full rounded-xl text-left hover:ring-2 hover:ring-action focus-visible:outline-2 focus-visible:outline-focus';
 
+/** The tabs this page shows itself (Messages and Templates are links to their own pages). */
+const OWN_TABS = new Set<string>(TABS.filter((t) => !t.href).map((t) => t.id));
+const LIST_TABS = new Set<string>(['campaigns', 'announcements', 'scheduled', 'sent']);
+
+/** R07: the list a `?tab=…&q=…` address opened, as a preset of its ListPanel. */
+function presetOf(view: CommsView): ListPreset {
+  return {
+    ...(view.q ? { search: view.q } : {}),
+    ...(view.channel ? { channel: view.channel as Channel } : {}),
+    ...(view.status ? { status: view.status as CommunicationStatus } : {}),
+    ...(view.since ? { from: view.since } : {}),
+    ...(view.until ? { to: view.until } : {}),
+    ...(SORTS.some((s) => s.value === view.sort) ? { sort: view.sort as ListSort } : {}),
+    ...(view.archived === '1' ? { archived: true } : {}),
+    ...(pageOf(view.page) > 1 ? { page: pageOf(view.page) } : {}),
+  };
+}
+
 /** /communications: the overview and the lists behind its tabs. */
-export function CommunicationsScreen() {
+export function CommunicationsScreen({ initial = COMMS_VIEW }: { initial?: CommsView }) {
   const router = useRouter();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<TabId>('overview');
+  // Communications Review 3 R07: the tab and the list come from the address and are kept there.
+  const [tab, setTab] = useState<TabId>(() =>
+    OWN_TABS.has(initial.tab) ? (initial.tab as TabId) : 'overview',
+  );
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [picker, setPicker] = useState<'template' | 'draft' | 'recipients'>();
-  /** CM-F01, C23: the filter a KPI card opened Sent History with. */
-  const [preset, setPreset] = useState<ListPreset>({});
+  /** CM-F01, C23: the filter a KPI card opened Sent History with; R07: or the address. */
+  const [preset, setPreset] = useState<ListPreset>(() =>
+    LIST_TABS.has(initial.tab) ? presetOf(initial) : {},
+  );
+  // A tab with no list keeps only its name in the address (a list writes its own view).
+  useEffect(() => {
+    if (!LIST_TABS.has(tab)) writeListQuery({ ...COMMS_VIEW, tab }, COMMS_VIEW);
+  }, [tab]);
   /** CM-F04: a channel that could not start because it is not connected. */
   const [blocked, setBlocked] = useState<Channel>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
@@ -156,13 +187,14 @@ export function CommunicationsScreen() {
       label: 'Subject / Message',
       cell: (r) => (
         <span className="min-w-0">
-          <Link
-            href={hrefOf(r)}
+          {/* R07: results open with this list as their origin, so Back returns to it. */}
+          <CommLink
+            row={r}
             data-testid="comm-link"
             className="block font-medium text-link hover:underline"
           >
             {r.name}
-          </Link>
+          </CommLink>
           <span className="block max-w-56 truncate text-xs text-muted">
             {r.subject ?? channelOf(r.channel).label}
           </span>
@@ -666,7 +698,7 @@ export function CommunicationsScreen() {
                           {r.scheduledFor ? new Date(r.scheduledFor).getDate() : ''}
                         </span>
                       </span>
-                      <Link href={hrefOf(r)} className="min-w-0 flex-1">
+                      <CommLink row={r} className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium text-link">
                           {r.name}
                         </span>
@@ -674,7 +706,7 @@ export function CommunicationsScreen() {
                           {channelOf(r.channel).noun}
                           {r.finalCount !== null ? ` • ${r.finalCount} recipients` : ''}
                         </span>
-                      </Link>
+                      </CommLink>
                       <StatusPill status={r.status} />
                     </li>
                   ))}
@@ -730,7 +762,7 @@ export function CommunicationsScreen() {
             </section>
             <section
               className="flex items-center gap-3 rounded-xl bg-info-soft p-4"
-              aria-label="Grow your reach"
+              aria-label="Build your audience"
               data-testid="reach"
             >
               <span
@@ -741,13 +773,18 @@ export function CommunicationsScreen() {
               </span>
               <div className="min-w-0 flex-1">
                 <h2 className="flex items-center gap-2 font-display text-lg font-bold text-heading">
-                  Grow Your Reach <CommsHelp area="reach" />
+                  Build Your Audience <CommsHelp area="reach" />
                 </h2>
+                {/* Communications Review 3 R06: Octavia's wording. */}
                 <p className="text-sm text-text">
-                  {o && o.segments.total > 0
-                    ? `You have ${o.segments.total} segments covering ${o.segments.totalMembers} contacts. Use segments to send targeted messages.`
-                    : 'Use segments to send targeted messages and increase engagement.'}
+                  Create and manage contact groups so each message reaches the right people.
                 </p>
+                {o && o.segments.total > 0 ? (
+                  <p className="text-sm text-muted" data-testid="reach-count">
+                    You have {o.segments.total} {o.segments.total === 1 ? 'segment' : 'segments'}{' '}
+                    covering {o.segments.totalMembers} contacts.
+                  </p>
+                ) : null}
               </div>
               <button
                 type="button"
@@ -791,12 +828,43 @@ export function CommunicationsScreen() {
   );
 }
 
-/** CM-F01, C23: what a KPI card opens Sent History with. */
+/**
+ * Communications Review 3 R07: a communication's link. Its results or schedule open with this
+ * page (the tab and list as they stand) as their origin, so Back comes to the same list; a draft
+ * opens the composer, which has its own way back.
+ */
+function CommLink({
+  row,
+  children,
+  ...props
+}: {
+  row: CommunicationRow;
+  children: ReactNode;
+  className?: string;
+  'data-testid'?: string;
+}) {
+  const href = hrefOf(row);
+  return row.opens === 'COMPOSER' ? (
+    <Link href={href} {...props}>
+      {children}
+    </Link>
+  ) : (
+    <OriginLink href={href} {...props}>
+      {children}
+    </OriginLink>
+  );
+}
+
+/** CM-F01, C23: what a KPI card opens Sent History with; R07: or the list the address names. */
 interface ListPreset {
+  search?: string;
   channel?: Channel;
   status?: CommunicationStatus;
   from?: string;
+  to?: string;
   sort?: ListSort;
+  archived?: boolean;
+  page?: number;
 }
 type ListSort = 'newest' | 'oldest' | 'name' | 'performance';
 const SORTS: { value: ListSort; label: string }[] = [
@@ -828,16 +896,45 @@ function ListPanel({
   canManage: boolean;
   onNotice: (t: string, tone: 'success' | 'error') => void;
 }) {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initial.search ?? '');
   const [channel, setChannel] = useState<string>(initial.channel ?? '');
   // C32: status, the dates and the order of the list.
   const [status, setStatus] = useState<string>(initial.status ?? '');
   const [from, setFrom] = useState(initial.from ?? '');
-  const [to, setTo] = useState('');
+  const [to, setTo] = useState(initial.to ?? '');
   const [sort, setSort] = useState<ListSort>(initial.sort ?? 'newest');
-  const [archived, setArchived] = useState(false);
-  const [page, setPage] = useState(1);
+  const [archived, setArchived] = useState(initial.archived ?? false);
+  const [page, setPage] = useState(initial.page ?? 1);
   const term = useDeferredValue(search.trim());
+  // Communications Review 3 R07: the list as it stands is kept in the address, so a
+  // communication opened from it (its origin) comes Back to this exact list.
+  useEffect(() => {
+    writeListQuery(
+      {
+        tab,
+        q: term,
+        channel,
+        status,
+        since: from,
+        until: to,
+        sort,
+        archived: archived ? '1' : '',
+        page: String(page),
+      },
+      COMMS_VIEW,
+    );
+  }, [tab, term, channel, status, from, to, sort, archived, page]);
+  // R05: what "no match" clears: the search and every filter, back to the list's defaults.
+  const filtered = !!term || !!channel || !!status || !!from || !!to || archived;
+  const clearAll = () => {
+    setSearch('');
+    setChannel('');
+    setStatus('');
+    setFrom('');
+    setTo('');
+    setArchived(false);
+    setPage(1);
+  };
   const statuses = TAB_STATUSES[tab];
   const list = useApiQuery(
     [...COMM_KEY, 'list', tab, term, channel, status, from, to, sort, archived, page],
@@ -983,11 +1080,27 @@ function ListPanel({
           noun="communications"
           pageSize={10}
           loading={list.isPending}
-          emptyTitle={list.isError ? 'Communications are not available' : 'Nothing here yet'}
+          emptyTitle={
+            list.isError
+              ? 'Communications are not available'
+              : filtered
+                ? 'No matching communications'
+                : 'Nothing here yet'
+          }
           emptyText={
             list.isError
               ? 'We could not load this list. Try again in a moment.'
-              : 'Communications of this kind will appear here.'
+              : filtered
+                ? 'No communication matches this search and these filters.'
+                : 'Communications of this kind will appear here.'
+          }
+          // Communications Review 3 R05: a search or filter with no result can be cleared.
+          emptyAction={
+            !list.isError && filtered ? (
+              <Button variant="secondary" onClick={clearAll} data-testid="comm-clear-filters">
+                Clear Search and Filters
+              </Button>
+            ) : undefined
           }
           rowActions={(r) => (
             <CommunicationMenu row={r} onNotice={onNotice} canManage={canManage} />

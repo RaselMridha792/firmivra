@@ -1373,6 +1373,24 @@ function ActionField({
           })
         : { items: [] },
   );
+  // Communications Review 3 R04: with none to choose, why: active templates of this kind that are
+  // not included in automations, and (for email) campaign templates, which are for bulk sends.
+  const noTemplates =
+    field.type === 'TEMPLATE' && !!field.templateKind && templates.data?.items.length === 0;
+  const why = useApiQuery(
+    ['automations', 'template-why', field.templateKind ?? '', noTemplates],
+    async () => {
+      if (!noTemplates) return null;
+      const kind = field.templateKind as 'EMAIL';
+      const [same, campaigns] = await Promise.all([
+        api.templates.list({ kind, status: 'ACTIVE', pageSize: 1 }),
+        kind === 'EMAIL'
+          ? api.templates.list({ kind: 'CAMPAIGN', status: 'ACTIVE', pageSize: 1 })
+          : Promise.resolve({ total: 0 }),
+      ]);
+      return { notIncluded: same.total, campaigns: campaigns.total };
+    },
+  );
   // Its own key: a field of another type caches an empty list here, never under ['tags'].
   const firmTags = useApiQuery(['automations', 'tag-choices', field.type === 'TAGS'], async () =>
     field.type === 'TAGS' ? api.tags.list() : { items: [] },
@@ -1505,19 +1523,36 @@ function ActionField({
   }
   if (field.type === 'TEMPLATE') {
     const rows = templates.data?.items ?? [];
+    const w = why.data;
+    const noun = field.templateKind === 'SMS' ? 'text message' : 'email';
     return (
-      <Select
-        label={label}
-        value={text}
-        onChange={(e) => onChange(e.target.value || null)}
-        options={[
-          { value: '', label: rows.length ? 'Choose a template' : 'No templates available' },
-          ...(text && !rows.some((t) => t.id === text)
-            ? [{ value: text, label: 'Selected template' }]
-            : []),
-          ...rows.map((t) => ({ value: t.id, label: t.name })),
-        ]}
-      />
+      <div className="flex flex-col gap-1">
+        <Select
+          label={label}
+          value={text}
+          onChange={(e) => onChange(e.target.value || null)}
+          options={[
+            { value: '', label: rows.length ? 'Choose a template' : 'No templates available' },
+            ...(text && !rows.some((t) => t.id === text)
+              ? [{ value: text, label: 'Selected template' }]
+              : []),
+            ...rows.map((t) => ({ value: t.id, label: t.name })),
+          ]}
+        />
+        {noTemplates && w ? (
+          <p className="text-xs text-muted" data-testid="template-why">
+            {w.notIncluded > 0
+              ? `${w.notIncluded} active ${noun} ${w.notIncluded === 1 ? 'template has' : 'templates have'} “Include in Automations” off. Turn it on in the template to use it here. `
+              : `There is no active ${noun} template yet. `}
+            {w.campaigns > 0
+              ? `Campaign templates (${w.campaigns}) are for bulk sends from Communications and are not used by automations. `
+              : ''}
+            <Link href="/templates" className="font-medium text-link hover:underline">
+              Open Templates
+            </Link>
+          </p>
+        ) : null}
+      </div>
     );
   }
   if (field.type === 'MEMBER')

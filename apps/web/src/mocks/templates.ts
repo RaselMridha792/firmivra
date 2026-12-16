@@ -146,6 +146,14 @@ interface Custom extends MergeField {
 
 const TOKEN = /\[([^\]\n]{1,60})\]/g;
 
+/**
+ * Communications Review 3 R04, `?mockState=no-automation-templates` (browser checks only): no
+ * active template has "Include in Automations" on, so the automation's template picker is empty.
+ */
+const noneInAutomations = () =>
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('mockState') === 'no-automation-templates';
+
 export function createTemplatesMock({
   role = 'OWNER',
   empty = false,
@@ -674,7 +682,9 @@ export function createTemplatesMock({
             (query.uncategorized !== true || !r.d.category) &&
             (!query.ownerUserId || r.d.owner.userId === query.ownerUserId) &&
             (!query.tag || r.d.tags.some((t) => t.toLowerCase() === query.tag!.toLowerCase())) &&
-            (query.automations === undefined || r.d.includeInAutomations === query.automations) &&
+            (query.automations === undefined ||
+              (r.d.includeInAutomations === query.automations &&
+                !(query.automations && noneInAutomations()))) &&
             (!term ||
               [r.d.name, r.d.description ?? '', r.d.subject ?? '', ...r.d.tags].some((v) =>
                 v.toLowerCase().includes(term),
