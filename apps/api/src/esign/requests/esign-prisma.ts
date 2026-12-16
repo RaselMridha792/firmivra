@@ -168,7 +168,7 @@ export async function addEvents(
 ): Promise<void> {
   if (events.length === 0) return;
   await tx.esignEvent.createMany({
-    data: events.map(({ recipient, ...e }) => ({
+    data: events.map(({ recipient, version: _version, ...e }) => ({
       ...e,
       businessId,
       requestId,

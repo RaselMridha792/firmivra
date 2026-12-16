@@ -32,6 +32,9 @@ const FIX: Partial<Record<EsignReadinessCode, StepId | 'settings-page'>> = {
   MERGE_MISSING: 'fields',
   REMINDER_AFTER_EXPIRY: 'settings',
   NO_CONSENT: 'settings-page',
+  FIELD_OVERLAP: 'fields',
+  FIELD_CLIPPED: 'fields',
+  FIELD_OFF_PAGE: 'fields',
 };
 
 const KIND = { SIGNER: 'Signs', APPROVER: 'Approves first', CC: 'Gets a copy' } as const;
@@ -171,6 +174,9 @@ export function ReviewStep({ r }: { r: EsignRequestDetail }) {
                   {r.routing === 'SEQUENTIAL' && `${x.routingOrder}. `}
                   <span className="font-medium text-heading">{x.name}</span>
                   <span className="text-muted"> — Role: {roleOf(x)}</span>
+                  {/* FS-006: the exact identity is visible before send, so it can be checked. */}
+                  <span className="text-muted"> — Email: {x.email || 'None'}</span>
+                  {x.phone && <span className="text-muted"> — Phone: {x.phone}</span>}
                   {x.kind === 'SIGNER' && (
                     <>
                       <span className="text-muted"> · Delivery: {DELIVERY[x.delivery]}</span>

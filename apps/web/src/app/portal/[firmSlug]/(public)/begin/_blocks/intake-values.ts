@@ -9,8 +9,9 @@ import {
   type IntakeScalarField,
   type IntakeStep,
   type IntakeUpload,
-  intakeConditionHolds,
+  intakeFields,
   intakeFileSizeProblem,
+  intakeRowConditionHolds,
   INTAKE_MAX_FILE_SIZE_MB,
   intakeStepFields,
   intakeUploadCounts,
@@ -135,8 +136,28 @@ function scalarToAnswer(f: IntakeScalarField, v: ScreenValue | undefined): unkno
   return null;
 }
 
-/** One field's answer as the API takes it (`null` is "no answer"). */
-export function toAnswer(f: IntakeField, v: ScreenValue | undefined): unknown {
+/**
+ * The screen values a group row's condition reads from the rest of the form: the shown fields'
+ * when `shown` is known (a condition reading a hidden field does not hold), otherwise all of them.
+ */
+export function earlierValues(
+  values: ScreenValues,
+  shown?: ReadonlySet<string>,
+): Record<string, unknown> {
+  return shown
+    ? Object.fromEntries(Object.entries(values).filter(([key]) => shown.has(key)))
+    : values;
+}
+
+/**
+ * One field's answer as the API takes it (`null` is "no answer"). `earlier` is what a group row's
+ * condition reads from the rest of the form (`earlierValues`).
+ */
+export function toAnswer(
+  f: IntakeField,
+  v: ScreenValue | undefined,
+  earlier: Readonly<Record<string, unknown>> = {},
+): unknown {
   switch (f.type) {
     case 'info':
       return undefined;
@@ -164,8 +185,9 @@ export function toAnswer(f: IntakeField, v: ScreenValue | undefined): unknown {
       const out = rows.map((row) => {
         const answer: Record<string, unknown> = { id: row.id };
         for (const sub of f.fields) {
-          // A row's field its own answers hide is not sent (a leftover would fail the save).
-          if (!intakeConditionHolds(sub.showIf, row)) continue;
+          // A row's field its own (or the form's earlier) answers hide is not sent (a leftover
+          // would fail the save).
+          if (!intakeRowConditionHolds(f, sub, row, earlier)) continue;
           const value = scalarToAnswer(sub, row[sub.key]);
           if (value !== null) answer[sub.key] = value;
         }
@@ -188,12 +210,13 @@ export function stepAnswers(
   shown?: ReadonlySet<string>,
 ): IntakeAnswers {
   const out: Record<string, unknown> = {};
+  const earlier = earlierValues(values, shown);
   for (const f of intakeStepFields(step)) {
     if (shown && !shown.has(f.key)) {
       if (f.type !== 'info') out[f.key] = null;
       continue;
     }
-    const v = toAnswer(f, values[f.key]);
+    const v = toAnswer(f, values[f.key], earlier);
     if (v !== undefined) out[f.key] = v;
   }
   return out as IntakeAnswers;
@@ -210,6 +233,7 @@ export function clearHidden(
   values: ScreenValues,
 ): ScreenValues {
   const shown = shownIntakeKeys(definition, allAnswers(definition, values)).fields;
+  const earlier = earlierValues(values, shown);
   const out: ScreenValues = { ...values };
   for (const f of intakeStepFields(step)) {
     if (!shown.has(f.key)) {
@@ -218,11 +242,36 @@ export function clearHidden(
       out[f.key] = (values[f.key] as ScreenRow[]).map((row) => {
         const next: ScreenRow = { ...row };
         for (const sub of f.fields) {
-          if (!intakeConditionHolds(sub.showIf, row)) next[sub.key] = emptyScalar(sub);
+          if (!intakeRowConditionHolds(f, sub, row, earlier)) next[sub.key] = emptyScalar(sub);
         }
         return next;
       });
     }
+  }
+  return out;
+}
+
+/**
+ * The screen values with each group row's fields that the form's answers hide emptied: what the
+ * review lists (submit drops them too). A row field can hang on an earlier step's answer (QT-02.2),
+ * so a change there leaves values the row's own step has not cleared yet.
+ */
+export function shownRowValues(
+  definition: IntakeFormDefinition,
+  values: ScreenValues,
+  shown: ReadonlySet<string>,
+): ScreenValues {
+  const earlier = earlierValues(values, shown);
+  const out: ScreenValues = { ...values };
+  for (const f of intakeFields(definition)) {
+    if (f.type !== 'group' || !Array.isArray(values[f.key])) continue;
+    out[f.key] = (values[f.key] as ScreenRow[]).map((row) => {
+      const next: ScreenRow = { ...row };
+      for (const sub of f.fields) {
+        if (!intakeRowConditionHolds(f, sub, row, earlier)) next[sub.key] = emptyScalar(sub);
+      }
+      return next;
+    });
   }
   return out;
 }

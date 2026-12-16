@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ESIGN_ERRORS, type EsignRequestDetail } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import { ENV } from '../../config/config.module.js';
@@ -28,6 +28,7 @@ import {
 import { filesBusy, packetBudget } from './esign-uploads.js';
 import { EsignPrepareService } from './prepare.service.js';
 import { type EsignActor, EsignRequestsService, esignRefusal } from './requests.service.js';
+import { EsignStaffUpdateService } from '../staff-update.service.js';
 
 const DAY_MS = 86_400_000;
 const entity = (id: string) => ({ type: 'esign_request', id });
@@ -62,6 +63,7 @@ export class EsignSendService {
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Inject(ENV) private readonly env: Pick<Env, 'PORTAL_BASE_URL'>,
+    @Optional() @Inject(EsignStaffUpdateService) private readonly staff?: EsignStaffUpdateService,
   ) {}
 
   async send(businessId: string, actor: EsignActor, id: string): Promise<EsignRequestDetail> {
@@ -126,6 +128,8 @@ export class EsignSendService {
       const emailId = emailIds[i];
       if (emailId) await this.invite(businessId, emailId, r, links.get(r.id)!, record, sender);
     }
+    // FS-N10: one SENT notice to the initiating staff member, after the send has committed.
+    await this.staff?.sent(businessId, record);
     return this.requests.answer(businessId, sent.request);
   }
 

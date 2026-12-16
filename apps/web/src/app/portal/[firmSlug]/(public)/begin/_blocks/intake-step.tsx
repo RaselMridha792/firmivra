@@ -22,12 +22,14 @@ import {
 import type { ReactNode } from 'react';
 import { SectionPanel } from './form-blocks';
 import { type Fill, InfoNote, ScalarInput, splitBracket } from './intake-fields';
+import { shownLinks } from './intake-links';
 import { GridInput } from './intake-grid';
 import { GroupInput } from './intake-group';
 import { type FormLook, fullRows, NO_LOOK, type PanelLook, type RowsLook } from './intake-layout';
 import { type FieldLook, FieldRows } from './intake-rows';
 import { type UploadActions, UploadInput } from './intake-upload';
 import {
+  earlierValues,
   issueKey,
   type ScreenGrid,
   type ScreenRow,
@@ -84,7 +86,10 @@ export interface StepProps {
   look?: FormLook;
 }
 
-type FieldProps = Omit<StepProps, 'step' | 'shown' | 'look'>;
+type FieldProps = Omit<StepProps, 'step' | 'shown' | 'look'> & {
+  /** The shown answers of the whole form, which a group row's condition can read. */
+  earlier?: Readonly<Record<string, unknown>>;
+};
 
 /** One field of a step, by its type. */
 export function FieldInput({
@@ -96,6 +101,7 @@ export function FieldInput({
   actions,
   look,
   groupLook,
+  earlier,
 }: FieldProps & { field: IntakeField; look?: FieldLook; groupLook?: RowsLook | undefined }) {
   const value = values[field.key];
   const set = (v: ScreenValue) => onChange(field.key, v);
@@ -107,6 +113,9 @@ export function FieldInput({
           text={fill(field.text)}
           list={look?.list}
           card={look?.noteCard}
+          collapsed={field.collapsed}
+          points={field.points?.map(fill)}
+          links={shownLinks(field.links, fill)}
         />
       );
     case 'grid':
@@ -130,6 +139,7 @@ export function FieldInput({
           errors={errors}
           fill={fill}
           look={groupLook}
+          earlier={earlier}
         />
       );
     case 'upload':
@@ -272,8 +282,9 @@ function JoinedPart({
  * A step's numbered panels with the fields the answers show, set out as the form's mockup has
  * them (intake-layout): two to a row unless wide, joined sections in one panel, icons, bars.
  */
-export function StepSections({ step, shown, look = NO_LOOK, ...props }: StepProps) {
+export function StepSections({ step, shown, look = NO_LOOK, ...stepProps }: StepProps) {
   const visible = (key: string) => shown.has(key);
+  const props: FieldProps = { ...stepProps, earlier: earlierValues(stepProps.values, shown) };
   const sections = step.sections.filter(
     (s) => s.fields.some((f) => visible(f.key)) && !look.panels[s.key]?.hidden,
   );

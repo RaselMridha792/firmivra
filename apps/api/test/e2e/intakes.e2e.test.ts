@@ -394,6 +394,10 @@ beforeAll(async () => {
     await tx.membership.create({
       data: { ...B, userId: people.ownerB.id, role: 'OWNER', status: 'ACTIVE' },
     });
+    // Intake guide A SH-06.5: firm B lists its own address; firm A's submits never reach it.
+    await tx.intakeSettings.create({
+      data: { ...B, notifyAdditionalEmails: ['office-b@r11.test'] },
+    });
     const client = await tx.client.create({ data: { ...B, displayName: 'B client' } });
     await tx.clientAccount.create({
       data: {
@@ -1553,19 +1557,42 @@ describe('portal: submit', () => {
     expect(submitted.answers['ssn']).toEqual({ last4: '3456' });
     expect(submitted.answers['paymentPreference']).toBe('PAY_NOW_DISCOUNT');
     expect(submitted.uploads.map((u) => u.slot)).toEqual(['governmentId']);
+    // Intake guide A AT-07.4: the attachment path and the explained missing item both submit,
+    // and the reason is kept for the firm.
+    expect(submitted.answers['socialSecurityCard']).toEqual({
+      notAvailable: true,
+      reason: 'Ordered a replacement card.',
+    });
+    expect(submitted.answers['documentsAccountedFor']).toBe(true);
     expect(signed).toHaveLength(1);
     expect(landSaves).toBe(0);
     // Once, to each listed address: the form's title and the workspace link, nothing else.
     expect(notices.map((n) => n.to).sort()).toEqual(['office@r11.test', 'partner@r11.test']);
+    // SH-06.5: routing is per firm: firm B's listed address hears nothing of firm A's submit.
+    expect(notices.some((n) => n.to === 'office-b@r11.test')).toBe(false);
     // The firm turned the client confirmation off: none went out.
     expect(confirmations).toEqual([]);
     for (const n of notices) {
       expect(n.businessId).toBe(ids.firmA);
-      expect(Object.keys(n.data).sort()).toEqual(['formTitle', 'link']);
+      // Intake guide A SH-05.1/SH-05.2: the client's name, the form and one link; nothing else.
+      expect(Object.keys(n.data).sort()).toEqual(['clientName', 'formTitle', 'link']);
+      expect((n.data as { clientName: string }).clientName).toBe('One');
       // IF-N2: the exact record (behind sign-in), never answers.
       expect((n.data as { link: string }).link).toMatch(/\/intake-forms\/[0-9a-f-]{36}$/);
-      expect(JSON.stringify(n.data)).not.toMatch(/One|Sample|3456/);
+      // SH-05.3: no answers, signer, filenames or download links.
+      expect(JSON.stringify(n.data)).not.toMatch(/Sample|3456|PAY_NOW|governmentId|\.pdf|uploads/);
+      // SH-06.2: a reply goes to the client who submitted.
+      expect(n.replyTo).toBe(people.one.email);
     }
+    // SH-06.3: the send's result in the intake's audit log (counts only, no addresses).
+    const sentLog = await inFirm((tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { businessId: ids.firmA, entityId: intake.id, action: 'intake.office_notified' },
+        select: { metadata: true },
+      }),
+    );
+    expect(sentLog.metadata).toEqual({ sent: 2, failed: 0, replyToClient: true });
+    expect(JSON.stringify(sentLog.metadata)).not.toContain('@');
     expect(codeOf(await confirming)).toBe('INTAKE_LOCKED');
     // Row 23: the client's assigned staff member hears nothing of the submit; the Owner does.
     const told = await inFirm((tx) =>
@@ -1596,6 +1623,10 @@ describe('portal: submit', () => {
     });
     expect(stored.version.submittedAt).not.toBeNull();
     expect(JSON.stringify(stored.version.answers)).not.toContain('900123456');
+    expect((stored.version.answers as Record<string, unknown>)['socialSecurityCard']).toEqual({
+      notAvailable: true,
+      reason: 'Ordered a replacement card.',
+    });
     expect(mine(await portal('get', `/${intake.id}`, people.one))).toEqual(submitted);
 
     // Locked: a second submit and a save are refused.

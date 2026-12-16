@@ -16,6 +16,7 @@ import type {
   CompletionResult,
   CompletionWrite,
   EsignCompletionRepository,
+  ResendCopyWrite,
 } from './completion.repository.js';
 
 /** The vault category Firm Sign files into (created on first use, kept for good). */
@@ -174,6 +175,21 @@ export class PrismaCompletionRepository implements EsignCompletionRepository {
       await addEvents(tx, businessId, id, [write.event]);
       const emailIds = await queueEmails(tx, businessId, id, write.emails);
       return { finalDocumentId, certificateDocumentId, emailIds };
+    });
+  }
+
+  async resendCopy(businessId: string, id: string, write: ResendCopyWrite) {
+    return inFirm(this.database, businessId, async (tx) => {
+      const locked = await lockRequest(tx, id);
+      if (locked?.status !== 'COMPLETED') return null;
+      await tx.esignRequest.update({
+        where: { id },
+        data: { lastActivityAt: nextActivity(locked.lastActivityAt, write.at) },
+      });
+      await addLinks(tx, businessId, id, write.copyLinks, 'COPY');
+      await addEvents(tx, businessId, id, [write.event]);
+      const emailIds = await queueEmails(tx, businessId, id, write.emails);
+      return { emailIds };
     });
   }
 

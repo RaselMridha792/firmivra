@@ -648,6 +648,8 @@ export class ClientsService {
         ? {
             OR: [
               { displayName: { contains: term, mode: 'insensitive' } },
+              // FS-006: a company name narrows the recipient lookup as well as a person's name.
+              { profile: { businessName: { contains: term, mode: 'insensitive' } } },
               { email: { contains: term, mode: 'insensitive' } },
               { phone: { contains: term, mode: 'insensitive' } },
               ...searchExtras(q.search ?? ''),

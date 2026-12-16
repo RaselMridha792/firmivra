@@ -222,6 +222,8 @@ export interface EsignRepository {
   ): Promise<Partial<Record<EsignRequestStatus, number>>>;
   /** The request's timeline, oldest first; empty for another firm's request. */
   events(businessId: string, id: string): Promise<EsignEventRecord[]>;
+  /** FS-002: appends draft-history events (EDITED) in the firm's scope. */
+  appendEvents(businessId: string, id: string, events: EsignEventRecord[]): Promise<void>;
   /** The firm's defaults for new requests (Signing Settings). */
   defaults(businessId: string): Promise<EsignDefaults>;
   createRequest(businessId: string, input: NewEsignRequest): Promise<EsignRequestRecord>;

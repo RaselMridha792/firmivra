@@ -726,6 +726,12 @@ export const EsignReadinessCode = z.enum([
   'APPROVER_MISSING',
   /** The firm has not published its e-signature consent text (Signing Settings). */
   'NO_CONSENT',
+  /** FS-N07: two fields cover each other, so one control cannot be used. */
+  'FIELD_OVERLAP',
+  /** FS-N07: a field runs past the edge of its page. */
+  'FIELD_CLIPPED',
+  /** FS-N07: a field points at a page that is not in the packet. */
+  'FIELD_OFF_PAGE',
 ]);
 export type EsignReadinessCode = z.infer<typeof EsignReadinessCode>;
 
@@ -746,6 +752,9 @@ export const ESIGN_READINESS_TEXT = {
   APPROVAL_PENDING: 'An approver has not approved it yet.',
   APPROVER_MISSING: 'Your firm asks for an approval first. Add an approver.',
   NO_CONSENT: 'Publish your firm’s consent text in Signing Settings first.',
+  FIELD_OVERLAP: 'Two fields cover each other. Move one before sending.',
+  FIELD_CLIPPED: 'A field runs past the edge of the page. Move it inside the page.',
+  FIELD_OFF_PAGE: 'A field is on a page that is no longer in the packet.',
 } as const satisfies Record<EsignReadinessCode, string>;
 
 export const EsignReadiness = z.object({

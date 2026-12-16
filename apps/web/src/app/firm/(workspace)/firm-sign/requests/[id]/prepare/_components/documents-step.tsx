@@ -58,7 +58,7 @@ export function DocumentsStep({ r }: { r: EsignRequestDetail }) {
       <Card className="flex flex-col gap-4">
         <h2 className="font-display text-2xl text-heading">Documents</h2>
         <p className="text-sm text-muted">
-          PDF, JPG, PNG or Word (DOCX/DOC), up to {UPLOAD_LIMITS.maxBytes / 1024 / 1024} MB each and{' '}
+          PDF, JPG, PNG or Word (.docx), up to {UPLOAD_LIMITS.maxBytes / 1024 / 1024} MB each and{' '}
           {ESIGN_MAX_PAGES} pages in all. Word files are converted to PDF; files are checked for
           viruses before they can be sent.
         </p>
@@ -140,6 +140,17 @@ function Upload({ r }: { r: EsignRequestDetail }) {
   async function send(files: File[]) {
     setFailures([]);
     for (const [i, file] of files.entries()) {
+      // FS-C04: an unsupported file gets the exact reason and the accepted types, not a generic error.
+      if (!/\.(pdf|jpe?g|png|docx)$/i.test(file.name)) {
+        setFailures((f) => [
+          ...f,
+          {
+            key: `type-${Date.now()}-${i}`,
+            text: `${file.name}: This file type can't be sent. Use a PDF, JPG, PNG or Word (.docx) file.`,
+          },
+        ]);
+        continue;
+      }
       setBusy(`Uploading ${file.name}…`);
       try {
         await uploadFile(file, {

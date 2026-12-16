@@ -15,7 +15,10 @@ test('change the email, expiry and reminders, with a wrong number caught first',
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Next: Review and send' })).toBeVisible();
 
-  await page.getByLabel('Subject').fill('Please sign your synthetic letter');
+  await page
+    .getByRole('textbox', { name: 'Subject', exact: true })
+    .first()
+    .fill('Please sign your synthetic letter');
   await page.getByLabel('Expires after (days)').fill('abc');
   await page.getByLabel('Most reminders (0 turns them off)').fill('0');
   await expect(page.getByText('Save your changes to continue.')).toBeVisible();
@@ -42,7 +45,9 @@ test('change the email, expiry and reminders, with a wrong number caught first',
   // What was saved is what the request now holds.
   await steps.getByRole('link', { name: 'Documents' }).click();
   await steps.getByRole('link', { name: 'Settings' }).click();
-  await expect(page.getByLabel('Subject')).toHaveValue('Please sign your synthetic letter');
+  await expect(page.getByRole('textbox', { name: 'Subject', exact: true }).first()).toHaveValue(
+    'Please sign your synthetic letter',
+  );
   await expect(page.getByLabel('Expires after (days)')).toHaveValue('14');
   await expect(page.getByLabel('Most reminders (0 turns them off)')).toHaveValue('3');
   await expect(page.getByLabel('First reminder after (days)')).toHaveValue('3');
