@@ -1,12 +1,15 @@
-// Client Portal Review 3 R01: View Items opens every pending item, All by default, with a filter
-// by where each stands (Overdue, Due within a day, Not due yet) kept in the address. Items clear
-// only when done: the page has no way to hide one. Mock mode, as the mock client. Synthetic data.
+// Client Portal Review 3 R01: View Items opens every item, All by default, with an action-status
+// filter (Needs action, Overdue, Due within a day, Not due yet, Submitted, Completed, Canceled or
+// expired) kept in the address. Items clear only when done: the page has no way to hide one, and
+// a done one moves to its own status (the lead's Dec 13 review). Mock mode, as the mock client.
 import { expect, type Page, test } from '@playwright/test';
 
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const portal = (path: string) => `http://portal.localhost:${port}${path}`;
 
-const filters = (page: Page) => page.getByRole('group', { name: 'Show' });
+const filters = (page: Page) => page.getByRole('group', { name: 'Action status' });
+const countOf = async (page: Page, name: RegExp) =>
+  Number((await filters(page).getByRole('button', { name }).innerText()).match(/\((\d+)\)/)?.[1]);
 const rows = (page: Page) => page.getByTestId('pending-items').getByRole('listitem');
 
 test('View Items on Home opens every pending item, All first', async ({ page }) => {
@@ -22,8 +25,16 @@ test('View Items on Home opens every pending item, All first', async ({ page }) 
   await expect(page.getByRole('heading', { name: 'Pending Items' })).toBeVisible();
   const all = filters(page).getByRole('button', { name: /^All/ });
   await expect(all).toHaveAttribute('aria-pressed', 'true');
-  await expect(all).toHaveText(`All (${total})`);
-  await expect(rows(page)).toHaveCount(total);
+  // Home counts what needs the client; All adds what is done (submitted, completed, canceled).
+  await expect(filters(page).getByRole('button', { name: /^Needs action/ })).toHaveText(
+    `Needs action (${total})`,
+  );
+  const done =
+    (await countOf(page, /^Submitted/)) +
+    (await countOf(page, /^Completed/)) +
+    (await countOf(page, /^Canceled or expired/));
+  await expect(all).toHaveText(`All (${total + done})`);
+  await expect(rows(page)).toHaveCount(total + done);
   // Nothing on the page hides an item that is not done.
   await expect(
     page.getByTestId('pending-items').getByRole('button', { name: /clear|dismiss|hide/i }),
@@ -72,7 +83,7 @@ test('a filter keeps its place in the address: reload and Back keep it', async (
 
 test('an unknown filter in the address shows All', async ({ page }) => {
   test.setTimeout(180_000);
-  await page.goto(portal('/lvp/pending-items?status=completed'));
+  await page.goto(portal('/lvp/pending-items?status=not-a-status'));
   await expect(filters(page).getByRole('button', { name: /^All/ })).toHaveAttribute(
     'aria-pressed',
     'true',

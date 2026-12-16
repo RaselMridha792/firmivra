@@ -496,7 +496,9 @@ function TypeModal({
   const [minutes, setMinutes] = useState(String(type?.durationMinutes ?? 30));
   const [location, setLocation] = useState<LocationKind>(type?.locationKind ?? 'VIDEO');
   const [bookable, setBookable] = useState(type?.clientBookable ?? false);
-  const [cutoff, setCutoff] = useState(String(type?.cancelCutoffHours ?? 24));
+  // Client Portal Review 3 R17: clients change or cancel until the start; a per-type cutoff waits
+  // for R0 (appointment_types.cancel_cutoff_hours), so the form doesn't offer one it can't keep.
+  const cutoff = String(type?.cancelCutoffHours ?? 0);
   const [error, setError] = useState('');
   const save = useApiMutation(
     () => {
@@ -599,15 +601,10 @@ function TypeModal({
           onChange={(e) => setBookable(e.target.checked)}
           className="text-sm"
         />
-        <Select
-          label="Clients can change or cancel until"
-          options={[0, 2, 12, 24, 48, 72].map((h) => ({
-            value: String(h),
-            label: h ? `${h} hours before` : 'The start',
-          }))}
-          value={cutoff}
-          onChange={(e) => setCutoff(e.target.value)}
-        />
+        <p className="text-sm text-text" data-testid="type-change-window">
+          Clients can change or cancel until the appointment starts. A new time still follows this
+          type&apos;s minimum notice.
+        </p>
         {error || save.error ? (
           <p role="alert" className="text-sm text-danger">
             {error || errorMessage(save.error, TYPE_ERRORS)}

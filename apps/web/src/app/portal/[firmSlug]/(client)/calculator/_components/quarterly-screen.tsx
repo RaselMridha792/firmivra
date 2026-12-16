@@ -13,12 +13,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { BackToCalculators } from './back-to-calculators';
-import {
-  type SpouseItemizes,
-  spouseItemizes,
-  spouseUnsure,
-  UNSURE_SPOUSE_NOTE,
-} from './mfs-spouse';
+import { type SpouseItemizes, spouseItemizes, spouseNote } from './mfs-spouse';
 import { SpouseItemizesQuestion } from './spouse-question';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
@@ -170,7 +165,7 @@ function Calculator({
   // R14: a result for inputs that are no longer valid is stale, so it is not shown as current.
   const stale = live === null;
   const shown = live ?? result;
-  const unsureSpouse = spouseUnsure(form.filingStatus, form.mfsSpouseItemizes);
+  const unsureSpouse = spouseNote(form.filingStatus, form.mfsSpouseItemizes);
 
   const money = (key: keyof Form, label: string, hint?: string) => (
     <div>
@@ -288,7 +283,7 @@ function Calculator({
           ) : null}
           {unsureSpouse ? (
             <p role="status" className="mb-3 text-sm text-text">
-              {UNSURE_SPOUSE_NOTE}
+              {unsureSpouse}
             </p>
           ) : null}
           {/* R14: while an amount is invalid, no figures: they would belong to older inputs. */}

@@ -10,9 +10,22 @@ export type SpouseItemizes = '' | 'YES' | 'NO' | 'UNSURE';
 export const spouseItemizes = (status: FilingStatus, answer: SpouseItemizes): boolean =>
   status === 'MARRIED_SEPARATE' && answer === 'YES';
 
-/** True when the estimate rests on the Unsure guess, so the page says what changes if it's wrong. */
-export const spouseUnsure = (status: FilingStatus, answer: SpouseItemizes): boolean =>
-  status === 'MARRIED_SEPARATE' && answer === 'UNSURE';
-
 export const UNSURE_SPOUSE_NOTE =
   'This estimate assumes your spouse does not itemize. If your spouse itemizes, your standard deduction is $0 and your estimated tax would be higher.';
+
+/** R14: unknown is not No. Until the question is answered, the page says the estimate assumes it. */
+export const UNANSWERED_SPOUSE_NOTE = `Answer "Will your spouse itemize deductions?" above. ${UNSURE_SPOUSE_NOTE}`;
+
+/**
+ * What the page says when the estimate rests on a guess about the spouse (Married Filing
+ * Separately only): Unsure, or not answered yet (the lead's Dec 13 review: a blank answer was
+ * quietly estimated as No). Null when the answer is Yes or No, or the status is another.
+ */
+export const spouseNote = (status: FilingStatus, answer: SpouseItemizes): string | null =>
+  status !== 'MARRIED_SEPARATE'
+    ? null
+    : answer === 'UNSURE'
+      ? UNSURE_SPOUSE_NOTE
+      : answer === ''
+        ? UNANSWERED_SPOUSE_NOTE
+        : null;

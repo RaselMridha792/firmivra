@@ -35,7 +35,7 @@ export const CALENDAR_ERRORS: Record<string, string> = {
   BLOCK_LIMIT: 'This calendar has too many upcoming blocks. Remove some first.',
   NOTHING_FREE: 'Every minute of that time is already booked, so nothing was blocked.',
   DUPLICATE_NAME: 'That name is already in use. Choose another one.',
-  CUTOFF_NOT_SUPPORTED: 'The cancellation cutoff can only be 24 hours for now.',
+  CUTOFF_NOT_SUPPORTED: 'For now clients can change or cancel until the appointment starts.',
   MEETING_LINKS_UNAVAILABLE: 'Meeting links cannot be saved yet.',
   SCHEDULING_CONFLICT: 'This time conflicts with the staff member’s calendar.',
   SAVE_CONFLICT:

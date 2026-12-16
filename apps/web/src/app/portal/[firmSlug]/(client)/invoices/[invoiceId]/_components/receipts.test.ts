@@ -7,9 +7,10 @@ const card = (
   id: string,
   status: 'PENDING' | 'SUCCEEDED' | 'FAILED' | 'REFUNDED',
   paidAt: string | null,
-  extra: Partial<{ tipCents: number; refundedCents: number }> = {},
+  extra: Partial<{ tipCents: number; refundedCents: number; method: 'CARD' | 'ACH' | null }> = {},
 ) => ({
   id,
+  method: extra.method ?? null,
   amountCents: 10_000,
   currency: 'usd',
   status,
@@ -31,6 +32,24 @@ const invoice = (over: Partial<MyInvoiceDetail> = {}): MyInvoiceDetail =>
   }) as unknown as MyInvoiceDetail;
 
 describe('receiptsOf', () => {
+  // The lead's Dec 13 review: a bank debit made on the invoice was labelled Card.
+  it('labels a bank (ACH) payment made on the invoice as a bank transfer, and a card one Card', () => {
+    const list = receiptsOf(
+      invoice({
+        payments: [
+          card('c-ach', 'SUCCEEDED', '2026-12-03T15:00:00.000Z', { method: 'ACH' }),
+          card('c-card', 'SUCCEEDED', '2026-12-02T15:00:00.000Z', { method: 'CARD' }),
+          card('c-old', 'SUCCEEDED', '2026-12-01T15:00:00.000Z'),
+        ],
+      }),
+    );
+    expect(list.map((r) => [r.id, r.method])).toEqual([
+      ['c-ach', 'Bank transfer (ACH)'],
+      ['c-card', 'Card'],
+      ['c-old', 'Card'],
+    ]);
+  });
+
   it('gives a receipt to every card payment that went through and every recorded payment, newest first', () => {
     const list = receiptsOf(
       invoice({

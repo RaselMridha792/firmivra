@@ -18,7 +18,15 @@ export interface AttentionItem {
   /** A calendar date (YYYY-MM-DD), or null when the item has none. */
   dueOn: string | null;
   overdue: boolean;
+  /**
+   * Client Portal Review 3 R01: an item whose action is done or closed, kept on View Items under
+   * its status (never on Home's Needs Your Attention). Absent while the client still has to act.
+   */
+  resolved?: Resolution;
 }
+
+/** What became of a done item: the client sent it, the firm finished it, or it was closed. */
+export type Resolution = 'submitted' | 'completed' | 'canceled';
 
 export interface AttentionSources {
   slug: string;
@@ -85,25 +93,44 @@ function urgency(item: AttentionItem, today: string): number {
   return 2;
 }
 
-/** Client Portal Review 3 R01: where a pending item stands, for View Items' filter. */
-export type AttentionStatus = 'overdue' | 'due-soon' | 'open';
+/** Client Portal Review 3 R01: where an item stands, for View Items' filter. */
+export type AttentionStatus = 'overdue' | 'due-soon' | 'open' | Resolution;
 
-/** View Items' filter, All first (the default). */
-export const ATTENTION_FILTERS: readonly (readonly ['all' | AttentionStatus, string])[] = [
+/** A filter: one status, every item still needing action, or everything. */
+export type AttentionFilter = 'all' | 'needs-action' | AttentionStatus;
+
+/**
+ * View Items' filter, All first (the default): the items still needing action (and how urgent
+ * they are), then the done ones by what became of them (R01: keep submitted, completed and
+ * canceled items, with an action-status filter).
+ */
+export const ATTENTION_FILTERS: readonly (readonly [AttentionFilter, string])[] = [
   ['all', 'All'],
+  ['needs-action', 'Needs action'],
   ['overdue', 'Overdue'],
   ['due-soon', 'Due within a day'],
   ['open', 'Not due yet'],
+  ['submitted', 'Submitted'],
+  ['completed', 'Completed'],
+  ['canceled', 'Canceled or expired'],
 ];
 
-/** Overdue, due within a day, or not due yet (a later due date, or none). */
+/** Overdue, due within a day or not due yet (a later due date, or none); else what became of it. */
 export function attentionStatus(item: AttentionItem, today: string): AttentionStatus {
+  if (item.resolved) return item.resolved;
   const u = urgency(item, today);
   return u === 0 ? 'overdue' : u === 1 ? 'due-soon' : 'open';
 }
 
+/** Whether an item shows under a filter. */
+export function matchesFilter(item: AttentionItem, filter: AttentionFilter, today: string) {
+  if (filter === 'all') return true;
+  if (filter === 'needs-action') return !item.resolved;
+  return attentionStatus(item, today) === filter;
+}
+
 /** The filter in the address (`?status=`), or All for anything else. */
-export function attentionFilter(value: string | null | undefined): 'all' | AttentionStatus {
+export function attentionFilter(value: string | null | undefined): AttentionFilter {
   return ATTENTION_FILTERS.find(([id]) => id === value)?.[0] ?? 'all';
 }
 
@@ -231,6 +258,107 @@ export function attentionItems(sources: AttentionSources, today: string): Attent
         (a.item.dueOn ?? '').localeCompare(b.item.dueOn ?? '') ||
         // Same urgency and date: the order they were gathered in.
         a.n - b.n,
+    )
+    .map((x) => x.item);
+}
+
+const INVOICE_DONE: Readonly<Record<string, Resolution>> = {
+  PAID: 'completed',
+  CANCELED: 'canceled',
+};
+const PACKET_DONE: Readonly<Record<string, Resolution>> = {
+  SUBMITTED: 'submitted',
+  COMPLETED: 'completed',
+  CANCELLED: 'canceled',
+};
+const REQUEST_DONE: Readonly<Record<string, Resolution>> = {
+  SUBMITTED: 'submitted',
+  NOT_AVAILABLE: 'submitted',
+  ACCEPTED: 'completed',
+  CANCELLED: 'canceled',
+};
+const INTAKE_DONE: Readonly<Record<string, Resolution>> = {
+  SUBMITTED: 'submitted',
+  UNDER_REVIEW: 'submitted',
+  COMPLETED: 'completed',
+  EXPIRED: 'canceled',
+  ARCHIVED: 'canceled',
+};
+const RESOLVED_TEXT: Readonly<Record<Resolution, string>> = {
+  submitted: 'Sent to your firm',
+  completed: 'Done',
+  canceled: 'Closed',
+};
+const RESOLVED_ORDER: Readonly<Record<Resolution, number>> = {
+  submitted: 0,
+  completed: 1,
+  canceled: 2,
+};
+
+/**
+ * Client Portal Review 3 R01: the items whose action is done or closed, for View Items' All and
+ * status filters: paid or canceled invoices, sent or finished document requests and packets, and
+ * submitted, completed or expired intake forms. Submitted first, then completed, then canceled;
+ * each opens the same page as when it was pending.
+ */
+export function resolvedItems(sources: AttentionSources): AttentionItem[] {
+  const { slug } = sources;
+  const items: AttentionItem[] = [];
+  const add = (resolved: Resolution | undefined, item: Omit<AttentionItem, 'resolved'>) => {
+    if (resolved)
+      items.push({ ...item, resolved, detail: `${item.detail} · ${RESOLVED_TEXT[resolved]}` });
+  };
+  for (const i of sources.invoices) {
+    add(INVOICE_DONE[i.status], {
+      key: `invoice:${i.id}`,
+      title: `Invoice ${i.number}`,
+      detail: i.title,
+      href: `/${slug}/invoices/${i.id}`,
+      action: 'View',
+      dueOn: null,
+      overdue: false,
+    });
+  }
+  for (const p of sources.packets) {
+    add(PACKET_DONE[p.status], {
+      key: `packet:${p.id}`,
+      title: `${p.reference}: ${p.title}`,
+      detail: 'Documents requested by your firm',
+      href: `/${slug}/requests/${p.id}`,
+      action: 'View',
+      dueOn: null,
+      overdue: false,
+    });
+  }
+  for (const r of sources.requests) {
+    if (r.packet) continue;
+    add(REQUEST_DONE[r.status], {
+      key: `request:${r.id}`,
+      title: r.title,
+      detail: 'Document requested by your firm',
+      href: `/${slug}/documents?request=${r.id}`,
+      action: 'View',
+      dueOn: null,
+      overdue: false,
+    });
+  }
+  for (const f of sources.intakes) {
+    add(INTAKE_DONE[f.status], {
+      key: `intake:${f.id}`,
+      title: f.title,
+      detail: 'Intake form',
+      href: `/${slug}/intake/${f.id}`,
+      action: 'View',
+      dueOn: null,
+      overdue: false,
+    });
+  }
+  return items
+    .map((item, n) => ({ item, n }))
+    .sort(
+      (a, b) =>
+        RESOLVED_ORDER[a.item.resolved ?? 'submitted'] -
+          RESOLVED_ORDER[b.item.resolved ?? 'submitted'] || a.n - b.n,
     )
     .map((x) => x.item);
 }
