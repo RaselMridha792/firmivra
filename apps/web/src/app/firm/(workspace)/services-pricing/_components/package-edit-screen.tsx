@@ -25,7 +25,7 @@ import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../lib/errors';
 import { BookingTypeSelect } from './booking-type-select';
-import { PackageReadiness } from './package-readiness';
+import { PACKAGE_SETTING_ID, PackageReadiness } from './package-readiness';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import {
   CATALOG_ERRORS,
@@ -36,7 +36,9 @@ import {
   STATUS_LABEL,
   STATUS_TONE,
   money,
+  packageServicePrice,
   percent,
+  servicePriceText,
   tone,
 } from './catalog-shared';
 import { FixFields, PriceBreakdown, focusFirst, type FieldProblem } from './package-discount';
@@ -464,11 +466,7 @@ function Builder({
                             '—'
                           )}
                         </td>
-                        <td className="px-3 py-2 text-heading">
-                          {s.individualPriceCents === null
-                            ? 'Quote required'
-                            : money(s.individualPriceCents)}
-                        </td>
+                        <td className="px-3 py-2 text-heading">{packageServicePrice(s)}</td>
                         <td className="px-3 py-2">
                           <span className="flex items-center gap-2 text-heading">
                             <Toggle
@@ -777,15 +775,20 @@ function Builder({
             <ul className="flex flex-col gap-3 text-sm text-heading">
               {(
                 [
-                  ['Visible to Clients', visible, setVisible],
-                  ['Allow Client to Add Optional Add-Ons', allowAddOns, setAllowAddOns],
-                  ['Display on Website/Portal', website, setWebsite],
+                  ['Visible to Clients', visible, setVisible, PACKAGE_SETTING_ID.visibleToClients],
+                  ['Allow Client to Add Optional Add-Ons', allowAddOns, setAllowAddOns, undefined],
+                  [
+                    'Display on Website/Portal',
+                    website,
+                    setWebsite,
+                    PACKAGE_SETTING_ID.displayOnWebsite,
+                  ],
                 ] as const
-              ).map(([label, on, set]) => (
+              ).map(([label, on, set, toggleId]) => (
                 <li key={label} className="flex items-center justify-between gap-3">
                   {label}
                   <span className="flex items-center gap-2">
-                    <Toggle label={label} checked={on} onChange={set} />
+                    <Toggle id={toggleId} label={label} checked={on} onChange={set} />
                     {on ? 'Yes' : 'No'}
                   </span>
                 </li>
@@ -853,6 +856,7 @@ function Builder({
                 category: r.category,
                 individualPriceCents: r.price.amountCents,
                 pricingType: r.price.type,
+                billingFrequency: r.price.frequency,
                 included: true,
                 inactive: r.status !== 'ACTIVE',
               })),
@@ -958,9 +962,7 @@ function ServicePicker({
                   <span className="text-xs text-muted">
                     {already ? 'Already added' : PRICING_LABEL[r.price.type]}
                   </span>
-                  <span className="text-sm text-heading">
-                    {r.price.amountCents === null ? 'Quote' : money(r.price.amountCents)}
-                  </span>
+                  <span className="text-sm text-heading">{servicePriceText(r.price)}</span>
                 </li>
               );
             })

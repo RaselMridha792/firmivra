@@ -67,14 +67,15 @@ export function Widget<T>({
           <Skeleton className="h-10" />
           <Skeleton className="h-10" />
         </div>
-      ) : query.isError ? (
+      ) : query.isError && query.data === undefined ? (
+        // A failed background refresh keeps the last good data on screen (react-query keeps it).
         <div role="alert" className="flex flex-col items-start gap-2 text-sm">
           <p className="text-danger">{errorMessage(query.error)}</p>
           <Button variant="secondary" onClick={() => void query.refetch()}>
             Try again
           </Button>
         </div>
-      ) : noAccess ? (
+      ) : query.data === undefined ? null : noAccess ? (
         <p className="text-sm text-muted" data-testid="widget-no-access">
           You don&apos;t have access to {noAccess}.
         </p>

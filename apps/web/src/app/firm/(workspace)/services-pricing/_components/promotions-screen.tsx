@@ -40,13 +40,13 @@ const ELIGIBILITY = {
 
 const valueText = (p: Promotion) =>
   p.discountType === 'PERCENTAGE' ? `${p.value / 100}% off` : `${money(p.value)} off`;
+// Q2/Y4: both ends show the date and the time with the firm's zone, also on a same-day window.
 const range = (p: Promotion, timeZone: string) => {
   if (p.startsAt || p.endsAt) {
     const startDay = p.startsAt ? zonedDay(p.startsAt, timeZone) : null;
-    const endDay = p.endsAt ? zonedDay(p.endsAt, timeZone) : null;
-    const end = !p.endsAt
-      ? 'to no end'
-      : `to ${startDay && startDay === endDay ? zonedTime(p.endsAt, timeZone) : `${endDay}, ${zonedTime(p.endsAt, timeZone)}`}`;
+    const end = p.endsAt
+      ? `to ${zonedDay(p.endsAt, timeZone)}, ${zonedTime(p.endsAt, timeZone)}`
+      : 'to no end';
     return (
       <span data-testid="promotion-valid-range" className="block min-w-[14rem]">
         <span data-testid="promotion-valid-start" className="block whitespace-nowrap">

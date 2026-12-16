@@ -42,12 +42,9 @@ const popover =
  */
 function Popover({
   trigger,
-  onOpen,
   children,
 }: {
   trigger: (open: boolean) => ReactNode;
-  /** Called each time the panel opens. */
-  onOpen?: () => void;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -95,16 +92,19 @@ function Popover({
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => {
-          if (!open) onOpen?.();
-          setOpen((v) => !v);
-        }}
+        onClick={() => setOpen((v) => !v)}
         className="block rounded-control"
       >
         {trigger(open)}
       </button>
       {open ? (
-        <div role="menu" onClick={() => setOpen(false)} className={popover}>
+        // On a phone the panel spans the screen under the header, so it is never cut off at the
+        // left (Dashboard Review 3, the bell at 390 px).
+        <div
+          role="menu"
+          onClick={() => setOpen(false)}
+          className={`${popover} max-sm:fixed max-sm:inset-x-4 max-sm:top-16`}
+        >
           {children}
         </div>
       ) : null}
@@ -328,8 +328,8 @@ export function FirmBell() {
   );
   const unread = list.data?.unreadCount ?? 0;
   const qc = useQueryClient();
-  // Octavia's N2: opening the list marks the notifications it shows as read (only those; the
-  // history stays in the Notification Center), and the badge counts the rest.
+  // Dashboard Review 3 (R02, refs N2): opening the list marks nothing read; opening one notice
+  // marks only that one, and Mark All Read is the only way to clear them all. The history stays.
   const [markingAll, setMarkingAll] = useState(false);
   const markAllRead = () => {
     setMarkingAll(true);
@@ -338,16 +338,15 @@ export function FirmBell() {
       .then(() => qc.invalidateQueries({ queryKey: ['notifications'] }))
       .finally(() => setMarkingAll(false));
   };
-  const markShownRead = () => {
-    const shown = (list.data?.items ?? []).filter((item) => !item.readAt);
-    if (!shown.length) return;
-    void Promise.allSettled(shown.map((item) => api.notifications.markRead(item.id))).then(() =>
-      qc.invalidateQueries({ queryKey: ['notifications'] }),
-    );
+  const markOneRead = (item: { id: string; readAt: string | null }) => {
+    if (item.readAt) return;
+    void api.notifications
+      .markRead(item.id)
+      .then(() => qc.invalidateQueries({ queryKey: ['notifications'] }))
+      .catch(() => undefined);
   };
   return (
     <Popover
-      onOpen={markShownRead}
       trigger={() => (
         <span className="relative block rounded-control p-2 text-text hover:bg-canvas">
           <Bell aria-hidden weight="fill" className="size-6" />
@@ -363,7 +362,7 @@ export function FirmBell() {
         </span>
       )}
     >
-      <div className="w-80 max-w-[calc(100vw-2rem)]">
+      <div className="w-full sm:w-80">
         <div className="flex items-center justify-between gap-2 border-b border-divider px-3 py-2">
           <span className="text-sm font-semibold text-heading">Notifications</span>
           <button
@@ -400,14 +399,23 @@ export function FirmBell() {
                   key={item.id}
                   href={href}
                   role="menuitem"
+                  data-testid="bell-item"
+                  onClick={() => markOneRead(item)}
                   className="block rounded-control px-3 py-2 hover:bg-canvas"
                 >
                   {body}
                 </Link>
               ) : (
-                <p key={item.id} className="px-3 py-2">
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid="bell-item"
+                  onClick={() => markOneRead(item)}
+                  className="block w-full rounded-control px-3 py-2 text-left hover:bg-canvas"
+                >
                   {body}
-                </p>
+                </button>
               );
             })
           )}

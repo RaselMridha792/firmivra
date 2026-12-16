@@ -67,7 +67,9 @@ export function RecentMessages({
           {d.items.map((t) => (
             <li key={t.id}>
               <Link
-                href={`/clients/${encodeURIComponent(t.client.id)}/messages`}
+                // Review 3 R05: the exact thread, in one click; opening it marks only that thread read.
+                href={`/clients/${encodeURIComponent(t.client.id)}/messages?thread=${encodeURIComponent(t.id)}`}
+                aria-label={`${t.client.displayName}: ${t.subject}${t.unreadCount ? `, ${t.unreadCount} unread` : ''}. Open the conversation`}
                 className="flex items-center gap-3 rounded-control py-2 hover:bg-canvas"
               >
                 <span
