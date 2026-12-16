@@ -52,7 +52,7 @@ import {
   shortName,
 } from './task-shared';
 import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
-import { relatedLabel, relatedLinks, servicesTabTarget } from './new-task-href';
+import { relatedLabel, relatedLinks, servicesTabTarget, taxReturnPath } from './new-task-href';
 import { recordHref } from './related-record';
 import { DuplicateDialog } from './duplicate-dialog';
 import { usePendingAcknowledgements } from './task-collab';
@@ -78,10 +78,11 @@ export { requiredOpenText };
 /** What a table of tasks offers: sort, page, select, row menu and the bulk bar. */
 /**
  * T-D04: the page of the record a task is about (its engagement's workspace, or T-C10 its tax
- * plan or deadline), if it has one.
+ * plan or deadline), if it has one. A task on a tax return opens that exact return, never through
+ * its engagement (whose own record is its newest return).
  */
 const relatedHref = (t: TaskRow): string | null =>
-  relatedLinks(t).find((l) => l.href)?.href ?? null;
+  t.taxReturn ? taxReturnPath(t.taxReturn.id) : (relatedLinks(t).find((l) => l.href)?.href ?? null);
 
 /** T-D04: why a bulk action left a task as it was, in a few words. */
 const SKIP_WORDS: Record<string, string> = {

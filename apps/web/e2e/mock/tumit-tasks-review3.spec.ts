@@ -138,6 +138,52 @@ test('R02: a service with no workspace opens the client’s service, from the ta
   });
 });
 
+test('R02: a task made on an older tax return opens that exact return, from the task and the row', async ({
+  page,
+}) => {
+  // The tax mock's Q3 estimate of a client whose Q4 is open too: the engagement's newest return
+  // is never the one this task is about.
+  const returnId = '0199c1a0-0d00-7000-8000-000000000023';
+  const exact = new RegExp(`^/tax-returns/${returnId}([?]|$)`);
+  const title = 'Check the Q3 estimate (sample)';
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`http://app.localhost:${port}/tax-returns/${returnId}`);
+  const upcoming = page.getByTestId('upcoming-tasks');
+  await upcoming.getByRole('link', { name: 'Create Task' }).click({ timeout: 60_000 });
+  // The task carries both the return's engagement and the return itself.
+  await expect(page).toHaveURL(/[?&]engagementId=[0-9a-f-]{36}/, { timeout: 60_000 });
+  await expect(page).toHaveURL(new RegExp(`[?&]taxReturnId=${returnId}`));
+  await page.getByLabel('Task Name *').fill(title);
+  await chooseType(page, 'Tax Preparation');
+  await page.getByLabel('Assigned to').selectOption({ index: 1 });
+  await page.locator('#tf-due').fill('2027-03-02');
+  await page.getByTestId('task-save').click();
+  await expect(page).toHaveURL(new RegExp(`/tax-returns/${returnId}([?]|$)`), {
+    timeout: 60_000,
+  });
+  await upcoming.getByRole('link', { name: title }).first().click({ timeout: 60_000 });
+  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}/, { timeout: 60_000 });
+
+  // Related To: the engagement and the return both open this return, never the client's service.
+  const related = page.getByTestId('related-to');
+  await expect(related.getByRole('link')).toHaveCount(2, { timeout: 60_000 });
+  for (const link of await related.getByRole('link').all())
+    await expect(link).toHaveAttribute('href', exact);
+  await expect(related.getByTestId('related-record-link')).toHaveCount(0);
+
+  // View Related Record on the task's row opens the same return.
+  await page.getByRole('link', { name: 'Tasks', exact: true }).first().click();
+  await page.getByRole('tab', { name: 'All Tasks' }).click();
+  await page.getByLabel('Search tasks').fill(title);
+  await page.getByRole('button', { name: `Actions for ${title}` }).click({ timeout: 60_000 });
+  await page.getByRole('menuitem', { name: 'View Related Record' }).click();
+  await expect(page).toHaveURL(new RegExp(`/tax-returns/${returnId}([?]|$)`), {
+    timeout: 60_000,
+  });
+  await expect(upcoming.getByRole('link', { name: title })).toBeVisible({ timeout: 60_000 });
+});
+
 test('R03, R04: Convert shows what carries over and what cannot; Completed lists the finished task', async ({
   page,
 }) => {

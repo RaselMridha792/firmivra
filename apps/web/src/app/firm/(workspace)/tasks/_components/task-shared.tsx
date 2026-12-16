@@ -122,6 +122,9 @@ export const TASK_ERRORS: Record<string, string> = {
   TASK_CLOSED: 'Reopen the task before this change.',
   ATTACHMENT_NOT_ALLOWED: "That file is not one of this client's documents.",
   ATTACHMENT_INTERNAL: 'This file is staff only. Share it with the client to show it on the task.',
+  // R01: the file is in Trash or a firm-only folder (Firm Documents' sharing rules).
+  ATTACHMENT_NOT_SHAREABLE:
+    "This file can't be shared from here: it is in Trash or a firm-only folder. Restore or move it in Firm Documents first.",
 };
 
 export type { TaskStatus };

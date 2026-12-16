@@ -540,11 +540,8 @@ export function TaskDetailScreen({
                   onDone={(text) => done(text)()}
                   onFail={(e) =>
                     setMessage({
-                      // R01: why a file cannot be shared (a firm folder, Trash) is the API's.
-                      text:
-                        errorCode(e) === 'ATTACHMENT_NOT_SHAREABLE' && e instanceof Error
-                          ? e.message
-                          : errorMessage(e, { ...DOCUMENT_ERRORS, ...TASK_ERRORS }),
+                      // R01: a file in Trash or a firm folder says so in the firm's words.
+                      text: errorMessage(e, { ...DOCUMENT_ERRORS, ...TASK_ERRORS }),
                       tone: 'error',
                     })
                   }

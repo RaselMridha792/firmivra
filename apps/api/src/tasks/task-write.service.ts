@@ -679,14 +679,16 @@ export class TaskWriteService {
     })
       .catch(this.mapErrors(changes))
       .catch(this.refused(businessId, id, 'update', fields));
+    // R05: only the fields that changed: the edit form sends every field, most as they were.
+    const changed = seen.before ? changesOf(fields, seen.before, task) : null;
     // The stored id, not the URL's spelling (see the older service).
     await this.audit.log(
       'task.updated',
       { type: 'task', id: task.id },
       {
         clientId: task.client.id,
-        fields,
-        ...(seen.before ? { changes: changesOf(fields, seen.before, task) } : {}),
+        fields: changed ? Object.keys(changed) : fields,
+        ...(changed ? { changes: changed } : {}),
         ...(changes.status === undefined ? {} : { status: changes.status }),
         ...(changes.assignedUserId === undefined
           ? {}

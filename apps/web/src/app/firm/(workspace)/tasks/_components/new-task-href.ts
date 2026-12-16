@@ -86,10 +86,15 @@ export function servicesTabTarget(href: string): { clientId: string; engagementI
   return m ? { clientId: m[1]!, engagementId: decodeURIComponent(m[2]!) } : null;
 }
 
+/** F03 (R56): the page of the exact tax return a task was made on. */
+export const taxReturnPath = (taxReturnId: string): string => `/tax-returns/${taxReturnId}`;
+
 /**
  * Each Related To a task has, the records first with the page that opens them (an engagement's
  * workspace, else R02 the client's service; the plan, the deadline), then the custom note,
- * labelled as one and never a link.
+ * labelled as one and never a link. A task on a tax return opens that exact return from its
+ * engagement too: the engagement's own record is its newest return (a later year, another
+ * quarter), never the one the task is about.
  */
 export function relatedLinks(
   t: Related,
@@ -101,6 +106,7 @@ export function relatedLinks(
       label: t.engagement.title,
       href:
         workspacePath(t.engagement.workspace) ??
+        (t.taxReturn ? taxReturnPath(t.taxReturn.id) : null) ??
         (t.client ? servicesTabHref(t.client.id, t.engagement.id) : null),
       custom: false,
     });
@@ -109,7 +115,7 @@ export function relatedLinks(
     out.push({
       key: 'taxReturn',
       label: t.taxReturn.name,
-      href: `/tax-returns/${t.taxReturn.id}`,
+      href: taxReturnPath(t.taxReturn.id),
       custom: false,
     });
   if (t.taxPlan)
