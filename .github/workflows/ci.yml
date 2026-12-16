@@ -1,6 +1,8 @@
-# Checks every pull request into main: format, lint, typecheck, test (six shards), build, in parallel jobs.
+# Checks every pull request into main: format, lint, typecheck, test (six shards), build and the web
+# app's mock Playwright suite (mock-e2e, eight shards), in parallel jobs.
 # A PR that changes only files in apps/, infra/ or docs/ checks only the packages it changed and
 # their dependents; any other change (packages/, the lockfile, root config, CI itself) checks all.
+# mock-e2e runs only when the PR changes apps/web/, packages/, a root file or this workflow.
 # AWS access only in the test job, and only when Google's Docker Hub mirror fails: then postgres
 # comes from our ECR cache with the pull-only role firmivra-dev-github-ci-pull; no environment. The job named `ci` is the required status check: it
 # waits for the others and fails unless they all passed.
@@ -273,11 +275,119 @@ jobs:
 
       - run: pnpm build ${FILTER:+"--filter=$FILTER"}
 
+  # The web app's mock Playwright suite (apps/web/e2e/mock): screens on mock data, no API, no
+  # database. MOCK_SERVER=start (playwright.mock.config.ts): each shard builds the app once as a
+  # development build in mock mode and serves it with `next start`, instead of `next dev`, which
+  # compiles every route on its first visit. Playwright splits the spec files over the shards.
+  mock-e2e:
+    name: mock e2e (shard ${{ matrix.shard }}/8)
+    runs-on: ubuntu-24.04
+    strategy:
+      # Every shard runs to the end, so one run lists all the failing specs.
+      fail-fast: false
+      # Eight shards: with the other eleven jobs a PR runs 19, under GitHub Free's 20 at once.
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # Only a change that can reach the web app runs the suite: apps/web/, packages/, a root file
+      # (the lockfile, package.json, turbo.json, .nvmrc, .env.example, ...; not a root .md) or this
+      # workflow. Otherwise every step below is skipped and the shard passes. As in &scope, HEAD^1
+      # is main and HEAD^2 the PR; without HEAD^2 the suite runs.
+      - name: Does the PR change the web app?
+        id: web
+        run: |
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+          if ! git rev-parse -q --verify HEAD^2 > /dev/null ||
+            grep -E '^(apps/web/|packages/|\.github/workflows/ci\.yml$|[^/]+$)' "$RUNNER_TEMP/changed.txt" |
+            grep -qvE '^[^/]+\.md$'; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+            echo 'Running the mock suite'
+          else
+            echo 'Nothing the web app uses changed: the mock suite is skipped'
+          fi
+
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        if: steps.web.outputs.run == 'true'
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: steps.web.outputs.run == 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+        if: steps.web.outputs.run == 'true'
+
+      # Synthetic local settings, as in local setup. The mock config and the web app load the root .env.
+      - run: cp .env.example .env
+        if: steps.web.outputs.run == 'true'
+
+      # The workspace packages the web app imports from their build (@firmivra/types' dist/).
+      - run: pnpm exec turbo run build --filter=@firmivra/web^...
+        if: steps.web.outputs.run == 'true'
+
+      # Chromium only. The browser is cached by Playwright's version; its system libraries come
+      # from apt on every run (--with-deps).
+      - name: Playwright version
+        id: playwright
+        if: steps.web.outputs.run == 'true'
+        run: echo "version=$(pnpm --filter @firmivra/web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.web.outputs.run == 'true'
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - run: pnpm --filter @firmivra/web exec playwright install --with-deps chromium
+        if: steps.web.outputs.run == 'true'
+
+      # Two workers; in start mode the specs that start a server of their own run one at a time
+      # (playwright.mock.config.ts). retries is 1 on CI: a spec that passes on its retry is "flaky".
+      - name: Mock e2e
+        if: steps.web.outputs.run == 'true'
+        working-directory: apps/web
+        run: pnpm exec playwright test -c playwright.mock.config.ts --shard="$SHARD"/8 --workers=2 --reporter=list,html
+        env:
+          SHARD: ${{ matrix.shard }}
+          MOCK_SERVER: start
+          PLAYWRIGHT_HTML_OPEN: never
+
+      # The one test that needs the HTTPS mock server (MOCK_HTTPS=1, `next dev` with a self-signed
+      # certificate): r55-intake-share's form framed by a website. It is skipped in the run above,
+      # where the HTTPS port (WEB_PORT + 2) belongs to the specs that start servers of their own.
+      # `next dev` here: it compiles only this spec's pages, cheaper than a second build.
+      - name: Mock e2e over HTTPS
+        if: ${{ !cancelled() && steps.web.outputs.run == 'true' && matrix.shard == 1 }}
+        working-directory: apps/web
+        run: pnpm exec playwright test -c playwright.mock.config.ts e2e/mock/r55-intake-share.spec.ts --project=chromium --reporter=list,html --output=test-results-https
+        env:
+          MOCK_HTTPS: '1'
+          PLAYWRIGHT_HTML_OPEN: never
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-https
+
+      # The HTML report holds each failed test's trace: download it and run
+      # `pnpm exec playwright show-report <folder>`.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.web.outputs.run == 'true'
+        with:
+          name: mock-e2e-report-${{ matrix.shard }}
+          path: |
+            apps/web/playwright-report*/
+            apps/web/test-results*/
+          retention-days: 7
+
   # The required status check. `always()` makes it run, and fail, when a job above failed or was
   # cancelled, instead of being skipped (a skipped required check would let the PR merge).
   ci:
     name: ci
-    needs: [format, lint, typecheck, test, build]
+    needs: [format, lint, typecheck, test, build, mock-e2e]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

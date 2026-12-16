@@ -40,6 +40,10 @@ test("Frame 2: Client Notes, Copy Link, the breadcrumb's Clients link and the Po
 test("Frame 2: the invitation's status and date, and Send then Resend Portal Invitation", async ({
   page,
 }) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: flaky on CI (failed in 2 of 4 runs): the “Portal invitation sent” message does not show after Send Portal Invitation; passes locally. Owner fixes it (team issue).',
+  );
   await page.setViewportSize({ width: 1440, height: 1200 });
   // Jamie has signed in: accepted, nothing to send.
   await page.goto(app(`/client-portal/${JAMIE}/access`));

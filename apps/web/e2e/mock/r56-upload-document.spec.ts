@@ -2,8 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 // R56: Upload Document (Documents design, Frame 1; `api.documentLibrary` over the documents
 // mock). Files, whose they are and how to file them, per-file details, then Review & Upload; the
-// library lists the new document. Lead and Firm uploads wait for their records (no lead or
-// firm-only documents in the database yet). Synthetic files only.
+// library lists the new document. Lead uploads are on (Leads R2 4, R55); Firm uploads wait for
+// their records (no firm-only documents in the database yet). Synthetic files only.
 const port = Number(process.env['WEB_PORT'] ?? '3000') + 1;
 const app = (path: string) => `http://app.localhost:${port}${path}`;
 const pdf = (name: string) => ({
@@ -20,7 +20,7 @@ async function start(page: Page) {
 
 test('Upload Document: files, client, type and folder, details, then upload', async ({ page }) => {
   await start(page);
-  await expect(page.getByRole('radio', { name: /Lead/ })).toBeDisabled();
+  await expect(page.getByRole('radio', { name: /Lead/ })).toBeEnabled();
   await expect(page.getByRole('radio', { name: /Firm/ })).toBeDisabled();
 
   // Nothing chosen: the step says what is missing and stays.

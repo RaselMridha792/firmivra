@@ -35,7 +35,7 @@ test('package picks unique services, uses API savings, keeps notes private and s
   await expect(page.getByTestId('package-client-preview')).not.toContainText(
     'Synthetic staff-only',
   );
-  await page.getByRole('button', { name: 'View Full Page', exact: true }).click();
+  await page.getByRole('button', { name: 'Preview as Client', exact: true }).click();
   await expect(page.getByTestId('package-full-preview')).toContainText('Extra annual review');
   await expect(page.getByTestId('package-full-preview')).not.toContainText('Synthetic staff-only');
   await page.getByRole('button', { name: 'Close dialog' }).click();

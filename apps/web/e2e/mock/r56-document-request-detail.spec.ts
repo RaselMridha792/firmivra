@@ -62,7 +62,7 @@ test('a draft: fix what is missing, change the checklist, then send it', async (
   await page.getByRole('menuitem', { name: 'Edit Details' }).click();
   await page.getByLabel('Subject Line').fill('Action Needed: Advisory Intake Documents');
   await page
-    .getByLabel('Message', { exact: true })
+    .getByRole('textbox', { name: 'Message', exact: true })
     .fill('Fake message: please upload these documents.');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByTestId('request-message')).toContainText('Fake message');
