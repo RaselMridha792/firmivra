@@ -60,7 +60,10 @@ test('USABILITY-03: Assign Staff, Duplicate and Archive from the form; the row m
   await more(page, 'Archive');
   await page.getByRole('dialog').getByRole('button', { name: 'Archive' }).click();
   await expect(page.getByText('Form archived.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+  // Review 3 R2-24c (#1859): an archived form keeps the menu, with Restore only.
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Restore']);
+  await page.keyboard.press('Escape');
 
   await page.goto(form(2));
   await more(page, 'Duplicate');

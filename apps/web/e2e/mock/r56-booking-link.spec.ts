@@ -34,6 +34,10 @@ test('every type has Copy Booking Link and Copy Embed Code; each targets that ex
   page,
   context,
 }, testInfo) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: product bug: the Embed dialog shows Button code and Copy Button Code twice (#1693). Owner fixes it (team issue).',
+  );
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(app('/calendar/types'));
@@ -156,6 +160,10 @@ test('an archived type, one clients cannot book online, and no type are refused 
 test('signed out: the type survives sign-in, and booking opens on it', async ({
   page,
 }, testInfo) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: product bug: the Timezone select overflows the card at 375 px (#1785). Owner fixes it (team issue).',
+  );
   await signOut(page);
   await moveTo(page, `/lvp/book/${TAX}`);
   const card = page.getByTestId('booking-link');

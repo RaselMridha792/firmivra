@@ -144,7 +144,11 @@ test('Run Payroll continues the run in progress', async ({ page }) => {
 test('Run: edit a line, mark ready, approve, submit and complete', async ({ page }) => {
   await page.goto(`${base}/runs/${RUN}`);
   await expect(page.getByTestId('run-summary')).toBeVisible();
+  // A line's own Edit button, in the table: before the lines load, the first Edit on the page is
+  // the disabled Edit Selected below it.
   await page
+    .getByRole('region', { name: 'Employees & Hours' })
+    .getByRole('table')
     .getByRole('button', { name: /^Edit / })
     .first()
     .click();

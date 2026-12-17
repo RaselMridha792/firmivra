@@ -170,6 +170,10 @@ test('A report previews its figures, generates numbered versions and downloads o
 test('A Quarterly Review and a Year-to-Date Summary show the net income by month and generate a version (BK-RPT)', async ({
   page,
 }) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: the report form was rewritten (From/To dates, basis, P&L source, #1866); the steps need rewriting (stale spec). Owner fixes it (team issue).',
+  );
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${app}/bookkeeping/clients/${GREEN}?tab=reports`);
   const tab = page.getByTestId('reports-tab');

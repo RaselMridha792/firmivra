@@ -12,8 +12,9 @@ From Nov 21, Arfan, Tumit, Fahad and Nahid fix the client's review rows across t
 ## The rules that matter most
 1. **Match the client's exact words.** Read the row text before coding. Where the text says confirm, clarify, agree or decide, don't decide it: tell the lead, who records it as a question for the client.
 2. **Every new route, or new id in a request body, needs a tenant-isolation case** (with `bodyIds`). CI fails without one.
-3. **CI does not run Playwright mock specs.** Run the specs for every page you touched and put the pass counts in the PR body:
+3. **CI runs the mock Playwright suite** (`apps/web/e2e/mock`) in 8 shards on a built server for every PR that changes the web app. Before you push, run the specs for every page you touched and put the pass counts in the PR body:
    `pnpm --filter @firmivra/web exec playwright test -c playwright.mock.config.ts <spec>`
+   To reproduce a CI failure, run it the way CI does: `MOCK_SERVER=start` in front of that command (it builds the app once and serves it with `next start`). A quarantined test (`test.fixme`, "CI quarantine") is fixed by its owner, who then removes the `test.fixme`; never delete it.
 4. **Merge, never rebase:** `git fetch origin && git merge origin/main` before opening the PR and whenever it conflicts.
 5. **Describe rows by their ID only** (e.g. "Appointments 8/P8") in commits, PRs and code comments. This repo is public: no client names, emails, review text or other client data.
 6. No secrets, no `.env`, and no `Co-Authored-By` or "Generated with" lines.

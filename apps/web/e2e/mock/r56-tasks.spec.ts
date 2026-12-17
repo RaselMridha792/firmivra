@@ -102,6 +102,10 @@ test('Detail: a required checklist item blocks Complete until it is done', async
 });
 
 test('Edit Task saves into the same task', async ({ page }) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: flaky on CI (runs 2 and 5): after Save the page sometimes stays on the Edit Task URL. Owner fixes it (team issue).',
+  );
   await page.goto(`${base}/${FIRST}/edit`);
   await expect(page.getByRole('heading', { name: 'Edit Task' })).toBeVisible();
   await expect(page.getByLabel('Task Name *')).not.toHaveValue('');

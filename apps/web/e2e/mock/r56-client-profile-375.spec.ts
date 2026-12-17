@@ -46,14 +46,10 @@ test('§23 at 375 px: Documents, Messages and Notes fit, with their actions on s
   page,
 }) => {
   await phone(page, `/clients/${JAMIE}/documents`);
-  // P4-7: Request a document is the tab's primary; Upload Document is in its More Actions menu.
+  // P4-7, TR Review 3 F10 (#1809): Request a document is the primary; Upload Document is beside it.
   await onScreen(page.getByTestId('request-document-open'));
-  const more = page.getByTestId('client-tab-header').getByRole('button', { name: 'More Actions' });
-  await onScreen(more);
+  await onScreen(page.getByTestId('client-upload-document'));
   await noSidewaysScroll(page);
-  await more.click();
-  await onScreen(page.getByRole('menuitem', { name: 'Upload Document' }));
-  await page.keyboard.press('Escape');
 
   await phone(page, `/clients/${JAMIE}/messages`);
   const compose = page.getByRole('button', { name: 'New Message' });

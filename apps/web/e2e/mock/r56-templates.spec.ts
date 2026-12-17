@@ -130,7 +130,7 @@ test('Library: categories, filters, favorite, preview and bulk tag', async ({ pa
     .getByRole('toolbar', { name: 'Bulk actions' })
     .getByRole('button', { name: 'Add Tag' })
     .click();
-  await page.getByRole('dialog').getByLabel('Tag').fill('Priority');
+  await page.getByRole('dialog').getByLabel('Tag', { exact: true }).fill('Priority');
   await page.getByRole('dialog').getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText(/2 tagged/)).toBeVisible();
 });
