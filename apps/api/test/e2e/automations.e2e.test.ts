@@ -2108,8 +2108,9 @@ describe('settings and the overview', () => {
     const o = AutomationOverview.parse(ok(await call('get', '/overview', ownerA)));
     expect(o.activeRules.value).toBeGreaterThanOrEqual(1);
     expect(o.tasksCreated.value).toBeGreaterThanOrEqual(1);
-    // Every successful action counts; each counts as the minutes the firm set.
-    expect(o.timeSavedMinutes.value % 10).toBe(0);
+    // Every successful action counts, at the minutes the firm had set when it finished (R22: the
+    // settings test changed 5 to 10 after some actions had run, and those keep their 5).
+    expect(o.timeSavedMinutes.value % 5).toBe(0);
     expect(o.timeSavedMinutes.value).toBeGreaterThanOrEqual(10);
     expect(o.clientNotifications.value).toBe(0);
     expect(o.health.failedRuns24h).toBeGreaterThanOrEqual(2);
@@ -4425,5 +4426,279 @@ describe('Review 2 evidence: rule states, no matches and the permission matrix (
     }
     // Another firm's Owner sees none of firm A's rules.
     expectError(await call('get', `/rules/${target.id}`, ownerB), 404, 'NOT_FOUND');
+  });
+});
+
+describe('Automations Review 3 R14, R15, R18 triggers', () => {
+  const pause = (id: string) => call('post', `/rules/${id}/pause`, ownerA, {});
+  /** A change the module records, as its audit entry (the event's source). */
+  const recorded = (action: string, entityType: string, entityId: string, metadata: object = {}) =>
+    inFirm('a', (tx) =>
+      tx.auditLog.create({
+        data: { businessId: firms.a, action, entityType, entityId, metadata },
+      }),
+    );
+  const onEvent = (module: string, event: string, actions: object[] = [note()]) =>
+    createRule({ trigger: { module, event }, actions }, { name: mark(event), category: module });
+  const firm = async (path: string, body: object) =>
+    request(app.getHttpServer())
+      .post(`/api/v1/business${path}`)
+      .set('x-business-id', firms.a)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+      .send(body);
+  const appointment = (startsAt: Date) =>
+    inFirm(
+      'a',
+      async (tx) =>
+        (
+          await tx.appointment.create({
+            data: {
+              businessId: firms.a,
+              clientId: clients.c1,
+              staffUserId: ownerA.id,
+              startsAt,
+              endsAt: new Date(startsAt.getTime() + 30 * 60_000),
+              locationKind: 'VIDEO',
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+  const invoice = (cents: number) =>
+    inFirm('a', async (tx) => {
+      const inv = await tx.invoice.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c1,
+          number: `INV-R15-${run}-${randomUUID().slice(0, 6)}`,
+          dueOn: new Date(Date.now() + 10 * DAY),
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms.a,
+          invoiceId: inv.id,
+          description: 'Fake',
+          unitAmountCents: cents,
+        },
+      });
+      await tx.invoice.update({
+        where: { id: inv.id },
+        data: { status: 'OPEN', issuedAt: new Date() },
+      });
+      return inv.id;
+    });
+  const payOffline = async (invoiceId: string, amountCents: number) =>
+    ok(
+      await firm(`/invoices/${invoiceId}/offline-payments`, {
+        method: 'CASH',
+        amountCents,
+        receivedOn: day(0),
+        sendReceipt: false,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+
+  it('R14: Booked, Rescheduled, Canceled and No-show each run once, from the appointment history', async () => {
+    const id = await appointment(new Date(Date.now() + 20 * DAY));
+    const rules = {
+      booked: await onEvent('APPOINTMENTS', 'appointment.booked'),
+      rescheduled: await onEvent('APPOINTMENTS', 'appointment.rescheduled'),
+      canceled: await onEvent('APPOINTMENTS', 'appointment.canceled'),
+      noShow: await onEvent('APPOINTMENTS', 'appointment.no_show'),
+    };
+    for (const r of Object.values(rules)) ok(await activate(r.id));
+    try {
+      const meta = { by: 'STAFF', clientId: clients.c1, from: null, to: null };
+      await recorded('appointment.booked', 'appointment', id, meta);
+      await recorded('appointment.rescheduled', 'appointment', id, meta);
+      await recorded('appointment.cancelled', 'appointment', id, meta);
+      await recorded('appointment.no_show', 'appointment', id, meta);
+      for (const r of Object.values(rules)) {
+        expect(await engine.scanRule(firms.a, r.id)).toMatchObject({ started: 1 });
+        // The same change never starts a second run.
+        expect(await engine.scanRule(firms.a, r.id)).toMatchObject({ started: 0 });
+        expect((await runs(`?ruleId=${r.id}`)).items[0]).toMatchObject({
+          recordKind: 'appointment',
+          recordId: id,
+          client: { id: clients.c1 },
+        });
+      }
+      // Another kind of appointment change is none of them.
+      await recorded('appointment.viewed', 'appointment', id, meta);
+      for (const r of Object.values(rules))
+        expect(await engine.scanRule(firms.a, r.id)).toMatchObject({ started: 0 });
+    } finally {
+      for (const r of Object.values(rules)) await pause(r.id);
+    }
+  });
+
+  it('R14: a reminder for an appointment canceled before it went out is stopped', async () => {
+    const startsAt = new Date(Date.now() + DAY + Math.floor(Math.random() * 600) * 60_000);
+    const id = await appointment(startsAt);
+    const live = await createRule(
+      {
+        trigger: {
+          module: 'APPOINTMENTS',
+          event: 'appointment.upcoming',
+          timing: 'BEFORE',
+          offsetValue: 2,
+          offsetUnit: 'DAY',
+        },
+        actions: [
+          {
+            id: 'msg',
+            type: 'SEND_CLIENT_MESSAGE',
+            config: { templateId: ids.template },
+            delayMinutes: 60,
+          },
+        ],
+      },
+      { name: mark('Appointment reminder'), category: 'APPOINTMENTS' },
+    );
+    ok(await activate(live.id));
+    try {
+      const start = new Date();
+      await engine.scanRule(firms.a, live.id, start);
+      const mine = (await runs(`?ruleId=${live.id}&pageSize=100`)).items.find(
+        (r) => r.recordId === id,
+      );
+      expect(mine).toBeDefined();
+      await inFirm('a', (tx) =>
+        tx.appointment.update({
+          where: { id },
+          data: { status: 'CANCELLED', cancelledAt: new Date() },
+        }),
+      );
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect((await runDetail(mine!.id)).actions[0]).toMatchObject({
+        status: 'SKIPPED',
+        // A skip keeps its reason in words (a skip is not an error).
+        detail: 'The appointment was canceled or moved, so this reminder stopped',
+      });
+    } finally {
+      await pause(live.id);
+    }
+  });
+
+  it('R15: Partially paid, Paid in full and Canceled run once each; a reminder stops once paid', async () => {
+    const partial = await onEvent('INVOICES_PAYMENTS', 'invoice.partially_paid', [
+      note(),
+      {
+        id: 'later',
+        type: 'SEND_CLIENT_MESSAGE',
+        config: { templateId: ids.template },
+        delayMinutes: 60,
+      },
+    ]);
+    const full = await onEvent('INVOICES_PAYMENTS', 'invoice.paid_in_full');
+    const canceled = await onEvent('INVOICES_PAYMENTS', 'invoice.canceled');
+    for (const r of [partial, full, canceled]) ok(await activate(r.id));
+    try {
+      const inv = await invoice(10_000);
+      await payOffline(inv, 4_000);
+      const start = new Date();
+      expect(await engine.scanRule(firms.a, partial.id, start)).toMatchObject({ started: 1 });
+      expect(await engine.scanRule(firms.a, full.id)).toMatchObject({ started: 0 });
+      // The rest arrives: paid in full, which is not a partial payment.
+      await payOffline(inv, 6_000);
+      expect(await engine.scanRule(firms.a, partial.id)).toMatchObject({ started: 0 });
+      expect(await engine.scanRule(firms.a, full.id)).toMatchObject({ started: 1 });
+      expect(await engine.scanRule(firms.a, full.id)).toMatchObject({ started: 0 });
+      // The offline payment's own row says what was still owed after it.
+      const rows = (await auditRows(inv)).filter(
+        (r) => r.action === 'invoice.offline_payment_recorded',
+      );
+      expect(rows.map((r) => (r.metadata as { balanceCents: number }).balanceCents)).toEqual([
+        6_000, 0,
+      ]);
+      // The partial payment's delayed reminder: the invoice is paid now, so it stops.
+      const first = (await runs(`?ruleId=${partial.id}`)).items[0]!;
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect((await runDetail(first.id)).actions[1]).toMatchObject({
+        status: 'SKIPPED',
+        // A skip keeps its reason in words (a skip is not an error).
+        detail: 'The invoice was paid or canceled, so this reminder stopped',
+      });
+
+      const other = await invoice(5_000);
+      await recorded('invoice.canceled', 'invoice', other, {
+        clientId: clients.c1,
+        fromStatus: 'OPEN',
+        totalCents: 5_000,
+      });
+      expect(await engine.scanRule(firms.a, canceled.id)).toMatchObject({ started: 1 });
+      expect((await runs(`?ruleId=${canceled.id}`)).items[0]).toMatchObject({
+        recordKind: 'invoice',
+        recordId: other,
+      });
+    } finally {
+      for (const r of [partial, full, canceled]) await pause(r.id);
+    }
+  });
+
+  it('R18: a bulk Reassign and a bulk Complete write a row per task, so each task runs once', async () => {
+    const assigned = await onEvent('TASKS', 'task.assigned');
+    const completed = await onEvent('TASKS', 'task.completed');
+    for (const r of [assigned, completed]) ok(await activate(r.id));
+    try {
+      const made: string[] = [];
+      for (const n of [1, 2])
+        made.push(
+          (
+            await inFirm('a', (tx) =>
+              tx.task.create({
+                data: {
+                  businessId: firms.a,
+                  clientId: clients.c1,
+                  title: `R18 task ${n} ${run} (fake)`,
+                },
+                select: { id: true },
+              }),
+            )
+          ).id,
+        );
+      const reassigned = ok(
+        await firm('/tasks/bulk', { action: 'REASSIGN', ids: made, assignedUserId: adminA.id }),
+      ) as { updated: number };
+      expect(reassigned.updated).toBe(2);
+      expect(await engine.scanRule(firms.a, assigned.id)).toMatchObject({ started: 2 });
+      expect(await engine.scanRule(firms.a, completed.id)).toMatchObject({ started: 0 });
+      const done = ok(await firm('/tasks/bulk', { action: 'COMPLETE', ids: made })) as {
+        updated: number;
+      };
+      expect(done.updated).toBe(2);
+      expect(await engine.scanRule(firms.a, completed.id)).toMatchObject({ started: 2 });
+      // Completing is not a new assignment.
+      expect(await engine.scanRule(firms.a, assigned.id)).toMatchObject({ started: 0 });
+      const page = await runs(`?ruleId=${completed.id}`);
+      expect(page.items.map((r) => r.recordId).sort()).toEqual([...made].sort());
+    } finally {
+      for (const r of [assigned, completed]) await pause(r.id);
+    }
+  });
+
+  it('R14, R15, R18: the new triggers are listed under their module, and the old ones stay', async () => {
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    const moduleOf = (code: string) => catalog.events.find((e) => e.code === code)?.module;
+    for (const code of [
+      'appointment.booked',
+      'appointment.rescheduled',
+      'appointment.canceled',
+      'appointment.no_show',
+      'appointment.upcoming',
+    ])
+      expect(moduleOf(code)).toBe('APPOINTMENTS');
+    for (const code of [
+      'invoice.partially_paid',
+      'invoice.paid_in_full',
+      'invoice.canceled',
+      'invoice.overdue',
+    ])
+      expect(moduleOf(code)).toBe('INVOICES_PAYMENTS');
+    for (const code of ['task.assigned', 'task.completed', 'task.overdue'])
+      expect(moduleOf(code)).toBe('TASKS');
   });
 });

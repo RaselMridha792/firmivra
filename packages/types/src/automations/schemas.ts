@@ -258,6 +258,13 @@ export const AutomationCondition = z.strictObject({
 });
 export type AutomationCondition = z.input<typeof AutomationCondition>;
 
+/** Automations Review 3 R21: how a delay was entered. */
+export const AutomationDelayUnit = z.enum(['MINUTES', 'HOURS', 'DAYS', 'BUSINESS_DAYS']);
+export type AutomationDelayUnit = z.infer<typeof AutomationDelayUnit>;
+/** R21: where a delay counts from. */
+export const AutomationDelayFrom = z.enum(['TRIGGER', 'PREVIOUS_ACTION']);
+export type AutomationDelayFrom = z.infer<typeof AutomationDelayFrom>;
+
 /**
  * Step 3: an action. `id` is its key inside the version (an idempotency key is built from the
  * rule, the record, the occurrence and this id). `delayMinutes` waits before it runs (a Delay / Wait
@@ -270,6 +277,14 @@ export const AutomationAction = z.strictObject({
   type: AutomationActionType,
   config: z.record(z.string().max(60), ConfigValue).optional().default({}),
   delayMinutes: z.number().int().min(0).max(525_600).optional().default(0),
+  /**
+   * Automations Review 3 R20, R21: the unit the delay was entered in. BUSINESS_DAYS counts the
+   * firm's open days (its zone, its hours, its closed days); `delayMinutes` is then the days times
+   * 1,440. Left out: the delay is plain time.
+   */
+  delayUnit: AutomationDelayUnit.optional(),
+  /** R21: whether the delay counts from the trigger (default) or from when the previous action finished. */
+  delayFrom: AutomationDelayFrom.optional(),
   dependsOn: z
     .string()
     .regex(/^[a-z][a-z0-9_-]{0,39}$/)
@@ -364,6 +379,9 @@ export const AutomationDefinitionView = z.object({
       type: AutomationActionType,
       config: z.record(z.string(), ConfigValue),
       delayMinutes: z.number().int(),
+      /** R20, R21: absent on a rule saved before (plain time, from the trigger). */
+      delayUnit: AutomationDelayUnit.optional(),
+      delayFrom: AutomationDelayFrom.optional(),
       dependsOn: z.string().nullable(),
       /** AU-F26 Conditional branch: the action's own conditions (absent: it always runs). */
       onlyIf: z
@@ -437,6 +455,30 @@ export const AutomationOverview = z.object({
     failedRuns24h: z.number().int(),
     rulesNeedingAttention: z.number().int(),
     pendingRuns: z.number().int(),
+    /**
+     * Automations Review 3 R23: the system itself, apart from single runs. BEHIND (actions due
+     * over 15 minutes ago still waiting: the scheduler stopped or fell behind) and PAUSED (the
+     * firm's emergency pause) are urgent. Each says what is affected and what to do next.
+     */
+    system: z.object({
+      status: z.enum(['OK', 'PAUSED', 'BEHIND']),
+      affected: z.string().nullable(),
+      nextStep: z.string().nullable(),
+      since: DateTime.nullable(),
+    }),
+    /** R23: the latest failed or partial runs in 24 hours, each opening its own log. */
+    failures: z
+      .array(
+        z.object({
+          runId: z.uuid(),
+          ruleName: z.string(),
+          status: z.enum(['FAILED', 'PARTIAL_SUCCESS']),
+          affected: z.string(),
+          nextStep: z.string(),
+          at: DateTime,
+        }),
+      )
+      .max(5),
   }),
   recent: z.array(AutomationRunRow).max(10),
   canCreate: z.boolean(),
@@ -445,6 +487,41 @@ export const AutomationOverview = z.object({
   canManageTasks: z.boolean(),
 });
 export type AutomationOverview = z.infer<typeof AutomationOverview>;
+
+/**
+ * GET /business/automations/rules/{id}/explain (Automations Review 3 R28): why the rule did or
+ * didn't act for one client or one record, as the engine decides it. One of the two, or neither
+ * for the rule's own state (active, paused, the firm's pause) only.
+ */
+export const AutomationExplainQuery = z
+  .strictObject({ clientId: z.uuid().optional(), recordId: z.uuid().optional() })
+  .refine((q) => !(q.clientId && q.recordId), 'Choose a client or a record, not both');
+export type AutomationExplainQuery = z.input<typeof AutomationExplainQuery>;
+
+export const AutomationExplanation = z.object({
+  outcome: z.enum([
+    'RAN',
+    'ACTION_FAILED',
+    'SKIPPED',
+    'IN_PROGRESS',
+    'RULE_NOT_ACTIVE',
+    'FIRM_PAUSED',
+    'WAITING_FOR_EVENT',
+    'CONDITIONS_NOT_MET',
+    'DUE_NEXT_CHECK',
+  ]),
+  /** One plain sentence for the person. */
+  message: z.string(),
+  /** The conditions that did not hold, in words (CONDITIONS_NOT_MET). */
+  failedConditions: z.array(z.string()),
+  /** The run to open in the log (RAN, ACTION_FAILED, SKIPPED, IN_PROGRESS). */
+  runId: z.uuid().nullable(),
+  /** The event the rule waits for, in words. */
+  trigger: z.string(),
+  /** Changes before this never start the rule: its live version began then. */
+  since: DateTime.nullable(),
+});
+export type AutomationExplanation = z.infer<typeof AutomationExplanation>;
 
 // ---------- Rules ----------
 

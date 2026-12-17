@@ -1,4 +1,4 @@
-import { zonedDate } from '../appointments/calendar.js';
+import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 import type { TxClient } from '@firmivra/db';
 import { liveClient } from '../tasks/task-common.js';
 import { AUDIT_EVENTS, clientTypes, loadAuditEvent, providerName } from './audit-events.js';
@@ -49,14 +49,36 @@ const DAY = 86_400_000;
 const LIMIT = 2_000;
 
 /** Has the timing's moment come for a record whose reference date is `at`? */
-export function timingHolds(t: Timing, at: Date | null, now: Date): boolean {
+export function timingHolds(t: Timing, at: Date | null, now: Date, timezone?: string): boolean {
   if (t.timing === 'IMMEDIATE') return true;
   if (t.timing === 'SCHEDULED' || at === null || t.offsetValue === null || t.offsetUnit === null)
     return false;
-  const offset = t.offsetValue * UNIT_MS[t.offsetUnit];
+  const moment = dueMoment(t, at, timezone)!;
   return t.timing === 'BEFORE'
-    ? now.getTime() >= at.getTime() - offset && now.getTime() <= at.getTime() + DAY
-    : now.getTime() >= at.getTime() + offset;
+    ? now.getTime() >= moment && now.getTime() <= at.getTime() + DAY
+    : now.getTime() >= moment;
+}
+
+/**
+ * When a record's timing comes due: the event itself (Immediate), or its date moved by the offset.
+ * Automations Review 3 R32: in the firm's zone a day offset is calendar days at the same wall time
+ * ("1 day before" a 09:00 appointment is 09:00 the day before, even across a clock change).
+ */
+export function dueMoment(t: Timing, at: Date | null, timezone?: string): number | null {
+  if (at === null) return null;
+  if (t.timing === 'IMMEDIATE') return at.getTime();
+  if (t.timing === 'SCHEDULED' || t.offsetValue === null || t.offsetUnit === null) return null;
+  const sign = t.timing === 'BEFORE' ? -1 : 1;
+  return t.offsetUnit === 'DAY' && timezone
+    ? shiftDays(at, sign * t.offsetValue, timezone)
+    : at.getTime() + sign * t.offsetValue * UNIT_MS[t.offsetUnit];
+}
+
+/** The instant `days` calendar days from `at` in `timezone`, at the same wall-clock time. */
+export function shiftDays(at: Date, days: number, timezone: string): number {
+  const date = zonedDate(timezone, at.getTime());
+  const wallMinutes = (wallTime(timezone, at.getTime()) - Date.parse(`${date}T00:00:00Z`)) / 60_000;
+  return zonedInstant(timezone, addDays(date, days), wallMinutes);
 }
 
 const dayOf = (d: Date) => d.toISOString().slice(0, 10);
@@ -534,7 +556,7 @@ export async function loadCandidates(
   return withClientContext(
     tx,
     scope,
-    rows.filter((c) => timingHolds(timing, c.at, scope.now)),
+    rows.filter((c) => timingHolds(timing, c.at, scope.now, scope.timezone)),
   );
 }
 

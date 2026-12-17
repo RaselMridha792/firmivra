@@ -95,6 +95,12 @@ export function structureProblems(def: Def): Detail[] {
     (a.onlyIf ?? []).forEach((c, j) => checkCondition(c, `${at}.onlyIf.${j}`));
     if (a.dependsOn != null && !def.actions.slice(0, i).some((x) => x.id === a.dependsOn))
       add(`${at}.dependsOn`, 'Depend on an earlier action of this rule');
+    // Automations Review 3 R20, R21: business days are whole days; the first action has no
+    // previous one to count from.
+    if (a.delayUnit === 'BUSINESS_DAYS' && a.delayMinutes % 1_440 !== 0)
+      add(`${at}.delayMinutes`, 'Enter a whole number of business days');
+    if (a.delayFrom === 'PREVIOUS_ACTION' && i === 0)
+      add(`${at}.delayFrom`, 'The first action can only count from the trigger');
     const info = actionOf(a.type);
     if (!info) return add(`${at}.type`, 'This action is not in the catalog');
     // AU-F18 to F20: an event about the firm itself has no client to act for.
@@ -338,14 +344,29 @@ export const actionsSummary = (actions: { type: string }[]) =>
 export function actionSummary(a: {
   type: string;
   delayMinutes: number;
+  delayUnit?: string;
+  delayFrom?: string;
   config: Record<string, unknown>;
 }) {
   const label = actionOf(a.type)?.label ?? a.type;
-  const delay =
-    a.delayMinutes > 0
-      ? `after ${a.delayMinutes >= 1_440 && a.delayMinutes % 1_440 === 0 ? `${a.delayMinutes / 1_440} day(s)` : `${a.delayMinutes} minute(s)`}`
-      : 'right away';
-  return `${label}, ${delay}`;
+  return `${label}, ${delayWords(a)}`;
+}
+
+/** Automations Review 3 R20, R21: a delay in words ("2 business days after the previous action"). */
+export function delayWords(a: { delayMinutes: number; delayUnit?: string; delayFrom?: string }) {
+  const from = a.delayFrom === 'PREVIOUS_ACTION' ? 'the previous action' : 'the trigger';
+  const n = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
+  if (a.delayUnit === 'BUSINESS_DAYS')
+    return `${n(Math.round(a.delayMinutes / 1_440), 'business day')} after ${from}`;
+  if (a.delayMinutes <= 0)
+    return a.delayFrom === 'PREVIOUS_ACTION' ? 'when the previous action finishes' : 'right away';
+  const amount =
+    a.delayMinutes % 1_440 === 0
+      ? n(a.delayMinutes / 1_440, 'day')
+      : a.delayMinutes % 60 === 0
+        ? n(a.delayMinutes / 60, 'hour')
+        : n(a.delayMinutes, 'minute');
+  return `${amount} after ${from}`;
 }
 
 // ---------- A definition as stored and as shown ----------
@@ -388,6 +409,9 @@ export function stored(def: Def, defaults: Defaults) {
       type: a.type,
       config: a.config,
       delayMinutes: a.delayMinutes,
+      // Automations Review 3 R20, R21: kept only when they differ from plain time from the trigger.
+      ...(a.delayUnit && a.delayUnit !== 'MINUTES' ? { delayUnit: a.delayUnit } : {}),
+      ...(a.delayFrom === 'PREVIOUS_ACTION' ? { delayFrom: a.delayFrom } : {}),
       dependsOn: a.dependsOn ?? null,
       // AU-F26 Conditional branch: kept with the action (and its version).
       ...(a.onlyIf?.length
@@ -454,6 +478,8 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
         type: string;
         config?: Record<string, never>;
         delayMinutes?: number;
+        delayUnit?: string;
+        delayFrom?: string;
         dependsOn?: string | null;
         onlyIf?: { field: string; operator: AutomationOperator; value?: unknown }[];
       };
@@ -463,6 +489,10 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
         type,
         config: currentConfig(type, x.config ?? {}),
         delayMinutes: x.delayMinutes ?? 0,
+        ...(x.delayUnit === 'HOURS' || x.delayUnit === 'DAYS' || x.delayUnit === 'BUSINESS_DAYS'
+          ? { delayUnit: x.delayUnit }
+          : {}),
+        ...(x.delayFrom === 'PREVIOUS_ACTION' ? { delayFrom: x.delayFrom } : {}),
         dependsOn: x.dependsOn ?? null,
         ...(Array.isArray(x.onlyIf) && x.onlyIf.length
           ? {
@@ -614,6 +644,8 @@ export function produces(actions: { type: string; config: Record<string, unknown
     if (a.type === 'CREATE_TASK') {
       const days = a.config.dueInDays;
       if (typeof days !== 'number' || days <= 1) out.add('task.overdue');
+      // Automations Review 3 R18: a task made with an assignee is an assignment.
+      out.add('task.assigned');
     }
     // A tag added or removed is a tag change; a new assignee is an assignment change.
     if (a.type === 'ADD_CLIENT_TAGS' || a.type === 'REMOVE_CLIENT_TAGS')

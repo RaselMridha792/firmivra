@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import { zonedDate, zonedInstant } from '../appointments/calendar.js';
+import { wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
+import { type BusinessCalendar, businessDaysLater, hoursOf } from './business-days.js';
 import { AuditService } from '../audit/audit.service.js';
 import { recordTemplateUse } from '../templates/template-use.js';
 import { legacyFirmRole, requestContext, type TenantContext } from '../common/request-context.js';
@@ -35,13 +36,16 @@ import {
 import { mayAct } from './automations.common.js';
 import { AutomationsReadService } from './automations-read.service.js';
 import { fill, matches, viewOf } from './logic.js';
-import { type Candidate, loadCandidates, loadRecordContext } from './matching.js';
+import { type Candidate, dueMoment, loadCandidates, loadRecordContext } from './matching.js';
 
 type Action = {
   id: string;
   type: string;
   config: Record<string, unknown>;
   delayMinutes: number;
+  /** Automations Review 3 R20, R21 (absent: plain time from the trigger). */
+  delayUnit?: string;
+  delayFrom?: string;
   dependsOn: string | null;
   onlyIf?: { field: string; operator: AutomationOperator; value?: unknown }[];
 };
@@ -50,10 +54,29 @@ type Outcome =
   | { ok: false; code: string; retryable: boolean; detail: string };
 
 const DAY = 86_400_000;
+/** Automations Review 3 R15: events about money still owed on an invoice. */
+const UNPAID_INVOICE_EVENTS = new Set(['invoice.overdue', 'invoice.partially_paid']);
 const short = (s: string) => s.slice(0, 280);
 const addDays = (d: string, n: number) =>
   new Date(Date.parse(`${d}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
 
+/** Automations Review 3 R11: due longer ago than three 5-minute scans is a missed run. */
+const MISSED_AFTER_MS = 15 * 60_000;
+/** Automations Review 3 R12: the actions that set one client field, and that field in words. */
+const FIELD_ACTIONS = {
+  UPDATE_CLIENT_STATUS: 'status',
+  ASSIGN_CLIENT: 'assigned staff',
+  UPDATE_CLIENT_PRIORITY: 'priority',
+} as const;
+const RANK: Record<string, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
+/** Higher priority first, then the older rule, then by id: the same order from every rule's scan. */
+const byPrecedence = (
+  a: { id: string; priority: string; createdAt: Date },
+  b: { id: string; priority: string; createdAt: Date },
+) =>
+  (RANK[b.priority] ?? 0) - (RANK[a.priority] ?? 0) ||
+  a.createdAt.getTime() - b.createdAt.getTime() ||
+  a.id.localeCompare(b.id);
 const minutes = (hhmm: string) => {
   const [h, m] = hhmm.split(':').map(Number) as [number, number];
   return h * 60 + m;
@@ -67,7 +90,11 @@ export function quietUntil(
 ): Date | null {
   if (!quiet) return null;
   const date = zonedDate(timezone, now.getTime());
-  const local = Math.round((now.getTime() - zonedInstant(timezone, date, 0)) / 60_000);
+  // Automations Review 3 R32: the wall clock's minutes, not real minutes since midnight, which on
+  // a clock-change day are an hour off (06:30 EST on Nov 1 is 390, never 450).
+  const local = Math.floor(
+    (wallTime(timezone, now.getTime()) - Date.parse(`${date}T00:00:00Z`)) / 60_000,
+  );
   const s = minutes(quiet.start);
   const e = minutes(quiet.end);
   const inside = s < e ? local >= s && local < e : local >= s || local < e;
@@ -185,7 +212,7 @@ export class AutomationEngine {
   }
 
   private async doScanRule(businessId: string, ruleId: string, now: Date) {
-    const result = { started: 0, duplicates: 0, stopped: false };
+    const result = { started: 0, duplicates: 0, stopped: false, skipped: 0 };
     const created = await this.inFirm(businessId, async (tx) => {
       const ctx = await this.system(tx, businessId);
       if (ctx.settings.pausedAt) return [];
@@ -262,6 +289,22 @@ export class AutomationEngine {
             ).map((r) => r.recordId),
           )
         : new Set<string | null>();
+      // Automations Review 3 R11: what to do with an occurrence that came due while the scheduler
+      // wasn't running (the rule's own choice, else the firm's).
+      const missed = {
+        policy: view.settings.missedRunPolicy ?? ctx.settings.missedRunPolicy,
+        days: view.settings.missedRunWindowDays ?? ctx.settings.missedRunWindowDays,
+      };
+      const timing = { timing: v.timing, offsetValue: v.offsetValue, offsetUnit: v.offsetUnit };
+      // Automations Review 3 R12: other live rules on the same event and timing that set the same
+      // client field to something else (Conflicting rules, in Automation Settings).
+      const rivals = await this.rivalsOf(tx, businessId, rule.id, v, view.actions);
+      const when = (at: number) =>
+        new Intl.DateTimeFormat('en-US', {
+          timeZone: ctx.timezone,
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }).format(new Date(at));
       const ids: string[] = [];
       for (const c of fresh) {
         if (recent.has(c.recordId)) {
@@ -270,6 +313,65 @@ export class AutomationEngine {
           // occurrence (its key keeps it to one), saying why.
           await this.skippedRun(tx, businessId, rule.id, v, c, now, window);
           continue;
+        }
+        const due = dueMoment(timing, c.at, ctx.timezone);
+        // Missed: it came due while this version was live, and more than three scans ago.
+        if (
+          missed.policy !== 'RUN_ONCE' &&
+          due !== null &&
+          due >= v.createdAt.getTime() &&
+          due < now.getTime() - MISSED_AFTER_MS &&
+          (missed.policy === 'SKIP' || due < now.getTime() - missed.days * DAY)
+        ) {
+          result.skipped += 1;
+          await this.skipWith(
+            tx,
+            businessId,
+            rule.id,
+            v,
+            c,
+            now,
+            'MISSED_RUN',
+            missed.policy === 'SKIP'
+              ? `This came due on ${when(due)} while automations were not running, and Missed runs is set to Skip.`
+              : `This came due on ${when(due)}, more than ${missed.days} day${missed.days === 1 ? '' : 's'} before automations ran again, outside the Missed runs replay window.`,
+          );
+          continue;
+        }
+        const clash = rivals.filter((r) =>
+          matches(
+            c.fields,
+            r.matchMode,
+            r.conditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
+            ctx.today,
+          ),
+        );
+        if (clash.length > 0) {
+          const self = {
+            id: rule.id,
+            name: rule.name,
+            priority: rule.priority,
+            createdAt: rule.createdAt,
+          };
+          const first = [self, ...clash].sort(byPrecedence)[0]!;
+          const skipBoth = ctx.settings.conflictPolicy === 'SKIP_BOTH';
+          if (skipBoth || first.id !== rule.id) {
+            result.skipped += 1;
+            const other = clash.find((r) => r.id === first.id) ?? clash[0]!;
+            await this.skipWith(
+              tx,
+              businessId,
+              rule.id,
+              v,
+              c,
+              now,
+              'RULE_CONFLICT',
+              skipBoth
+                ? `The rule “${other.name}” also changes this client’s ${other.field} for this event, so neither acted (Conflicting rules: Skip both).`
+                : `The rule “${other.name}” also changes this client’s ${other.field} for this event and goes first (higher priority, or older at the same priority).`,
+            );
+            continue;
+          }
         }
         ids.push(
           await this.createRun(
@@ -298,6 +400,98 @@ export class AutomationEngine {
     });
     for (const runId of created) await this.advance(businessId, runId, now);
     return result;
+  }
+
+  /**
+   * Automations Review 3 R12: the other live rules on this event and timing whose actions set one
+   * of the client fields this rule sets, to a different value.
+   */
+  private async rivalsOf(
+    tx: TxClient,
+    businessId: string,
+    ruleId: string,
+    v: {
+      triggerEvent: string;
+      timing: string;
+      offsetValue: number | null;
+      offsetUnit: string | null;
+    },
+    actions: Action[],
+  ) {
+    const mine = actions.filter((a) => a.type in FIELD_ACTIONS);
+    if (mine.length === 0) return [];
+    const others = await tx.automationRule.findMany({
+      where: {
+        businessId,
+        id: { not: ruleId },
+        status: 'ACTIVE',
+        archivedAt: null,
+        currentVersion: { is: { triggerEvent: v.triggerEvent } },
+      },
+      include: { currentVersion: true },
+    });
+    return others.flatMap((o) => {
+      const ov = o.currentVersion;
+      if (
+        !ov ||
+        ov.timing !== v.timing ||
+        ov.offsetValue !== v.offsetValue ||
+        ov.offsetUnit !== v.offsetUnit
+      )
+        return [];
+      const view = viewOf(ov);
+      const hit = view.actions.find((a) =>
+        mine.some(
+          (m) => m.type === a.type && JSON.stringify(m.config) !== JSON.stringify(a.config),
+        ),
+      );
+      if (!hit) return [];
+      return [
+        {
+          id: o.id,
+          name: o.name,
+          priority: o.priority,
+          createdAt: o.createdAt,
+          field: FIELD_ACTIONS[hit.type as keyof typeof FIELD_ACTIONS],
+          matchMode: ov.matchMode,
+          conditions: view.conditions,
+        },
+      ];
+    });
+  }
+
+  /** Automations Review 3 R11, R12: a Skipped run for this occurrence, saying why. */
+  private async skipWith(
+    tx: TxClient,
+    businessId: string,
+    ruleId: string,
+    v: {
+      id: string;
+      triggerModule: Prisma.AutomationRunUncheckedCreateInput['sourceModule'];
+      triggerEvent: string;
+    },
+    c: Candidate,
+    now: Date,
+    code: 'MISSED_RUN' | 'RULE_CONFLICT',
+    message: string,
+  ): Promise<void> {
+    await tx.automationRun.create({
+      data: {
+        businessId,
+        ruleId,
+        ruleVersionId: v.id,
+        sourceModule: v.triggerModule,
+        sourceEventKey: `${v.triggerEvent}:${c.recordId}:${c.occurrence}`,
+        clientId: c.clientId,
+        recordKind: c.recordKind,
+        recordId: c.recordId,
+        correlationId: randomUUID(),
+        status: 'SKIPPED',
+        finishedAt: now,
+        errorCode: code,
+        message,
+      },
+    });
   }
 
   /** R01: a run that did not act because the record had one inside the duplicate window. */
@@ -370,7 +564,13 @@ export class AutomationEngine {
             .update(`${ruleId}|${c.recordId}|${c.occurrence}|${a.id}`)
             .digest('hex'),
           scheduledFor:
-            a.delayMinutes > 0 ? new Date(now.getTime() + a.delayMinutes * 60_000) : null,
+            // R20, R21: a delay in business days, or one from the previous action, is worked
+            // out when its turn comes (advance); plain time from the trigger is set now.
+            a.delayUnit === 'BUSINESS_DAYS' || a.delayFrom === 'PREVIOUS_ACTION'
+              ? null
+              : a.delayMinutes > 0
+                ? new Date(now.getTime() + a.delayMinutes * 60_000)
+                : null,
         },
       });
     }
@@ -404,11 +604,41 @@ export class AutomationEngine {
     if (!plan) return;
     const { run } = plan;
     const state = new Map(run.executions.map((e) => [e.actionKey, e.status as string]));
+    // R21: when each action finished, for a delay that counts from the previous action.
+    const doneAt = new Map(run.executions.map((e) => [e.position, e.finishedAt]));
+    let calendar: BusinessCalendar | null = null;
     for (const e of run.executions) {
       if (e.status !== 'PENDING') continue;
       const action = plan.actions.find((a) => a.id === e.actionKey);
       if (!action) continue;
       if (e.scheduledFor && e.scheduledFor > now) continue;
+      // Automations Review 3 R20, R21: its moment, once (a set time is never worked out again).
+      if (
+        !e.scheduledFor &&
+        (action.delayUnit === 'BUSINESS_DAYS' || action.delayFrom === 'PREVIOUS_ACTION')
+      ) {
+        let base: Date = run.createdAt;
+        if (action.delayFrom === 'PREVIOUS_ACTION' && e.position > 0) {
+          const previous = doneAt.get(e.position - 1);
+          // The previous action hasn't finished: wait for it.
+          if (!previous) continue;
+          base = previous;
+        }
+        if (action.delayUnit === 'BUSINESS_DAYS') calendar ??= await this.calendarOf(businessId);
+        const due =
+          action.delayUnit === 'BUSINESS_DAYS'
+            ? businessDaysLater(base, Math.round(action.delayMinutes / 1_440), calendar!)
+            : new Date(base.getTime() + action.delayMinutes * 60_000);
+        if (due > now) {
+          await this.inFirm(businessId, (tx) =>
+            tx.automationActionExecution.update({
+              where: { id: e.id },
+              data: { scheduledFor: due },
+            }),
+          );
+          continue;
+        }
+      }
       if (action.dependsOn) {
         const dep = state.get(action.dependsOn);
         if (dep === 'PENDING' || dep === 'RUNNING') continue;
@@ -425,6 +655,7 @@ export class AutomationEngine {
             'SKIPPED',
           );
           state.set(e.actionKey, 'SKIPPED');
+          doneAt.set(e.position, new Date());
           continue;
         }
       }
@@ -445,6 +676,57 @@ export class AutomationEngine {
           'SKIPPED',
         );
         state.set(e.actionKey, 'SKIPPED');
+        doneAt.set(e.position, new Date());
+        continue;
+      }
+      // Automations Review 3 R15: a message about an unpaid invoice stops once it is paid in full
+      // or canceled (a delayed reminder never chases money that is no longer owed).
+      if (
+        actionOf(action.type)?.contactsClient &&
+        run.recordId &&
+        UNPAID_INVOICE_EVENTS.has(run.sourceEventKey.split(':')[0] ?? '') &&
+        !(await this.invoiceStillOwed(businessId, run.recordId))
+      ) {
+        await this.finish(
+          businessId,
+          e.id,
+          {
+            ok: false,
+            code: 'INVOICE_SETTLED',
+            retryable: false,
+            detail: 'The invoice was paid or canceled, so this reminder stopped',
+          },
+          'SKIPPED',
+        );
+        state.set(e.actionKey, 'SKIPPED');
+        doneAt.set(e.position, new Date());
+        continue;
+      }
+      // Automations Review 3 R14: a reminder for an appointment that was canceled or moved stops
+      // (the new time is a new occurrence, so the scan starts its own run for it).
+      if (
+        actionOf(action.type)?.contactsClient &&
+        run.recordId &&
+        run.sourceEventKey.startsWith('appointment.upcoming:') &&
+        !(await this.appointmentStillAt(
+          businessId,
+          run.recordId,
+          run.sourceEventKey.split(':').slice(2).join(':'),
+        ))
+      ) {
+        await this.finish(
+          businessId,
+          e.id,
+          {
+            ok: false,
+            code: 'APPOINTMENT_CHANGED',
+            retryable: false,
+            detail: 'The appointment was canceled or moved, so this reminder stopped',
+          },
+          'SKIPPED',
+        );
+        state.set(e.actionKey, 'SKIPPED');
+        doneAt.set(e.position, new Date());
         continue;
       }
       if (actionOf(action.type)?.contactsClient) {
@@ -469,8 +751,36 @@ export class AutomationEngine {
       const outcome = await this.execute(businessId, run, action, plan.today);
       await this.finish(businessId, e.id, outcome);
       state.set(e.actionKey, outcome.ok ? 'SUCCESS' : 'FAILED');
+      doneAt.set(e.position, new Date());
     }
     await this.rollup(businessId, runId, now);
+  }
+
+  /**
+   * Automations Review 3 R20: the firm's business days: its zone, its main office's hours (else
+   * Monday to Friday 9:00 to 17:00) and the firm-wide closed time on its calendar.
+   */
+  private calendarOf(businessId: string): Promise<BusinessCalendar> {
+    return this.inFirm(businessId, async (tx) => {
+      const ctx = await this.system(tx, businessId);
+      const office = await tx.firmOffice.findFirst({
+        where: { businessId, archivedAt: null },
+        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true },
+      });
+      const hours = office
+        ? await tx.firmOfficeHours.findMany({
+            where: { businessId, officeId: office.id },
+            select: { weekday: true, opensAt: true, closesAt: true },
+          })
+        : [];
+      const closed = await tx.blockedTime.findMany({
+        where: { businessId, userId: null, endsAt: { gte: new Date() } },
+        select: { startsAt: true, endsAt: true },
+        take: 500,
+      });
+      return { timezone: ctx.timezone, hours: hoursOf(hours), closed };
+    });
   }
 
   private async finish(businessId: string, executionId: string, outcome: Outcome, as?: 'SKIPPED') {
@@ -1515,6 +1825,35 @@ export class AutomationEngine {
    * record is read by its event's own loader (the run's occurrence of it), so the fields are the
    * ones the rule's conditions test.
    */
+  /** Automations Review 3 R14: the appointment is still booked, at the time the run was for. */
+  private async appointmentStillAt(
+    businessId: string,
+    appointmentId: string,
+    startsAt: string,
+  ): Promise<boolean> {
+    const row = await this.inFirm(businessId, (tx) =>
+      tx.appointment.findFirst({
+        where: { businessId, id: appointmentId },
+        select: { status: true, startsAt: true },
+      }),
+    );
+    return !!row && row.status === 'SCHEDULED' && row.startsAt.toISOString() === startsAt;
+  }
+
+  /** Automations Review 3 R15: the invoice is still open with something owed on it. */
+  private async invoiceStillOwed(businessId: string, invoiceId: string): Promise<boolean> {
+    return this.inFirm(businessId, async (tx) => {
+      const invoice = await tx.invoice.findFirst({
+        where: { businessId, id: invoiceId },
+        select: { status: true, totalCents: true },
+      });
+      if (!invoice || invoice.status !== 'OPEN') return false;
+      const [row] = await tx.$queryRaw<{ paid: string }[]>`
+        SELECT app_invoice_paid_cents(${invoiceId}::uuid)::text AS paid`;
+      return Number(row?.paid ?? 0) < invoice.totalCents;
+    });
+  }
+
   private async stillHolds(
     businessId: string,
     run: { sourceEventKey: string; recordId: string | null },
