@@ -184,30 +184,28 @@ test('R02: a task made on an older tax return opens that exact return, from the 
   await expect(upcoming.getByRole('link', { name: title })).toBeVisible({ timeout: 60_000 });
 });
 
-test('R03 (DB): Convert carries the tax plan into the series, and the series page shows it', async ({
+test('R03 (DB): Convert carries the custom note into the series, and the series page shows it', async ({
   page,
 }) => {
   const title = 'Planning follow-up (sample)';
+  const note = 'Quarterly estimate letter (sample)';
   await openCreate(page, title);
-  const related = page.getByLabel('Related to');
-  const plan = related.locator('optgroup[label="Tax plan"] option').first();
-  await expect(plan).toBeAttached();
-  const planName = (await plan.innerText()).replace(/ \(\d{4}\)$/, '');
-  await related.selectOption((await plan.getAttribute('value'))!);
+  await page.getByLabel('Related to').selectOption('custom');
+  await page.locator('#tf-related-note').fill(note);
+  await page.getByTestId('related-note-save').click();
+  await expect(page.getByTestId('related-note-text')).toHaveText(`Custom: ${note}`);
   await page.getByTestId('task-save').click();
   await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}$/, { timeout: 60_000 });
 
   await actions(page).getByRole('button', { name: 'Convert to Recurring' }).click();
   const dialog = page.getByRole('dialog', { name: 'Convert to Recurring' });
-  // The plan is no longer under "Not carried over": every new task starts with it.
-  await expect(dialog.getByTestId('convert-carry-over')).toContainText(
-    `Related ToTax plan: ${planName}`,
-  );
+  // The note (and a tax plan, the same way) is no longer under "Not carried over".
+  await expect(dialog.getByTestId('convert-carry-over')).toContainText(`Related ToCustom: ${note}`);
   await expect(dialog.getByTestId('convert-not-carried')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Convert' }).click();
 
   await expect(page).toHaveURL(/\/tasks\/recurring\/[0-9a-f-]{36}$/, { timeout: 60_000 });
-  await expect(page.getByTestId('series-settings')).toContainText(`Tax plan: ${planName}`);
+  await expect(page.getByTestId('series-settings')).toContainText(`Custom: ${note}`);
 });
 
 test('R03, R04: Convert shows what carries over and what cannot; Completed lists the finished task', async ({
