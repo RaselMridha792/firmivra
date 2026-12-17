@@ -123,6 +123,13 @@ export const mockDelay = (ms = 250) => new Promise<void>((resolve) => setTimeout
 export const MOCK_FAIL_KEY = 'fv-mock-fail';
 
 /**
+ * sessionStorage key a mock spec sets (to '', with `page.addInitScript`) to see the calls made
+ * through `failable`: each adds its "module.method", comma-separated, so a spec can check that a
+ * screen never made one (Audit Log Review 3: a reload of a client filter opens no client).
+ */
+export const MOCK_CALLS_KEY = 'fv-mock-calls';
+
+/**
  * Mock mode, for fault-injection specs (Dashboard Review 2 V6): the module's mock client, whose
  * calls named in sessionStorage `fv-mock-fail` ("dashboard.summary,messages.inbox") answer 500
  * like a failing API, so a spec can show each widget's error state and Try again. A name ending
@@ -145,6 +152,11 @@ export function failable<T extends object>(module: string, client: T): T {
         let failing: string[] = [];
         try {
           failing = (window.sessionStorage.getItem(MOCK_FAIL_KEY) ?? '').split(',');
+          const calls = window.sessionStorage.getItem(MOCK_CALLS_KEY);
+          if (calls !== null) {
+            const call = `${module}.${prop}`;
+            window.sessionStorage.setItem(MOCK_CALLS_KEY, calls ? `${calls},${call}` : call);
+          }
         } catch {
           // No storage (server render, a private window): nothing fails.
         }

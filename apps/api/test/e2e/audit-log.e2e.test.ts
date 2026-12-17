@@ -379,11 +379,13 @@ describe('what a row shows', () => {
     expect(items.length).toBeGreaterThan(0);
     for (const item of items) {
       expect(Object.keys(item).sort()).toEqual(
-        ['action', 'actor', 'at', 'entity', 'id', 'ip', 'metadata', 'requestId'].sort(),
+        // Audit Log Review 3: the outcome (AL-R05) and whether the record links (AL-R02).
+        ['action', 'actor', 'at', 'entity', 'id', 'ip', 'metadata', 'outcome', 'requestId'].sort(),
       );
       expect(Object.keys(item['entity'] as object).sort()).toEqual([
         'deleted',
         'id',
+        'linked',
         'name',
         'type',
       ]);
@@ -423,12 +425,14 @@ describe('what a row shows', () => {
       id: mine,
       name: 'Fake Renamed Client',
       deleted: false,
+      linked: true,
     });
     expect(named(gone)).toEqual({
       type: 'client',
       id: gone,
       name: 'Deleted client',
       deleted: true,
+      linked: false,
     });
     // Firm B's client is not firm A's: firm A's log never reads its name.
     expect(named(theirs)).toEqual({
@@ -436,6 +440,7 @@ describe('what a row shows', () => {
       id: theirs,
       name: 'Deleted client',
       deleted: true,
+      linked: false,
     });
     expect(JSON.stringify(rows)).not.toContain('Fake Firm B Client');
     // A type the log does not name keeps its id only.
@@ -735,12 +740,12 @@ describe('the export (Octavia: read-only, authorized export)', () => {
     expect(res.headers['content-type']).toContain('text/csv');
     const lines = csvLines(res.text);
     expect(lines[0]).toBe(
-      'Time (UTC),Time (America/Chicago),Actor,Actor type,Action,Record type,Record id,Record,IP,Request id,Details',
+      'Entry id,Time (UTC),Time (America/Chicago),Actor,Actor type,Action,Outcome,Record type,Record id,Record,IP,Request id,Details',
     );
     const listed = await all('?action=rtest.');
     expect(lines).toHaveLength(listed.length + 1);
     // R01c: each row's time in UTC and in the firm's zone, the zone named (5 or 6 hours behind).
-    const [utc, central] = (lines.find((l) => l.includes('req-a-1')) ?? '').split(',');
+    const [, utc, central] = (lines.find((l) => l.includes('req-a-1')) ?? '').split(',');
     expect(central).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} C[SD]T$/);
     const behind =
       (Date.parse(utc!) - Date.parse(`${central!.slice(0, 10)}T${central!.slice(11, 19)}Z`)) / HOUR;

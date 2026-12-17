@@ -501,12 +501,12 @@ test('Logs: search by record, dates before and after, the rule, and links to the
   await page.goto(`${base}/${SECOND}`);
   await page.getByTestId('deadline-audit').click();
   await expect(page).toHaveURL(/\/audit-log\?entityType=compliance_deadline/);
-  await expect(page.getByLabel('Record type')).toHaveValue('compliance_deadline');
-  await expect(page.getByLabel('Record id')).toHaveValue(SECOND);
+  await expect(page.getByLabel('Record type', { exact: true })).toHaveValue('compliance_deadline');
+  await expect(page.getByLabel('Record id', { exact: true })).toHaveValue(SECOND);
   await page.goto(`http://app.localhost:${port}/audit-log?action=compliance.`);
   await expect(page.getByLabel('Action', { exact: true })).toHaveValue('compliance.');
   await page.goto(`http://app.localhost:${port}/audit-log?entityType=Not%20Valid`);
-  await expect(page.getByLabel('Record type')).toHaveValue('');
+  await expect(page.getByLabel('Record type', { exact: true })).toHaveValue('');
 });
 
 test('A rule names federal tax classifications, an LLC by its election, and says so (CD-F14)', async ({

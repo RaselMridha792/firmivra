@@ -15,14 +15,15 @@ test('R01: times and the date filter are the firm’s, with its zone shown', asy
   await page.clock.setFixedTime(NOW);
   await page.goto(app('/audit-log'));
   const rows = page.getByRole('table', { name: 'Audit log' }).locator('tbody tr');
-  await expect(rows).toHaveCount(6);
+  await expect(rows).toHaveCount(9);
   // 05:23Z is 12:23 AM EST on Nov 16 (11:23 AM in the browser's own zone).
   await expect(rows.first().getByRole('cell').first()).toHaveText('Nov 16, 2026, 12:23 AM EST');
   await expect(rows.nth(1).getByRole('cell').first()).toHaveText('Nov 15, 2026, 11:46 PM EST');
-  await expect(page.getByText('Without dates, the log shows')).toContainText('(America/New_York)');
+  await expect(page.getByTestId('audit-interval')).toContainText('America/New_York');
 
-  // A day is the firm's day: Nov 16 holds only the newest entry, Nov 15 the other five.
+  // A day is the firm's day: Nov 16 holds only the newest entry, Nov 15 the other eight.
   const apply = page.getByRole('button', { name: 'Apply filters' });
+  await page.getByRole('button', { name: 'Custom date range' }).click();
   await page.getByLabel('From', { exact: true }).fill('2026-11-16');
   await page.getByLabel('To', { exact: true }).fill('2026-11-16');
   await apply.click();
@@ -30,7 +31,7 @@ test('R01: times and the date filter are the firm’s, with its zone shown', asy
   await page.getByLabel('From', { exact: true }).fill('2026-11-15');
   await page.getByLabel('To', { exact: true }).fill('2026-11-15');
   await apply.click();
-  await expect(rows).toHaveCount(5);
+  await expect(rows).toHaveCount(8);
 });
 
 test('R03c: Details reads each change as old → new, null and empty text apart', async ({
@@ -74,6 +75,7 @@ test('M01b: a record opens on its own page; a gone record has no link', async ({
 
 test('T10a: a To date before the From date has its own message', async ({ page }) => {
   await page.goto(app('/audit-log'));
+  await page.getByRole('button', { name: 'Custom date range' }).click();
   await page.getByLabel('From', { exact: true }).fill('2026-11-15');
   await page.getByLabel('To', { exact: true }).fill('2026-11-14');
   await page.getByRole('button', { name: 'Apply filters' }).click();
@@ -89,7 +91,7 @@ test('R02a: Export saves the file and says how many entries; a failure says why'
   const saved = page.waitForEvent('download');
   await page.getByTestId('audit-export').click();
   expect((await saved).suggestedFilename()).toBe('audit-log.csv');
-  await expect(result).toHaveText('Downloaded 6 entries.');
+  await expect(result).toHaveText('Downloaded 9 entries.');
 
   // The API refusing (here a 500): the reason, never a false success or a raw error body.
   await page.evaluate(() => window.sessionStorage.setItem('fv-mock-fail', 'auditLog.export'));

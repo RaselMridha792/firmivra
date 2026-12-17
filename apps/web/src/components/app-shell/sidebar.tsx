@@ -311,7 +311,9 @@ export function Sidebar({
                   ) : null;
                 // The firm menu as the firm-workspace designs draw it (dashboard, Integrations):
                 // 34 px rows of 14 px regular text, the open page semibold (R1, Oct 20).
-                const row = `flex items-start ${brand ? 'gap-3 px-3.5 py-1.5 text-sm leading-5 font-normal' : 'gap-2.5 px-6 py-2 text-base'}`;
+                // Firmivra's own menu (Super Admin, 18 items) tightens its 40 px rows to 36 px in a
+                // window under 1000 px tall, so a 1920 × 1080 screen's browser shows it whole.
+                const row = `flex items-start ${brand ? 'gap-3 px-3.5 py-1.5 text-sm leading-5 font-normal' : 'gap-2.5 px-6 py-2 text-base [@media(max-height:1000px)]:py-1.5'}`;
                 if (item.children) {
                   const open = !closed.includes(item.label);
                   const id = `nav-group-${item.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;

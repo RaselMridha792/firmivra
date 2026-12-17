@@ -6,13 +6,14 @@ import {
   parseInput,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
-import { firstClientId, type MockFirmRole, mockStaff } from './clients';
+import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { mockOffset } from './tasks';
 
 /**
  * Mock data for `api.auditLog` (R12): a few synthetic entries of the kinds the API writes, one of
- * them by Firmivra Support. Owner and Admin, as in the API: Staff get 403 FORBIDDEN, before any
- * other check.
+ * them by Firmivra Support, and (Audit Log Review 3) a Firm Sign signer before and after
+ * verifying and an applicability rule. Owner and Admin, as in the API: Staff get 403 FORBIDDEN,
+ * before any other check.
  */
 const owner = {
   userId: '00000000-0000-4000-8000-000000000101',
@@ -50,6 +51,7 @@ export function auditFixtures(): readonly AuditEntry[] {
         type: 'appointment',
         id: '0199b6c3-0000-7000-8000-000000000001',
         name: 'Tax Planning with Jamie Sample',
+        linked: true,
       },
       actor: { ...mockStaff, kind: 'STAFF' },
       metadata: {
@@ -71,7 +73,7 @@ export function auditFixtures(): readonly AuditEntry[] {
     }),
     entry(3, {
       action: 'client.created',
-      entity: { type: 'client', id: firstClientId, name: 'Jamie Sample' },
+      entity: { type: 'client', id: firstClientId, name: 'Jamie Sample', linked: true },
       metadata: { from: 'portal_sign_up' },
     }),
     entry(4, {
@@ -103,6 +105,41 @@ export function auditFixtures(): readonly AuditEntry[] {
       metadata: { via: 'support_grant' },
       ip: null,
     }),
+    // AL-R01: a signer once verified, by the name on the request; before that, a visitor.
+    entry(7, {
+      action: 'esign.signer_signed',
+      entity: {
+        type: 'esign_recipient',
+        id: '0199b6e1-0000-7000-8000-0000000000f1',
+        name: 'Jamie Sample (2026 Engagement Letter)',
+      },
+      actor: { userId: null, name: 'Jamie Sample', kind: 'SIGNER' },
+      metadata: { requestId: '0199b6e0-0000-7000-8000-0000000000f0' },
+      ip: '203.0.113.40',
+      requestId: 'mock-request-7',
+    }),
+    entry(8, {
+      action: 'esign.signer_link_opened',
+      entity: {
+        type: 'esign_recipient',
+        id: '0199b6e1-0000-7000-8000-0000000000f1',
+        name: 'Jamie Sample (2026 Engagement Letter)',
+      },
+      actor: { userId: null, name: 'Unverified visitor', kind: 'VISITOR' },
+      metadata: { requestId: '0199b6e0-0000-7000-8000-0000000000f0' },
+      ip: '203.0.113.40',
+    }),
+    // AL-R02: an applicability rule links to its setup page.
+    entry(9, {
+      action: 'compliance.rule_updated',
+      entity: {
+        type: 'compliance_rule',
+        id: '0199b6f1-0000-7000-8000-0000000000d1',
+        name: 'S corporations file Form 1120-S',
+        linked: true,
+      },
+      metadata: { changes: { active: { from: false, to: true } } },
+    }),
   ];
   return fixtures;
 }
@@ -118,6 +155,11 @@ function matching(q: ReturnType<typeof parseInput<typeof AuditLogQuery>>) {
       (!q.actorUserId || e.actor?.userId === q.actorUserId) &&
       (!q.entityType || e.entity.type === q.entityType) &&
       (!q.entityId || e.entity.id === q.entityId) &&
+      // AL-R04: the client's own record, the rows naming them, and what they did themselves.
+      (!q.clientId ||
+        e.entity.id === q.clientId ||
+        e.metadata['clientId'] === q.clientId ||
+        (e.actor?.kind === 'CLIENT' && e.entity.id === q.clientId)) &&
       (!q.from || e.at >= q.from) &&
       (!q.to || e.at <= q.to),
   );
@@ -159,9 +201,15 @@ export function createAuditLogMock(options: { role?: MockFirmRole } = {}): Audit
       const all = matching(q);
       const start = mockOffset(q.cursor);
       const items = all.slice(start, start + q.limit);
+      // AL-R04: the filtered client's name, as the API reads it with the filter (the Owner and
+      // Admins reach every client); null for an id that is no mock client.
+      const chosen = q.clientId ? clientFixtures().find((c) => c.id === q.clientId) : undefined;
       return copy({
         items,
         nextCursor: start + q.limit < all.length ? String(start + q.limit) : null,
+        total: all.length,
+        retention: { days: 2555, appDeletes: false as const },
+        client: chosen ? { id: chosen.id, name: chosen.displayName } : null,
       });
     },
     // The same filters as the list, every page, as the API's CSV columns.
@@ -170,14 +218,16 @@ export function createAuditLogMock(options: { role?: MockFirmRole } = {}): Audit
       refuseStaff();
       const rows = matching(parseInput(AuditLogQuery, query));
       const lines = [
-        'Time (UTC),Time (America/New_York),Actor,Actor type,Action,Record type,Record id,Record,IP,Request id,Details',
+        'Entry id,Time (UTC),Time (America/New_York),Actor,Actor type,Action,Outcome,Record type,Record id,Record,IP,Request id,Details',
         ...rows.map((e) =>
           [
+            e.id,
             e.at,
             zoned(e.at),
             e.actor?.name ?? 'System',
             e.actor?.kind ?? 'SYSTEM',
             e.action,
+            e.outcome,
             e.entity.type,
             e.entity.id,
             e.entity.name,
