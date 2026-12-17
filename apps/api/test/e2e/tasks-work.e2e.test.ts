@@ -2232,11 +2232,15 @@ describe('Tasks Review 3', () => {
     ).toBe(true);
 
     // Firm Documents' rules: a firm folder's file and a file in Trash are never shared.
-    for (const doc of [inFolder, trashed]) {
+    // Lead follow-up: each reason has its own code, so the firm sees exactly why.
+    for (const [doc, why] of [
+      [inFolder, 'ATTACHMENT_FIRM_ONLY'],
+      [trashed, 'ATTACHMENT_IN_TRASH'],
+    ] as const) {
       expectError(
         await show(t.id, row(doc), { clientVisible: true, shareDocument: true }),
         409,
-        'ATTACHMENT_NOT_SHAREABLE',
+        why,
       );
       expect(await directionOf(doc)).toBe('INTERNAL');
     }
@@ -2266,8 +2270,9 @@ describe('Tasks Review 3', () => {
     expect(refused[0]?.metadata).toMatchObject({
       clientId: clients.c1,
       attempted: 'attachment',
-      reason: 'ATTACHMENT_NOT_SHAREABLE',
+      reason: 'ATTACHMENT_FIRM_ONLY',
     });
+    expect(refused[1]?.metadata).toMatchObject({ reason: 'ATTACHMENT_IN_TRASH' });
   });
 
   it('R01: sharing from a task needs what Firm Documents needs (DOCUMENTS EDIT)', async () => {

@@ -257,7 +257,8 @@ const REFUSALS = new Set([
   'ENGAGEMENT_MISMATCH',
   'VALIDATION_FAILED',
   'ATTACHMENT_NOT_ALLOWED',
-  'ATTACHMENT_NOT_SHAREABLE',
+  'ATTACHMENT_IN_TRASH',
+  'ATTACHMENT_FIRM_ONLY',
 ]);
 
 function refusalOf(error: unknown): { code: string; message: string } | null {
@@ -1338,16 +1339,8 @@ export class TaskWriteService {
       let shared: { scanStatus: string } | null = null;
       if (body.clientVisible && doc.direction === 'INTERNAL') {
         if (!body.shareDocument) throw taskErrors.attachmentInternal();
-        if (doc.trashedAt) {
-          throw taskErrors.attachmentNotShareable(
-            'This file is in Trash. Restore it in Firm Documents before showing it to the client.',
-          );
-        }
-        if (doc.folder?.scope === 'FIRM') {
-          throw taskErrors.attachmentNotShareable(
-            'This file is in a firm folder. Move it out of the firm folder in Firm Documents before showing it to the client.',
-          );
-        }
+        if (doc.trashedAt) throw taskErrors.attachmentInTrash();
+        if (doc.folder?.scope === 'FIRM') throw taskErrors.attachmentFirmOnly();
         await tx.document.update({
           where: { id: doc.id },
           data: { direction: 'FIRM_TO_CLIENT' },

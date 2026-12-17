@@ -544,6 +544,20 @@ export function mockTaskWorkStore(): TaskDetail[] {
 let sharedMockDocs: Set<string> | undefined;
 const sharedDocs = () => (sharedMockDocs ??= new Set<string>());
 
+/**
+ * R01 (lead follow-up): where a staff-only file sits in Firm Documents, for a spec to set before
+ * the page loads (sessionStorage `fv-mock-task-doc`: `trash` or `firm-folder`); otherwise a plain
+ * client folder, which can be shared.
+ */
+const mockDocPlace = (): string => {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.sessionStorage.getItem('fv-mock-task-doc') ?? '';
+  } catch {
+    return '';
+  }
+};
+
 /** `api.taskWork` in mock mode. */
 export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
   const role = options.role ?? 'OWNER';
@@ -1584,6 +1598,19 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
             409,
             'ATTACHMENT_INTERNAL',
             'This file is staff only in Firm Documents. Share it with the client to show it on the task.',
+          );
+        // As the API: never from Trash or a firm-only folder, each with its own reason.
+        if (mockDocPlace() === 'trash')
+          throw fail(
+            409,
+            'ATTACHMENT_IN_TRASH',
+            'This file is in Trash. Restore it in Firm Documents before showing it to the client.',
+          );
+        if (mockDocPlace() === 'firm-folder')
+          throw fail(
+            409,
+            'ATTACHMENT_FIRM_ONLY',
+            'This file is in a firm-only folder. Move it out of that folder in Firm Documents before showing it to the client.',
           );
         sharedDocs().add(doc);
       }

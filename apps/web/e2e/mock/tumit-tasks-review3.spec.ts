@@ -111,6 +111,45 @@ test('R01: Show to Client on a dropped file asks first, then shares it; after th
   await expect(ask).toHaveCount(0);
 });
 
+// Lead follow-up (Dec 16): each reason a file can't be shared has its own code and words.
+for (const [place, words] of [
+  [
+    'trash',
+    "This file can't be shown to the client: it is in Trash. Restore it in Firm Documents first.",
+  ],
+  [
+    'firm-folder',
+    "This file can't be shown to the client: it is in a firm-only folder. Move it out of that folder in Firm Documents first.",
+  ],
+] as const)
+  test(`R01: a file in ${place === 'trash' ? 'Trash' : 'a firm-only folder'} is refused with that reason`, async ({
+    page,
+  }) => {
+    await page.addInitScript((p) => window.sessionStorage.setItem('fv-mock-task-doc', p), place);
+    await openCreate(page, `Send the signed letter (${place}, sample)`);
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Browse Files' }).click();
+    await (
+      await chooser
+    ).setFiles([
+      {
+        name: 'letter.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 synthetic'),
+      },
+    ]);
+    await page.getByTestId('task-save').click();
+    await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}$/, { timeout: 60_000 });
+    const file = page.getByTestId('detail-attachments').getByRole('listitem');
+    await file.getByRole('button', { name: 'Show to Client' }).click();
+    await page
+      .getByRole('dialog', { name: 'Share this file with the client?' })
+      .getByRole('button', { name: 'Share and Show to Client' })
+      .click();
+    await expect(page.getByText(words)).toBeVisible();
+    await expect(file).toContainText('Staff only');
+  });
+
 test('R02: a service with no workspace opens the client’s service, from the task and the row', async ({
   page,
 }) => {
