@@ -3,6 +3,7 @@
 // rules. Only the file store is in memory. Synthetic data only.
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DOCX, zip } from '../office-files.js';
 import { type EsignDbWorld, esignDbWorld, readyDraft } from './esign-db.js';
 
 let w: EsignDbWorld;
@@ -132,6 +133,75 @@ describe('Firm Sign requests on PostgreSQL', () => {
     }));
     expect(left).toEqual({ requests: 0, documents: 0, recipients: 0, fields: 0 });
     for (const { s3Key } of keys) expect(await w.store.read(w.a.id, s3Key)).toBeNull();
+  });
+
+  it('takes a Word (.docx) upload: kept as uploaded, its pages read from the converted PDF', async () => {
+    const d = await readyDraft(w, w.a, 'Fake letter with a Word file');
+    // A minimal real-shaped .docx: one paragraph of synthetic text.
+    const bytes = zip([
+      {
+        name: '[Content_Types].xml',
+        data:
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+          '<Default Extension="xml" ContentType="application/xml"/>' +
+          `<Override PartName="/word/document.xml" ContentType="${DOCX}.main+xml"/></Types>`,
+      },
+      {
+        name: '_rels/.rels',
+        data:
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+          '</Relationships>',
+      },
+      {
+        name: 'word/document.xml',
+        data:
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+          '<w:body><w:p><w:r><w:t>Fake engagement terms</w:t></w:r></w:p></w:body></w:document>',
+      },
+    ]);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const ticket = await w.call('post', `${base}/${d.id}/documents/uploads`, w.a.people.owner, {
+      fileName: 'Fake terms.docx',
+      contentType: DOCX,
+      sizeBytes: bytes.byteLength,
+      sha256,
+    });
+    expect(ticket.status).toBe(201);
+    const { url, uploadToken } = ticket.body as { url: string; uploadToken: string };
+    await w.store.put(w.a.id, url.replace('memory://', ''), bytes, DOCX);
+    const confirm = await w.call(
+      'post',
+      `${base}/${d.id}/documents/uploads/confirm`,
+      w.a.people.owner,
+      { uploadToken },
+    );
+    const doc = confirm.body as { id: string; contentType: string; pageCount: number };
+    expect([confirm.status, doc.contentType, doc.pageCount]).toEqual([201, DOCX, 1]);
+    // The row keeps the Word file's own type; it becomes PDF only when the packet is composed.
+    const stored = await w.inFirm(w.a.id, async (tx) => ({
+      row: await tx.esignDocument.findUniqueOrThrow({ where: { id: doc.id } }),
+      pending: await tx.esignPendingUpload.count({ where: { requestId: d.id } }),
+    }));
+    expect(stored.row).toMatchObject({
+      requestId: d.id,
+      fileName: 'Fake terms.docx',
+      contentType: DOCX,
+      sizeBytes: bytes.byteLength,
+      sha256,
+      pageCount: 1,
+      pageSizes: [{ width: 612, height: 792 }],
+      scanStatus: 'PENDING',
+    });
+    expect(stored.pending).toBe(0);
+    expect(Buffer.from((await w.store.read(w.a.id, stored.row.s3Key))!)).toEqual(bytes);
+    const detail = await w.call('get', `${base}/${d.id}`, w.a.people.owner);
+    const plan = (detail.body as { pagePlan: { documentId: string }[] }).pagePlan;
+    expect(plan.filter((p) => p.documentId === doc.id)).toHaveLength(1);
   });
 
   it("answers 404 to another firm's staff and lists none of its requests", async () => {
