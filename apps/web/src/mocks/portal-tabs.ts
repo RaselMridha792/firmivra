@@ -19,6 +19,14 @@ import { mockPortalAccountType } from './portal-account-type';
 const KEY = 'firmivra-mock:portal-tabs';
 const LAYOUT_KEY = 'firmivra-mock:portal-tab-layout';
 const CUSTOM_KEY = 'firmivra-mock:portal-custom-tabs';
+/**
+ * The areas with no firm switch (`mine`'s `more`), as the Client Portal module set them for the
+ * mock client: on unless a spec turns one off, e.g. sessionStorage 'firmivra-mock:portal-more' =
+ * '{"APPOINTMENTS":false}'. The API refuses a hidden area's routes (403 MODULE_OFF), as the
+ * portal appointments mock does then.
+ */
+const MORE_KEY = 'firmivra-mock:portal-more';
+type MoreArea = keyof NonNullable<PortalTabs['more']>;
 
 /** Every tab on at first, as a firm that never switched one. One state for Settings and the portal. */
 let tabs: PortalTabs['tabs'] | null = null;
@@ -77,6 +85,23 @@ export function mockMyCustomTabs(): MyCustomTab[] {
     )
     .map(({ id, label, module }) => ({ id, label, module }));
 }
+
+function currentMore(): NonNullable<PortalTabs['more']> {
+  const all = { APPOINTMENTS: true, TASKS_REQUESTS: true, REPORTS: true };
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(MORE_KEY) ?? '{}') as Record<string, unknown>;
+    for (const area of Object.keys(all) as MoreArea[]) {
+      const value = stored[area];
+      if (typeof value === 'boolean') all[area] = value;
+    }
+  } catch {
+    // No storage, or nothing readable: every area on.
+  }
+  return all;
+}
+
+/** Whether an area with no firm switch is on for the mock client (`mine`'s `more`). */
+export const mockAreaOn = (area: MoreArea): boolean => currentMore()[area];
 
 /** Whether the firm's switch for a tab is on (other mocks follow it, as the API's routes do). */
 export const mockTabOn = (tab: PortalTab): boolean => current()[tab];
@@ -182,6 +207,7 @@ export function createPortalTabsMock(
       tabs: { ...current() },
       layout: currentLayout(),
       custom: mockMyCustomTabs(),
+      more: currentMore(),
       businessPortal: mockPortalAccountType() === 'BUSINESS',
     }),
   };

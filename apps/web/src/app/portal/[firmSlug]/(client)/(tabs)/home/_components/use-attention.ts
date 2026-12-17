@@ -2,8 +2,8 @@
 
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
-import { useMessagesAllowed } from '../../../_components/my-contact';
-import { usePortalTabs } from '../../../_components/portal-tabs';
+import { useMessagesAllowed, useMyContact } from '../../../_components/my-contact';
+import { usePortalTabs, usePortalTabsPending } from '../../../_components/portal-tabs';
 import { usePortal } from '../../../../layout';
 import { usePortalTimezone } from '../../../appointments/_components/shared';
 import { ApiRequestError } from '@firmivra/types';
@@ -23,6 +23,9 @@ export function useAttention(slug: string) {
   const intakeOn = tabOn('intake');
   const appointmentsOn = tabOn('appointments');
   const messagesOn = useMessagesAllowed(slug);
+  // The switches above pick which lists are asked for: until they arrive the list isn't final.
+  const tabsPending = usePortalTabsPending(slug);
+  const contact = useMyContact(slug);
   // Client Portal Review 3 R16: today and each appointment's date in the zone the client sees
   // appointments in (their choice on Appointments, else this device's), the same on every page.
   const portal = usePortal();
@@ -68,7 +71,8 @@ export function useAttention(slug: string) {
   return {
     today,
     items,
-    loading: queries.some((q) => q.isPending),
+    /** A list, or a switch that picks one, still on its way (aria-busy on both cards). */
+    loading: tabsPending || contact.isPending || queries.some((q) => q.isPending),
     failed: queries.some((q) => q.isError && !switchedOff(q.error)),
     /** R01: the items whose action is done or closed, for View Items. */
     resolved: resolvedItems(sources),

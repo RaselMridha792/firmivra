@@ -29,6 +29,23 @@ type NameChangeBody = z.output<typeof RequestNameChangeRequest>;
 /** The login's number for a record's phone: only one texts may go to (SmsPhone: US numbers). */
 const loginPhoneOf = (phone: string | null) =>
   phone === null ? null : (SmsPhone.safeParse(phone).data ?? null);
+/**
+ * R15: the login proved `phone`: its phone code was accepted, and the number that code went to
+ * is this one (one that can take texts).
+ */
+const phoneProved = (
+  account: { phoneVerifiedAt: Date | null; verificationCodes: { target: string }[] },
+  phone: string | null,
+) => {
+  const current = loginPhoneOf(phone);
+  const proved = account.verificationCodes[0]?.target ?? null;
+  return (
+    account.phoneVerifiedAt !== null &&
+    current !== null &&
+    proved !== null &&
+    loginPhoneOf(proved) === current
+  );
+};
 /** Rounds of "write, then check the record still has that number" before giving up (logged). */
 const MOVE_ATTEMPTS = 5;
 
@@ -52,6 +69,14 @@ const accountSelect = {
   // Client Portal Review 3 R15: which channels the login proved (shown, never the dates).
   emailVerifiedAt: true,
   phoneVerifiedAt: true,
+  // R15 (the lead's Dec 16 review): the number the phone code went to, so Verified shows only
+  // for that exact number. A number changed later, here or by the firm, is not verified.
+  verificationCodes: {
+    where: { channel: 'PHONE', consumedAt: { not: null } },
+    orderBy: [{ consumedAt: 'desc' }, { id: 'desc' }],
+    take: 1,
+    select: { target: true },
+  },
 } satisfies Prisma.ClientAccountSelect;
 
 const clientSelect = {
@@ -151,10 +176,9 @@ export class MyProfileService {
         ? await readDateOfBirth(this.fe, businessId, client.id, p?.dobEnc)
         : NO_DATE_OF_BIRTH),
       phone: client.phone,
-      // R15: the primary login's texts go to this number (users.phone follows it); a verified
-      // number that can no longer take texts is not shown as verified.
-      phoneVerified:
-        primary && account.phoneVerifiedAt !== null && loginPhoneOf(client.phone) !== null,
+      // R15: the primary login's texts go to this number (users.phone follows it). Verified only
+      // when the code proved this exact number and it can still take texts.
+      phoneVerified: primary && phoneProved(account, client.phone),
       address: {
         line1: p?.addressLine1 ?? null,
         line2: p?.addressLine2 ?? null,

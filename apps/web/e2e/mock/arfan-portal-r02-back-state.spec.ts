@@ -54,3 +54,44 @@ test('Messages: Back keeps the filter and the search; Clear filters empties both
   await expect(page.getByLabel('Search')).toHaveValue('');
   await expect(page).not.toHaveURL(/show=|q=/);
 });
+
+test('Back puts the scroll back only on the page Back landed on', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 600 });
+  const menu = page.getByRole('navigation', { name: 'Main' });
+  const scrollY = () => page.evaluate(() => window.scrollY);
+  await page.goto(portal('/lvp/documents'));
+  await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
+  await page.evaluate(() => window.scrollTo({ top: 700 }));
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Number(sessionStorage.getItem('firmivra_portal_scroll:/lvp/documents') ?? 0),
+      ),
+    )
+    .toBeGreaterThan(300);
+
+  // Back onto Documents: it returns to where the client had scrolled.
+  await menu.locator('a[href="/lvp/home"]').click();
+  await expect(page).toHaveURL(/\/lvp\/home$/, { timeout: 60_000 });
+  await page.goBack();
+  await expect(page).toHaveURL(/\/lvp\/documents$/, { timeout: 60_000 });
+  await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
+  await expect.poll(scrollY, { timeout: 10_000 }).toBeGreaterThan(300);
+
+  // Back onto another page, then Documents from the menu at once: it opens at the top.
+  await menu.locator('a[href="/lvp/home"]').click();
+  await expect(page).toHaveURL(/\/lvp\/home$/, { timeout: 60_000 });
+  await menu.locator('a[href="/lvp/messages"]').click();
+  await expect(page).toHaveURL(/\/lvp\/messages$/, { timeout: 60_000 });
+  await page.goBack();
+  await expect(page).toHaveURL(/\/lvp\/home$/, { timeout: 60_000 });
+  await menu.locator('a[href="/lvp/documents"]').click();
+  await expect(page).toHaveURL(/\/lvp\/documents$/, { timeout: 60_000 });
+  await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
+  // The scroll is put back in an effect once the table is ready: two frames give it its turn.
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+  );
+  expect(await scrollY()).toBeLessThan(100);
+});

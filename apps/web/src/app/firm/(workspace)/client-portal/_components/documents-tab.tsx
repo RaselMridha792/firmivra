@@ -347,7 +347,9 @@ function DocumentsTable({ rows, clientId }: { rows: LibraryDocument[]; clientId:
   // Instructions 19 (Rename Metadata): one row's name is edited in place at a time.
   const [renaming, setRenaming] = useState<string | null>(null);
   return (
-    <div className="overflow-x-auto">
+    // `relative`: the hidden "Actions" header is absolutely placed; without a positioned scroller
+    // it escapes this box and widens the whole page (R60 layout check, Dec 16 quarantine).
+    <div className="relative overflow-x-auto">
       <table
         className="w-full min-w-[56rem] text-left text-sm"
         data-testid="portal-documents-table"

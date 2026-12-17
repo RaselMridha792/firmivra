@@ -49,6 +49,7 @@ import {
 import { mockDelay } from '../lib/mock';
 import { completeMockRecord } from './appointments-scheduling';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
+import { mockAreaOn } from './portal-tabs';
 
 /**
  * Mock data for `api.appointmentTypes`, `api.availability`, `api.appointments` and
@@ -1175,7 +1176,27 @@ export function myAppointmentsMock(firmSlug: string): MyAppointmentsClient {
   const key = firmSlug.toLowerCase();
   const found = myAppointmentsMocks.get(key);
   if (found) return found;
-  const created = createMyAppointmentsMock();
+  const created = hiddenAreaGuard(createMyAppointmentsMock());
   myAppointmentsMocks.set(key, created);
   return created;
+}
+
+/**
+ * As the API: with Appointments hidden for this client (the Client Portal module's Portal
+ * Content; the portal-tabs mock's `more`), every portal appointments call is 403 MODULE_OFF.
+ */
+function hiddenAreaGuard(client: MyAppointmentsClient): MyAppointmentsClient {
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      return async (...args: unknown[]) => {
+        if (!mockAreaOn('APPOINTMENTS')) {
+          await mockDelay();
+          throw fail(403, 'MODULE_OFF', 'Appointments are not available in your portal');
+        }
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
 }

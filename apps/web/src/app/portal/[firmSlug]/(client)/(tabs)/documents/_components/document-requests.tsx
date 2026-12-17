@@ -72,8 +72,8 @@ export function DocumentRequests({
   onUpload: (request: MyDocumentRequest) => void;
   /** Client Portal Review 3 R02: a request Home or a notice named (`?request=`). */
   focusId?: string;
-  /** Called once that request is shown: whether it still waits for a file. */
-  onFocused?: (waiting: boolean) => void;
+  /** Called once that request is shown: whether it is in the list. */
+  onFocused?: (found: boolean) => void;
 }) {
   const requests = useApiQuery(['my-documents', slug, 'requests'], () =>
     api.myDocuments(slug).requests(),
@@ -85,8 +85,10 @@ export function DocumentRequests({
   const router = useRouter();
   // The named request comes into view with its upload open, once per address: a notice or link
   // for another request while Documents is open opens that one too (the lead's Dec 13 review).
-  // One no longer waiting says so. A notice may name a packet, or a request inside one (Business
-  // Action Items, a notice): its packet's page opens instead, as a packet's requests share it.
+  // One no longer waiting is marked in the list with its status and files (Client Portal Review 3
+  // R01: View Items' View on a done request opens that request); one not in the list says so. A
+  // notice may name a packet, or a request inside one (Business Action Items, a notice): its
+  // packet's page opens instead, as a packet's requests share it.
   const focusedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!focusId) {
@@ -105,11 +107,14 @@ export function DocumentRequests({
     const waiting = !!r && (r.status === 'REQUESTED' || r.status === 'REJECTED');
     if (r) document.getElementById(`request-${r.id}`)?.scrollIntoView({ block: 'center' });
     if (r && waiting) onUpload(r);
-    onFocused?.(waiting);
+    onFocused?.(!!r);
   }, [focusId, requests.data, packets.data, router, slug, onUpload, onFocused]);
   // Client Portal Review One T16: the tasks the firm marks visible to this client.
   const tasks = useApiQuery(['my-tasks', slug], () => api.myTasks(slug).list());
-  const items = (requests.data ?? []).filter((r) => !r.packet);
+  // R01: a cancelled request shows only when a link names it (View Items' "Canceled or expired").
+  const items = (requests.data ?? []).filter(
+    (r) => !r.packet && (r.status !== 'CANCELLED' || r.id === focusId),
+  );
   const sent = packets.data ?? [];
   const work = tasks.data ?? [];
   if (items.length === 0 && sent.length === 0 && work.length === 0) return null;

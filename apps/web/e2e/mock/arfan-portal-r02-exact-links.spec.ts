@@ -43,10 +43,12 @@ test('R02: Send a Message opens a new message, and closing it leaves the list', 
 test("R02: a request's link opens that request's upload", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(portal('/lvp/documents'));
-  const upload = page.getByRole('button', { name: /^Upload/ });
-  await expect(upload.first()).toBeVisible({ timeout: 60_000 });
-  const row = page.locator('li[id^="request-"]').first();
-  if (!(await row.count())) test.skip(true, 'The mock has no open request.');
+  // An open request: its row has its own Upload (the page's Upload Documents is not in a row).
+  const row = page
+    .locator('li[id^="request-"]')
+    .filter({ has: page.getByRole('button', { name: /^Upload/ }) })
+    .first();
+  await expect(row).toBeVisible({ timeout: 60_000 });
   const id = ((await row.getAttribute('id')) ?? '').replace('request-', '');
   await page.goto(portal(`/lvp/documents?request=${id}`));
   const dialog = page.getByRole('dialog', { name: 'Upload Documents' });
@@ -58,10 +60,10 @@ test("R02: a request's link opens that request's upload", async ({ page }) => {
   await expect(page).toHaveURL(/\/lvp\/documents$/);
 });
 
-test('R02: an unknown request says it is not waiting any more', async ({ page }) => {
+test('R02: an unknown request says it is not in the list any more', async ({ page }) => {
   await page.goto(portal('/lvp/documents?request=00000000-0000-4000-8000-000000000999'));
   await expect(
-    page.getByRole('status').filter({ hasText: "isn't waiting for a file any more" }),
+    page.getByRole('status').filter({ hasText: "isn't in your list any more" }),
   ).toBeVisible({ timeout: 60_000 });
 });
 
@@ -99,4 +101,58 @@ test('R02: the Business upload buttons open the upload window', async ({ page })
   await expect(page.getByRole('dialog', { name: 'Upload Documents' })).toBeVisible({
     timeout: 60_000,
   });
+});
+
+test("R02: a link to a request inside a packet opens the packet's page", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  // The packet, and the standalone requests, as Documents lists them.
+  await page.goto(portal('/lvp/documents'));
+  const packetLink = page.getByTestId('packet-row').first().getByRole('link');
+  await expect(packetLink).toBeVisible({ timeout: 60_000 });
+  const packetHref = (await packetLink.getAttribute('href')) ?? '';
+  expect(packetHref).toMatch(/^\/lvp\/requests\/[0-9a-f-]{36}$/);
+  const standalone = await page
+    .locator('li[id^="request-"]')
+    .evaluateAll((rows) => rows.map((li) => li.id.replace('request-', '')));
+  // Business Action Items lists every open request, a packet's items too: one of those.
+  await page.goto(portal('/lvp/business'));
+  const uploadNow = page.getByRole('link', { name: 'Upload Now' });
+  await expect(uploadNow.first()).toBeVisible({ timeout: 60_000 });
+  const ids = (
+    await uploadNow.evaluateAll((links) => links.map((a) => a.getAttribute('href') ?? ''))
+  ).map((href) => href.replace('/lvp/documents?request=', ''));
+  const itemId = ids.find((id) => !standalone.includes(id));
+  expect(itemId, 'an open request that belongs to a packet').toBeTruthy();
+
+  await page.goto(portal(`/lvp/documents?request=${itemId}`));
+  await expect(page).toHaveURL(portal(packetHref), { timeout: 60_000 });
+  await expect(page.getByRole('status').filter({ hasText: "isn't in your list" })).toHaveCount(0);
+});
+
+test('R02: Upload Documents opens again while Documents is already open', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/documents?upload=1'));
+  const dialog = page.getByRole('dialog', { name: 'Upload Documents' });
+  const close = () =>
+    dialog
+      .getByRole('button', { name: /Cancel|Close/ })
+      .first()
+      .click();
+  await expect(dialog).toBeVisible({ timeout: 60_000 });
+  await close();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/\/lvp\/documents$/);
+  // Quick Links' Upload Documents only changes the address: the upload opens again, every time.
+  const quick = page.getByRole('link', { name: /^Upload Documents/ }).first();
+  await expect(quick).toHaveAttribute('href', '/lvp/documents?upload=1');
+  for (let n = 0; n < 2; n += 1) {
+    await quick.click();
+    await expect(page).toHaveURL(/\/lvp\/documents\?upload=1$/);
+    await expect(dialog).toBeVisible({ timeout: 60_000 });
+    await close();
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(/\/lvp\/documents$/);
+  }
 });

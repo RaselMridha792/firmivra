@@ -73,7 +73,7 @@ export function DocumentsScreen() {
   }
   const focusRequest = list$.get('request') || undefined;
   const [requestGone, setRequestGone] = useState(false);
-  const onFocused = useCallback((waiting: boolean) => setRequestGone(!waiting), []);
+  const onFocused = useCallback((found: boolean) => setRequestGone(!found), []);
   const onRequestUpload = useCallback(
     (r: MyDocumentRequest) =>
       setUploading({
@@ -146,7 +146,7 @@ export function DocumentsScreen() {
       ) : null}
       {requestGone ? (
         <p role="status" className="rounded-card bg-folder-surface p-3 text-sm text-text">
-          That request isn&apos;t waiting for a file any more. Your current requests are below.
+          That request isn&apos;t in your list any more. Your current requests are below.
         </p>
       ) : null}
       <DocumentRequests

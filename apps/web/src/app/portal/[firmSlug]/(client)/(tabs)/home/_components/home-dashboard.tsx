@@ -122,7 +122,7 @@ export function HomeDashboard({ slug }: { slug: string }) {
 
   return (
     <div className="grid min-w-0 gap-4" data-testid="portal-home">
-      <Card className="min-w-0" data-testid="home-attention">
+      <Card className="min-w-0" data-testid="home-attention" aria-busy={attentionLoading}>
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="flex flex-1 items-center gap-2 font-display text-xl font-bold text-heading">
             <BellRing aria-hidden className="size-6 shrink-0 text-firm-accent" />
