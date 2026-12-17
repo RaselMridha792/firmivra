@@ -1053,11 +1053,10 @@ export const TaskWorkErrorCode = z.enum([
    * without `shareDocument`: ask, then send it again with `shareDocument: true`.
    */
   'ATTACHMENT_INTERNAL',
-  /**
-   * 409 (R01): the file cannot be shared with the client: it is in a firm folder or in Trash (the
-   * message says which and what to do).
-   */
-  'ATTACHMENT_NOT_SHAREABLE',
+  /** 409 (R01): the file is in Trash in Firm Documents, so it cannot be shared with the client. */
+  'ATTACHMENT_IN_TRASH',
+  /** 409 (R01): the file is in a firm-only folder, so it cannot be shared with the client. */
+  'ATTACHMENT_FIRM_ONLY',
   /**
    * 409: the idempotency key was already used in the firm by another member, on another route,
    * for another task, or for a draft since published. Nothing is saved or shown: make a new key.
