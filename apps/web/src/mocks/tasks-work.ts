@@ -496,6 +496,8 @@ function makeSeries(
     updatedAt: nowIso(),
     details: 'Review the client financials, reconcile accounts and send the summary report.',
     engagementId,
+    taxPlan: null,
+    relatedText: null,
     service: null,
     assignmentRule: 'SPECIFIC_USER',
     extraAssignees: [KEVIN],
@@ -1992,6 +1994,9 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       made.detail.assignedTo = t.assignedTo;
       made.detail.extraAssignees = t.additionalAssignees;
       made.detail.clientVisible = t.clientVisible;
+      // Tasks Review 3 R03, as the API: the tax plan and the custom note carry too.
+      made.detail.taxPlan = t.taxPlan;
+      made.detail.relatedText = t.relatedText;
       // The task is the series' first occurrence, made.
       if (t.dueOn)
         made.occurrences.unshift({

@@ -818,6 +818,9 @@ function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolea
     ['Priority', PRIORITY_LABEL[t.priority]],
     ['Service', t.service?.name ?? 'None'],
     ...(t.engagement ? [['Related To', t.engagement.title] as [string, string]] : []),
+    // Tasks Review 3 R03: the series keeps the tax plan and the custom note.
+    ...(t.taxPlan ? [['Related To', `Tax plan: ${t.taxPlan.name}`] as [string, string]] : []),
+    ...(t.relatedText ? [['Related To', `Custom: ${t.relatedText}`] as [string, string]] : []),
     [
       'Checklist',
       checklist
@@ -827,14 +830,13 @@ function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolea
     ['Reminders', t.reminders.length ? String(t.reminders.length) : 'None'],
     ['Client visible', t.clientVisible ? 'Yes' : 'No'],
   ];
-  const kept = 'A recurring series cannot hold it yet, so new tasks start without it.';
   // Lead follow-up: a tax return or a deadline is one period's, so it is never copied.
   const onePeriod = 'It is for one period, so it stays on this first task only.';
   const notCarried: [string, string][] = [
     ...(t.taxReturn
       ? [[`Related To: ${t.taxReturn.name}`, `The tax return. ${onePeriod}`] as [string, string]]
       : []),
-    ...(t.taxPlan ? [[`Related To: Tax plan ${t.taxPlan.name}`, kept] as [string, string]] : []),
+    // Tasks Review 3 R03: the series now keeps the tax plan and the custom note (carried above).
     ...(t.deadline
       ? [
           [`Related To: Deadline ${t.deadline.name}`, `The deadline. ${onePeriod}`] as [
@@ -843,7 +845,6 @@ function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolea
           ],
         ]
       : []),
-    ...(t.relatedText ? [[`Related To: Custom: ${t.relatedText}`, kept] as [string, string]] : []),
     ...(t.attachments.length
       ? [['Files', 'Files belong to one task; attach them to each new task.'] as [string, string]]
       : []),

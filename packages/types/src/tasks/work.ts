@@ -930,6 +930,10 @@ export type TaskSeriesRow = z.infer<typeof TaskSeriesRow>;
 export const TaskSeriesDetail = TaskSeriesRow.extend({
   details: z.string().nullable(),
   engagementId: z.uuid().nullable(),
+  /** Tasks Review 3 R03: the tax plan every task made starts with (Convert carries the task's). */
+  taxPlan: TaskLink.nullable(),
+  /** Tasks Review 3 R03: the custom Related To note every task made starts with. */
+  relatedText: z.string().nullable(),
   service: TaskLink.nullable(),
   assignmentRule: TaskAssignmentRule,
   extraAssignees: z.array(MemberRef),

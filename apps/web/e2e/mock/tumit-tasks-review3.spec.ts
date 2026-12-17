@@ -223,6 +223,30 @@ test('R02: a task made on an older tax return opens that exact return, from the 
   await expect(upcoming.getByRole('link', { name: title })).toBeVisible({ timeout: 60_000 });
 });
 
+test('R03 (DB): Convert carries the custom note into the series, and the series page shows it', async ({
+  page,
+}) => {
+  const title = 'Planning follow-up (sample)';
+  const note = 'Quarterly estimate letter (sample)';
+  await openCreate(page, title);
+  await page.getByLabel('Related to').selectOption('custom');
+  await page.locator('#tf-related-note').fill(note);
+  await page.getByTestId('related-note-save').click();
+  await expect(page.getByTestId('related-note-text')).toHaveText(`Custom: ${note}`);
+  await page.getByTestId('task-save').click();
+  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}$/, { timeout: 60_000 });
+
+  await actions(page).getByRole('button', { name: 'Convert to Recurring' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Convert to Recurring' });
+  // The note (and a tax plan, the same way) is no longer under "Not carried over".
+  await expect(dialog.getByTestId('convert-carry-over')).toContainText(`Related ToCustom: ${note}`);
+  await expect(dialog.getByTestId('convert-not-carried')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Convert' }).click();
+
+  await expect(page).toHaveURL(/\/tasks\/recurring\/[0-9a-f-]{36}$/, { timeout: 60_000 });
+  await expect(page.getByTestId('series-settings')).toContainText(`Custom: ${note}`);
+});
+
 test('R03, R04: Convert shows what carries over and what cannot; Completed lists the finished task', async ({
   page,
 }) => {

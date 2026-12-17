@@ -101,6 +101,7 @@ const include = {
   client: { select: { id: true, displayName: true } },
   type: { select: { id: true, name: true } },
   service: { select: { id: true, name: true } },
+  taxPlan: { select: { id: true, name: true } },
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
 } satisfies Prisma.TaskSeriesInclude;
 type Row = Prisma.TaskSeriesGetPayload<{ include: typeof include }>;
@@ -699,6 +700,10 @@ export class TaskSeriesService {
         businessId,
         clientId: liveClient(task.clientId),
         engagementId: task.engagementId,
+        // Tasks Review 3 R03: the tax plan and the custom note carry; a tax return or a deadline
+        // is one period's, so it stays on this first task only.
+        taxPlanId: task.taxPlanId,
+        relatedText: task.relatedText,
         createdByUserId: actor.userId,
         startOn: task.dueOn,
         ...this.ruleColumns(rule),
@@ -870,6 +875,8 @@ export class TaskSeriesService {
     if (b.title !== undefined) out.title = b.title;
     if (b.details !== undefined) out.details = b.details;
     if (b.engagementId !== undefined) out.engagementId = b.engagementId;
+    // As on a task: an engagement or a custom note, never both (task_series_related_text).
+    if (b.engagementId) out.relatedText = null;
     if (b.priority !== undefined) out.priority = b.priority;
     if (b.typeId !== undefined) {
       if (b.typeId) {
@@ -1037,6 +1044,8 @@ export class TaskSeriesService {
       updatedAt: row.updatedAt.toISOString(),
       details: row.details,
       engagementId: row.engagementId,
+      taxPlan: row.taxPlan,
+      relatedText: row.relatedText,
       service: row.service,
       assignmentRule: row.assignmentRule,
       extraAssignees: row.extraAssigneeIds.flatMap((u) => {

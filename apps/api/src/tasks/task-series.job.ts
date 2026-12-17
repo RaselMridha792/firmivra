@@ -334,11 +334,27 @@ export class TaskSeriesJob implements OnApplicationBootstrap, OnModuleDestroy {
         remindersFromJson(s.reminders),
         s.dueTime ? timeOfDayFromDb(s.dueTime) : null,
       );
+      // Tasks Review 3 R03: the series' tax plan, while it is open (a task never takes an archived
+      // or closed plan), and its custom note.
+      const taxPlan = s.taxPlanId
+        ? await tx.taxPlan.findFirst({
+            where: {
+              businessId,
+              id: s.taxPlanId,
+              clientId: s.clientId,
+              archivedAt: null,
+              status: { not: 'CLOSED' },
+            },
+            select: { id: true },
+          })
+        : null;
       const task = await tx.task.create({
         data: {
           businessId,
           clientId: s.clientId,
           engagementId: s.engagementId,
+          taxPlanId: taxPlan?.id ?? null,
+          relatedText: s.relatedText,
           title: s.title,
           details: s.details,
           dueOn: occ.dueOn,
