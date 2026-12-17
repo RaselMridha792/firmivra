@@ -36,6 +36,9 @@ test('a plan runs from work to internal review, client review, a request, revisi
   // Finalized, then sent for the client's review: their move; not yet implementable.
   await action(page, 'Finalize Plan').click();
   await expect(page.getByText('Plan finalized.')).toBeVisible();
+  // Q13 (#1726): each finalized version needs Staff Sign-off before Send to Client.
+  await action(page, 'Staff Sign-off').click();
+  await expect(page.getByText('Staff sign-off recorded.')).toBeVisible();
   await action(page, 'Send to Client').click();
   await expect(page.getByTestId('send-plan').getByLabel('Purpose')).toHaveValue('REVIEW');
   await dialog(page).getByRole('button', { name: 'Send', exact: true }).click();
@@ -61,6 +64,9 @@ test('a plan runs from work to internal review, client review, a request, revisi
   await expect(page.getByText('Revision started: the plan is In Progress.')).toBeVisible();
   await action(page, 'Finalize Plan').click();
   await expect(page.getByText('Plan finalized.')).toBeVisible();
+  // Q13 (#1726): each finalized version needs Staff Sign-off before Send to Client.
+  await action(page, 'Staff Sign-off').click();
+  await expect(page.getByText('Staff sign-off recorded.')).toBeVisible();
   await action(page, 'Send to Client').click();
   await dialog(page).getByRole('button', { name: 'Send', exact: true }).click();
   await expect(editor).toContainText('Awaiting Client Review');

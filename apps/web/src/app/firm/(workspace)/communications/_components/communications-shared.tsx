@@ -70,6 +70,23 @@ export const dayText = (iso: string) =>
 export const timeText = (iso: string) =>
   new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 export const dateTimeText = (iso: string) => `${dayText(iso)}, ${timeText(iso)}`;
+
+/** A time in the firm's time zone, with its zone ("Dec 20, 2026, 9:00 AM EST"). */
+export function zonedText(iso: string, timeZone: string): string {
+  const parts = {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  } as const;
+  try {
+    return new Date(iso).toLocaleString('en-US', { ...parts, timeZone });
+  } catch {
+    return new Date(iso).toLocaleString('en-US', parts);
+  }
+}
 export const percent = (n: number | null) => (n === null ? '—' : `${n}%`);
 export const plain = (html: string) =>
   html
@@ -78,6 +95,8 @@ export const plain = (html: string) =>
     .replace(/<li>/gi, '• ')
     .replace(/<\/li>/gi, '\n')
     .replace(/<[^>]+>/g, '');
+
+export { COMMS_VIEW, type CommsView } from './comms-view';
 
 /** The route a communication opens: the composer, the schedule or the results. */
 export const hrefOf = (r: Pick<CommunicationRow, 'id' | 'opens'>) =>
@@ -95,6 +114,8 @@ export const COMM_ERRORS: Record<string, string> = {
   TEMPLATE_NOT_ALLOWED: 'That template cannot be used here.',
   TEST_SEND_REFUSED: 'The test could not be sent.',
   INVALID_CRITERIA: 'One of the filters is not valid.',
+  CRITERIA_UNREADABLE:
+    "This segment's saved rule cannot be read. Add at least one rule, then save it again.",
   DUPLICATE_NAME: 'This name is already used. Choose another.',
   SEGMENT_IN_USE: 'A scheduled communication uses this segment.',
   SCHEDULE_IN_PAST: 'Choose a time in the future.',

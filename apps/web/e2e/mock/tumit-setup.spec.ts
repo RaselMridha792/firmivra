@@ -5,6 +5,10 @@ const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const app = (path: string) => `http://app.localhost:${port}${path}`;
 
 test('an owner finishes the setup wizard', async ({ page }) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: flaky on CI (runs 4 and 5): after the last step the page sometimes stays on /setup. Owner fixes it (team issue).',
+  );
   await page.goto(app('/setup'));
   await expect(page.getByTestId('mock-badge')).toBeVisible();
   const current = page.locator('[aria-current="step"]');

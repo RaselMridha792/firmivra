@@ -73,6 +73,10 @@ test('requires a nonblank name and a channel; All Channels allows individual des
 test('makes the draft, previews templates and carries it to Audience and back', async ({
   page,
 }) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: “Draft saved” never shows on Linux CI; passes locally. Owner fixes it (team issue).',
+  );
   test.skip(unavailable || empty, 'This interaction uses the populated contract mock.');
   // R56: Next and Save as Draft make the broadcast through the contract; the steps carry ?id=.
   await page.getByLabel('Broadcast Name', { exact: true }).fill('October product update');

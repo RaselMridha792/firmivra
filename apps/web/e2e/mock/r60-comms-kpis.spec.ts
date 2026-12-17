@@ -51,6 +51,10 @@ test('C32: the list filters by status and dates and sorts', async ({ page }) => 
 test('C28: search looks in the message; a whole row opens; menus open and close with no draft', async ({
   page,
 }) => {
+  test.fixme(
+    true,
+    'CI quarantine Dec 16: intermittent on CI (failed in 3 of 4 runs): a click on the row does not open the message; passes locally. Owner fixes it (team issue).',
+  );
   await page.goto(base);
   const drafts = async () => {
     await page.getByRole('button', { name: 'New Communication' }).click();

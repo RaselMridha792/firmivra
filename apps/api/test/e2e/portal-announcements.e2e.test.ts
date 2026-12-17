@@ -335,7 +335,7 @@ describe('POST /portal/{firmSlug}/me/announcements/{id}/opened (C26)', () => {
     }
   };
 
-  it("records the client's open of their live announcement, every time, the first kept", async () => {
+  it("records the client's first view of their live announcement once (R02)", async () => {
     const first = await open(reader, ids.a);
     expect(first.status, JSON.stringify(first.body)).toBe(200);
     expect(first.body).toEqual({ ok: true });
@@ -343,9 +343,10 @@ describe('POST /portal/{firmSlug}/me/announcements/{id}/opened (C26)', () => {
     expect(once.recipient).toMatchObject({ status: 'OPENED', openCount: 1 });
     expect(once.recipient.firstOpenedAt).not.toBeNull();
     expect(once.events).toBe(1);
+    // Communications Review 3 R02: a later view (a card, the page, a refresh) is already counted.
     expect((await open(reader, ids.a)).status).toBe(200);
     const twice = await rowOf();
-    expect([twice.recipient.openCount, twice.events]).toEqual([2, 2]);
+    expect([twice.recipient.openCount, twice.events]).toEqual([1, 1]);
     expect(twice.recipient.firstOpenedAt).toEqual(once.recipient.firstOpenedAt);
   });
 

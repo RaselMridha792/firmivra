@@ -56,8 +56,10 @@ export class PortalAnnouncementsService {
 
   /**
    * C26 (Communications Review 2): the signed-in client opened one of their live announcements.
-   * Their recipient row counts the open (the first one is kept) and Results gets an OPENED
-   * event, as an email's open does. 404 for one that isn't theirs, live, or an announcement.
+   * Communications Review 3 R02: a qualifying view is the announcement shown to the client in the
+   * portal (a card, or the Announcements page); it is recorded once per recipient: the first view
+   * sets Opened, its time and one OPENED event, so Results and the recipient's row agree. Later
+   * views change nothing. 404 for one that isn't theirs, live, or an announcement.
    */
   async opened(businessId: string, clientAccountId: string, id: string): Promise<void> {
     const scope = this.db.forBusiness(businessId);
@@ -87,13 +89,15 @@ export class PortalAnnouncementsService {
       select: { id: true, status: true, firstOpenedAt: true },
     });
     if (!recipient) throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
+    // R02: recorded once; a later view is already counted.
+    if (recipient.firstOpenedAt) return;
     // The open and its event together.
     await this.db.withScope({ kind: 'business', businessId }, async (tx) => {
       await tx.communicationRecipient.update({
         where: { id: recipient.id },
         data: {
-          openCount: { increment: 1 },
-          ...(recipient.firstOpenedAt ? {} : { firstOpenedAt: now }),
+          openCount: 1,
+          firstOpenedAt: now,
           // Delivered becomes Opened; a later state (clicked, unsubscribed) stays.
           ...(['SENT', 'DELIVERED'].includes(recipient.status)
             ? { status: 'OPENED' as const }

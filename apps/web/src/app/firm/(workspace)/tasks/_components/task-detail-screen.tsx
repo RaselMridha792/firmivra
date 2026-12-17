@@ -734,7 +734,10 @@ function ConvertDialog({
         },
         applyChecklist: applyChecklist && task.checklistItems.length > 0,
       }),
-    { invalidate: [...TASKS_KEY] },
+    // Tasks Review 3 live check (Dec 16): the refetch shows the task with its series, which
+    // closes this dialog; a mutate() callback would then be dropped and the page would stay on
+    // the task. The hook's onSuccess runs even after the dialog is gone.
+    { invalidate: [...TASKS_KEY], onSuccess: (s) => onDone(s.id) },
   );
   return (
     <Modal
@@ -747,10 +750,7 @@ function ConvertDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={convert.isPending}
-            onClick={() => convert.mutate(undefined, { onSuccess: (s) => onDone(s.id) })}
-          >
+          <Button disabled={convert.isPending} onClick={() => convert.mutate(undefined)}>
             Convert
           </Button>
         </>

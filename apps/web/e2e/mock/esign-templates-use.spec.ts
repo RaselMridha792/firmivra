@@ -10,7 +10,10 @@ test('Use template: the client role needs a client or someone named', async ({ p
   await page.getByRole('link', { name: 'Use template' }).click();
 
   await expect(page.getByTestId('page-title')).toHaveText('New signature request');
-  await expect(page.getByLabel('Start from')).toHaveValue(/[0-9a-f-]{36}/);
+  // FS-R33 (#1831): Start from is a radio group; Use Template shows its own Template list.
+  await expect(page.getByRole('combobox', { name: 'Template', exact: true })).toHaveValue(
+    /[0-9a-f-]{36}/,
+  );
   await expect(page.getByText('Preparer: you')).toBeVisible();
   // No client chosen: the Client role has to be filled by hand.
   await page.getByRole('button', { name: 'Continue' }).click();
@@ -29,8 +32,10 @@ test('Use template: the client role needs a client or someone named', async ({ p
 
 test('Use template for a client fills the client role from the portal login', async ({ page }) => {
   await page.goto(app(`/firm-sign/new?clientId=${JAMIE}`));
-  const start = page.getByLabel('Start from');
-  await start.selectOption({ label: 'Template: Tax Engagement Letter' });
+  await page.getByRole('radio', { name: 'Use Template' }).check();
+  await page
+    .getByRole('combobox', { name: 'Template', exact: true })
+    .selectOption({ label: 'Tax Engagement Letter' });
   await expect(page.getByLabel('Client: who')).toHaveValue('auto');
   await page.getByLabel('Document name (optional)').fill('2025 Engagement Letter');
   await page.getByRole('button', { name: 'Continue' }).click();
