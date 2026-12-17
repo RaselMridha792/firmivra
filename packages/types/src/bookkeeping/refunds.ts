@@ -14,15 +14,31 @@ import {
 const CalendarDate = z.iso.date();
 const Int = z.number().int();
 
-/** GET .../clients/{id}/refunds and .../settlements: the days, both ends included (at most a year). */
+/**
+ * GET .../clients/{id}/refunds and .../settlements: the days, both ends included (at most a year).
+ * Without To, today; without From, the 365 days up to To.
+ */
 export const BookkeepingRecordsQuery = z
-  .strictObject({ from: CalendarDate, to: CalendarDate })
-  .refine((q) => q.from <= q.to, { message: 'From must be on or before To', path: ['to'] })
-  .refine((q) => Date.parse(q.to) - Date.parse(q.from) <= 366 * 86_400_000, {
+  .strictObject({ from: CalendarDate.optional(), to: CalendarDate.optional() })
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    message: 'From must be on or before To',
+    path: ['to'],
+  })
+  .refine((q) => !q.from || !q.to || Date.parse(q.to) - Date.parse(q.from) <= 366 * 86_400_000, {
     message: 'Choose a range of a year or less',
     path: ['to'],
   });
 export type BookkeepingRecordsQuery = z.input<typeof BookkeepingRecordsQuery>;
+
+/** The days a records query covers, its defaults filled in (`today` as YYYY-MM-DD). */
+export function recordsRange(
+  q: BookkeepingRecordsQuery,
+  today: string,
+): { from: string; to: string } {
+  const to = q.to ?? today;
+  const from = q.from ?? new Date(Date.parse(to) - 365 * 86_400_000).toISOString().slice(0, 10);
+  return { from, to };
+}
 
 /** One refund or chargeback, dated in the range; `includeInReport` says if reports count it. */
 export const BookkeepingRefundRow = z.object({

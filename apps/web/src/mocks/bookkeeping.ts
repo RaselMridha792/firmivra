@@ -2,6 +2,7 @@ import {
   type BookkeepingTransactionRow,
   ListBookkeepingTransactionsQuery,
   BookkeepingRecordsQuery,
+  recordsRange,
   type BookkeepingRefundRow,
   type BookkeepingSettlementRow,
   type BookkeepingReportFigures,
@@ -1986,7 +1987,10 @@ export function createBookkeepingMock({
     // Review 3 (Flow-N11): as the API, the records dated in the days, newest first.
     refunds: (cid, q) =>
       run(() => {
-        const { from, to } = parseInput(BookkeepingRecordsQuery, q);
+        const { from, to } = recordsRange(
+          parseInput(BookkeepingRecordsQuery, q),
+          new Date().toISOString().slice(0, 10),
+        );
         findClient(cid);
         return {
           items: mockRefundRecords
@@ -1996,7 +2000,10 @@ export function createBookkeepingMock({
       }),
     settlements: (cid, q) =>
       run(() => {
-        const { from, to } = parseInput(BookkeepingRecordsQuery, q);
+        const { from, to } = recordsRange(
+          parseInput(BookkeepingRecordsQuery, q),
+          new Date().toISOString().slice(0, 10),
+        );
         findClient(cid);
         return {
           items: mockSettlementRecords

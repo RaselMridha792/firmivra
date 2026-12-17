@@ -3736,6 +3736,12 @@ describe('report figures from statements, status and documents (BK-RPT part 2)',
         await call('get', `/clients/${bk}/refunds${before}`, people.ownerA),
       ).items,
     ).toEqual([]);
+    // Without the days: the 365 days up to today, so the list still answers.
+    exact(BookkeepingRefundList, await call('get', `/clients/${bk}/refunds`, people.ownerA));
+    exact(
+      BookkeepingSettlementList,
+      await call('get', `/clients/${bk}/settlements?to=2020-01-31`, people.ownerA),
+    );
     expectError(
       await call(
         'get',

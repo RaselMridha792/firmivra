@@ -17,6 +17,7 @@ import type {
   MatchBookkeepingTransferRequest,
   SplitBookkeepingTransactionRequest,
 } from '@firmivra/types';
+import { recordsRange } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
@@ -187,13 +188,14 @@ export class BookkeepingTransactionsService {
     id: string,
     q: RecordsQuery,
   ): Promise<BookkeepingRefundList> {
+    const range = recordsRange(q, new Date().toISOString().slice(0, 10));
     const rows = await inFirm(this.database, businessId, async (tx) => {
       const p = await findProfile(tx, businessId, actor, id);
       return tx.bookkeepingRefund.findMany({
         where: {
           businessId,
           engagementId: p.engagementId,
-          refundDate: { gte: date(q.from), lte: date(q.to) },
+          refundDate: { gte: date(range.from), lte: date(range.to) },
         },
         select: {
           id: true,
@@ -243,13 +245,14 @@ export class BookkeepingTransactionsService {
     id: string,
     q: RecordsQuery,
   ): Promise<BookkeepingSettlementList> {
+    const range = recordsRange(q, new Date().toISOString().slice(0, 10));
     const rows = await inFirm(this.database, businessId, async (tx) => {
       const p = await findProfile(tx, businessId, actor, id);
       return tx.bookkeepingSettlement.findMany({
         where: {
           businessId,
           engagementId: p.engagementId,
-          payoutDate: { gte: date(q.from), lte: date(q.to) },
+          payoutDate: { gte: date(range.from), lte: date(range.to) },
         },
         select: {
           id: true,
