@@ -182,7 +182,9 @@ export function ActivityScreen() {
     },
   ];
   // Clients sign in too: this page is about the team.
-  const staffOnly = (rows: AuditEntry[] = []) => rows.filter((e) => e.actor?.kind !== 'CLIENT');
+  // Clients and Firm Sign signers (AL-R01) are not the team.
+  const staffOnly = (rows: AuditEntry[] = []) =>
+    rows.filter((e) => !['CLIENT', 'SIGNER', 'VISITOR'].includes(e.actor?.kind ?? ''));
 
   return (
     <div className="flex min-w-0 flex-col gap-6">

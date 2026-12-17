@@ -17,6 +17,10 @@ const PAGES: Record<string, (id: string) => string> = {
   document_request: (id) => `/documents/requests/${id}`,
   tax_return: (id) => `/tax-returns/${id}`,
   compliance_deadline: (id) => `/compliance/${id}`,
+  // Audit Log Review 3, AL-R02: an applicability rule and a recurring deadline open in setup.
+  compliance_rule: (id) => `/compliance/recurring/new?tab=rules&rule=${id}`,
+  compliance_recurrence: (id) => `/compliance/recurring/new?tab=setup&edit=${id}`,
+  esign_request: (id) => `/firm-sign/requests/${id}`,
   membership: (id) => `/team/${id}`,
   firm_office: (id) => `/settings/locations/${id}`,
   automation_rule: (id) => `/automations/${id}`,
@@ -26,8 +30,14 @@ const PAGES: Record<string, (id: string) => string> = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function recordHref(entity: AuditEntry['entity']): string | null {
+/**
+ * AL-R02: only where the API says this reader may open the record (`linked`: a page, a record
+ * still there, a role that reaches it).
+ */
+export function recordHref(
+  entity: Pick<AuditEntry['entity'], 'type' | 'id' | 'deleted'> & { linked?: boolean },
+): string | null {
   const page = PAGES[entity.type];
-  if (!page || !entity.id || entity.deleted || !UUID.test(entity.id)) return null;
+  if (!entity.linked || !page || !entity.id || entity.deleted || !UUID.test(entity.id)) return null;
   return page(entity.id.toLowerCase());
 }

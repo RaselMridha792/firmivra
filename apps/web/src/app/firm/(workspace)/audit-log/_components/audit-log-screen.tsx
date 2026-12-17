@@ -1,26 +1,69 @@
 'use client';
 
 import type { AuditEntry } from '@firmivra/types';
-import { Avatar, Badge, Button, Card, EmptyState, Table, type Column } from '@firmivra/ui';
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FilterChip,
+  Table,
+  type Column,
+} from '@firmivra/ui';
 import { DownloadSimple, ShieldCheck } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import { TEAM } from '../../../setup/_components/shared';
 import { PageState } from '../../../../../components/page-state';
 import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { exportFailure, saveFile } from '../../../../../lib/save-file';
-import { AuditLogFilters, addressFilters, type AuditFilters } from './audit-filters';
-import { detailLines, outcomeOf } from './audit-details';
+import {
+  AuditLogFilters,
+  addressView,
+  type AuditFilters,
+  type AuditView,
+  viewAddress,
+} from './audit-filters';
+import { detailLines } from './audit-details';
 import { recordHref } from './audit-links';
-import { when } from './audit-time';
+import { dayIn, intervalText, PRESETS, when } from './audit-time';
 
-/** "System" for the system and signed-out requests; Firmivra Support as it is, never a person. */
+/**
+ * "System" for automated events; Firmivra Support as it is, never a person; a Firm Sign signer by
+ * the name on the request once verified, or "Unverified visitor" before that (AL-R01).
+ */
 function who(entry: AuditEntry) {
   if (!entry.actor) return 'System';
-  return entry.actor.kind === 'CLIENT' ? `${entry.actor.name} (client)` : entry.actor.name;
+  if (entry.actor.kind === 'CLIENT') return `${entry.actor.name} (client)`;
+  if (entry.actor.kind === 'SIGNER') return `${entry.actor.name} (signer)`;
+  return entry.actor.name;
+}
+
+/** AL-R05: an entry's outcome in words. */
+const OUTCOME = { COMPLETED: 'Completed', DENIED: 'Denied', FAILED: 'Failed' } as const;
+
+/** Where the page cursors of a read are kept, so coming back to the log keeps its page. */
+const PAGES_KEY = 'fv-audit-log-pages';
+
+function savedCursors(address: string): string[] {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(PAGES_KEY) ?? 'null') as {
+      address?: unknown;
+      cursors?: unknown;
+    } | null;
+    return saved?.address === address &&
+      Array.isArray(saved.cursors) &&
+      saved.cursors.every((c) => typeof c === 'string')
+      ? (saved.cursors as string[])
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The quick views above the log: each is an action prefix the API filters by. */
@@ -51,10 +94,17 @@ const actionText = (action: string) => {
  */
 function Details({ entry }: { entry: AuditEntry }) {
   const metadata = detailLines(entry.metadata);
+  // AL-R05: opened and closed in place, so the filters, the page and the scroll stay.
   return (
     <details className="min-w-0 max-w-full" data-testid="audit-details">
       <summary className="cursor-pointer text-link">Details</summary>
       <dl className="mt-2 grid min-w-0 gap-2 text-xs md:gap-1">
+        <div className="grid min-w-0 gap-1 sm:flex sm:flex-wrap">
+          <dt className="text-muted">Outcome:</dt>
+          <dd data-testid="audit-outcome" className="min-w-0 font-medium text-heading">
+            {OUTCOME[entry.outcome]}
+          </dd>
+        </div>
         {metadata.length ? (
           metadata.map(({ key, value }, i) => (
             <div key={`${key}-${i}`} className="grid min-w-0 gap-1 sm:flex sm:flex-wrap">
@@ -70,15 +120,17 @@ function Details({ entry }: { entry: AuditEntry }) {
           <dd className="min-w-0 wrap-anywhere">{entry.requestId ?? '—'}</dd>
         </div>
       </dl>
+      <RecordLink entity={entry.entity} />
     </details>
   );
 }
 
 function RecordLink({ entity }: { entity: AuditEntry['entity'] }) {
+  // AL-R02: only where the API says this reader may open the record.
   const href = recordHref(entity);
   if (!href) return null;
   return (
-    <Link href={href} data-testid="audit-record-link" className="block text-sm text-link">
+    <Link href={href} data-testid="audit-record-link" className="mt-1 block text-sm text-link">
       Open {entity.type.replace(/_/g, ' ')}
     </Link>
   );
@@ -112,7 +164,9 @@ const columnsIn = (timeZone: string | undefined): Column<AuditEntry>[] => [
         <span className="flex flex-wrap items-center gap-2 font-medium text-heading">
           {actionText(entry.action)}
           {/* M02b: a refused request or a recorded failure says so. */}
-          {outcomeOf(entry.action) ? <Badge tone="danger">{outcomeOf(entry.action)}</Badge> : null}
+          {entry.outcome !== 'COMPLETED' ? (
+            <Badge tone="danger">{OUTCOME[entry.outcome]}</Badge>
+          ) : null}
         </span>
         <span className="block font-mono text-xs text-muted">{entry.action}</span>
       </span>
@@ -150,18 +204,38 @@ const columnsIn = (timeZone: string | undefined): Column<AuditEntry>[] => [
  * from the API and see the no-permission state. Read-only: nothing here changes the log.
  */
 export function AuditLogScreen() {
-  // A link can open the log already filtered: action, record type and record id (CD-F15).
+  // AL-R05: the filters live in the address (a link can open the log already filtered, CD-F15),
+  // so leaving for a record and coming back keeps them, with the page.
   const params = useSearchParams();
-  const [opened] = useState(() => addressFilters(params));
-  const [filters, setFilters] = useState<AuditFilters>(opened);
+  const router = useRouter();
+  const [view, setView] = useState<AuditView>(() => addressView(params));
+  const filters = view.filters;
+  const address = viewAddress(view);
   // The cursors of the pages after the first, so Previous can step back.
-  const [cursors, setCursors] = useState<string[]>([]);
+  const [cursors, setCursors] = useState<string[]>(() =>
+    typeof window === 'undefined' ? [] : savedCursors(address),
+  );
+  useEffect(() => {
+    window.sessionStorage.setItem(PAGES_KEY, JSON.stringify({ address, cursors }));
+  }, [address, cursors]);
   const cursor = cursors.at(-1);
   const query = { ...filters, ...(cursor ? { cursor } : {}) };
   const log = useApiQuery(['audit-log', query], () => api.auditLog.list(query));
   const area = filters.action ?? '';
   const timeZone = useFirmTimeZone();
   const columns = columnsIn(timeZone);
+  // A client chosen before a reload is named again from the firm's own client record.
+  const client = useApiQuery(['audit-log', 'client', filters.clientId ?? ''], async () =>
+    filters.clientId && !view.clientName ? api.clients.get(filters.clientId) : null,
+  );
+  const clientName = view.clientName ?? client.data?.displayName;
+  const team = useApiQuery(TEAM, () => api.team.list());
+  const actorName = team.data?.find((m) => m.user.id === filters.actorUserId)?.user.name;
+  const show = (next: AuditView) => {
+    setView(next);
+    setCursors([]);
+    router.replace(`/audit-log${viewAddress(next)}`, { scroll: false });
+  };
   // R02a: the export downloads through the session (an expired access cookie is refreshed, not
   // shown as raw JSON); it says how many entries it saved, or why it failed.
   const exporter = useApiMutation((f: AuditFilters) => api.auditLog.export(f));
@@ -175,17 +249,68 @@ export function AuditLogScreen() {
       },
     });
   };
+  const retentionDays = log.data?.retention?.days ?? null;
+
+  // AL-R05: the filters in force, each removable.
+  const without = (...keys: (keyof AuditFilters)[]): AuditView => {
+    const next = { ...filters };
+    for (const key of keys) delete next[key];
+    return {
+      filters: next,
+      ...(next.from && view.range ? { range: view.range } : {}),
+      ...(next.clientId && view.clientName ? { clientName: view.clientName } : {}),
+    };
+  };
+  const preset = PRESETS.find((p) => p.id === view.range)?.label;
+  const chips: { key: string; label: string; next: AuditView }[] = [
+    ...(filters.from && filters.to && timeZone
+      ? [
+          {
+            key: 'dates',
+            label: `Date: ${preset ? `${preset}, ` : ''}${intervalText(dayIn(filters.from, timeZone), dayIn(filters.to, timeZone))}`,
+            next: without('from', 'to'),
+          },
+        ]
+      : []),
+    ...(filters.actorUserId
+      ? [
+          {
+            key: 'actor',
+            label: `Employee / Actor: ${actorName ?? '…'}`,
+            next: without('actorUserId'),
+          },
+        ]
+      : []),
+    ...(filters.clientId
+      ? [{ key: 'client', label: `Client: ${clientName ?? '…'}`, next: without('clientId') }]
+      : []),
+    ...(filters.action
+      ? [{ key: 'action', label: `Action: ${filters.action}`, next: without('action') }]
+      : []),
+    ...(filters.entityType
+      ? [
+          {
+            key: 'type',
+            label: `Record type: ${filters.entityType}`,
+            next: without('entityType'),
+          },
+        ]
+      : []),
+    ...(filters.entityId
+      ? [{ key: 'id', label: `Record id: ${filters.entityId}`, next: without('entityId') }]
+      : []),
+  ];
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <header className="flex min-w-0 items-center gap-4">
+      <header className="flex min-w-0 flex-wrap items-center gap-4">
         <span
           aria-hidden
           className="flex size-14 shrink-0 items-center justify-center rounded-xl bg-action text-on-action sm:size-20"
         >
           <ShieldCheck weight="fill" className="size-10" />
         </span>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h1
             data-testid="page-title"
             className="font-display text-3xl font-bold text-heading sm:text-4xl"
@@ -203,10 +328,10 @@ export function AuditLogScreen() {
             onClick={runExport}
             disabled={exporter.isPending}
             data-testid="audit-export"
-            className="ml-auto inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border border-action px-4 text-sm font-semibold text-action hover:bg-folder-surface disabled:opacity-60"
+            className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border border-action px-4 text-sm font-semibold text-action hover:bg-folder-surface disabled:opacity-60 sm:ml-auto"
           >
             <DownloadSimple aria-hidden weight="bold" className="size-5" />
-            {exporter.isPending ? 'Exporting…' : 'Export'}
+            {exporter.isPending ? 'Exporting…' : 'Export filtered results'}
           </button>
         </RequireRole>
       </header>
@@ -228,8 +353,10 @@ export function AuditLogScreen() {
               aria-pressed={area === a.prefix}
               onClick={() => {
                 const { action: _drop, ...rest } = filters;
-                setFilters(a.prefix ? { ...rest, action: a.prefix } : rest);
-                setCursors([]);
+                show({
+                  ...view,
+                  filters: a.prefix ? { ...rest, action: a.prefix } : rest,
+                });
               }}
               className={`min-h-9 rounded-full border px-4 text-sm font-medium ${area === a.prefix ? 'border-action bg-action text-on-action' : 'border-border bg-surface text-text hover:bg-canvas'}`}
             >
@@ -240,14 +367,31 @@ export function AuditLogScreen() {
         {/* Outside the page state, so the typed filters stay while a page loads. */}
         <Card>
           <AuditLogFilters
-            initial={opened}
+            // A new view (a chip removed, an area chosen) starts it afresh.
+            // The days of a range need the zone: it starts afresh when the zone arrives.
+            key={`${address}|${filters.from ? (timeZone ?? '') : ''}`}
+            view={{ ...view, ...(clientName ? { clientName } : {}) }}
             timeZone={timeZone}
-            onApply={(next) => {
-              setFilters(next);
-              setCursors([]);
-            }}
+            retentionDays={retentionDays}
+            onApply={show}
           />
         </Card>
+        <div className="flex min-w-0 flex-wrap items-center gap-2" aria-live="polite">
+          <p data-testid="audit-total" className="text-sm font-semibold text-heading">
+            {log.data
+              ? `${log.data.total.toLocaleString('en-US')} matching ${log.data.total === 1 ? 'entry' : 'entries'}`
+              : 'Counting entries…'}
+          </p>
+          {chips.length ? (
+            <ul aria-label="Active filters" className="flex flex-wrap gap-2">
+              {chips.map((c) => (
+                <li key={c.key} data-testid="audit-active-filter">
+                  <FilterChip label={c.label} onRemove={() => show(c.next)} />
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       </RequireRole>
       <PageState query={log}>
         {(page) => {

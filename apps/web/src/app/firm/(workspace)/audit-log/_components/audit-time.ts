@@ -35,3 +35,65 @@ export function dayBounds(day: string, timeZone: string): { from: string; to: st
     to: new Date(end).toISOString(),
   };
 }
+
+/** Audit Log Review 3, AL-R03: today's date in the firm's zone (YYYY-MM-DD). */
+export function dayIn(at: Date | string, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(at));
+  const p = (type: Intl.DateTimeFormatPartTypes) => parts.find((x) => x.type === type)?.value;
+  return `${p('year')}-${p('month')}-${p('day')}`;
+}
+
+/** A calendar day moved by whole days, months or years (a missing day ends its month). */
+export function shiftDay(day: string, by: { days?: number; months?: number; years?: number }) {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  const year = y + (by.years ?? 0);
+  const month = m - 1 + (by.months ?? 0);
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const moved = new Date(Date.UTC(year, month, Math.min(d, last) + (by.days ?? 0)));
+  return moved.toISOString().slice(0, 10);
+}
+
+/** AL-R03: the date shortcuts beside Custom date range. */
+export const PRESETS = [
+  { id: 'day', label: 'Day' },
+  { id: 'week', label: 'Week' },
+  { id: 'month', label: 'Month' },
+  { id: 'year', label: 'Year' },
+] as const;
+export type Preset = (typeof PRESETS)[number]['id'];
+
+/**
+ * A shortcut's days, ending today in the firm's zone: Day is today; Week the last 7 days; Month
+ * from the day after this date last month; Year from the day after this date last year (at most
+ * 366 days, the API's widest range, in a leap year too).
+ */
+export function presetDays(preset: Preset, today: string): { from: string; to: string } {
+  const from =
+    preset === 'day'
+      ? today
+      : preset === 'week'
+        ? shiftDay(today, { days: -6 })
+        : preset === 'month'
+          ? shiftDay(shiftDay(today, { months: -1 }), { days: 1 })
+          : shiftDay(shiftDay(today, { years: -1 }), { days: 1 });
+  return { from, to: today };
+}
+
+/** "Dec 11, 2026" for a calendar day (no zone shift). */
+export const dayText = (day: string) =>
+  new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(new Date(`${day}T00:00:00Z`));
+
+/** "Dec 11 – Dec 17, 2026", or one day. */
+export function intervalText(from: string, to: string): string {
+  return from === to ? dayText(from) : `${dayText(from)} – ${dayText(to)}`;
+}

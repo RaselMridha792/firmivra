@@ -1,0 +1,163 @@
+import { expect, test } from '@playwright/test';
+
+// Audit Log Review 3 (firmivra-team #82) in mock mode, as an Owner. The mock firm is in
+// America/New_York; the browser is in another zone. The mock's nine entries are 37 minutes apart,
+// the newest 37 minutes before now, so at 1 PM EST on Nov 16 all of them are that day.
+const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+const app = (path: string) => `http://app.localhost:${port}${path}`;
+const NOW = new Date('2026-11-16T18:00:00.000Z');
+
+test.use({ timezoneId: 'Asia/Dhaka' });
+
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(NOW);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+});
+
+const rowsOf = (page: import('@playwright/test').Page) =>
+  page.getByRole('table', { name: 'Audit log' }).locator('tbody tr');
+
+test('AL-R01: a verified signer by name, an Unverified visitor before verifying', async ({
+  page,
+}) => {
+  await page.goto(app('/audit-log'));
+  const rows = rowsOf(page);
+  await expect(rows).toHaveCount(9);
+  await expect(rows.filter({ hasText: 'esign.signer_signed' })).toContainText(
+    'Jamie Sample (signer)',
+  );
+  await expect(rows.filter({ hasText: 'esign.signer_link_opened' })).toContainText(
+    'Unverified visitor',
+  );
+  // System stays for automated events only: none of these is System.
+  await expect(rows.filter({ hasText: 'esign.' }).filter({ hasText: 'System' })).toHaveCount(0);
+});
+
+test('AL-R02: a rule links to its setup page; no link where the API gives none', async ({
+  page,
+}) => {
+  await page.goto(app('/audit-log'));
+  const rows = rowsOf(page);
+  const rule = rows.filter({ hasText: 'compliance.rule_updated' });
+  await expect(rule.getByTestId('audit-record-name')).toHaveText('S corporations file Form 1120-S');
+  await expect(rule.getByRole('link', { name: 'Open compliance rule' }).first()).toHaveAttribute(
+    'href',
+    '/compliance/recurring/new?tab=rules&rule=0199b6f1-0000-7000-8000-0000000000d1',
+  );
+  // A gone record and a record the API does not link (a portal account) have none.
+  for (const action of ['membership.invited', 'client_account.approved']) {
+    await expect(rows.filter({ hasText: action }).getByTestId('audit-record-link')).toHaveCount(0);
+  }
+});
+
+test('AL-R03: Day, Week, Month and Year beside a custom range, with the interval and zone', async ({
+  page,
+}) => {
+  await page.goto(app('/audit-log'));
+  const interval = page.getByTestId('audit-interval');
+  await expect(interval).toHaveText(
+    'Showing the last 30 days (the default view, not how long entries are kept) · America/New_York',
+  );
+  const rows = rowsOf(page);
+  await page.getByRole('button', { name: 'Day', exact: true }).click();
+  await expect(interval).toHaveText('Showing Nov 16, 2026 · America/New_York');
+  await expect(page.getByRole('button', { name: 'Day', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(rows).toHaveCount(9);
+  await expect(page.getByTestId('audit-active-filter')).toHaveText(/Date: Day, Nov 16, 2026/);
+  await page.getByRole('button', { name: 'Week', exact: true }).click();
+  await expect(interval).toHaveText('Showing Nov 10, 2026 – Nov 16, 2026 · America/New_York');
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(interval).toHaveText('Showing Oct 17, 2026 – Nov 16, 2026 · America/New_York');
+  await page.getByRole('button', { name: 'Year', exact: true }).click();
+  await expect(interval).toHaveText('Showing Nov 17, 2025 – Nov 16, 2026 · America/New_York');
+  // The address keeps the choice: a reload shows the same interval.
+  await expect(page).toHaveURL(/range=year/);
+  await page.reload();
+  await expect(page.getByTestId('audit-interval')).toHaveText(
+    'Showing Nov 17, 2025 – Nov 16, 2026 · America/New_York',
+  );
+  await page.getByRole('button', { name: 'Custom date range' }).click();
+  await expect(page.getByLabel('From', { exact: true })).toHaveValue('2025-11-17');
+  await expect(page.getByLabel('To', { exact: true })).toHaveValue('2026-11-16');
+});
+
+test('AL-R04: Employee / Actor, and a client found by name, email or phone', async ({ page }) => {
+  await page.goto(app('/audit-log'));
+  await expect(page.getByLabel('Employee / Actor')).toBeVisible();
+  await expect(page.getByLabel('Person', { exact: true })).toHaveCount(0);
+  await page.getByTestId('audit-client-search').fill('Jamie');
+  await page.getByRole('listbox', { name: 'Matching clients' }).getByText('Jamie Sample').click();
+  await expect(page.getByTestId('audit-client-chosen')).toHaveText('Jamie Sample');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  const rows = rowsOf(page);
+  await expect(rows).toHaveCount(4);
+  await expect(page.getByTestId('audit-total')).toHaveText('4 matching entries');
+  await expect(page.getByTestId('audit-active-filter')).toHaveText('Client: Jamie Sample');
+  // No contact details in the rows.
+  await expect(page.getByRole('table', { name: 'Audit log' })).not.toContainText('@');
+  // The chip takes the filter away again.
+  await page.getByRole('button', { name: 'Remove Client: Jamie Sample' }).click();
+  await expect(rows).toHaveCount(9);
+});
+
+test('AL-R05: filters first, More filters, active filters, total, export label, details in place', async ({
+  page,
+}) => {
+  await page.goto(app('/audit-log'));
+  const more = page.getByRole('button', { name: 'More filters' });
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByLabel('Action', { exact: true })).toBeHidden();
+  await expect(page.getByTestId('audit-total')).toHaveText('9 matching entries');
+  await expect(page.getByTestId('audit-export')).toHaveText('Export filtered results');
+  await more.click();
+  await page.getByLabel('Action', { exact: true }).fill('esign.');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  const rows = rowsOf(page);
+  await expect(rows).toHaveCount(2);
+  await expect(page.getByTestId('audit-total')).toHaveText('2 matching entries');
+  await expect(page.getByTestId('audit-active-filter')).toHaveText('Action: esign.');
+
+  // Details open and close in place: the filters, the page and the scroll stay.
+  await page.evaluate(() => window.scrollTo({ top: 200, behavior: 'instant' }));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  const scrolled = await page.evaluate(() => window.scrollY);
+  const first = rows.first();
+  await first.getByText('Details', { exact: true }).click();
+  await expect(first.getByTestId('audit-outcome')).toHaveText('Completed');
+  await first.getByText('Details', { exact: true }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(page).toHaveURL(/action=esign\./);
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+
+  // Opening a record and coming back keeps the filters.
+  await page.goto(app('/audit-log?action=compliance.'));
+  await rowsOf(page).first().getByRole('link', { name: 'Open compliance rule' }).first().click();
+  await expect(page).toHaveURL(/\/compliance\/recurring\/new\?tab=rules&rule=/);
+  await expect(page.getByTestId('linked-rule')).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/action=compliance\./);
+  await expect(page.getByTestId('audit-active-filter')).toHaveText('Action: compliance.');
+  await expect(rowsOf(page)).toHaveCount(1);
+});
+
+test('AL-R12: the retention period, apart from the 30-day default view', async ({ page }) => {
+  await page.goto(app('/audit-log'));
+  await expect(page.getByTestId('audit-retention')).toHaveText(
+    "Entries are kept for 7 years under Firmivra's audit retention policy, and nobody can change or remove one.",
+  );
+});
+
+test('390px: the filters and entries fit without sideways scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(app('/audit-log'));
+  await expect(page.getByTestId('audit-mobile-entry')).toHaveCount(9);
+  await page.getByRole('button', { name: 'More filters' }).click();
+  await page.getByRole('button', { name: 'Week', exact: true }).click();
+  await expect(page.getByTestId('audit-active-filter')).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+});
