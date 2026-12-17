@@ -38,6 +38,7 @@ import { loadEnv } from '../../src/config/env.js';
 import { AUTOMATION_FILES, type AutomationFiles } from '../../src/automations/automation-files.js';
 import { AutomationEngine, quietUntil } from '../../src/automations/engine.service.js';
 import { attachProviderEvidence } from '../../src/automations/confirmations.service.js';
+import { AUDIT_EVENTS, loadAuditEvent } from '../../src/automations/audit-events.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 
 class MemoryFiles implements AutomationFiles {
@@ -2229,6 +2230,134 @@ describe('trigger events from the source modules (AU-F08 to F11)', () => {
     } finally {
       await call('post', `/rules/${live.id}/pause`, ownerA, {});
       await edit({ displayName: was.displayName });
+    }
+  });
+
+  /** Clients' own routes, as firm A's Owner, so each change is the module's own audit row. */
+  const clientsApi = async (method: 'put' | 'patch', path: string, body: object) =>
+    ok(
+      await request(app.getHttpServer())
+        [method](`/api/v1/business/clients/${path}`)
+        .set('x-business-id', firms.a)
+        .set('x-forwarded-for', viewer())
+        .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+        .send(body),
+    );
+  const freshClient = (name: string) =>
+    inFirm(
+      'a',
+      async (tx) =>
+        (
+          await tx.client.create({
+            data: { businessId: firms.a, displayName: `${name} ${run} (fake)` },
+            select: { id: true },
+          })
+        ).id,
+    );
+
+  it('Review 3 R01: Tags added runs once, for the change that added the tag, not on a later one', async () => {
+    const c = await freshClient('Tagged');
+    const gold = `R01 Gold ${run}`;
+    const silver = `R01 Silver ${run}`;
+    // The tags exist before the rule, so its condition can name one; these changes are older.
+    await clientsApi('put', `${c}/tags`, { tags: [gold, silver] });
+    await clientsApi('put', `${c}/tags`, { tags: [] });
+    const tagId = async (name: string) =>
+      (
+        await inFirm('a', (tx) =>
+          tx.tag.findFirstOrThrow({ where: { businessId: firms.a, name }, select: { id: true } }),
+        )
+      ).id;
+    const [goldId, silverId] = [await tagId(gold), await tagId(silver)];
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.tags_changed' },
+        conditions: [{ field: 'tagsAdded', operator: 'INCLUDES', value: [goldId] }],
+        actions: [note({ config: { body: 'Gold added' } })],
+      },
+      { name: mark('Gold added') },
+    );
+    ok(await activate(live.id));
+    try {
+      await clientsApi('put', `${c}/tags`, { tags: [gold] });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      // Silver added while the client still has Gold: Gold was not added by this change.
+      await clientsApi('put', `${c}/tags`, { tags: [gold, silver] });
+      // Gold removed: a removal, not an addition.
+      await clientsApi('put', `${c}/tags`, { tags: [silver] });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+      const rows = (await auditRows(c)).filter((r) => r.action === 'client.tags_set').slice(-3);
+      expect(rows.map((r) => r.metadata)).toEqual([
+        expect.objectContaining({ addedTagIds: [goldId], removedTagIds: [] }),
+        expect.objectContaining({ addedTagIds: [silverId], removedTagIds: [] }),
+        expect.objectContaining({ addedTagIds: [], removedTagIds: [goldId] }),
+      ]);
+      expect((await runs(`?ruleId=${live.id}`)).total).toBe(1);
+    } finally {
+      ok(await call('post', `/rules/${live.id}/pause`, ownerA, {}));
+    }
+  });
+
+  it('Review 3 R01: the scan reads the newest changes first, so a busy firm’s latest change is seen', async () => {
+    const c = await freshClient('Busy');
+    const since = new Date(Date.now() - 1_000);
+    for (const tags of [[`R01 One ${run}`], [`R01 Two ${run}`], [`R01 Three ${run}`]])
+      await clientsApi('put', `${c}/tags`, { tags });
+    const read = (limit: number) =>
+      inFirm('a', (tx) =>
+        loadAuditEvent(tx, AUDIT_EVENTS['client.tags_changed']!, {
+          businessId: firms.a,
+          now: new Date(),
+          today: day(0),
+          since,
+          recordId: c,
+          limit,
+        }),
+      );
+    const rows = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: c, action: 'client.tags_set' },
+        select: { id: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    );
+    // Only room for one: it is the latest change, not the first one after the rule was saved.
+    expect((await read(1)).map((r) => r.occurrence)).toEqual([rows.at(-1)!.id]);
+    // With room for all, they come back in the order they happened.
+    expect((await read(10)).map((r) => r.occurrence)).toEqual(rows.map((r) => r.id));
+  });
+
+  it('Review 3 R01: a complete fake profile, from Edit Client and the Profile tab, is a profile change each', async () => {
+    const c = await freshClient('Profile');
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.profile_changed' },
+        actions: [note({ config: { body: 'Profile changed' } })],
+      },
+      { name: mark('Complete profile') },
+    );
+    ok(await activate(live.id));
+    try {
+      await clientsApi('patch', c, {
+        displayName: `Fake Complete ${run}`,
+        email: `complete-${run}@example.test`,
+        phone: '+12025550142',
+      });
+      await clientsApi('put', `${c}/profile`, {
+        firstName: 'Fake',
+        lastName: 'Complete',
+        preferredName: 'Fakey',
+      });
+      // Each save is its own occurrence: one run, and the second, inside the firm's duplicate
+      // window, a visible Skipped run (never silently dropped).
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1, duplicates: 1 });
+      const page = await runs(`?ruleId=${live.id}`);
+      expect(page.items.map((r) => r.client?.id)).toEqual([c, c]);
+      // Only the assignment changing is not a profile change.
+      await clientsApi('patch', c, { assignedUserId: staffA.id });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+    } finally {
+      ok(await call('post', `/rules/${live.id}/pause`, ownerA, {}));
     }
   });
 });

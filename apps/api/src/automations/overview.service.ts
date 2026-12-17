@@ -26,7 +26,9 @@ import {
   MEMBER_FIELDS,
   MODULES,
   RESOURCE_PAGES,
+  TAGS_ADDED_FIELD,
   TAGS_FIELD,
+  TAGS_REMOVED_FIELD,
   VARIABLES,
 } from './catalog.js';
 
@@ -110,6 +112,8 @@ export class AutomationsOverviewService {
     const choices: Record<string, { value: string; label: string }[]> = {
       [TAGS_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
       [CLIENT_TAGS_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
+      [TAGS_ADDED_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
+      [TAGS_REMOVED_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
       ...Object.fromEntries(MEMBER_FIELDS.map((f) => [f, people])),
       appointmentTypeId: types.map((t) => ({ value: t.id, label: t.name })),
     };

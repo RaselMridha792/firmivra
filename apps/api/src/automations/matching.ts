@@ -99,9 +99,11 @@ const LOADERS: Record<string, Loader> = {
         assignedUserId: true,
         tags: { select: { tagId: true } },
       },
-      orderBy: { createdAt: 'asc' },
+      // Automations Review 3 R01: the newest first, then in order (as loadAuditEvent reads).
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: s.limit ?? LIMIT,
     });
+    rows.reverse();
     return rows.map((c) => ({
       recordKind: 'client',
       recordId: c.id,
@@ -500,9 +502,11 @@ async function loadConfirmed(tx: TxClient, event: string, s: Scope): Promise<Can
       providerVerifiedAt: true,
       client: { select: { displayName: true, accountType: true } },
     },
-    orderBy: [{ confirmedAt: 'asc' }, { id: 'asc' }],
+    // Automations Review 3 R01: the newest first, then in order (as loadAuditEvent reads).
+    orderBy: [{ confirmedAt: 'desc' }, { id: 'desc' }],
     take: s.limit ?? LIMIT,
   });
+  rows.reverse();
   return rows.map((r) => ({
     recordKind: r.recordKind,
     recordId: r.recordId,
@@ -602,9 +606,11 @@ async function syncRuns(
       finishedAt: true,
       connection: { select: { provider: true } },
     },
-    orderBy: [{ finishedAt: 'asc' }, { id: 'asc' }],
+    // Automations Review 3 R01: the newest first, then in order (as loadAuditEvent reads).
+    orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }],
     take: s.limit ?? LIMIT,
   });
+  rows.reverse();
   return rows.map((r) => ({
     recordKind: 'integration_connection',
     recordId: r.connectionId,

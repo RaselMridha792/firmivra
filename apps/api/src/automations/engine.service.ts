@@ -849,6 +849,15 @@ export class AutomationEngine {
               });
               if (wanted.length === 0 || tags.length < wanted.length) return null;
               const ids = tags.map((t) => t.id);
+              // Automations Review 3 R01: the tags this step really adds or removes, by id.
+              const had = new Set(
+                (
+                  await tx.clientTag.findMany({
+                    where: { businessId, clientId, tagId: { in: ids } },
+                    select: { tagId: true },
+                  })
+                ).map((t) => t.tagId),
+              );
               const changed =
                 action.type === 'ADD_CLIENT_TAGS'
                   ? (
@@ -875,8 +884,18 @@ export class AutomationEngine {
                   'client.tags_set',
                   { type: 'client', id: clientId },
                   action.type === 'ADD_CLIENT_TAGS'
-                    ? { added: changed, removed: 0 }
-                    : { added: 0, removed: changed },
+                    ? {
+                        added: changed,
+                        removed: 0,
+                        addedTagIds: ids.filter((t) => !had.has(t)),
+                        removedTagIds: [],
+                      }
+                    : {
+                        added: 0,
+                        removed: changed,
+                        addedTagIds: [],
+                        removedTagIds: ids.filter((t) => had.has(t)),
+                      },
                   { businessId, actorUserId: actor.userId },
                 );
               return changed;

@@ -55,6 +55,10 @@ export async function clientTypes(
 export const providerName = (code: string) =>
   PROVIDERS.find((p) => p.provider === code)?.name ?? code;
 
+/** A list of ids the module wrote on the row (none when an older row has no list). */
+const idList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+
 const changed = (field: string) => (meta: Meta) =>
   Array.isArray(meta['fields']) && (meta['fields'] as unknown[]).includes(field);
 
@@ -344,7 +348,15 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
     when: changed('status'),
     fieldsOf: statusMove,
   },
-  'client.tags_changed': { actions: ['client.tags_set'], entity: 'client' },
+  // Automations Review 3 R01: the tags this change added or removed, from its own row.
+  'client.tags_changed': {
+    actions: ['client.tags_set'],
+    entity: 'client',
+    fieldsOf: (meta) => ({
+      tagsAdded: idList(meta['addedTagIds']),
+      tagsRemoved: idList(meta['removedTagIds']),
+    }),
+  },
   // Automations Review Two R01: the profile page, Edit Client (name, email, phone) and the
   // client's own portal edits; a client update that only moved the assignment or the status is
   // those events', not this one.
@@ -571,18 +583,23 @@ export async function loadAuditEvent(
   spec: AuditEvent,
   s: Scope,
 ): Promise<Candidate[]> {
-  const rows = await tx.auditLog.findMany({
-    where: {
-      businessId: s.businessId,
-      action: { in: [...spec.actions] },
-      entityType: spec.entity,
-      entityId: s.recordId ? s.recordId : { not: null },
-      createdAt: { gte: s.since, lte: s.now },
-    },
-    select: { id: true, entityId: true, metadata: true, createdAt: true },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    take: s.limit ?? LIMIT,
-  });
+  // Automations Review 3 R01: the newest rows first, then back in the order they happened. Read
+  // oldest-first, a busy firm's first 2,000 changes after the rule was saved filled every scan
+  // and its newer ones were never seen; the ones already acted on are skipped by their key.
+  const rows = (
+    await tx.auditLog.findMany({
+      where: {
+        businessId: s.businessId,
+        action: { in: [...spec.actions] },
+        entityType: spec.entity,
+        entityId: s.recordId ? s.recordId : { not: null },
+        createdAt: { gte: s.since, lte: s.now },
+      },
+      select: { id: true, entityId: true, metadata: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: s.limit ?? LIMIT,
+    })
+  ).reverse();
   const hits = rows.filter((r) => !spec.when || spec.when(metaOf(r.metadata)));
   if (hits.length === 0) return [];
   if (spec.via === 'meta') return byMetaClient(tx, spec, s, hits);

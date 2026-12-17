@@ -65,6 +65,13 @@ const field = (
 });
 
 const CLIENT_TYPE = field('clientType', 'Client type', 'STATUS', ['INDIVIDUAL', 'BUSINESS']);
+/**
+ * Automations Review 3 R01: the tags one change added or removed, by id. They come from that
+ * change's own audit row, so "Tag X added" runs once, not again on every later tag change while
+ * the client still has X.
+ */
+export const TAGS_ADDED_FIELD = field('tagsAdded', 'Tags added', 'LIST');
+export const TAGS_REMOVED_FIELD = field('tagsRemoved', 'Tags removed', 'LIST');
 const CLIENT_STATUS = field('status', 'Client status', 'STATUS', [
   'NEW',
   'PENDING_DOCUMENTS',
@@ -307,7 +314,7 @@ const EVENT_DEFS: EventDef[] = [
     'Tags added or removed',
     'When a client’s tags change',
     'client',
-    [CLIENT_TYPE, CLIENT_STATUS],
+    [TAGS_ADDED_FIELD, TAGS_REMOVED_FIELD, CLIENT_TYPE, CLIENT_STATUS],
   ),
   change(
     'client.profile_changed',
