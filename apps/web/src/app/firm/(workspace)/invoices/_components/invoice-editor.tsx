@@ -167,6 +167,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const [discount, setDiscount] = useState(() =>
     source?.discountCents ? centsText(source.discountCents) : '',
   );
+  const [discountReason, setDiscountReason] = useState(editing?.discountReason ?? '');
   // IP-F03: the firm's own tax rates, staff and templates (never fixed ones), and the files.
   const taxRates = useApiQuery(['invoice-tax-rates'], () => api.paymentPreferences.taxRates());
   const templates = useApiQuery(['invoice-templates'], () => api.paymentPreferences.templates());
@@ -345,6 +346,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
         : { engagementId: engagementId || null }),
       lines: parsed,
       discountCents,
+      discountReason: discountCents > 0 ? discountReason.trim() || null : null,
       dueOn: shownDue,
       scheduledFor: scheduledFor || null,
       paymentTerms: terms === CUSTOM ? null : terms,
@@ -703,6 +705,18 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                 To take an item&apos;s whole cost off, enter that amount as the discount. The total
                 can reach $0, but never go below.
               </p>
+              {discountCents > 0 ? (
+                <div className="col-span-2">
+                  <Input
+                    label="Discount Reason"
+                    maxLength={200}
+                    value={discountReason}
+                    error={errors['discountReason']}
+                    onChange={(e) => setDiscountReason(e.target.value)}
+                  />
+                  <p className="mt-1 text-xs text-muted">Optional. Up to 200 characters.</p>
+                </div>
+              ) : null}
             </div>
             <div className="mt-3 max-w-md">
               {taxRates.isError ? null : (taxRates.data?.items.length ?? 0) === 0 && !keptRate ? (
@@ -1093,6 +1107,12 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
               <>
                 <dt>Discount</dt>
                 <dd className="text-right">-{money(discountCents)}</dd>
+                {discountReason.trim() ? (
+                  <>
+                    <dt>Discount reason</dt>
+                    <dd className="text-right">{discountReason.trim()}</dd>
+                  </>
+                ) : null}
               </>
             ) : null}
             {taxCents > 0 ? (

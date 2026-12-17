@@ -451,6 +451,7 @@ export class InvoicesService {
         taxRateId: true,
         templateId: true,
         allowTip: true,
+        discountReason: true,
       },
     });
     await checkDraftExtras(tx, businessId, current, body);
@@ -475,6 +476,12 @@ export class InvoicesService {
         assignedUserId: body.assignedUserId ?? null,
         templateId: body.templateId ?? null,
         discountCents: body.discountCents,
+        discountReason:
+          body.discountCents === 0
+            ? null
+            : body.discountReason === undefined
+              ? current.discountReason
+              : body.discountReason,
         dueOn: toDate(body.dueOn),
         scheduledFor: body.scheduledFor ? toDate(body.scheduledFor) : null,
         paymentTerms: body.paymentTerms ?? null,
@@ -618,6 +625,7 @@ export class InvoicesService {
             number: row.number,
             totalCents: row.totalCents,
             lines: row.lines.length,
+            ...(row.discountReason ? { discountReasonSet: true } : {}),
           },
         );
         return await invoiceOf(tx, businessId, row, (await firmToday(tx, businessId)).today);
@@ -710,6 +718,7 @@ export class InvoicesService {
           discountType: s.discountType,
           discountPercent: s.discountPercent,
           discountCents: s.discountCents,
+          discountReason: s.discountReason,
           dueOn: due,
           paymentTerms: s.paymentTerms,
           notesToClient: s.notesToClient,
@@ -742,7 +751,14 @@ export class InvoicesService {
         tx,
         'invoice.created',
         { type: 'invoice', id: invoiceId },
-        { clientId: s.clientId, number, totalCents, recurringInvoiceId: s.id, periodOn },
+        {
+          clientId: s.clientId,
+          number,
+          totalCents,
+          recurringInvoiceId: s.id,
+          periodOn,
+          discountReasonSet: s.discountReason !== null,
+        },
         at,
       );
     }
@@ -916,6 +932,8 @@ export class InvoicesService {
         clientId: row.clientId,
         totalCents: row.totalCents,
         lines: row.lines.length,
+        // The reason is client-visible free text; record a change without copying its contents.
+        ...(current.discountReason !== row.discountReason ? { discountReasonChanged: true } : {}),
         ...(current.status === 'DRAFT'
           ? {}
           : {

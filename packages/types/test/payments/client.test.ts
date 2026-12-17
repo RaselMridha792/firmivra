@@ -430,7 +430,11 @@ describe('api.invoices (firm)', () => {
       emailClient: false,
       allowTip: true,
     };
-    expect(Invoice.parse({ ...invoice, stripeAccountId: 'acct_1' })).toEqual(invoice);
+    // Older API versions omit the new field during a rolling deploy; the client treats that as none.
+    expect(Invoice.parse({ ...invoice, stripeAccountId: 'acct_1' })).toEqual({
+      ...invoice,
+      discountReason: null,
+    });
     // IP-F02: the standard terms or a firm's own, Net 1 to Net 365.
     expect(Invoice.parse({ ...invoice, paymentTerms: 'net_45' }).paymentTerms).toBe('net_45');
     for (const paymentTerms of ['net_0', 'net_366', 'net_07', 'net_x', 'due_later']) {
