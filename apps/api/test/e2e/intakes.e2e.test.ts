@@ -437,6 +437,8 @@ beforeAll(async () => {
     }
     if (message.template !== 'intake.submitted-notice') return realSend(message);
     notices.push(message as NotifyMessage);
+    // A send that went out has a result (#74: History counts only those).
+    return { providerMessageId: null };
   };
   const signatures = nest.get(IntakeSignaturesService);
   const sign = signatures.sign.bind(signatures);
@@ -1591,7 +1593,7 @@ describe('portal: submit', () => {
         select: { metadata: true },
       }),
     );
-    expect(sentLog.metadata).toEqual({ sent: 2, failed: 0, replyToClient: true });
+    expect(sentLog.metadata).toEqual({ sent: 2, skipped: 0, failed: 0, replyToClient: true });
     expect(JSON.stringify(sentLog.metadata)).not.toContain('@');
     expect(codeOf(await confirming)).toBe('INTAKE_LOCKED');
     // Row 23: the client's assigned staff member hears nothing of the submit; the Owner does.

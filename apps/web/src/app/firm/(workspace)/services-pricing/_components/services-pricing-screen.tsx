@@ -55,8 +55,8 @@ import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 import {
   CATALOG_ERRORS,
   exportServicesCsv,
-  recurringPrice,
   rowActivationGap,
+  servicePriceText,
   STATUS_LABEL,
   STATUS_TONE,
 } from './catalog-shared';
@@ -189,30 +189,6 @@ function ServiceMark({ icon }: { icon: string | null }) {
       <Glyph aria-hidden weight="fill" className="size-6" />
     </span>
   );
-}
-
-function money(cents: number | null) {
-  if (cents === null) return 'Quote required';
-  return `$${(cents / 100).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function priceLabel(row: CatalogServiceRow) {
-  const amount = money(row.price.amountCents);
-  switch (row.price.type) {
-    case 'STARTING_AT':
-      return `${amount}+`;
-    case 'HOURLY':
-      return `${amount}/hour`;
-    case 'RECURRING':
-      return recurringPrice(amount, row.price.frequency);
-    case 'CUSTOM_QUOTE':
-      return 'Quote required';
-    default:
-      return amount;
-  }
 }
 
 function ServiceMetrics({
@@ -446,7 +422,7 @@ export function ServicesPricingScreen() {
       label: 'Pricing',
       sortable: true,
       className: 'min-w-32 whitespace-nowrap text-sm font-semibold text-heading',
-      cell: (row) => priceLabel(row),
+      cell: (row) => servicePriceText(row.price),
     },
     {
       id: 'status',

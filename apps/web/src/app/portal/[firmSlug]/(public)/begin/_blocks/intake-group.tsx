@@ -5,6 +5,7 @@ import {
   type IntakeScalarField,
   intakeRowConditionHolds,
   intakeRowConditionReadsForm,
+  US_STATES,
 } from '@firmivra/types';
 import { Button } from '@firmivra/ui';
 import { ChevronDown, Info, Plus, Trash2 } from 'lucide-react';
@@ -12,12 +13,19 @@ import { useEffect } from 'react';
 import { type Fill, ScalarInput } from './intake-fields';
 import type { RowsLook } from './intake-layout';
 import { FieldRows } from './intake-rows';
-import { emptyRow, issueKey, type ScreenRow, type ScreenScalar } from './intake-values';
+import {
+  emptyRow,
+  issueKey,
+  rowsForStates,
+  type ScreenRow,
+  type ScreenScalar,
+} from './intake-values';
 
 /**
  * A group field: repeating rows of the same fields ("Dependent 1", "+ Add Another Dependent").
  * A row's field can depend on another field in the same row, or on an earlier answer of the form
- * (showIf; Intake guide A QT-02.2).
+ * (showIf; Intake guide A QT-02.2). A group with `rowsFrom` has one row per state chosen earlier
+ * (QT-02.4): the state is the row's title, never typed again, and rows are not added or removed here.
  */
 export function GroupInput({
   field,
@@ -38,12 +46,15 @@ export function GroupInput({
   /** The shown answers of the rest of the form, which a row's condition can read. */
   earlier?: Readonly<Record<string, unknown>>;
 }) {
+  const fromKey = field.rowsFrom?.key;
   const shows = (sub: IntakeScalarField, row: ScreenRow) =>
-    intakeRowConditionHolds(field, sub, row, earlier);
+    sub.key !== fromKey && intakeRowConditionHolds(field, sub, row, earlier);
   // A table's column the form's earlier answers hide is left out for every row.
   const columns = field.fields.filter(
     (sub) =>
-      !intakeRowConditionReadsForm(field, sub) || intakeRowConditionHolds(field, sub, {}, earlier),
+      sub.key !== fromKey &&
+      (!intakeRowConditionReadsForm(field, sub) ||
+        intakeRowConditionHolds(field, sub, {}, earlier)),
   );
   const item = fill(field.itemLabel);
   const setCell = (index: number, key: string, v: ScreenScalar) =>
@@ -54,11 +65,27 @@ export function GroupInput({
   // own at the top of the row.
   const rowError = (index: number) => errors[issueKey([field.key, index])];
   // A required group opens with its first row, as its mockup shows it ("Dependent 1").
-  const needsRow = look !== undefined && field.required && rows.length === 0;
+  const needsRow = look !== undefined && field.required && !fromKey && rows.length === 0;
   const bare = look?.bare === true && rows.length === 1;
   useEffect(() => {
     if (needsRow) onChange([emptyRow(field.fields)]);
   }, [needsRow, onChange, field.fields]);
+  // QT-02.4: the rows follow the states chosen earlier (a row kept per state, its amounts with it).
+  // `earlier` is a new object each render, so this runs each render: it changes the rows only
+  // when they no longer match the states.
+  useEffect(() => {
+    if (!fromKey) return;
+    const synced = rowsForStates(field, rows, earlier);
+    if (synced.length !== rows.length || synced.some((row, i) => row !== rows[i])) onChange(synced);
+  }, [fromKey, rows, onChange, field, earlier]);
+  const canEdit = !fromKey;
+  const rowTitle = (row: ScreenRow, index: number) => {
+    if (!fromKey) return `${item} ${index + 1}`;
+    const code = row[fromKey];
+    return typeof code === 'string'
+      ? ((US_STATES as Readonly<Record<string, string>>)[code] ?? code)
+      : `${item} ${index + 1}`;
+  };
   if (look?.table) {
     return (
       <div className="min-w-0 space-y-2" data-group={field.key} data-rows={rows.length}>
@@ -119,7 +146,7 @@ export function GroupInput({
                     </td>
                   ))}
                   <td className="px-1">
-                    {rows.length > field.minItems && (
+                    {canEdit && rows.length > field.minItems && (
                       <Button
                         variant="ghost"
                         aria-label={`Remove ${item.toLowerCase()} ${index + 1}`}
@@ -144,14 +171,14 @@ export function GroupInput({
               className="text-sm text-danger"
               data-testid="group-row-error"
             >
-              {item} {index + 1}: {rowError(index)}
+              {rowTitle(row, index)}: {rowError(index)}
             </p>
           ) : null,
         )}
-        {rows.length < field.maxItems && field.addPrompt && (
+        {canEdit && rows.length < field.maxItems && field.addPrompt && (
           <AddPrompt text={fill(field.addPrompt)} />
         )}
-        {rows.length < field.maxItems && (
+        {canEdit && rows.length < field.maxItems && (
           <Button
             variant="outline"
             onClick={() => onChange([...rows, emptyRow(field.fields)])}
@@ -182,8 +209,8 @@ export function GroupInput({
             className={`flex cursor-pointer items-center gap-2 rounded-t-control bg-folder-surface px-2 py-1 text-sm font-semibold text-heading ${bare ? 'sr-only' : ''}`}
           >
             <ChevronDown aria-hidden="true" className="size-4" />
-            {item} {index + 1}
-            {rows.length > field.minItems && (
+            {rowTitle(row, index)}
+            {canEdit && rows.length > field.minItems && (
               <Button
                 variant="ghost"
                 aria-label={`Remove ${item.toLowerCase()} ${index + 1}`}
@@ -251,10 +278,10 @@ export function GroupInput({
         </details>
       ))}
       {groupError && <p className="text-sm text-danger">{groupError}</p>}
-      {rows.length < field.maxItems && field.addPrompt && (
+      {canEdit && rows.length < field.maxItems && field.addPrompt && (
         <AddPrompt text={fill(field.addPrompt)} />
       )}
-      {rows.length < field.maxItems && (
+      {canEdit && rows.length < field.maxItems && (
         <div className={look?.bare ? 'flex justify-end' : ''}>
           <Button
             variant="outline"

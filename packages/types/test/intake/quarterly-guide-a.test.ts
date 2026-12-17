@@ -97,7 +97,8 @@ describe('QT-02 agencies, payments and earlier data', () => {
   it('asks the states and the local agency only when chosen', () => {
     expect(shown(base).has('jurisdictionStates')).toBe(false);
     expect(shown(base).has('localAgency')).toBe(false);
-    const both = submit({ ...base, jurisdictions: ['STATE', 'LOCAL'] });
+    // No federal agency now, so "Yes, to the IRS" is no longer offered (QT-02.4).
+    const both = submit({ ...base, jurisdictions: ['STATE', 'LOCAL'], estimatedPaidTo: ['NONE'] });
     expect(paths(both)).toEqual(['jurisdictionStates', 'localAgency']);
     expect(paths(submit({ ...base, serviceScope: ['OTHER'] }))).toEqual(['serviceScopeOther']);
   });
@@ -185,7 +186,15 @@ describe('QT-02 agencies, payments and earlier data', () => {
       localAgency: 'City of Example',
       estimatedPaidTo: ['LOCAL'],
     });
-    expect(paths(local)).toEqual(['localPayments']);
+    // Intake guide A (#74): local payments per quarter chosen, as federal and state ones.
+    expect(local.issues).toEqual([]);
+    const localKeys = [...shown({ ...base, jurisdictions: ['LOCAL'], estimatedPaidTo: ['LOCAL'] })];
+    expect(localKeys.filter((k) => k.includes('Local'))).toEqual([
+      'q1LocalAmount',
+      'q1LocalDate',
+      'q3LocalAmount',
+      'q3LocalDate',
+    ]);
   });
 
   it('takes Not applicable or Not sure for last year, and flags Not sure (QT-02.3)', () => {

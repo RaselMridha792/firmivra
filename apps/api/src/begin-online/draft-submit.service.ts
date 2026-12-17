@@ -17,6 +17,7 @@ import { requireFirmWideAgreement, signatureMissing } from '../intake/intake-agr
 import { lockVersion, prepareSubmit, type SlotFile } from '../intake/intake-submit.js';
 import type { IntakeSigner } from '../intake/intake-signing.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import { sendCounts } from '../intake-workspace/submitted-notice.js';
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
 import { routeNewLead } from '../leads/lead-routing.service.js';
 import { BeginOnlineService, type Draft } from './begin-online.service.js';
@@ -253,14 +254,13 @@ export class DraftSubmitService {
     }
     // Counts only: never the addresses or the client's details.
     const office = results.slice(1);
-    const failed = office.filter((r) => r.status === 'rejected').length;
     await this.audit
       .log(
         'intake.office_notified',
         { type: 'intake', id: draft.intakeId },
         office.length === 0
           ? { sent: 0, failed: 0, reason: 'NO_RECIPIENT' }
-          : { sent: office.length - failed, failed, replyToClient: replyTo !== null },
+          : { ...sendCounts(office), replyToClient: replyTo !== null },
         { businessId },
       )
       .catch((error: unknown) => {

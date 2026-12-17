@@ -85,6 +85,30 @@ const Help = z.string().max(INTAKE_LIMITS.maxHelp);
 /** An option's label, a card's tag or bullet, an upload example. */
 const OptionText = z.string().max(INTAKE_LIMITS.maxOptionLabel);
 
+/** The codes a condition lists: at least one, at most as many as a field has options. */
+const ConditionCodes = z.array(IntakeOptionValue).min(1).max(INTAKE_LIMITS.maxOptions);
+
+/** A year range, both ends included; at least one end (checked with the definition). */
+const YearRange = z.object({
+  from: z.number().int().min(1900).max(2100).optional(),
+  to: z.number().int().min(1900).max(2100).optional(),
+});
+
+/**
+ * Shown only while an earlier field (in the form, or in the same group row) has this answer:
+ * `equals` a yes/no, checkbox or single choice (an option's code or a state code); `oneOf`
+ * single-choice codes; `includesAny` of the codes ticked in a multiple choice; `yearIn` a year
+ * field's answer within the range (Intake guide A AT-06.3: credit questions by tax year). A field
+ * that is itself hidden has no answer.
+ */
+export const IntakeCondition = z.union([
+  z.object({ field: IntakeKey, equals: z.union([IntakeOptionValue, z.boolean()]) }),
+  z.object({ field: IntakeKey, oneOf: ConditionCodes }),
+  z.object({ field: IntakeKey, includesAny: ConditionCodes }),
+  z.object({ field: IntakeKey, yearIn: YearRange }),
+]);
+export type IntakeCondition = z.infer<typeof IntakeCondition>;
+
 export const IntakeOption = z.object({
   value: IntakeOptionValue,
   label: OptionText,
@@ -99,24 +123,19 @@ export const IntakeOption = z.object({
    * the client is never blocked or told it is wrong.
    */
   flag: z.boolean().optional(),
+  /**
+   * Intake guide A (#74, `estimatedPaidTo`): a "select all that apply" answer that can't be ticked
+   * with any other, e.g. "No payments yet". Checkboxes only.
+   */
+  exclusive: z.boolean().optional(),
+  /**
+   * Intake guide A QT-02.4: offered only while an earlier field of the form has this answer ("Yes,
+   * to a state" only when a state agency was chosen on Step 1). Submit refuses a hidden option.
+   * Not for a group row's fields.
+   */
+  showIf: IntakeCondition.optional(),
 });
 export type IntakeOption = z.infer<typeof IntakeOption>;
-
-/** The codes a condition lists: at least one, at most as many as a field has options. */
-const ConditionCodes = z.array(IntakeOptionValue).min(1).max(INTAKE_LIMITS.maxOptions);
-
-/**
- * Shown only while an earlier field (in the form, or in the same group row) has this answer:
- * `equals` a yes/no, checkbox or single choice (an option's code or a state code); `oneOf`
- * single-choice codes; `includesAny` of the codes ticked in a multiple choice. A field that is
- * itself hidden has no answer.
- */
-export const IntakeCondition = z.union([
-  z.object({ field: IntakeKey, equals: z.union([IntakeOptionValue, z.boolean()]) }),
-  z.object({ field: IntakeKey, oneOf: ConditionCodes }),
-  z.object({ field: IntakeKey, includesAny: ConditionCodes }),
-]);
-export type IntakeCondition = z.infer<typeof IntakeCondition>;
 
 const base = {
   key: IntakeKey,
@@ -277,6 +296,13 @@ export const IntakeGroupField = field('group', {
    * answers to all of them are one record entered twice (AT-04.1).
    */
   uniqueBy: z.array(IntakeKey).min(1).max(5).optional(),
+  /**
+   * Intake guide A QT-02.4: one row per state chosen in an earlier field of the form (`field`, a
+   * multiple state field), with that state in the row's `key` field (a single state field), never
+   * typed again. The rows follow the earlier answer: none is added or removed by hand
+   * (`intakeRowsFrom`).
+   */
+  rowsFrom: z.object({ field: IntakeKey, key: IntakeKey }).optional(),
 });
 export type IntakeGroupField = z.infer<typeof IntakeGroupField>;
 
@@ -401,6 +427,15 @@ function checkCondition(
     if (!ok || !known(condition.oneOf)) {
       problem(ctx, path, `showIf "oneOf" needs a single choice field: "${condition.field}"`);
     }
+  } else if ('yearIn' in condition) {
+    const { from, to } = condition.yearIn;
+    if (target.type !== 'year') {
+      problem(ctx, path, `showIf "yearIn" needs a year field: "${condition.field}"`);
+    } else if (from === undefined && to === undefined) {
+      problem(ctx, path, 'showIf "yearIn" needs from or to');
+    } else if (from !== undefined && to !== undefined && from > to) {
+      problem(ctx, path, 'showIf "yearIn" starts after it ends');
+    }
   } else {
     const ok = target.type === 'checkboxes' || (target.type === 'state' && target.multiple);
     if (!ok || !known(condition.includesAny)) {
@@ -413,13 +448,28 @@ function checkCondition(
   }
 }
 
-function checkOptions(ctx: Ctx, path: (string | number)[], f: IntakeField) {
+function checkOptions(
+  ctx: Ctx,
+  path: (string | number)[],
+  f: IntakeField,
+  earlier: ReadonlyMap<string, IntakeField>,
+  inRow: boolean,
+) {
   if (f.type !== 'radio' && f.type !== 'select' && f.type !== 'checkboxes') return;
   const values = f.options.map((o) => o.value);
   if (new Set(values).size !== values.length) problem(ctx, path, `"${f.key}" repeats an option`);
   if (f.type === 'radio' && f.defaultValue && !values.includes(f.defaultValue)) {
     problem(ctx, path, `"${f.key}" defaults to an option it does not have`);
   }
+  f.options.forEach((o, i) => {
+    const optionPath = [...path, 'options', i];
+    if (o.exclusive && f.type !== 'checkboxes') {
+      problem(ctx, optionPath, `Only a multiple choice option can be exclusive: "${f.key}"`);
+    }
+    if (!o.showIf) return;
+    if (inRow) problem(ctx, optionPath, `A group row's option can't have a condition: "${f.key}"`);
+    else checkCondition(ctx, [...optionPath, 'showIf'], o.showIf, earlier);
+  });
 }
 
 function checkField(
@@ -427,9 +477,10 @@ function checkField(
   path: (string | number)[],
   f: IntakeField,
   earlier: ReadonlyMap<string, IntakeField>,
+  inGroup = false,
 ) {
   if (f.showIf) checkCondition(ctx, [...path, 'showIf'], f.showIf, earlier);
-  checkOptions(ctx, path, f);
+  checkOptions(ctx, path, f, earlier, inGroup);
   if ((f.type === 'number' || f.type === 'currency') && f.min > f.max) {
     problem(ctx, path, `"${f.key}" has min above max`);
   }
@@ -452,12 +503,22 @@ function checkField(
       }
       // A row field's condition reads an earlier field of its row or, failing that, an earlier
       // field of the form (the row's own field wins on a shared key, as intakeRowConditionHolds).
-      checkField(ctx, subPath, sub, new Map([...earlier, ...inRow]));
+      checkField(ctx, subPath, sub, new Map([...earlier, ...inRow]), true);
       inRow.set(sub.key, sub);
     });
     for (const key of f.uniqueBy ?? []) {
       if (!inRow.has(key))
         problem(ctx, path, `"${f.key}" uniqueBy names a field it does not have: "${key}"`);
+    }
+    if (f.rowsFrom) {
+      const source = earlier.get(f.rowsFrom.field);
+      const key = inRow.get(f.rowsFrom.key);
+      if (source?.type !== 'state' || !source.multiple) {
+        problem(ctx, path, `"${f.key}" rowsFrom needs an earlier multiple state field`);
+      }
+      if (key?.type !== 'state' || key.multiple) {
+        problem(ctx, path, `"${f.key}" rowsFrom needs a single state field of the row`);
+      }
     }
   }
 }

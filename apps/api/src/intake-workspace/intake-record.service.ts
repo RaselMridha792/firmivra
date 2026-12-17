@@ -103,12 +103,28 @@ const UNDELIVERED: Record<string, string> = {
 /**
  * Intake guide A SH-06.3: the office email's result after a submit, in History (counts only).
  */
-function officeNoticeLabel(metadata: unknown): string {
-  const m = (metadata ?? {}) as { sent?: number; failed?: number; reason?: string };
+export function officeNoticeLabel(metadata: unknown): string {
+  const m = (metadata ?? {}) as {
+    sent?: number;
+    skipped?: number;
+    failed?: number;
+    reason?: string;
+  };
+  const sent = m.sent ?? 0;
+  const skipped = m.skipped ?? 0;
+  const failed = m.failed ?? 0;
   if (m.reason === 'NO_RECIPIENT') return 'Office email not sent: no notification address is set';
-  if ((m.failed ?? 0) > 0 && (m.sent ?? 0) === 0) return 'Office email could not be sent';
-  if ((m.failed ?? 0) > 0) return `Office email sent to ${m.sent}, not sent to ${m.failed}`;
-  return m.sent === 1 ? 'Office notified by email' : `Office notified by email (${m.sent ?? 0})`;
+  // #74: only an email that went out counts; one turned off by its recipient is said as such.
+  if (sent === 0 && failed === 0 && skipped > 0) {
+    return 'Office email not sent: the recipients turned this email off';
+  }
+  if (failed > 0 && sent === 0) return 'Office email could not be sent';
+  const notSent = [
+    failed > 0 ? `not sent to ${failed}` : '',
+    skipped > 0 ? `turned off by ${skipped}` : '',
+  ].filter(Boolean);
+  if (notSent.length) return `Office email sent to ${sent}, ${notSent.join(', ')}`;
+  return sent === 1 ? 'Office notified by email' : `Office notified by email (${sent})`;
 }
 
 /** A Resend or Remind in History, with its true result (19b). Older rows: delivered only. */
