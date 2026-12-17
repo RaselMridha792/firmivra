@@ -372,7 +372,7 @@ export function IntakeStepper({
               <span
                 data-testid="step-title"
                 onClick={canOpen ? () => onEdit(id) : undefined}
-                className={`cursor-pointer transition-colors group-hover/title:text-action ${skipped ? 'font-normal text-muted line-through' : ''}`}
+                className={`${canOpen ? 'cursor-pointer transition-colors group-hover/title:text-action' : 'cursor-default'} ${skipped ? 'font-normal text-muted line-through' : ''}`}
               >
                 {label}
               </span>

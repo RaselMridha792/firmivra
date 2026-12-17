@@ -1,6 +1,6 @@
 // Intake Forms Review 3 SH-03: every Begin Online form uses the Payroll header: the service as a
-// spaced eyebrow over "Intake Form", "Step X of Y: {step}" under it, a line under each step in the
-// stepper, and the step's navy banner. Mock mode. Synthetic data only.
+// spaced eyebrow over "Intake Form", "Step X of Y: {step}" under it, the stepper with each step's
+// description as a tip on its title, and the step's navy banner. Mock mode. Synthetic data only.
 import { expect, test, type Page } from '@playwright/test';
 
 test.describe.configure({ timeout: 180_000 });
@@ -51,10 +51,7 @@ test('a step description shows as a tip on its title, not under it', async ({ pa
   const tip = step.getByRole('tooltip');
   await expect(tip).toBeHidden();
   const title = step.getByTestId('step-title');
-  await expect(title).toHaveCSS('cursor', 'pointer');
-  const colour = await title.evaluate((el) => getComputedStyle(el).color);
   await title.hover();
-  await expect(title).not.toHaveCSS('color', colour);
   await expect(tip).toBeVisible();
   await expect(tip).toHaveText(/\w/);
   // The number is set larger than the title under it.
@@ -64,6 +61,24 @@ test('a step description shows as a tip on its title, not under it', async ({ pa
   await page.screenshot({ path: 'test-results/review3-header-step-tip.png' });
   await page.mouse.move(0, 0);
   await expect(tip).toBeHidden();
+});
+
+test('only a step that can be opened looks clickable', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await start(page, 'annual-tax');
+  const bar = page.getByRole('list', { name: 'Intake progress' });
+  // The current step opens on a click on its title: a pointer, and the title lights on hover.
+  const current = bar.locator('li[aria-current="step"]').getByTestId('step-title');
+  await expect(current).toHaveCSS('cursor', 'pointer');
+  const colour = await current.evaluate((el) => getComputedStyle(el).color);
+  await current.hover();
+  await expect(current).not.toHaveCSS('color', colour);
+  // A step not reached yet can't be opened: no pointer, and its title keeps its colour.
+  const later = bar.locator('li').last().getByTestId('step-title');
+  await expect(later).toHaveCSS('cursor', 'default');
+  const laterColour = await later.evaluate((el) => getComputedStyle(el).color);
+  await later.hover();
+  await expect(later).toHaveCSS('color', laterColour);
 });
 
 test('the header has no sideways scroll at phone width', async ({ page }) => {
