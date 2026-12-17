@@ -1,7 +1,6 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   HttpCode,
   Module,
@@ -135,8 +134,12 @@ export class DashboardCardsController {
     return this.cards.restoreDefaults(tenant.businessId);
   }
 
-  /** Review 3 R04: removes one card (the screen asks first); the ones after it move up. */
-  @Delete(':id')
+  /**
+   * Review 3 R04: removes one card (the screen asks first); the ones after it move up. A POST with
+   * the version read, as the firm's other actions on a record.
+   */
+  @Post(':id/remove')
+  @HttpCode(200)
   @Access('SETTINGS', 'MANAGE')
   remove(
     @CurrentAuth() auth: AuthContext,

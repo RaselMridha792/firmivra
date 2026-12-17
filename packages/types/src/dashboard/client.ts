@@ -50,8 +50,8 @@ export function createDashboardClient(request: ApiRequest) {
         id: string,
         body: RemoveDashboardCardRequest,
       ): Promise<DashboardCardSettings> =>
-        request(DashboardCardSettings, card(id), {
-          method: 'DELETE',
+        request(DashboardCardSettings, `${card(id)}/remove`, {
+          method: 'POST',
           body: parseInput(RemoveDashboardCardRequest, body),
         }),
       /** Review 3 R04: removes every saved card, so the dashboard shows the defaults again. */

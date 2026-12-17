@@ -55,7 +55,7 @@ const inFirm = <T>(k: 'a' | 'b', work: (tx: TxClient) => Promise<T>) =>
   runInScope(db, { kind: 'business', businessId: firms[k].id }, work);
 
 async function call(
-  method: 'get' | 'post' | 'patch' | 'put' | 'delete',
+  method: 'get' | 'post' | 'patch' | 'put',
   path: string,
   who: Person,
   firm: 'a' | 'b' = 'a',
@@ -663,20 +663,20 @@ describe('Dashboard Review 3 R04: Remove a card and Restore Defaults', () => {
     expect(before.length).toBeGreaterThanOrEqual(3);
     const gone = before[1]!;
     // Staff may not, firm B cannot even find it, and a stale version is refused.
-    const staff = await call('delete', `${CARDS}/${gone.id}`, people.staffA, 'a', {
+    const staff = await call('post', `${CARDS}/${gone.id}/remove`, people.staffA, 'a', {
       version: gone.version,
     });
     expect(staff.status).toBe(403);
-    const theirs = await call('delete', `${CARDS}/${gone.id}`, people.ownerB, 'b', {
+    const theirs = await call('post', `${CARDS}/${gone.id}/remove`, people.ownerB, 'b', {
       version: gone.version,
     });
     expect(theirs.status).toBe(404);
-    const stale = await call('delete', `${CARDS}/${gone.id}`, people.ownerA, 'a', {
+    const stale = await call('post', `${CARDS}/${gone.id}/remove`, people.ownerA, 'a', {
       version: gone.version + 1,
     });
     expect([stale.status, codeOf(stale)]).toEqual([409, 'STALE_VERSION']);
 
-    const res = await call('delete', `${CARDS}/${gone.id}`, people.adminA, 'a', {
+    const res = await call('post', `${CARDS}/${gone.id}/remove`, people.adminA, 'a', {
       version: gone.version,
     });
     expect(res.status, JSON.stringify(res.body)).toBe(200);

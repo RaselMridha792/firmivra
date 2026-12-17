@@ -225,7 +225,7 @@ export const OrderDashboardCardsRequest = z.strictObject({
 export type OrderDashboardCardsRequest = z.input<typeof OrderDashboardCardsRequest>;
 
 /**
- * DELETE .../dashboard-cards/{id} (Dashboard Review 3 R04): removes one card, after the firm
+ * POST .../dashboard-cards/{id}/remove (Dashboard Review 3 R04): removes one card, after the firm
  * confirms; the cards after it move up a slot, so there is no gap. 409 STALE_VERSION if it changed
  * since it was read. Answers the cards as they are now (the defaults again once none is left).
  * POST .../dashboard-cards/restore-defaults removes them all, with no body.
