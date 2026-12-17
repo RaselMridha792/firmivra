@@ -61,13 +61,8 @@ export const RunsQuery = clean(AutomationRunsQuery);
 export const RerunBody = clean(RerunAutomationRequest);
 export const ExportBody = clean(ExportAutomationLogsRequest);
 export const SettingsBody = clean(SaveAutomationSettingsRequest).superRefine((o, ctx) => {
-  const s = o as { logRetentionDays?: number; defaultDedupeDays?: number };
-  if (s.logRetentionDays !== undefined && s.logRetentionDays < 90)
-    ctx.addIssue({
-      code: 'custom',
-      path: ['logRetentionDays'],
-      message: 'Keep logs at least 90 days',
-    });
+  // R26: the log retention range (90 to 3,650 days) is checked by the shared schema itself.
+  const s = o as { defaultDedupeDays?: number };
   if (s.defaultDedupeDays !== undefined && s.defaultDedupeDays > 90)
     ctx.addIssue({ code: 'custom', path: ['defaultDedupeDays'], message: 'Use at most 90 days' });
 });

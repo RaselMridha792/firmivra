@@ -36,6 +36,8 @@ export function ConfirmEventDialog({
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
   const kind = events.find((e) => e.code === event)?.recordKind ?? '';
+  // Automations Review 3 R03: a custom event is about the client itself, named by its reference.
+  const isClient = kind === 'client';
   const settings = useApiQuery([...AUTOMATIONS_KEY, 'settings'], () => api.automations.settings());
   const off = settings.data ? !settings.data.manualConfirmationEnabled : false;
   const clients = useApiQuery(['clients', 'confirm-event'], () => api.clients.list({ limit: 100 }));
@@ -78,14 +80,19 @@ export function ConfirmEventDialog({
     () =>
       api.automations.confirmEvent({
         event,
-        recordId,
+        recordId: isClient ? clientId : recordId,
         occurrence,
         ...(reference.trim() ? { reference: reference.trim() } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
       }),
     { invalidate: [...AUTOMATIONS_KEY] },
   );
-  const ready = !off && event && recordId && occurrence.trim() && !confirm.isPending;
+  const ready =
+    !off &&
+    event &&
+    (isClient ? clientId && reference.trim() : recordId) &&
+    occurrence.trim() &&
+    !confirm.isPending;
 
   return (
     <Modal
@@ -145,22 +152,24 @@ export function ConfirmEventDialog({
             ]}
           />
         ) : null}
-        <Select
-          label="Record *"
-          value={recordId}
-          onChange={(e) => pick(e.target.value)}
-          options={[
-            {
-              value: '',
-              label: records.isPending
-                ? 'Loading…'
-                : (records.data?.length ?? 0) === 0
-                  ? 'No records to choose'
-                  : 'Choose a record',
-            },
-            ...(records.data ?? []).map((r) => ({ value: r.id, label: r.label })),
-          ]}
-        />
+        {isClient ? null : (
+          <Select
+            label="Record *"
+            value={recordId}
+            onChange={(e) => pick(e.target.value)}
+            options={[
+              {
+                value: '',
+                label: records.isPending
+                  ? 'Loading…'
+                  : (records.data?.length ?? 0) === 0
+                    ? 'No records to choose'
+                    : 'Choose a record',
+              },
+              ...(records.data ?? []).map((r) => ({ value: r.id, label: r.label })),
+            ]}
+          />
+        )}
         <div>
           <Input
             label="Occurrence *"
@@ -168,17 +177,23 @@ export function ConfirmEventDialog({
             maxLength={60}
             onChange={(e) => setOccurrence(e.target.value)}
           />
-          <p className="mt-1 text-xs text-muted">The year, period or date this outcome is for.</p>
+          <p className="mt-1 text-xs text-muted">
+            {isClient
+              ? 'The date or period this event is for; each one is confirmed once.'
+              : 'The year, period or date this outcome is for.'}
+          </p>
         </div>
         <div>
           <Input
-            label="Reference"
+            label={isClient ? 'Event name *' : 'Reference'}
             value={reference}
             maxLength={200}
             onChange={(e) => setReference(e.target.value)}
           />
           <p className="mt-1 text-xs text-muted">
-            An acknowledgment or confirmation number; never a password.
+            {isClient
+              ? 'The name rules look for, for example "Signed in person"; never a password.'
+              : 'An acknowledgment or confirmation number; never a password.'}
           </p>
         </div>
         <Input

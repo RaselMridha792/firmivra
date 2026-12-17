@@ -1274,7 +1274,7 @@ export class ClientsService {
       await this.audit.log(
         'client.tags_set',
         { type: 'client', id },
-        { added, removed: 0, bulk: true },
+        { added, removed: 0, bulk: true, addedTagIds: [tagId], removedTagIds: [] },
       );
     }
   }

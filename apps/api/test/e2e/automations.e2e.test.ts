@@ -38,6 +38,7 @@ import { loadEnv } from '../../src/config/env.js';
 import { AUTOMATION_FILES, type AutomationFiles } from '../../src/automations/automation-files.js';
 import { AutomationEngine, quietUntil } from '../../src/automations/engine.service.js';
 import { attachProviderEvidence } from '../../src/automations/confirmations.service.js';
+import { AUDIT_EVENTS, loadAuditEvent } from '../../src/automations/audit-events.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 
 class MemoryFiles implements AutomationFiles {
@@ -1336,6 +1337,87 @@ describe('the run engine', () => {
 });
 
 describe('re-run, logs and export', () => {
+  it('opens a Partial run of a rule saved in the first shape, action by action (Automations Review 3 R06)', async () => {
+    const live = await createRule(clientCreated([note({ id: 'a' })]), {
+      name: mark('First shape'),
+    });
+    const now = new Date();
+    // The R38 seed's shape: lower-case action types and operators.
+    const runId = await inFirm('a', async (tx) => {
+      const v = await tx.automationRuleVersion.create({
+        data: {
+          businessId: firms.a,
+          ruleId: live.id,
+          version: 2,
+          triggerModule: 'CLIENTS',
+          triggerEvent: 'client.created',
+          conditions: [{ field: 'client.type', operator: 'is', value: 'BUSINESS' }],
+          actions: [
+            { id: 'a1', type: 'create_task', config: {} },
+            { id: 'a2', type: 'send_email', config: { template: 'Reminder' }, delayMinutes: 0 },
+          ],
+          settings: { preventDuplicatesDays: 7 },
+        },
+      });
+      const r = await tx.automationRun.create({
+        data: {
+          businessId: firms.a,
+          ruleId: live.id,
+          ruleVersionId: v.id,
+          status: 'PARTIAL_SUCCESS',
+          sourceModule: 'CLIENTS',
+          sourceEventKey: `client.created:${clients.c1}:first-shape`,
+          clientId: clients.c1,
+          recordKind: 'client',
+          recordId: clients.c1,
+          correlationId: randomUUID(),
+          startedAt: now,
+          finishedAt: now,
+          errorCode: 'EMAIL_UNDELIVERABLE',
+          message: 'Invalid email address',
+        },
+      });
+      for (const [key, position, type, status] of [
+        ['a1', 0, 'create_task', 'SUCCESS'],
+        ['a2', 1, 'send_email', 'FAILED'],
+      ] as const)
+        await tx.automationActionExecution.create({
+          data: {
+            businessId: firms.a,
+            runId: r.id,
+            actionKey: key,
+            position,
+            actionType: type,
+            status,
+            idempotencyKey: randomUUID(),
+            finishedAt: now,
+            attempts: 1,
+            ...(status === 'FAILED'
+              ? {
+                  errorCode: 'EMAIL_UNDELIVERABLE',
+                  retryable: true,
+                  detail: 'Invalid email address',
+                }
+              : { resultKind: 'task', resultId: randomUUID() }),
+          },
+        });
+      return r.id;
+    });
+    // It parses as the page reads it, with today's codes and a label for each action.
+    const d = await runDetail(runId);
+    expect(d.status).toBe('PARTIAL_SUCCESS');
+    expect(d.actions.map((a) => [a.type, a.label, a.status])).toEqual([
+      ['CREATE_TASK', 'Create task', 'SUCCESS'],
+      ['SEND_CLIENT_EMAIL', 'Send client email', 'FAILED'],
+    ]);
+    expect(d.error).toMatchObject({ code: 'EMAIL_UNDELIVERABLE' });
+    expect(d.retryableActionKeys).toEqual(['a2']);
+    expect(d.ruleSnapshot.conditions).toEqual([
+      { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+    ]);
+    expect(d.ruleSnapshot.actions.map((a) => a.type)).toEqual(['CREATE_TASK', 'SEND_CLIENT_EMAIL']);
+  });
+
   it('retries only the failed, retryable actions, with a reason, and never repeats a success', async () => {
     const live = await createRule(
       clientCreated([note({ id: 'a' }), note({ id: 'b', config: { body: 'Second' } })]),
@@ -1582,7 +1664,7 @@ describe('the logs', () => {
     ).toMatchObject({ total: 0 });
   });
 
-  it('exports the filtered runs as a CSV of ids and safe columns, for those who may', async () => {
+  it('exports the filtered runs as CSV or PDF, in words, for those who may (Automations Review 3 R25)', async () => {
     const link = AutomationLogExport.parse(
       ok(await call('post', '/runs/export', ownerA, { filter: { tab: 'failed' } })),
     );
@@ -1594,10 +1676,32 @@ describe('the logs', () => {
     expect(csv.startsWith(String.fromCharCode(0xfeff))).toBe(true);
     const lines = csv.trim().split('\r\n');
     expect(lines).toHaveLength(link.rowCount + 1);
-    expect(lines[0]).toContain('"Run","Rule"');
-    expect(csv).toContain(clients.c2);
-    expect(csv).not.toMatch(/Riley|Jamie|INV-U/);
-    expect(csv).toMatch(/"FAILED"/);
+    // Names and words, never ids or codes, except the run's own id (last) to find it again
+    // (trim() drops the BOM).
+    expect(lines[0]).toBe(
+      '"Rule","Version","Status","Module","Record","Client","Actions","Succeeded","Failed","Error","Started","Created","Run ID"',
+    );
+    expect(csv).toContain('"Riley Example (fake)"');
+    expect(csv).not.toContain(clients.c2);
+    expect(csv).not.toMatch(/INV-U|"FAILED"|"PARTIAL_SUCCESS"|"INVOICES_PAYMENTS"/);
+    expect(lines.slice(1).every((l) => /"(Failed|Partial)"/.test(l))).toBe(true);
+    expect(lines.slice(1).every((l) => /,"[0-9a-f-]{36}"$/.test(l))).toBe(true);
+    // The same runs as a PDF, with the chosen filter.
+    const pdf = AutomationLogExport.parse(
+      ok(await call('post', '/runs/export', ownerA, { filter: { tab: 'failed' }, format: 'PDF' })),
+    );
+    expect(pdf.rowCount).toBe(link.rowCount);
+    expect(pdf.fileName).toMatch(/^automation-logs-\d{4}-\d{2}-\d{2}\.pdf$/);
+    const pdfKey = decodeURIComponent(pdf.url.slice('memory:'.length).split('?')[0]!);
+    expect(pdfKey).toMatch(/\.pdf$/);
+    expect((files.objects.get(pdfKey) ?? Buffer.alloc(0)).subarray(0, 5).toString('latin1')).toBe(
+      '%PDF-',
+    );
+    expectError(
+      await call('post', '/runs/export', ownerA, { filter: {}, format: 'XLSX' }),
+      400,
+      'VALIDATION_FAILED',
+    );
     expect(
       await inFirm('a', (tx) =>
         tx.auditLog.count({ where: { action: 'automation_logs.exported' } }),
@@ -1841,6 +1945,56 @@ describe('templates', () => {
       ).archived,
     ).toBe(false);
   });
+
+  it('exports a template saved in the first shape; importing it adds a template, never a rule (Automations Review 3 R24)', async () => {
+    const taskTemplateId = randomUUID();
+    // The R38 seed's shape: lower-case action types and operators, and Create task naming its
+    // task template `templateId`.
+    const first = await inFirm('a', (tx) =>
+      tx.automationTemplate.create({
+        data: {
+          businessId: firms.a,
+          name: mark('First shape template'),
+          category: 'COMPLIANCE_DEADLINES',
+          definition: {
+            trigger: {
+              module: 'COMPLIANCE_DEADLINES',
+              event: 'deadline.approaching',
+              timing: 'BEFORE',
+              offsetValue: 14,
+              offsetUnit: 'DAY',
+            },
+            matchMode: 'ALL',
+            conditions: [{ field: 'client.type', operator: 'is', value: 'BUSINESS' }],
+            actions: [
+              { id: 'a1', type: 'create_task', config: { templateId: taskTemplateId } },
+              { id: 'a2', type: 'send_email', config: { template: 'Reminder' }, delayMinutes: 0 },
+            ],
+            settings: { logAll: true, notifyOnFailure: true, preventDuplicatesDays: 7 },
+          },
+        },
+      }),
+    );
+    const exported = ok(await call('get', `/templates/${first.id}/export`, ownerA)) as {
+      template: { name: string; definition: { actions: { type: string }[] } };
+    };
+    expect(exported.template.definition.actions.map((a) => a.type)).toEqual([
+      'CREATE_TASK',
+      'SEND_CLIENT_EMAIL',
+    ]);
+    // The firm's own task template stays behind: whoever imports it chooses their own.
+    expect(JSON.stringify(exported)).not.toContain(taskTemplateId);
+
+    const rules = () =>
+      inFirm('a', (tx) => tx.automationRule.count({ where: { businessId: firms.a } }));
+    const before = await rules();
+    exported.template.name = mark('First shape imported');
+    const imported = AutomationTemplateDetail.parse(
+      ok(await call('post', '/templates/import', ownerA, exported), 201),
+    );
+    expect(imported).toMatchObject({ name: exported.template.name, archived: false });
+    expect(await rules()).toBe(before);
+  });
 });
 
 describe('settings and the overview', () => {
@@ -1871,7 +2025,10 @@ describe('settings and the overview', () => {
     );
     for (const bad of [
       {},
-      { logRetentionDays: 30 },
+      // Automations Review 3 R26: the database's 90 to 3,650 days, at both ends.
+      { logRetentionDays: 29 },
+      { logRetentionDays: 89 },
+      { logRetentionDays: 3_651 },
       { defaultDedupeDays: 120 },
       { maxDepth: 11 },
       { quietHours: { start: '25:00', end: '07:00' } },
@@ -1909,6 +2066,15 @@ describe('settings and the overview', () => {
       missedRunWindowDays: 14,
       conflictPolicy: 'SKIP_BOTH',
     });
+    // R26: both ends of the range save; the error for one outside it names the field.
+    for (const days of [90, 3_650, 400])
+      expect(
+        AutomationSettingsView.parse(
+          ok(await call('put', '/settings', ownerA, { logRetentionDays: days })),
+        ).logRetentionDays,
+      ).toBe(days);
+    const outside = await call('put', '/settings', ownerA, { logRetentionDays: 29 });
+    expect(JSON.stringify(outside.body)).toContain('logRetentionDays');
     expect(saved.failureAlertUsers.map((u) => u.userId)).toEqual([adminA.id]);
     expect(saved.updatedAt).not.toBeNull();
     // A new default applies to new rules only.
@@ -1942,8 +2108,9 @@ describe('settings and the overview', () => {
     const o = AutomationOverview.parse(ok(await call('get', '/overview', ownerA)));
     expect(o.activeRules.value).toBeGreaterThanOrEqual(1);
     expect(o.tasksCreated.value).toBeGreaterThanOrEqual(1);
-    // Every successful action counts; each counts as the minutes the firm set.
-    expect(o.timeSavedMinutes.value % 10).toBe(0);
+    // Every successful action counts, at the minutes the firm had set when it finished (R22: the
+    // settings test changed 5 to 10 after some actions had run, and those keep their 5).
+    expect(o.timeSavedMinutes.value % 5).toBe(0);
     expect(o.timeSavedMinutes.value).toBeGreaterThanOrEqual(10);
     expect(o.clientNotifications.value).toBe(0);
     expect(o.health.failedRuns24h).toBeGreaterThanOrEqual(2);
@@ -2064,6 +2231,134 @@ describe('trigger events from the source modules (AU-F08 to F11)', () => {
     } finally {
       await call('post', `/rules/${live.id}/pause`, ownerA, {});
       await edit({ displayName: was.displayName });
+    }
+  });
+
+  /** Clients' own routes, as firm A's Owner, so each change is the module's own audit row. */
+  const clientsApi = async (method: 'put' | 'patch', path: string, body: object) =>
+    ok(
+      await request(app.getHttpServer())
+        [method](`/api/v1/business/clients/${path}`)
+        .set('x-business-id', firms.a)
+        .set('x-forwarded-for', viewer())
+        .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+        .send(body),
+    );
+  const freshClient = (name: string) =>
+    inFirm(
+      'a',
+      async (tx) =>
+        (
+          await tx.client.create({
+            data: { businessId: firms.a, displayName: `${name} ${run} (fake)` },
+            select: { id: true },
+          })
+        ).id,
+    );
+
+  it('Review 3 R01: Tags added runs once, for the change that added the tag, not on a later one', async () => {
+    const c = await freshClient('Tagged');
+    const gold = `R01 Gold ${run}`;
+    const silver = `R01 Silver ${run}`;
+    // The tags exist before the rule, so its condition can name one; these changes are older.
+    await clientsApi('put', `${c}/tags`, { tags: [gold, silver] });
+    await clientsApi('put', `${c}/tags`, { tags: [] });
+    const tagId = async (name: string) =>
+      (
+        await inFirm('a', (tx) =>
+          tx.tag.findFirstOrThrow({ where: { businessId: firms.a, name }, select: { id: true } }),
+        )
+      ).id;
+    const [goldId, silverId] = [await tagId(gold), await tagId(silver)];
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.tags_changed' },
+        conditions: [{ field: 'tagsAdded', operator: 'INCLUDES', value: [goldId] }],
+        actions: [note({ config: { body: 'Gold added' } })],
+      },
+      { name: mark('Gold added') },
+    );
+    ok(await activate(live.id));
+    try {
+      await clientsApi('put', `${c}/tags`, { tags: [gold] });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      // Silver added while the client still has Gold: Gold was not added by this change.
+      await clientsApi('put', `${c}/tags`, { tags: [gold, silver] });
+      // Gold removed: a removal, not an addition.
+      await clientsApi('put', `${c}/tags`, { tags: [silver] });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+      const rows = (await auditRows(c)).filter((r) => r.action === 'client.tags_set').slice(-3);
+      expect(rows.map((r) => r.metadata)).toEqual([
+        expect.objectContaining({ addedTagIds: [goldId], removedTagIds: [] }),
+        expect.objectContaining({ addedTagIds: [silverId], removedTagIds: [] }),
+        expect.objectContaining({ addedTagIds: [], removedTagIds: [goldId] }),
+      ]);
+      expect((await runs(`?ruleId=${live.id}`)).total).toBe(1);
+    } finally {
+      ok(await call('post', `/rules/${live.id}/pause`, ownerA, {}));
+    }
+  });
+
+  it('Review 3 R01: the scan reads the newest changes first, so a busy firm’s latest change is seen', async () => {
+    const c = await freshClient('Busy');
+    const since = new Date(Date.now() - 1_000);
+    for (const tags of [[`R01 One ${run}`], [`R01 Two ${run}`], [`R01 Three ${run}`]])
+      await clientsApi('put', `${c}/tags`, { tags });
+    const read = (limit: number) =>
+      inFirm('a', (tx) =>
+        loadAuditEvent(tx, AUDIT_EVENTS['client.tags_changed']!, {
+          businessId: firms.a,
+          now: new Date(),
+          today: day(0),
+          since,
+          recordId: c,
+          limit,
+        }),
+      );
+    const rows = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: c, action: 'client.tags_set' },
+        select: { id: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    );
+    // Only room for one: it is the latest change, not the first one after the rule was saved.
+    expect((await read(1)).map((r) => r.occurrence)).toEqual([rows.at(-1)!.id]);
+    // With room for all, they come back in the order they happened.
+    expect((await read(10)).map((r) => r.occurrence)).toEqual(rows.map((r) => r.id));
+  });
+
+  it('Review 3 R01: a complete fake profile, from Edit Client and the Profile tab, is a profile change each', async () => {
+    const c = await freshClient('Profile');
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.profile_changed' },
+        actions: [note({ config: { body: 'Profile changed' } })],
+      },
+      { name: mark('Complete profile') },
+    );
+    ok(await activate(live.id));
+    try {
+      await clientsApi('patch', c, {
+        displayName: `Fake Complete ${run}`,
+        email: `complete-${run}@example.test`,
+        phone: '+12025550142',
+      });
+      await clientsApi('put', `${c}/profile`, {
+        firstName: 'Fake',
+        lastName: 'Complete',
+        preferredName: 'Fakey',
+      });
+      // Each save is its own occurrence: one run, and the second, inside the firm's duplicate
+      // window, a visible Skipped run (never silently dropped).
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1, duplicates: 1 });
+      const page = await runs(`?ruleId=${live.id}`);
+      expect(page.items.map((r) => r.client?.id)).toEqual([c, c]);
+      // Only the assignment changing is not a profile change.
+      await clientsApi('patch', c, { assignedUserId: staffA.id });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+    } finally {
+      ok(await call('post', `/rules/${live.id}/pause`, ownerA, {}));
     }
   });
 });
@@ -4131,5 +4426,279 @@ describe('Review 2 evidence: rule states, no matches and the permission matrix (
     }
     // Another firm's Owner sees none of firm A's rules.
     expectError(await call('get', `/rules/${target.id}`, ownerB), 404, 'NOT_FOUND');
+  });
+});
+
+describe('Automations Review 3 R14, R15, R18 triggers', () => {
+  const pause = (id: string) => call('post', `/rules/${id}/pause`, ownerA, {});
+  /** A change the module records, as its audit entry (the event's source). */
+  const recorded = (action: string, entityType: string, entityId: string, metadata: object = {}) =>
+    inFirm('a', (tx) =>
+      tx.auditLog.create({
+        data: { businessId: firms.a, action, entityType, entityId, metadata },
+      }),
+    );
+  const onEvent = (module: string, event: string, actions: object[] = [note()]) =>
+    createRule({ trigger: { module, event }, actions }, { name: mark(event), category: module });
+  const firm = async (path: string, body: object) =>
+    request(app.getHttpServer())
+      .post(`/api/v1/business${path}`)
+      .set('x-business-id', firms.a)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+      .send(body);
+  const appointment = (startsAt: Date) =>
+    inFirm(
+      'a',
+      async (tx) =>
+        (
+          await tx.appointment.create({
+            data: {
+              businessId: firms.a,
+              clientId: clients.c1,
+              staffUserId: ownerA.id,
+              startsAt,
+              endsAt: new Date(startsAt.getTime() + 30 * 60_000),
+              locationKind: 'VIDEO',
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+  const invoice = (cents: number) =>
+    inFirm('a', async (tx) => {
+      const inv = await tx.invoice.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c1,
+          number: `INV-R15-${run}-${randomUUID().slice(0, 6)}`,
+          dueOn: new Date(Date.now() + 10 * DAY),
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms.a,
+          invoiceId: inv.id,
+          description: 'Fake',
+          unitAmountCents: cents,
+        },
+      });
+      await tx.invoice.update({
+        where: { id: inv.id },
+        data: { status: 'OPEN', issuedAt: new Date() },
+      });
+      return inv.id;
+    });
+  const payOffline = async (invoiceId: string, amountCents: number) =>
+    ok(
+      await firm(`/invoices/${invoiceId}/offline-payments`, {
+        method: 'CASH',
+        amountCents,
+        receivedOn: day(0),
+        sendReceipt: false,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+
+  it('R14: Booked, Rescheduled, Canceled and No-show each run once, from the appointment history', async () => {
+    const id = await appointment(new Date(Date.now() + 20 * DAY));
+    const rules = {
+      booked: await onEvent('APPOINTMENTS', 'appointment.booked'),
+      rescheduled: await onEvent('APPOINTMENTS', 'appointment.rescheduled'),
+      canceled: await onEvent('APPOINTMENTS', 'appointment.canceled'),
+      noShow: await onEvent('APPOINTMENTS', 'appointment.no_show'),
+    };
+    for (const r of Object.values(rules)) ok(await activate(r.id));
+    try {
+      const meta = { by: 'STAFF', clientId: clients.c1, from: null, to: null };
+      await recorded('appointment.booked', 'appointment', id, meta);
+      await recorded('appointment.rescheduled', 'appointment', id, meta);
+      await recorded('appointment.cancelled', 'appointment', id, meta);
+      await recorded('appointment.no_show', 'appointment', id, meta);
+      for (const r of Object.values(rules)) {
+        expect(await engine.scanRule(firms.a, r.id)).toMatchObject({ started: 1 });
+        // The same change never starts a second run.
+        expect(await engine.scanRule(firms.a, r.id)).toMatchObject({ started: 0 });
+        expect((await runs(`?ruleId=${r.id}`)).items[0]).toMatchObject({
+          recordKind: 'appointment',
+          recordId: id,
+          client: { id: clients.c1 },
+        });
+      }
+      // Another kind of appointment change is none of them.
+      await recorded('appointment.viewed', 'appointment', id, meta);
+      for (const r of Object.values(rules))
+        expect(await engine.scanRule(firms.a, r.id)).toMatchObject({ started: 0 });
+    } finally {
+      for (const r of Object.values(rules)) await pause(r.id);
+    }
+  });
+
+  it('R14: a reminder for an appointment canceled before it went out is stopped', async () => {
+    const startsAt = new Date(Date.now() + DAY + Math.floor(Math.random() * 600) * 60_000);
+    const id = await appointment(startsAt);
+    const live = await createRule(
+      {
+        trigger: {
+          module: 'APPOINTMENTS',
+          event: 'appointment.upcoming',
+          timing: 'BEFORE',
+          offsetValue: 2,
+          offsetUnit: 'DAY',
+        },
+        actions: [
+          {
+            id: 'msg',
+            type: 'SEND_CLIENT_MESSAGE',
+            config: { templateId: ids.template },
+            delayMinutes: 60,
+          },
+        ],
+      },
+      { name: mark('Appointment reminder'), category: 'APPOINTMENTS' },
+    );
+    ok(await activate(live.id));
+    try {
+      const start = new Date();
+      await engine.scanRule(firms.a, live.id, start);
+      const mine = (await runs(`?ruleId=${live.id}&pageSize=100`)).items.find(
+        (r) => r.recordId === id,
+      );
+      expect(mine).toBeDefined();
+      await inFirm('a', (tx) =>
+        tx.appointment.update({
+          where: { id },
+          data: { status: 'CANCELLED', cancelledAt: new Date() },
+        }),
+      );
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect((await runDetail(mine!.id)).actions[0]).toMatchObject({
+        status: 'SKIPPED',
+        // A skip keeps its reason in words (a skip is not an error).
+        detail: 'The appointment was canceled or moved, so this reminder stopped',
+      });
+    } finally {
+      await pause(live.id);
+    }
+  });
+
+  it('R15: Partially paid, Paid in full and Canceled run once each; a reminder stops once paid', async () => {
+    const partial = await onEvent('INVOICES_PAYMENTS', 'invoice.partially_paid', [
+      note(),
+      {
+        id: 'later',
+        type: 'SEND_CLIENT_MESSAGE',
+        config: { templateId: ids.template },
+        delayMinutes: 60,
+      },
+    ]);
+    const full = await onEvent('INVOICES_PAYMENTS', 'invoice.paid_in_full');
+    const canceled = await onEvent('INVOICES_PAYMENTS', 'invoice.canceled');
+    for (const r of [partial, full, canceled]) ok(await activate(r.id));
+    try {
+      const inv = await invoice(10_000);
+      await payOffline(inv, 4_000);
+      const start = new Date();
+      expect(await engine.scanRule(firms.a, partial.id, start)).toMatchObject({ started: 1 });
+      expect(await engine.scanRule(firms.a, full.id)).toMatchObject({ started: 0 });
+      // The rest arrives: paid in full, which is not a partial payment.
+      await payOffline(inv, 6_000);
+      expect(await engine.scanRule(firms.a, partial.id)).toMatchObject({ started: 0 });
+      expect(await engine.scanRule(firms.a, full.id)).toMatchObject({ started: 1 });
+      expect(await engine.scanRule(firms.a, full.id)).toMatchObject({ started: 0 });
+      // The offline payment's own row says what was still owed after it.
+      const rows = (await auditRows(inv)).filter(
+        (r) => r.action === 'invoice.offline_payment_recorded',
+      );
+      expect(rows.map((r) => (r.metadata as { balanceCents: number }).balanceCents)).toEqual([
+        6_000, 0,
+      ]);
+      // The partial payment's delayed reminder: the invoice is paid now, so it stops.
+      const first = (await runs(`?ruleId=${partial.id}`)).items[0]!;
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect((await runDetail(first.id)).actions[1]).toMatchObject({
+        status: 'SKIPPED',
+        // A skip keeps its reason in words (a skip is not an error).
+        detail: 'The invoice was paid or canceled, so this reminder stopped',
+      });
+
+      const other = await invoice(5_000);
+      await recorded('invoice.canceled', 'invoice', other, {
+        clientId: clients.c1,
+        fromStatus: 'OPEN',
+        totalCents: 5_000,
+      });
+      expect(await engine.scanRule(firms.a, canceled.id)).toMatchObject({ started: 1 });
+      expect((await runs(`?ruleId=${canceled.id}`)).items[0]).toMatchObject({
+        recordKind: 'invoice',
+        recordId: other,
+      });
+    } finally {
+      for (const r of [partial, full, canceled]) await pause(r.id);
+    }
+  });
+
+  it('R18: a bulk Reassign and a bulk Complete write a row per task, so each task runs once', async () => {
+    const assigned = await onEvent('TASKS', 'task.assigned');
+    const completed = await onEvent('TASKS', 'task.completed');
+    for (const r of [assigned, completed]) ok(await activate(r.id));
+    try {
+      const made: string[] = [];
+      for (const n of [1, 2])
+        made.push(
+          (
+            await inFirm('a', (tx) =>
+              tx.task.create({
+                data: {
+                  businessId: firms.a,
+                  clientId: clients.c1,
+                  title: `R18 task ${n} ${run} (fake)`,
+                },
+                select: { id: true },
+              }),
+            )
+          ).id,
+        );
+      const reassigned = ok(
+        await firm('/tasks/bulk', { action: 'REASSIGN', ids: made, assignedUserId: adminA.id }),
+      ) as { updated: number };
+      expect(reassigned.updated).toBe(2);
+      expect(await engine.scanRule(firms.a, assigned.id)).toMatchObject({ started: 2 });
+      expect(await engine.scanRule(firms.a, completed.id)).toMatchObject({ started: 0 });
+      const done = ok(await firm('/tasks/bulk', { action: 'COMPLETE', ids: made })) as {
+        updated: number;
+      };
+      expect(done.updated).toBe(2);
+      expect(await engine.scanRule(firms.a, completed.id)).toMatchObject({ started: 2 });
+      // Completing is not a new assignment.
+      expect(await engine.scanRule(firms.a, assigned.id)).toMatchObject({ started: 0 });
+      const page = await runs(`?ruleId=${completed.id}`);
+      expect(page.items.map((r) => r.recordId).sort()).toEqual([...made].sort());
+    } finally {
+      for (const r of [assigned, completed]) await pause(r.id);
+    }
+  });
+
+  it('R14, R15, R18: the new triggers are listed under their module, and the old ones stay', async () => {
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    const moduleOf = (code: string) => catalog.events.find((e) => e.code === code)?.module;
+    for (const code of [
+      'appointment.booked',
+      'appointment.rescheduled',
+      'appointment.canceled',
+      'appointment.no_show',
+      'appointment.upcoming',
+    ])
+      expect(moduleOf(code)).toBe('APPOINTMENTS');
+    for (const code of [
+      'invoice.partially_paid',
+      'invoice.paid_in_full',
+      'invoice.canceled',
+      'invoice.overdue',
+    ])
+      expect(moduleOf(code)).toBe('INVOICES_PAYMENTS');
+    for (const code of ['task.assigned', 'task.completed', 'task.overdue'])
+      expect(moduleOf(code)).toBe('TASKS');
   });
 });
