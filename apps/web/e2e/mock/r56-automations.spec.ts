@@ -47,21 +47,27 @@ test('Filters, categories and the on or off switch', async ({ page }) => {
 });
 
 test('Row menu: test, duplicate, archive', async ({ page }) => {
-  test.fixme(
-    true,
-    'CI quarantine Dec 16: intermittent on CI; passes locally. Owner fixes it (team issue).',
-  );
+  // Back from the Dec 16 quarantine: the list redraws while it settles, so a menu opened on the
+  // row as it was can close before its item is clicked. Open it and pick the item again until the
+  // item is clicked on the row as it stands.
+  const pick = async (rule: string, item: string) =>
+    expect(async () => {
+      await page.getByRole('button', { name: `Actions for ${rule}` }).click();
+      await page.getByRole('menuitem', { name: item }).click({ timeout: 3_000 });
+    }).toPass({ timeout: 30_000 });
   await page.goto(base);
-  await page.getByRole('button', { name: 'Actions for Send Extension Reminder' }).click();
-  await page.getByRole('menuitem', { name: 'Test' }).click();
+  // By name, so the rule is on the first page however the list is ordered.
+  await page.getByRole('searchbox', { name: 'Search rules' }).fill('extension reminder');
+  await expect(
+    page.getByRole('button', { name: 'Actions for Send Extension Reminder' }),
+  ).toBeVisible({ timeout: 60_000 });
+  await pick('Send Extension Reminder', 'Test');
   await expect(page.getByTestId('preview-panel')).toContainText('matching record');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Actions for Send Extension Reminder' }).click();
-  await page.getByRole('menuitem', { name: 'Archive' }).click();
+  await pick('Send Extension Reminder', 'Archive');
   await expect(page.getByText('Send Extension Reminder archived.')).toBeVisible();
   await page.getByRole('searchbox', { name: 'Search rules' }).fill('mark overdue');
-  await page.getByRole('button', { name: 'Actions for Mark Overdue & Notify' }).click();
-  await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+  await pick('Mark Overdue & Notify', 'Duplicate');
   await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   await expect(page.getByLabel('Rule Name *')).toHaveValue('Mark Overdue & Notify (Copy)');
 });

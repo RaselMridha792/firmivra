@@ -1223,7 +1223,11 @@ export function createAutomationsMock({
     for (let n = 0; n < 60; n += 1) {
       const r = rules[n % (rules.length - 1)]!;
       if (!r.detail.definition) continue;
-      const status = mix[(n * 7) % mix.length]!;
+      // A Partial run needs two actions or more (one went through, one failed); a rule with one
+      // action has a plain successful run in that place instead.
+      const picked = mix[(n * 7) % mix.length]!;
+      const status =
+        picked === 'PARTIAL_SUCCESS' && r.detail.definition.actions.length < 2 ? 'SUCCESS' : picked;
       const at = new Date(Date.now() - (n * 11 + (n % 5)) * 3_600_000 * 4);
       const acts = actionsFor(r, status, at);
       const ok = acts.filter((a) => a.status === 'SUCCESS').length;
