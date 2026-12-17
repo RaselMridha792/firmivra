@@ -305,4 +305,70 @@ describe('System health apart from failed runs (Automations Review 3 R23)', () =
     ok(await call('post', `/rules/${rule.id}/pause`, ownerA, {}));
     expect((await overview()).health.system.status).toBe('OK');
   });
+
+  it('is not behind while actions wait for an earlier delayed one, only when one is stuck', async () => {
+    const rule = await createRule({
+      trigger: { module: 'CLIENTS', event: 'client.created' },
+      actions: [
+        {
+          id: 'first',
+          type: 'ADD_CLIENT_NOTE',
+          config: { body: 'First (fake)' },
+          delayMinutes: 2 * 1_440,
+        },
+        // Counted from the first action: no time of its own until the first finishes.
+        {
+          id: 'next',
+          type: 'ADD_CLIENT_NOTE',
+          config: { body: 'Next (fake)' },
+          delayFrom: 'PREVIOUS_ACTION',
+        },
+        // Waits for the first to succeed.
+        {
+          id: 'after',
+          type: 'ADD_CLIENT_NOTE',
+          config: { body: 'After (fake)' },
+          dependsOn: 'first',
+        },
+      ],
+    });
+    ok(await call('post', `/rules/${rule.id}/activate`, ownerA, {}));
+    const actions = { businessId: firms.a, run: { ruleId: rule.id } };
+    try {
+      await newClient('Waiting', 'INDIVIDUAL');
+      await engine.scanRule(firms.a, rule.id);
+      // The run started 20 minutes ago: past the 15 minutes, but the two later actions wait on time.
+      const started = new Date(Date.now() - 20 * 60_000);
+      await inFirm('a', (tx) =>
+        tx.automationActionExecution.updateMany({ where: actions, data: { createdAt: started } }),
+      );
+      const waiting = await inFirm('a', (tx) =>
+        tx.automationActionExecution.findMany({
+          where: actions,
+          orderBy: { position: 'asc' },
+          select: { actionKey: true, status: true, scheduledFor: true },
+        }),
+      );
+      expect(waiting.map((e) => [e.actionKey, e.status, e.scheduledFor === null])).toEqual([
+        ['first', 'PENDING', false],
+        ['next', 'PENDING', true],
+        ['after', 'PENDING', true],
+      ]);
+      expect((await overview()).health.system).toMatchObject({ status: 'OK', since: null });
+
+      // The first finished, but the job never came back for the next one: that is behind.
+      await inFirm('a', (tx) =>
+        tx.automationActionExecution.updateMany({
+          where: { ...actions, actionKey: 'first' },
+          data: { status: 'SUCCESS', startedAt: started, finishedAt: started },
+        }),
+      );
+      const late = (await overview()).health.system;
+      expect(late).toMatchObject({ status: 'BEHIND', since: started.toISOString() });
+      expect(late.affected).toMatch(/scheduled action/);
+    } finally {
+      ok(await call('post', `/rules/${rule.id}/pause`, ownerA, {}));
+    }
+    expect((await overview()).health.system.status).toBe('OK');
+  });
 });

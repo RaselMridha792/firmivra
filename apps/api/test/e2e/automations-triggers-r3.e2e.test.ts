@@ -18,6 +18,7 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { addDays, zonedDate } from '../../src/appointments/calendar.js';
 import { AutomationEngine } from '../../src/automations/engine.service.js';
 import { NOTIFY_SERVICE } from '../../src/notify/notify.types.js';
 
@@ -503,8 +504,9 @@ describe('Automations Review 3 R03: a custom event and a date you choose', () =>
       ).status,
     ).toBe(400);
 
-    const today = new Date().toISOString().slice(0, 10);
-    const later = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+    // The firm's day (New York, the default zone), not UTC's: from 00:00 to 05:00 UTC they differ.
+    const today = zonedDate('America/New_York', Date.now());
+    const later = addDays(today, 3);
     const ahead = await ruleOf({ module: 'CLIENTS', event: 'client.on_date', onDate: later }, [
       { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
     ]);

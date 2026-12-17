@@ -21,6 +21,11 @@ export interface Candidate {
   /** What makes this occurrence of the event: a due date, a start time. */
   occurrence: string;
   fields: Record<string, FieldValue>;
+  /**
+   * A dated record's last change: it can't have come due before it was in this state (an
+   * invoice opened, a task added already late, a client added on the rule's day).
+   */
+  changedAt?: Date;
 }
 
 export interface Timing {
@@ -76,6 +81,54 @@ export function dueMoment(t: Timing, at: Date | null, timezone?: string): number
     : at.getTime() + sign * t.offsetValue * UNIT_MS[t.offsetUnit];
 }
 
+/**
+ * Automations Review 3 R11: the events whose `at` is a day (UTC midnight of the record's date),
+ * and how many days after that date each first loads (overdue is the day after it was due).
+ */
+const DATE_EVENTS: Record<string, number> = {
+  'client.on_date': 0,
+  'invoice.overdue': 1,
+  'task.overdue': 1,
+  'deadline.approaching': 0,
+  'intake.due': 0,
+  'document.request_due': 0,
+  'tax_return.due': 0,
+};
+/** The events whose `at` is the moment it happened (a row written then): findable from then on. */
+const EVENT_MOMENTS: ReadonlySet<string> = new Set([
+  'client.created',
+  'integration.sync_completed',
+  'integration.sync_failed',
+  'integration.reauthorization_needed',
+  ...CONFIRMABLE_EVENTS.map((e) => e.code),
+  ...Object.keys(AUDIT_EVENTS),
+]);
+
+/**
+ * Automations Review 3 R11: the first moment a running scheduler would have found this
+ * occurrence due, for the missed-run check; null when that can't be known, so it is never
+ * called missed. A dated record counts from the start of its first day in the firm's zone (and
+ * not before its last change); an event from the moment it happened. A before timing never
+ * counts (a record booked inside its window was never due earlier), nor does a time people set
+ * and move (an appointment, a lead's follow-up).
+ */
+export function missedSince(
+  event: string,
+  t: Timing,
+  c: Pick<Candidate, 'at' | 'changedAt'>,
+  timezone: string,
+): number | null {
+  if (c.at === null || (t.timing !== 'IMMEDIATE' && t.timing !== 'AFTER')) return null;
+  const days = DATE_EVENTS[event];
+  if (days !== undefined) {
+    const start = zonedInstant(timezone, addDays(dayOf(c.at), days), 0);
+    const due =
+      t.timing === 'AFTER' ? Math.max(start, dueMoment(t, c.at, timezone) ?? start) : start;
+    return c.changedAt ? Math.max(due, c.changedAt.getTime()) : due;
+  }
+  return EVENT_MOMENTS.has(event) ? dueMoment(t, c.at, timezone) : null;
+}
+
 /** The instant `days` calendar days from `at` in `timezone`, at the same wall-clock time. */
 export function shiftDays(at: Date, days: number, timezone: string): number {
   const date = zonedDate(timezone, at.getTime());
@@ -124,6 +177,7 @@ const LOADERS: Record<string, Loader> = {
         displayName: true,
         status: true,
         assignedUserId: true,
+        updatedAt: true,
         tags: { select: { tagId: true } },
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -136,6 +190,7 @@ const LOADERS: Record<string, Loader> = {
       label: c.displayName,
       at: todayDate(day),
       occurrence: `date:${day}`,
+      changedAt: c.updatedAt,
       fields: {
         clientType: c.accountType,
         status: c.status,
@@ -196,6 +251,7 @@ const LOADERS: Record<string, Loader> = {
         number: true,
         dueOn: true,
         totalCents: true,
+        updatedAt: true,
         client: { select: clientSelect },
       },
       orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
@@ -219,6 +275,7 @@ const LOADERS: Record<string, Loader> = {
       label: i.number,
       at: i.dueOn,
       occurrence: i.dueOn ? dayOf(i.dueOn) : 'undated',
+      changedAt: i.updatedAt,
       fields: {
         clientType: i.client.accountType,
         totalCents: i.totalCents,
@@ -288,6 +345,7 @@ const LOADERS: Record<string, Loader> = {
         priority: true,
         progress: true,
         assignedUserId: true,
+        updatedAt: true,
         client: { select: clientSelect },
       },
       orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
@@ -303,6 +361,7 @@ const LOADERS: Record<string, Loader> = {
         label: t.title,
         at: t.dueOn,
         occurrence: t.dueOn ? dayOf(t.dueOn) : 'undated',
+        changedAt: t.updatedAt,
         fields: {
           clientType: client.accountType,
           priority: t.priority,
@@ -410,6 +469,7 @@ const LOADERS: Record<string, Loader> = {
         id: true,
         status: true,
         dueOn: true,
+        updatedAt: true,
         form: { select: { title: true } },
         engagement: {
           select: {
@@ -429,6 +489,7 @@ const LOADERS: Record<string, Loader> = {
       label: i.form.title,
       at: i.dueOn,
       occurrence: dayOf(i.dueOn!),
+      changedAt: i.updatedAt,
       fields: {
         clientType: i.engagement?.client.accountType ?? null,
         status: i.status,
@@ -450,6 +511,7 @@ const LOADERS: Record<string, Loader> = {
         id: true,
         title: true,
         dueOn: true,
+        updatedAt: true,
         clientId: true,
         engagement: { select: { service: { select: { kind: true } } } },
       },
@@ -468,6 +530,7 @@ const LOADERS: Record<string, Loader> = {
       label: p.title,
       at: p.dueOn,
       occurrence: dayOf(p.dueOn!),
+      changedAt: p.updatedAt,
       fields: {
         clientType: types.get(p.clientId) ?? null,
         serviceKind: p.engagement.service.kind,
@@ -500,6 +563,7 @@ const LOADERS: Record<string, Loader> = {
         formType: true,
         workflowStatus: true,
         dueOn: true,
+        updatedAt: true,
         client: { select: { accountType: true } },
       },
       orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
@@ -512,6 +576,7 @@ const LOADERS: Record<string, Loader> = {
       label: `${r.formType ?? 'Tax return'} ${r.taxYear}`,
       at: r.dueOn,
       occurrence: dayOf(r.dueOn!),
+      changedAt: r.updatedAt,
       fields: {
         clientType: r.client.accountType,
         workflowStatus: r.workflowStatus,

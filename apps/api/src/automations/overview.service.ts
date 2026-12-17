@@ -315,28 +315,55 @@ export class AutomationsOverviewService {
         since: ctx.settings.pausedAt.toISOString(),
       };
     const cutoff = new Date(now.getTime() - BEHIND_MS);
-    const late = {
+    const waiting = {
       businessId: ctx.businessId,
       status: 'PENDING' as const,
-      OR: [{ scheduledFor: { lt: cutoff } }, { scheduledFor: null, createdAt: { lt: cutoff } }],
       run: { dryRun: false, rule: { status: 'ACTIVE' as const, archivedAt: null } },
     } satisfies Prisma.AutomationActionExecutionWhereInput;
-    const [count, oldest] = await Promise.all([
-      ctx.tx.automationActionExecution.count({ where: late }),
+    const timed = { ...waiting, scheduledFor: { lt: cutoff } };
+    const [timedCount, oldestTimed, open] = await Promise.all([
+      ctx.tx.automationActionExecution.count({ where: timed }),
       ctx.tx.automationActionExecution.findFirst({
-        where: late,
-        orderBy: [{ scheduledFor: 'asc' }, { createdAt: 'asc' }],
-        select: { scheduledFor: true, createdAt: true },
+        where: timed,
+        orderBy: [{ scheduledFor: 'asc' }, { id: 'asc' }],
+        select: { scheduledFor: true },
+      }),
+      // No set time: it runs when its turn comes, so it is late only when nothing earlier in its
+      // run is still to finish (one counted from, or depending on, a delayed action is on time).
+      ctx.tx.automationActionExecution.findMany({
+        where: { ...waiting, scheduledFor: null, createdAt: { lt: cutoff } },
+        select: { runId: true, position: true, createdAt: true },
       }),
     ]);
-    if (count === 0 || !oldest)
+    const firstOpen = new Map(
+      open.length === 0
+        ? []
+        : (
+            await ctx.tx.automationActionExecution.groupBy({
+              by: ['runId'],
+              where: {
+                businessId: ctx.businessId,
+                runId: { in: [...new Set(open.map((e) => e.runId))] },
+                status: { in: ['PENDING', 'RUNNING'] },
+              },
+              _min: { position: true },
+            })
+          ).map((g) => [g.runId, g._min.position]),
+    );
+    const stuck = open.filter((e) => firstOpen.get(e.runId) === e.position);
+    const count = timedCount + stuck.length;
+    const times = [
+      ...(oldestTimed?.scheduledFor ? [oldestTimed.scheduledFor.getTime()] : []),
+      ...stuck.map((e) => e.createdAt.getTime()),
+    ];
+    if (count === 0 || times.length === 0)
       return { status: 'OK', affected: null, nextStep: null, since: null };
     return {
       status: 'BEHIND',
       affected: `${count} scheduled action${count === 1 ? '' : 's'} of active rules ${count === 1 ? 'has' : 'have'} not run on time.`,
       nextStep:
         'Automations checks every 5 minutes. If this stays, contact Firmivra support. Nothing is lost: each waiting action runs once, when the check catches up.',
-      since: (oldest.scheduledFor ?? oldest.createdAt).toISOString(),
+      since: new Date(Math.min(...times)).toISOString(),
     };
   }
 

@@ -36,7 +36,7 @@ import {
 import { mayAct } from './automations.common.js';
 import { AutomationsReadService } from './automations-read.service.js';
 import { fill, matches, viewOf } from './logic.js';
-import { type Candidate, dueMoment, loadCandidates, loadRecordContext } from './matching.js';
+import { type Candidate, loadCandidates, loadRecordContext, missedSince } from './matching.js';
 
 type Action = {
   id: string;
@@ -315,8 +315,10 @@ export class AutomationEngine {
           await this.skippedRun(tx, businessId, rule.id, v, c, now, window);
           continue;
         }
-        const due = dueMoment(timing, c.at, ctx.timezone);
-        // Missed: it came due while this version was live, and more than three scans ago.
+        // Missed: it came due while this version was live, and more than three scans ago (the
+        // first moment a running scheduler would have found it, never a record that only now
+        // became due: missedSince).
+        const due = missedSince(v.triggerEvent, timing, c, ctx.timezone);
         if (
           missed.policy !== 'RUN_ONCE' &&
           due !== null &&

@@ -30,6 +30,7 @@ import { AUTOMATION_FILES, type AutomationFiles } from '../../src/automations/au
 import { AutomationEngine, quietUntil } from '../../src/automations/engine.service.js';
 import { attachProviderEvidence } from '../../src/automations/confirmations.service.js';
 import { type Timing, dueMoment, timingHolds } from '../../src/automations/matching.js';
+import { addDays, zonedDate, zonedInstant } from '../../src/appointments/calendar.js';
 import { NOTIFY_SERVICE } from '../../src/notify/notify.types.js';
 
 class MemoryFiles implements AutomationFiles {
@@ -408,6 +409,142 @@ describe('R11 missed-run recovery', () => {
       expect(await engine.scanRule(firms.a, live.id, later)).toMatchObject({ started: 1 });
       expect(await engine.scanRule(firms.a, live.id, later)).toMatchObject({ started: 0 });
       expect(await notesOf(id)).toBe(1);
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  // A dated event comes due at the start of its first day in the firm's zone (New York, the
+  // default), never at UTC midnight hours before it, so Skip never drops one found on time.
+  const NY = 'America/New_York';
+  /** The rule as if saved at `at`: only what came due after that can be missed. */
+  const savedAt = (ruleId: string, at: number) =>
+    inFirm('a', (tx) =>
+      tx.automationRuleVersion.updateMany({
+        where: { businessId: firms.a, ruleId },
+        data: { createdAt: new Date(at) },
+      }),
+    );
+  /** A client with a tag of its own (so the run is this check's alone), last changed at `at`. */
+  const taggedClient = (name: string, at: number) =>
+    inFirm('a', async (tx) => {
+      const c = await tx.client.create({
+        data: { businessId: firms.a, displayName: `${name} ${run} (fake)` },
+        select: { id: true },
+      });
+      const t = await tx.tag.create({
+        data: { businessId: firms.a, name: mark(name) },
+        select: { id: true },
+      });
+      await tx.clientTag.create({ data: { businessId: firms.a, clientId: c.id, tagId: t.id } });
+      await tx.client.update({ where: { id: c.id }, data: { updatedAt: new Date(at) } });
+      return { clientId: c.id, tagId: t.id };
+    });
+  /** An open invoice due on `dueOn` (the firm's day), issued and last changed at `at`. */
+  const openInvoice = (clientId: string, dueOn: string, at: number) =>
+    inFirm('a', async (tx) => {
+      const inv = await tx.invoice.create({
+        data: {
+          businessId: firms.a,
+          clientId,
+          number: `INV-R11-${run}-${randomUUID().slice(0, 6)}`,
+          dueOn: new Date(`${dueOn}T00:00:00.000Z`),
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms.a,
+          invoiceId: inv.id,
+          description: 'Fake',
+          unitAmountCents: 5_000,
+        },
+      });
+      await tx.invoice.update({
+        where: { id: inv.id },
+        data: { status: 'OPEN', issuedAt: new Date(at), updatedAt: new Date(at) },
+      });
+      return inv.id;
+    });
+  const overdueRule = (tagId: string, settings: object) =>
+    createRule(
+      {
+        trigger: { module: 'INVOICES_PAYMENTS', event: 'invoice.overdue' },
+        conditions: [{ field: 'clientTags', operator: 'INCLUDES', value: [tagId] }],
+        actions: [note()],
+        settings,
+      },
+      { name: mark('R11 overdue'), category: 'INVOICES_PAYMENTS' },
+    );
+
+  it('R11 Skip: "On a date you choose" runs when found at the start of its day in the firm’s zone', async () => {
+    const today = zonedDate(NY, Date.now());
+    const start = zonedInstant(NY, today, 0);
+    const { clientId, tagId } = await taggedClient('R11 Day', start - 2 * DAY);
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.on_date', onDate: today },
+        conditions: [{ field: 'tags', operator: 'INCLUDES', value: [tagId] }],
+        actions: [note()],
+        settings: { missedRunPolicy: 'SKIP' },
+      },
+      { name: mark('R11 day') },
+    );
+    ok(await activate(live.id));
+    try {
+      // Saved the day before (before UTC midnight too), found 5 minutes into the firm's day.
+      await savedAt(live.id, start - DAY / 2);
+      expect(await engine.scanRule(firms.a, live.id, new Date(start + 5 * 60_000))).toMatchObject({
+        started: 1,
+        skipped: 0,
+      });
+      expect((await runs(`?ruleId=${live.id}&pageSize=10`)).items.map((r) => r.status)).toEqual([
+        'SUCCESS',
+      ]);
+      expect(await notesOf(clientId)).toBe(1);
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R11 Skip: Invoice overdue (Immediate) runs when found at the start of its first overdue day', async () => {
+    const today = zonedDate(NY, Date.now());
+    const start = zonedInstant(NY, today, 0);
+    const { clientId, tagId } = await taggedClient('R11 Overdue', start - 3 * DAY);
+    // Due yesterday: overdue from the start of today in New York.
+    await openInvoice(clientId, addDays(today, -1), start - 3 * DAY);
+    const live = await overdueRule(tagId, { missedRunPolicy: 'SKIP' });
+    ok(await activate(live.id));
+    try {
+      await savedAt(live.id, start - 2 * DAY);
+      expect(await engine.scanRule(firms.a, live.id, new Date(start + 5 * 60_000))).toMatchObject({
+        started: 1,
+        skipped: 0,
+      });
+      expect(await notesOf(clientId)).toBe(1);
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R11 Replay window: an invoice overdue for days while nothing ran is still a missed run', async () => {
+    const today = zonedDate(NY, Date.now());
+    const start = zonedInstant(NY, today, 0);
+    const { clientId, tagId } = await taggedClient('R11 Long overdue', start - 6 * DAY);
+    // Overdue since the start of three days ago, and the rule was on all that time.
+    await openInvoice(clientId, addDays(today, -4), start - 6 * DAY);
+    const live = await overdueRule(tagId, {
+      missedRunPolicy: 'REPLAY_WINDOW',
+      missedRunWindowDays: 1,
+    });
+    ok(await activate(live.id));
+    try {
+      await savedAt(live.id, start - 5 * DAY);
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0, skipped: 1 });
+      const page = await runs(`?ruleId=${live.id}&pageSize=10`);
+      expect(page.items.map((r) => r.status)).toEqual(['SKIPPED']);
+      expect((await runDetail(page.items[0]!.id)).error?.code).toBe('MISSED_RUN');
+      expect(await notesOf(clientId)).toBe(0);
     } finally {
       ok(await pause(live.id));
     }
