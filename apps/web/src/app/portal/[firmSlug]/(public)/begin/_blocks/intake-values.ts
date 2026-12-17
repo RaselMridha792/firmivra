@@ -12,12 +12,14 @@ import {
   intakeFields,
   intakeFileSizeProblem,
   intakeRowConditionHolds,
+  intakeRowsFrom,
   INTAKE_MAX_FILE_SIZE_MB,
   intakeStepFields,
   intakeUploadCounts,
   type MaskedNumber,
   type ScanStatus,
   shownIntakeKeys,
+  shownIntakeOptions,
 } from '@firmivra/types';
 
 // What the screen holds for each answer while the person types, and the conversion to and from
@@ -137,6 +139,37 @@ function scalarToAnswer(f: IntakeScalarField, v: ScreenValue | undefined): unkno
 }
 
 /**
+ * Intake guide A QT-02.4: a choice's answer without the options the form's earlier answers hide
+ * ("Yes, to a state" once no state agency is chosen on Step 1). Other fields are kept as they are.
+ */
+export function withoutHiddenOptions(
+  f: IntakeField,
+  v: ScreenValue | undefined,
+  earlier: Readonly<Record<string, unknown>>,
+): ScreenValue | undefined {
+  if (f.type !== 'radio' && f.type !== 'select' && f.type !== 'checkboxes') return v;
+  if (!f.options.some((o) => o.showIf)) return v;
+  const offered = new Set(shownIntakeOptions(f.options, earlier).map((o) => o.value));
+  if (Array.isArray(v))
+    return (v as unknown[]).filter((c): c is string => offered.has(c as string));
+  return typeof v === 'string' && v !== '' && !offered.has(v) ? '' : v;
+}
+
+/**
+ * QT-02.4: a `rowsFrom` group's screen rows for the form's earlier answers, one per state chosen
+ * there, in that order (a new state gets an empty row with its state filled in).
+ */
+export function rowsForStates(
+  f: Extract<IntakeField, { type: 'group' }>,
+  rows: readonly ScreenRow[],
+  earlier: Readonly<Record<string, unknown>>,
+): ScreenRow[] {
+  const key = f.rowsFrom?.key;
+  if (!key) return [...rows];
+  return intakeRowsFrom(f, rows, earlier, (state) => ({ ...emptyRow(f.fields), [key]: state }));
+}
+
+/**
  * The screen values a group row's condition reads from the rest of the form: the shown fields'
  * when `shown` is known (a condition reading a hidden field does not hold), otherwise all of them.
  */
@@ -181,7 +214,9 @@ export function toAnswer(
       return Object.keys(out).length ? out : null;
     }
     case 'group': {
-      const rows = Array.isArray(v) ? (v as ScreenRow[]) : [];
+      const typed = Array.isArray(v) ? (v as ScreenRow[]) : [];
+      // QT-02.4: rows follow the states chosen earlier; a dropped state's row is not sent.
+      const rows = f.rowsFrom ? rowsForStates(f, typed, earlier) : typed;
       const out = rows.map((row) => {
         const answer: Record<string, unknown> = { id: row.id };
         for (const sub of f.fields) {
@@ -196,7 +231,7 @@ export function toAnswer(
       return out.length ? out : null;
     }
     default:
-      return scalarToAnswer(f, v);
+      return scalarToAnswer(f, withoutHiddenOptions(f, v, earlier));
   }
 }
 
@@ -239,13 +274,17 @@ export function clearHidden(
     if (!shown.has(f.key)) {
       out[f.key] = toScreen(f, undefined);
     } else if (f.type === 'group' && Array.isArray(values[f.key])) {
-      out[f.key] = (values[f.key] as ScreenRow[]).map((row) => {
+      const rows = values[f.key] as ScreenRow[];
+      out[f.key] = (f.rowsFrom ? rowsForStates(f, rows, earlier) : rows).map((row) => {
         const next: ScreenRow = { ...row };
         for (const sub of f.fields) {
           if (!intakeRowConditionHolds(f, sub, row, earlier)) next[sub.key] = emptyScalar(sub);
         }
         return next;
       });
+    } else {
+      const kept = withoutHiddenOptions(f, values[f.key], earlier);
+      if (kept !== undefined) out[f.key] = kept;
     }
   }
   return out;
@@ -264,8 +303,15 @@ export function shownRowValues(
   const earlier = earlierValues(values, shown);
   const out: ScreenValues = { ...values };
   for (const f of intakeFields(definition)) {
-    if (f.type !== 'group' || !Array.isArray(values[f.key])) continue;
-    out[f.key] = (values[f.key] as ScreenRow[]).map((row) => {
+    if (f.type !== 'group') {
+      // QT-02.4: an option the earlier answers hide is not listed (submit refuses it).
+      const kept = withoutHiddenOptions(f, values[f.key], earlier);
+      if (kept !== undefined) out[f.key] = kept;
+      continue;
+    }
+    if (!Array.isArray(values[f.key])) continue;
+    const rows = values[f.key] as ScreenRow[];
+    out[f.key] = (f.rowsFrom ? rowsForStates(f, rows, earlier) : rows).map((row) => {
       const next: ScreenRow = { ...row };
       for (const sub of f.fields) {
         if (!intakeRowConditionHolds(f, sub, row, earlier)) next[sub.key] = emptyScalar(sub);

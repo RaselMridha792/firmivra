@@ -102,6 +102,9 @@ async function fillRest(page: Page) {
       if (!(await area.inputValue())) await area.fill('Synthetic details.');
     }
     for (const select of await root.locator('select:visible').all()) {
+      // A list of states adds one each time it is chosen: the test picks those itself.
+      if ((await select.locator('option').first().textContent())?.includes('state(s)')) continue;
+      if ((await select.locator('option').first().textContent())?.includes('Add another')) continue;
       if (!(await select.inputValue())) await select.selectOption({ index: 1 });
     }
     for (const set of await root.locator('fieldset:visible').all()) {
@@ -125,6 +128,8 @@ test("Quarterly Tax: a state's payments only for the quarters chosen", async ({ 
 
   await page.getByLabel('Q1 (Jan – Mar)').check();
   await page.getByLabel('Q2 (Apr – Jun)').check();
+  await page.getByLabel('State', { exact: true }).check();
+  await page.locator('select[data-field="jurisdictionStates"]').selectOption('GA');
   await page.getByLabel('Yes, to a state').check();
   await fillRest(page);
   await page.getByTestId('intake-next').click();
@@ -142,6 +147,71 @@ test("Quarterly Tax: a state's payments only for the quarters chosen", async ({ 
   await page.getByTestId('intake-next').click();
   await expect(state.getByLabel('Q3 (Jul – Sep) Amount Paid')).toBeVisible({ timeout: 30_000 });
   await expect(state.getByLabel('Q4 (Oct – Dec) Amount Paid')).toHaveCount(0);
+});
+
+// Intake guide A QT-02.4 (#74): the payment answer offers only the agencies chosen above, "No
+// payments yet" is never ticked with a "Yes", and the state rows are the states chosen on Step 1.
+test('Quarterly Tax: the payments follow the agencies and states on Step 1', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/lvp/begin/quarterly-tax`);
+  await page.getByLabel('First Name *').fill('Avery');
+  await page.getByLabel('Last Name *').fill('Example');
+  await page.getByLabel('Email Address *').fill('avery@example.test');
+  await page.getByRole('button', { name: 'Start My Form' }).click();
+  const stepper = page.locator('[aria-label="Intake progress"]');
+  await expect(stepper).toBeVisible({ timeout: 60_000 });
+
+  // No agency chosen yet: only "No payments yet" and "Not sure" (and the IRS once Federal or Not
+  // sure is chosen).
+  await expect(page.getByLabel('Yes, to a state')).toHaveCount(0);
+  await expect(page.getByLabel('Yes, to a city or county')).toHaveCount(0);
+  await page.getByLabel('Federal (IRS)').check();
+  await expect(page.getByLabel('Yes, to the IRS (federal)')).toBeVisible();
+  await expect(page.getByLabel('Yes, to a state')).toHaveCount(0);
+
+  // "No payments yet" and a "Yes" clear each other.
+  await page.getByLabel('Yes, to the IRS (federal)').check();
+  await page.getByLabel('No payments yet').check();
+  await expect(page.getByLabel('Yes, to the IRS (federal)')).not.toBeChecked();
+  await page.getByLabel('Yes, to the IRS (federal)').check();
+  await expect(page.getByLabel('No payments yet')).not.toBeChecked();
+
+  // Two states on Step 1 make two rows on Step 2, titled by state, with no state to type.
+  await page.getByLabel('Q1 (Jan – Mar)').check();
+  await page.getByLabel('State', { exact: true }).check();
+  const states = page.locator('select[data-field="jurisdictionStates"]');
+  await states.selectOption('GA');
+  await states.selectOption('TX');
+  await page.getByLabel('Yes, to a state').check();
+  await fillRest(page);
+  await page.getByTestId('intake-next').click();
+  const rows = page.locator('[data-group="statePayments"]');
+  await expect(rows).toHaveAttribute('data-rows', '2', { timeout: 30_000 });
+  await expect(page.getByTestId('statePayments-1')).toContainText('Georgia');
+  await expect(page.getByTestId('statePayments-2')).toContainText('Texas');
+  await expect(rows.getByRole('combobox')).toHaveCount(0);
+  await expect(rows.getByRole('button', { name: /Add Another State|Remove/ })).toHaveCount(0);
+  await page.getByTestId('statePayments-1').getByLabel('Q1 (Jan – Mar) Amount Paid').fill('250');
+  await rows.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/qt-state-rows-1440.png' });
+
+  // Taking Texas off Step 1 drops its row; Georgia keeps its amount.
+  await stepper.getByRole('button', { name: /Business Information/ }).click();
+  await page.getByRole('button', { name: 'Remove Texas' }).click();
+  await page.getByTestId('intake-next').click();
+  await expect(rows).toHaveAttribute('data-rows', '1', { timeout: 30_000 });
+  await expect(
+    page.getByTestId('statePayments-1').getByLabel('Q1 (Jan – Mar) Amount Paid'),
+  ).toHaveValue(/250/);
+
+  // 390 px: no sideways scroll.
+  await page.setViewportSize({ width: 390, height: 900 });
+  await rows.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/qt-state-rows-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
 });
 
 // Intake guide A QT-03.1: a section the firm added in the form builder, which no review row names,
