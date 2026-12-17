@@ -45,6 +45,9 @@ export function structureProblems(def: Def): Detail[] {
       add('trigger.timing', 'This event does not support this timing');
     if (def.trigger.source && !event.confirmation)
       add('trigger.source', 'Only a confirmed external outcome has a source to choose');
+    // Automations Review 3 R03: only "On a date you choose" names a day.
+    if (def.trigger.onDate && event.code !== ON_DATE)
+      add('trigger.onDate', 'Only "On a date you choose" has a date');
   }
   const checkCondition = (c: Def['conditions'][number], at: string) => {
     const f = event?.conditionFields.find((x) => x.field === c.field);
@@ -179,8 +182,13 @@ export function structureProblems(def: Def): Detail[] {
 }
 
 /** Settings an action needs that are not there yet (a draft may lack them; activation may not). */
+/** Automations Review 3 R03: the event whose rule runs on a day it names. */
+export const ON_DATE = 'client.on_date';
+
 export function missingSettings(def: Def): Detail[] {
   const out: Detail[] = [];
+  if (def.trigger.event === ON_DATE && !def.trigger.onDate)
+    out.push({ path: 'trigger.onDate', message: 'Choose the date the rule runs on' });
   def.actions.forEach((a, i) => {
     const info = actionOf(a.type);
     if (!info) return;
@@ -300,8 +308,10 @@ export function triggerSummary(t: {
   timing: string;
   offsetValue: number | null;
   offsetUnit: string | null;
+  onDate?: string | null;
 }): string {
   const label = eventOf(t.event)?.label ?? t.event;
+  if (t.event === ON_DATE && t.onDate) return `${label}: ${t.onDate}`;
   if (t.timing === 'BEFORE' || t.timing === 'AFTER')
     return `${label}: ${t.offsetValue} ${(t.offsetUnit ?? '').toLowerCase()}${t.offsetValue === 1 ? '' : 's'} ${t.timing === 'BEFORE' ? 'before' : 'after'}`;
   return label;
@@ -435,6 +445,10 @@ export function stored(def: Def, defaults: Defaults) {
       missedRunWindowDays: def.settings.missedRunWindowDays ?? null,
       // The version's trigger columns hold no source; it travels with the settings.
       ...(source ? { triggerSource: source } : {}),
+      // Automations Review 3 R03: so does the day an "On a date you choose" rule runs on.
+      ...(def.trigger.event === ON_DATE && def.trigger.onDate
+        ? { triggerDate: def.trigger.onDate }
+        : {}),
     },
   };
 }
@@ -462,6 +476,8 @@ export function viewOf(v: VersionRow): AutomationDefinitionView {
       offsetValue: v.offsetValue,
       offsetUnit: v.offsetUnit,
       source: sourceOf(v.triggerEvent, s.triggerSource),
+      onDate:
+        v.triggerEvent === ON_DATE && typeof s.triggerDate === 'string' ? s.triggerDate : null,
     },
     matchMode: v.matchMode,
     conditions: (Array.isArray(v.conditions) ? v.conditions : []).map((c) => {
@@ -537,6 +553,7 @@ export function defOf(view: AutomationDefinitionView): Def {
       offsetValue: view.trigger.offsetValue,
       offsetUnit: view.trigger.offsetUnit,
       ...(view.trigger.source ? { source: view.trigger.source } : {}),
+      ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
     },
     matchMode: view.matchMode,
     conditions: view.conditions.map((c) => ({
@@ -644,8 +661,8 @@ export function produces(actions: { type: string; config: Record<string, unknown
     if (a.type === 'CREATE_TASK') {
       const days = a.config.dueInDays;
       if (typeof days !== 'number' || days <= 1) out.add('task.overdue');
-      // Automations Review 3 R18: a task made with an assignee is an assignment.
-      out.add('task.assigned');
+      // Automations Review 3 R18: a task made for a chosen assignee is an assignment.
+      if (typeof a.config.assigneeUserId === 'string') out.add('task.assigned');
     }
     // A tag added or removed is a tag change; a new assignee is an assignment change.
     if (a.type === 'ADD_CLIENT_TAGS' || a.type === 'REMOVE_CLIENT_TAGS')

@@ -172,6 +172,7 @@ export class AutomationExplainService {
                 ? { recordId: q.clientId }
                 : {}),
             ...(view.trigger.source ? { source: view.trigger.source } : {}),
+            ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
           },
         )
       ).filter((c) => !q.clientId || c.clientId === q.clientId);

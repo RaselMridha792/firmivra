@@ -88,6 +88,10 @@ const distinct = <T extends { recordKind: string; recordId: string }>(hits: T[])
 /** A record id (a tag, a person, an appointment type) as a condition value. */
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Automations Review 3 R03: the firm's day a preview counts on (the rule's own day when ahead). */
+const dayFor = (def: Def, today: string) =>
+  def.trigger.onDate && def.trigger.onDate > today ? def.trigger.onDate : today;
+
 @Injectable()
 export class AutomationsReadService {
   constructor(@Inject(DATABASE) private readonly database: Database) {}
@@ -445,9 +449,11 @@ export class AutomationsReadService {
       {
         businessId,
         now: new Date(),
-        today: ctx.today,
+        // Automations Review 3 R03: a day still ahead is previewed as of that day.
+        today: dayFor(def, ctx.today),
         timezone: ctx.timezone,
         since,
+        ...(def.trigger.onDate ? { onDate: def.trigger.onDate } : {}),
         ...(def.trigger.source ? { source: def.trigger.source } : {}),
       },
     );
@@ -500,9 +506,11 @@ export class AutomationsReadService {
       {
         businessId,
         now,
-        today: ctx.today,
+        // Automations Review 3 R03: a day still ahead is previewed as of that day.
+        today: dayFor(def, ctx.today),
         timezone: ctx.timezone,
         since,
+        ...(def.trigger.onDate ? { onDate: def.trigger.onDate } : {}),
         // R02: the trigger's source too, as the count and the runtime use it.
         ...(def.trigger.source ? { source: def.trigger.source } : {}),
       },

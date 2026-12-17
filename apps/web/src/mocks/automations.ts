@@ -182,6 +182,25 @@ const buildEvents = (): [
     ['IMMEDIATE', 'AFTER'],
     [],
   ],
+  // Automations Review 3 R03: a firm's own event, confirmed by hand, and a day the rule names.
+  [
+    'client.custom_event',
+    'CLIENTS',
+    'Custom event confirmed',
+    'When someone confirms an event of your own for a client, for example "Signed in person"',
+    'custom event',
+    ['IMMEDIATE', 'AFTER'],
+    [],
+  ],
+  [
+    'client.on_date',
+    'CLIENTS',
+    'On a date you choose',
+    'On a date you set, once for each client that matches the conditions',
+    'date',
+    ['IMMEDIATE'],
+    [],
+  ],
   [
     'leads.lead_created',
     'LEADS',
@@ -361,6 +380,8 @@ const CONFIRMABLE: Readonly<Record<string, string>> = {
   'tax_return.rejected': 'tax_return',
   'payroll.filing_confirmed': 'payroll_run',
   'deadline.filing_confirmed': 'deadline',
+  // Automations Review 3 R03: a firm's own event, about the client itself.
+  'client.custom_event': 'client',
 };
 let eventCache: ReturnType<typeof buildEvents> | undefined;
 const events = () => (eventCache ??= buildEvents());
@@ -588,6 +609,7 @@ const viewOf = (d: Def): AutomationDefinitionView => ({
     offsetValue: d.trigger.offsetValue ?? null,
     offsetUnit: d.trigger.offsetUnit ?? null,
     source: CONFIRMABLE[d.trigger.event] ? (d.trigger.source ?? 'MANUAL') : null,
+    onDate: d.trigger.onDate ?? null,
   },
   matchMode: d.matchMode,
   conditions: d.conditions.map((c) => ({
@@ -2084,6 +2106,8 @@ export function createAutomationsMock({
           throw fail(409, 'ALREADY_CONFIRMED', 'This occurrence is confirmed already.');
         const ev = catalog().events.find((e) => e.code === b.event);
         if (!ev?.confirmation) throw fail(400, 'VALIDATION_FAILED', 'Not a confirmable outcome.');
+        if (ev.recordKind === 'client' && !b.reference)
+          throw fail(400, 'VALIDATION_FAILED', 'Enter the event’s name.');
         const row: AutomationEventConfirmation = {
           id: crypto.randomUUID(),
           event: b.event,

@@ -45,6 +45,9 @@ import {
   needsConnection,
 } from './automation-dialogs';
 import { triggerSentence } from './trigger-sentence';
+
+/** Automations Review 3 R03: the trigger that runs on a day the rule names. */
+const ON_DATE = 'client.on_date';
 import {
   conditionText,
   conditionValue,
@@ -146,6 +149,8 @@ interface Form {
   expiresOn: string;
   /** AU-F30: a confirmed outcome's source. */
   source: 'MANUAL' | 'EITHER' | 'INTEGRATION_VERIFIED';
+  /** Automations Review 3 R03: the day an "On a date you choose" rule runs on (YYYY-MM-DD). */
+  onDate: string;
   /** AU-F28: the Owner or Admin responsible for the rule; '' keeps the default (the creator). */
   ownerUserId: string;
 }
@@ -206,6 +211,7 @@ const blank = (): Form => ({
   expires: false,
   expiresOn: '',
   source: 'MANUAL',
+  onDate: '',
   ownerUserId: '',
 });
 const fromDetail = (d: AutomationRuleDetail, catalog?: AutomationCatalog): Form => {
@@ -219,6 +225,7 @@ const fromDetail = (d: AutomationRuleDetail, catalog?: AutomationCatalog): Form 
     expires: d.expiresOn !== null,
     expiresOn: d.expiresOn ?? '',
     source: d.definition?.trigger.source ?? 'MANUAL',
+    onDate: d.definition?.trigger.onDate ?? '',
     ownerUserId: d.owner?.userId ?? '',
     ...(v
       ? {
@@ -382,6 +389,7 @@ function Builder({
       timing: f.timing,
       ...(offset ? { offsetValue: Number(f.offsetValue), offsetUnit: f.offsetUnit } : {}),
       ...(ev?.confirmation ? { source: f.source } : {}),
+      ...(f.event === ON_DATE && f.onDate ? { onDate: f.onDate } : {}),
     },
     matchMode: f.matchMode,
     conditions: f.conditions.map((c) => condOut(c)),
@@ -650,6 +658,25 @@ function Builder({
                     </p>
                   ) : null}
                 </fieldset>
+              ) : null}
+              {f.event === ON_DATE ? (
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <label htmlFor="trigger-on-date" className="text-sm font-medium text-text">
+                    Date *
+                  </label>
+                  <input
+                    id="trigger-on-date"
+                    type="date"
+                    data-testid="trigger-on-date"
+                    value={f.onDate}
+                    onChange={(e) => set({ onDate: e.target.value })}
+                    className="min-h-9 rounded-control border border-border bg-surface px-2 text-sm sm:max-w-xs"
+                  />
+                  <p className="text-xs text-muted">
+                    The rule runs on this day in your firm&apos;s time zone, once for each client
+                    that matches the conditions. A day already past when you save never runs.
+                  </p>
+                </div>
               ) : null}
               <Select
                 label="When *"

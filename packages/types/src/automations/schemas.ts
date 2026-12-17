@@ -228,6 +228,11 @@ export const AutomationTrigger = z
      * event, none for any other. INTEGRATION_VERIFIED waits for a verified integration event.
      */
     source: AutomationEventSource.nullable().optional(),
+    /**
+     * Automations Review 3 R03, "On a date you choose" (`client.on_date`) only: the firm's day
+     * (YYYY-MM-DD) the rule runs on, once for each client that matches its conditions.
+     */
+    onDate: z.iso.date().nullable().optional(),
   })
   .superRefine((t, ctx) => {
     const offset = t.timing === 'BEFORE' || t.timing === 'AFTER';
@@ -364,6 +369,8 @@ export const AutomationDefinitionView = z.object({
     offsetUnit: OffsetUnit.nullable(),
     /** AU-F30: a confirmable event's source; null for any other event. */
     source: AutomationEventSource.nullable(),
+    /** Automations Review 3 R03: the day an "On a date you choose" rule runs; null otherwise. */
+    onDate: z.string().nullable().optional(),
   }),
   matchMode: MatchMode,
   conditions: z.array(

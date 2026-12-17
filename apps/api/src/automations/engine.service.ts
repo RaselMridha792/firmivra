@@ -234,6 +234,7 @@ export class AutomationEngine {
           timezone: ctx.timezone,
           since: v.createdAt,
           ...(view.trigger.source ? { source: view.trigger.source } : {}),
+          ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
         },
       );
       const hit = found.filter((c) =>

@@ -345,6 +345,16 @@ const EVENT_DEFS: EventDef[] = [
     'client',
     [TAGS_ADDED_FIELD, TAGS_REMOVED_FIELD, CLIENT_TYPE, CLIENT_STATUS],
   ),
+  // Automations Review 3 R03: a date the rule names, once for each client that matches.
+  {
+    code: 'client.on_date',
+    module: 'CLIENTS',
+    label: 'On a date you choose',
+    example: 'On a date you set, once for each client that matches the conditions',
+    recordKind: 'client',
+    timings: ['IMMEDIATE'],
+    conditionFields: [CLIENT_TYPE, CLIENT_STATUS],
+  },
   change(
     'client.profile_changed',
     'CLIENTS',
@@ -1209,6 +1219,18 @@ const confirmed = (
   confirmation: { integrationAvailable: false },
 });
 export const CONFIRMABLE_EVENTS: EventDef[] = [
+  // Automations Review 3 R03: a firm's own event, confirmed by hand for one client. Its name is
+  // the confirmation's reference, so a rule picks its event by name ("Event name is ...").
+  {
+    ...confirmed(
+      'client.custom_event',
+      'CLIENTS',
+      'Custom event confirmed',
+      'When someone confirms an event of your own for a client, for example "Signed in person"',
+      'client',
+    ),
+    conditionFields: [field('eventName', 'Event name', 'TEXT'), CLIENT_TYPE, CLIENT_STATUS],
+  },
   confirmed(
     'tax_return.accepted',
     'TAX_RETURNS',

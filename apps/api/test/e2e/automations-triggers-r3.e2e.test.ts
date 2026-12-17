@@ -409,3 +409,131 @@ describe('Automations Review 3 triggers', () => {
     });
   });
 });
+
+describe('Automations Review 3 R03: a custom event and a date you choose', () => {
+  const settings = async (body: object) =>
+    ok(
+      await request(app.getHttpServer())
+        .put('/api/v1/business/automations/settings')
+        .set('x-business-id', firms.a)
+        .set('x-forwarded-for', viewer())
+        .set('authorization', `Bearer ${await tokenFor(ownerA.email)}`)
+        .send(body),
+    );
+  const ruleOf = async (trigger: object, conditions: object[] = []) =>
+    AutomationRuleDetail.parse(
+      ok(
+        await call('post', '/rules', ownerA, {
+          name: mark('R03'),
+          category: 'CLIENTS',
+          definition: { trigger, conditions, actions: [note()] },
+        }),
+        201,
+      ),
+    );
+  const confirm = (body: object) =>
+    call('post', '/confirmations', ownerA, { event: 'client.custom_event', ...body });
+
+  it('R03: a custom event confirmed for a client runs the rule that names it, once', async () => {
+    await settings({ manualConfirmationEnabled: true });
+    const made = await ruleOf({ module: 'CLIENTS', event: 'client.custom_event' }, [
+      { field: 'eventName', operator: 'IS', value: 'Signed in person' },
+    ]);
+    ok(await call('post', `/rules/${made.id}/activate`, ownerA, {}));
+    // A custom event needs its name.
+    const unnamed = await confirm({ recordId: clients.c1, occurrence: '2026-12-17' });
+    expect([unnamed.status, (unnamed.body as { error?: { code: string } }).error?.code]).toEqual([
+      400,
+      'VALIDATION_FAILED',
+    ]);
+    // Another firm's client is not a record of this firm.
+    expect(
+      (
+        await confirm({
+          recordId: clients.cB,
+          occurrence: '2026-12-17',
+          reference: 'Signed in person',
+        })
+      ).status,
+    ).toBe(404);
+    // Another event's name: confirmed, and this rule does not run for it.
+    ok(
+      await confirm({ recordId: clients.c1, occurrence: 'other-2026-12-17', reference: 'Called' }),
+      201,
+    );
+    ok(
+      await confirm({
+        recordId: clients.c1,
+        occurrence: '2026-12-17',
+        reference: 'Signed in person',
+      }),
+      201,
+    );
+    expect(await engine.scanRule(firms.a, made.id)).toMatchObject({ started: 1 });
+    expect(await engine.scanRule(firms.a, made.id)).toMatchObject({ started: 0 });
+    const page = await runsOf(made.id);
+    expect(page.items.map((r) => r.client?.id)).toEqual([clients.c1]);
+    // The same occurrence can't be confirmed twice, so it never runs twice.
+    expect(
+      (
+        await confirm({
+          recordId: clients.c1,
+          occurrence: '2026-12-17',
+          reference: 'Signed in person',
+        })
+      ).status,
+    ).toBe(409);
+  });
+
+  it('R03: "On a date you choose" needs its date, keeps it, and runs once per client on that day', async () => {
+    const draft = await ruleOf({ module: 'CLIENTS', event: 'client.on_date' });
+    // No date yet: a draft, but not ready to turn on.
+    expect((await call('post', `/rules/${draft.id}/activate`, ownerA, {})).status).toBe(409);
+    // A date on another trigger is refused.
+    expect(
+      (
+        await call('post', '/rules', ownerA, {
+          name: mark('R03 wrong'),
+          category: 'CLIENTS',
+          definition: {
+            trigger: { module: 'CLIENTS', event: 'client.created', onDate: '2026-12-31' },
+            actions: [note()],
+          },
+        })
+      ).status,
+    ).toBe(400);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const later = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+    const ahead = await ruleOf({ module: 'CLIENTS', event: 'client.on_date', onDate: later }, [
+      { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+    ]);
+    expect(ahead.definition?.trigger.onDate).toBe(later);
+    ok(await call('post', `/rules/${ahead.id}/activate`, ownerA, {}));
+    // Not yet: nothing runs before the day.
+    expect(await engine.scanRule(firms.a, ahead.id)).toMatchObject({ started: 0 });
+
+    // One fresh client with its own tag, so the run is this test's alone.
+    const { clientId, tagId } = await inFirm('a', async (tx) => {
+      const c = await tx.client.create({
+        data: { businessId: firms.a, displayName: `On a date ${run} (fake)` },
+        select: { id: true },
+      });
+      const t = await tx.tag.create({
+        data: { businessId: firms.a, name: `R03 day ${run}` },
+        select: { id: true },
+      });
+      await tx.clientTag.create({ data: { businessId: firms.a, clientId: c.id, tagId: t.id } });
+      return { clientId: c.id, tagId: t.id };
+    });
+    const due = await ruleOf({ module: 'CLIENTS', event: 'client.on_date', onDate: today }, [
+      { field: 'tags', operator: 'INCLUDES', value: [tagId] },
+    ]);
+    ok(await call('post', `/rules/${due.id}/activate`, ownerA, {}));
+    expect(await engine.scanRule(firms.a, due.id)).toMatchObject({ started: 1 });
+    // The day is the occurrence: a second scan the same day starts nothing.
+    expect(await engine.scanRule(firms.a, due.id)).toMatchObject({ started: 0 });
+    expect((await runsOf(due.id)).items.map((r) => r.client?.id)).toEqual([clientId]);
+    for (const r of (await runsOf(due.id)).items) expect(r.recordKind).toBe('client');
+  });
+});

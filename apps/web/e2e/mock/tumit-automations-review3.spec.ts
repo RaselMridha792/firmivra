@@ -246,3 +246,35 @@ test('R31: a template preview says what copies and what must be chosen, before U
   await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   await expect(page.getByLabel('Rule Name *')).toHaveValue('Copy without a template');
 });
+
+test('R03: "On a date you choose" asks for its day, and the rule keeps it', async ({ page }) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Find a trigger').fill('date you choose');
+  await page
+    .getByTestId('trigger-results')
+    .getByRole('button', { name: /On a date you choose/ })
+    .click();
+  await expect(page.getByLabel('Trigger Event *')).toHaveValue('client.on_date');
+  const day = page.getByTestId('trigger-on-date');
+  await expect(day).toBeVisible();
+  await expect(
+    page.getByText('once for each client that matches the conditions').first(),
+  ).toBeVisible();
+  await day.fill('2026-12-31');
+  await expect(day).toHaveValue('2026-12-31');
+});
+
+test('R03: a custom event is confirmed for a client by its name, with no other record', async ({
+  page,
+}) => {
+  await page.goto(base);
+  await page.getByRole('button', { name: 'Confirm an External Event' }).click();
+  const dialog = page.getByTestId('confirm-event');
+  await dialog.getByLabel('Outcome *').selectOption({ label: 'Custom event confirmed' });
+  // The client is the record: no Record list, and the reference is the event's name.
+  await expect(dialog.getByLabel('Client *')).toBeVisible();
+  await expect(dialog.getByLabel('Record *')).toHaveCount(0);
+  await expect(dialog.getByLabel('Event name *')).toBeVisible();
+  await expect(dialog).toContainText('The name rules look for');
+  await expect(dialog).toContainText('each one is confirmed once');
+});

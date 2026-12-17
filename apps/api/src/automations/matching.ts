@@ -40,6 +40,8 @@ export interface Scope {
   limit?: number;
   /** AU-F30: a confirmable event's source (Manual confirmation when left out). */
   source?: 'INTEGRATION_VERIFIED' | 'MANUAL' | 'EITHER';
+  /** Automations Review 3 R03: the day an "On a date you choose" rule runs on. */
+  onDate?: string;
   /** The firm's time zone: a moment's day (a client added, an appointment) is the firm's day. */
   timezone?: string;
 }
@@ -103,6 +105,45 @@ const OPEN_LEAD = [
 type Loader = (tx: TxClient, scope: Scope) => Promise<Candidate[]>;
 
 const LOADERS: Record<string, Loader> = {
+  // Automations Review 3 R03: on the rule's day (or the first scan after it), once for each live
+  // client; the day is the occurrence, so a client is never acted on twice for it. A day before
+  // the rule was saved never runs (a rule saved late does nothing rather than act on the past).
+  'client.on_date': async (tx, s) => {
+    // A run's record looked up as it is now (a re-run, a branch's condition) has no day: today.
+    const day = s.onDate ?? (s.recordId ? s.today : undefined);
+    if (!day || s.today < day || day < (dayIn(s, s.since) ?? day)) return [];
+    const rows = await tx.client.findMany({
+      where: {
+        businessId: s.businessId,
+        archivedAt: null,
+        ...(s.recordId ? { id: s.recordId } : {}),
+      },
+      select: {
+        id: true,
+        accountType: true,
+        displayName: true,
+        status: true,
+        assignedUserId: true,
+        tags: { select: { tagId: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: s.limit ?? LIMIT,
+    });
+    return rows.map((c) => ({
+      recordKind: 'client',
+      recordId: c.id,
+      clientId: c.id,
+      label: c.displayName,
+      at: todayDate(day),
+      occurrence: `date:${day}`,
+      fields: {
+        clientType: c.accountType,
+        status: c.status,
+        tags: c.tags.map((t) => t.tagId),
+        assignedUserId: c.assignedUserId,
+      },
+    }));
+  },
   'client.created': async (tx, s) => {
     const rows = await tx.client.findMany({
       where: {
@@ -522,7 +563,16 @@ async function loadConfirmed(tx: TxClient, event: string, s: Scope): Promise<Can
       clientId: true,
       confirmedAt: true,
       providerVerifiedAt: true,
-      client: { select: { displayName: true, accountType: true } },
+      reference: true,
+      client: {
+        select: {
+          displayName: true,
+          accountType: true,
+          status: true,
+          assignedUserId: true,
+          tags: { select: { tagId: true } },
+        },
+      },
     },
     // Automations Review 3 R01: the newest first, then in order (as loadAuditEvent reads).
     orderBy: [{ confirmedAt: 'desc' }, { id: 'desc' }],
@@ -536,7 +586,19 @@ async function loadConfirmed(tx: TxClient, event: string, s: Scope): Promise<Can
     label: r.client?.displayName ?? r.recordKind,
     at: verifiedOnly ? r.providerVerifiedAt : r.confirmedAt,
     occurrence: r.occurrenceKey.slice(`${event}:${r.recordId}:`.length),
-    fields: { clientType: r.client?.accountType ?? null },
+    fields: {
+      clientType: r.client?.accountType ?? null,
+      // Automations Review 3 R03: a custom event is named by its reference; a client's own event
+      // carries the client's status, tags and assignee, as Clients' other events do.
+      eventName: r.reference ?? null,
+      ...(r.recordKind === 'client' && r.client
+        ? {
+            status: r.client.status,
+            tags: r.client.tags.map((t) => t.tagId),
+            assignedUserId: r.client.assignedUserId,
+          }
+        : {}),
+    },
   }));
 }
 
