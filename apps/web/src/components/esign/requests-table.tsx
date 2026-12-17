@@ -36,7 +36,8 @@ const firstOfLast = (days: number) =>
 
 /** format.ts's date, kept on one line in a table cell. */
 const cellDate = (iso: string | null, zone?: string) => (
-  <span className="whitespace-nowrap">{shortDate(iso, zone)}</span>
+  // FS-live: keep adjacent date columns from running together at narrow desktop widths.
+  <span className="inline-block whitespace-nowrap px-1">{shortDate(iso, zone)}</span>
 );
 
 /** Who a request waits on, and how many have signed when there is more than one signer. */
@@ -95,6 +96,9 @@ export function RequestsTable({
       return {};
     }
   };
+  // The saved filters (the date range included) survive a round trip to a request's detail page;
+  // only an explicit ?status= from the address (a dashboard counter) wins over them
+  // (#73/esign-dashboard:59). All requests always passes range 'all', so it is only the default.
   const [filters, setFilters] = useState<RequestsFilters>(() => ({
     q: '',
     status: '',
@@ -102,6 +106,7 @@ export function RequestsTable({
     range: '30',
     ...initial,
     ...saved(),
+    ...(initial?.status ? { status: initial.status } : {}),
   }));
   useEffect(() => {
     if (!storageKey) return;
