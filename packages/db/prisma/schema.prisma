@@ -5854,10 +5854,11 @@ model EsignRequest {
   @@map("esign_requests")
 }
 
-/// One uploaded or vault file of a request (PDF, JPG or PNG, at most 10 MB), under the request's
-/// folder. Added and removed only while the request is a DRAFT; afterwards only the scan result
-/// is set, once. source_document_id is the vault document it was copied from (no FK: the vault
-/// file may later be deleted under its retention).
+/// One uploaded or vault file of a request (PDF, JPG, PNG or Word .docx, at most 100 MB), under
+/// the request's folder. A .docx keeps its own type here and is converted to PDF when its pages
+/// are read or the packet is composed. Added and removed only while the request is a DRAFT;
+/// afterwards only the scan result is set, once. source_document_id is the vault document it was
+/// copied from (no FK: the vault file may later be deleted under its retention).
 model EsignDocument {
   id               String     @id @default(uuid(7)) @db.Uuid
   businessId       String     @map("business_id") @db.Uuid

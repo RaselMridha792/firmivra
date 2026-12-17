@@ -418,6 +418,50 @@ describe('while signing', () => {
     ).resolves.toMatchObject({ scanStatus: 'CLEAN' });
   });
 
+  it("takes a Word (.docx) file as a request's own file, not as a signer's attachment", async () => {
+    const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const { request, signer, field } = await draft(A);
+    const folder = `tenant/${A.id}/esign/${request.id}`;
+    const file = (contentType: string) => ({
+      fileName: 'terms.docx',
+      contentType,
+      sizeBytes: 2048,
+    });
+    const upload = (kind: 'ATTACHMENT' | 'DOCUMENT', contentType: string) =>
+      outcome(
+        as(A).esignPendingUpload.create({
+          data: {
+            ...{ businessId: A.id, tokenHash: hex(randomUUID()), kind, requestId: request.id },
+            ...(kind === 'ATTACHMENT'
+              ? { recipientId: signer.id, fieldId: field.id }
+              : { userId: A.owner }),
+            s3Key: `${folder}/${kind === 'ATTACHMENT' ? 'attachments/' : ''}${randomUUID()}`,
+            ...{ fileId: randomUUID(), sha256: hex('upload'), ...file(contentType) },
+          },
+        }),
+      );
+    const document = (position: number, contentType: string) =>
+      outcome(
+        as(A).esignDocument.create({
+          data: {
+            ...{ businessId: A.id, requestId: request.id, position, ...file(contentType) },
+            ...{ pageCount: 1, pageSizes: [{ width: 612, height: 792 }] },
+            ...{ s3Key: `${folder}/source/${randomUUID()}`, sha256: hex(`document ${position}`) },
+          },
+        }),
+      );
+    const refused = /esign_(pending_uploads|documents)_values/;
+    expect(await upload('DOCUMENT', DOCX)).toBe('ok');
+    expect(await document(0, DOCX)).toBe('ok');
+    expect(await document(1, 'application/pdf')).toBe('ok');
+    expect(await upload('DOCUMENT', 'application/msword')).toMatch(refused);
+    expect(await document(2, 'text/plain')).toMatch(refused);
+    // A signer's attachment stays a PDF, JPG or PNG.
+    await as(A).esignRequest.update({ where: { id: request.id }, data: sendFacts() });
+    expect(await upload('ATTACHMENT', 'image/png')).toBe('ok');
+    expect(await upload('ATTACHMENT', DOCX)).toMatch(refused);
+  });
+
   it('issues SIGN and IN_PERSON links only while the signer may sign; COPY links after', async () => {
     const { request, signer } = await draft(A);
     const link = (purpose: 'SIGN' | 'IN_PERSON' | 'COPY') =>
