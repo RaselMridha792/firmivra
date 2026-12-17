@@ -1,8 +1,13 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
-import type { AuditActor, AuditEntry, AuditLogQuery } from '@firmivra/types';
+import {
+  type AuditActor,
+  type AuditEntry,
+  type AuditLogQuery,
+  UNVERIFIED_VISITOR,
+} from '@firmivra/types';
 import type { z } from 'zod';
-import { recordKey, type RecordNames } from './audit-log.names.js';
+import { LINKED_TYPES, recordKey, type RecordNames } from './audit-log.names.js';
 
 /** The parsed query (defaults applied). */
 export type AuditLogFilters = z.output<typeof AuditLogQuery>;
@@ -58,14 +63,16 @@ export interface CursorScope {
   userId: string;
   filters: Pick<
     AuditLogFilters,
-    'from' | 'to' | 'action' | 'actorUserId' | 'entityType' | 'entityId'
+    'from' | 'to' | 'action' | 'actorUserId' | 'entityType' | 'entityId' | 'clientId'
   >;
 }
 
 /** HMAC-SHA256 of the position and everything the cursor is bound to. */
 function cursorMac(key: Uint8Array, scope: CursorScope, position: string): Buffer {
-  const { from, to, action, actorUserId, entityType, entityId } = scope.filters;
-  const filters = [from, to, action, actorUserId, entityType, entityId].map((v) => v ?? null);
+  const { from, to, action, actorUserId, entityType, entityId, clientId } = scope.filters;
+  const filters = [from, to, action, actorUserId, entityType, entityId, clientId].map(
+    (v) => v ?? null,
+  );
   return createHmac('sha256', key)
     .update(JSON.stringify([scope.businessId, scope.userId, ...filters, position]))
     .digest();
@@ -118,6 +125,8 @@ export interface KnownActors {
   supportAdmins: ReadonlySet<string>;
   /** The firm's own people (members and clients), as row-level security shows them. */
   people: ReadonlyMap<string, { pool: 'STAFF' | 'CLIENT' | 'ADMIN'; name: string }>;
+  /** AL-R01: Firm Sign signers by recipient id, with the name on the signing request. */
+  signers?: ReadonlyMap<string, string>;
 }
 
 export const FIRMIVRA_SUPPORT = {
@@ -147,6 +156,59 @@ export function actorOf(
   return { actor: { kind: person.pool, userId: actorUserId, name: person.name }, hideIp: false };
 }
 
+/** AL-R01: before a signer is verified (no portal or in-person session vouches for them). */
+const BEFORE_VERIFIED = new Set([
+  'esign.signer_link_opened',
+  'esign.signer_code_sent',
+  'esign.signer_auth_failed',
+]);
+/** Sessions that already are the verification: the client's portal sign-in, the firm in person. */
+const VERIFIED_SESSIONS = new Set(['PORTAL_SESSION', 'IN_PERSON']);
+
+/**
+ * Audit Log Review 3, AL-R01: a Firm Sign signer's own action (written without a login, so it used
+ * to show as System). A link opened, a code sent or a code refused before verification is an
+ * Unverified visitor; once verified, every action is the signer's, by the name on the request
+ * ("Signer" when that is no longer there). Null for every other row.
+ */
+export function signerActor(
+  row: Pick<AuditRow, 'action' | 'actorUserId' | 'entityType' | 'entityId' | 'metadata'>,
+  signers: ReadonlyMap<string, string> = new Map(),
+): AuditActor | null {
+  if (
+    row.actorUserId !== null ||
+    row.entityType !== 'esign_recipient' ||
+    !row.entityId ||
+    !row.action.startsWith('esign.signer_')
+  ) {
+    return null;
+  }
+  const method = metadataOf(row.metadata)['authMethod'];
+  const vouched = typeof method === 'string' && VERIFIED_SESSIONS.has(method);
+  if (BEFORE_VERIFIED.has(row.action) && !vouched) {
+    return { kind: 'VISITOR', userId: null, name: UNVERIFIED_VISITOR };
+  }
+  return {
+    kind: 'SIGNER',
+    userId: null,
+    name: signers.get(row.entityId.toLowerCase()) ?? 'Signer',
+  };
+}
+
+/**
+ * AL-R05: what came of an entry. The stored outcome where the row has one; otherwise a refused
+ * request (`access.denied`) is DENIED, an action that records a failure (`payment.failed`) is
+ * FAILED, and every other entry is a change that happened (a failed change writes no row).
+ */
+export function outcomeOf(
+  action: string,
+  stored?: 'SUCCESS' | 'FAILURE' | 'DENIED' | null,
+): AuditEntry['outcome'] {
+  if (stored === 'DENIED' || action === 'access.denied') return 'DENIED';
+  if (stored === 'FAILURE' || /(^|[._])(failed|failure)$/.test(action)) return 'FAILED';
+  return 'COMPLETED';
+}
+
 /** The stored row, without the user agent or the firm. */
 export interface AuditRow {
   id: string;
@@ -158,6 +220,7 @@ export interface AuditRow {
   metadata: unknown;
   ip: string | null;
   requestId: string | null;
+  outcome?: 'SUCCESS' | 'FAILURE' | 'DENIED' | null;
 }
 
 /** Metadata is always an object: `{}` when the action recorded none. */
@@ -167,13 +230,27 @@ export function metadataOf(value: unknown): Record<string, unknown> {
   return { value };
 }
 
+/**
+ * One row as the reader sees it. `links`: whether this reader may open the firm's record pages
+ * (the firm's Owner and Admins; never a Super Admin's support read, which also gets no names).
+ */
 export function toEntry(
   row: AuditRow,
   known: KnownActors,
   names: RecordNames = new Map(),
+  links = false,
 ): AuditEntry {
-  const { actor, hideIp } = actorOf(row.actorUserId, known);
+  const signer = signerActor(row, known.signers);
+  const { actor, hideIp } = signer
+    ? { actor: signer, hideIp: false }
+    : actorOf(row.actorUserId, known);
   const named = row.entityId ? names.get(recordKey(row.entityType, row.entityId)) : undefined;
+  const linked =
+    links &&
+    LINKED_TYPES.has(row.entityType) &&
+    !!row.entityId &&
+    UUID.test(row.entityId) &&
+    !named?.deleted;
   return {
     id: row.id,
     at: row.createdAt.toISOString(),
@@ -184,7 +261,9 @@ export function toEntry(
       id: row.entityId,
       name: named?.name ?? null,
       deleted: named?.deleted ?? false,
+      linked,
     },
+    outcome: outcomeOf(row.action, row.outcome),
     metadata: metadataOf(row.metadata),
     ip: hideIp ? null : row.ip,
     requestId: row.requestId,
@@ -212,6 +291,8 @@ export function viewedMetadata(q: AuditLogFilters, range: { from: Date; to: Date
     ...(q.actorUserId !== undefined ? { actorUserId: q.actorUserId } : {}),
     ...(q.entityType !== undefined ? { entityType: q.entityType } : {}),
     ...entity,
+    // Not `clientId`: reading the log about a client is not an action on the client (AL-R04).
+    ...(q.clientId !== undefined ? { clientFilterId: q.clientId } : {}),
     limit: q.limit,
   };
 }

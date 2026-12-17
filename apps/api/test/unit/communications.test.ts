@@ -88,7 +88,7 @@ describe('segment criteria', () => {
           conditions: [{ field: 'client.status', op: 'IS_ANY_OF', value: ['ACTIVE', 'NEW'] }],
         }),
       ),
-    ).toBe('Client status is any of ACTIVE, NEW');
+    ).toBe('Client status is any of Active, New');
   });
 });
 

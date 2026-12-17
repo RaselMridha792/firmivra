@@ -8,7 +8,7 @@ for (const width of [375, 390, 768, 1440]) {
       width < 1280
         ? page.getByTestId('audit-mobile-entry')
         : page.getByRole('table', { name: 'Audit log' }).locator('tbody tr');
-    await expect(entries).toHaveCount(6);
+    await expect(entries).toHaveCount(9);
     const first = entries.first();
     await first.getByText('Details', { exact: true }).click();
     const details = first.getByTestId('audit-details');

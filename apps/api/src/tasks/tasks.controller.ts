@@ -19,6 +19,7 @@ import {
   type OkResponse,
   ReorderChecklistRequest,
   SetTaskProgressRequest,
+  type TaskAssigneeList,
   type TaskAttachment,
   TaskAttachmentId,
   type TaskCalendar,
@@ -109,6 +110,12 @@ export class TasksController {
     @CurrentTenant() tenant: TenantContext,
   ): Promise<TaskSummary> {
     return this.reader.summary(tenant.businessId, actorOf(auth, tenant));
+  }
+
+  /** Bookkeeping Review 3 (N05 one-off): the members a task can go to, readable by Staff. */
+  @Get('assignees')
+  assignees(@CurrentTenant() tenant: TenantContext): Promise<TaskAssigneeList> {
+    return this.reader.assignees(tenant.businessId);
   }
 
   @Get('overview')

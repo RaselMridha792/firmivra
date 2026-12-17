@@ -5,6 +5,7 @@ import { Badge, Card } from '@firmivra/ui';
 import { ChevronRight, Megaphone, X } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
+import { useMe } from '../../../../../components/signed-in';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 
@@ -30,18 +31,23 @@ function readDismissed(slug: string): string[] {
   }
 }
 
-/** Announcements already counted as viewed in this page session (the API records once). */
+/**
+ * Announcements already counted as viewed in this page session (the API records once), by the
+ * signed-in account: another client signing in on the same browser is counted too.
+ */
 const viewed = new Set<string>();
 
 /**
  * Communications Review 3 R02: a card counts as a view once it has been on the client's screen
- * (at least half of it) for a second: the firm's Results then show it opened. Recorded once.
+ * (at least half of it) for a second: the firm's Results then show it opened. Recorded once. The
+ * dashboard card and the Announcements page use the same rule.
  */
-function useCountsAsViewed(slug: string, id: string) {
+export function useCountsAsViewed(slug: string, id: string) {
   const ref = useRef<HTMLDivElement>(null);
+  const account = useMe().me.user.id;
   useEffect(() => {
     const el = ref.current;
-    const key = `${slug}:${id}`;
+    const key = `${account}:${slug}:${id}`;
     if (!el || viewed.has(key) || typeof IntersectionObserver === 'undefined') return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const observer = new IntersectionObserver(
@@ -68,7 +74,7 @@ function useCountsAsViewed(slug: string, id: string) {
       observer.disconnect();
       if (timer) clearTimeout(timer);
     };
-  }, [slug, id]);
+  }, [account, slug, id]);
   return ref;
 }
 

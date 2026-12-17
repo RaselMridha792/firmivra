@@ -183,7 +183,12 @@ export class CommunicationResultsService {
         ctx.perms.write && DONE.includes(c.status) ? await this.retryable(ctx, c.id) : 0;
       // R09: a permanent bounce (or one the provider did not describe) is not taken again.
       const hardBounced = await ctx.tx.communicationRecipient.count({
-        where: { ...where, status: 'BOUNCED', failureCode: { not: BOUNCED_SOFT } },
+        // A bounce with no code is not a temporary one either (SQL's NOT drops NULL otherwise).
+        where: {
+          ...where,
+          status: 'BOUNCED',
+          OR: [{ failureCode: null }, { failureCode: { not: BOUNCED_SOFT } }],
+        },
       });
       return {
         communication: detail,
@@ -212,7 +217,9 @@ export class CommunicationResultsService {
           }))
           .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
         canExport: ctx.perms.exportResults,
-        canResendFailed: retryable > 0,
+        // Communications follow-up B01: a view-only role is offered no write action.
+        canWrite: ctx.perms.write,
+        canResendFailed: ctx.perms.write && retryable > 0,
         resendableCount: retryable,
         hardBouncedCount: hardBounced,
         note: holdNoteOf(this.providers, conn?.provider),

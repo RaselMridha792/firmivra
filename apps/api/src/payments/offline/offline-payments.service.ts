@@ -191,6 +191,9 @@ export class OfflinePaymentsService {
           },
           select: { id: true },
         });
+        // Automations Review 3 R15: what is still owed after this payment, so a Partially paid
+        // rule knows the payment left a balance and a follow-up can say how much.
+        const paidNow = await paidCents(tx, id);
         await this.audit.logIn(
           tx,
           'invoice.offline_payment_recorded',
@@ -200,9 +203,10 @@ export class OfflinePaymentsService {
             method: body.method,
             amountCents: body.amountCents,
             depositAccountId: body.depositAccountId ?? null,
+            balanceCents: Math.max(current.totalCents - paidNow, 0),
           },
         );
-        if ((await paidCents(tx, id)) >= current.totalCents) {
+        if (paidNow >= current.totalCents) {
           await tx.invoice.update({
             where: { businessId_id: { businessId, id } },
             data: { status: 'PAID', paidAt: new Date() },

@@ -42,6 +42,14 @@ export const has = (field: string, values: string[]): IntakeCondition => ({
   field,
   includesAny: values,
 });
+/** A year field's answer from `from` to `to`, both included (either may be left out). */
+export const yearIn = (field: string, from?: number, to?: number): IntakeCondition => ({
+  field,
+  yearIn: {
+    ...(from === undefined ? {} : { from }),
+    ...(to === undefined ? {} : { to }),
+  },
+});
 
 // ---------- Options ----------
 /** `{ CODE: 'Label' }` to options, in order. */
@@ -192,6 +200,7 @@ export const f = {
       uniqueBy?: string[];
       minItems?: number;
       maxItems?: number;
+      rowsFrom?: { field: string; key: string };
     },
   ): IntakeGroupField => ({
     ...base(key, label, o),
@@ -203,6 +212,7 @@ export const f = {
     addLabel: o.addLabel,
     ...(o.addPrompt === undefined ? {} : { addPrompt: o.addPrompt }),
     ...(o.uniqueBy === undefined ? {} : { uniqueBy: o.uniqueBy }),
+    ...(o.rowsFrom === undefined ? {} : { rowsFrom: o.rowsFrom }),
   }),
   upload: (
     key: string,

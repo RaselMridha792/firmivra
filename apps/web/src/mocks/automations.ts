@@ -36,6 +36,7 @@ import {
   UpdateAutomationTemplateRequest,
   UseAutomationTemplateRequest,
   type AutomationEventConfirmation,
+  type AutomationExplanation,
   ConfirmAutomationEventRequest,
   MatchAutomationRequest,
 } from '@firmivra/types';
@@ -181,6 +182,25 @@ const buildEvents = (): [
     ['IMMEDIATE', 'AFTER'],
     [],
   ],
+  // Automations Review 3 R03: a firm's own event, confirmed by hand, and a day the rule names.
+  [
+    'client.custom_event',
+    'CLIENTS',
+    'Custom event confirmed',
+    'When someone confirms an event of your own for a client, for example "Signed in person"',
+    'custom event',
+    ['IMMEDIATE', 'AFTER'],
+    [],
+  ],
+  [
+    'client.on_date',
+    'CLIENTS',
+    'On a date you choose',
+    'On a date you set, once for each client that matches the conditions',
+    'date',
+    ['IMMEDIATE'],
+    [],
+  ],
   [
     'leads.lead_created',
     'LEADS',
@@ -294,6 +314,16 @@ const buildEvents = (): [
     ['IMMEDIATE'],
     [],
   ],
+  // Automations Review 3 R29: an event only a connected integration sends.
+  [
+    'integration.sync_failed',
+    'INTEGRATIONS',
+    'Integration Sync Failed',
+    'When a sync with a connected app fails.',
+    'sync failed',
+    ['IMMEDIATE'],
+    [],
+  ],
   [
     'custom.scheduled_check',
     'CUSTOM',
@@ -350,6 +380,8 @@ const CONFIRMABLE: Readonly<Record<string, string>> = {
   'tax_return.rejected': 'tax_return',
   'payroll.filing_confirmed': 'payroll_run',
   'deadline.filing_confirmed': 'deadline',
+  // Automations Review 3 R03: a firm's own event, about the client itself.
+  'client.custom_event': 'client',
 };
 let eventCache: ReturnType<typeof buildEvents> | undefined;
 const events = () => (eventCache ??= buildEvents());
@@ -556,7 +588,11 @@ const buildCatalog = (): AutomationCatalog => ({
     recordKind:
       CONFIRMABLE[code] ?? (module === 'COMPLIANCE_DEADLINES' ? 'deadline' : module.toLowerCase()),
     timings,
-    anchor: timings.includes('BEFORE') ? `the ${phrase}` : 'it happens',
+    anchor: timings.includes('BEFORE')
+      ? `the ${phrase}`
+      : code === 'client.on_date'
+        ? 'the chosen day comes'
+        : 'it happens',
     conditionFields: [...clientFields(), ...extra],
     confirmation: CONFIRMABLE[code] ? { integrationAvailable: false } : null,
     // The firm's own events (a team member, a connection) have no client.
@@ -577,6 +613,7 @@ const viewOf = (d: Def): AutomationDefinitionView => ({
     offsetValue: d.trigger.offsetValue ?? null,
     offsetUnit: d.trigger.offsetUnit ?? null,
     source: CONFIRMABLE[d.trigger.event] ? (d.trigger.source ?? 'MANUAL') : null,
+    onDate: d.trigger.onDate ?? null,
   },
   matchMode: d.matchMode,
   conditions: d.conditions.map((c) => ({
@@ -1172,8 +1209,11 @@ export function createAutomationsMock({
       status: AutomationRunDetail['status'],
       base: Date,
     ): AutomationActionLog[] =>
-      (r.detail.definition?.actions ?? []).map((a, i) => {
-        const failed = status === 'FAILED' && i === 0;
+      (r.detail.definition?.actions ?? []).map((a, i, all) => {
+        // Automations Review 3 R06: a Partial run's last action failed, the others went through.
+        const failed =
+          (status === 'FAILED' && i === 0) ||
+          (status === 'PARTIAL_SUCCESS' && all.length > 1 && i === all.length - 1);
         const skipped = (status === 'FAILED' && i > 0) || status === 'SKIPPED';
         const st = failed
           ? 'FAILED'
@@ -1220,7 +1260,11 @@ export function createAutomationsMock({
     for (let n = 0; n < 60; n += 1) {
       const r = rules[n % (rules.length - 1)]!;
       if (!r.detail.definition) continue;
-      const status = mix[(n * 7) % mix.length]!;
+      // A Partial run needs two actions or more (one went through, one failed); a rule with one
+      // action has a plain successful run in that place instead.
+      const picked = mix[(n * 7) % mix.length]!;
+      const status =
+        picked === 'PARTIAL_SUCCESS' && r.detail.definition.actions.length < 2 ? 'SUCCESS' : picked;
       const at = new Date(Date.now() - (n * 11 + (n % 5)) * 3_600_000 * 4);
       const acts = actionsFor(r, status, at);
       const ok = acts.filter((a) => a.status === 'SUCCESS').length;
@@ -1249,7 +1293,7 @@ export function createAutomationsMock({
         parentRunId: null,
         finishedAt: status === 'PENDING' ? null : new Date(at.getTime() + 5000).toISOString(),
         error:
-          status === 'FAILED'
+          status === 'FAILED' || (status === 'PARTIAL_SUCCESS' && bad > 0)
             ? {
                 code: 'INVALID_EMAIL',
                 message: 'Email could not be delivered.',
@@ -1261,8 +1305,8 @@ export function createAutomationsMock({
         ruleChanged: false,
         related: [{ kind: 'deadline', id: uuid('2d00', n + 1), label: 'View Deadline' }],
         rerun: { count: 0, lastAt: null, lastBy: null, lastReason: null },
-        retryableActionKeys: status === 'FAILED' ? [acts[0]!.actionKey] : [],
-        canRerun: status === 'FAILED',
+        retryableActionKeys: acts.filter((a) => a.retryable).map((a) => a.actionKey),
+        canRerun: acts.some((a) => a.retryable),
       };
       runs.push(detail);
       r.detail.stats.runs += 1;
@@ -1462,6 +1506,37 @@ export function createAutomationsMock({
             failedRuns24h: failed24,
             rulesNeedingAttention: attention,
             pendingRuns: runs.filter((r) => r.status === 'PENDING').length,
+            // Automations Review 3 R23, as the API: the system apart from single failed runs.
+            system: settings.pausedAt
+              ? {
+                  status: 'PAUSED' as const,
+                  affected: 'Every rule: none starts or acts while automations are paused.',
+                  nextStep: 'An Owner or Admin resumes automations in Settings when it is safe.',
+                  since: settings.pausedAt,
+                }
+              : { status: 'OK' as const, affected: null, nextStep: null, since: null },
+            failures: runs
+              .filter(
+                (r) =>
+                  !r.dryRun &&
+                  (r.status === 'FAILED' || r.status === 'PARTIAL_SUCCESS') &&
+                  Date.now() - Date.parse(r.createdAt) < DAY,
+              )
+              .slice(0, 5)
+              .map((r) => {
+                const bad = r.actions.find((a) => a.status === 'FAILED');
+                return {
+                  runId: r.id,
+                  ruleName: r.rule.name,
+                  status: r.status as 'FAILED' | 'PARTIAL_SUCCESS',
+                  affected: `${bad?.label ?? 'The run'} failed${r.status === 'PARTIAL_SUCCESS' ? '; the other actions ran' : ''}.`,
+                  nextStep:
+                    bad && !bad.retryable
+                      ? 'Open the log, fix what it names (a retry alone won’t), then re-run.'
+                      : 'Open the log and retry the failed action; it is safe to retry.',
+                  at: r.createdAt,
+                };
+              }),
           },
           recent: runs.slice(0, 10).map(runRow),
           canCreate: role !== 'STAFF',
@@ -1534,6 +1609,59 @@ export function createAutomationsMock({
         return r.detail;
       }),
     rule: (ruleId) => run(() => find(ruleId).detail),
+    // Automations Review 3 R28, as the API decides it: the rule's last run for the client first.
+    explain: (ruleId, q) =>
+      run(() => {
+        const r = find(ruleId);
+        const trigger = r.detail.triggerSummary;
+        const last = runs.find(
+          (x) =>
+            x.rule.id === ruleId &&
+            !x.dryRun &&
+            (q.recordId ? x.recordId === q.recordId : x.client?.id === q.clientId),
+        );
+        const out = (
+          outcome: AutomationExplanation['outcome'],
+          message: string,
+          runId: string | null = null,
+          failedConditions: string[] = [],
+        ): AutomationExplanation => ({
+          outcome,
+          message,
+          failedConditions,
+          runId,
+          trigger,
+          since: r.detail.updatedAt,
+        });
+        if (last?.status === 'SUCCESS')
+          return out('RAN', 'It ran for this record. Open the run to see each action.', last.id);
+        if (last?.status === 'FAILED' || last?.status === 'PARTIAL_SUCCESS')
+          return out(
+            'ACTION_FAILED',
+            'It ran, but an action failed. Open the run to see which action and whether a retry is safe.',
+            last.id,
+          );
+        if (last?.status === 'SKIPPED')
+          return out('SKIPPED', 'It was skipped inside the rule’s duplicate window.', last.id);
+        if (last) return out('IN_PROGRESS', 'It started and is still running.', last.id);
+        if (r.detail.status !== 'ACTIVE')
+          return out(
+            'RULE_NOT_ACTIVE',
+            `This rule is ${r.detail.status === 'PAUSED' ? 'paused' : r.detail.status === 'ARCHIVED' ? 'archived' : 'a draft'}. It acts only while it is active.`,
+          );
+        if (settings.pausedAt) return out('FIRM_PAUSED', 'Automations are paused for the firm.');
+        if ((r.detail.definition?.conditions.length ?? 0) > 0)
+          return out(
+            'CONDITIONS_NOT_MET',
+            'The event happened, but the rule’s conditions didn’t match (all must hold).',
+            null,
+            [r.detail.appliesTo],
+          );
+        return out(
+          'WAITING_FOR_EVENT',
+          `Waiting for the event: there has been no "${trigger}" for this record since the rule was last saved.`,
+        );
+      }),
     updateRule: (ruleId, body) =>
       run(() => {
         manage();
@@ -1938,11 +2066,23 @@ export function createAutomationsMock({
       run(() => {
         const input = parseInput(ExportAutomationLogsRequest, body);
         const rows = filterRuns(parseInput(AutomationRunsQuery, input.filter));
+        // R25: a real file the browser saves, like the API's link (the PDF is a stand-in).
+        const words: Record<string, string> = { PARTIAL_SUCCESS: 'Partial' };
+        const pdf = input.format === 'PDF';
+        const csv = [
+          '"Rule","Status","Client","Run ID"',
+          ...rows.map(
+            (r) =>
+              `"${r.rule.name}","${words[r.status] ?? r.status.charAt(0) + r.status.slice(1).toLowerCase()}","${r.client?.name ?? ''}","${r.id}"`,
+          ),
+        ].join('\r\n');
         return {
-          url: 'mock:download/automation-logs.csv',
+          url: pdf
+            ? 'data:application/pdf;base64,JVBERi0xLjQKJSVFT0YK'
+            : `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`,
           expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
           rowCount: rows.length,
-          fileName: 'automation-logs.csv',
+          fileName: `automation-logs.${pdf ? 'pdf' : 'csv'}`,
         };
       }),
     settings: () => run(() => settings),
@@ -1970,6 +2110,8 @@ export function createAutomationsMock({
           throw fail(409, 'ALREADY_CONFIRMED', 'This occurrence is confirmed already.');
         const ev = catalog().events.find((e) => e.code === b.event);
         if (!ev?.confirmation) throw fail(400, 'VALIDATION_FAILED', 'Not a confirmable outcome.');
+        if (ev.recordKind === 'client' && !b.reference)
+          throw fail(400, 'VALIDATION_FAILED', 'Enter the event’s name.');
         const row: AutomationEventConfirmation = {
           id: crypto.randomUUID(),
           event: b.event,

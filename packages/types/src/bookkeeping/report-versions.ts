@@ -14,12 +14,26 @@ import { z } from 'zod';
 
 const Int = z.number().int();
 
+/**
+ * Bookkeeping Review 3 (Flow-N11): the client's lines a row is made of, as the Transactions tab
+ * filters them (with the report's dates), so a row opens its source lines. Absent on rows that
+ * are not one filter (a split, a statement balance) and on versions made before Review 3.
+ */
+export const BookkeepingFigureSource = z.object({
+  categoryId: z.uuid().optional(),
+  accountId: z.uuid().optional(),
+  status: z.literal('UNCATEGORIZED').optional(),
+  kind: z.literal('TRANSFER').optional(),
+});
+export type BookkeepingFigureSource = z.infer<typeof BookkeepingFigureSource>;
+
 export const BookkeepingFigureRow = z.object({
   label: z.string(),
   debitCents: Int.optional(),
   creditCents: Int.optional(),
   amountCents: Int.optional(),
   count: Int.optional(),
+  source: BookkeepingFigureSource.optional(),
 });
 export const BookkeepingReportFigures = z.object({
   type: z.enum([

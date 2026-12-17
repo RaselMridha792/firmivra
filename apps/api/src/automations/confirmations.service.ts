@@ -82,7 +82,14 @@ async function clientOfRecord(
   recordKind: string,
   recordId: string,
 ): Promise<string> {
-  if (recordKind === 'tax_return') {
+  // Automations Review 3 R03: a custom event is about the client itself (a live one).
+  if (recordKind === 'client') {
+    const c = await tx.client.findFirst({
+      where: { businessId, id: recordId, archivedAt: null },
+      select: { id: true },
+    });
+    if (c) return c.id;
+  } else if (recordKind === 'tax_return') {
     const r = await tx.taxReturn.findFirst({
       where: { businessId, id: recordId },
       select: { clientId: true },
@@ -122,6 +129,9 @@ export class ConfirmationsService {
       const event = eventOf(body.event);
       if (!event?.confirmation)
         throw autoErrors.invalid('event', 'This is not an outcome a member confirms');
+      // Automations Review 3 R03: a custom event is named by its reference.
+      if (event.recordKind === 'client' && !body.reference)
+        throw autoErrors.invalid('reference', 'Enter the event’s name');
       // Who may: an Owner or Admin, or a member with the source module's manage right.
       const role = ctx.actor.role === 'STAFF' ? tenantRole(tenant) : ctx.actor.role;
       const module = PERMISSION_MODULE[event.module];

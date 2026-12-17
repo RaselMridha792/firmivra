@@ -3,6 +3,7 @@ import type { Database } from '@firmivra/db';
 import type { AuditService } from '../../src/audit/audit.service.js';
 import type { Env } from '../../src/config/env.js';
 import type { NotifyService } from '../../src/notify/notify.types.js';
+import { officeNoticeLabel } from '../../src/intake-workspace/intake-record.service.js';
 import { sendSubmittedNotice } from '../../src/intake-workspace/submitted-notice.js';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -26,7 +27,10 @@ function dependencies(
   const database = {
     withScope: vi.fn((_scope: unknown, run: (client: typeof tx) => Promise<unknown>) => run(tx)),
   } as unknown as Database;
-  const notify = { send: vi.fn().mockResolvedValue(undefined) } as unknown as NotifyService;
+  // A send that went out has a result; nothing back means it was not sent (#74).
+  const notify = {
+    send: vi.fn().mockResolvedValue({ providerMessageId: 'fake-id' }),
+  } as unknown as NotifyService;
   const logger = { warn: vi.fn() } as unknown as Logger;
   const env = { APP_BASE_URL: 'https://app.example.test' } as Env;
   const audit = { log: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
@@ -53,7 +57,7 @@ describe('sendSubmittedNotice', () => {
     expect(deps.audit.log).toHaveBeenCalledWith(
       'intake.office_notified',
       { type: 'intake', id: intakeId },
-      { sent: 1, failed: 0, replyToClient: false },
+      { sent: 1, skipped: 0, failed: 0, replyToClient: false },
       { businessId },
     );
   });
@@ -69,7 +73,7 @@ describe('sendSubmittedNotice', () => {
       },
     );
     vi.mocked(deps.notify.send)
-      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ providerMessageId: 'fake-id' })
       .mockRejectedValueOnce(new Error('smtp down'));
 
     await sendSubmittedNotice(deps, businessId, intakeId, 'client@example.test');
@@ -85,7 +89,23 @@ describe('sendSubmittedNotice', () => {
     expect(deps.audit.log).toHaveBeenCalledWith(
       'intake.office_notified',
       { type: 'intake', id: intakeId },
-      { sent: 1, failed: 1, replyToClient: true },
+      { sent: 1, skipped: 0, failed: 1, replyToClient: true },
+      { businessId },
+    );
+  });
+
+  it('counts an email the recipient turned off as not sent (#74)', async () => {
+    const deps = dependencies({ notifyAdditionalEmails: ['a@example.test', 'b@example.test'] }, '');
+    vi.mocked(deps.notify.send)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ providerMessageId: 'fake-id' });
+
+    await sendSubmittedNotice(deps, businessId, intakeId);
+
+    expect(deps.audit.log).toHaveBeenCalledWith(
+      'intake.office_notified',
+      { type: 'intake', id: intakeId },
+      { sent: 1, skipped: 1, failed: 0, replyToClient: false },
       { businessId },
     );
   });
@@ -117,6 +137,22 @@ describe('sendSubmittedNotice', () => {
       { type: 'intake', id: intakeId },
       { sent: 0, failed: 0, reason: 'NO_RECIPIENT' },
       { businessId },
+    );
+  });
+});
+
+describe('officeNoticeLabel (History, SH-06.3)', () => {
+  it('counts only the emails that went out (#74)', () => {
+    expect(officeNoticeLabel({ sent: 1, skipped: 0, failed: 0 })).toBe('Office notified by email');
+    expect(officeNoticeLabel({ sent: 2, failed: 0 })).toBe('Office notified by email (2)');
+    expect(officeNoticeLabel({ sent: 0, skipped: 1, failed: 0 })).toBe(
+      'Office email not sent: the recipients turned this email off',
+    );
+    expect(officeNoticeLabel({ sent: 1, skipped: 1, failed: 1 })).toBe(
+      'Office email sent to 1, not sent to 1, turned off by 1',
+    );
+    expect(officeNoticeLabel({ sent: 0, skipped: 1, failed: 1 })).toBe(
+      'Office email could not be sent',
     );
   });
 });

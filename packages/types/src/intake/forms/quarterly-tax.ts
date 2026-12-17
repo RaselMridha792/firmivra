@@ -35,6 +35,19 @@ const federalPayments = (['Q1', 'Q2', 'Q3', 'Q4'] as const).flatMap((q) => {
 });
 
 /**
+ * Intake guide A (#74): local payments per quarter chosen on Step 1, to the city or county agency
+ * named there, as federal and state payments are asked.
+ */
+const localPayments = (['Q1', 'Q2', 'Q3', 'Q4'] as const).flatMap((q) => {
+  const key = q.toLowerCase();
+  const showIf = has('quarters', [q]);
+  return [
+    f.currency(`${key}LocalAmount`, `${QUARTERS[q]} Amount Paid`, { showIf }),
+    f.date(`${key}LocalDate`, `${QUARTERS[q]} Date Paid`, { showIf }),
+  ];
+});
+
+/**
  * One state's estimated payments: the amount and date of each quarter chosen on Step 1 (Intake
  * guide A QT-02.2; a row field's condition reads the form's earlier answer).
  */
@@ -183,16 +196,23 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
           f.checkboxes(
             'estimatedPaidTo',
             "Have you already paid estimated taxes for the quarter(s) you're filing? (Select all that apply)",
-            flagging(
-              opts({
-                FEDERAL: 'Yes, to the IRS (federal)',
-                STATE: 'Yes, to a state',
-                LOCAL: 'Yes, to a city or county',
-                NONE: 'No payments yet',
-                NOT_SURE: 'Not sure',
-              }),
-              ['NOT_SURE'],
-            ),
+            // Intake guide A QT-02.4: only the agencies chosen above ("Not sure" keeps the IRS:
+            // it needs nothing more from Step 1); "No payments yet" is never ticked with a "Yes".
+            [
+              {
+                value: 'FEDERAL',
+                label: 'Yes, to the IRS (federal)',
+                showIf: has('jurisdictions', ['FEDERAL', 'NOT_SURE']),
+              },
+              { value: 'STATE', label: 'Yes, to a state', showIf: has('jurisdictions', ['STATE']) },
+              {
+                value: 'LOCAL',
+                label: 'Yes, to a city or county',
+                showIf: has('jurisdictions', ['LOCAL']),
+              },
+              { value: 'NONE', label: 'No payments yet', exclusive: true },
+              { value: 'NOT_SURE', label: 'Not sure', flag: true },
+            ],
             { ...R, help: 'You enter the amounts and dates on the next step.' },
           ),
         ],
@@ -318,7 +338,14 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
               'statePayments',
               'Estimated State Tax Payments',
               [f.state('state', 'State', R), ...statePayments],
-              { ...R, itemLabel: 'State', addLabel: 'Add Another State', maxItems: 10 },
+              {
+                ...R,
+                itemLabel: 'State',
+                addLabel: 'Add Another State',
+                maxItems: 50,
+                // QT-02.4: one row per state chosen on Step 1, never typed again.
+                rowsFrom: { field: 'jurisdictionStates', key: 'state' },
+              },
             ),
           ],
           {
@@ -327,18 +354,11 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
             showIf: has('estimatedPaidTo', ['STATE']),
           },
         ),
-        section(
-          'localPayments',
-          'Estimated Local Tax Payments',
-          [
-            f.textarea(
-              'localPayments',
-              'For each payment, the city or county, the quarter, the amount and the date paid.',
-              { ...R, placeholder: 'e.g., City of Atlanta, Q1, $400, 04/15/{taxYear}' },
-            ),
-          ],
-          { showIf: has('estimatedPaidTo', ['LOCAL']) },
-        ),
+        section('localPayments', 'Estimated Local Tax Payments', localPayments, {
+          subtitle:
+            'Enter the estimated payments you already made to the city or county tax agency you named on Step 1, for the quarter(s) you chose. Leave a quarter blank if you did not pay it.',
+          showIf: has('estimatedPaidTo', ['LOCAL']),
+        }),
         section(
           'payrollWages',
           'Estimated Payroll (Wages) per Quarter',

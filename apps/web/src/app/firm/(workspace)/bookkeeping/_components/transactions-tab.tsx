@@ -10,12 +10,14 @@ import {
 import { ActionMenu, Badge, type Column, Input, Select, Table, Toast } from '@firmivra/ui';
 import { DotsThreeVertical, Paperclip, SplitHorizontal } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import { BK_KEY, card, dayText, linkBtn, money } from './bookkeeping-shared';
 import { TransactionDialog, type TxnDialog } from './transaction-actions';
+import { linkedFilters } from './report-source';
 
 const STATUS = {
   UNCATEGORIZED: { label: 'Uncategorized', tone: 'warning' },
@@ -52,15 +54,19 @@ const PAGE_SIZE = 25;
  */
 export function TransactionsTab({ w }: { w: BookkeepingClientWorkspace }) {
   const qc = useQueryClient();
-  const [status, setStatus] = useState('');
+  // Review 3 (Flow-N11): a report row opens here with its filters in the address; a value that is
+  // not one this tab offers is left out, never sent.
+  const params = useSearchParams();
+  const [start] = useState(() => linkedFilters(params));
+  const [status, setStatus] = useState(start.status ?? '');
   const [search, setSearch] = useState('');
   const term = useDeferredValue(search.trim());
-  const [accountId, setAccountId] = useState('');
-  const [categoryId, setCategoryId] = useState('');
-  const [kind, setKind] = useState('');
+  const [accountId, setAccountId] = useState(start.accountId ?? '');
+  const [categoryId, setCategoryId] = useState(start.categoryId ?? '');
+  const [kind, setKind] = useState(start.kind ?? '');
   const [direction, setDirection] = useState('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [from, setFrom] = useState(start.from ?? '');
+  const [to, setTo] = useState(start.to ?? '');
   // Review 2 (T01a): the source and an amount range (dollars typed, cents sent).
   const [source, setSource] = useState('');
   const [amountMin, setAmountMin] = useState('');

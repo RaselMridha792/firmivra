@@ -102,16 +102,16 @@ test('Detail: a required checklist item blocks Complete until it is done', async
 });
 
 test('Edit Task saves into the same task', async ({ page }) => {
-  test.fixme(
-    true,
-    'CI quarantine Dec 16: flaky on CI (runs 2 and 5): after Save the page sometimes stays on the Edit Task URL. Owner fixes it (team issue).',
-  );
   await page.goto(`${base}/${FIRST}/edit`);
   await expect(page.getByRole('heading', { name: 'Edit Task' })).toBeVisible();
   await expect(page.getByLabel('Task Name *')).not.toHaveValue('');
   await page.getByLabel('Task Name *').fill('Prepare business plan draft v2');
-  await page.getByTestId('task-save').click();
-  await expect(page).toHaveURL(new RegExp(`/tasks/${FIRST}$`));
+  // Out of CI quarantine (Dec 16): on a slow CI build the first click can land before the form
+  // is ready to save; it is clicked again while the page is still on Edit Task.
+  await expect(async () => {
+    if (page.url().endsWith('/edit')) await page.getByTestId('task-save').click();
+    await expect(page).toHaveURL(new RegExp(`/tasks/${FIRST}$`), { timeout: 10_000 });
+  }).toPass({ timeout: 60_000 });
   await expect(page.getByTestId('task-title')).toHaveText('Prepare business plan draft v2');
 });
 

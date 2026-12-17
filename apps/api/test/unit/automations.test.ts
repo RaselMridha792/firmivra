@@ -12,6 +12,9 @@ import { quietUntil } from '../../src/automations/engine.service.js';
 import {
   appliesTo,
   conditionHolds,
+  currentActionType,
+  currentOperator,
+  defOf,
   fill,
   forTemplate,
   loopProblems,
@@ -488,5 +491,79 @@ describe('who may do what', () => {
     expect(mayAct('STAFF', 'TASKS')).toBe(true);
     expect(mayAct('STAFF', 'PAYROLL')).toBe(false);
     expect(mayAct('READ_ONLY', 'TASKS')).toBe(false);
+  });
+});
+
+describe('Automations Review 3 R06: rules saved in the first shape', () => {
+  it('reads lower-case action types and operators as the codes used today', () => {
+    expect(currentActionType('send_email')).toBe('SEND_CLIENT_EMAIL');
+    expect(currentActionType('create_task')).toBe('CREATE_TASK');
+    expect(currentActionType('ADD_CLIENT_NOTE')).toBe('ADD_CLIENT_NOTE');
+    expect(currentActionType('???')).toBe('UNKNOWN_ACTION');
+    expect(currentOperator('is')).toBe('IS');
+    expect(currentOperator('not_contains')).toBe('NOT_CONTAINS');
+    expect(currentOperator('equals')).toBe('IS');
+    expect(currentOperator('IS_NOT')).toBe('IS_NOT');
+  });
+
+  it('checks an older condition the same way as a new one', () => {
+    const fields = { 'client.type': 'BUSINESS' };
+    const old = { field: 'client.type', operator: 'is' as never, value: 'BUSINESS' };
+    expect(conditionHolds(fields, old)).toBe(true);
+    expect(conditionHolds(fields, { ...old, value: 'INDIVIDUAL' })).toBe(false);
+  });
+});
+
+describe('Automations Review 3 R24: a template saved in the first shape exports', () => {
+  // The first shape's Create task named its task template `templateId` (synthetic ids).
+  const first = {
+    triggerModule: 'COMPLIANCE_DEADLINES',
+    triggerEvent: 'deadline.approaching',
+    timing: 'BEFORE',
+    offsetValue: 14,
+    offsetUnit: 'DAY',
+    matchMode: 'ALL',
+    conditions: [{ field: 'client.type', operator: 'is', value: 'BUSINESS' }],
+    actions: [
+      {
+        id: 'a1',
+        type: 'create_task',
+        config: { templateId: '00000000-0000-4000-8000-0000000000a1' },
+      },
+      { id: 'a2', type: 'send_email', config: { template: 'Estimated Tax Reminder', old: 1 } },
+    ],
+    settings: { logAll: true, notifyOnFailure: true, preventDuplicatesDays: 7 },
+  } as unknown as Parameters<typeof viewOf>[0];
+
+  it('reads the task template under today’s name, so the engine still applies it', () => {
+    const view = viewOf(first);
+    expect(view.actions[0]).toMatchObject({
+      type: 'CREATE_TASK',
+      config: { taskTemplateId: '00000000-0000-4000-8000-0000000000a1' },
+    });
+    expect(view.actions[0]?.config).not.toHaveProperty('templateId');
+  });
+
+  it('leaves the firm’s task template and settings the action no longer has out of the file', () => {
+    const t = forTemplate(defOf(viewOf(first)));
+    expect(t.actions.map((a) => [a.type, a.config])).toEqual([
+      ['CREATE_TASK', {}],
+      ['SEND_CLIENT_EMAIL', {}],
+    ]);
+    expect(t.conditions).toEqual([{ field: 'clientType', operator: 'IS', value: 'BUSINESS' }]);
+  });
+
+  it('still refuses a record id typed into an action’s own text', () => {
+    const typed = {
+      ...first,
+      actions: [
+        {
+          id: 'a1',
+          type: 'CREATE_TASK',
+          config: { title: 'Call 00000000-0000-4000-8000-0000000000a2' },
+        },
+      ],
+    } as unknown as Parameters<typeof viewOf>[0];
+    expect(() => forTemplate(defOf(viewOf(typed)))).toThrow();
   });
 });

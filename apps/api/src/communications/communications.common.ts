@@ -277,11 +277,13 @@ export function validateCriteria(criteria: Criteria, audience: SegmentAudience):
 export function summarize(criteria: Criteria): string {
   const label = (c: Cond) => {
     const f = SEGMENT_FIELDS.find((x) => x.field === c.field);
+    // Communications follow-up R03: a choice reads as its label ("Active"), not its code.
+    const word = (x: unknown) => f?.options.find((o) => o.value === x)?.label ?? String(x ?? '');
     const v = Array.isArray(c.value)
-      ? c.value.join(', ')
+      ? c.value.map(word).join(', ')
       : typeof c.value === 'object' && c.value !== null
         ? `${c.value.from} to ${c.value.to}`
-        : String(c.value ?? '');
+        : word(c.value);
     return `${f?.label ?? c.field} ${c.op.toLowerCase().replace(/_/g, ' ')} ${v}`.trim();
   };
   const parts = [

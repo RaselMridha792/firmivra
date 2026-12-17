@@ -45,8 +45,8 @@ import {
   CATALOG_ERRORS,
   exportServicesCsv,
   CATALOG_ICONS,
-  recurringPrice,
   rowActivationGap,
+  servicePriceText,
 } from '../../_components/catalog-shared';
 import { ServiceChangeConfirm } from '../../_components/service-change-confirm';
 
@@ -77,19 +77,6 @@ const metrics = [
   { key: 'categories', label: 'Categories', icon: FolderOpen },
   { key: 'activePromotions', label: 'Active Promotions', icon: Tag },
 ] satisfies { key: keyof CatalogSummary; label: string; icon: typeof Tag }[];
-const formatPrice = (row: CatalogServiceRow) => {
-  if (row.price.amountCents === null) return 'Quote required';
-  const amount = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-    row.price.amountCents / 100,
-  );
-  return row.price.type === 'HOURLY'
-    ? `${amount}/hour`
-    : row.price.type === 'STARTING_AT'
-      ? `${amount}+`
-      : row.price.type === 'RECURRING'
-        ? recurringPrice(amount, row.price.frequency)
-        : amount;
-};
 function Usage({ serviceId }: { serviceId: string }) {
   const usage = useApiQuery(['services-pricing', 'usage', serviceId], () =>
     api.servicesPricing.usage(serviceId),
@@ -316,7 +303,7 @@ export function InactiveServices() {
       sortable: true,
       cell: (row) => (
         <span className="whitespace-nowrap text-sm font-semibold text-heading">
-          {formatPrice(row)}
+          {servicePriceText(row.price)}
         </span>
       ),
     },
@@ -521,7 +508,7 @@ export function InactiveServices() {
                 </Badge>
                 <Badge tone="neutral">Inactive</Badge>
               </div>
-              <p className="text-sm">{formatPrice(row)}</p>
+              <p className="text-sm">{servicePriceText(row.price)}</p>
               <p className="text-xs text-muted">Updated {zonedWhen(row.updatedAt, timeZone)}</p>
               {rowActions(row)}
             </Card>

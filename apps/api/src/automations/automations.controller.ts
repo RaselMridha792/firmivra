@@ -5,6 +5,8 @@ import {
   AutomationConfirmationList,
   AutomationConfirmationsQuery,
   AutomationEventConfirmation,
+  AutomationExplainQuery,
+  type AutomationExplanation,
   AutomationMatches,
   type AutomationLogExport,
   type AutomationOverview,
@@ -53,6 +55,7 @@ import {
 import { ConfirmationsService } from './confirmations.service.js';
 import { AutomationsOverviewService } from './overview.service.js';
 import { AutomationEngine } from './engine.service.js';
+import { AutomationExplainService } from './explain.service.js';
 import { RulesService } from './rules.service.js';
 import { RunsService } from './runs.service.js';
 import { TemplatesService } from './templates.service.js';
@@ -85,6 +88,7 @@ export class AutomationsController {
     private readonly runs: RunsService,
     private readonly confirmations: ConfirmationsService,
     private readonly engine: AutomationEngine,
+    private readonly explainer: AutomationExplainService,
   ) {}
 
   @Get('overview')
@@ -179,6 +183,22 @@ export class AutomationsController {
   ): Promise<AutomationRuleDetail> {
     const w = who(auth, tenant);
     return this.rules.saveDefinition(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /**
+   * Automations Review 3 R28: why the rule did or didn't act for one client (`clientId`) or one
+   * record (`recordId`), as the engine decides it. A read for everyone who reads rules; 404 for
+   * another firm's rule, or a client the legacy Staff role doesn't have.
+   */
+  @Get('rules/:id/explain')
+  explain(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', rulePipe) id: string,
+    @Query(new ZodValidationPipe(AutomationExplainQuery)) query: Out<typeof AutomationExplainQuery>,
+  ): Promise<AutomationExplanation> {
+    const w = who(auth, tenant);
+    return this.explainer.explain(w.businessId, w.tenant, w.userId, id, query);
   }
 
   @Get('rules/:id/versions/:version')

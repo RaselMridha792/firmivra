@@ -1730,7 +1730,21 @@ describe('delivery and results', () => {
     expect(await standing(people2.p2)).toBe(null);
     expect(await standing(people2.p4)).toBe('BOUNCED');
     const res = CommunicationResults.parse(ok(await call('get', `/${c.id}/results`, ownerA)));
-    expect(res).toMatchObject({ canResendFailed: true, resendableCount: 1, hardBouncedCount: 1 });
+    expect(res).toMatchObject({
+      canWrite: true,
+      canResendFailed: true,
+      resendableCount: 1,
+      hardBouncedCount: 1,
+    });
+    // Lead follow-up B01: a view-only role (a Tax Preparer, who reads announcements) is offered no
+    // write action on the same results page.
+    const news = await draft({ channel: 'ANNOUNCEMENT', name: mark('Results view only') });
+    expect(
+      CommunicationResults.parse(ok(await call('get', `/${news.id}/results`, readerA))),
+    ).toMatchObject({ canWrite: false, canResendFailed: false });
+    expect(
+      CommunicationResults.parse(ok(await call('get', `/${news.id}/results`, ownerA))).canWrite,
+    ).toBe(true);
     expect(res.failureReasons.map((f) => [f.code, f.label]).sort()).toEqual([
       ['bounced_hard', 'Bounced: the address does not work'],
       ['bounced_soft', 'Bounced for now (mailbox full or busy)'],
@@ -1756,6 +1770,16 @@ describe('delivery and results', () => {
       ok(await call('get', `/consent?clientId=${people2.p4}`, ownerA)),
     ).items.find((i) => i.channel === 'EMAIL');
     expect(after).toMatchObject({ status: 'BOUNCED', source: 'address_changed' });
+    // Lead follow-up: the cleared bounce is audited, by channel only (never the address).
+    const clearedAudit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'communication_consent.bounce_cleared', entityId: people2.p4 },
+        select: { metadata: true },
+      }),
+    );
+    expect(clearedAudit.map((a) => a.metadata)).toEqual([
+      { channel: 'EMAIL', reason: 'address_changed' },
+    ]);
     // Without a temporary failure there is nothing to resend.
     const hardOnly = await sentCampaign({ who: [people2.p4], name: mark('Hard only') });
     await runJob();

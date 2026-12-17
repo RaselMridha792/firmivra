@@ -151,6 +151,8 @@ export const cases: CaseModule['cases'] = {
     body: { definition: definition([PLACEHOLDER]) },
   },
   [`GET ${BASE}/rules/:id`]: { params: { id: 'automationRule' } },
+  // Automations Review 3 R28: with no client or record, the rule's own state.
+  [`GET ${BASE}/rules/:id/explain`]: { params: { id: 'automationRule' } },
   [`PATCH ${BASE}/rules/:id`]: {
     params: { id: 'automationRule' },
     bodyIds: { ownerUserId: 'adminUser' },

@@ -336,8 +336,10 @@ describe('POST /portal/{firmSlug}/me/announcements/{id}/opened (C26)', () => {
   };
 
   it("records the client's first view of their live announcement once (R02)", async () => {
-    const first = await open(reader, ids.a);
+    // Lead follow-up: two views at the same moment (a card and the page) still record one open.
+    const [first, same] = await Promise.all([open(reader, ids.a), open(reader, ids.a)]);
     expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(same.status, JSON.stringify(same.body)).toBe(200);
     expect(first.body).toEqual({ ok: true });
     const once = await rowOf();
     expect(once.recipient).toMatchObject({ status: 'OPENED', openCount: 1 });

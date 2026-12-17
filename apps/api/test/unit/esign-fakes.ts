@@ -278,6 +278,8 @@ export class InMemoryEsignRepository implements EsignRepository {
       expiresAt: null,
       completedAt: null,
       originalSha256: null,
+      ...{ finalSha256: null, certificateSha256: null },
+      ...{ finalDocumentId: null, certificateDocumentId: null },
       expiredAt: null,
       voidedAt: null,
       voidReason: null,
@@ -1053,6 +1055,10 @@ export class InMemoryCompletionRepository implements EsignCompletionRepository {
       finalDocumentId,
       certificateDocumentId,
     });
+    // As the database: the request row holds the completion columns the detail answers.
+    this.requests.seed(businessId, requestId, (row) =>
+      Object.assign(row.record, this.completed.of(businessId).get(requestId)),
+    );
     this.signers.completionDue.delete(requestId);
     for (const l of write.copyLinks) {
       const { recipientId, tokenHash, expiresAt } = l;

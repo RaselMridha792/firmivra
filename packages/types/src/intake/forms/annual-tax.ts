@@ -14,6 +14,7 @@ import {
   rowsWith,
   section,
   step,
+  yearIn,
 } from './build.js';
 
 // Annual Tax (the "Tax Preparation" card): docs/specs/NOTES-begin-online.md section 3, mockups
@@ -267,7 +268,7 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
             // AT-05.3 and AT-05.4: the client's belief, for the preparer; never a filing block.
             f.radio(
               'childTaxCreditAnswer',
-              'Based on this information, do you believe this dependent qualifies for the Child Tax Credit?',
+              'Based on this information, do you believe this dependent qualifies for the Child Tax Credit for {taxYear}?',
               flagging(YES_NO_NOT_SURE, ['NOT_SURE']),
               {
                 ...R,
@@ -287,6 +288,64 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
           },
         ),
       ]),
+      // Intake guide A AT-06.3: the credit questions follow the tax year where the rules differ.
+      // Like the questions above, the answers are the client's statement for the preparer: they
+      // never decide the credit or stop a submit.
+      section(
+        'childTaxCredit',
+        'Child Tax Credit for {taxYear}',
+        [
+          f.info(
+            'childTaxCreditBefore2021',
+            'The rule for {taxYear}',
+            'For {taxYear}, the Child Tax Credit is for a qualifying child under 17 at the end of the year. Older children and other dependents may qualify for the Credit for Other Dependents.',
+            { showIf: yearIn('taxYear', undefined, 2020) },
+          ),
+          f.info(
+            'childTaxCredit2021',
+            'The rule for 2021',
+            'For 2021 only, the Child Tax Credit was for a qualifying child under 18 at the end of the year, and part of it was paid in advance from July to December 2021. The IRS sent Letter 6419 with the total of those payments.',
+            { showIf: yearIn('taxYear', 2021, 2021) },
+          ),
+          f.radio(
+            'advanceChildTaxCredit2021',
+            'Did you receive advance Child Tax Credit payments in 2021 (IRS Letter 6419)?',
+            flagging(YES_NO_NOT_SURE, ['NOT_SURE']),
+            {
+              ...R,
+              help: 'Your preparer uses the Letter 6419 total. Upload it with your documents if you have it.',
+              showIf: yearIn('taxYear', 2021, 2021),
+            },
+          ),
+          f.info(
+            'childTaxCredit2022',
+            'The rule for {taxYear}',
+            'For {taxYear}, the Child Tax Credit is for a qualifying child under 17 at the end of the year, with no advance payments. Older children and other dependents may qualify for the Credit for Other Dependents.',
+            { showIf: yearIn('taxYear', 2022, 2024) },
+          ),
+          f.info(
+            'childTaxCredit2025',
+            'The rule for {taxYear}',
+            "From 2025, the Child Tax Credit is for a qualifying child under 17 at the end of the year, and you, or your spouse if you file jointly, need a Social Security number valid for employment, issued by the return's due date.",
+            { showIf: yearIn('taxYear', 2025) },
+          ),
+          f.radio(
+            'ssnValidForEmployment',
+            'Do you, or your spouse if you file jointly, have a Social Security number valid for employment?',
+            flagging(YES_NO_NOT_SURE, ['NO', 'NOT_SURE']),
+            {
+              ...R,
+              help: 'An ITIN does not count. Your answer is for your preparer to review and does not stop you from submitting.',
+              showIf: yearIn('taxYear', 2025),
+            },
+          ),
+        ],
+        {
+          subtitle:
+            'The Child Tax Credit rules change by year. These answer the questions for the year you chose.',
+          showIf: is('hasDependents', true),
+        },
+      ),
       section(
         'deductions',
         'Deductions & Credits',

@@ -139,7 +139,11 @@ export function ServiceChangeConfirm({
             </ul>
             {data.appointments > data.appointmentTimes.length ? (
               <p className="text-xs text-muted">
-                {data.appointments - data.appointmentTimes.length} more upcoming appointments.
+                {data.appointments - data.appointmentTimes.length} more upcoming{' '}
+                {data.appointments - data.appointmentTimes.length === 1
+                  ? 'appointment'
+                  : 'appointments'}
+                .
               </p>
             ) : null}
           </div>

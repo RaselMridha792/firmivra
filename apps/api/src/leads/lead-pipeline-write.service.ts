@@ -247,10 +247,18 @@ export class LeadPipelineWriteService {
       }
       await tx.lead.update({ where: { id }, data });
       // Communications Review 3 R09: a new address is tried again even if the old one bounced.
-      if (data.email && data.email !== lead.email)
-        await addressChanged(tx, businessId, { leadId: id }, 'EMAIL', actor.userId);
-      if (body.phone && body.phone !== lead.phone)
-        await addressChanged(tx, businessId, { leadId: id }, 'SMS', actor.userId);
+      // Follow-up of the lead's Dec 16 review: the cleared bounce is audited.
+      for (const [channel, moved] of [
+        ['EMAIL', !!data.email && data.email !== lead.email],
+        ['SMS', !!body.phone && body.phone !== lead.phone],
+      ] as const)
+        if (moved && (await addressChanged(tx, businessId, { leadId: id }, channel, actor.userId)))
+          await this.audit.logIn(
+            tx,
+            'communication_consent.bounce_cleared',
+            { type: 'lead', id },
+            { channel, reason: 'address_changed' },
+          );
       if (body.serviceIds)
         await this.setServices(tx, businessId, id, lead.serviceId, [...new Set(body.serviceIds)]);
       if (body.tags) await this.setTags(tx, businessId, actor, [id], body.tags, true);

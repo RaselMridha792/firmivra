@@ -35,13 +35,23 @@ test('R8/R11: an active but hidden package says where clients see it and links t
   await expect(page.getByTestId('package-readiness')).toBeVisible({ timeout: 60_000 });
   const state = page.getByTestId('package-state');
   const visible = page.getByRole('switch', { name: 'Visible to Clients' });
-  await expect(state).toHaveText(
-    'Live: clients can open its page from your client portal and its public link.',
-  );
+  const live = 'Live: clients can open its page from your client portal and its public link.';
+  await expect(state).toHaveText(live);
 
+  // Lead's Dec 16 follow-up: the line says where clients see it now (the saved settings); a
+  // toggle changed here applies after Save, and the line says so.
   await visible.click();
-  await expect(state).toContainText(
+  await expect(state).toHaveText(`${live} Your changes to Package Settings apply after you save.`);
+  await expect(
+    page.getByTestId('package-readiness').getByRole('link', { name: 'Visible to Clients' }),
+  ).toHaveCount(1);
+
+  await page.getByTestId('package-save').click();
+  await expect(page).toHaveURL(/\/packages\/[0-9a-f-]{36}$/);
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(state).toHaveText(
     "Active, but hidden: clients don't see it in your client portal or on its public link yet. Turn on Visible to Clients in Package Settings.",
+    { timeout: 60_000 },
   );
   // Only the setting that is off is named and linked, in the state line and in the checklist.
   await expect(state.getByRole('link', { name: 'Display on Website/Portal' })).toHaveCount(0);
@@ -51,11 +61,6 @@ test('R8/R11: an active but hidden package says where clients see it and links t
   await state.getByRole('link', { name: 'Visible to Clients' }).click();
   await expect(visible).toBeFocused();
   await expect(page).toHaveURL(/\/edit$/);
-
-  await page.getByRole('switch', { name: 'Display on Website/Portal' }).click();
-  await expect(state).toContainText(
-    'Turn on Visible to Clients and Display on Website/Portal in Package Settings.',
-  );
 });
 
 test('R4: a recurring service in a package reads "per month" in the editor, its picker and the package page', async ({
@@ -77,6 +82,28 @@ test('R4: a recurring service in a package reads "per month" in the editor, its 
   });
 });
 
+test('R4 and Draft: the new-package builder reads a recurring price "per month" and says what Draft means', async ({
+  page,
+}) => {
+  await page.goto(app('/services-pricing/packages/new'));
+  // Lead's Dec 16 spec gaps: the new-package builder for R4, and the Draft wording.
+  await expect(page.getByTestId('package-state')).toHaveText(
+    "Draft: only your team sees it. Clients can't find or book it yet. Save & Activate once the first three are done.",
+    { timeout: 60_000 },
+  );
+  const perMonth = /\$[\d,]+\.\d{2} per month/;
+  await page.getByRole('button', { name: 'Add Service' }).click();
+  const picker = page.getByRole('dialog', { name: 'Add services' });
+  await expect(picker.getByText(perMonth).first()).toBeVisible();
+  await picker.getByRole('button', { name: 'Add Bookkeeping Services' }).click();
+  await picker.getByRole('button', { name: 'Done' }).click();
+  const row = page
+    .getByTestId('selected-package-service')
+    .filter({ hasText: 'Bookkeeping Services' });
+  await expect(row).toContainText(perMonth);
+  await expect(row).not.toContainText(/\/ ?month/);
+});
+
 test('Y2/R12: a used service cannot be deleted; archive shows packages, appointments and automations', async ({
   page,
 }) => {
@@ -96,6 +123,8 @@ test('Y2/R12: a used service cannot be deleted; archive shows packages, appointm
   await expect(impact).toContainText('upcoming appointments are scheduled with it');
   await expect(impact).toContainText('Quarterly Review');
   await expect(impact).toContainText('Quarterly Review Follow-up');
+  // Lead's Dec 16 spec gap: one automation reads in the singular.
+  await expect(impact).toContainText('1 automation references it.');
   await expect(impact).toContainText(/EST|EDT/);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();

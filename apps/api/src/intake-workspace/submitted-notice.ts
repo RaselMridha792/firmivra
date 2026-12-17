@@ -11,6 +11,21 @@ import type { NotifyService } from '../notify/notify.types.js';
 // answers, files, amounts or download links), with one link behind sign-in; Reply-To is the
 // client (SH-06.2). Assigned staff and the firm keep their own bell items (intake.submitted).
 
+/**
+ * SH-06.3, Intake guide A (#74): what became of a batch of sends, for History. `notify.send`
+ * returns nothing when it sent nothing (the recipient turned that email off, or EMAIL_MODE=log),
+ * so only a send with a result counts as sent.
+ */
+export function sendCounts(results: readonly PromiseSettledResult<unknown>[]): {
+  sent: number;
+  skipped: number;
+  failed: number;
+} {
+  const failed = results.filter((r) => r.status === 'rejected').length;
+  const sent = results.filter((r) => r.status === 'fulfilled' && r.value != null).length;
+  return { sent, skipped: results.length - failed - sent, failed };
+}
+
 export interface SubmittedNoticeDeps {
   database: Database;
   notify: NotifyService;
@@ -96,14 +111,14 @@ export async function sendSubmittedNotice(
         }),
       ),
     );
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    if (failed > 0)
-      deps.logger.warn(`Intake ${intakeId}: ${failed} additional notice email(s) not sent`);
+    const counts = sendCounts(results);
+    if (counts.failed > 0)
+      deps.logger.warn(`Intake ${intakeId}: ${counts.failed} additional notice email(s) not sent`);
     // Counts only: never the addresses or the client's details.
     await deps.audit.log(
       'intake.office_notified',
       { type: 'intake', id: intakeId },
-      { sent: results.length - failed, failed, replyToClient: replyTo !== null },
+      { ...counts, replyToClient: replyTo !== null },
       { businessId },
     );
   } catch (error) {

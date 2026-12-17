@@ -335,6 +335,9 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/clients/:id`]: { params: client },
   // BK-T01: the read side of the ledger.
   [`GET ${BASE}/clients/:id/transactions`]: { params: client },
+  // Review 3 (Flow-N11): the read-only records the Refund and Settlement reports are made of.
+  [`GET ${BASE}/clients/:id/refunds`]: { params: client },
+  [`GET ${BASE}/clients/:id/settlements`]: { params: client },
   [`GET ${BASE}/clients/:id/categories`]: { params: client },
   // BK-T01 engines on one of client X's lines (4,000 cents, a credit).
   [`PATCH ${BASE}/clients/:id/transactions/:txnId/category`]: {

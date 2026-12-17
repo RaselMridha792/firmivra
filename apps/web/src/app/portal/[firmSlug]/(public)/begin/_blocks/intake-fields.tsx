@@ -104,10 +104,14 @@ function OptionList({
 }) {
   const id = useId();
   const chosen = Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [];
-  const toggle = (code: string, on: boolean) =>
-    onChange(
-      multiple ? (on ? [...chosen, code] : chosen.filter((c) => c !== code)) : on ? code : '',
-    );
+  const alone = (code: string) => options.some((o) => o.value === code && o.exclusive);
+  const toggle = (code: string, on: boolean) => {
+    if (!multiple) return onChange(on ? code : '');
+    if (!on) return onChange(chosen.filter((c) => c !== code));
+    // Intake guide A (#74): "No payments yet" clears the other ticks, and another tick clears it.
+    onChange(alone(code) ? [code] : [...chosen.filter((c) => !alone(c)), code]);
+  };
+  const all = options.filter((o) => !o.exclusive).map((o) => o.value);
   const many = options.length > 6;
   const [main, bracket] = splitBracket(label);
   const choice = `gap-2! text-sm! ${row ? 'sm:min-h-5' : 'sm:min-h-6'}`;
@@ -142,8 +146,8 @@ function OptionList({
           name={`${name}-all`}
           label={selectAll}
           className="mb-1 gap-2! rounded-control bg-folder-surface px-2 text-sm! font-semibold sm:min-h-7"
-          checked={chosen.length === options.length}
-          onChange={(event) => onChange(event.target.checked ? options.map((o) => o.value) : [])}
+          checked={all.every((c) => chosen.includes(c))}
+          onChange={(event) => onChange(event.target.checked ? all : [])}
         />
       )}
       {/* Package cards; options with help text read as a bold title and its help beneath. */}

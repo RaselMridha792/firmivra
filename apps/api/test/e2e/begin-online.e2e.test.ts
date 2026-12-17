@@ -255,7 +255,8 @@ beforeAll(async () => {
     .useValue({
       send: (message: NotifyMessage) => {
         outbox.push(message);
-        return Promise.resolve();
+        // A send that went out has a result (#74: History counts only those).
+        return Promise.resolve({ providerMessageId: null });
       },
     })
     .overrideProvider(DOCUMENT_STORAGE)
@@ -1501,7 +1502,7 @@ describe('Begin Online submit', () => {
         where: { entityType: 'intake', entityId: intakeId, action: 'intake.office_notified' },
       });
     });
-    expect(notified.metadata).toEqual({ sent: 1, failed: 0, replyToClient: true });
+    expect(notified.metadata).toEqual({ sent: 1, skipped: 0, failed: 0, replyToClient: true });
 
     const audit = await asOwner(firms.a.id, (tx) =>
       tx.auditLog.findFirstOrThrow({

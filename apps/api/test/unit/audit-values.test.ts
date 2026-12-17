@@ -130,6 +130,32 @@ describe('redactMetadata', () => {
     });
   });
 
+  it('AL-R11: never writes a private signing, download or reset link, or a link with a token', () => {
+    expect(isSecretKey('signingLink')).toBe(true);
+    expect(isSecretKey('downloadUrl')).toBe(true);
+    expect(isSecretKey('reset_link')).toBe(true);
+    expect(isSecretKey('inviteUrl')).toBe(true);
+    expect(isSecretKey('websiteUrl')).toBe(false);
+    expect(isSecretKey('meetingUrl')).toBe(false);
+    expect(
+      redactMetadata({
+        signingLink: 'https://portal.example.test/lvp/sign/abc',
+        downloadUrl: 'https://files.example.test/doc.pdf',
+        anything: 'https://bucket.example.test/k?X-Amz-Credential=a&X-Amz-Signature=b',
+        nested: { link: 'https://app.example.test/x?token=t0k3n' },
+        site: 'https://www.example.test/about',
+        note: 'a token here is just text',
+      }),
+    ).toEqual({
+      signingLink: REDACTED,
+      downloadUrl: REDACTED,
+      anything: REDACTED,
+      nested: { link: REDACTED },
+      site: 'https://www.example.test/about',
+      note: 'a token here is just text',
+    });
+  });
+
   it('is applied to every row AuditService writes', async () => {
     const writes: Record<string, unknown>[] = [];
     const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {

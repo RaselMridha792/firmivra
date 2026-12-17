@@ -389,11 +389,22 @@ export class LeadConvertService {
         });
         // R2 19: the lead's sequences stop; their unfinished steps stay on the lead.
         await stopSequences(tx, businessId, [id], 'Converted');
+        // Automations Review 3 R01: the lead's tags the client didn't have, for a tag-change row.
+        let addedTagIds: string[] = [];
         if (carry.tags) {
           const tags = await tx.leadTag.findMany({
             where: { businessId, leadId: id, tag: { archivedAt: null } },
             select: { tagId: true },
           });
+          const had = new Set(
+            (
+              await tx.clientTag.findMany({
+                where: { businessId, clientId, tagId: { in: tags.map((t) => t.tagId) } },
+                select: { tagId: true },
+              })
+            ).map((t) => t.tagId),
+          );
+          addedTagIds = tags.map((t) => t.tagId).filter((t) => !had.has(t));
           await tx.clientTag.createMany({
             data: tags.map((t) => ({
               businessId,
@@ -497,6 +508,7 @@ export class LeadConvertService {
           replay: false as const,
           out,
           campaign,
+          addedTagIds,
           newClient: !body.clientId,
           invite: { name: body.fullName, email, slug: await this.slugOf(tx, businessId) },
         };
@@ -516,6 +528,20 @@ export class LeadConvertService {
         'engagement.created',
         { type: 'engagement', id: engagementId },
         { clientId: out.clientId, from: 'lead', leadId: id },
+      );
+    }
+    // As Clients' own tag change records it, so a rule on tag changes sees the carried tags.
+    if (result.addedTagIds.length > 0) {
+      await this.audit.log(
+        'client.tags_set',
+        { type: 'client', id: out.clientId },
+        {
+          added: result.addedTagIds.length,
+          removed: 0,
+          addedTagIds: result.addedTagIds,
+          removedTagIds: [],
+          from: 'lead',
+        },
       );
     }
     await this.audit.log(

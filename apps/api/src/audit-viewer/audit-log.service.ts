@@ -8,7 +8,8 @@ import { deriveKey, poolSecrets } from '../auth/sealed.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
-import { recordNames, type RecordNames } from './audit-log.names.js';
+import { clientRowsFilter } from './audit-log.clients.js';
+import { recordNames, type RecordNames, signerNames } from './audit-log.names.js';
 import {
   actionFilter,
   type AuditLogFilters,
@@ -16,6 +17,7 @@ import {
   decodeCursor,
   encodeCursor,
   type KnownActors,
+  outcomeOf,
   resolveRange,
   toEntry,
   viewedMetadata,
@@ -28,11 +30,19 @@ export const EXPORT_LIMIT = 10_000;
 /** HKDF label for the key that signs paging cursors (the readers are staff logins). */
 const CURSOR_KEY_LABEL = 'fv-audit-cursor-v1';
 
-/** Who reads: the firm from TenantGuard and the signed-in member. */
+/** Who reads: the firm from TenantGuard and the signed-in member, with their role there. */
 export interface AuditLogReader {
   businessId: string;
   userId: string;
+  /** The firm role (TenantGuard); absent for a Super Admin's support read. */
+  role?: string;
 }
+
+/** AL-R02, AL-R04: the firm's Owner and Admins reach every client and every record page. */
+const MANAGERS = new Set(['OWNER', 'ADMIN']);
+
+/** AL-R12: Firmivra's audit retention when the policy row has none (7 years). */
+const DEFAULT_RETENTION_DAYS = 2555;
 
 /**
  * A Super Admin's read under a support grant (R8): `read` opens the firm's read-only support
@@ -53,6 +63,7 @@ const rowSelect = {
   metadata: true,
   ip: true,
   requestId: true,
+  outcome: true,
 } satisfies Prisma.AuditLogSelect;
 
 /**
@@ -85,14 +96,16 @@ export class AuditLogViewerService {
     const after =
       q.cursor !== undefined ? decodeCursor(q.cursor, this.cursorKey, scope) : undefined;
     const range = resolveRange(q, new Date());
-    const { rows, known, names } = await this.read(
-      businessId,
+    const { rows, known, names, total, client } = await this.read(
+      reader,
       q,
       range,
       q.limit + 1,
       after,
       support,
     );
+    const links = !support && MANAGERS.has(reader.role ?? '');
+    const retention = await this.retention();
 
     const page = rows.slice(0, q.limit);
     const last = page.at(-1);
@@ -103,8 +116,36 @@ export class AuditLogViewerService {
       await this.audit.log('audit_log.viewed', { type: 'audit_log' }, viewedMetadata(q, range));
     }
     return {
-      items: page.map((row) => toEntry(row, known, names)),
+      items: page.map((row) => toEntry(row, known, names, links)),
       nextCursor: rows.length > q.limit && last ? encodeCursor(last, this.cursorKey, scope) : null,
+      total,
+      retention,
+      // AL-R04: the filter's label, read with the filter (a support read keeps ids only).
+      client: support ? null : client,
+    };
+  }
+
+  /**
+   * AL-R12: how long the firm's entries are kept: Firmivra's audit retention policy (Super Admin
+   * security policy, fixed unless the policy allows edits), read in platform scope as the
+   * platform's own services read it. The app's database role can never delete or change an entry
+   * (it only reads and adds), so nothing is removed before then.
+   */
+  private async retention(): Promise<{ days: number; appDeletes: false }> {
+    const policy = await this.database.withScope({ kind: 'platform' }, (tx) =>
+      tx.platformSecurityPolicy.findUnique({ where: { id: 1 }, select: { auditRetention: true } }),
+    );
+    const value = policy?.auditRetention;
+    const days =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)['retentionDays']
+        : undefined;
+    return {
+      days:
+        typeof days === 'number' && Number.isInteger(days) && days > 0
+          ? days
+          : DEFAULT_RETENTION_DAYS,
+      appDeletes: false,
     };
   }
 
@@ -117,18 +158,21 @@ export class AuditLogViewerService {
    */
   async export(reader: AuditLogReader, q: AuditLogFilters): Promise<string> {
     const range = resolveRange(q, new Date());
-    const { rows, known, names } = await this.read(reader.businessId, q, range, EXPORT_LIMIT);
+    const { rows, known, names } = await this.read(reader, q, range, EXPORT_LIMIT);
     const zone = await this.database.withScope(
       { kind: 'business', businessId: reader.businessId },
       (tx) => firmTimeZone(tx, reader.businessId),
     );
     const lines = [
       csvRow([
+        // AL-R08: each entry's id, so an export can be checked against the list.
+        'Entry id',
         'Time (UTC)',
         `Time (${zone})`,
         'Actor',
         'Actor type',
         'Action',
+        'Outcome',
         'Record type',
         'Record id',
         'Record',
@@ -139,11 +183,13 @@ export class AuditLogViewerService {
       ...rows.map((row) => {
         const e = toEntry(row, known, names);
         return csvRow([
+          e.id,
           e.at,
           zonedTime(row.createdAt, zone),
           e.actor?.name ?? 'System',
           e.actor?.kind ?? 'SYSTEM',
           e.action,
+          outcomeOf(e.action, row.outcome),
           e.entity.type,
           e.entity.id,
           e.entity.name,
@@ -162,33 +208,42 @@ export class AuditLogViewerService {
     return `${lines.join(crlf)}${crlf}`;
   }
 
-  /** The matching rows (newest first) and the people they name, in the firm's scope. */
+  /**
+   * The matching rows (newest first), how many match in all (AL-R05), and the people they name,
+   * in the firm's scope.
+   */
   private async read(
-    businessId: string,
+    reader: AuditLogReader,
     q: AuditLogFilters,
     range: { from: Date; to: Date },
     take: number,
     after?: { createdAt: Date; id: string },
     support?: SupportRead,
   ) {
-    const where: Prisma.AuditLogWhereInput = {
-      AND: [
-        { businessId },
-        { createdAt: { gte: range.from, lte: range.to } },
-        actionFilter(q.action),
-        q.actorUserId !== undefined ? { actorUserId: q.actorUserId } : {},
-        q.entityType !== undefined ? { entityType: q.entityType } : {},
-        q.entityId !== undefined ? { entityId: q.entityId } : {},
-        after
-          ? {
-              OR: [
-                { createdAt: { lt: after.createdAt } },
-                { createdAt: after.createdAt, id: { lt: after.id } },
-              ],
-            }
-          : {},
-      ],
-    };
+    const { businessId } = reader;
+    const filters: Prisma.AuditLogWhereInput[] = [
+      { businessId },
+      { createdAt: { gte: range.from, lte: range.to } },
+      actionFilter(q.action),
+      q.actorUserId !== undefined ? { actorUserId: q.actorUserId } : {},
+      q.entityType !== undefined ? { entityType: q.entityType } : {},
+      q.entityId !== undefined ? { entityId: q.entityId } : {},
+    ];
+    const position: Prisma.AuditLogWhereInput = after
+      ? {
+          OR: [
+            { createdAt: { lt: after.createdAt } },
+            { createdAt: after.createdAt, id: { lt: after.id } },
+          ],
+        }
+      : {};
+    const nothing = () => ({
+      rows: [],
+      known: { supportAdmins: new Set(), people: new Map() } as KnownActors,
+      names: new Map() as RecordNames,
+      total: 0,
+      client: null,
+    });
 
     const inScope = <T>(fn: (tx: TxClient) => Promise<T>) =>
       support ? support.read(fn) : this.database.withScope({ kind: 'business', businessId }, fn);
@@ -199,29 +254,43 @@ export class AuditLogViewerService {
         q.actorUserId !== undefined &&
         !(await this.isFirmPerson(tx, businessId, q.actorUserId))
       ) {
-        return {
-          rows: [],
-          known: { supportAdmins: new Set(), people: new Map() } as KnownActors,
-          names: new Map() as RecordNames,
-        };
+        return nothing();
+      }
+      // AL-R04: a client the reader cannot see (or not the firm's) matches nothing.
+      let client: { id: string; name: string } | null = null;
+      if (q.clientId !== undefined) {
+        const reach =
+          support || MANAGERS.has(reader.role ?? '') ? {} : { assignedUserId: reader.userId };
+        const concerning = await clientRowsFilter(tx, businessId, q.clientId, reach);
+        if (!concerning) return nothing();
+        filters.push(concerning.where);
+        client = concerning.client;
       }
       const rows = await tx.auditLog.findMany({
-        where,
+        where: { AND: [...filters, position] },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take,
         select: rowSelect,
       });
+      const total =
+        after === undefined && rows.length < take
+          ? rows.length
+          : await tx.auditLog.count({ where: { AND: filters } });
       // M01a: the records' current names, for the firm's own reads (a support read keeps ids
       // only: its scope is not the firm's, and a record it cannot see is not a deleted one).
       const names: RecordNames = support ? new Map() : await recordNames(tx, businessId, rows);
+      // AL-R01: the signers who acted (their names, never an email or a code).
+      const signers = await signerNames(tx, businessId, rows);
       const ids = [
         ...new Set(rows.flatMap((r) => (r.actorUserId === null ? [] : [r.actorUserId]))),
       ];
       if (ids.length === 0) {
         return {
           rows,
-          known: { supportAdmins: new Set(), people: new Map() } as KnownActors,
+          known: { supportAdmins: new Set(), people: new Map(), signers } as KnownActors,
           names,
+          total,
+          client,
         };
       }
       // Super Admins who asked this firm for support access: the firm sees their requests.
@@ -237,8 +306,9 @@ export class AuditLogViewerService {
       const known: KnownActors = {
         supportAdmins: new Set(grants.map((g) => g.adminUserId)),
         people: new Map(people.map((p) => [p.id, { pool: p.pool, name: p.name }])),
+        signers,
       };
-      return { rows, known, names };
+      return { rows, known, names, total, client };
     });
   }
 

@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type BusinessCalendar,
+  STANDARD_HOURS,
+  businessDaysLater,
+  hoursOf,
+  isBusinessDay,
+} from '../../src/automations/business-days.js';
+import { delayWords } from '../../src/automations/logic.js';
+
+// Automations Review 3 R20: business days in the firm's zone, hours and closed days. Dec 14, 2026
+// is a Monday; New York is UTC-5 in December and UTC-4 before Nov 1, 2026.
+const NY = 'America/New_York';
+const cal = (over: Partial<BusinessCalendar> = {}): BusinessCalendar => ({
+  timezone: NY,
+  hours: STANDARD_HOURS,
+  closed: [],
+  ...over,
+});
+const at = (iso: string) => new Date(iso);
+const later = (from: string, days: number, c = cal()) =>
+  businessDaysLater(at(from), days, c).toISOString();
+
+describe('business days (Automations Review 3 R20)', () => {
+  it('inside opening hours the same day counts, and the time of day is kept', () => {
+    // Monday 10:00 New York, one business day: Tuesday 10:00.
+    expect(later('2026-12-14T15:00:00Z', 1)).toBe('2026-12-15T15:00:00.000Z');
+    // Friday 10:00, one business day: Monday 10:00 (the weekend is skipped).
+    expect(later('2026-12-18T15:00:00Z', 1)).toBe('2026-12-21T15:00:00.000Z');
+  });
+
+  it('after closing, before opening or on a weekend it starts at the next opening', () => {
+    // Monday 18:00: starts Tuesday 9:00, so one business day is Wednesday 9:00.
+    expect(later('2026-12-14T23:00:00Z', 1)).toBe('2026-12-16T14:00:00.000Z');
+    // Monday 7:00: starts Monday 9:00; one business day is Tuesday 9:00.
+    expect(later('2026-12-14T12:00:00Z', 1)).toBe('2026-12-15T14:00:00.000Z');
+    // Saturday noon, no days: the next opening, Monday 9:00.
+    expect(later('2026-12-19T17:00:00Z', 0)).toBe('2026-12-21T14:00:00.000Z');
+    // Saturday noon, one business day: Tuesday 9:00.
+    expect(later('2026-12-19T17:00:00Z', 1)).toBe('2026-12-22T14:00:00.000Z');
+  });
+
+  it('skips a day the firm calendar closes the whole firm', () => {
+    const holiday = cal({
+      closed: [{ startsAt: at('2026-12-15T05:00:00Z'), endsAt: at('2026-12-16T05:00:00Z') }],
+    });
+    expect(isBusinessDay(holiday, '2026-12-15')).toBe(false);
+    // Monday 10:00, one business day, Tuesday closed: Wednesday 10:00.
+    expect(later('2026-12-14T15:00:00Z', 1, holiday)).toBe('2026-12-16T15:00:00.000Z');
+    // A block over part of a day leaves the day open.
+    const part = cal({
+      closed: [{ startsAt: at('2026-12-15T14:00:00Z'), endsAt: at('2026-12-15T16:00:00Z') }],
+    });
+    expect(isBusinessDay(part, '2026-12-15')).toBe(true);
+  });
+
+  it('uses the firm’s own hours, and never lands after a shorter day’s closing', () => {
+    const t = (h: number, m = 0) => new Date(Date.UTC(1970, 0, 1, h, m));
+    const hours = hoursOf([
+      { weekday: 4, opensAt: t(8), closesAt: t(12) },
+      { weekday: 4, opensAt: t(13), closesAt: t(18) },
+      { weekday: 5, opensAt: t(8), closesAt: t(13) },
+    ]);
+    expect(hours.get(4)).toEqual({ open: 480, close: 1080 });
+    expect(hours.has(1)).toBe(false);
+    // Thursday 15:00, one business day: Friday, but Friday closes at 13:00.
+    expect(later('2026-12-17T20:00:00Z', 1, cal({ hours }))).toBe('2026-12-18T18:00:00.000Z');
+    // No hours stored: Monday to Friday, 9:00 to 17:00.
+    expect(hoursOf([])).toBe(STANDARD_HOURS);
+  });
+
+  it('keeps the local time across a daylight saving change', () => {
+    // Friday Oct 30, 2026 10:00 EDT, one business day: Monday Nov 2 10:00 EST.
+    expect(later('2026-10-30T14:00:00Z', 1)).toBe('2026-11-02T15:00:00.000Z');
+  });
+});
+
+describe('a delay in words (Automations Review 3 R21)', () => {
+  it('says the amount, the unit and what it counts from', () => {
+    expect(delayWords({ delayMinutes: 0 })).toBe('right away');
+    expect(delayWords({ delayMinutes: 0, delayFrom: 'PREVIOUS_ACTION' })).toBe(
+      'when the previous action finishes',
+    );
+    expect(delayWords({ delayMinutes: 90 })).toBe('90 minutes after the trigger');
+    expect(delayWords({ delayMinutes: 120 })).toBe('2 hours after the trigger');
+    expect(delayWords({ delayMinutes: 1_440 })).toBe('1 day after the trigger');
+    expect(
+      delayWords({ delayMinutes: 2_880, delayUnit: 'BUSINESS_DAYS', delayFrom: 'PREVIOUS_ACTION' }),
+    ).toBe('2 business days after the previous action');
+  });
+});

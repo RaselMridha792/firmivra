@@ -57,14 +57,37 @@ test('the dashboard fits a phone', async ({ page }) => {
 });
 
 test('a counter opens All requests with its status', async ({ page }) => {
-  test.fixme(
-    true,
-    'CI quarantine Dec 16: product bug: saved Recent Documents filters override the counter’s ?status= (one sessionStorage key, #1831). Owner fixes it (team issue).',
-  );
   await page.goto(app('/firm-sign'));
   await page.getByTestId('counter-COMPLETED').click();
   await expect(page).toHaveURL(/\/firm-sign\/requests\?status=COMPLETED$/);
   await expect(page.getByLabel('Status')).toHaveValue('COMPLETED');
+});
+
+test("FS-R34: All requests keeps its saved date range after a request's detail page, and a counter's status still wins", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-10-08T18:00:00Z'));
+  await page.goto(app('/firm-sign/requests'));
+  const range = page.getByLabel('Last activity');
+  const status = page.getByLabel('Status');
+  // All requests starts at All Time; the user narrows it and picks a status.
+  await expect(range).toHaveValue('all');
+  await range.selectOption('7');
+  await status.selectOption('VIEWED');
+  const table = page.getByRole('table', { name: 'Signature requests' });
+  await table.getByRole('link', { name: 'Bookkeeping Services Agreement', exact: true }).click();
+  await expect(page.getByTestId('page-title')).toHaveText('Bookkeeping Services Agreement');
+  // Back from the detail page: the saved range (and status) are kept, not reset to All Time.
+  await page.goBack();
+  await expect(page).toHaveURL(/\/firm-sign\/requests$/);
+  await expect(range).toHaveValue('7');
+  await expect(status).toHaveValue('VIEWED');
+  // A dashboard counter's ?status= wins over the saved status; the saved range stays.
+  await page.goto(app('/firm-sign'));
+  await page.getByTestId('counter-COMPLETED').click();
+  await expect(page).toHaveURL(/\/firm-sign\/requests\?status=COMPLETED$/);
+  await expect(status).toHaveValue('COMPLETED');
+  await expect(range).toHaveValue('7');
 });
 
 test('FS-003: Send from Client Record shortcut is keyboard-accessible and routes to client selection', async ({

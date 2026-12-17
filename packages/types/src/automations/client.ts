@@ -2,6 +2,8 @@ import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import {
   ActivateAutomationRuleRequest,
   AutomationCatalog,
+  AutomationExplainQuery,
+  AutomationExplanation,
   AutomationLogExport,
   AutomationOverview,
   AutomationPreview,
@@ -208,6 +210,16 @@ export function createAutomationsClient(request: ApiRequest) {
     /** The popular starter templates; safe to repeat. */
     installStarters: async (): Promise<AutomationStartersResult> =>
       request(AutomationStartersResult, `${BASE}/templates/starters`, post()),
+
+    /**
+     * Automations Review 3 R28: why the rule did or didn't act for one client or record, as the
+     * engine decides it. 404 for another firm's rule.
+     */
+    explain: async (id: string, query: AutomationExplainQuery): Promise<AutomationExplanation> =>
+      request(
+        AutomationExplanation,
+        `${rule(id)}/explain${toQuery(parseInput(AutomationExplainQuery, query))}`,
+      ),
 
     // ----- Logs -----
     runs: async (query: AutomationRunsQuery = {}): Promise<AutomationRunPage> =>

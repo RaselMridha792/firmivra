@@ -406,7 +406,7 @@ export function ApplicationList({ initial = LIST_DEFAULTS }: { initial?: ListVie
                   );
                 })}
               </ul>
-              <div className="hidden min-w-0 xl:block [&_table]:table-fixed [&_table]:text-xs 2xl:[&_table]:text-sm [&_table]:min-w-0 [&_td]:border-l-0 [&_td]:px-1 [&_th]:px-1 [&_thead_th]:whitespace-nowrap [&_th]:min-w-0 [&_th:first-child]:w-8 [&_[data-testid=application-status]]:px-2 [&_[data-testid=application-status]]:text-xs 2xl:[&_[data-testid=application-status]]:text-sm">
+              <div className="hidden min-w-0 xl:block xl:pr-1 [&_table]:table-fixed [&_table]:text-xs 2xl:[&_table]:text-sm [&_table]:min-w-0 [&_td]:border-l-0 [&_td]:px-0.5 [&_th]:px-0.5 [&_thead_th]:whitespace-nowrap [&_th]:min-w-0 [&_th:first-child]:w-8 [&_[data-testid=application-status]]:px-2 [&_[data-testid=application-status]]:text-xs 2xl:[&_[data-testid=application-status]]:text-sm">
                 <ListTable
                   head={[
                     { label: '#', center: true },
@@ -420,7 +420,8 @@ export function ApplicationList({ initial = LIST_DEFAULTS }: { initial?: ListVie
                     { label: 'Last Activity' },
                     { label: 'Reviewer' },
                     { label: 'Status', className: 'w-32 2xl:w-40' },
-                    { label: 'Action', center: true, className: 'w-28 2xl:w-36' },
+                    // Wide enough for the Open Application button with any font's rendering.
+                    { label: 'Action', center: true, className: 'w-30 2xl:w-36' },
                   ]}
                 >
                   {data.items.map((application, index) => {

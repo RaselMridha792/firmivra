@@ -9,7 +9,7 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
-import { ImportDialog } from './automation-dialogs';
+import { ImportDialog, TemplatePreviewDialog } from './automation-dialogs';
 import {
   AUTOMATIONS_KEY,
   AUTOMATION_ERRORS,
@@ -28,6 +28,8 @@ export function TemplatesScreen() {
   const [page, setPage] = useState(1);
   const [importing, setImporting] = useState(false);
   const [exported, setExported] = useState<string>();
+  // Automations Review 3 R31: Use Template first shows what copies and what must be chosen.
+  const [previewing, setPreviewing] = useState<AutomationTemplateRow>();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const catalog = useApiQuery([...AUTOMATIONS_KEY, 'catalog'], () => api.automations.catalog());
@@ -77,6 +79,23 @@ export function TemplatesScreen() {
   ];
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="automation-templates">
+      {previewing ? (
+        <TemplatePreviewDialog
+          id={previewing.id}
+          name={previewing.name}
+          pending={use.isPending}
+          onClose={() => setPreviewing(undefined)}
+          onUse={() =>
+            use.mutate(previewing.id, {
+              onSuccess: (r) => router.push(`/automations/${r.id}/edit`),
+              onError: (e) => {
+                setPreviewing(undefined);
+                fail(e);
+              },
+            })
+          }
+        />
+      ) : null}
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
         <Link href="/automations" aria-label="Back to Automation" className="text-link">
           <ArrowLeft aria-hidden weight="bold" className="size-4" />
@@ -171,12 +190,7 @@ export function TemplatesScreen() {
                   className="rounded-control border border-action px-3 py-1 text-xs font-medium text-action hover:bg-accent-soft disabled:opacity-50"
                   disabled={t.archived || use.isPending || t.integrationsMissing.length > 0}
                   aria-label={`Use template ${t.name}`}
-                  onClick={() =>
-                    use.mutate(t.id, {
-                      onSuccess: (r) => router.push(`/automations/${r.id}/edit`),
-                      onError: fail,
-                    })
-                  }
+                  onClick={() => setPreviewing(t)}
                 >
                   Use Template
                 </button>
@@ -220,14 +234,32 @@ export function TemplatesScreen() {
         <section className={card} aria-label="Exported template" data-testid="exported">
           <h2 className="mb-2 font-display text-lg font-bold text-heading">Exported template</h2>
           <p className="mb-2 text-sm text-text">
-            Copy this text and paste it into Import Template on another Firmivra account.
+            Download the file, or copy this text, and import it into another Firmivra account.
           </p>
           <pre className="max-h-64 overflow-auto rounded-lg bg-canvas p-3 text-xs text-heading">
             {exported}
           </pre>
-          <button type="button" className={`${subtle} mt-2`} onClick={() => setExported(undefined)}>
-            Close
-          </button>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {/* R24: the same text as a file, for Import Template's file choice. */}
+            <button
+              type="button"
+              className={outlined}
+              data-testid="download-exported"
+              onClick={() => {
+                const url = URL.createObjectURL(new Blob([exported], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'firmivra-automation-template.json';
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              <DownloadSimple aria-hidden weight="bold" className="size-4" /> Download file
+            </button>
+            <button type="button" className={subtle} onClick={() => setExported(undefined)}>
+              Close
+            </button>
+          </div>
         </section>
       ) : null}
       {importing ? (

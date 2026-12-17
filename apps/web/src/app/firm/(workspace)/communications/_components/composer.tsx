@@ -38,6 +38,7 @@ import { useEffect, useState, type MouseEvent } from 'react';
 import { useMe } from '../../../../../components/signed-in';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { zonedInputDateTime, zonedInputToIso } from '../../../../../lib/firm-zone';
 import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
@@ -82,12 +83,13 @@ interface Form {
   publishEndsAt: string;
   visibility: string;
 }
-const local = (iso: string | null) => {
-  if (!iso) return '';
-  const d = new Date(iso);
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 16);
-};
+/**
+ * Communications follow-up R08: Show From and Show Until are the firm's wall clock, as the review
+ * shows them, whatever zone the browser is in.
+ */
+const local = (iso: string | null, zone: string) => (iso ? zonedInputDateTime(iso, zone) : '');
+const fromLocal = (value: string, zone: string) =>
+  value ? (zonedInputToIso(value, zone) ?? value) : null;
 const formOf = (d: CommunicationDetail): Form => ({
   name: d.name,
   senderId: d.sender?.id ?? '',
@@ -95,8 +97,8 @@ const formOf = (d: CommunicationDetail): Form => ({
   subject: d.subject ?? '',
   previewText: d.previewText ?? '',
   body: d.body,
-  publishStartsAt: local(d.publishStartsAt),
-  publishEndsAt: local(d.publishEndsAt),
+  publishStartsAt: local(d.publishStartsAt, d.timezone),
+  publishEndsAt: local(d.publishEndsAt, d.timezone),
   visibility: d.visibility ?? '',
 });
 
@@ -153,6 +155,7 @@ const NEW_ID = 'new';
 function blankDetail(
   channel: CommunicationRow['channel'],
   me: { id: string; name: string },
+  timezone: string,
 ): CommunicationDetail {
   const now = new Date().toISOString();
   return {
@@ -185,7 +188,7 @@ function blankDetail(
     mergeFields: { used: [], unknown: [] },
     sms: channel === 'SMS' ? { characters: 0, parts: 0 } : null,
     audience: null,
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone,
     visibility: null,
     startedAt: null,
     cancelledAt: null,
@@ -205,8 +208,27 @@ function blankDetail(
  * Review & Send makes the draft first; leaving before then keeps nothing.
  */
 export function NewComposer({ channel }: { channel: CommunicationRow['channel'] }) {
+  // R08 follow-up: a new one is in the firm's time zone from the start, as a saved one is (the
+  // device's only when the firm's cannot be read).
+  const availability = useApiQuery(['availability'], () => api.availability.get());
+  if (availability.isPending) return <p className="text-sm text-muted">Loading…</p>;
+  return (
+    <NewComposerForm
+      channel={channel}
+      timezone={availability.data?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone}
+    />
+  );
+}
+
+function NewComposerForm({
+  channel,
+  timezone,
+}: {
+  channel: CommunicationRow['channel'];
+  timezone: string;
+}) {
   const { me } = useMe();
-  const [initial] = useState(() => blankDetail(channel, me.user));
+  const [initial] = useState(() => blankDetail(channel, me.user, timezone));
   return <ComposerForm initial={initial} />;
 }
 
@@ -269,7 +291,10 @@ function ComposerForm({
   >(() => (chooseRecipients && initial.editable ? 'recipients' : undefined));
   const [mode, setMode] = useState<'NOW' | 'LATER'>(() => (initial.scheduledFor ? 'LATER' : 'NOW'));
   const [when, setWhen] = useState(
-    () => local(initial.scheduledFor) || local(new Date(Date.now() + 86_400_000).toISOString()),
+    // R08 follow-up: the schedule is the firm's wall clock too, as its Time Zone field says.
+    () =>
+      local(initial.scheduledFor, initial.timezone) ||
+      local(new Date(Date.now() + 86_400_000).toISOString(), initial.timezone),
   );
   const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [pendingChannel, setPendingChannel] = useState<CommunicationRow['channel']>();
@@ -396,11 +421,9 @@ function ComposerForm({
     if (form.previewText !== base.previewText) patch.previewText = form.previewText.trim() || null;
     if (form.body !== base.body) patch.body = form.body;
     if (form.publishStartsAt !== base.publishStartsAt)
-      patch.publishStartsAt = form.publishStartsAt
-        ? new Date(form.publishStartsAt).toISOString()
-        : null;
+      patch.publishStartsAt = fromLocal(form.publishStartsAt, current.timezone);
     if (form.publishEndsAt !== base.publishEndsAt)
-      patch.publishEndsAt = form.publishEndsAt ? new Date(form.publishEndsAt).toISOString() : null;
+      patch.publishEndsAt = fromLocal(form.publishEndsAt, current.timezone);
     if (form.visibility !== base.visibility) patch.visibility = form.visibility || null;
     setSaving(true);
     try {
@@ -834,6 +857,13 @@ function ComposerForm({
                 error={fieldErrors.publishEndsAt ?? windowProblem}
                 onChange={(e) => set({ publishEndsAt: e.target.value })}
               />
+              <p
+                className="text-xs text-muted sm:col-span-4 sm:row-start-2"
+                data-testid="announcement-zone"
+              >
+                Show From and Show Until are in the firm&apos;s time zone,{' '}
+                {d.timezone.replace(/_/g, ' ')}.
+              </p>
               <Select
                 label="Where"
                 value={form.visibility}
@@ -1159,7 +1189,7 @@ function ComposerForm({
         <ReviewDialog
           detail={d}
           scheduledFor={
-            mode === 'LATER' && channel !== 'ANNOUNCEMENT' ? new Date(when).toISOString() : null
+            mode === 'LATER' && channel !== 'ANNOUNCEMENT' ? fromLocal(when, d.timezone) : null
           }
           onClose={() => setDialog(undefined)}
           onDone={(cid) => {
@@ -1270,7 +1300,10 @@ function testSendProblem(e: unknown, sms: boolean): string {
   if (!(e instanceof ApiRequestError)) return errorMessage(e, COMM_ERRORS);
   if (e.code === 'TEST_SEND_REFUSED')
     return sms
-      ? `${e.message}. Use the mobile number on your profile, or add one there first.`
+      ? // Follow-up of the lead's Dec 16 review: "add your number first" is said once.
+        /profile/i.test(e.message)
+        ? `${e.message}.`
+        : `${e.message}. Use the mobile number on your profile.`
       : `${e.message}. Use your own sign-in address; to see it as a client would, use Preview.`;
   // R01: the API says which next step (no sender chosen, sender not connected, provider refused).
   if (e.code === 'PROVIDER_ERROR' || e.code === 'CHANNEL_UNAVAILABLE') return e.message;

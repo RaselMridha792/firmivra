@@ -23,7 +23,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
-import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
+import { ORIGIN_PARAM, safeOrigin, withSavedSeries } from '../../../../../lib/origin';
 import { useClients, useMembers } from './task-data';
 import { ChecklistItems, type Item, takeRecurringHandoff } from './task-form-parts';
 import { TaskTypeSelect, useTypeChoice } from './task-type-field';
@@ -404,10 +404,10 @@ function RecurringForm({
         if (another) return onAnother(s.title);
         guard.allow();
         // Bookkeeping Review 2 (N05 original): opened from a workspace, Save returns there.
-        router.push(
-          safeOrigin(new URLSearchParams(window.location.search).get(ORIGIN_PARAM)) ??
-            `/tasks/recurring/${s.id}`,
-        );
+        // Review 3 (N05): naming the saved series, so the workspace says what was set up and opens
+        // it, even before its first task is due.
+        const from = safeOrigin(new URLSearchParams(window.location.search).get(ORIGIN_PARAM));
+        router.push(from ? withSavedSeries(from, s.id) : `/tasks/recurring/${s.id}`);
       },
       onError: (er) => setMessage({ text: errorMessage(er, TASK_ERRORS), tone: 'error' }),
       onSettled: () => {
