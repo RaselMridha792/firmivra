@@ -574,6 +574,15 @@ describe('connecting', () => {
     expect(c.secretRef).toBe(`firmivra/tenant/${firms.a}/integrations/${c.id}`);
     expect(JSON.stringify(c)).not.toContain(SECRET);
     expect(await secrets.get(c.secretRef!)).toBe(SECRET);
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'integration.connected', entityId: c.id },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.metadata).toMatchObject({ provider: 'quickbooks', environment: 'LIVE' });
+    expect(JSON.stringify(audit)).not.toContain(SECRET);
     // A connect test ran after connecting.
     const runs = await inFirm('a', (tx) =>
       tx.integrationSyncRun.findMany({ where: { connectionId: c.id } }),

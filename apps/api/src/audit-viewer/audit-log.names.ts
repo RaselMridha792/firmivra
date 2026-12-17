@@ -371,5 +371,4 @@ export const LINKED_TYPES: ReadonlySet<string> = new Set([
   'automation_rule',
   'communication',
   'esign_request',
-  'payroll_run',
 ]);
