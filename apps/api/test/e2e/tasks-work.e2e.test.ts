@@ -2398,6 +2398,51 @@ describe('Tasks Review 3', () => {
     expect((await rows(t.id)).filter((r) => r.action === 'task.update_failed')).toHaveLength(1);
   });
 
+  it('R05 (lead fix): a move to another record of the same name is still recorded', async () => {
+    // A series' tasks share a title; deadlines repeat each year with the same name.
+    const title = mark('R05 same title');
+    const [one, two] = [
+      await create({ clientId: clients.c1, title }),
+      await create({ clientId: clients.c1, title }),
+    ];
+    const name = mark('R05 same deadline');
+    const [d1, d2] = await inFirm('a', async (tx) => {
+      const deadline = (dueOn: string) =>
+        tx.complianceDeadline
+          .create({
+            data: {
+              businessId: firms.a,
+              clientId: clients.c1,
+              name,
+              type: 'TAX_FILING',
+              dueOn: new Date(`${dueOn}T00:00:00.000Z`),
+            },
+            select: { id: true },
+          })
+          .then((d) => d.id);
+      return [await deadline('2027-04-15'), await deadline('2028-04-15')];
+    });
+    const t = await create({
+      clientId: clients.c1,
+      title: mark('R05 same-name move'),
+      dependsOnTaskId: one.id,
+      deadlineId: d1,
+    });
+    const moved = await patch(t.id, { dependsOnTaskId: two.id, deadlineId: d2 });
+    expect([moved.dependsOn?.id, moved.deadline?.id]).toEqual([two.id, d2]);
+    const updated = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({ where: { entityId: t.id, action: 'task.updated' } }),
+    );
+    expect(updated).toHaveLength(1);
+    expect(updated[0]?.metadata).toMatchObject({
+      fields: ['deadlineId', 'dependsOnTaskId'],
+      changes: {
+        dependsOnTaskId: { from: title, to: title },
+        deadlineId: { from: name, to: name },
+      },
+    });
+  });
+
   it('R06: Duplicate starts with reminders and client visibility off unless asked; the source stays', async () => {
     const t = await create({
       clientId: clients.c1,

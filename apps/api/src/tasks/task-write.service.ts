@@ -192,6 +192,18 @@ const AUDITED_VALUES: Record<string, (t: Audited) => unknown> = {
       .sort()
       .join(', ') || null,
 };
+/**
+ * R05 (lead fix): a related record is recorded by its name, but whether it changed is decided by
+ * its id: a series' tasks share a title and deadlines and engagements repeat each year, so a move
+ * to another record of the same name is still a change.
+ */
+const AUDITED_IDS: Record<string, (t: Audited) => unknown> = {
+  engagementId: (t) => t.engagement?.id ?? null,
+  taxPlanId: (t) => t.taxPlan?.id ?? null,
+  deadlineId: (t) => t.deadline?.id ?? null,
+  taxReturnId: (t) => t.taxReturn?.id ?? null,
+  dependsOnTaskId: (t) => t.dependsOn?.id ?? null,
+};
 const AUDITED_TEXT: Record<string, (t: Audited) => unknown> = {
   title: (t) => t.title,
   details: (t) => t.details,
@@ -232,9 +244,8 @@ function changesOf(
     const value = AUDITED_VALUES[field];
     const text = AUDITED_TEXT[field];
     if (value) {
-      const from = value(before);
-      const to = value(after);
-      if (from !== to) out[field] = { from, to };
+      const key = AUDITED_IDS[field] ?? value;
+      if (key(before) !== key(after)) out[field] = { from: value(before), to: value(after) };
     } else if (text) {
       if (text(before) !== text(after)) out[field] = 'changed';
     } else {
