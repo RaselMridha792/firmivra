@@ -652,7 +652,7 @@ describe('AL-R07: event and outcome coverage', () => {
         '&to=' +
         encodeURIComponent(new Date().toISOString()),
     );
-    const kinds = new Set(items.map((e) => e.actor?.kind ?? 'SYSTEM'));
+    const kinds = new Set<string>(items.map((e) => e.actor?.kind ?? 'SYSTEM'));
     for (const kind of ['STAFF', 'CLIENT', 'SIGNER', 'VISITOR', 'SYSTEM']) {
       expect(kinds.has(kind), kind).toBe(true);
     }
