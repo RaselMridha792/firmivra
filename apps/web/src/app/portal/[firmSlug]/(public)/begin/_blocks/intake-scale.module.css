@@ -138,7 +138,7 @@
   gap: var(--intake-gap);
 }
 
-.scale [data-intake-panels] {
+.scale :is([data-intake-panels], [data-intake-run]) {
   gap: calc(var(--intake-gap) * 2);
 }
 
@@ -148,6 +148,12 @@
 
 .scale [data-intake-panel] > header {
   margin-bottom: var(--intake-gap);
+}
+
+/* A thin line between a card's title and its fields (PM, Dec 16); not on a bar or a heading. */
+.scale [data-intake-panel]:not([class*='sm:flex'], [class*='border-0']) > header:not(.sr-only) {
+  padding-bottom: calc(var(--intake-gap) * 0.85);
+  border-bottom: 1px solid var(--color-divider);
 }
 
 .scale [data-section='spouse'] {
@@ -164,6 +170,11 @@
 
 .scale [aria-label='Intake progress'] button {
   width: var(--intake-control);
+}
+
+/* The step titles a little smaller than the form's text, the numbers above them larger (PM, Dec 16). */
+.scale [aria-label='Intake progress'] > li {
+  font-size: calc(var(--intake-font) * 0.85);
 }
 
 .scale [aria-label='Intake progress'] [aria-hidden='true'] {
