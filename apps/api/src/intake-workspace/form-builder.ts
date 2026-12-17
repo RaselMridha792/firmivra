@@ -15,6 +15,9 @@ import { TYPE_OF_ENGINE } from './workspace.common.js';
 // checks the whole definition with the engine's own schema (400 FORM_INCOMPLETE otherwise).
 //
 // - A builder section is a step with one section (more than 10 sections share the 10 steps).
+//   A form with its own steps (a built-in form: it has a review step) keeps them instead: each
+//   section stays in its step, a new section joins the step of the section above it, and a
+//   section's condition is kept (Intake guide A, #74).
 // - A question whose key and type match a field the form already has starts from that field, so
 //   what the builder does not show (an SSN field shown as a short answer, a grid or repeating group
 //   shown as a section break, option codes, limits) is kept.
@@ -68,6 +71,45 @@ function fieldsByKey(definition: unknown): Map<string, Json> {
     }
   }
   return out;
+}
+
+type StoredStep = StoredDefinition['steps'][number];
+
+/** The sections of a stored definition by key, with the index of the step each is in. */
+function sectionsByKey(steps: readonly StoredStep[]): Map<string, { step: number; section: Json }> {
+  const out = new Map<string, { step: number; section: Json }>();
+  steps.forEach((step, i) => {
+    for (const section of step.sections) {
+      if (typeof section['key'] === 'string') out.set(section['key'], { step: i, section });
+    }
+  });
+  return out;
+}
+
+/** A condition the builder can't show or edit (`has`, `oneOf`, a year range): kept on save. */
+const builderCannotEdit = (showIf: unknown) =>
+  typeof showIf === 'object' && showIf !== null && !('equals' in showIf);
+
+/**
+ * The steps a form with its own steps keeps (#74): every builder section in the step it was in,
+ * a new one in the step of the section above it (the first step for the first). A step left with
+ * no sections goes, unless it had none (a review step of its own).
+ */
+function keptSteps(
+  steps: readonly StoredStep[],
+  sections: readonly Section[],
+  parts: readonly Json[][],
+): StoredStep[] {
+  const home = sectionsByKey(steps);
+  const into: Json[][] = steps.map(() => []);
+  let last = 0;
+  sections.forEach((s, i) => {
+    last = home.get(s.key)?.step ?? last;
+    into[last]!.push(...parts[i]!);
+  });
+  return steps
+    .map((step, i) => ({ ...step, sections: into[i]! }))
+    .filter((step, i) => step.sections.length > 0 || steps[i]!.sections.length === 0);
 }
 
 /** An option's code from its label: MARRIED_FILING_JOINTLY. */
@@ -190,6 +232,8 @@ export function toDefinition(
     };
   }
   const existing = fieldsByKey(before);
+  const prevSteps = (prev.steps ?? []) as StoredStep[];
+  const oldSections = sectionsByKey(prevSteps);
   const all = input.sections.flatMap((s) => s.questions);
   const byKey = new Map(all.map((q) => [q.key, q]));
   const codes = new Map<string, Json[]>();
@@ -220,9 +264,15 @@ export function toDefinition(
   const fields = new Map(all.map((q) => [q.key, field(q)]));
   const engineSections = input.sections.map((s) => {
     const parts: Json[] = [];
+    // A section the form had keeps what the builder doesn't show: its condition (#74), and no
+    // title of its own where the builder showed its step's title.
+    const old = oldSections.get(s.key);
+    const { subtitle: _subtitle, fields: _fields, ...kept } = old?.section ?? {};
+    const untitled = old?.section['title'] === '' && s.title === prevSteps[old.step]?.title;
     let current: Json = {
+      ...kept,
       key: s.key,
-      title: s.title,
+      title: untitled ? '' : s.title,
       ...(s.description ? { subtitle: s.description } : {}),
       fields: [] as Json[],
     };
@@ -241,13 +291,22 @@ export function toDefinition(
       }
       const showIf = conditionOf(q, byKey, codes);
       if (showIf) f!['showIf'] = showIf;
-      else delete f!['showIf'];
+      // Not shown in the builder, so not removed there either.
+      else if (!builderCannotEdit(f!['showIf'])) delete f!['showIf'];
       (current['fields'] as Json[]).push(f!);
     }
     // A section break at the very start leaves the section's own part empty.
     return parts.filter((p, i) => i === parts.length - 1 || (p['fields'] as Json[]).length > 0);
   });
 
+  if (prevSteps.some((step) => step.review)) {
+    return {
+      title: input.title,
+      ...(description ? { subtitle: description } : {}),
+      steps: keptSteps(prevSteps, input.sections, engineSections),
+      formSettings: settings,
+    };
+  }
   const per = Math.ceil(engineSections.length / MAX_STEPS) || 1;
   const steps: StoredDefinition['steps'] = [];
   for (let i = 0; i < input.sections.length; i += per) {
