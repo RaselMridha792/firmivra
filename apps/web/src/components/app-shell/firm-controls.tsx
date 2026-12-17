@@ -1,6 +1,8 @@
 'use client';
 
 import { notificationLink } from '@firmivra/types';
+import { dateTime } from '../esign/format';
+import { useFirmTimeZone } from '../../app/firm/(workspace)/intake-forms/_components/expiry';
 import { Drawer, Skeleton } from '@firmivra/ui';
 import {
   Bell,
@@ -327,6 +329,7 @@ export function FirmBell() {
     api.notifications.list({ limit: BELL_LIMIT }),
   );
   const unread = list.data?.unreadCount ?? 0;
+  const zone = useFirmTimeZone();
   const qc = useQueryClient();
   // Dashboard Review 3 (R02, refs N2): opening the list marks nothing read; opening one notice
   // marks only that one, and Mark All Read is the only way to clear them all. The history stays.
@@ -392,6 +395,9 @@ export function FirmBell() {
                     {item.title}
                   </span>
                   <span className="line-clamp-2 text-xs text-muted">{item.body}</span>
+                  <time dateTime={item.createdAt} className="block text-xs text-muted">
+                    {dateTime(item.createdAt, zone)}
+                  </time>
                 </>
               );
               return href ? (

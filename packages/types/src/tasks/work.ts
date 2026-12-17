@@ -411,6 +411,15 @@ export const TaskSummary = z.object({
 });
 export type TaskSummary = z.infer<typeof TaskSummary>;
 
+/**
+ * GET /business/tasks/assignees: the firm's active members, by name, for the task form's
+ * Assigned To and Collaborators. Staff read it too (the team directory, GET /business/team, is
+ * Owner and Admin only), so Staff can save a task (Bookkeeping Review 3, N05 one-off). Whether a
+ * member may take a given client's task is still checked on save (409 NOT_A_MEMBER / assignee).
+ */
+export const TaskAssigneeList = z.object({ items: z.array(MemberRef) });
+export type TaskAssigneeList = z.infer<typeof TaskAssigneeList>;
+
 /** GET /business/tasks/calendar?from&to: the due tasks of a range of at most 62 days. */
 export const TaskCalendarQuery = z
   .strictObject({
@@ -1053,11 +1062,10 @@ export const TaskWorkErrorCode = z.enum([
    * without `shareDocument`: ask, then send it again with `shareDocument: true`.
    */
   'ATTACHMENT_INTERNAL',
-  /**
-   * 409 (R01): the file cannot be shared with the client: it is in a firm folder or in Trash (the
-   * message says which and what to do).
-   */
-  'ATTACHMENT_NOT_SHAREABLE',
+  /** 409 (R01): the file is in Trash in Firm Documents, so it cannot be shared with the client. */
+  'ATTACHMENT_IN_TRASH',
+  /** 409 (R01): the file is in a firm-only folder, so it cannot be shared with the client. */
+  'ATTACHMENT_FIRM_ONLY',
   /**
    * 409: the idempotency key was already used in the firm by another member, on another route,
    * for another task, or for a draft since published. Nothing is saved or shown: make a new key.

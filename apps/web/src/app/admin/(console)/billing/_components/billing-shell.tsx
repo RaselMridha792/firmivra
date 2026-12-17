@@ -142,8 +142,8 @@ export function billingTabOf(pathname: string): BillingTabId {
 /**
  * The Billing tab bar: links to each section's page, the current one underlined in blue.
  * `icons={false}` for the designs that draw the tabs as text only (Estimates). `compact` draws
- * smaller tabs (text-sm, tighter padding, size-4 icons) for a narrower column, so all seven
- * fit beside the Payments details panel at 1440 px.
+ * smaller tabs (text-sm, tighter padding) for a narrower column, so all nine fit beside the
+ * Payments details panel at 1440 px: their size-4 icons show only from 1920 px, where they fit.
  */
 export function BillingTabs({
   active,
@@ -170,7 +170,11 @@ export function BillingTabs({
                 className={`inline-flex min-h-12 items-center border-b-2 font-medium whitespace-nowrap ${size} ${on ? 'border-action text-action' : 'border-transparent text-muted hover:text-heading'}`}
               >
                 {icons ? (
-                  <Glyph aria-hidden weight="fill" className={compact ? 'size-4' : 'size-5'} />
+                  <Glyph
+                    aria-hidden
+                    weight="fill"
+                    className={compact ? 'hidden size-4 min-[120rem]:block' : 'size-5'}
+                  />
                 ) : null}
                 {label}
               </Link>

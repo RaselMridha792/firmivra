@@ -65,6 +65,13 @@ const field = (
 });
 
 const CLIENT_TYPE = field('clientType', 'Client type', 'STATUS', ['INDIVIDUAL', 'BUSINESS']);
+/**
+ * Automations Review 3 R01: the tags one change added or removed, by id. They come from that
+ * change's own audit row, so "Tag X added" runs once, not again on every later tag change while
+ * the client still has X.
+ */
+export const TAGS_ADDED_FIELD = field('tagsAdded', 'Tags added', 'LIST');
+export const TAGS_REMOVED_FIELD = field('tagsRemoved', 'Tags removed', 'LIST');
 const CLIENT_STATUS = field('status', 'Client status', 'STATUS', [
   'NEW',
   'PENDING_DOCUMENTS',
@@ -222,6 +229,35 @@ const change = (
   conditionFields,
 });
 const PRIORITY = (key = 'priority') => field(key, 'Priority', 'STATUS', ['LOW', 'MEDIUM', 'HIGH']);
+/** Automations Review 3 R14: what an appointment change can test (as Appointment coming up). */
+const APPOINTMENT_CHANGE_FIELDS = () => [
+  CLIENT_TYPE,
+  field('locationKind', 'Where', 'STATUS', ['IN_PERSON', 'PHONE', 'VIDEO']),
+  field('appointmentTypeId', 'Appointment type', 'STATUS'),
+  statuses('confirmation', 'Confirmation', ['PENDING', 'CONFIRMED']),
+  SERVICE_KIND,
+];
+/** Automations Review 3 R15: what an invoice change can test; the balance is what is still owed. */
+const INVOICE_CHANGE_FIELDS = () => [
+  CLIENT_TYPE,
+  field('totalCents', 'Invoice total', 'MONEY'),
+  field('balanceCents', 'Balance due', 'MONEY'),
+  DUE_ON,
+];
+/** Automations Review 3 R18: what a task change can test (as Task overdue). */
+const TASK_CHANGE_FIELDS = () => [
+  CLIENT_TYPE,
+  PRIORITY(),
+  statuses('taskProgress', 'Task progress', [
+    'NOT_STARTED',
+    'PENDING',
+    'IN_PROGRESS',
+    'WAITING',
+    'BLOCKED',
+  ]),
+  field('taskAssignedUserId', 'Task assignee', 'STATUS'),
+  DUE_ON,
+];
 
 type EventDef = Omit<AutomationEvent, 'confirmation' | 'anchor' | 'hasClient'> &
   Partial<Pick<AutomationEvent, 'confirmation' | 'hasClient'>>;
@@ -260,6 +296,8 @@ const ANCHORS: Record<string, string> = {
   'intake.due': 'the due date',
   'document.request_due': 'the due date',
   'tax_return.due': 'the filing due date',
+  // Automations Review 3 R03: "Runs as soon as the chosen day comes."
+  'client.on_date': 'the chosen day comes',
 };
 
 const EVENT_DEFS: EventDef[] = [
@@ -307,8 +345,18 @@ const EVENT_DEFS: EventDef[] = [
     'Tags added or removed',
     'When a client’s tags change',
     'client',
-    [CLIENT_TYPE, CLIENT_STATUS],
+    [TAGS_ADDED_FIELD, TAGS_REMOVED_FIELD, CLIENT_TYPE, CLIENT_STATUS],
   ),
+  // Automations Review 3 R03: a date the rule names, once for each client that matches.
+  {
+    code: 'client.on_date',
+    module: 'CLIENTS',
+    label: 'On a date you choose',
+    example: 'On a date you set, once for each client that matches the conditions',
+    recordKind: 'client',
+    timings: ['IMMEDIATE'],
+    conditionFields: [CLIENT_TYPE, CLIENT_STATUS],
+  },
   change(
     'client.profile_changed',
     'CLIENTS',
@@ -325,6 +373,15 @@ const EVENT_DEFS: EventDef[] = [
     'CLIENTS',
     'Client reactivated',
     'When an archived client is restored',
+    'client',
+    [CLIENT_TYPE, CLIENT_STATUS],
+  ),
+  // Automations Review 3 R16 (onboarding), with Intake form submitted and Agreement signed.
+  change(
+    'client.portal_approved',
+    'CLIENTS',
+    'Portal account approved',
+    'When a client’s portal sign-up is approved, by your team or by your sign-up policy',
     'client',
     [CLIENT_TYPE, CLIENT_STATUS],
   ),
@@ -430,6 +487,15 @@ const EVENT_DEFS: EventDef[] = [
     'intake',
     [CLIENT_TYPE, INTAKE_STATUS, SERVICE_KIND],
   ),
+  // Automations Review 3 R16 (onboarding).
+  change(
+    'intake.agreement_signed',
+    'INTAKE_FORMS',
+    'Agreement signed',
+    'When the agreement on an intake form is signed',
+    'intake',
+    [CLIENT_TYPE, INTAKE_STATUS, SERVICE_KIND],
+  ),
   {
     code: 'intake.due',
     module: 'INTAKE_FORMS',
@@ -486,6 +552,15 @@ const EVENT_DEFS: EventDef[] = [
     'DOCUMENTS',
     'Document request completed',
     'When every document of a request is in and the request is marked complete',
+    'document_request',
+    [CLIENT_TYPE, SERVICE_KIND],
+  ),
+  // Automations Review 3 R17: once per request, when its last required item arrives.
+  change(
+    'document.all_received',
+    'DOCUMENTS',
+    'All requested documents received',
+    'When the last required document of a request arrives (once per request, not per upload)',
     'document_request',
     [CLIENT_TYPE, SERVICE_KIND],
   ),
@@ -958,6 +1033,81 @@ const EVENT_DEFS: EventDef[] = [
     'communication',
     [CHANNEL],
   ),
+  // Automations Review 3 R14: Appointments' own changes (audit-events.ts).
+  change(
+    'appointment.booked',
+    'APPOINTMENTS',
+    'Appointment booked',
+    'When an appointment is booked, by the firm or by the client',
+    'appointment',
+    APPOINTMENT_CHANGE_FIELDS(),
+  ),
+  change(
+    'appointment.rescheduled',
+    'APPOINTMENTS',
+    'Appointment rescheduled',
+    'When an appointment moves to another time',
+    'appointment',
+    APPOINTMENT_CHANGE_FIELDS(),
+  ),
+  change(
+    'appointment.canceled',
+    'APPOINTMENTS',
+    'Appointment canceled',
+    'When an appointment is canceled, by the firm or by the client',
+    'appointment',
+    APPOINTMENT_CHANGE_FIELDS(),
+  ),
+  change(
+    'appointment.no_show',
+    'APPOINTMENTS',
+    'Appointment no-show',
+    'When an appointment is marked as a no-show',
+    'appointment',
+    APPOINTMENT_CHANGE_FIELDS(),
+  ),
+  // Automations Review 3 R15: Invoices' own changes.
+  change(
+    'invoice.partially_paid',
+    'INVOICES_PAYMENTS',
+    'Invoice partially paid',
+    'When a payment is recorded and part of the invoice is still owed',
+    'invoice',
+    [...INVOICE_CHANGE_FIELDS(), field('paymentCents', 'Payment amount', 'MONEY')],
+  ),
+  change(
+    'invoice.paid_in_full',
+    'INVOICES_PAYMENTS',
+    'Invoice paid in full',
+    'When an invoice is fully paid, online or offline',
+    'invoice',
+    INVOICE_CHANGE_FIELDS(),
+  ),
+  change(
+    'invoice.canceled',
+    'INVOICES_PAYMENTS',
+    'Invoice canceled',
+    'When an invoice is canceled',
+    'invoice',
+    INVOICE_CHANGE_FIELDS(),
+  ),
+  // Automations Review 3 R18: Tasks' own changes (a bulk change writes one row per task).
+  change(
+    'task.assigned',
+    'TASKS',
+    'Task assigned or reassigned',
+    'When a task is given an assignee, or a different one',
+    'task',
+    TASK_CHANGE_FIELDS(),
+  ),
+  change(
+    'task.completed',
+    'TASKS',
+    'Task completed',
+    'When a task is marked complete',
+    'task',
+    TASK_CHANGE_FIELDS(),
+  ),
   {
     code: 'invoice.overdue',
     module: 'INVOICES_PAYMENTS',
@@ -1071,6 +1221,18 @@ const confirmed = (
   confirmation: { integrationAvailable: false },
 });
 export const CONFIRMABLE_EVENTS: EventDef[] = [
+  // Automations Review 3 R03: a firm's own event, confirmed by hand for one client. Its name is
+  // the confirmation's reference, so a rule picks its event by name ("Event name is ...").
+  {
+    ...confirmed(
+      'client.custom_event',
+      'CLIENTS',
+      'Custom event confirmed',
+      'When someone confirms an event of your own for a client, for example "Signed in person"',
+      'client',
+    ),
+    conditionFields: [field('eventName', 'Event name', 'TEXT'), CLIENT_TYPE, CLIENT_STATUS],
+  },
   confirmed(
     'tax_return.accepted',
     'TAX_RETURNS',

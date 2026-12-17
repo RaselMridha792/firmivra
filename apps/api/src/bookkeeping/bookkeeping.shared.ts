@@ -34,6 +34,12 @@ export const errors = {
   clientState: (message: string) => conflict('CLIENT_STATE', message),
   notConnected: () =>
     conflict('NOT_CONNECTED', 'Connect accounting software for this client first'),
+  /** Bookkeeping Review 3 (I01): the provider itself is not set up in Firmivra yet. */
+  providerNotReady: (name: string) =>
+    conflict(
+      'PROVIDER_SETUP_PENDING',
+      `${name} is not set up in Firmivra yet, so this client's connection cannot sync. Integrations shows who acts next.`,
+    ),
   connectionExists: () =>
     conflict('CONNECTION_EXISTS', 'This client already has a connection to this provider'),
   companyConnected: () =>

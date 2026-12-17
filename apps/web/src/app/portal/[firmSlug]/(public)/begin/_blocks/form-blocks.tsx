@@ -63,7 +63,7 @@ export function SectionPanel({
     <Card
       data-intake-panel
       aria-labelledby={titleId}
-      className={`min-w-0 border-folder-border! p-3! shadow-none! ${aside ? 'grid items-start gap-x-3 lg:grid-cols-2' : ''} ${bar ? 'bg-accent-soft! sm:flex sm:items-center sm:gap-4' : ''} ${tint ? 'bg-accent-soft!' : ''} ${plain ? 'border-0! bg-transparent! px-0!' : ''} ${tone === 'danger' ? 'border-danger! bg-danger-soft!' : tone === 'warm' ? 'border-accent! bg-accent-soft!' : ''} ${className}`}
+      className={`min-w-0 border-folder-border! p-3! ${plain ? 'shadow-none!' : 'shadow-md! transition-shadow focus-within:shadow-lg! sm:p-4!'} ${aside ? 'grid items-start gap-x-3 lg:grid-cols-2' : ''} ${bar ? 'bg-accent-soft! sm:flex sm:items-center sm:gap-4' : ''} ${tint ? 'bg-accent-soft!' : ''} ${plain ? 'border-0! bg-transparent! px-0!' : ''} ${tone === 'danger' ? 'border-danger! bg-danger-soft!' : tone === 'warm' ? 'border-accent! bg-accent-soft!' : ''} ${className}`}
     >
       <header
         className={`flex items-center gap-3 ${size === 'none' ? 'sr-only' : bar ? 'mb-2 sm:mb-0 sm:w-5/12' : 'mb-2'}`}
@@ -79,7 +79,7 @@ export function SectionPanel({
         {number !== undefined && !badge && !numberInTitle && !plain && (
           <span
             aria-hidden="true"
-            className="grid size-11 shrink-0 place-items-center rounded-full bg-navigation font-display text-3xl leading-none text-accent"
+            className="grid size-11 shrink-0 place-items-center rounded-full bg-navigation font-display text-3xl leading-none text-accent lining-nums"
           >
             {number}
           </span>
@@ -332,38 +332,64 @@ export function IntakeStepper({
   /** In a white box, the steps not reached in grey (Tax Planning's mockups). */
   boxed?: boolean | undefined;
 }) {
+  const tipId = useId();
   return (
     <ol
       aria-label="Intake progress"
-      className={`mb-3 flex ${boxed ? 'rounded-card border border-folder-border bg-surface px-2 py-3 shadow-sm' : ''}`}
+      className={`mt-4 mb-6 flex ${boxed ? 'rounded-card border border-folder-border bg-surface px-2 py-3 shadow-sm' : ''}`}
     >
-      {steps.map(({ id, label, skipped, hint }, index) => (
-        <li
-          key={id}
-          aria-current={current === id ? 'step' : undefined}
-          className="relative flex min-w-0 flex-1 flex-col items-center gap-1 text-center text-sm font-semibold text-firm-primary"
-        >
-          {index < steps.length - 1 && (
-            <span aria-hidden="true" className="absolute top-4 left-1/2 h-px w-full bg-action" />
-          )}
-          <Button
-            variant="ghost"
-            disabled={id > current || skipped}
-            onClick={() => onEdit(id)}
-            aria-label={skipped ? `${label} (not needed)` : `Go to ${label}`}
-            className={`relative min-h-8 w-8 rounded-full! p-0! text-sm! font-bold! ${current === id ? 'bg-action! text-on-action!' : boxed ? 'bg-muted! text-on-action!' : 'bg-folder-surface! text-firm-primary!'} ${skipped ? 'opacity-50' : ''}`}
+      {steps.map(({ id, label, skipped, hint }, index) => {
+        // A step's description is a tip on its title (on hover, and while its number has focus),
+        // not a block of text under it: with many steps it ran 6 to 10 lines (PM's call, Dec 16).
+        const tip = hint && !skipped ? `${tipId}-${String(id)}` : undefined;
+        const canOpen = id <= current && !skipped;
+        // A tip opens toward the middle of the bar, so it never runs off the page.
+        const side = index < steps.length / 2 ? 'left-0' : 'right-0';
+        return (
+          <li
+            key={id}
+            aria-current={current === id ? 'step' : undefined}
+            className="group/step relative flex min-w-0 flex-1 flex-col items-center gap-1 text-center text-xs font-semibold text-firm-primary"
           >
-            <span aria-hidden="true">{index + 1}</span>
-          </Button>
-          <span className={`px-1 ${skipped ? 'font-normal text-muted line-through' : ''}`}>
-            {label}
-          </span>
-          {hint && !skipped && (
-            <span className="hidden px-1 text-sm font-normal sm:block">{hint}</span>
-          )}
-          {skipped && <span className="text-sm text-muted">Not needed</span>}
-        </li>
-      ))}
+            {index < steps.length - 1 && (
+              <span
+                aria-hidden="true"
+                className="absolute top-4.5 left-1/2 h-px w-full bg-action"
+              />
+            )}
+            <Button
+              variant="ghost"
+              disabled={!canOpen}
+              onClick={() => onEdit(id)}
+              aria-label={skipped ? `${label} (not needed)` : `Go to ${label}`}
+              aria-describedby={tip}
+              className={`relative min-h-9 w-9 rounded-full! p-0! text-lg! font-bold! ${current === id ? 'bg-action! text-on-action!' : boxed ? 'bg-muted! text-on-action!' : 'bg-folder-surface! text-firm-primary!'} ${skipped ? 'opacity-50' : ''}`}
+            >
+              <span aria-hidden="true">{index + 1}</span>
+            </Button>
+            <span className="group/title relative max-w-full px-1">
+              {/* The number is the keyboard's way to the step; the title is the mouse's. */}
+              <span
+                data-testid="step-title"
+                onClick={canOpen ? () => onEdit(id) : undefined}
+                className={`${canOpen ? 'cursor-pointer transition-colors group-hover/title:text-action' : 'cursor-default'} ${skipped ? 'font-normal text-muted line-through' : ''}`}
+              >
+                {label}
+              </span>
+              {tip && (
+                <span
+                  id={tip}
+                  role="tooltip"
+                  className={`pointer-events-none absolute top-full z-30 mt-1 hidden w-56 max-w-[calc(100vw-2rem)] rounded-xl border border-divider bg-surface p-3 text-left text-sm font-normal text-text shadow-lg group-hover/title:block group-focus-within/step:block ${side}`}
+                >
+                  {hint}
+                </span>
+              )}
+            </span>
+            {skipped && <span className="text-xs text-muted">Not needed</span>}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -382,7 +408,7 @@ export function ReviewCard({
   className?: string;
 }) {
   return (
-    <Card className={`min-w-0 border-folder-border! p-3! shadow-none! ${className}`}>
+    <Card className={`min-w-0 border-folder-border! p-3! shadow-md! ${className}`}>
       <header className="mb-2 flex items-center gap-3">
         {icon && <span className="shrink-0 text-accent">{icon}</span>}
         <h3 className="min-w-0 flex-1 font-display text-lg font-bold text-heading">{title}</h3>

@@ -419,6 +419,36 @@ function morePortalDocuments(f: Readonly<Fixtures>): FirmDocument[] {
   }));
 }
 
+/**
+ * Bookkeeping Review 3 (Flow-N13): Davis Consulting's three open requests on its bookkeeping
+ * engagement (the bookkeeping mock's ids; its workspace says "3 requested"), one of them sent
+ * back, so the workspace lists what is outstanding and the Documents tab counts them.
+ */
+function bookkeepingRequestFixtures(f: Readonly<Fixtures>): FirmDocumentRequest[] {
+  const service = { id: '0199c0f0-b400-7000-8000-000000000003', title: 'Bookkeeping' };
+  const rows: [number, string, string, FirmDocumentRequest['status']][] = [
+    [92, 'Fake December bank statement', '2026-12-20', 'REQUESTED'],
+    [93, 'Fake December credit card statement', '2026-12-22', 'REQUESTED'],
+    [94, 'Fake November loan statement', '2026-12-10', 'REJECTED'],
+  ];
+  return rows.map(([n, title, dueOn, status]) => ({
+    ...structuredClone(f.requests[0]!),
+    id: requestId(n),
+    clientId: '0199c0f0-b050-7000-8000-000000000003',
+    service,
+    category: null,
+    title,
+    taxYear: null,
+    taxReturn: null,
+    instructions: null,
+    dueOn,
+    status,
+    statusNote: status === 'REJECTED' ? 'Fake note: the file was the wrong month.' : null,
+    documents: [],
+    createdAt: at(10),
+  }));
+}
+
 /** In-memory state shared by one mock client: documents, requests and pending uploads. */
 function store() {
   const f = documentFixtures();
@@ -429,7 +459,11 @@ function store() {
     bookkeepingDocumentFixture(f),
     ...morePortalDocuments(f),
   ];
-  let requests = [...structuredClone(f.requests), payroll.request];
+  let requests = [
+    ...structuredClone(f.requests),
+    payroll.request,
+    ...bookkeepingRequestFixtures(f),
+  ];
   const categories = structuredClone(f.categories);
   const pending = new Map<string, { clientId: string; body: Record<string, unknown> }>();
   /** When each new upload's scan finishes (a few seconds after it was stored). */

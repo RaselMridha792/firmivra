@@ -26,6 +26,7 @@ import {
   Toggle,
 } from '@firmivra/ui';
 import { Plus } from '@phosphor-icons/react';
+import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
@@ -82,7 +83,47 @@ const summaryOf = (r: ComplianceApplicabilityRule) =>
     .join(' · ');
 
 /** The "Applicability Rules" tab: who gets or is suggested each deadline, and the open suggestions. */
+/**
+ * Audit Log Review 3, AL-R02: `?rule=<id>` (the audit log's link to an applicability rule) shows
+ * that rule first. The API answers only for the firm's own rule; a rule that is gone says so.
+ */
+function LinkedRule({ id }: { id: string }) {
+  const rule = useApiQuery([...COMPLIANCE_KEY, 'rule', id], () => api.compliance.getRule(id));
+  return (
+    <section className={frame} aria-label="Rule from the audit log" data-testid="linked-rule">
+      <p className="text-xs font-semibold tracking-wide text-muted uppercase">
+        Opened from the audit log
+      </p>
+      {rule.isPending ? (
+        <p className="mt-2 text-sm text-muted">Loading the rule…</p>
+      ) : rule.data ? (
+        <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <div className="min-w-0">
+            <dt className="text-muted">Rule</dt>
+            <dd className="font-medium text-heading wrap-anywhere">{rule.data.name}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-muted">Deadline</dt>
+            <dd className="wrap-anywhere">{rule.data.target.name}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-muted">Applies to</dt>
+            <dd className="wrap-anywhere">{summaryOf(rule.data)}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-muted">State</dt>
+            <dd>{rule.data.active ? 'On' : 'Off'}</dd>
+          </div>
+        </dl>
+      ) : (
+        <p className="mt-2 text-sm text-muted">This rule is no longer available.</p>
+      )}
+    </section>
+  );
+}
+
 export function RulesTab() {
+  const linked = useSearchParams().get('rule');
   const [page, setPage] = useState(1);
   const rules = useApiQuery([...COMPLIANCE_KEY, 'rules', page], () =>
     api.compliance.rules({ page, pageSize: 10 }),
@@ -159,6 +200,7 @@ export function RulesTab() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="rules-tab">
+      {linked && /^[0-9a-f-]{36}$/i.test(linked) ? <LinkedRule id={linked} /> : null}
       {message ? (
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
       ) : null}

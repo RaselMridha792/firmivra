@@ -60,10 +60,6 @@ test('?create=1 opens the recurring drawer and saves a new schedule', async ({ p
 });
 
 test('Payments shows totals, filters the list and records a payment', async ({ page }) => {
-  test.fixme(
-    true,
-    'CI quarantine Dec 16: product bug: a 9th Billing tab (Payment Issues, #1824) makes the tab strip scroll at 1440 and hides Settings. Owner fixes it (team issue).',
-  );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(admin('/billing/payments'));
   await expect(page.getByTestId('page-title')).toHaveText('Payments');
@@ -87,7 +83,7 @@ test('Payments shows totals, filters the list and records a payment', async ({ p
   ]);
   expect((side?.x ?? 0) > (table?.x ?? 0) + (table?.width ?? 0) - 1).toBe(true);
   expect(await noSidewaysScroll(page)).toBe(true);
-  // All eight Billing tabs fit beside the panel; Settings never hides behind a sideways scroll.
+  // All nine Billing tabs fit beside the panel; Settings never hides behind a sideways scroll.
   await expect(tabs.getByRole('link', { name: 'Settings' })).toBeVisible();
   expect(await tabs.locator('ul').evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(
     true,

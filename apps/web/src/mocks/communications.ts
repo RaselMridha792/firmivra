@@ -48,7 +48,7 @@ import {
   UpdateSegmentRequest,
   UseTemplateRequest,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockNoEdit, mockNoView } from '../lib/mock';
 import { mockMe } from './appointments';
 
 /** Communications Review 3 R09: a bounce's kind, as the API labels it. */
@@ -1105,6 +1105,9 @@ export function createCommunicationsMock({
   return {
     overview: () =>
       run(() => {
+        // Communications follow-up B01, as the API: a role without Communications is refused.
+        if (mockNoView().has('COMMUNICATIONS'))
+          throw fail(403, 'FORBIDDEN', 'This action is not permitted');
         const live = recs.filter((r) => !r.d.archived);
         const sent = live.filter((r) => r.d.status === 'SENT');
         const rows = sent.flatMap((r) => r.recipients);
@@ -1806,7 +1809,10 @@ export function createCommunicationsMock({
             }))
             .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
           canExport: role !== 'STAFF',
-          canResendFailed: role !== 'STAFF' && failed.some(retryable),
+          // B01: a view-only member (the API's `write`) is offered no write action.
+          canWrite: !mockNoEdit().has('COMMUNICATIONS'),
+          canResendFailed:
+            role !== 'STAFF' && !mockNoEdit().has('COMMUNICATIONS') && failed.some(retryable),
           resendableCount: role !== 'STAFF' ? failed.filter(retryable).length : 0,
           hardBouncedCount: failed.filter((x) => x.status === 'BOUNCED' && !retryable(x)).length,
           note: r.d.channel === 'EMAIL' ? heldNote() : null,

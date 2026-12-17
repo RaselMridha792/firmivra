@@ -35,7 +35,25 @@ const EMPTY_MODULES = emptySetting
  *   NEXT_PUBLIC_API_MOCK_EMPTY=staff,scheduling   (or `all`). Only mocks that offer `empty` read it.
  */
 export const mockedEmpty = (module: string): boolean =>
-  EMPTY_MODULES.includes('all') || EMPTY_MODULES.includes(module);
+  EMPTY_MODULES.includes('all') || EMPTY_MODULES.includes(module) || tabEmpty().includes(module);
+
+/**
+ * sessionStorage key a mock spec sets (with `page.addInitScript`, before the page loads) to start
+ * these modules' mocks empty in that tab ("communications"), as NEXT_PUBLIC_API_MOCK_EMPTY does for
+ * a whole server. Read when the mock is made, in the browser only.
+ */
+export const MOCK_EMPTY_KEY = 'fv-mock-empty';
+function tabEmpty(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    return (window.sessionStorage.getItem(MOCK_EMPTY_KEY) ?? '')
+      .split(',')
+      .map((m) => m.trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
 
 type MockRole = 'OWNER' | 'ADMIN' | 'STAFF';
 const ROLES: readonly MockRole[] = ['OWNER', 'ADMIN', 'STAFF'];
@@ -105,6 +123,13 @@ export const mockDelay = (ms = 250) => new Promise<void>((resolve) => setTimeout
 export const MOCK_FAIL_KEY = 'fv-mock-fail';
 
 /**
+ * sessionStorage key a mock spec sets (to '', with `page.addInitScript`) to see the calls made
+ * through `failable`: each adds its "module.method", comma-separated, so a spec can check that a
+ * screen never made one (Audit Log Review 3: a reload of a client filter opens no client).
+ */
+export const MOCK_CALLS_KEY = 'fv-mock-calls';
+
+/**
  * Mock mode, for fault-injection specs (Dashboard Review 2 V6): the module's mock client, whose
  * calls named in sessionStorage `fv-mock-fail` ("dashboard.summary,messages.inbox") answer 500
  * like a failing API, so a spec can show each widget's error state and Try again. A name ending
@@ -127,6 +152,11 @@ export function failable<T extends object>(module: string, client: T): T {
         let failing: string[] = [];
         try {
           failing = (window.sessionStorage.getItem(MOCK_FAIL_KEY) ?? '').split(',');
+          const calls = window.sessionStorage.getItem(MOCK_CALLS_KEY);
+          if (calls !== null) {
+            const call = `${module}.${prop}`;
+            window.sessionStorage.setItem(MOCK_CALLS_KEY, calls ? `${calls},${call}` : call);
+          }
         } catch {
           // No storage (server render, a private window): nothing fails.
         }

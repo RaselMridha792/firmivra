@@ -82,7 +82,17 @@ export const taskErrors = {
       'ATTACHMENT_INTERNAL',
       'This file is staff only in Firm Documents. Share it with the client to show it on the task.',
     ),
-  attachmentNotShareable: (message: string) => code('ATTACHMENT_NOT_SHAREABLE', message),
+  // Tasks Review 3 R01 (lead follow-up): why a file cannot be shared, each with its own code.
+  attachmentInTrash: () =>
+    code(
+      'ATTACHMENT_IN_TRASH',
+      'This file is in Trash. Restore it in Firm Documents before showing it to the client.',
+    ),
+  attachmentFirmOnly: () =>
+    code(
+      'ATTACHMENT_FIRM_ONLY',
+      'This file is in a firm-only folder. Move it out of that folder in Firm Documents before showing it to the client.',
+    ),
   seriesNotActive: () => code('SERIES_NOT_ACTIVE', 'This recurring task is not active'),
   occurrenceClosed: () => code('OCCURRENCE_CLOSED', 'This occurrence is already made or skipped'),
   keyReused: () =>

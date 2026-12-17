@@ -25,6 +25,7 @@ import {
   Settings,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { PanelRun } from './panel-run';
 import { SectionPanel } from './form-blocks';
 import { type Fill, InfoNote, ScalarInput, splitBracket } from './intake-fields';
 import { shownLinks } from './intake-links';
@@ -337,31 +338,50 @@ export function StepSections({ step, shown, look = NO_LOOK, ...stepProps }: Step
     numbers.set(p.key, last);
   }
   const drawn = new Set<number>();
+  // Cards two to a row go in runs between full-width ones, so each keeps its own height.
+  const blocks: ReactNode[] = [];
+  let run: ReactNode[] = [];
+  const endRun = () => {
+    if (run.length > 0)
+      blocks.push(<PanelRun key={`run-${String(blocks.length)}`}>{run}</PanelRun>);
+    run = [];
+  };
+  panels.forEach((p, i) => {
+    const block = blockOf(p, i);
+    if (block === null) return;
+    if (stackOf.has(p.key) || span[i] === true) {
+      endRun();
+      blocks.push(block);
+    } else run.push(block);
+  });
+  endRun();
   return (
     <div data-intake-panels className="grid gap-3 lg:grid-cols-2">
-      {panels.map((p, i) => {
-        const stack = stackOf.get(p.key);
-        if (stack === undefined) return renderPanel(p, span[i] === true);
-        if (drawn.has(stack)) return null;
-        drawn.add(stack);
-        const { columns, stretch } = look.stacks![stack]!;
-        return (
-          <div
-            key={`stack-${p.key}`}
-            className={`grid gap-3 lg:col-span-2 ${STACK_COLUMNS[columns.length] ?? ''} ${stretch ? '' : 'items-start'}`}
-          >
-            {columns.map((keys) => (
-              <div key={keys.join('|')} className="grid min-w-0 gap-3">
-                {keys
-                  .flatMap((k) => panels.find((x) => x.key === k) ?? [])
-                  .map((x) => renderPanel(x, false, columns.length > 2))}
-              </div>
-            ))}
-          </div>
-        );
-      })}
+      {blocks}
     </div>
   );
+
+  function blockOf(p: (typeof panels)[number], i: number): ReactNode {
+    const stack = stackOf.get(p.key);
+    if (stack === undefined) return renderPanel(p, span[i] === true);
+    if (drawn.has(stack)) return null;
+    drawn.add(stack);
+    const { columns, stretch } = look.stacks![stack]!;
+    return (
+      <div
+        key={`stack-${p.key}`}
+        className={`grid gap-3 lg:col-span-2 ${STACK_COLUMNS[columns.length] ?? ''} ${stretch ? '' : 'items-start'}`}
+      >
+        {columns.map((keys) => (
+          <div key={keys.join('|')} className="grid min-w-0 gap-3">
+            {keys
+              .flatMap((k) => panels.find((x) => x.key === k) ?? [])
+              .map((x) => renderPanel(x, false, columns.length > 2))}
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   function renderPanel(p: (typeof panels)[number], full = false, compact = false) {
     const first = p.parts[0]!;

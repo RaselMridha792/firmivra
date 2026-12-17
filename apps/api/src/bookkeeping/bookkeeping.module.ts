@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { IntegrationsModule } from '../integrations/integrations.module.js';
 import { NotificationsModule } from '../notifications/notifications.controller.js';
 import { BookkeepingClientsService } from './bookkeeping-clients.service.js';
 import { BookkeepingConnectionsService } from './bookkeeping-connections.service.js';
@@ -15,8 +16,8 @@ import { MyBookkeepingTermsService } from './my-bookkeeping-terms.service.js';
 
 /** The firm's bookkeeping work (contract in packages/types/src/bookkeeping). */
 @Module({
-  // BK-CP3 and the sent terms' notice: the Notifier.
-  imports: [NotificationsModule],
+  // BK-CP3 and the sent terms' notice: the Notifier. Review 3 (I01): the providers' setup.
+  imports: [NotificationsModule, IntegrationsModule],
   // Terms first: its fixed paths must never meet an `:id` route of the main controller. The
   // portal's terms (BK-CP3) are under /portal and meet neither.
   controllers: [BookkeepingTermsController, BookkeepingController, MyBookkeepingTermsController],

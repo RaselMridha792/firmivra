@@ -2,6 +2,7 @@ import type { EsignRecipient, EsignRecipientRole, EsignRecipientStatus } from '@
 import { Badge, Card } from '@firmivra/ui';
 import type { ReactNode } from 'react';
 import { shortDate } from '../../../../../../../components/esign/format';
+import { useFirmTimeZone } from '../../../../intake-forms/_components/expiry';
 
 const KIND: Record<EsignRecipient['kind'], string> = {
   SIGNER: 'Signer',
@@ -41,7 +42,7 @@ const STATUS: Record<
 };
 
 /** What the recipient last did, and when. */
-function lastStep(r: EsignRecipient): string | null {
+function lastStep(r: EsignRecipient, zone?: string): string | null {
   const [label, at]: [string, string | null] =
     r.status === 'SIGNED' || r.status === 'APPROVED'
       ? [r.status === 'SIGNED' ? 'Signed' : 'Approved', r.signedAt]
@@ -52,7 +53,7 @@ function lastStep(r: EsignRecipient): string | null {
           : r.status === 'SENT'
             ? ['Sent', r.sentAt]
             : ['Viewed', r.viewedAt];
-  return at ? `${label} ${shortDate(at)}` : null;
+  return at ? `${label} ${shortDate(at, zone)}` : null;
 }
 
 /** Approvers first (they decide before anyone signs), then signing order. */
@@ -72,6 +73,7 @@ export function Recipients({
   needsApproval: boolean;
   actions?: (r: EsignRecipient) => ReactNode;
 }) {
+  const zone = useFirmTimeZone();
   const sorted = [...recipients].sort((a, b) => order(a) - order(b));
   return (
     <Card>
@@ -82,7 +84,7 @@ export function Recipients({
             needsApproval && r.kind === 'APPROVER' && r.status === 'WAITING'
               ? (['Awaiting approval', 'warning'] as const)
               : STATUS[r.status];
-          const step = lastStep(r);
+          const step = lastStep(r, zone);
           return (
             <li key={r.id} data-testid="recipient" className="flex flex-col gap-2 py-3 first:pt-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -103,7 +105,7 @@ export function Recipients({
               {r.reminderCount > 0 && (
                 <span className="text-sm text-muted">
                   Reminded {r.reminderCount} {r.reminderCount === 1 ? 'time' : 'times'}, last{' '}
-                  {shortDate(r.lastRemindedAt)}
+                  {shortDate(r.lastRemindedAt, zone)}
                 </span>
               )}
               {r.declineReason && (

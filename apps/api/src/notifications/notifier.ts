@@ -226,8 +226,9 @@ type Loader = (
 
 /** Each kind of record: its client and its safe values. No file name, amount or text body. */
 const RECORDS: Record<NotificationTargetKind, Loader> = {
-  // FS-R31: a completed signature request is the firm's own record. Only the request's title
-  // is safe to show in the bell; the signed PDF and certificate stay in the client's cabinet.
+  // FS-R31: a completed signature request is the firm's own record. The bell shows its title
+  // and, like every staff notice of a client's record, the client's name (the staff payload's
+  // `client`); the signed PDF and certificate stay in the client's cabinet.
   esign_request: async (tx, businessId, id) => {
     const r = await tx.esignRequest.findFirst({
       where: { id, businessId },

@@ -73,7 +73,12 @@ const solid =
   (Glyph: Icon): NavItem['icon'] =>
   (props) => <Glyph weight="fill" {...props} />;
 
-type MenuItem = Omit<NavItem, 'children'> & { managers?: true; children?: MenuItem[] };
+type MenuItem = Omit<NavItem, 'children'> & {
+  managers?: true;
+  /** Communications follow-up B01: shown only to a member whose grants include viewing it. */
+  module?: PermissionModule;
+  children?: MenuItem[];
+};
 
 const link = (label: string, glyph: Icon, href: string, managers?: true) => ({
   label,
@@ -107,7 +112,10 @@ const items: MenuItem[] = [
   link('Business Advisory & Development', Briefcase, '/business-advisory'),
   link('Invoices & Payments', Receipt, '/invoices'),
   link('Messages', ChatCircleDots, '/messages'),
-  link('Communications', PaperPlaneTilt, '/communications'),
+  {
+    ...link('Communications', PaperPlaneTilt, '/communications'),
+    module: 'COMMUNICATIONS' as const,
+  },
   link('Tasks', CheckSquare, '/tasks'),
   link('Automations', ArrowsClockwise, '/automations'),
   link('Compliance & Deadlines', ShieldCheck, '/compliance'),
@@ -270,6 +278,10 @@ function FirmShell({
 }) {
   // V5: the New menu follows the member's own grants, not the role's default grid.
   const can = useMyGrants();
+  // B01: the same grants hide a module the member may not view, once they have arrived.
+  const grants = useApiQuery(['dashboard', 'permissions'], () => api.dashboard.permissions());
+  const mayView = (m: PermissionModule | undefined) =>
+    !m || !grants.data || (grants.data.grants[m]?.includes('VIEW') ?? false);
   // The portal's public info is the one place every role can read the firm's logo and motto.
   const info = useApiQuery(['firm', firm.id, 'branding'], () => portalAuth(firm.slug).info());
   const unread = useApiQuery(['messages', 'unread-count'], () => api.messages.unreadCount());
@@ -297,7 +309,7 @@ function FirmShell({
       clockFallback={clockFallback}
       sections={[
         items
-          .filter((i) => manager || !i.managers)
+          .filter((i) => (manager || !i.managers) && mayView(i.module))
           .map((i) =>
             i.children ? { ...i, children: i.children.filter((c) => manager || !c.managers) } : i,
           )

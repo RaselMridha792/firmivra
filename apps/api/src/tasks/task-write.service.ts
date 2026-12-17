@@ -180,16 +180,29 @@ const AUDITED_VALUES: Record<string, (t: Audited) => unknown> = {
   assignedUserId: (t) => t.assignedTo?.name ?? null,
   typeId: (t) => t.type?.name ?? null,
   serviceId: (t) => t.service?.name ?? null,
-  engagementId: (t) => t.engagement?.id ?? null,
-  taxPlanId: (t) => t.taxPlan?.id ?? null,
-  deadlineId: (t) => t.deadline?.id ?? null,
-  taxReturnId: (t) => t.taxReturn?.id ?? null,
-  dependsOnTaskId: (t) => t.dependsOn?.id ?? null,
+  // Tasks Review 3 R05 (lead follow-up): a related record reads by its name, not its id.
+  engagementId: (t) => t.engagement?.title ?? null,
+  taxPlanId: (t) => t.taxPlan?.name ?? null,
+  deadlineId: (t) => t.deadline?.name ?? null,
+  taxReturnId: (t) => t.taxReturn?.name ?? null,
+  dependsOnTaskId: (t) => t.dependsOn?.title ?? null,
   additionalAssigneeIds: (t) =>
     t.additionalAssignees
       .map((a) => a.name)
       .sort()
       .join(', ') || null,
+};
+/**
+ * R05 (lead fix): a related record is recorded by its name, but whether it changed is decided by
+ * its id: a series' tasks share a title and deadlines and engagements repeat each year, so a move
+ * to another record of the same name is still a change.
+ */
+const AUDITED_IDS: Record<string, (t: Audited) => unknown> = {
+  engagementId: (t) => t.engagement?.id ?? null,
+  taxPlanId: (t) => t.taxPlan?.id ?? null,
+  deadlineId: (t) => t.deadline?.id ?? null,
+  taxReturnId: (t) => t.taxReturn?.id ?? null,
+  dependsOnTaskId: (t) => t.dependsOn?.id ?? null,
 };
 const AUDITED_TEXT: Record<string, (t: Audited) => unknown> = {
   title: (t) => t.title,
@@ -231,9 +244,8 @@ function changesOf(
     const value = AUDITED_VALUES[field];
     const text = AUDITED_TEXT[field];
     if (value) {
-      const from = value(before);
-      const to = value(after);
-      if (from !== to) out[field] = { from, to };
+      const key = AUDITED_IDS[field] ?? value;
+      if (key(before) !== key(after)) out[field] = { from: value(before), to: value(after) };
     } else if (text) {
       if (text(before) !== text(after)) out[field] = 'changed';
     } else {
@@ -257,7 +269,8 @@ const REFUSALS = new Set([
   'ENGAGEMENT_MISMATCH',
   'VALIDATION_FAILED',
   'ATTACHMENT_NOT_ALLOWED',
-  'ATTACHMENT_NOT_SHAREABLE',
+  'ATTACHMENT_IN_TRASH',
+  'ATTACHMENT_FIRM_ONLY',
 ]);
 
 function refusalOf(error: unknown): { code: string; message: string } | null {
@@ -1338,16 +1351,8 @@ export class TaskWriteService {
       let shared: { scanStatus: string } | null = null;
       if (body.clientVisible && doc.direction === 'INTERNAL') {
         if (!body.shareDocument) throw taskErrors.attachmentInternal();
-        if (doc.trashedAt) {
-          throw taskErrors.attachmentNotShareable(
-            'This file is in Trash. Restore it in Firm Documents before showing it to the client.',
-          );
-        }
-        if (doc.folder?.scope === 'FIRM') {
-          throw taskErrors.attachmentNotShareable(
-            'This file is in a firm folder. Move it out of the firm folder in Firm Documents before showing it to the client.',
-          );
-        }
+        if (doc.trashedAt) throw taskErrors.attachmentInTrash();
+        if (doc.folder?.scope === 'FIRM') throw taskErrors.attachmentFirmOnly();
         await tx.document.update({
           where: { id: doc.id },
           data: { direction: 'FIRM_TO_CLIENT' },

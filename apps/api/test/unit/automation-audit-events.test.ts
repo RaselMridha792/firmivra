@@ -34,12 +34,19 @@ const audit = (
 function txOf(rows: Row[]) {
   return {
     auditLog: {
-      findMany: ({ where }: { where: { action: { in: string[] }; entityType: string } }) =>
-        Promise.resolve(
-          rows
-            .filter((r) => where.action.in.includes(r.action) && r.entityType === where.entityType)
-            .map((r) => ({ ...r, createdAt: at })),
-        ),
+      // As the database answers: the loader asks for the newest first (Automations Review 3 R01).
+      findMany: ({
+        where,
+        orderBy,
+      }: {
+        where: { action: { in: string[] }; entityType: string };
+        orderBy?: { createdAt?: 'asc' | 'desc' }[];
+      }) => {
+        const found = rows
+          .filter((r) => where.action.in.includes(r.action) && r.entityType === where.entityType)
+          .map((r) => ({ ...r, createdAt: at }));
+        return Promise.resolve(orderBy?.[0]?.createdAt === 'desc' ? found.reverse() : found);
+      },
     },
     client: {
       findMany: () =>

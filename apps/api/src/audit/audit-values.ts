@@ -2,7 +2,8 @@
  * Audit Log Review 2, M03 and R03 (the lead's DECISIONS.md, "Audit Log" 2): what an audit row may
  * hold of a value, in one place for every module.
  * - A secret (a password, a one-time or reset code, a token, an API or private key, a card,
- *   bank account or routing number) is never written: its value becomes "[redacted]".
+ *   bank account or routing number, a private signing, download or reset link, or any link whose
+ *   query carries a token or signature) is never written: its value becomes "[redacted]".
  * - A tax id (SSN, EIN, ITIN, TIN, tax id) keeps its last 4 only: "•••6789".
  * - In a before/after change, free text (notes, messages, descriptions, bodies) is "changed",
  *   never its text.
@@ -70,6 +71,35 @@ const KEY_KINDS = new Set([
 ]);
 /** Words before "number" that make it a secret. */
 const NUMBER_KINDS = new Set(['card', 'account', 'routing', 'iban', 'pan']);
+/**
+ * Audit Log Review 3, AL-R11: words before "link" or "url" that make it a private link (a signing,
+ * download or reset link carries its own access): never written.
+ */
+const LINK_KINDS = new Set([
+  'sign',
+  'signing',
+  'signer',
+  'download',
+  'upload',
+  'presigned',
+  'magic',
+  'reset',
+  'invite',
+  'invitation',
+  'verification',
+  'access',
+  'share',
+  'shared',
+  'secure',
+  'private',
+  'copy',
+]);
+/**
+ * AL-R11: a link that is its own key, whatever field holds it: a query with a token, a code, a
+ * signature or an AWS pre-signed credential.
+ */
+const PRIVATE_URL =
+  /^[a-z][a-z0-9+.-]*:\/\/\S*[?&](token|access_token|code|sig|signature|key|x-amz-signature|x-amz-credential|x-amz-security-token)=/i;
 
 /** A key whose value is a secret, never written. */
 export function isSecretKey(key: string): boolean {
@@ -81,6 +111,7 @@ export function isSecretKey(key: string): boolean {
   if (last === 'code' || last === 'codes') return before.some((x) => CODE_KINDS.has(x));
   if (last === 'key' || last === 'keys') return before.some((x) => KEY_KINDS.has(x));
   if (last === 'number' || last === 'numbers') return before.some((x) => NUMBER_KINDS.has(x));
+  if (['link', 'links', 'url', 'urls'].includes(last)) return before.some((x) => LINK_KINDS.has(x));
   return false;
 }
 
@@ -146,6 +177,7 @@ function guardValue(key: string, value: unknown): unknown {
 
 function walk(value: unknown, key: string | null): unknown {
   if (key !== null && isGuardedKey(key)) return guardValue(key, value);
+  if (typeof value === 'string' && PRIVATE_URL.test(value)) return REDACTED;
   if (Array.isArray(value)) return value.map((v) => walk(v, null));
   if (isPlainObject(value)) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));

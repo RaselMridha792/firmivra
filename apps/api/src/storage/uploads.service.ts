@@ -311,6 +311,22 @@ export class UploadsService {
             where: { id: target.request.id },
             data: { status: 'SUBMITTED', statusNote: null },
           });
+          // Automations Review 3 R17: the item's request, and whether this file made its last
+          // required item received, so "All requested documents received" runs once for it.
+          const { packetId } = await tx.documentRequest.findFirstOrThrow({
+            where: { businessId, id: target.request.id },
+            select: { packetId: true },
+          });
+          const packetReceived =
+            packetId !== null &&
+            (await tx.documentRequest.count({
+              where: {
+                businessId,
+                packetId,
+                required: true,
+                status: { in: ['REQUESTED', 'REJECTED'] },
+              },
+            })) === 0;
           await this.audit.logIn(
             tx,
             'document_request.submitted',
@@ -320,6 +336,7 @@ export class UploadsService {
               documentId: doc.id,
               from: target.request.status,
               clientAccountId: claim.clientAccountId,
+              ...(packetId && { packetId, packetReceived }),
             },
             { businessId },
           );

@@ -251,6 +251,8 @@ export class IntakeSignaturesService {
       { type: 'intake_submission', id: input.submissionId },
       {
         signatureId: row.id,
+        // Automations Review 3 R16: the form signed, for the Agreement signed trigger.
+        intakeId: input.intakeId,
         agreementVersionIds: agreements.map((a) => a.agreementVersionId),
         evidenceSha256: evidence,
       },

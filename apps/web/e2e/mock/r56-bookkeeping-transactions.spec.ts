@@ -170,24 +170,30 @@ test('A report previews its figures, generates numbered versions and downloads o
 test('A Quarterly Review and a Year-to-Date Summary show the net income by month and generate a version (BK-RPT)', async ({
   page,
 }) => {
-  test.fixme(
-    true,
-    'CI quarantine Dec 16: the report form was rewritten (From/To dates, basis, P&L source, #1866); the steps need rewriting (stale spec). Owner fixes it (team issue).',
-  );
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${app}/bookkeeping/clients/${GREEN}?tab=reports`);
   const tab = page.getByTestId('reports-tab');
-  for (const [type, label] of [
-    ['QUARTERLY_REVIEW', 'Q3 2026'],
-    ['YEAR_TO_DATE_SUMMARY', '2026'],
+  // Bookkeeping Review 3 (#1866): the form takes From and To, the basis and a Due Date of its own.
+  for (const [type, from, to] of [
+    ['QUARTERLY_REVIEW', '2026-07-01', '2026-09-30'],
+    ['YEAR_TO_DATE_SUMMARY', '2026-01-01', '2026-10-31'],
   ] as const) {
-    await tab.getByRole('button', { name: 'Generate Report' }).click();
+    await tab.getByRole('button', { name: 'Generate Report' }).click({ timeout: 60_000 });
     const add = page.getByTestId('add-report');
     await add.getByLabel('Report').selectOption(type);
-    await add.getByLabel('Period').fill(label);
+    await add.getByLabel('From', { exact: true }).fill(from);
+    await add.getByLabel('To', { exact: true }).fill(to);
+    await add.getByLabel('Accounting basis').selectOption('CASH');
     // Due first: the tab lists by due date, latest first.
-    await add.getByLabel('Due (optional)').fill('2027-01-15');
-    await page.getByRole('dialog').getByRole('button', { name: 'Add Report' }).click();
+    await add.getByLabel('Due Date (optional)').fill('2031-01-15');
+    const dialog = page.getByRole('dialog', { name: 'Generate Report' });
+    await dialog.getByRole('button', { name: 'Add Report' }).click();
+    // Dates no period has yet: the form offers to add the period with the report.
+    const withPeriod = dialog.getByRole('button', { name: 'Add Period and Report' });
+    await expect
+      .poll(async () => (await withPeriod.isVisible()) || !(await add.isVisible()))
+      .toBe(true);
+    if (await withPeriod.isVisible()) await withPeriod.click();
     await expect(add).toBeHidden();
   }
   await tab.getByRole('button', { name: 'Actions for Quarterly Review' }).first().click();

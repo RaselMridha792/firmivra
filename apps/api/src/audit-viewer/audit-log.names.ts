@@ -225,6 +225,37 @@ const FINDERS: Record<string, { words: string; find: Finder }> = {
         })
       ).map((r) => ({ id: r.id, name: r.name })),
   },
+  // Audit Log Review 3, AL-R02: Firm Sign requests and their signers, and document requests.
+  esign_request: {
+    words: 'signature request',
+    find: async (tx, businessId, ids) =>
+      (
+        await tx.esignRequest.findMany({
+          where: { businessId, id: { in: ids } },
+          select: { id: true, title: true },
+        })
+      ).map((r) => ({ id: r.id, name: r.title })),
+  },
+  esign_recipient: {
+    words: 'signer',
+    find: async (tx, businessId, ids) =>
+      (
+        await tx.esignRecipient.findMany({
+          where: { businessId, id: { in: ids } },
+          select: { id: true, name: true, request: { select: { title: true } } },
+        })
+      ).map((r) => ({ id: r.id, name: `${r.name} (${r.request.title})` })),
+  },
+  document_request: {
+    words: 'document request',
+    find: async (tx, businessId, ids) =>
+      (
+        await tx.documentRequest.findMany({
+          where: { businessId, id: { in: ids } },
+          select: { id: true, title: true },
+        })
+      ).map((r) => ({ id: r.id, name: r.title })),
+  },
   message_thread: {
     words: 'message thread',
     find: async (tx, businessId, ids) =>
@@ -279,3 +310,66 @@ export async function recordNames(
   }
   return names;
 }
+
+/**
+ * Audit Log Review 3, AL-R01: the names of the Firm Sign signers whose own actions the rows hold
+ * (`esign.signer_*` on an `esign_recipient`, written without a login), as the signing request
+ * names them: never their email, phone or code. Read in the firm's scope.
+ */
+export async function signerNames(
+  tx: TxClient,
+  businessId: string,
+  rows: readonly {
+    action: string;
+    actorUserId: string | null;
+    entityType: string;
+    entityId: string | null;
+  }[],
+): Promise<ReadonlyMap<string, string>> {
+  const ids = [
+    ...new Set(
+      rows.flatMap((r) =>
+        r.actorUserId === null &&
+        r.entityType === 'esign_recipient' &&
+        r.entityId &&
+        UUID.test(r.entityId) &&
+        r.action.startsWith('esign.signer_')
+          ? [r.entityId.toLowerCase()]
+          : [],
+      ),
+    ),
+  ];
+  if (!ids.length) return new Map();
+  const found = await tx.esignRecipient.findMany({
+    where: { businessId, id: { in: ids } },
+    select: { id: true, name: true },
+  });
+  return new Map(found.map((r) => [r.id.toLowerCase(), r.name]));
+}
+
+/**
+ * AL-R02: the record types with a page in the firm workspace (apps/web audit-links.ts has the
+ * paths). A row links to its record only when the type is here, the record still exists and the
+ * reader may open it.
+ */
+export const LINKED_TYPES: ReadonlySet<string> = new Set([
+  'client',
+  'lead',
+  'intake',
+  'task',
+  'appointment',
+  'invoice',
+  'engagement',
+  'document',
+  'document_request',
+  'tax_return',
+  'compliance_deadline',
+  'compliance_rule',
+  'compliance_recurrence',
+  'membership',
+  'firm_office',
+  'automation_rule',
+  'communication',
+  'esign_request',
+  'payroll_run',
+]);

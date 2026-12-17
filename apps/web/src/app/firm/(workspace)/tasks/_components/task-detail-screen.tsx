@@ -828,12 +828,21 @@ function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolea
     ['Client visible', t.clientVisible ? 'Yes' : 'No'],
   ];
   const kept = 'A recurring series cannot hold it yet, so new tasks start without it.';
+  // Lead follow-up: a tax return or a deadline is one period's, so it is never copied.
+  const onePeriod = 'It is for one period, so it stays on this first task only.';
   const notCarried: [string, string][] = [
     ...(t.taxReturn
-      ? [[`Related To: ${t.taxReturn.name}`, `The tax return. ${kept}`] as [string, string]]
+      ? [[`Related To: ${t.taxReturn.name}`, `The tax return. ${onePeriod}`] as [string, string]]
       : []),
     ...(t.taxPlan ? [[`Related To: Tax plan ${t.taxPlan.name}`, kept] as [string, string]] : []),
-    ...(t.deadline ? [[`Related To: Deadline ${t.deadline.name}`, kept] as [string, string]] : []),
+    ...(t.deadline
+      ? [
+          [`Related To: Deadline ${t.deadline.name}`, `The deadline. ${onePeriod}`] as [
+            string,
+            string,
+          ],
+        ]
+      : []),
     ...(t.relatedText ? [[`Related To: Custom: ${t.relatedText}`, kept] as [string, string]] : []),
     ...(t.attachments.length
       ? [['Files', 'Files belong to one task; attach them to each new task.'] as [string, string]]

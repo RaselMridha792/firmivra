@@ -2,6 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
 import type {
   AddBookkeepingClientRequest,
+  IntegrationNextStep,
+  IntegrationReadiness,
   BookkeepingActivity,
   BookkeepingActivityList,
   BookkeepingAlerts,
@@ -26,6 +28,8 @@ import type {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { readinessOf } from '../integrations/catalog.js';
+import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { DATABASE } from '../database/database.module.js';
 import {
   checkAssignee,
@@ -147,7 +151,32 @@ export class BookkeepingClientsService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly status: BookkeepingStatusService,
+    private readonly providers: ProviderRegistry,
   ) {}
+
+  /**
+   * Bookkeeping Review 3 (I01): the setup in Firmivra of each provider these connections use, as
+   * Integrations shows it. A provider outside the catalog has no entry.
+   */
+  private providerSetup(providers: Iterable<string>) {
+    const out: Record<string, { readiness: IntegrationReadiness; nextStep: IntegrationNextStep }> =
+      {};
+    for (const key of new Set(providers)) {
+      const p = this.providers.get(key);
+      if (!p) continue;
+      out[key] =
+        p.readiness && p.nextStep
+          ? { readiness: p.readiness, nextStep: p.nextStep }
+          : readinessOf(p, !p.comingSoon);
+    }
+    return out;
+  }
+
+  /** The provider's name when it is in the catalog but not set up in Firmivra yet; else null. */
+  private notReady(key: string): string | null {
+    const setup = this.providerSetup([key])[key];
+    return setup && setup.readiness !== 'READY' ? (this.providers.get(key)?.name ?? key) : null;
+  }
 
   // ---------- Settings ----------
 
@@ -879,6 +908,7 @@ export class BookkeepingClientsService {
       documentChecklist: p.documentChecklist as DocumentChecklistItem[] | null,
       categorizationRules: p.categorizationRules as CategorizationRule[],
       connections: data.connections.map((c) => toConnection(c, settings.staleSyncHours, now)),
+      providerSetup: this.providerSetup(data.connections.map((c) => c.provider)),
       accounts: data.accounts.map(toAccount),
       currentPeriod: current,
       kpis: {
@@ -1292,10 +1322,12 @@ export class BookkeepingClientsService {
   ): Promise<number> {
     const connections = await tx.bookkeepingConnection.findMany({
       where: { businessId, engagementId, status: 'CONNECTED' },
-      select: { id: true },
+      select: { id: true, provider: true },
     });
     let queued = 0;
     for (const c of connections) {
+      // Review 3 (I01): Sync All passes over a connection whose provider is not set up yet.
+      if (this.notReady(c.provider)) continue;
       const running = await tx.bookkeepingSyncRun.count({
         where: {
           businessId,
@@ -1336,10 +1368,17 @@ export class BookkeepingClientsService {
     const requestedAt = new Date();
     const queued = await inFirm(this.database, businessId, async (tx) => {
       const p = await this.lockFor(tx, businessId, actor, id);
-      const has = await tx.bookkeepingConnection.count({
+      const connected = await tx.bookkeepingConnection.findMany({
         where: { businessId, engagementId: p.engagementId, status: 'CONNECTED' },
+        select: { provider: true },
       });
-      if (has === 0) throw errors.notConnected();
+      if (connected.length === 0) throw errors.notConnected();
+      // Bookkeeping Review 3 (I01): an authorized client connection cannot sync while its
+      // provider is not set up in Firmivra (the API refuses, not only the button).
+      for (const c of connected) {
+        const name = this.notReady(c.provider);
+        if (name) throw errors.providerNotReady(name);
+      }
       const n = await this.queueSync(tx, businessId, actor, p.engagementId, requestedAt);
       await this.audit.logIn(
         tx,

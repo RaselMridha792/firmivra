@@ -4,6 +4,8 @@
 // comes back too. Only a path on this site is ever followed: never another host or scheme.
 
 export const ORIGIN_PARAM = 'from';
+/** Bookkeeping Review 3 (N05): the recurring task a form just saved, on the page it returned to. */
+export const SAVED_SERIES_PARAM = 'savedSeries';
 const SCROLL_KEY = 'fv-origin-scroll';
 const MAX_LENGTH = 2000;
 
@@ -31,6 +33,15 @@ export function withOrigin(href: string, origin: string): string {
   const [base = '', query = ''] = path.split('?');
   const params = new URLSearchParams(query);
   params.set(ORIGIN_PARAM, safe);
+  return `${base}?${params.toString()}${hash === undefined ? '' : `#${hash}`}`;
+}
+
+/** The page a recurring form returns to, naming the series it saved (any hash kept last). */
+export function withSavedSeries(origin: string, id: string): string {
+  const [path = '', hash] = origin.split('#');
+  const [base = '', query = ''] = path.split('?');
+  const params = new URLSearchParams(query);
+  params.set(SAVED_SERIES_PARAM, id);
   return `${base}?${params.toString()}${hash === undefined ? '' : `#${hash}`}`;
 }
 

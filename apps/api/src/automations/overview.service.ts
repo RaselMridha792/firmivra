@@ -26,12 +26,16 @@ import {
   MEMBER_FIELDS,
   MODULES,
   RESOURCE_PAGES,
+  TAGS_ADDED_FIELD,
   TAGS_FIELD,
+  TAGS_REMOVED_FIELD,
   VARIABLES,
 } from './catalog.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 const DAY = 86_400_000;
+/** R23: an action this late (three missed 5-minute passes) means the scheduler is behind. */
+const BEHIND_MS = 15 * 60_000;
 const delta = (now: number, before: number): number | null =>
   before > 0 ? Math.round(((now - before) / before) * 100) : null;
 const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
@@ -110,6 +114,8 @@ export class AutomationsOverviewService {
     const choices: Record<string, { value: string; label: string }[]> = {
       [TAGS_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
       [CLIENT_TAGS_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
+      [TAGS_ADDED_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
+      [TAGS_REMOVED_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
       ...Object.fromEntries(MEMBER_FIELDS.map((f) => [f, people])),
       appointmentTypeId: types.map((t) => ({ value: t.id, label: t.name })),
     };
@@ -204,30 +210,208 @@ export class AutomationsOverviewService {
       const total24 = await tx.automationRun.count({
         where: { businessId, dryRun: false, createdAt: { gte: since(1) } },
       });
+      const system = await this.system(ctx, new Date(now));
       return {
         activeRules: kpi(activeNow, activeBefore),
         tasksCreated: kpi(tasks[0], tasks[1]),
         clientNotifications: kpi(messages[0], messages[1]),
+        // Automations Review 3 R22: each successful live action (never a test, a failure, a skip
+        // or a duplicate; a retried action is one row, so it counts once) at the minutes in force
+        // when it finished, so a later change of the setting never rewrites past figures.
         timeSavedMinutes: kpi(
-          all[0] * ctx.settings.minutesSavedPerAction,
-          all[1] * ctx.settings.minutesSavedPerAction,
+          await this.minutesSaved(ctx, since(30), new Date(now + 1), all[0]),
+          await this.minutesSaved(ctx, since(60), since(30), all[1]),
         ),
         health: {
+          // Automations Review 3 R23: the scheduler falling behind is urgent whatever the runs say.
           status:
-            failed === 0 && attention === 0
-              ? 'HEALTHY'
-              : failed > 0 && (failed >= 10 || failed * 2 >= total24)
-                ? 'FAILING'
-                : 'ATTENTION',
+            system.status === 'BEHIND'
+              ? 'FAILING'
+              : failed === 0 && attention === 0 && system.status === 'OK'
+                ? 'HEALTHY'
+                : failed > 0 && (failed >= 10 || failed * 2 >= total24)
+                  ? 'FAILING'
+                  : 'ATTENTION',
           failedRuns24h: failed,
           rulesNeedingAttention: attention,
           pendingRuns: pending,
+          system,
+          failures: await this.failures(ctx, since(1)),
         },
         recent: await this.read.runRows(ctx, recent),
         canCreate: ctx.perms.write,
         canManage: ctx.perms.manage,
         // Tasks A4: only the Owner and Admins manage task automations.
         canManageTasks: ctx.perms.admin,
+      };
+    });
+  }
+
+  /**
+   * Automations Review 3 R22: the minutes saved by the successful live actions that finished in
+   * [from, to), each at the "minutes saved per action" in force when it finished. The setting's
+   * changes come from its audit rows (`minutesSaved` from and to); actions before the first
+   * recorded change use its `from`, and with no change in the window all of them use the current
+   * value (`total` is their count already).
+   */
+  private async minutesSaved(ctx: AutoCtx, from: Date, to: Date, total: number): Promise<number> {
+    const { tx, businessId } = ctx;
+    const current = ctx.settings.minutesSavedPerAction;
+    const changes = (
+      await tx.auditLog.findMany({
+        where: {
+          businessId,
+          action: 'automation_settings.updated',
+          createdAt: { gte: from },
+        },
+        select: { createdAt: true, metadata: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: 200,
+      })
+    ).flatMap((r) => {
+      const m = (r.metadata as { minutesSaved?: { from?: unknown; to?: unknown } } | null)
+        ?.minutesSaved;
+      return m && typeof m.from === 'number' && typeof m.to === 'number'
+        ? [{ at: r.createdAt, from: m.from, to: m.to }]
+        : [];
+    });
+    if (changes.length === 0 || total === 0) return total * current;
+    // The windows between changes, each with the minutes in force in it.
+    const bounds = [
+      { start: from, minutes: changes[0]!.from },
+      ...changes.map((c) => ({ start: c.at, minutes: c.to })),
+    ];
+    let sum = 0;
+    for (const [i, b] of bounds.entries()) {
+      const end = bounds[i + 1]?.start ?? to;
+      const start = b.start < from ? from : b.start;
+      if (start >= to || end <= start) continue;
+      const count = await tx.automationActionExecution.count({
+        where: {
+          businessId,
+          status: 'SUCCESS',
+          finishedAt: { gte: start, lt: end < to ? end : to },
+          run: { dryRun: false },
+        },
+      });
+      sum += count * b.minutes;
+    }
+    return sum;
+  }
+
+  // ---------- Health (Automations Review 3 R23) ----------
+
+  /**
+   * The system itself, apart from single runs: the firm's emergency pause, or actions of active
+   * rules due over 15 minutes ago still waiting (the job runs every 5 minutes, so it has missed
+   * at least two passes: stopped or behind). Each says what is affected and what to do.
+   */
+  private async system(ctx: AutoCtx, now: Date): Promise<AutomationOverview['health']['system']> {
+    if (ctx.settings.pausedAt)
+      return {
+        status: 'PAUSED',
+        affected: 'Every rule: none starts or acts while automations are paused.',
+        nextStep: 'An Owner or Admin resumes automations in Settings when it is safe.',
+        since: ctx.settings.pausedAt.toISOString(),
+      };
+    const cutoff = new Date(now.getTime() - BEHIND_MS);
+    const waiting = {
+      businessId: ctx.businessId,
+      status: 'PENDING' as const,
+      run: { dryRun: false, rule: { status: 'ACTIVE' as const, archivedAt: null } },
+    } satisfies Prisma.AutomationActionExecutionWhereInput;
+    const timed = { ...waiting, scheduledFor: { lt: cutoff } };
+    const [timedCount, oldestTimed, open] = await Promise.all([
+      ctx.tx.automationActionExecution.count({ where: timed }),
+      ctx.tx.automationActionExecution.findFirst({
+        where: timed,
+        orderBy: [{ scheduledFor: 'asc' }, { id: 'asc' }],
+        select: { scheduledFor: true },
+      }),
+      // No set time: it runs when its turn comes, so it is late only when nothing earlier in its
+      // run is still to finish (one counted from, or depending on, a delayed action is on time).
+      ctx.tx.automationActionExecution.findMany({
+        where: { ...waiting, scheduledFor: null, createdAt: { lt: cutoff } },
+        select: { runId: true, position: true, createdAt: true },
+      }),
+    ]);
+    const firstOpen = new Map(
+      open.length === 0
+        ? []
+        : (
+            await ctx.tx.automationActionExecution.groupBy({
+              by: ['runId'],
+              where: {
+                businessId: ctx.businessId,
+                runId: { in: [...new Set(open.map((e) => e.runId))] },
+                status: { in: ['PENDING', 'RUNNING'] },
+              },
+              _min: { position: true },
+            })
+          ).map((g) => [g.runId, g._min.position]),
+    );
+    const stuck = open.filter((e) => firstOpen.get(e.runId) === e.position);
+    const count = timedCount + stuck.length;
+    const times = [
+      ...(oldestTimed?.scheduledFor ? [oldestTimed.scheduledFor.getTime()] : []),
+      ...stuck.map((e) => e.createdAt.getTime()),
+    ];
+    if (count === 0 || times.length === 0)
+      return { status: 'OK', affected: null, nextStep: null, since: null };
+    return {
+      status: 'BEHIND',
+      affected: `${count} scheduled action${count === 1 ? '' : 's'} of active rules ${count === 1 ? 'has' : 'have'} not run on time.`,
+      nextStep:
+        'Automations checks every 5 minutes. If this stays, contact Firmivra support. Nothing is lost: each waiting action runs once, when the check catches up.',
+      since: new Date(Math.min(...times)).toISOString(),
+    };
+  }
+
+  /** The latest failed or partial live runs in 24 hours, each with its log (Staff: their own). */
+  private async failures(
+    ctx: AutoCtx,
+    from: Date,
+  ): Promise<AutomationOverview['health']['failures']> {
+    const rows = await ctx.tx.automationRun.findMany({
+      where: {
+        businessId: ctx.businessId,
+        dryRun: false,
+        status: { in: ['FAILED', 'PARTIAL_SUCCESS'] },
+        createdAt: { gte: from },
+        ...(ctx.actor.role === 'STAFF'
+          ? { OR: [{ clientId: null }, { client: { assignedUserId: ctx.actor.userId } }] }
+          : {}),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 5,
+      select: {
+        id: true,
+        status: true,
+        createdAt: true,
+        rule: { select: { name: true } },
+        executions: {
+          where: { status: 'FAILED' },
+          orderBy: { position: 'asc' },
+          take: 1,
+          select: { actionType: true, retryable: true },
+        },
+      },
+    });
+    return rows.map((r) => {
+      const failedAction = r.executions[0];
+      const label = failedAction
+        ? (ACTIONS.find((a) => a.type === failedAction.actionType)?.label ?? 'An action')
+        : 'The run';
+      return {
+        runId: r.id,
+        ruleName: r.rule.name,
+        status: r.status as 'FAILED' | 'PARTIAL_SUCCESS',
+        affected: `${label} failed${r.status === 'PARTIAL_SUCCESS' ? '; the other actions ran' : ''}.`,
+        nextStep:
+          failedAction && !failedAction.retryable
+            ? 'Open the log, fix what it names (a retry alone won’t), then re-run.'
+            : 'Open the log and retry the failed action; it is safe to retry.',
+        at: r.createdAt.toISOString(),
       };
     });
   }
@@ -398,6 +582,16 @@ export class AutomationsOverviewService {
             'missedRunWindowDays',
             'conflictPolicy',
           ]),
+          // Automations Review 3 R22: the old and new minutes, so past Time Saved keeps its own.
+          ...(body.minutesSavedPerAction !== undefined &&
+          body.minutesSavedPerAction !== ctx.settings.minutesSavedPerAction
+            ? {
+                minutesSaved: {
+                  from: ctx.settings.minutesSavedPerAction,
+                  to: body.minutesSavedPerAction,
+                },
+              }
+            : {}),
           ...(body.manualConfirmationEnabled !== undefined &&
           body.manualConfirmationEnabled !== ctx.settings.manualConfirmationEnabled
             ? {

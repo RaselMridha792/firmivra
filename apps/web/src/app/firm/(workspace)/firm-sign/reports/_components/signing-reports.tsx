@@ -57,6 +57,18 @@ const COLUMNS: Column<Row>[] = [
     sortValue: (r) => r.averageCompletionHours ?? -1,
   },
   { id: 'open', label: 'Outstanding', cell: (r) => r.outstanding, sortValue: (r) => r.outstanding },
+  {
+    id: 'pending',
+    label: 'Pending signers',
+    cell: (r) => r.pendingSigners,
+    sortValue: (r) => r.pendingSigners,
+  },
+  {
+    id: 'failures',
+    label: 'Delivery failures',
+    cell: (r) => r.deliveryFailures,
+    sortValue: (r) => r.deliveryFailures,
+  },
   { id: 'expired', label: 'Expired', cell: (r) => r.expired, sortValue: (r) => r.expired },
 ];
 

@@ -195,6 +195,8 @@ export const BK_ERRORS: Record<string, string> = {
   NOT_A_MEMBER: 'That person is not on your team.',
   CLIENT_NOT_ASSIGNED: 'That client is not assigned to you.',
   NOT_CONNECTED: 'No accounting software is connected for this client.',
+  PROVIDER_SETUP_PENDING:
+    "This client's accounting software is not set up in Firmivra yet. Integrations shows who acts next.",
   CONNECTION_EXISTS: 'This client is already connected to that software.',
   COMPANY_ALREADY_CONNECTED: 'That company is connected to another client.',
   DUPLICATE: 'That already exists.',

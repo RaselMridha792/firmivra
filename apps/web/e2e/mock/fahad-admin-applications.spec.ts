@@ -2,10 +2,6 @@ import { expect, test } from '@playwright/test';
 const port = Number(process.env['WEB_PORT'] ?? '3000') + 1;
 for (const width of [375, 1440, 1672]) {
   test(`applications design and existing filters at ${width}px`, async ({ page }, info) => {
-    test.fixme(
-      width === 1440,
-      'CI quarantine Dec 16: the applications table overflows by 2 px with Linux CI fonts at 1440; passes locally. Owner fixes it (team issue).',
-    );
     await page.setViewportSize({ width, height: 1000 });
     await page.goto(`http://admin.localhost:${port}/applications`);
     await expect(page.getByTestId('page-title')).toHaveText('Firm Applications');

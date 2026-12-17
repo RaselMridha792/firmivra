@@ -124,6 +124,7 @@ describe('reportFigures, part 2', () => {
       debitCents: 35_700,
       creditCents: 0,
       count: 3,
+      source: { categoryId: 'c3' },
     });
     expect(f.totals['debitsCents']).toBe(f.totals['creditsCents']);
     expect(f.notes).toEqual([]);

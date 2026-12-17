@@ -113,6 +113,22 @@ describe('Firm Sign signing on PostgreSQL', () => {
     expect([filed.request.finalDocumentId, filed.request.certificateDocumentId].sort()).toEqual(
       filed.documents.map((x) => x.id).sort(),
     );
+    // FS-live: the staff detail answers the stored completion columns (they used to be null).
+    const detail = await w.call('get', `${base}/${d.id}`, w.a.people.staff);
+    expect(detail.status, JSON.stringify(detail.body)).toBe(200);
+    const files = detail.body as Record<
+      'finalSha256' | 'certificateSha256' | 'finalDocumentId' | 'certificateDocumentId',
+      string | null
+    >;
+    for (const key of [
+      'finalSha256',
+      'certificateSha256',
+      'finalDocumentId',
+      'certificateDocumentId',
+    ] as const) {
+      expect([key, files[key]]).toEqual([key, expect.any(String)]);
+      expect([key, files[key]]).toEqual([key, filed.request[key]]);
+    }
     // A portal client gets the copy in their Signature center, not by a copy link.
     expect(filed.copies).toBe(0);
     // A second run finds nothing due.

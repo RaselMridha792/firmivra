@@ -61,6 +61,9 @@ import {
   DeliverBookkeepingReportRequest,
   LogBookkeepingActivityRequest,
   ListBookkeepingTransactionsQuery,
+  BookkeepingRecordsQuery,
+  type BookkeepingRefundList,
+  type BookkeepingSettlementList,
   type BookkeepingReportPreview,
   type BookkeepingReportVersionList,
   type BookkeepingReportVersionRow,
@@ -419,6 +422,28 @@ export class BookkeepingController {
     q: z.output<typeof ListBookkeepingTransactionsQuery>,
   ): Promise<BookkeepingTransactionPage> {
     return this.ledger.list(tenant.businessId, actorOf(auth, tenant), id, q);
+  }
+
+  /** Review 3 (Flow-N11): the refunds and chargebacks dated in the range (Refund report rows). */
+  @Get('clients/:id/refunds')
+  refunds(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Query(pipe(BookkeepingRecordsQuery)) q: z.output<typeof BookkeepingRecordsQuery>,
+  ): Promise<BookkeepingRefundList> {
+    return this.ledger.refunds(tenant.businessId, actorOf(auth, tenant), id, q);
+  }
+
+  /** Review 3 (Flow-N11): the processor settlements paid out in the range (Settlement report). */
+  @Get('clients/:id/settlements')
+  settlements(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', clientId) id: string,
+    @Query(pipe(BookkeepingRecordsQuery)) q: z.output<typeof BookkeepingRecordsQuery>,
+  ): Promise<BookkeepingSettlementList> {
+    return this.ledger.settlements(tenant.businessId, actorOf(auth, tenant), id, q);
   }
 
   // BK-T01 engines (Staff on their clients, as clearing in reconciliations; each audited).

@@ -1,4 +1,4 @@
-import { zonedDate } from '../appointments/calendar.js';
+import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 import type { TxClient } from '@firmivra/db';
 import { liveClient } from '../tasks/task-common.js';
 import { AUDIT_EVENTS, clientTypes, loadAuditEvent, providerName } from './audit-events.js';
@@ -21,6 +21,11 @@ export interface Candidate {
   /** What makes this occurrence of the event: a due date, a start time. */
   occurrence: string;
   fields: Record<string, FieldValue>;
+  /**
+   * A dated record's last change: it can't have come due before it was in this state (an
+   * invoice opened, a task added already late, a client added on the rule's day).
+   */
+  changedAt?: Date;
 }
 
 export interface Timing {
@@ -40,6 +45,8 @@ export interface Scope {
   limit?: number;
   /** AU-F30: a confirmable event's source (Manual confirmation when left out). */
   source?: 'INTEGRATION_VERIFIED' | 'MANUAL' | 'EITHER';
+  /** Automations Review 3 R03: the day an "On a date you choose" rule runs on. */
+  onDate?: string;
   /** The firm's time zone: a moment's day (a client added, an appointment) is the firm's day. */
   timezone?: string;
 }
@@ -49,14 +56,84 @@ const DAY = 86_400_000;
 const LIMIT = 2_000;
 
 /** Has the timing's moment come for a record whose reference date is `at`? */
-export function timingHolds(t: Timing, at: Date | null, now: Date): boolean {
+export function timingHolds(t: Timing, at: Date | null, now: Date, timezone?: string): boolean {
   if (t.timing === 'IMMEDIATE') return true;
   if (t.timing === 'SCHEDULED' || at === null || t.offsetValue === null || t.offsetUnit === null)
     return false;
-  const offset = t.offsetValue * UNIT_MS[t.offsetUnit];
+  const moment = dueMoment(t, at, timezone)!;
   return t.timing === 'BEFORE'
-    ? now.getTime() >= at.getTime() - offset && now.getTime() <= at.getTime() + DAY
-    : now.getTime() >= at.getTime() + offset;
+    ? now.getTime() >= moment && now.getTime() <= at.getTime() + DAY
+    : now.getTime() >= moment;
+}
+
+/**
+ * When a record's timing comes due: the event itself (Immediate), or its date moved by the offset.
+ * Automations Review 3 R32: in the firm's zone a day offset is calendar days at the same wall time
+ * ("1 day before" a 09:00 appointment is 09:00 the day before, even across a clock change).
+ */
+export function dueMoment(t: Timing, at: Date | null, timezone?: string): number | null {
+  if (at === null) return null;
+  if (t.timing === 'IMMEDIATE') return at.getTime();
+  if (t.timing === 'SCHEDULED' || t.offsetValue === null || t.offsetUnit === null) return null;
+  const sign = t.timing === 'BEFORE' ? -1 : 1;
+  return t.offsetUnit === 'DAY' && timezone
+    ? shiftDays(at, sign * t.offsetValue, timezone)
+    : at.getTime() + sign * t.offsetValue * UNIT_MS[t.offsetUnit];
+}
+
+/**
+ * Automations Review 3 R11: the events whose `at` is a day (UTC midnight of the record's date),
+ * and how many days after that date each first loads (overdue is the day after it was due).
+ */
+const DATE_EVENTS: Record<string, number> = {
+  'client.on_date': 0,
+  'invoice.overdue': 1,
+  'task.overdue': 1,
+  'deadline.approaching': 0,
+  'intake.due': 0,
+  'document.request_due': 0,
+  'tax_return.due': 0,
+};
+/** The events whose `at` is the moment it happened (a row written then): findable from then on. */
+const EVENT_MOMENTS: ReadonlySet<string> = new Set([
+  'client.created',
+  'integration.sync_completed',
+  'integration.sync_failed',
+  'integration.reauthorization_needed',
+  ...CONFIRMABLE_EVENTS.map((e) => e.code),
+  ...Object.keys(AUDIT_EVENTS),
+]);
+
+/**
+ * Automations Review 3 R11: the first moment a running scheduler would have found this
+ * occurrence due, for the missed-run check; null when that can't be known, so it is never
+ * called missed. A dated record counts from the start of its first day in the firm's zone (and
+ * not before its last change); an event from the moment it happened. A before timing never
+ * counts (a record booked inside its window was never due earlier), nor does a time people set
+ * and move (an appointment, a lead's follow-up).
+ */
+export function missedSince(
+  event: string,
+  t: Timing,
+  c: Pick<Candidate, 'at' | 'changedAt'>,
+  timezone: string,
+): number | null {
+  if (c.at === null || (t.timing !== 'IMMEDIATE' && t.timing !== 'AFTER')) return null;
+  const days = DATE_EVENTS[event];
+  if (days !== undefined) {
+    const start = zonedInstant(timezone, addDays(dayOf(c.at), days), 0);
+    const due =
+      t.timing === 'AFTER' ? Math.max(start, dueMoment(t, c.at, timezone) ?? start) : start;
+    return c.changedAt ? Math.max(due, c.changedAt.getTime()) : due;
+  }
+  return EVENT_MOMENTS.has(event) ? dueMoment(t, c.at, timezone) : null;
+}
+
+/** The instant `days` calendar days from `at` in `timezone`, at the same wall-clock time. */
+export function shiftDays(at: Date, days: number, timezone: string): number {
+  const date = zonedDate(timezone, at.getTime());
+  const wallMinutes = (wallTime(timezone, at.getTime()) - Date.parse(`${date}T00:00:00Z`)) / 60_000;
+  return zonedInstant(timezone, addDays(date, days), wallMinutes);
 }
 
 const dayOf = (d: Date) => d.toISOString().slice(0, 10);
@@ -81,6 +158,47 @@ const OPEN_LEAD = [
 type Loader = (tx: TxClient, scope: Scope) => Promise<Candidate[]>;
 
 const LOADERS: Record<string, Loader> = {
+  // Automations Review 3 R03: on the rule's day (or the first scan after it), once for each live
+  // client; the day is the occurrence, so a client is never acted on twice for it. A day before
+  // the rule was saved never runs (a rule saved late does nothing rather than act on the past).
+  'client.on_date': async (tx, s) => {
+    // A run's record looked up as it is now (a re-run, a branch's condition) has no day: today.
+    const day = s.onDate ?? (s.recordId ? s.today : undefined);
+    if (!day || s.today < day || day < (dayIn(s, s.since) ?? day)) return [];
+    const rows = await tx.client.findMany({
+      where: {
+        businessId: s.businessId,
+        archivedAt: null,
+        ...(s.recordId ? { id: s.recordId } : {}),
+      },
+      select: {
+        id: true,
+        accountType: true,
+        displayName: true,
+        status: true,
+        assignedUserId: true,
+        updatedAt: true,
+        tags: { select: { tagId: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: s.limit ?? LIMIT,
+    });
+    return rows.map((c) => ({
+      recordKind: 'client',
+      recordId: c.id,
+      clientId: c.id,
+      label: c.displayName,
+      at: todayDate(day),
+      occurrence: `date:${day}`,
+      changedAt: c.updatedAt,
+      fields: {
+        clientType: c.accountType,
+        status: c.status,
+        tags: c.tags.map((t) => t.tagId),
+        assignedUserId: c.assignedUserId,
+      },
+    }));
+  },
   'client.created': async (tx, s) => {
     const rows = await tx.client.findMany({
       where: {
@@ -99,9 +217,11 @@ const LOADERS: Record<string, Loader> = {
         assignedUserId: true,
         tags: { select: { tagId: true } },
       },
-      orderBy: { createdAt: 'asc' },
+      // Automations Review 3 R01: the newest first, then in order (as loadAuditEvent reads).
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: s.limit ?? LIMIT,
     });
+    rows.reverse();
     return rows.map((c) => ({
       recordKind: 'client',
       recordId: c.id,
@@ -131,6 +251,7 @@ const LOADERS: Record<string, Loader> = {
         number: true,
         dueOn: true,
         totalCents: true,
+        updatedAt: true,
         client: { select: clientSelect },
       },
       orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
@@ -154,6 +275,7 @@ const LOADERS: Record<string, Loader> = {
       label: i.number,
       at: i.dueOn,
       occurrence: i.dueOn ? dayOf(i.dueOn) : 'undated',
+      changedAt: i.updatedAt,
       fields: {
         clientType: i.client.accountType,
         totalCents: i.totalCents,
@@ -223,6 +345,7 @@ const LOADERS: Record<string, Loader> = {
         priority: true,
         progress: true,
         assignedUserId: true,
+        updatedAt: true,
         client: { select: clientSelect },
       },
       orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
@@ -238,6 +361,7 @@ const LOADERS: Record<string, Loader> = {
         label: t.title,
         at: t.dueOn,
         occurrence: t.dueOn ? dayOf(t.dueOn) : 'undated',
+        changedAt: t.updatedAt,
         fields: {
           clientType: client.accountType,
           priority: t.priority,
@@ -345,6 +469,7 @@ const LOADERS: Record<string, Loader> = {
         id: true,
         status: true,
         dueOn: true,
+        updatedAt: true,
         form: { select: { title: true } },
         engagement: {
           select: {
@@ -364,6 +489,7 @@ const LOADERS: Record<string, Loader> = {
       label: i.form.title,
       at: i.dueOn,
       occurrence: dayOf(i.dueOn!),
+      changedAt: i.updatedAt,
       fields: {
         clientType: i.engagement?.client.accountType ?? null,
         status: i.status,
@@ -385,6 +511,7 @@ const LOADERS: Record<string, Loader> = {
         id: true,
         title: true,
         dueOn: true,
+        updatedAt: true,
         clientId: true,
         engagement: { select: { service: { select: { kind: true } } } },
       },
@@ -403,6 +530,7 @@ const LOADERS: Record<string, Loader> = {
       label: p.title,
       at: p.dueOn,
       occurrence: dayOf(p.dueOn!),
+      changedAt: p.updatedAt,
       fields: {
         clientType: types.get(p.clientId) ?? null,
         serviceKind: p.engagement.service.kind,
@@ -435,6 +563,7 @@ const LOADERS: Record<string, Loader> = {
         formType: true,
         workflowStatus: true,
         dueOn: true,
+        updatedAt: true,
         client: { select: { accountType: true } },
       },
       orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
@@ -447,6 +576,7 @@ const LOADERS: Record<string, Loader> = {
       label: `${r.formType ?? 'Tax return'} ${r.taxYear}`,
       at: r.dueOn,
       occurrence: dayOf(r.dueOn!),
+      changedAt: r.updatedAt,
       fields: {
         clientType: r.client.accountType,
         workflowStatus: r.workflowStatus,
@@ -498,11 +628,22 @@ async function loadConfirmed(tx: TxClient, event: string, s: Scope): Promise<Can
       clientId: true,
       confirmedAt: true,
       providerVerifiedAt: true,
-      client: { select: { displayName: true, accountType: true } },
+      reference: true,
+      client: {
+        select: {
+          displayName: true,
+          accountType: true,
+          status: true,
+          assignedUserId: true,
+          tags: { select: { tagId: true } },
+        },
+      },
     },
-    orderBy: [{ confirmedAt: 'asc' }, { id: 'asc' }],
+    // Automations Review 3 R01: the newest first, then in order (as loadAuditEvent reads).
+    orderBy: [{ confirmedAt: 'desc' }, { id: 'desc' }],
     take: s.limit ?? LIMIT,
   });
+  rows.reverse();
   return rows.map((r) => ({
     recordKind: r.recordKind,
     recordId: r.recordId,
@@ -510,7 +651,19 @@ async function loadConfirmed(tx: TxClient, event: string, s: Scope): Promise<Can
     label: r.client?.displayName ?? r.recordKind,
     at: verifiedOnly ? r.providerVerifiedAt : r.confirmedAt,
     occurrence: r.occurrenceKey.slice(`${event}:${r.recordId}:`.length),
-    fields: { clientType: r.client?.accountType ?? null },
+    fields: {
+      clientType: r.client?.accountType ?? null,
+      // Automations Review 3 R03: a custom event is named by its reference; a client's own event
+      // carries the client's status, tags and assignee, as Clients' other events do.
+      eventName: r.reference ?? null,
+      ...(r.recordKind === 'client' && r.client
+        ? {
+            status: r.client.status,
+            tags: r.client.tags.map((t) => t.tagId),
+            assignedUserId: r.client.assignedUserId,
+          }
+        : {}),
+    },
   }));
 }
 
@@ -530,7 +683,7 @@ export async function loadCandidates(
   return withClientContext(
     tx,
     scope,
-    rows.filter((c) => timingHolds(timing, c.at, scope.now)),
+    rows.filter((c) => timingHolds(timing, c.at, scope.now, scope.timezone)),
   );
 }
 
@@ -602,9 +755,11 @@ async function syncRuns(
       finishedAt: true,
       connection: { select: { provider: true } },
     },
-    orderBy: [{ finishedAt: 'asc' }, { id: 'asc' }],
+    // Automations Review 3 R01: the newest first, then in order (as loadAuditEvent reads).
+    orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }],
     take: s.limit ?? LIMIT,
   });
+  rows.reverse();
   return rows.map((r) => ({
     recordKind: 'integration_connection',
     recordId: r.connectionId,

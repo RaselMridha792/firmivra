@@ -88,6 +88,29 @@ const iso = (d: Date | null) => d?.toISOString() ?? null;
 const entity = (id: string) => ({ type: 'esign_request', id });
 type PutRecipient = z.output<typeof EsignPutRecipientsBody>['recipients'][number];
 
+/** FS-002: the readable name of each draft key an EDITED event records. */
+export const EDIT_LABELS: Readonly<Record<string, string>> = {
+  title: 'title',
+  internalNote: 'internal note',
+  clientId: 'client',
+  engagementId: 'service',
+  routing: 'signing order',
+  expiryDays: 'expiry',
+  reminders: 'reminders',
+  expiryWarningDays: 'expiry warning',
+  emailSubject: 'email subject',
+  emailMessage: 'email message',
+  pagePlan: 'page order',
+  recipients: 'recipients',
+  fields: 'field layout',
+};
+
+/** An EDITED event's reason: "Changed: title, page order", never internal keys; null if none. */
+export function editReason(changed: readonly string[]): string | null {
+  const readable = [...new Set(changed.map((key) => EDIT_LABELS[key] ?? key))];
+  return readable.length > 0 ? `Changed: ${readable.join(', ')}` : null;
+}
+
 /**
  * Firm Sign requests (R13 step 6): status, drafts, page plan and recipients. Access: Owner and
  * Admin reach every request; Staff and Managers the ones they send and those of clients assigned
@@ -378,7 +401,8 @@ export class EsignRequestsService {
         actorKind: 'STAFF',
         actorName: member?.name ?? '',
         recipient: null,
-        reason: changed.length > 0 ? changed.join(',') : null,
+        // A readable line, never internal field keys (FS-002 live-check failure).
+        reason: editReason(changed),
         authMethod: null,
         version: events.length + 1,
       },
@@ -579,10 +603,11 @@ export class EsignRequestsService {
       voidReason: r.voidReason,
       voidedBy: r.voidedByUserId ? { userId: r.voidedByUserId, name: voider?.name ?? '' } : null,
       originalSha256: r.originalSha256,
-      finalSha256: null,
-      certificateSha256: null,
-      finalDocumentId: null,
-      certificateDocumentId: null,
+      // The columns are stored by completion (FS-live fix); the mocks used to hide this.
+      finalSha256: r.finalSha256,
+      certificateSha256: r.certificateSha256,
+      finalDocumentId: r.finalDocumentId,
+      certificateDocumentId: r.certificateDocumentId,
     };
   }
 

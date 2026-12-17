@@ -45,6 +45,7 @@ import {
 } from './bookkeeping-shared';
 import { PeriodsTab, ReportsTab, SettingsTab } from './workspace-tabs';
 import { OriginLink } from '../../../../../components/origin-link';
+import { SAVED_SERIES_PARAM } from '../../../../../lib/origin';
 import {
   ServiceDocumentsProvider,
   useServiceDocuments,
@@ -54,6 +55,8 @@ import { newTaskHref } from '../../tasks/_components/new-task-href';
 import { describeConnection } from '../../../../../lib/connection-state';
 import { AddClientNoteButton } from './client-note-dialog';
 import { TransactionsTab } from './transactions-tab';
+import { softwareSteps } from './software-steps';
+import { isOpen } from '../../clients/[id]/documents/_components/request-list';
 
 const TABS = [
   'Overview',
@@ -132,6 +135,10 @@ export function ClientWorkspace({ id }: { id: string }) {
         lastAttemptAt: sw.lastSyncAt,
         errorCode: sw.lastErrorCode,
       })
+    : undefined;
+  // Review 3 (I01): QuickBooks setup in Firmivra, the client's company, then sync.
+  const steps = sw
+    ? softwareSteps(sw, w.providerSetup[sw.provider], (iso) => firmTime(iso))
     : undefined;
   const cur = w.currentPeriod;
   // SH4: Create Task opens on this client, its bookkeeping and the current period.
@@ -264,6 +271,7 @@ export function ClientWorkspace({ id }: { id: string }) {
             onDismiss={() => setMessage(undefined)}
           />
         ) : null}
+        <SavedSeries />
         {w.archived ? (
           // Review 3 (L02): an archived client says so; Owner and Admin restore it from Client
           // Actions, which keeps its Terms and history.
@@ -324,7 +332,11 @@ export function ClientWorkspace({ id }: { id: string }) {
                       <span className="min-w-0">
                         <span className="block font-semibold text-heading">{sw.label}</span>
                         <span className="block">
-                          <Badge tone={swState!.tone}>{swState!.label}</Badge>
+                          {steps!.steps[0]!.done ? (
+                            <Badge tone={swState!.tone}>{swState!.label}</Badge>
+                          ) : (
+                            <Badge tone="warning">Setup pending in Firmivra</Badge>
+                          )}
                         </span>
                       </span>
                     </span>
@@ -341,14 +353,47 @@ export function ClientWorkspace({ id }: { id: string }) {
                         ? `. Last good data: ${firmTime(sw.lastSuccessfulSyncAt)}`
                         : ''}
                     </p>
+                    <ol className="flex flex-col gap-2" data-testid="software-steps">
+                      {steps!.steps.map((step, i) => (
+                        <li
+                          key={step.key}
+                          className="flex gap-2 text-xs"
+                          data-testid={`software-step-${step.key}`}
+                        >
+                          <span
+                            aria-hidden
+                            className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full font-semibold ${step.done ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}
+                          >
+                            {step.done ? <CheckCircle weight="fill" className="size-4" /> : i + 1}
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block font-semibold text-heading">
+                              {step.title}
+                              <span className="sr-only">{step.done ? ': done' : ': not done'}</span>
+                            </span>
+                            <span className="block text-muted wrap-anywhere">{step.detail}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
                     <button
                       type="button"
-                      disabled={swState?.label === 'Not authorized'}
-                      className={`${outlined} min-h-9 w-fit ${swState?.label === 'Not authorized' ? 'text-muted pointer-events-none' : ''}`}
+                      disabled={!steps!.canSync}
+                      aria-describedby={steps!.reason ? 'sync-reason' : undefined}
+                      className={`${outlined} min-h-9 w-fit ${steps!.canSync ? '' : 'text-muted pointer-events-none'}`}
                       onClick={() => void act(() => api.bookkeeping.sync(w.id), 'Sync requested.')}
                     >
                       <ArrowsClockwise aria-hidden weight="bold" className="size-4" /> Sync Now
                     </button>
+                    {steps!.reason ? (
+                      <p
+                        id="sync-reason"
+                        className="text-xs font-medium text-warning"
+                        data-testid="sync-reason"
+                      >
+                        {steps!.reason}
+                      </p>
+                    ) : null}
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
@@ -524,10 +569,20 @@ export function ClientWorkspace({ id }: { id: string }) {
                 </div>
                 <p className="text-sm text-heading">
                   {w.shared.documents} documents
-                  {w.shared.outstandingDocumentRequests
-                    ? `, ${w.shared.outstandingDocumentRequests} requested`
-                    : ''}
+                  {w.shared.outstandingDocumentRequests ? (
+                    <>
+                      {', '}
+                      <Link
+                        href={`/clients/${w.client.id}/documents?requests=open#document-requests`}
+                        className="font-medium text-link underline"
+                        data-testid="outstanding-requests-link"
+                      >
+                        {w.shared.outstandingDocumentRequests} requested
+                      </Link>
+                    </>
+                  ) : null}
                 </p>
+                <OutstandingRequests w={w} />
                 {/* Review 2 (N03): the newest documents, each viewed in place. */}
                 <RecentDocuments clientId={w.client.id} engagementId={w.engagementId} />
                 <UploadDocumentButton className={`${outlined} mt-3 min-h-9`} />
@@ -709,6 +764,75 @@ export function ClientWorkspace({ id }: { id: string }) {
         ) : null}
       </div>
     </ServiceDocumentsProvider>
+  );
+}
+
+/**
+ * Bookkeeping Review 3 (N05): a recurring task set up from this workspace comes back here (the
+ * page staff started from) and says what was saved, with the way to the series, even before its
+ * first task is due. Dismiss takes the note out of the address.
+ */
+function SavedSeries() {
+  const id = useSearchParams().get(SAVED_SERIES_PARAM);
+  return id ? <SavedSeriesNote id={id} /> : null;
+}
+
+function SavedSeriesNote({ id }: { id: string }) {
+  const params = useSearchParams();
+  const router = useRouter();
+  const series = useApiQuery(['task-series', id], () => api.taskWork.series(id));
+  if (!series.data) return null;
+  const dismiss = () => {
+    const next = new URLSearchParams(params.toString());
+    next.delete(SAVED_SERIES_PARAM);
+    const query = next.toString();
+    router.replace(`${window.location.pathname}${query ? `?${query}` : ''}`, { scroll: false });
+  };
+  return (
+    <p
+      role="status"
+      data-testid="saved-series"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-success-soft px-4 py-3 text-sm text-success"
+    >
+      <span className="min-w-0 wrap-anywhere">
+        Recurring task saved: <span className="font-semibold">{series.data.title}</span>
+        {series.data.summary ? ` (${series.data.summary})` : ''}.
+      </span>
+      <OriginLink href={`/tasks/recurring/${id}`} className="font-medium text-link underline">
+        View series
+      </OriginLink>
+      <button type="button" className="font-medium text-link underline" onClick={dismiss}>
+        Dismiss
+      </button>
+    </p>
+  );
+}
+
+/**
+ * Bookkeeping Review 3 (Flow-N13): the documents still waiting on the client for this service,
+ * by name and due date, so the summary says what is outstanding, not only how many.
+ */
+function OutstandingRequests({ w }: { w: BookkeepingClientWorkspace }) {
+  const requests = useApiQuery(['document-requests', w.client.id], () =>
+    api.documents.requests(w.client.id),
+  );
+  const open = (requests.data ?? []).filter((r) => isOpen(r) && r.service.id === w.engagementId);
+  if (!open.length) return null;
+  return (
+    <ul className="mt-2 flex flex-col gap-1 text-sm" data-testid="outstanding-requests">
+      {open.slice(0, 3).map((r) => (
+        <li key={r.id} className="flex min-w-0 items-baseline justify-between gap-2">
+          <span className="min-w-0 wrap-anywhere text-heading">
+            {r.title}
+            {r.status === 'REJECTED' ? <span className="text-danger"> · sent back</span> : null}
+          </span>
+          <span className="shrink-0 text-xs text-muted">
+            {r.dueOn ? `due ${dayText(r.dueOn)}` : 'no due date'}
+          </span>
+        </li>
+      ))}
+      {open.length > 3 ? <li className="text-xs text-muted">and {open.length - 3} more</li> : null}
+    </ul>
   );
 }
 

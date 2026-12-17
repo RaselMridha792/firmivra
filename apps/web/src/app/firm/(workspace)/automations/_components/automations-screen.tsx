@@ -1,7 +1,17 @@
 'use client';
 
 import type { AutomationModule, AutomationRuleRow, AutomationRulesQuery } from '@firmivra/types';
-import { type Column, KpiCard, Select, Table, Tabs, Toast, Toggle } from '@firmivra/ui';
+import {
+  Callout,
+  type Column,
+  IconButton,
+  KpiCard,
+  Select,
+  Table,
+  Tabs,
+  Toast,
+  Toggle,
+} from '@firmivra/ui';
 import {
   ArrowLeft,
   CheckCircle,
@@ -18,6 +28,8 @@ import {
   Play,
   Plus,
   Lightning,
+  Question,
+  Warning,
   type Icon,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
@@ -28,12 +40,15 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { BackToWorkflow } from '../../settings/workflow/_components/back-to-workflow';
 import { ConfirmEventDialog } from './confirm-event-dialog';
+import { ExplainDialog } from './explain-dialog';
 import {
   DuplicateDialog,
   ImportDialog,
+  ListActivateReview,
   ResumeBacklogDialog,
   RuleMenu,
   SettingsDialog,
+  TemplatePreviewDialog,
 } from './automation-dialogs';
 import {
   AUTOMATIONS_KEY,
@@ -87,6 +102,12 @@ export function AutomationsScreen({
     'settings' | 'import' | 'duplicate' | 'confirm' | 'resume'
   >();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
+  // Automations Review 3 R27: switching a rule on goes through the same review as the builder.
+  const [reviewing, setReviewing] = useState<AutomationRuleRow>();
+  // Automations Review 3 R31: a popular template's preview before it is used.
+  const [previewing, setPreviewing] = useState<{ id: string; name: string }>();
+  // Automations Review 3 R28: "Why didn't it run?" for one rule and one client.
+  const [explaining, setExplaining] = useState<{ id: string; name: string }>();
   const term = useDeferredValue(search.trim());
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const size = tab === 'rules' ? 25 : 8;
@@ -215,9 +236,11 @@ export function AutomationsScreen({
               checked={r.status === 'ACTIVE'}
               disabled={!managesRule(r) || toggle.isPending}
               onChange={() =>
-                toggle.mutate(r, {
-                  onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
-                })
+                r.status === 'ACTIVE'
+                  ? toggle.mutate(r, {
+                      onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
+                    })
+                  : setReviewing(r)
               }
             />
           ) : null}
@@ -241,6 +264,41 @@ export function AutomationsScreen({
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="automations-page">
+      {explaining ? (
+        <ExplainDialog row={explaining} onClose={() => setExplaining(undefined)} />
+      ) : null}
+      {reviewing ? (
+        <ListActivateReview
+          id={reviewing.id}
+          name={reviewing.name}
+          onClose={() => setReviewing(undefined)}
+          onActivate={() => {
+            const r = reviewing;
+            setReviewing(undefined);
+            toggle.mutate(r, {
+              onSuccess: () => notice(`${r.name} is active.`, 'success'),
+              onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
+            });
+          }}
+        />
+      ) : null}
+      {previewing ? (
+        <TemplatePreviewDialog
+          id={previewing.id}
+          name={previewing.name}
+          pending={use.isPending}
+          onClose={() => setPreviewing(undefined)}
+          onUse={() =>
+            use.mutate(previewing.id, {
+              onSuccess: (r) => router.push(`/automations/${r.id}/edit`),
+              onError: (e) => {
+                setPreviewing(undefined);
+                notice(errorMessage(e, AUTOMATION_ERRORS), 'error');
+              },
+            })
+          }
+        />
+      ) : null}
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
           <Link href="/" aria-label="Home" className="text-link">
@@ -408,6 +466,70 @@ export function AutomationsScreen({
         </li>
       </ul>
 
+      {/* Automations Review 3 R23: the system itself first (urgent), apart from single failed runs. */}
+      {health && health.system.status !== 'OK' ? (
+        <div
+          role={health.system.status === 'BEHIND' ? 'alert' : 'status'}
+          data-testid="health-system"
+        >
+          <Callout
+            icon={Warning}
+            surface="warning"
+            tone={health.system.status === 'BEHIND' ? 'red' : 'amber'}
+            title={
+              health.system.status === 'BEHIND'
+                ? 'Urgent: automations are behind'
+                : 'Automations are paused for the firm'
+            }
+          >
+            <p>{health.system.affected}</p>
+            <p className="mt-1">
+              <strong>Next step:</strong> {health.system.nextStep}
+            </p>
+            {health.system.since ? (
+              <p className="mt-1 text-xs text-muted">
+                Since <Stamp iso={health.system.since} />
+              </p>
+            ) : null}
+          </Callout>
+        </div>
+      ) : null}
+      {health && health.failures.length > 0 ? (
+        <section
+          aria-labelledby="health-failures-title"
+          className={card}
+          data-testid="health-failures"
+        >
+          <h2
+            id="health-failures-title"
+            className="mb-2 font-display text-lg font-bold text-heading"
+          >
+            Failed Runs (Last 24 Hours)
+          </h2>
+          <ul className="flex flex-col divide-y divide-border">
+            {health.failures.map((f) => (
+              <li key={f.runId} className="flex flex-wrap items-start justify-between gap-2 py-2">
+                <span className="min-w-0 text-sm text-text">
+                  <span className="font-medium text-heading">{f.ruleName}</span>
+                  {f.status === 'PARTIAL_SUCCESS' ? ' (Partial)' : ''}: {f.affected}{' '}
+                  <span className="text-muted">{f.nextStep}</span>
+                  <span className="block text-xs text-muted">
+                    <Stamp iso={f.at} />
+                  </span>
+                </span>
+                <Link
+                  href={`/automations/logs?run=${f.runId}`}
+                  className="text-sm font-medium text-action hover:underline"
+                  data-testid="health-failure-link"
+                >
+                  Open Log
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <div className="grid items-start gap-4 xl:grid-cols-[15rem_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-4">
           <aside aria-label="Automation Categories" className={card} data-testid="categories">
@@ -557,7 +679,15 @@ export function AutomationsScreen({
                   ) : undefined
                 }
                 rowActions={(r) => (
-                  <RuleMenu row={r} onNotice={notice} canManage={managesRule(r)} />
+                  <span className="flex items-center gap-1">
+                    <IconButton
+                      icon={Question}
+                      label={`Why didn’t ${r.name} run?`}
+                      data-testid="explain-rule"
+                      onClick={() => setExplaining({ id: r.id, name: r.name })}
+                    />
+                    <RuleMenu row={r} onNotice={notice} canManage={managesRule(r)} />
+                  </span>
                 )}
                 server={{
                   page: rules.data?.page ?? 1,
@@ -664,12 +794,7 @@ export function AutomationsScreen({
                               !canManage || use.isPending || t.integrationsMissing.length > 0
                             }
                             aria-label={`Use template ${t.name}`}
-                            onClick={() =>
-                              use.mutate(t.id, {
-                                onSuccess: (r) => router.push(`/automations/${r.id}/edit`),
-                                onError: (e) => notice(errorMessage(e, AUTOMATION_ERRORS), 'error'),
-                              })
-                            }
+                            onClick={() => setPreviewing({ id: t.id, name: t.name })}
                             className="shrink-0 rounded-control border border-action px-3 py-1 text-xs font-medium text-action hover:bg-accent-soft disabled:opacity-50"
                           >
                             Use Template

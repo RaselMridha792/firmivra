@@ -46,9 +46,11 @@ export function Widget<T>({
       className={`flex min-w-0 flex-col gap-3 rounded-xl bg-surface p-5 shadow-md ${className}`}
     >
       <div
-        className={`flex flex-wrap items-center justify-between gap-3 ${navy ? '-mx-5 -mt-5 rounded-t-xl bg-navigation px-5 py-3 text-on-action' : 'text-heading'}`}
+        className={`flex flex-wrap items-center justify-between ${action ? 'gap-x-2 gap-y-3 sm:gap-3' : 'gap-3'} ${navy ? '-mx-5 -mt-5 rounded-t-xl bg-navigation px-5 py-3 text-on-action' : 'text-heading'}`}
       >
-        <h2 className="text-xl font-bold">{title}</h2>
+        {/* With a control (the period selector), the title gives way so the control always
+            stays on its row, as the designs draw it, whatever the font's width on a phone. */}
+        <h2 className={`text-xl font-bold ${action ? 'min-w-0 flex-1' : ''}`}>{title}</h2>
         {action}
         {link && !noAccess ? (
           <Link

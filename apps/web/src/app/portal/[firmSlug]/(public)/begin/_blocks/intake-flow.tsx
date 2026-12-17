@@ -188,7 +188,7 @@ export function StepBanner({
     <div className="mb-3 flex items-center gap-4 rounded-card bg-navigation px-4 py-3 text-on-action">
       <span
         aria-hidden="true"
-        className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl font-bold text-heading"
+        className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl leading-none font-bold text-heading lining-nums"
       >
         {number}
       </span>

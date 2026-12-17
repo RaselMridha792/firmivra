@@ -23,7 +23,10 @@ export class AuditLogController {
     @CurrentTenant() tenant: TenantContext,
     @Query(new ZodValidationPipe(AuditLogQuery)) query: z.output<typeof AuditLogQuery>,
   ): Promise<AuditLogPage> {
-    return this.viewer.list({ businessId: tenant.businessId, userId: auth.userId }, query);
+    return this.viewer.list(
+      { businessId: tenant.businessId, userId: auth.userId, role: tenant.role },
+      query,
+    );
   }
 
   /** The filtered log as CSV (at most 10,000 rows, newest first), itself audited. */
@@ -35,7 +38,7 @@ export class AuditLogController {
     @Query(new ZodValidationPipe(AuditLogQuery)) query: z.output<typeof AuditLogQuery>,
   ): Promise<StreamableFile> {
     const text = await this.viewer.export(
-      { businessId: tenant.businessId, userId: auth.userId },
+      { businessId: tenant.businessId, userId: auth.userId, role: tenant.role },
       query,
     );
     // The byte order mark, so spreadsheets read the names right.

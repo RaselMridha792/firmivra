@@ -29,5 +29,16 @@ export const dateTime = (iso: string, timeZone?: string) =>
     ...ZONE,
   });
 
+/** FS-006: a stored E.164 phone shown as a readable number, never raw digits. */
+export const phone = (value: string | null | undefined) => {
+  if (!value) return '—';
+  const digits = value.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('1'))
+    return `+1 ${digits.slice(1, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`;
+  if (digits.length === 10)
+    return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+  return value;
+};
+
 /** "1 day", "3 days". */
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
