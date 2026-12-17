@@ -39,7 +39,7 @@ export function PendingItems() {
       >
         <ArrowLeft aria-hidden className="size-4" /> Back to Home
       </Link>
-      <Card className="grid min-w-0 gap-4" data-testid="pending-items">
+      <Card className="grid min-w-0 gap-4" data-testid="pending-items" aria-busy={loading}>
         <header className="flex flex-col gap-3 sm:flex-row sm:items-start">
           <ListChecks
             aria-hidden

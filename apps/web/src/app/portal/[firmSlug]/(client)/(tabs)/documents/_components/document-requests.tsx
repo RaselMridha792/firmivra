@@ -72,7 +72,7 @@ export function DocumentRequests({
   onUpload: (request: MyDocumentRequest) => void;
   /** Client Portal Review 3 R02: a request Home or a notice named (`?request=`). */
   focusId?: string;
-  /** Called once that request is shown: whether it still waits for a file. */
+  /** Called once that request is shown: whether it is in the list. */
   onFocused?: (found: boolean) => void;
 }) {
   const requests = useApiQuery(['my-documents', slug, 'requests'], () =>

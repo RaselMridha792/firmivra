@@ -130,21 +130,23 @@ test('with Appointments hidden for the client, Home and View Items load without 
   const attention = page.getByTestId('home-attention');
   await expect(attention).toBeVisible({ timeout: 60_000 });
   await expect(attention.getByText('Loading')).toHaveCount(0, { timeout: 60_000 });
+  // Every list is in (Loading… leaves as soon as one item shows, so it can't tell).
+  await expect(attention).toHaveAttribute('aria-busy', 'false', { timeout: 60_000 });
   // The switch is on: Quick Links has no Schedule an Appointment.
   await expect(page.getByRole('link', { name: /^Schedule an Appointment/ })).toHaveCount(0);
-  await page.waitForTimeout(1500);
   await expect(page.getByText(/couldn.t be loaded/i)).toHaveCount(0);
 
   await attention.getByRole('link', { name: /View Items/ }).click();
   await expect(page).toHaveURL(portal('/lvp/pending-items'), { timeout: 60_000 });
   await expect(rows(page).first()).toBeVisible({ timeout: 60_000 });
-  await page.waitForTimeout(1500);
-  await expect(page.getByTestId('pending-items').getByRole('alert')).toHaveCount(0);
+  const card = page.getByTestId('pending-items');
+  await expect(card).toHaveAttribute('aria-busy', 'false', { timeout: 60_000 });
+  await expect(card.getByRole('alert')).toHaveCount(0);
   await expect(page.getByText(/couldn.t be loaded/i)).toHaveCount(0);
   await expect(rows(page).locator('a[href^="/lvp/appointments"]')).toHaveCount(0);
   await page.reload();
   await expect(rows(page).first()).toBeVisible({ timeout: 60_000 });
-  await page.waitForTimeout(1500);
+  await expect(card).toHaveAttribute('aria-busy', 'false', { timeout: 60_000 });
   await expect(page.getByText(/couldn.t be loaded/i)).toHaveCount(0);
 });
 

@@ -89,6 +89,9 @@ test('Back puts the scroll back only on the page Back landed on', async ({ page 
   await menu.locator('a[href="/lvp/documents"]').click();
   await expect(page).toHaveURL(/\/lvp\/documents$/, { timeout: 60_000 });
   await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
-  await page.waitForTimeout(1000);
+  // The scroll is put back in an effect once the table is ready: two frames give it its turn.
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+  );
   expect(await scrollY()).toBeLessThan(100);
 });

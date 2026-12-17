@@ -61,6 +61,11 @@ export function usePortalTabs(slug: string) {
   };
 }
 
+/** Whether the firm's tab switches are still on their way (every tab counts as on until then). */
+export function usePortalTabsPending(slug: string): boolean {
+  return useMine(slug).isPending;
+}
+
 /**
  * The portal's folder tabs in the firm's order and under the firm's names (CP-5b, CP-5c), then
  * the custom tabs this client sees (CP-5d, CP-5e), as `[label, page]`, with whether the firm
