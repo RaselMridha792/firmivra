@@ -89,3 +89,47 @@ test('Annual Tax: tax year, employer, residency and dependent questions', async 
   await expect(page.getByTestId('dependents-1').getByTestId('group-row-error')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/at-annual-step1.png', fullPage: true });
 });
+
+// Intake guide A AT-06.3 (#74): the Child Tax Credit questions follow the tax year chosen.
+test('Annual Tax: the Child Tax Credit questions follow the tax year', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/lvp/begin/annual-tax`);
+  await page.getByLabel('First Name *').fill('Avery');
+  await page.getByLabel('Last Name *').fill('Example');
+  await page.getByLabel('Email Address *').fill('avery@example.test');
+  await page.getByRole('button', { name: 'Start My Form' }).click();
+  const year = page.getByLabel('Tax Year You Are Filing For *');
+  await expect(year).toBeVisible({ timeout: 60_000 });
+  await page
+    .getByRole('group', { name: /Do you have any dependents/ })
+    .getByLabel('Yes')
+    .check();
+
+  const advance = page.getByText(/Did you receive advance Child Tax Credit payments in 2021/);
+  const ssn = page.getByText(/have a Social Security number valid for employment\?/);
+  await year.fill('2021');
+  await expect(page.getByRole('heading', { name: 'Child Tax Credit for 2021' })).toBeVisible();
+  await expect(advance).toBeVisible();
+  await expect(ssn).toHaveCount(0);
+
+  await year.fill('2025');
+  await expect(page.getByRole('heading', { name: 'Child Tax Credit for 2025' })).toBeVisible();
+  await expect(ssn).toBeVisible();
+  await expect(advance).toHaveCount(0);
+  await ssn.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/at-child-tax-credit-2025.png' });
+
+  await year.fill('2023');
+  await expect(
+    page.getByText(/For 2023, the Child Tax Credit is for a qualifying child under 17/),
+  ).toBeVisible();
+  await expect(ssn).toHaveCount(0);
+  await expect(advance).toHaveCount(0);
+
+  // 390 px: no sideways scroll.
+  await page.setViewportSize({ width: 390, height: 900 });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+});

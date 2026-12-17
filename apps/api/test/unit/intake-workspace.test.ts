@@ -86,6 +86,37 @@ describe('form builder: sections to the engine', () => {
     expect(after.map((f) => [f.key, f.type])).toEqual(before.map((f) => [f.key, f.type]));
   });
 
+  // Intake guide A (#74): saving a built-in form in the builder regrouped it into up to 10 steps
+  // ("Step 1 of 9") and lost its step headings and the conditions the builder can't show.
+  it.each(Object.keys(INTAKE_FORMS))('saves the built-in %s back with its own steps', (key) => {
+    const builtIn = INTAKE_FORMS[key as keyof typeof INTAKE_FORMS]!;
+    const stored = toDefinition({ title: builtIn.title, sections: sectionsOf(builtIn) }, builtIn);
+    const def = publishable(stored, { ...META, key: builtIn.key });
+    expect(def.steps).toEqual(builtIn.steps);
+  });
+
+  it('puts a new section of a built-in form in the step of the section above it', () => {
+    const builtIn = INTAKE_FORMS.QUARTERLY_TAX!;
+    const sections = sectionsOf(builtIn);
+    const at = sections.findIndex((s) => s.key === 'grossReceipts');
+    const added = {
+      key: 'extraNotes',
+      title: 'Extra notes',
+      questions: [{ key: 'extra', type: 'PARAGRAPH' as const, label: 'Extra', required: false }],
+    };
+    const stored = toDefinition(
+      {
+        title: builtIn.title,
+        sections: [...sections.slice(0, at + 1), added, ...sections.slice(at + 1)],
+      },
+      builtIn,
+    );
+    expect(stored.steps.map((s) => s.key)).toEqual(builtIn.steps.map((s) => s.key));
+    const home = stored.steps.find((s) => s.sections.some((c) => c['key'] === 'grossReceipts'))!;
+    const keys = home.sections.map((c) => c['key']);
+    expect(keys.indexOf('extraNotes')).toBe(keys.indexOf('grossReceipts') + 1);
+  });
+
   it('a section break starts a new section', () => {
     const stored = toDefinition(
       {

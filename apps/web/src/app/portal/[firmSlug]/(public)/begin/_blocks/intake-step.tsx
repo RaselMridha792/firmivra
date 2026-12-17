@@ -1,6 +1,11 @@
 'use client';
 
-import type { IntakeField, IntakeSection, IntakeStep } from '@firmivra/types';
+import {
+  type IntakeField,
+  type IntakeSection,
+  type IntakeStep,
+  shownIntakeOptions,
+} from '@firmivra/types';
 import {
   BriefcaseBusiness,
   Building2,
@@ -162,7 +167,12 @@ export function FieldInput({
     default:
       return (
         <ScalarInput
-          field={field}
+          // Intake guide A QT-02.4: only the options the earlier answers offer.
+          field={
+            'options' in field && earlier
+              ? { ...field, options: shownIntakeOptions(field.options, earlier) }
+              : field
+          }
           name={field.key}
           value={(value ?? null) as ScreenScalar}
           onChange={set}

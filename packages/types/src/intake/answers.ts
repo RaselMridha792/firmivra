@@ -196,6 +196,16 @@ export function intakeConditionHolds(
   const value = values[condition.field];
   if ('equals' in condition) return value === condition.equals;
   if ('oneOf' in condition) return typeof value === 'string' && condition.oneOf.includes(value);
+  if ('yearIn' in condition) {
+    const { from, to } = condition.yearIn;
+    // A screen holds the year as typed ("2025") until it is saved.
+    const year = typeof value === 'string' && /^\d{4}$/.test(value) ? Number(value) : value;
+    return (
+      typeof year === 'number' &&
+      (from === undefined || year >= from) &&
+      (to === undefined || year <= to)
+    );
+  }
   return (
     Array.isArray(value) &&
     value.some((v) => typeof v === 'string' && condition.includesAny.includes(v))
@@ -267,6 +277,48 @@ export function shownIntakeAnswers(
 ): Values {
   const { fields } = shownIntakeKeys(definition, answers);
   return Object.fromEntries(Object.entries(answers).filter(([key]) => fields.has(key)));
+}
+
+/**
+ * The options of a choice field offered for these earlier (shown) answers: an option with a
+ * condition only while it holds (Intake guide A QT-02.4).
+ */
+export function shownIntakeOptions<O extends { showIf?: IntakeCondition }>(
+  options: readonly O[],
+  earlier: Readonly<Values>,
+): O[] {
+  return options.filter((o) => intakeConditionHolds(o.showIf, earlier));
+}
+
+/**
+ * The states a `rowsFrom` group takes its rows from, in the order chosen (Intake guide A QT-02.4):
+ * the earlier answer of its `field`, or none.
+ */
+export function intakeRowsFromStates(
+  group: { rowsFrom?: { field: string } | undefined },
+  earlier: Readonly<Values>,
+): string[] {
+  if (!group.rowsFrom) return [];
+  const value = earlier[group.rowsFrom.field];
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+/**
+ * A `rowsFrom` group's rows for these earlier answers: one per state chosen, in that order, each
+ * the row already kept for its state or a new one (`newRow`) with the state filled in. Rows of a
+ * state no longer chosen are left out.
+ */
+export function intakeRowsFrom<R extends Record<string, unknown>>(
+  group: { rowsFrom?: { field: string; key: string } | undefined },
+  rows: readonly R[],
+  earlier: Readonly<Values>,
+  newRow: (state: string) => R,
+): R[] {
+  if (!group.rowsFrom) return [...rows];
+  const key = group.rowsFrom.key;
+  return intakeRowsFromStates(group, earlier).map(
+    (state) => rows.find((r) => r[key] === state) ?? newRow(state),
+  );
 }
 
 /**
@@ -626,7 +678,17 @@ function scalarSchema(f: IntakeScalarField, today: string): z.ZodType {
       return z
         .array(z.enum(f.options.map((o) => o.value) as [string, ...string[]], CHOOSE), CHOOSE)
         .max(f.options.length)
-        .transform((list) => [...new Set(list)]);
+        .transform((list) => [...new Set(list)])
+        .superRefine((list, ctx) => {
+          // Intake guide A (#74): "No payments yet" is never ticked with a "Yes".
+          const alone = f.options.find((o) => o.exclusive && list.includes(o.value));
+          if (alone && list.length > 1) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `"${alone.label}" can't be chosen with another answer`,
+            });
+          }
+        });
   }
 }
 
@@ -737,7 +799,43 @@ function checkGroup(
     rows.push(row);
   });
   if (options.mode === 'submit' && f.uniqueBy) problems.push(...repeatedRows(f, rows, path));
+  if (options.mode === 'submit' && f.rowsFrom) {
+    const kept = rowsForStates(f, rows, path, earlier, problems);
+    return kept.length ? { value: kept as IntakeAnswerValue, problems } : { problems };
+  }
   return rows.length ? { value: rows as IntakeAnswerValue, problems } : { problems };
+}
+
+/**
+ * Intake guide A QT-02.4: a `rowsFrom` group keeps one row per state chosen earlier, in that
+ * order. A row of a state no longer chosen is dropped (as a hidden answer is); a chosen state
+ * without its row, or with two, is a problem.
+ */
+function rowsForStates(
+  f: Extract<IntakeField, { type: 'group' }>,
+  rows: readonly Record<string, unknown>[],
+  path: Path,
+  earlier: Readonly<Values>,
+  problems: Found['problems'],
+): Record<string, unknown>[] {
+  const key = f.rowsFrom?.key ?? '';
+  const kept: Record<string, unknown>[] = [];
+  for (const state of intakeRowsFromStates(f, earlier)) {
+    const mine = rows.filter((r) => r[key] === state);
+    if (mine.length !== 1) {
+      problems.push({
+        path,
+        label: f.label,
+        message:
+          mine.length === 0
+            ? `Open this step again to enter ${state}'s ${f.itemLabel.toLowerCase()} row`
+            : `${state} is listed twice`,
+      });
+      continue;
+    }
+    kept.push(mine[0]!);
+  }
+  return kept;
 }
 
 /**
@@ -852,6 +950,27 @@ function completeness(
   return [];
 }
 
+/**
+ * Intake guide A QT-02.4: on submit an answer may not use an option that the earlier (shown)
+ * answers hide, e.g. "Yes, to a state" with no state agency chosen on Step 1.
+ */
+function hiddenOptionProblems(
+  f: IntakeField,
+  value: IntakeAnswerValue | undefined,
+  path: Path,
+  earlier: Readonly<Values>,
+): Found['problems'] {
+  if (f.type !== 'radio' && f.type !== 'select' && f.type !== 'checkboxes') return [];
+  const chosen: unknown[] = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  return f.options
+    .filter((o) => chosen.includes(o.value) && !intakeConditionHolds(o.showIf, earlier))
+    .map((o) => ({
+      path,
+      label: f.label,
+      message: `"${o.label}" doesn't match your earlier answers`,
+    }));
+}
+
 /** Today's date in UTC, YYYY-MM-DD (the same rule as R10's dates of birth). */
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 
@@ -909,6 +1028,7 @@ export function checkIntakeAnswers(
       if (!shown.has(f.key)) continue;
       // The checked answers so far are the shown earlier ones a group row's condition reads.
       const found = checkAny(f, answers[f.key], [f.key], options, today, out);
+      found.problems.push(...hiddenOptionProblems(f, found.value, [f.key], out));
       issues.push(...found.problems.map((p) => ({ step: step.key, ...p })));
       if (found.problems.length) continue;
       if (found.value !== undefined) out[f.key] = found.value;

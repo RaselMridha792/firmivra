@@ -85,6 +85,9 @@ describe("a state's payments only for the quarters chosen on Step 1 (Intake guid
   const values = {
     ...screenValues(form, {}),
     quarters: ['Q1', 'Q2'],
+    // QT-02.4: the state rows follow the states chosen on Step 1.
+    jurisdictions: ['STATE'],
+    jurisdictionStates: ['GA'],
     estimatedPaidTo: ['STATE'],
     statePayments: [row],
   };
@@ -105,5 +108,35 @@ describe("a state's payments only for the quarters chosen on Step 1 (Intake guid
     const more = { ...values, quarters: ['Q1', 'Q2', 'Q3'] };
     const again = shownRowValues(form, more, shown)['statePayments'] as Record<string, unknown>[];
     expect(again[0]).toMatchObject({ q3Amount: '330' });
+  });
+});
+
+describe('the payments follow Step 1 (Intake guide A QT-02.4)', () => {
+  const form = QUARTERLY_TAX_FORM;
+  const taxes = form.steps[1]!;
+  const ga = { id: 'r1', state: 'GA', q1Amount: '300' };
+  const fl = { id: 'r2', state: 'FL', q1Amount: '100' };
+  const values = {
+    ...screenValues(form, {}),
+    quarters: ['Q1'],
+    jurisdictions: ['STATE'],
+    jurisdictionStates: ['TX', 'GA'],
+    estimatedPaidTo: ['STATE', 'FEDERAL'],
+    statePayments: [fl, ga],
+  };
+  const shown = shownIntakeKeys(form, allAnswers(form, values)).fields;
+  const saved = stepAnswers(taxes, values, shown);
+
+  it('saves one row per state chosen, in that order, dropping a state no longer chosen', () => {
+    const rows = saved['statePayments'] as { id: string; state: string }[];
+    expect(rows.map((r) => r.state)).toEqual(['TX', 'GA']);
+    expect(rows[1]).toEqual({ id: 'r1', state: 'GA', q1Amount: 30_000 });
+  });
+
+  it('does not save a payment answer Step 1 no longer offers', () => {
+    const step1 = stepAnswers(form.steps[0]!, values, shown);
+    expect(step1['estimatedPaidTo']).toEqual(['STATE']);
+    const listed = shownRowValues(form, values, shown);
+    expect(listed['estimatedPaidTo']).toEqual(['STATE']);
   });
 });
