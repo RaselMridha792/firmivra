@@ -37,7 +37,13 @@ import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
-import { PreviewPanel, SaveTemplateDialog } from './automation-dialogs';
+import {
+  ActivateReviewDialog,
+  PreviewPanel,
+  SaveTemplateDialog,
+  TriggerSearch,
+  needsConnection,
+} from './automation-dialogs';
 import { triggerSentence } from './trigger-sentence';
 import {
   conditionText,
@@ -68,9 +74,53 @@ interface Act {
   type: string;
   config: Record<string, string | number | boolean | string[] | null>;
   delay: string;
+  /**
+   * Automations Review 3 R20, R21: a custom delay (`delay` is 'custom'): any amount in minutes,
+   * hours, days or business days, counted from the trigger or from when the previous action
+   * finished. Absent: the preset in `delay`, from the trigger.
+   */
+  custom?: { amount: string; unit: DelayUnit; from: 'TRIGGER' | 'PREVIOUS_ACTION' };
   dependsOn: string;
   /** AU-F26 Conditional branch: the action runs only if these hold. */
   onlyIf: Cond[];
+}
+type DelayUnit = 'MINUTES' | 'HOURS' | 'DAYS' | 'BUSINESS_DAYS';
+const UNIT_MINUTES: Record<DelayUnit, number> = {
+  MINUTES: 1,
+  HOURS: 60,
+  DAYS: 1_440,
+  BUSINESS_DAYS: 1_440,
+};
+/** A saved action's delay as the builder shows it: a preset, else a custom delay. */
+function delayDraft(a: {
+  delayMinutes: number;
+  delayUnit?: DelayUnit | undefined;
+  delayFrom?: 'TRIGGER' | 'PREVIOUS_ACTION' | undefined;
+}): Pick<Act, 'delay' | 'custom'> {
+  const preset = DELAYS.some((d) => d.value === String(a.delayMinutes));
+  if (preset && !a.delayUnit && a.delayFrom !== 'PREVIOUS_ACTION')
+    return { delay: String(a.delayMinutes) };
+  const unit: DelayUnit =
+    a.delayUnit ??
+    (a.delayMinutes % 1_440 === 0 ? 'DAYS' : a.delayMinutes % 60 === 0 ? 'HOURS' : 'MINUTES');
+  return {
+    delay: 'custom',
+    custom: {
+      amount: String(a.delayMinutes / UNIT_MINUTES[unit]),
+      unit,
+      from: a.delayFrom ?? 'TRIGGER',
+    },
+  };
+}
+/** The delay the API stores for a draft action. */
+function delayOut(a: Act, first: boolean) {
+  if (a.delay !== 'custom' || !a.custom) return { delayMinutes: Number(a.delay) };
+  const amount = Math.max(0, Math.round(Number(a.custom.amount) || 0));
+  return {
+    delayMinutes: amount * UNIT_MINUTES[a.custom.unit],
+    ...(a.custom.unit !== 'MINUTES' ? { delayUnit: a.custom.unit } : {}),
+    ...(a.custom.from === 'PREVIOUS_ACTION' && !first ? { delayFrom: a.custom.from } : {}),
+  };
 }
 interface Form {
   name: string;
@@ -193,7 +243,7 @@ const fromDetail = (d: AutomationRuleDetail, catalog?: AutomationCatalog): Form 
             id: a.id,
             type: a.type,
             config: a.config,
-            delay: String(a.delayMinutes),
+            ...delayDraft(a),
             dependsOn: a.dependsOn ?? '',
             onlyIf: (a.onlyIf ?? []).map((c) => ({
               key: key(),
@@ -225,6 +275,8 @@ const DELAYS = [
   { value: '1440', label: '1 day after' },
   { value: '4320', label: '3 days after' },
   { value: '10080', label: '7 days after' },
+  // Automations Review 3 R21: any delay, in business days too, from the trigger or the previous action.
+  { value: 'custom', label: 'Custom delay…' },
 ];
 
 /** /automations/new and /automations/[id]/edit: the five-step rule builder. */
@@ -269,6 +321,10 @@ function Builder({
   const [errors, setErrors] = useState<Partial<Record<'name' | 'event' | 'actions', string>>>({});
   const [template, setTemplate] = useState(false);
   const [matching, setMatching] = useState(false);
+  // Automations Review 3 R27: Activate first shows one review; Test Only shows it without saving.
+  const [review, setReview] = useState<'activate' | 'test'>();
+  // Automations Review 3 R29: the trigger search, across every module.
+  const [find, setFind] = useState('');
   const set = (change: Partial<Form>) => setF((cur) => ({ ...cur, ...change }));
   const team = useApiQuery([...AUTOMATIONS_KEY, 'members'], () => api.team.list());
   const members = (team.data ?? []).filter((m) => m.status === 'ACTIVE');
@@ -329,11 +385,11 @@ function Builder({
     },
     matchMode: f.matchMode,
     conditions: f.conditions.map((c) => condOut(c)),
-    actions: f.actions.map((a) => ({
+    actions: f.actions.map((a, i) => ({
       id: a.id,
       type: a.type,
       config: a.config,
-      delayMinutes: Number(a.delay),
+      ...delayOut(a, i === 0),
       ...(a.dependsOn ? { dependsOn: a.dependsOn } : {}),
       ...(a.onlyIf.length ? { onlyIf: a.onlyIf.map((c) => condOut(c)) } : {}),
     })),
@@ -510,6 +566,21 @@ function Builder({
         <div className="flex min-w-0 flex-col gap-4">
           <section className={section} data-testid="step-trigger">
             {head(1, 'Trigger', 'Choose what starts this automation.')}
+            <TriggerSearch
+              catalog={catalog}
+              query={find}
+              onQuery={setFind}
+              onPick={(next) => {
+                setFind('');
+                set({
+                  module: next.module,
+                  event: next.code,
+                  timing: next.timings.includes(f.timing)
+                    ? f.timing
+                    : (next.timings[0] ?? 'IMMEDIATE'),
+                });
+              }}
+            />
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Select
                 label="Trigger Category *"
@@ -621,6 +692,11 @@ function Builder({
               ) : null}
             </div>
             {errors.event ? <p className="mt-1 text-xs text-danger">{errors.event}</p> : null}
+            {ev && needsConnection(ev) ? (
+              <p className="mt-3 text-sm text-warning" data-testid="trigger-needs-connection">
+                {needsConnection(ev)}
+              </p>
+            ) : null}
             {/* AU-F04, F07: the trigger in words with an example, in the firm's time zone. */}
             {ev ? (
               <p className="mt-3 text-sm text-text" data-testid="trigger-sentence">
@@ -926,9 +1002,78 @@ function Builder({
                     <Select
                       label={`Action ${i + 1} timing`}
                       value={a.delay}
-                      onChange={(e) => setAct(a.id, { delay: e.target.value })}
+                      onChange={(e) =>
+                        setAct(a.id, {
+                          delay: e.target.value,
+                          ...(e.target.value === 'custom' && !a.custom
+                            ? {
+                                custom: {
+                                  amount: '1',
+                                  unit: 'BUSINESS_DAYS' as const,
+                                  from: 'TRIGGER' as const,
+                                },
+                              }
+                            : {}),
+                        })
+                      }
                       options={DELAYS}
                     />
+                    {a.delay === 'custom' && a.custom ? (
+                      <div className="flex flex-wrap items-end gap-2">
+                        <Input
+                          label={`Action ${i + 1} delay amount`}
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={a.custom.amount}
+                          onChange={(e) =>
+                            setAct(a.id, { custom: { ...a.custom!, amount: e.target.value } })
+                          }
+                        />
+                        <Select
+                          label={`Action ${i + 1} delay unit`}
+                          value={a.custom.unit}
+                          onChange={(e) =>
+                            setAct(a.id, {
+                              custom: { ...a.custom!, unit: e.target.value as DelayUnit },
+                            })
+                          }
+                          options={[
+                            { value: 'MINUTES', label: 'Minutes' },
+                            { value: 'HOURS', label: 'Hours' },
+                            { value: 'DAYS', label: 'Days' },
+                            { value: 'BUSINESS_DAYS', label: 'Business days' },
+                          ]}
+                        />
+                        <Select
+                          label={`Action ${i + 1} delay counts from`}
+                          value={i === 0 ? 'TRIGGER' : a.custom.from}
+                          disabled={i === 0}
+                          onChange={(e) =>
+                            setAct(a.id, {
+                              custom: {
+                                ...a.custom!,
+                                from: e.target.value as 'TRIGGER' | 'PREVIOUS_ACTION',
+                              },
+                            })
+                          }
+                          options={[
+                            { value: 'TRIGGER', label: 'The trigger' },
+                            {
+                              value: 'PREVIOUS_ACTION',
+                              label: 'When the previous action finishes',
+                            },
+                          ]}
+                        />
+                        {a.custom.unit === 'BUSINESS_DAYS' ? (
+                          <p className="basis-full text-xs text-muted">
+                            Business days follow your firm’s time zone, office hours and closed
+                            days. Inside opening hours the same day counts; after closing it starts
+                            the next business day at opening.
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {/* AU-F24: move it; its id, settings and dependency stay with it. */}
                     <span className="flex items-center self-end">
                       <button
@@ -1271,6 +1416,17 @@ function Builder({
           <button
             type="button"
             className={outlined}
+            disabled={save.isPending}
+            data-testid="test-only"
+            onClick={() => {
+              if (check()) setReview('test');
+            }}
+          >
+            Test Only
+          </button>
+          <button
+            type="button"
+            className={outlined}
             disabled={save.isPending || saved?.status === 'ARCHIVED'}
             data-testid="save-draft"
             onClick={() => run(false)}
@@ -1283,16 +1439,31 @@ function Builder({
             disabled={save.isPending || saved?.status === 'ARCHIVED'}
             data-testid="save-activate"
             onClick={() => {
-              set({ enabled: true });
-              run(true, (r) => {
-                if (!id) router.replace(`/automations/${r.id}/edit`);
-              });
+              if (check()) setReview('activate');
             }}
           >
             Save &amp; Activate
           </button>
         </div>
       </footer>
+      {review ? (
+        <ActivateReviewDialog
+          name={f.name.trim() || 'This rule'}
+          mode={review}
+          preview={p}
+          loading={preview.isLoading}
+          failed={preview.isError}
+          pending={save.isPending}
+          onClose={() => setReview(undefined)}
+          onActivate={() => {
+            setReview(undefined);
+            set({ enabled: true });
+            run(true, (r) => {
+              if (!id) router.replace(`/automations/${r.id}/edit`);
+            });
+          }}
+        />
+      ) : null}
       {template && saved ? (
         <SaveTemplateDialog
           id={saved.id}

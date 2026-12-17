@@ -96,6 +96,8 @@ test('Builder: validation, a full rule, the live review and activation', async (
   await page.getByLabel('Missed-run policy').selectOption('SKIP');
   await expect(page.getByTestId('rule-summary')).toContainText('Business Reminder – 14 Days');
   await page.getByTestId('save-activate').click();
+  // Automations Review 3 R27: activation goes through one review first.
+  await page.getByTestId('review-activate').click();
   await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   await expect(page.getByTestId('rule-summary')).toContainText('Active');
   await expect(page.getByLabel('Missed-run policy')).toHaveValue('SKIP');
@@ -170,6 +172,8 @@ test('Templates: use one, export and import', async ({ page }) => {
   await page.getByRole('button', { name: 'Import', exact: true }).click();
   await expect(page.getByText('Imported copy imported.')).toBeVisible();
   await page.getByRole('button', { name: 'Use template Imported copy' }).click();
+  // Automations Review 3 R31: a preview of what copies comes first.
+  await page.getByTestId('template-preview-use').click();
   await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   await expect(page.getByLabel('Rule Name *')).toHaveValue('Imported copy');
 });

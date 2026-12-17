@@ -1,8 +1,9 @@
-import { expect, test } from '@playwright/test';
+import { type Page, expect, test } from '@playwright/test';
 
 // Automations Review 3 (Tumit, firmivra-team #81) in mock mode (playwright.mock.config.ts, as an
 // Owner; the mock answers as the API): R06 a Partial run's details, R24 importing a template from
-// a file, R25 log exports as CSV and PDF, R26 the log retention range. Synthetic data only.
+// a file, R25 log exports as CSV and PDF, R26 the log retention range, R27 the review before
+// activation, R29 the trigger picker, R30 run history, R31 the template preview. Synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/automations`;
 
@@ -111,4 +112,137 @@ test('R26: log retention takes 90 to 3,650 days, as the database does', async ({
   await expect(save).toBeEnabled();
   await save.click();
   await expect(page.getByText('Settings saved.')).toBeVisible();
+});
+
+/** The rules list redraws while it settles: open the row menu and pick the item until it lands. */
+const pickFromMenu = async (page: Page, rule: string, item: string) =>
+  expect(async () => {
+    await page.getByRole('button', { name: `Actions for ${rule}` }).click();
+    await page.getByRole('menuitem', { name: item }).click({ timeout: 3_000 });
+  }).toPass({ timeout: 30_000 });
+
+test('R27: one review before activation, from the builder and the list; Test Only saves nothing', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Trigger Event *').selectOption({ label: 'Deadline Approaching' });
+  await page.getByRole('button', { name: 'Add Action' }).click();
+  await page.getByLabel('Action 1', { exact: true }).selectOption('SEND_EMAIL');
+  await page.getByLabel('Action 1: Email Template *').selectOption({ index: 1 });
+  await page.getByLabel('Rule Name *').fill('Reviewed Reminder');
+  await expect(page.getByTestId('preview-panel').first()).toContainText('All checks passed');
+  // Test Only: the same review as a dry run; nothing is saved.
+  await page.getByTestId('test-only').click();
+  const review = page.getByTestId('activate-review');
+  await expect(review).toBeVisible();
+  await expect(page.getByRole('dialog')).toContainText('nothing is saved, sent or changed');
+  await expect(page.getByTestId('review-activate')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page).toHaveURL(/\/automations\/new$/);
+  // Save & Activate: trigger and timing, eligible records, actions, then Activate.
+  await page.getByTestId('save-activate').click();
+  await expect(review).toContainText('Trigger and timing');
+  await expect(page.getByTestId('review-eligible')).toContainText(/\d+ records? match/);
+  await expect(page.getByTestId('review-actions').getByRole('listitem')).toHaveCount(1);
+  await page.getByTestId('review-activate').click();
+  await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
+  await expect(page.getByTestId('rule-summary')).toContainText('Active');
+
+  // From the list: the menu's Activate opens the review; a rule that isn't ready stays off.
+  await page.goto(base);
+  await page.getByRole('searchbox', { name: 'Search rules' }).fill('new lead');
+  await pickFromMenu(page, 'New Lead Follow-Up (draft)', 'Activate');
+  await expect(page.getByTestId('activate-review')).toBeVisible();
+  await expect(page.getByTestId('review-activate')).toBeDisabled();
+  await expect(
+    page.getByText('This rule is not ready to turn on. Fix the checks first.'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Search rules' }).fill('invoice overdue');
+  await pickFromMenu(page, 'Invoice Overdue Notice', 'Activate');
+  await expect(page.getByTestId('review-eligible')).toBeVisible();
+  await page.getByTestId('review-activate').click();
+  await expect(page.getByText('Invoice Overdue Notice is active.')).toBeVisible();
+});
+
+test('R29: the trigger picker searches every module, grouped, with an example and a connection flag', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  const find = page.getByLabel('Find a trigger');
+  const results = page.getByTestId('trigger-results');
+  await find.fill('deadline');
+  await expect(results.getByRole('heading', { level: 3 }).first()).toBeVisible();
+  await expect(results).toContainText('Deadline Approaching');
+  await expect(results).toContainText('estimated tax payment is due April 15');
+  await find.fill('sync');
+  await expect(results.getByRole('region', { name: 'Integrations' })).toContainText(
+    'Integration Sync Failed',
+  );
+  await expect(results).toContainText('Needs a connection');
+  await results.getByRole('button', { name: /Integration Sync Failed/ }).click();
+  await expect(page.getByLabel('Trigger Event *')).toHaveValue('integration.sync_failed');
+  await expect(page.getByTestId('trigger-needs-connection')).toContainText(
+    'Connect it in Integrations',
+  );
+  await expect(results).toHaveCount(0);
+  await find.fill('no such trigger here');
+  await expect(results).toContainText('No trigger matches');
+});
+
+test('R30: a run shows its status and counts first; the logs keep their filters for Back', async ({
+  page,
+}) => {
+  await page.goto(`${base}/logs`);
+  await page
+    .getByRole('tablist', { name: 'Activity' })
+    .getByRole('tab', { name: 'Failed' })
+    .click({ timeout: 60_000 });
+  await page.getByRole('combobox', { name: 'Date range' }).selectOption({ label: 'All Time' });
+  await expect(page).toHaveURL(/tab=failed/);
+  await expect(page).toHaveURL(/range=all/);
+  const row = page.getByRole('row').filter({ hasText: 'Partial' }).first();
+  await row.getByRole('button', { name: /^View / }).click();
+  const details = page.getByTestId('log-details');
+  // The counts sit with the status, before the details list and the step log.
+  const counts = await details.getByTestId('run-action-counts').boundingBox();
+  const steps = await details.getByTestId('action-log').boundingBox();
+  expect(counts !== null && steps !== null && counts.y < steps.y).toBe(true);
+  await page.goto(base);
+  await page.goBack();
+  await expect(
+    page.getByRole('tablist', { name: 'Activity' }).getByRole('tab', { name: 'Failed' }),
+  ).toHaveAttribute('aria-selected', 'true', { timeout: 60_000 });
+  await expect(page.getByRole('combobox', { name: 'Date range' })).toHaveValue('');
+});
+
+test('R31: a template preview says what copies and what must be chosen, before Use Template', async ({
+  page,
+}) => {
+  await page.goto(`${base}/templates`);
+  await page.getByRole('button', { name: 'Use template Estimated Tax Payment Workflow' }).click();
+  const preview = page.getByTestId('template-preview');
+  await expect(preview.getByTestId('template-copies')).toContainText('Trigger and timing');
+  await expect(preview.getByTestId('template-choose')).toContainText('Assign To');
+  await expect(preview.getByTestId('template-choose')).toContainText('Email Template');
+  await expect(preview.getByTestId('template-flagged')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  // A copy without its email template: the missing choice is flagged before activation.
+  await page.getByRole('button', { name: 'Export Estimated Tax Payment Workflow' }).click();
+  const file = JSON.parse(await page.getByTestId('exported').locator('pre').innerText());
+  file.template.name = 'Copy without a template';
+  for (const a of file.template.definition.actions as { type: string; config: object }[])
+    if (a.type === 'SEND_EMAIL') a.config = {};
+  await page.getByRole('button', { name: 'Import Template' }).click();
+  await page.getByLabel('Template file').fill(JSON.stringify(file));
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(page.getByText('Copy without a template imported.')).toBeVisible();
+  await page.getByRole('button', { name: 'Use template Copy without a template' }).click();
+  await expect(page.getByTestId('template-flagged')).toContainText(
+    '1 choice is needed before this rule can be activated',
+  );
+  await expect(page.getByTestId('template-choose')).toContainText('Choose before activating');
+  await page.getByTestId('template-preview-use').click();
+  await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
+  await expect(page.getByLabel('Rule Name *')).toHaveValue('Copy without a template');
 });

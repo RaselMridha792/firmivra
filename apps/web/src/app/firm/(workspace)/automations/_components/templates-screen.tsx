@@ -9,7 +9,7 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
-import { ImportDialog } from './automation-dialogs';
+import { ImportDialog, TemplatePreviewDialog } from './automation-dialogs';
 import {
   AUTOMATIONS_KEY,
   AUTOMATION_ERRORS,
@@ -28,6 +28,8 @@ export function TemplatesScreen() {
   const [page, setPage] = useState(1);
   const [importing, setImporting] = useState(false);
   const [exported, setExported] = useState<string>();
+  // Automations Review 3 R31: Use Template first shows what copies and what must be chosen.
+  const [previewing, setPreviewing] = useState<AutomationTemplateRow>();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const catalog = useApiQuery([...AUTOMATIONS_KEY, 'catalog'], () => api.automations.catalog());
@@ -77,6 +79,23 @@ export function TemplatesScreen() {
   ];
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="automation-templates">
+      {previewing ? (
+        <TemplatePreviewDialog
+          id={previewing.id}
+          name={previewing.name}
+          pending={use.isPending}
+          onClose={() => setPreviewing(undefined)}
+          onUse={() =>
+            use.mutate(previewing.id, {
+              onSuccess: (r) => router.push(`/automations/${r.id}/edit`),
+              onError: (e) => {
+                setPreviewing(undefined);
+                fail(e);
+              },
+            })
+          }
+        />
+      ) : null}
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
         <Link href="/automations" aria-label="Back to Automation" className="text-link">
           <ArrowLeft aria-hidden weight="bold" className="size-4" />
@@ -171,12 +190,7 @@ export function TemplatesScreen() {
                   className="rounded-control border border-action px-3 py-1 text-xs font-medium text-action hover:bg-accent-soft disabled:opacity-50"
                   disabled={t.archived || use.isPending || t.integrationsMissing.length > 0}
                   aria-label={`Use template ${t.name}`}
-                  onClick={() =>
-                    use.mutate(t.id, {
-                      onSuccess: (r) => router.push(`/automations/${r.id}/edit`),
-                      onError: fail,
-                    })
-                  }
+                  onClick={() => setPreviewing(t)}
                 >
                   Use Template
                 </button>

@@ -4,8 +4,10 @@ import {
   ApiRequestError,
   ImportAutomationTemplateRequest,
   LOG_RETENTION_DAYS,
+  type AutomationCatalog,
   type AutomationPreview,
   type AutomationRuleRow,
+  type AutomationTemplateDetail,
 } from '@firmivra/types';
 import {
   ActionMenu,
@@ -51,7 +53,7 @@ export function RuleMenu({
   canManage?: boolean;
 }) {
   const router = useRouter();
-  const [dialog, setDialog] = useState<'test' | 'template'>();
+  const [dialog, setDialog] = useState<'test' | 'template' | 'activate'>();
   const options = { invalidate: [...AUTOMATIONS_KEY] };
   const fail = (e: unknown) => onNotice(errorMessage(e, AUTOMATION_ERRORS), 'error');
   const duplicate = useApiMutation(() => api.automations.duplicateRule(row.id), options);
@@ -95,9 +97,8 @@ export function RuleMenu({
             : row.status === 'ARCHIVED'
               ? []
               : [
-                  item('Activate', Play, () =>
-                    act(() => api.automations.activate(row.id), `${row.name} is active.`),
-                  ),
+                  // Automations Review 3 R27: the same review as the builder's before it goes live.
+                  item('Activate', Play, () => setDialog('activate')),
                 ]),
         ]
       : []),
@@ -127,6 +128,17 @@ export function RuleMenu({
       />
       {dialog === 'test' ? (
         <TestDialog id={row.id} name={row.name} onClose={() => setDialog(undefined)} />
+      ) : null}
+      {dialog === 'activate' ? (
+        <ListActivateReview
+          id={row.id}
+          name={row.name}
+          onClose={() => setDialog(undefined)}
+          onActivate={() => {
+            setDialog(undefined);
+            void act(() => api.automations.activate(row.id), `${row.name} is active.`);
+          }}
+        />
       ) : null}
       {dialog === 'template' ? (
         <SaveTemplateDialog
@@ -187,6 +199,216 @@ export function PreviewPanel({ preview }: { preview: AutomationPreview }) {
       ) : (
         <p className="text-success">All checks passed.</p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Automations Review 3 R27: one review before a rule goes live, from the builder and from the
+ * list: the trigger and its timing, the records it would act on now, each action in order (with
+ * its delay) and the checks. A check that blocks keeps Activate off. In `test` mode it is Test
+ * Only: nothing is saved, sent or changed.
+ */
+export function ActivateReviewDialog({
+  name,
+  mode,
+  preview,
+  loading,
+  failed,
+  pending,
+  onClose,
+  onActivate,
+}: {
+  name: string;
+  mode: 'activate' | 'test';
+  preview: AutomationPreview | undefined;
+  loading: boolean;
+  failed: boolean;
+  pending: boolean;
+  onClose: () => void;
+  onActivate: () => void;
+}) {
+  const blocked = preview?.checks.some((c) => c.severity === 'BLOCK') ?? true;
+  return (
+    <Modal
+      open
+      title={mode === 'test' ? 'Test only' : 'Review before activating'}
+      subtitle={
+        mode === 'test'
+          ? `${name} · a dry run: nothing is saved, sent or changed`
+          : `${name} · check what it will do before it goes live`
+      }
+      onClose={onClose}
+      footer={
+        mode === 'test' ? (
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+        ) : (
+          <>
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              disabled={blocked || pending || loading}
+              data-testid="review-activate"
+              onClick={onActivate}
+            >
+              Activate
+            </Button>
+          </>
+        )
+      }
+    >
+      {preview ? (
+        <div className="flex flex-col gap-3" data-testid="activate-review">
+          <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-2 text-sm">
+            <dt className="text-text">Trigger and timing</dt>
+            <dd className="text-heading">{preview.triggerPreview}</dd>
+            <dt className="text-text">Eligible records</dt>
+            <dd className="text-heading" data-testid="review-eligible">
+              {preview.matchCount === 1
+                ? '1 record matches right now.'
+                : `${preview.matchCount} records match right now.`}
+            </dd>
+            <dt className="text-text">Actions</dt>
+            <dd className="text-heading">
+              <ol className="list-decimal pl-5" data-testid="review-actions">
+                {preview.plannedActions.map((a) => (
+                  <li key={a.id}>{a.summary}</li>
+                ))}
+              </ol>
+            </dd>
+          </dl>
+          <PreviewPanel preview={preview} />
+          {mode === 'activate' && blocked ? (
+            <p className="text-sm text-danger" role="alert">
+              This rule is not ready to turn on. Fix the checks first.
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p className={quiet}>
+          {failed
+            ? 'The review is not available right now.'
+            : loading
+              ? 'Loading…'
+              : 'Choose a trigger and add an action to see the review.'}
+        </p>
+      )}
+    </Modal>
+  );
+}
+
+/** R27 from the rules list (its menu and its switch): the saved rule's dry run, then the review. */
+export function ListActivateReview({
+  id,
+  name,
+  onClose,
+  onActivate,
+}: {
+  id: string;
+  name: string;
+  onClose: () => void;
+  onActivate: () => void;
+}) {
+  const q = useApiQuery([...AUTOMATIONS_KEY, 'test', id], () => api.automations.testRule(id));
+  return (
+    <ActivateReviewDialog
+      name={name}
+      mode="activate"
+      preview={q.data ?? undefined}
+      loading={q.isLoading}
+      failed={q.isError}
+      pending={false}
+      onClose={onClose}
+      onActivate={onActivate}
+    />
+  );
+}
+
+type CatalogEvent = AutomationCatalog['events'][number];
+
+/**
+ * Automations Review 3 R29: an event only a connected app sends says so before it is chosen, so
+ * a rule never waits on a connection the firm doesn't have.
+ */
+export const needsConnection = (e: CatalogEvent): string | null =>
+  e.module === 'INTEGRATIONS'
+    ? 'Needs a connected app. Connect it in Integrations first, or this trigger never starts.'
+    : null;
+
+/**
+ * Automations Review 3 R29: find a trigger by its name, its example or its module, grouped by
+ * the sidebar module, each with its one-line example. Choosing one sets the category and event.
+ */
+export function TriggerSearch({
+  catalog,
+  query,
+  onQuery,
+  onPick,
+}: {
+  catalog: AutomationCatalog;
+  query: string;
+  onQuery: (q: string) => void;
+  onPick: (e: CatalogEvent) => void;
+}) {
+  const q = query.trim().toLowerCase();
+  const moduleLabel = (m: string) => catalog.modules.find((x) => x.module === m)?.label ?? m;
+  const hits = q
+    ? catalog.events.filter((e) =>
+        [e.label, e.example, moduleLabel(e.module)].some((t) => t.toLowerCase().includes(q)),
+      )
+    : [];
+  const groups = catalog.modules
+    .map((m) => ({ ...m, events: hits.filter((e) => e.module === m.module) }))
+    .filter((g) => g.events.length > 0);
+  return (
+    <div className="mb-3 flex flex-col gap-2">
+      <Input
+        label="Find a trigger"
+        type="search"
+        placeholder="Search by name, example or module"
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+      />
+      {q ? (
+        groups.length === 0 ? (
+          <p className="text-sm text-muted" data-testid="trigger-results">
+            No trigger matches “{query.trim()}”.
+          </p>
+        ) : (
+          <div
+            className="max-h-80 overflow-y-auto rounded-lg border border-divider"
+            data-testid="trigger-results"
+          >
+            {groups.map((g) => (
+              <section key={g.module} aria-label={g.label}>
+                <h3 className="bg-subtle px-3 py-1.5 text-xs font-semibold uppercase text-muted">
+                  {g.label}
+                </h3>
+                <ul>
+                  {g.events.map((e) => (
+                    <li key={e.code} className="border-t border-divider first:border-t-0">
+                      <button
+                        type="button"
+                        className="flex w-full flex-col items-start gap-0.5 px-3 py-2 text-left hover:bg-subtle"
+                        onClick={() => onPick(e)}
+                      >
+                        <span className="text-sm font-semibold text-heading">{e.label}</span>
+                        <span className="text-xs text-muted">{e.example}</span>
+                        {needsConnection(e) ? (
+                          <Badge tone="warning">Needs a connection</Badge>
+                        ) : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </div>
+        )
+      ) : null}
     </div>
   );
 }
@@ -764,6 +986,185 @@ export function DuplicateDialog({ onClose }: { onClose: () => void }) {
           {errorMessage(dup.error, AUTOMATION_ERRORS)}
         </p>
       ) : null}
+    </Modal>
+  );
+}
+
+/** The kinds of setting that name one firm's own records: another firm's choice never carries. */
+const FIRM_CHOICES = new Set([
+  'TEMPLATE',
+  'MEMBER',
+  'MEMBERS',
+  'TAGS',
+  'DOCUMENT_CATEGORY',
+  'INTAKE_FORM',
+  'TASK_TEMPLATE',
+  'SERVICE',
+  'RESOURCE',
+]);
+/** Condition fields that name the firm's tags, people or appointment types. */
+const FIRM_CONDITIONS = new Set([
+  'tags',
+  'clientTags',
+  'tagsAdded',
+  'tagsRemoved',
+  'assignedUserId',
+  'clientAssignedUserId',
+  'taskAssignedUserId',
+  'appointmentTypeId',
+]);
+const isEmpty = (v: unknown) =>
+  v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
+
+interface TemplateChoice {
+  label: string;
+  missing: boolean;
+  required: boolean;
+}
+
+/** What a template copies as it is, and what the firm must choose (again) for itself. */
+export function templatePlan(
+  t: AutomationTemplateDetail,
+  catalog: AutomationCatalog,
+): { copies: string[]; choose: TemplateChoice[] } {
+  const event = catalog.events.find((e) => e.code === t.definition.trigger.event);
+  const copies = [
+    `Trigger and timing: ${t.triggerSummary}`,
+    t.definition.conditions.length === 0
+      ? 'Conditions: none'
+      : `Conditions: ${t.definition.conditions.length}`,
+    ...t.definition.actions.map((a, i) => {
+      const info = catalog.actions.find((x) => x.type === a.type);
+      const delay = a.delayMinutes > 0 ? `, after ${minutesText(a.delayMinutes)}` : '';
+      return `Action ${i + 1}: ${info?.label.replace(' (optional)', '') ?? a.type}${delay}`;
+    }),
+  ];
+  const choose: TemplateChoice[] = [];
+  t.definition.conditions.forEach((c) => {
+    if (!FIRM_CONDITIONS.has(c.field)) return;
+    const label = event?.conditionFields.find((f) => f.field === c.field)?.label ?? c.field;
+    choose.push({ label: `Condition: ${label}`, missing: isEmpty(c.value), required: true });
+  });
+  t.definition.actions.forEach((a, i) => {
+    const info = catalog.actions.find((x) => x.type === a.type);
+    for (const f of info?.fields ?? []) {
+      if (!FIRM_CHOICES.has(f.type)) continue;
+      choose.push({
+        label: `Action ${i + 1}, ${info?.label.replace(' (optional)', '') ?? a.type}: ${f.label}`,
+        missing: isEmpty(a.config[f.key]),
+        required: f.required,
+      });
+    }
+  });
+  return { copies, choose };
+}
+
+const minutesText = (m: number) =>
+  m % 1440 === 0
+    ? `${m / 1440} day${m === 1440 ? '' : 's'}`
+    : m % 60 === 0
+      ? `${m / 60} hour${m === 60 ? '' : 's'}`
+      : `${m} minute${m === 1 ? '' : 's'}`;
+
+/**
+ * Automations Review 3 R31: before Use Template, what the new rule copies as it is and what the
+ * firm must choose again (tags, assignees, message templates...). A required choice left empty is
+ * flagged: the rule opens as a draft and its checks keep it off until it is chosen.
+ */
+export function TemplatePreviewDialog({
+  id,
+  name,
+  pending,
+  onClose,
+  onUse,
+}: {
+  id: string;
+  name: string;
+  pending: boolean;
+  onClose: () => void;
+  onUse: () => void;
+}) {
+  const t = useApiQuery([...AUTOMATIONS_KEY, 'template', id], () => api.automations.template(id));
+  const catalog = useApiQuery([...AUTOMATIONS_KEY, 'catalog'], () => api.automations.catalog());
+  const plan = t.data && catalog.data ? templatePlan(t.data, catalog.data) : undefined;
+  const missing = t.data?.integrationsMissing ?? [];
+  const flagged = plan?.choose.filter((c) => c.missing && c.required).length ?? 0;
+  return (
+    <Modal
+      open
+      title="Template preview"
+      subtitle={`${name} · what the new rule copies, and what you choose`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            disabled={!plan || pending || missing.length > 0}
+            data-testid="template-preview-use"
+            onClick={onUse}
+          >
+            Use Template
+          </Button>
+        </>
+      }
+    >
+      {plan ? (
+        <div className="flex flex-col gap-4 text-sm" data-testid="template-preview">
+          <section>
+            <h3 className="mb-1 font-semibold text-heading">Copies as it is</h3>
+            <ul className="list-disc pl-5 text-text" data-testid="template-copies">
+              {plan.copies.map((c) => (
+                <li key={c}>{c}</li>
+              ))}
+            </ul>
+          </section>
+          <section>
+            <h3 className="mb-1 font-semibold text-heading">Choose for your firm</h3>
+            {plan.choose.length === 0 ? (
+              <p className="text-muted">Nothing to choose: no tags, people or templates.</p>
+            ) : (
+              <ul className="flex flex-col gap-1.5" data-testid="template-choose">
+                {plan.choose.map((c) => (
+                  <li key={c.label} className="flex flex-wrap items-center gap-2">
+                    <span className="text-heading">{c.label}</span>
+                    {c.missing ? (
+                      <Badge tone={c.required ? 'danger' : 'warning'}>
+                        {c.required ? 'Choose before activating' : 'Not chosen'}
+                      </Badge>
+                    ) : (
+                      <Badge tone="neutral">Check it</Badge>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+          {flagged > 0 ? (
+            <p
+              className="rounded-lg bg-warning-soft p-3 text-warning"
+              data-testid="template-flagged"
+            >
+              {flagged === 1 ? '1 choice is' : `${flagged} choices are`} needed before this rule can
+              be activated. It opens as a draft.
+            </p>
+          ) : (
+            <p className="text-muted">
+              The new rule opens as a draft; nothing runs until you activate it.
+            </p>
+          )}
+          {missing.length > 0 ? (
+            <p className="text-danger" role="alert">
+              Connect {missing.join(', ')} in Integrations first.
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p className={quiet}>
+          {t.isError || catalog.isError ? 'The preview is not available right now.' : 'Loading…'}
+        </p>
+      )}
     </Modal>
   );
 }

@@ -36,6 +36,7 @@ import {
   UpdateAutomationTemplateRequest,
   UseAutomationTemplateRequest,
   type AutomationEventConfirmation,
+  type AutomationExplanation,
   ConfirmAutomationEventRequest,
   MatchAutomationRequest,
 } from '@firmivra/types';
@@ -291,6 +292,16 @@ const buildEvents = (): [
     'Team Member Added',
     'When someone joins the team.',
     'team member added',
+    ['IMMEDIATE'],
+    [],
+  ],
+  // Automations Review 3 R29: an event only a connected integration sends.
+  [
+    'integration.sync_failed',
+    'INTEGRATIONS',
+    'Integration Sync Failed',
+    'When a sync with a connected app fails.',
+    'sync failed',
     ['IMMEDIATE'],
     [],
   ],
@@ -1469,6 +1480,37 @@ export function createAutomationsMock({
             failedRuns24h: failed24,
             rulesNeedingAttention: attention,
             pendingRuns: runs.filter((r) => r.status === 'PENDING').length,
+            // Automations Review 3 R23, as the API: the system apart from single failed runs.
+            system: settings.pausedAt
+              ? {
+                  status: 'PAUSED' as const,
+                  affected: 'Every rule: none starts or acts while automations are paused.',
+                  nextStep: 'An Owner or Admin resumes automations in Settings when it is safe.',
+                  since: settings.pausedAt,
+                }
+              : { status: 'OK' as const, affected: null, nextStep: null, since: null },
+            failures: runs
+              .filter(
+                (r) =>
+                  !r.dryRun &&
+                  (r.status === 'FAILED' || r.status === 'PARTIAL_SUCCESS') &&
+                  Date.now() - Date.parse(r.createdAt) < DAY,
+              )
+              .slice(0, 5)
+              .map((r) => {
+                const bad = r.actions.find((a) => a.status === 'FAILED');
+                return {
+                  runId: r.id,
+                  ruleName: r.rule.name,
+                  status: r.status as 'FAILED' | 'PARTIAL_SUCCESS',
+                  affected: `${bad?.label ?? 'The run'} failed${r.status === 'PARTIAL_SUCCESS' ? '; the other actions ran' : ''}.`,
+                  nextStep:
+                    bad && !bad.retryable
+                      ? 'Open the log, fix what it names (a retry alone won’t), then re-run.'
+                      : 'Open the log and retry the failed action; it is safe to retry.',
+                  at: r.createdAt,
+                };
+              }),
           },
           recent: runs.slice(0, 10).map(runRow),
           canCreate: role !== 'STAFF',
@@ -1541,6 +1583,59 @@ export function createAutomationsMock({
         return r.detail;
       }),
     rule: (ruleId) => run(() => find(ruleId).detail),
+    // Automations Review 3 R28, as the API decides it: the rule's last run for the client first.
+    explain: (ruleId, q) =>
+      run(() => {
+        const r = find(ruleId);
+        const trigger = r.detail.triggerSummary;
+        const last = runs.find(
+          (x) =>
+            x.rule.id === ruleId &&
+            !x.dryRun &&
+            (q.recordId ? x.recordId === q.recordId : x.client?.id === q.clientId),
+        );
+        const out = (
+          outcome: AutomationExplanation['outcome'],
+          message: string,
+          runId: string | null = null,
+          failedConditions: string[] = [],
+        ): AutomationExplanation => ({
+          outcome,
+          message,
+          failedConditions,
+          runId,
+          trigger,
+          since: r.detail.updatedAt,
+        });
+        if (last?.status === 'SUCCESS')
+          return out('RAN', 'It ran for this record. Open the run to see each action.', last.id);
+        if (last?.status === 'FAILED' || last?.status === 'PARTIAL_SUCCESS')
+          return out(
+            'ACTION_FAILED',
+            'It ran, but an action failed. Open the run to see which action and whether a retry is safe.',
+            last.id,
+          );
+        if (last?.status === 'SKIPPED')
+          return out('SKIPPED', 'It was skipped inside the rule’s duplicate window.', last.id);
+        if (last) return out('IN_PROGRESS', 'It started and is still running.', last.id);
+        if (r.detail.status !== 'ACTIVE')
+          return out(
+            'RULE_NOT_ACTIVE',
+            `This rule is ${r.detail.status === 'PAUSED' ? 'paused' : r.detail.status === 'ARCHIVED' ? 'archived' : 'a draft'}. It acts only while it is active.`,
+          );
+        if (settings.pausedAt) return out('FIRM_PAUSED', 'Automations are paused for the firm.');
+        if ((r.detail.definition?.conditions.length ?? 0) > 0)
+          return out(
+            'CONDITIONS_NOT_MET',
+            'The event happened, but the rule’s conditions didn’t match (all must hold).',
+            null,
+            [r.detail.appliesTo],
+          );
+        return out(
+          'WAITING_FOR_EVENT',
+          `Waiting for the event: there has been no "${trigger}" for this record since the rule was last saved.`,
+        );
+      }),
     updateRule: (ruleId, body) =>
       run(() => {
         manage();

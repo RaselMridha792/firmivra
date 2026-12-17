@@ -32,7 +32,8 @@ import {
   XCircle,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useDeferredValue, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useDeferredValue, useEffect, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useFirmZone, zonedTime } from '../../../../../lib/firm-zone';
 import { errorMessage } from '../../../../../lib/errors';
@@ -66,6 +67,21 @@ const RANGES = [
   { value: '90', label: 'Last 90 Days' },
   { value: '', label: 'All Time' },
 ];
+/** Automations Review 3 R30: the list's filters and page, as the URL keeps them. */
+export interface LogFilters {
+  range?: string | undefined;
+  tab?: string | undefined;
+  module?: string | undefined;
+  q?: string | undefined;
+  page?: string | undefined;
+}
+const TAB_IDS = ['all', 'success', 'failed', 'skipped', 'pending'] as const;
+type TabId = (typeof TAB_IDS)[number];
+const isTab = (v: string | undefined): v is TabId => TAB_IDS.some((t) => t === v);
+// "All Time" is the empty range; in the URL it is `all`.
+const rangeOf = (v: string | undefined) =>
+  v === 'all' ? '' : RANGES.some((r) => r.value === v && v !== '') ? v! : '30';
+
 const fromDays = (days: string) =>
   days ? new Date(Date.now() - Number(days) * 86_400_000).toISOString().slice(0, 10) : undefined;
 
@@ -86,20 +102,42 @@ function relatedHref(kind: string, id: string, clientId: string | null): string 
 export function LogsScreen({
   ruleId,
   runId,
+  filters = {},
 }: {
   ruleId: string | undefined;
   runId?: string | undefined;
+  filters?: LogFilters;
 }) {
   const zone = useFirmZone();
-  const [range, setRange] = useState('30');
+  // Automations Review 3 R30: the filters and page start from the URL and are kept there, so Back
+  // from a run's record returns to the same list.
+  const params = useSearchParams();
+  const url = (k: keyof LogFilters) => params.get(k) ?? filters[k];
+  const [range, setRange] = useState(() => rangeOf(url('range')));
   const [rule, setRule] = useState(ruleId ?? '');
-  const [tab, setTab] = useState<NonNullable<AutomationRunsQuery['tab']>>('all');
-  const [module, setModule] = useState('');
-  const [search, setSearch] = useState('');
-  const [page, setPage] = useState(1);
+  const [tab, setTab] = useState<NonNullable<AutomationRunsQuery['tab']>>(() => {
+    const t = url('tab');
+    return isTab(t) ? t : 'all';
+  });
+  const [module, setModule] = useState(() => url('module') ?? '');
+  const [search, setSearch] = useState(() => url('q') ?? '');
+  const [page, setPage] = useState(() => Math.max(1, Math.floor(Number(url('page'))) || 1));
   const [picked, setPicked] = useState<string | undefined>(runId);
   const [dialog, setDialog] = useState<'settings' | 'rerun'>();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (rule) next.set('ruleId', rule);
+    if (range !== '30') next.set('range', range || 'all');
+    if (tab !== 'all') next.set('tab', tab);
+    if (module) next.set('module', module);
+    if (search.trim()) next.set('q', search.trim());
+    if (page > 1) next.set('page', String(page));
+    if (picked) next.set('run', picked);
+    const qs = next.toString();
+    // Replaced, not pushed: a filter change is not a step Back has to undo one by one.
+    window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  }, [rule, range, tab, module, search, page, picked]);
   const term = useDeferredValue(search.trim());
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const from = fromDays(range);
@@ -501,6 +539,15 @@ function LogDetails({
               <p className="text-sm text-muted">
                 <Stamp iso={d.createdAt} />
               </p>
+              {/* Automations Review 3 R30: the status and the action counts first, then the steps. */}
+              {d.actions.length > 0 ? (
+                <p
+                  className="mt-1 text-sm font-semibold text-heading"
+                  data-testid="run-action-counts"
+                >
+                  {actionCounts(d.actions)}
+                </p>
+              ) : null}
             </div>
             {d.canRerun ? (
               <button type="button" className={outlined} onClick={onRerun} data-testid="rerun">
@@ -528,11 +575,6 @@ function LogDetails({
             >
               Error: {d.error.message}
               {d.error.remediation ? ` Reason: ${d.error.remediation}` : ''}
-            </p>
-          ) : null}
-          {d.actions.length > 0 ? (
-            <p className="mt-3 text-sm text-heading" data-testid="run-action-counts">
-              {actionCounts(d.actions)}
             </p>
           ) : null}
           {d.rerun.count > 0 ? (
