@@ -214,3 +214,30 @@ test('Report Setup at 375 px: the pickers stack and the dialog never scrolls sid
   ).toBeLessThanOrEqual(1);
   await page.screenshot({ path: test.info().outputPath('report-setup-375.png') });
 });
+
+test('RP01–RP03 (Dec 15 live check): a P&L set up in the new dialog generates a version and downloads its CSV', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { tab, dialog } = await openDialog(page);
+  await choose(dialog);
+  await dialog.getByLabel('Due Date (optional)').fill('2031-01-20');
+  await dialog.getByRole('button', { name: 'Add Report' }).click();
+  await expect(dialog).toHaveCount(0);
+  const row = tab.getByRole('row').filter({ hasText: 'Profit & Loss' }).filter({
+    hasText: 'Jan 20, 2031',
+  });
+  await expect(row).toHaveCount(1);
+  await row.getByRole('button', { name: /^Actions for Profit & Loss/ }).click();
+  await page.getByRole('menuitem', { name: 'Figures & Versions' }).click();
+  const figures = page.getByTestId('figures-dialog');
+  await expect(figures.getByTestId('report-totals')).toContainText('Net income');
+  // Generate Version is in the dialog's footer, outside the figures.
+  await page.getByRole('dialog').getByRole('button', { name: 'Generate Version' }).click();
+  const versions = figures.getByTestId('report-versions');
+  await expect(versions).toContainText('Version 1');
+  await expect(versions.getByRole('link', { name: 'Download CSV' })).toHaveAttribute(
+    'href',
+    /\/api\/v1\/business\/bookkeeping\/reports\/[0-9a-f-]{36}\/versions\/1\/csv$/,
+  );
+});

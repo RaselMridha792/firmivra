@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MemberRef } from '../clients/schemas.js';
+import { IntegrationNextStep, IntegrationReadiness } from '../integrations/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import {
   AccountingBasis,
@@ -104,6 +105,8 @@ export const BookkeepingErrorCode = z.enum([
   // Review 2 (RP03): a P&L waits for its source, and a MANUAL one for the period's figures.
   'PNL_SOURCE_NOT_SET',
   'PNL_FIGURES_MISSING',
+  // Review 3 (I01): the provider is not set up in Firmivra yet, so no client of it can sync.
+  'PROVIDER_SETUP_PENDING',
 ]);
 export type BookkeepingErrorCode = z.infer<typeof BookkeepingErrorCode>;
 
@@ -592,6 +595,16 @@ export const BookkeepingClientWorkspace = z.object({
   documentChecklist: z.array(DocumentChecklistItem).nullable(),
   categorizationRules: z.array(CategorizationRule),
   connections: z.array(BookkeepingConnection),
+  /**
+   * Bookkeeping Review 3 (I01): each connected provider's setup in Firmivra, by provider key, as
+   * Integrations shows it. A client's connection is usable only while its provider is READY.
+   */
+  providerSetup: z
+    .record(
+      z.string(),
+      z.object({ readiness: IntegrationReadiness, nextStep: IntegrationNextStep }),
+    )
+    .default({}),
   accounts: z.array(BookkeepingAccount),
   /** The period being worked: the newest one not closed, else the newest. null before the first. */
   currentPeriod: BookkeepingPeriodSummary.nullable(),

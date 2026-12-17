@@ -26,6 +26,8 @@ import {
   BookkeepingReportPreview,
   BookkeepingReportVersionList,
   BookkeepingReportVersionRow,
+  BookkeepingRefundList,
+  BookkeepingSettlementList,
   BookkeepingTransactionRow,
   BookkeepingTransferCandidates,
   BulkBookkeepingTransactionsResult,
@@ -49,6 +51,10 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import {
+  INTEGRATION_ADAPTERS,
+  type ProviderAdapter,
+} from '../../src/integrations/provider-adapter.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -77,9 +83,17 @@ const clients = {
   rules: '',
   ledger: '',
   pnl: '',
+  setup: '',
 };
 
 let app: INestApplication;
+
+/** A stand-in QuickBooks adapter: registered, it makes QuickBooks Ready in Firmivra. */
+const quickbooksAdapter: ProviderAdapter = {
+  provider: 'quickbooks',
+  test: () => Promise.resolve([{ key: 'AUTHENTICATION', ok: true }]),
+  sync: () => Promise.resolve({ records: 0, failed: 0 }),
+};
 const tokens = new Map<string, string>();
 let viewers = 0;
 /** A new viewer IP per call, so no test meets the per-IP rate limit. */
@@ -347,7 +361,16 @@ beforeAll(async () => {
     });
     clients.other = await mk('Fake Walker Properties', { assignedUserId: people.staffA.id });
     clients.bare = await mk('Fake Bare Client');
-    for (const key of ['conn', 'close', 'recon', 'reports', 'rules', 'ledger', 'pnl'] as const) {
+    for (const key of [
+      'conn',
+      'close',
+      'recon',
+      'reports',
+      'rules',
+      'ledger',
+      'pnl',
+      'setup',
+    ] as const) {
       clients[key] = await mk(`Fake ${key} client`, { assignedUserId: people.staffA.id });
     }
   });
@@ -369,7 +392,12 @@ beforeAll(async () => {
   });
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.forRoot(env)],
-  }).compile();
+  })
+    // Review 3 (I01): QuickBooks set up in Firmivra (its adapter registered), so its client
+    // connections sync; Xero stays Developer setup pending.
+    .overrideProvider(INTEGRATION_ADAPTERS)
+    .useValue([quickbooksAdapter])
+    .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
   await nest.listen(0, '127.0.0.1');
@@ -1574,6 +1602,59 @@ describe('connections and syncs', () => {
       await call('post', '/clients/sync', people.ownerB, {}, ids.firmB),
     );
     expect(none.queued).toBe(0);
+  });
+});
+
+describe('QuickBooks setup in Firmivra before a client syncs (Review 3, I01)', () => {
+  let bk = '';
+  let xero = '';
+  beforeAll(async () => {
+    bk = await bkFor(clients.setup);
+    xero = exact(
+      BookkeepingConnection,
+      await call('post', `/clients/${bk}/connections`, people.ownerA, {
+        provider: 'xero',
+        providerCompany: `fake-xero-${run}`,
+        companyName: 'Fake Setup Co',
+      }),
+      201,
+    ).id;
+  });
+
+  it("shows each connected provider's setup, as Integrations does", async () => {
+    const ws = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${bk}`, people.staffA),
+    );
+    expect(ws.connections[0]).toMatchObject({ provider: 'xero', status: 'CONNECTED' });
+    expect(ws.providerSetup['xero']).toMatchObject({
+      readiness: 'SETUP_PENDING',
+      nextStep: { who: 'FIRMIVRA' },
+    });
+    const ready = exact(
+      BookkeepingClientWorkspace,
+      await call('get', `/clients/${await bkFor(clients.conn)}`, people.staffA),
+    );
+    expect(ready.providerSetup['quickbooks']).toMatchObject({ readiness: 'READY' });
+  });
+
+  it('refuses Sync Now with 409 while the provider is not set up, and Sync All passes it over', async () => {
+    expectError(
+      await call('post', `/clients/${bk}/sync`, people.staffA, {}),
+      409,
+      'PROVIDER_SETUP_PENDING',
+    );
+    const runs = () =>
+      asOwner(ids.firmA, (tx) => tx.bookkeepingSyncRun.count({ where: { connectionId: xero } }));
+    await asOwner(ids.firmA, (tx) =>
+      tx.bookkeepingSyncRun.updateMany({
+        where: { connectionId: xero },
+        data: { outcome: 'SUCCESS', finishedAt: new Date() },
+      }),
+    );
+    const before = await runs();
+    await call('post', '/clients/sync', people.ownerA, {});
+    expect(await runs()).toBe(before);
   });
 });
 
@@ -3617,6 +3698,64 @@ describe('report figures from statements, status and documents (BK-RPT part 2)',
         },
       });
     });
+    // Review 3 (Flow-N11): the records those rows are made of, read only, by the period's days.
+    const range = `?from=${p.periodStart}&to=${p.periodEnd}`;
+    const refunds = exact(
+      BookkeepingRefundList,
+      await call('get', `/clients/${bk}/refunds${range}`, people.staffA),
+    );
+    expect(refunds.items).toEqual([
+      expect.objectContaining({
+        kind: 'REFUND_ISSUED',
+        refundDate: p.periodStart,
+        amountCents: 2_000,
+        status: 'COMPLETED',
+        includeInReport: true,
+      }),
+    ]);
+    const payouts = exact(
+      BookkeepingSettlementList,
+      await call('get', `/clients/${bk}/settlements${range}`, people.staffA),
+    );
+    expect(payouts.items).toEqual([
+      expect.objectContaining({
+        processor: 'stripe',
+        payoutDate: p.periodEnd,
+        grossCents: 10_000,
+        feesCents: 300,
+        netPayoutCents: 9_700,
+        status: 'UNMATCHED',
+      }),
+    ]);
+    // Outside the days, none; a range backwards is refused; Staff not on the client and another
+    // firm never see them.
+    const before = `?from=2020-01-01&to=2020-01-31`;
+    expect(
+      exact(
+        BookkeepingRefundList,
+        await call('get', `/clients/${bk}/refunds${before}`, people.ownerA),
+      ).items,
+    ).toEqual([]);
+    expectError(
+      await call(
+        'get',
+        `/clients/${bk}/settlements?from=${p.periodEnd}&to=${p.periodStart}`,
+        people.ownerA,
+      ),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('get', `/clients/${bk}/refunds${range}`, people.staff2A),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/clients/${bk}/settlements${range}`, people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+
     const rc = await preview('RECONCILIATION');
     const mine = rc.figures!.sections.find(
       (s) => s.title === `Fake p2 checking ${tag} (in progress)`,

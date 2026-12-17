@@ -4,7 +4,17 @@
 // settlements and close, and stores the result as an immutable version. Nothing is invented: a
 // balance comes from a statement, and an account without one is named instead.
 
-import type { FigureLine, FigureRow, FigureSection, ReportFigures } from './report-figures.js';
+import type {
+  FigureLine,
+  FigureRow,
+  FigureSection,
+  FigureSource,
+  ReportFigures,
+} from './report-figures.js';
+
+/** Review 3 (Flow-N11): a row's source lines (the same shapes as report-figures.ts). */
+const UNCATEGORIZED: FigureSource = { status: 'UNCATEGORIZED' };
+const TRANSFERS: FigureSource = { kind: 'TRANSFER' };
 
 /** An account of the client, for the statement-based reports. */
 export interface FigureAccount {
@@ -140,9 +150,15 @@ const GROUP: Record<string, string> = {
 /** The trial balance's two sides, grouped by kind of account, with each one's line count. */
 function generalLedger(counted: readonly FigureLine[]) {
   const groups = new Map<string, Map<string, FigureRow>>();
-  const add = (group: string, label: string, side: 'DEBIT' | 'CREDIT', cents: number) => {
+  const add = (
+    group: string,
+    label: string,
+    side: 'DEBIT' | 'CREDIT',
+    cents: number,
+    source: FigureSource,
+  ) => {
     const g = groups.get(group) ?? new Map<string, FigureRow>();
-    const row = g.get(label) ?? { label, debitCents: 0, creditCents: 0, count: 0 };
+    const row = g.get(label) ?? { label, debitCents: 0, creditCents: 0, count: 0, source };
     if (side === 'DEBIT') row.debitCents = (row.debitCents ?? 0) + cents;
     else row.creditCents = (row.creditCents ?? 0) + cents;
     row.count = (row.count ?? 0) + 1;
@@ -156,15 +172,18 @@ function generalLedger(counted: readonly FigureLine[]) {
       l.account.name,
       l.direction === 'DEBIT' ? 'CREDIT' : 'DEBIT',
       l.amountCents,
+      { accountId: l.account.id },
     );
     if (l.kind === 'TRANSFER') {
-      add('Transfers', 'Transfers between accounts', l.direction, l.amountCents);
+      add('Transfers', 'Transfers between accounts', l.direction, l.amountCents, TRANSFERS);
       continue;
     }
     for (const p of parts(l)) {
       if (p.category)
-        add(GROUP[p.category.type] ?? 'Other', p.category.name, l.direction, p.amountCents);
-      else add('Uncategorized', 'Uncategorized', l.direction, p.amountCents);
+        add(GROUP[p.category.type] ?? 'Other', p.category.name, l.direction, p.amountCents, {
+          categoryId: p.category.id,
+        });
+      else add('Uncategorized', 'Uncategorized', l.direction, p.amountCents, UNCATEGORIZED);
     }
   }
   const order = ['Bank and Card Accounts', ...Object.values(GROUP), 'Uncategorized', 'Transfers'];
@@ -217,6 +236,7 @@ function cashFlow(counted: readonly FigureLine[], ctx: FigureContext, notes: str
       const t = p.category?.type;
       const target =
         t === 'ASSET' ? investing : t === 'LIABILITY' || t === 'EQUITY' ? financing : operating;
+      // No source: a Cash Flow row is the bank accounts' lines only, which no one filter gives.
       bump(target, p.category?.name ?? 'Not yet categorized', sign * p.amountCents);
     }
   }

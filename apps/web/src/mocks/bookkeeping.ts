@@ -1,6 +1,9 @@
 import {
   type BookkeepingTransactionRow,
   ListBookkeepingTransactionsQuery,
+  BookkeepingRecordsQuery,
+  type BookkeepingRefundRow,
+  type BookkeepingSettlementRow,
   type BookkeepingReportFigures,
   type BookkeepingReportVersionRow,
   AttachBookkeepingReceiptRequest,
@@ -180,6 +183,31 @@ const SEED = [
   },
 ] as const;
 
+/**
+ * Bookkeeping Review 3 (I01): each provider's setup in Firmivra as the API reads it from
+ * Integrations. QuickBooks is Ready here so the mock's syncs run; Xero is Developer setup pending
+ * (Turner Group shows the three steps waiting on it).
+ */
+const PROVIDER_SETUP: BookkeepingClientWorkspace['providerSetup'] = {
+  quickbooks: {
+    readiness: 'READY',
+    nextStep: { who: 'FIRM', what: 'Connect it here: you sign in to QuickBooks Online.' },
+  },
+  xero: {
+    readiness: 'SETUP_PENDING',
+    nextStep: {
+      who: 'FIRMIVRA',
+      what: 'Firmivra finishes its developer setup with Xero. Then you sign in here.',
+    },
+  },
+};
+const providerSetupOf = (conns: readonly { provider: string }[]) =>
+  Object.fromEntries(
+    conns.flatMap((c) =>
+      PROVIDER_SETUP[c.provider] ? [[c.provider, PROVIDER_SETUP[c.provider]!]] : [],
+    ),
+  );
+
 interface Ws extends BookkeepingClientWorkspace {
   _syncRuns: Map<string, import('@firmivra/types').BookkeepingSyncRun[]>;
 }
@@ -243,6 +271,56 @@ function ledgerOf(c: {
   }
   return rows;
 }
+
+/** Review 3 (Flow-N11): the refunds and settlement the mock Refund and Settlement figures are made of. */
+const mockRefundRecords: BookkeepingRefundRow[] = [
+  {
+    id: uid('b970', 1),
+    kind: 'REFUND_ISSUED',
+    processor: 'Stripe',
+    refundDate: '2026-10-08',
+    amountCents: 12_500,
+    reason: 'Damaged item',
+    method: 'Card',
+    status: 'COMPLETED',
+    disputeStatus: null,
+    includeInReport: true,
+    category: null,
+    transactionId: null,
+  },
+  {
+    id: uid('b970', 2),
+    kind: 'CHARGEBACK',
+    processor: 'Stripe',
+    refundDate: '2026-10-20',
+    amountCents: 4_000,
+    reason: null,
+    method: null,
+    status: 'PENDING',
+    disputeStatus: 'OPEN',
+    includeInReport: true,
+    category: null,
+    transactionId: null,
+  },
+];
+const mockSettlementRecords: BookkeepingSettlementRow[] = [
+  {
+    id: uid('b971', 1),
+    processor: 'Stripe',
+    periodStart: '2026-10-01',
+    periodEnd: '2026-10-14',
+    payoutDate: '2026-10-15',
+    grossCents: 100_000,
+    refundsCents: 2_000,
+    chargebacksCents: 0,
+    feesCents: 2_900,
+    adjustmentsCents: 0,
+    netPayoutCents: 95_100,
+    status: 'MATCHED',
+    depositTransactionId: null,
+    note: null,
+  },
+];
 
 /** BK-RPT part 1: the mock's period for every report's figures. */
 const MOCK_REPORT_PERIOD = { start: '2026-10-01', end: '2026-10-31' };
@@ -320,15 +398,22 @@ function mockFigures(type: string): BookkeepingReportFigures | null {
       sections: [
         {
           title: 'Income',
-          rows: [{ label: 'Sales', amountCents: 1_250_000 }],
+          // Review 3 (Flow-N11): each row opens its lines (the ledger mock's category ids).
+          rows: [
+            { label: 'Sales', amountCents: 1_250_000, source: { categoryId: uid('b960', 1) } },
+          ],
           totalCents: 1_250_000,
         },
         { title: 'Cost of Goods Sold', rows: [], totalCents: 0 },
         {
           title: 'Expenses',
           rows: [
-            { label: 'Office Supplies', amountCents: 42_000 },
-            { label: 'Rent', amountCents: 300_000 },
+            {
+              label: 'Office Supplies',
+              amountCents: 42_000,
+              source: { categoryId: uid('b960', 2) },
+            },
+            { label: 'Rent', amountCents: 300_000, source: { categoryId: uid('b960', 3) } },
           ],
           totalCents: 342_000,
         },
@@ -368,7 +453,14 @@ function mockFigures(type: string): BookkeepingReportFigures | null {
       sections: [
         {
           title: type === 'UNCATEGORIZED' ? 'Uncategorized' : 'By category',
-          rows: [{ label: 'Uncategorized', amountCents: -18_500, count: 2 }],
+          rows: [
+            {
+              label: 'Uncategorized',
+              amountCents: -18_500,
+              count: 2,
+              source: { status: 'UNCATEGORIZED' as const },
+            },
+          ],
           totalCents: -18_500,
         },
       ],
@@ -531,7 +623,7 @@ function mockFigures(type: string): BookkeepingReportFigures | null {
       sections: [
         {
           title: 'Payouts',
-          rows: [{ label: 'Stripe 2026-09-15 (matched)', amountCents: 95_100 }],
+          rows: [{ label: 'Stripe 2026-10-15 (matched)', amountCents: 95_100 }],
           totalCents: 95_100,
         },
         {
@@ -1006,6 +1098,7 @@ export function createBookkeepingMock({
         documentChecklist: null,
         categorizationRules: i === 0 ? [{ match: 'AMAZON', category: 'Office supplies' }] : [],
         connections: conns,
+        providerSetup: {},
         accounts,
         currentPeriod: null,
         kpis: {
@@ -1248,7 +1341,7 @@ export function createBookkeepingMock({
     refreshWs(c);
     const { _syncRuns: _unused, ...rest } = c;
     void _unused;
-    return rest;
+    return { ...rest, providerSetup: providerSetupOf(c.connections) };
   };
   const findPeriod = (pid: string) => {
     const p = periods.get(pid);
@@ -1617,6 +1710,7 @@ export function createBookkeepingMock({
           status: 'NOT_STARTED',
           statusReason: null,
           connections: [],
+          providerSetup: {},
           accounts: [],
           currentPeriod: null,
           kpis: {
@@ -1766,6 +1860,18 @@ export function createBookkeepingMock({
     sync: (cid) =>
       run(() => {
         const c = findClient(cid);
+        // Review 3 (I01): as the API, no sync while the provider is not set up in Firmivra.
+        const pending = c.connections.find(
+          (k) =>
+            k.status === 'CONNECTED' &&
+            (PROVIDER_SETUP[k.provider]?.readiness ?? 'READY') !== 'READY',
+        );
+        if (pending)
+          throw fail(
+            409,
+            'PROVIDER_SETUP_PENDING',
+            `${pending.label} is not set up in Firmivra yet, so this client's connection cannot sync. Integrations shows who acts next.`,
+          );
         syncStamp(c);
         return { queued: c.connections.length, requestedAt: nowIso() };
       }),
@@ -1877,6 +1983,27 @@ export function createBookkeepingMock({
       }),
 
     accounts: (cid) => run(() => ({ items: findClient(cid).accounts })),
+    // Review 3 (Flow-N11): as the API, the records dated in the days, newest first.
+    refunds: (cid, q) =>
+      run(() => {
+        const { from, to } = parseInput(BookkeepingRecordsQuery, q);
+        findClient(cid);
+        return {
+          items: mockRefundRecords
+            .filter((r) => r.refundDate >= from && r.refundDate <= to)
+            .sort((a, b) => b.refundDate.localeCompare(a.refundDate)),
+        };
+      }),
+    settlements: (cid, q) =>
+      run(() => {
+        const { from, to } = parseInput(BookkeepingRecordsQuery, q);
+        findClient(cid);
+        return {
+          items: mockSettlementRecords
+            .filter((r) => r.payoutDate >= from && r.payoutDate <= to)
+            .sort((a, b) => b.payoutDate.localeCompare(a.payoutDate)),
+        };
+      }),
     // BK-T01: a ledger for each client with an account (made on first read), newest first.
     transactions: (cid, q = {}) =>
       run(() => {

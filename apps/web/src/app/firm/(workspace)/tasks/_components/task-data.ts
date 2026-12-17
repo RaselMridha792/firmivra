@@ -6,11 +6,11 @@ import { TASKS_KEY } from './task-shared';
 
 /** The firm's active members, as the assignee pickers list them. */
 export function useMembers() {
-  const team = useApiQuery([...TASKS_KEY, 'members'], () => api.team.list());
-  const members = (team.data ?? [])
-    .filter((m) => m.status === 'ACTIVE')
-    .map((m) => ({ userId: m.user.id, name: m.user.name }));
-  return { members, query: team };
+  // Bookkeeping Review 3 (N05 one-off): the task's own member list, which Staff can read. The team
+  // directory (api.team.list) is Owner and Admin only, so Staff had no one to assign and could
+  // not save a task.
+  const team = useApiQuery([...TASKS_KEY, 'members'], () => api.taskWork.assignees());
+  return { members: team.data?.items ?? [], query: team };
 }
 
 /** The configured task types (archived ones are left out of the pickers). */

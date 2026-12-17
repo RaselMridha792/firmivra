@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mergeListQuery, pageOf, readListQuery } from './list-query';
-import { originLabel, safeOrigin, withOrigin } from './origin';
+import { originLabel, safeOrigin, withOrigin, withSavedSeries } from './origin';
 
 describe('safeOrigin (SH1)', () => {
   it('keeps a path on this site with its query', () => {
@@ -91,5 +91,22 @@ describe('the list view in the address', () => {
     expect(pageOf('3')).toBe(3);
     expect(pageOf('0')).toBe(1);
     expect(pageOf('x', 10)).toBe(10);
+  });
+});
+
+describe('withSavedSeries (Bookkeeping Review 3, N05)', () => {
+  const id = '0199c0f0-0a10-7000-8000-000000000001';
+  it('names the saved series on the page Save returns to, keeping its query and hash', () => {
+    expect(withSavedSeries('/bookkeeping/clients/abc?tab=overview', id)).toBe(
+      `/bookkeeping/clients/abc?tab=overview&savedSeries=${id}`,
+    );
+    expect(withSavedSeries('/bookkeeping/clients/abc#tasks', id)).toBe(
+      `/bookkeeping/clients/abc?savedSeries=${id}#tasks`,
+    );
+  });
+  it('replaces a series named before', () => {
+    expect(withSavedSeries('/x?savedSeries=old&tab=overview', id)).toBe(
+      `/x?savedSeries=${id}&tab=overview`,
+    );
   });
 });

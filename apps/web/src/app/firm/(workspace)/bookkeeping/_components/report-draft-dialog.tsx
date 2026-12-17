@@ -46,6 +46,9 @@ export function ReportDraftDialog({
   });
   const manual = client.data?.pnlSource === 'MANUAL' && !!row.periodId;
   const p = period.data;
+  // The figures are edited only once the period's saved ones are in: an edit typed before they
+  // load was compared with empty values and then silently not saved (quarantined Dec 16).
+  const editable = manual && !!p;
   // Edits start empty (undefined) and fall back to what is saved, so a late load fills them.
   const [income, setIncome] = useState<string>();
   const [expenses, setExpenses] = useState<string>();
@@ -59,7 +62,7 @@ export function ReportDraftDialog({
   const incomeText = income ?? savedIncome;
   const expensesText = expenses ?? savedExpenses;
   const noteText = note ?? row.reviewNote ?? '';
-  const figuresChanged = manual && (incomeText !== savedIncome || expensesText !== savedExpenses);
+  const figuresChanged = editable && (incomeText !== savedIncome || expensesText !== savedExpenses);
   const noteChanged = noteText.trim() !== (row.reviewNote ?? '');
   const badMoney = [incomeText, expensesText].some(
     (v) => v.trim() !== '' && !Number.isFinite(cents(v)),
@@ -158,7 +161,15 @@ export function ReportDraftDialog({
               {f.reason}
             </p>
           ) : null}
-          {manual ? (
+          {manual && !editable ? (
+            period.isError ? (
+              <p role="alert" className="text-sm text-danger">
+                {errorMessage(period.error, BK_ERRORS)}
+              </p>
+            ) : (
+              <p className="text-sm text-muted">Loading the period&apos;s figures…</p>
+            )
+          ) : editable ? (
             <div className="grid gap-3 sm:grid-cols-2" data-testid="draft-figures">
               <Input
                 label="Total income ($)"

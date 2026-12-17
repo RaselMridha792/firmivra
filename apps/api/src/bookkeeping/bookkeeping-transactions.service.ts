@@ -3,6 +3,9 @@ import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   AttachBookkeepingReceiptRequest,
   BookkeepingCategoryList,
+  BookkeepingRecordsQuery,
+  BookkeepingRefundList,
+  BookkeepingSettlementList,
   BookkeepingTransactionPage,
   BookkeepingTransactionRow,
   BookkeepingTransferCandidates,
@@ -21,6 +24,9 @@ import { type BookkeepingActor, findProfile } from './bookkeeping.mappers.js';
 import { errors, inFirm, mapBookkeepingDbError } from './bookkeeping.shared.js';
 
 type Query = z.output<typeof ListBookkeepingTransactionsQuery>;
+type RecordsQuery = z.output<typeof BookkeepingRecordsQuery>;
+/** A range's refunds or settlements: a year at most, so a few hundred at most in practice. */
+const RECORDS_LIMIT = 500;
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const date = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
@@ -168,6 +174,125 @@ export class BookkeepingTransactionsService {
     );
     return {
       items: rows.map((c) => ({ id: c.id, name: c.name, type: c.type, active: c.isActive })),
+    };
+  }
+
+  /**
+   * Review 3 (Flow-N11): the refunds and chargebacks dated in the range, newest first, so the
+   * Refund report's rows open their records. Read only; audited with the count.
+   */
+  async refunds(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    q: RecordsQuery,
+  ): Promise<BookkeepingRefundList> {
+    const rows = await inFirm(this.database, businessId, async (tx) => {
+      const p = await findProfile(tx, businessId, actor, id);
+      return tx.bookkeepingRefund.findMany({
+        where: {
+          businessId,
+          engagementId: p.engagementId,
+          refundDate: { gte: date(q.from), lte: date(q.to) },
+        },
+        select: {
+          id: true,
+          kind: true,
+          processor: true,
+          refundDate: true,
+          amountCents: true,
+          reason: true,
+          method: true,
+          status: true,
+          disputeStatus: true,
+          includeInReport: true,
+          transactionId: true,
+          category: { select: { id: true, name: true } },
+        },
+        orderBy: [{ refundDate: 'desc' }, { id: 'desc' }],
+        take: RECORDS_LIMIT,
+      });
+    });
+    await this.audit.log(
+      'bookkeeping.refunds.listed',
+      { type: 'bookkeeping_client', id },
+      { count: rows.length },
+    );
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        processor: r.processor,
+        refundDate: day(r.refundDate),
+        amountCents: r.amountCents,
+        reason: r.reason,
+        method: r.method,
+        status: r.status,
+        disputeStatus: r.disputeStatus,
+        includeInReport: r.includeInReport,
+        category: r.category ? { id: r.category.id, name: r.category.name } : null,
+        transactionId: r.transactionId,
+      })),
+    };
+  }
+
+  /** Review 3 (Flow-N11): the processor settlements paid out in the range, newest first. */
+  async settlements(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    q: RecordsQuery,
+  ): Promise<BookkeepingSettlementList> {
+    const rows = await inFirm(this.database, businessId, async (tx) => {
+      const p = await findProfile(tx, businessId, actor, id);
+      return tx.bookkeepingSettlement.findMany({
+        where: {
+          businessId,
+          engagementId: p.engagementId,
+          payoutDate: { gte: date(q.from), lte: date(q.to) },
+        },
+        select: {
+          id: true,
+          processor: true,
+          periodStart: true,
+          periodEnd: true,
+          payoutDate: true,
+          grossCents: true,
+          refundsCents: true,
+          chargebacksCents: true,
+          feesCents: true,
+          adjustmentsCents: true,
+          netPayoutCents: true,
+          status: true,
+          depositTransactionId: true,
+          note: true,
+        },
+        orderBy: [{ payoutDate: 'desc' }, { id: 'desc' }],
+        take: RECORDS_LIMIT,
+      });
+    });
+    await this.audit.log(
+      'bookkeeping.settlements.listed',
+      { type: 'bookkeeping_client', id },
+      { count: rows.length },
+    );
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        processor: r.processor,
+        periodStart: day(r.periodStart),
+        periodEnd: day(r.periodEnd),
+        payoutDate: day(r.payoutDate),
+        grossCents: r.grossCents,
+        refundsCents: r.refundsCents,
+        chargebacksCents: r.chargebacksCents,
+        feesCents: r.feesCents,
+        adjustmentsCents: r.adjustmentsCents,
+        netPayoutCents: r.netPayoutCents,
+        status: r.status,
+        depositTransactionId: r.depositTransactionId,
+        note: r.note,
+      })),
     };
   }
 

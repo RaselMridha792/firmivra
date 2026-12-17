@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
+  TaskAssigneeList,
   TaskCalendar,
   TaskDetail,
   TaskNotices,
@@ -132,6 +133,21 @@ export class TaskReadService {
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
+  }
+
+  /**
+   * The firm's active members by name, for Assigned To and Collaborators. Names only, no roles,
+   * emails or status, so Staff may read it (Bookkeeping Review 3, N05 one-off).
+   */
+  async assignees(businessId: string): Promise<TaskAssigneeList> {
+    return this.inFirm(businessId, async (tx) => {
+      const rows = await tx.membership.findMany({
+        where: { businessId, status: 'ACTIVE' },
+        select: { userId: true, user: { select: { name: true } } },
+        orderBy: { user: { name: 'asc' } },
+      });
+      return { items: rows.map((m) => ({ userId: m.userId, name: m.user.name })) };
+    });
   }
 
   async summary(businessId: string, actor: ClientsActor): Promise<TaskSummary> {

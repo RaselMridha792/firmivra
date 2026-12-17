@@ -411,6 +411,15 @@ export const TaskSummary = z.object({
 });
 export type TaskSummary = z.infer<typeof TaskSummary>;
 
+/**
+ * GET /business/tasks/assignees: the firm's active members, by name, for the task form's
+ * Assigned To and Collaborators. Staff read it too (the team directory, GET /business/team, is
+ * Owner and Admin only), so Staff can save a task (Bookkeeping Review 3, N05 one-off). Whether a
+ * member may take a given client's task is still checked on save (409 NOT_A_MEMBER / assignee).
+ */
+export const TaskAssigneeList = z.object({ items: z.array(MemberRef) });
+export type TaskAssigneeList = z.infer<typeof TaskAssigneeList>;
+
 /** GET /business/tasks/calendar?from&to: the due tasks of a range of at most 62 days. */
 export const TaskCalendarQuery = z
   .strictObject({
