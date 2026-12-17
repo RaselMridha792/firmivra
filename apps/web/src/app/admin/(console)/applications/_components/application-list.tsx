@@ -420,7 +420,8 @@ export function ApplicationList({ initial = LIST_DEFAULTS }: { initial?: ListVie
                     { label: 'Last Activity' },
                     { label: 'Reviewer' },
                     { label: 'Status', className: 'w-32 2xl:w-40' },
-                    { label: 'Action', center: true, className: 'w-28 2xl:w-36' },
+                    // Wide enough for the Open Application button with any font's rendering.
+                    { label: 'Action', center: true, className: 'w-30 2xl:w-36' },
                   ]}
                 >
                   {data.items.map((application, index) => {
