@@ -24,6 +24,11 @@ export interface PackageReadinessInput {
   bookingTypeId: string;
   /** The package page, where the public link is (a saved package). */
   packageId?: string | undefined;
+  /**
+   * The saved Package Settings (a saved package): the status line says where clients see the
+   * package now, so it reads these, never the unsaved toggles (lead's Dec 16 follow-up).
+   */
+  saved?: { visibleToClients: boolean; displayOnWebsite: boolean } | undefined;
 }
 
 /** Everything Save & Activate needs (the API's own checks), in the order the form asks for it. */
@@ -62,7 +67,7 @@ function SettingLink({ id, children }: { id: string; children: ReactNode }) {
 }
 
 /** The client-visibility settings that are off, by name, each linked to its toggle. */
-const hiddenBy = (p: PackageReadinessInput) =>
+const hiddenBy = (p: Pick<PackageReadinessInput, 'visibleToClients' | 'displayOnWebsite'>) =>
   (
     [
       ['Visible to Clients', p.visibleToClients, PACKAGE_SETTING_ID.visibleToClients],
@@ -75,6 +80,13 @@ const hiddenBy = (p: PackageReadinessInput) =>
  * Active but hidden, which setting keeps it hidden, with a link to that setting.
  */
 function StateText({ p }: { p: PackageReadinessInput }) {
+  // Where clients see it now: the saved settings. A toggle changed here applies after Save.
+  const now = p.saved ?? p;
+  const unsaved =
+    !!p.saved &&
+    (p.saved.visibleToClients !== p.visibleToClients ||
+      p.saved.displayOnWebsite !== p.displayOnWebsite);
+  const after = unsaved ? <> Your changes to Package Settings apply after you save.</> : null;
   if (p.status === null || p.status === 'DRAFT')
     return (
       <>
@@ -85,7 +97,7 @@ function StateText({ p }: { p: PackageReadinessInput }) {
   if (p.status === 'ARCHIVED') return <>Archived: not offered. Restore it to offer it again.</>;
   if (p.status === 'INACTIVE')
     return <>Inactive: not offered to clients. Activate it to offer it again.</>;
-  const off = hiddenBy(p);
+  const off = hiddenBy(now);
   if (off.length)
     return (
       <>
@@ -97,10 +109,10 @@ function StateText({ p }: { p: PackageReadinessInput }) {
             <SettingLink id={id}>{label}</SettingLink>
           </Fragment>
         ))}{' '}
-        in Package Settings.
+        in Package Settings.{after}
       </>
     );
-  return <>Live: clients can open its page from your client portal and its public link.</>;
+  return <>Live: clients can open its page from your client portal and its public link.{after}</>;
 }
 
 /**

@@ -351,8 +351,11 @@ export const PackageService = z.object({
   /** The service's current price, its `totalPriceCents`; null for CUSTOM_QUOTE. */
   individualPriceCents: z.number().int().nullable(),
   pricingType: PricingType,
-  /** How often a RECURRING service bills, so its price reads "$100.00 per month" (R4). */
-  billingFrequency: BillingFrequency.nullable(),
+  /**
+   * How often a RECURRING service bills, so its price reads "$100.00 per month" (R4). Null when an
+   * older API leaves it out during a rolling deploy, so the package still parses.
+   */
+  billingFrequency: BillingFrequency.nullable().default(null),
   /** "Included in Package": only included services count in the comparison value. */
   included: z.boolean(),
   /** The service is no longer active: replace or remove it before activating. */
