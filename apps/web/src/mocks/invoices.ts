@@ -220,6 +220,8 @@ function built() {
       number: 'INV-2026-0101',
       engagementId: service(2),
       lines: lines(['Monthly bookkeeping, September', 1, 30_000]),
+      discountCents: 2_500,
+      discountReason: 'Fake early-payment courtesy',
       issuedAt: noonOn(day(-20)),
       dueOn: day(20),
       // Set before I-D01 withdrew it: stored, and shown nowhere.
@@ -432,16 +434,6 @@ function built() {
       lines: lines(['Individual tax preparation (Form 1040)', 1, 35_000]),
       issuedAt: noonOn(day(-3)),
       dueOn: day(27),
-    }),
-    row(16, {
-      number: 'INV-2026-0006',
-      status: 'OPEN',
-      lines: lines(['Tax return preparation (fake)', 1, 50_000]),
-      discountCents: 2_500,
-      discountReason: 'Fake early-payment courtesy',
-      issuedAt: noonOn('2026-01-01'),
-      dueOn: '2027-01-15',
-      createdAt: noonOn('2026-01-01'),
     }),
   ];
   // Parsed, so a fixture that breaks the contract fails on first use.

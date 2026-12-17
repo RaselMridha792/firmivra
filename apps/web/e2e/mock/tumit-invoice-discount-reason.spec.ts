@@ -40,7 +40,7 @@ test('a discount reason stays on the invoice and appears in the client portal', 
   await page.waitForURL(/\/invoices\/[0-9a-f-]+$/);
   await expect(page.locator('main')).toContainText('Fake early-payment courtesy');
   // The mock server is process-local; use its seeded record for the real reload persistence check.
-  const sampleId = '0199b6e1-0000-7000-8000-000000000016';
+  const sampleId = '0199b6e1-0000-7000-8000-000000000001';
   await page.goto(app(`/invoices/${sampleId}`));
   await expect(page.locator('main')).toContainText('Fake early-payment courtesy');
   const firmReason = page.getByTestId('discount-reason');
@@ -58,6 +58,7 @@ test('a discount reason stays on the invoice and appears in the client portal', 
   await expect(page.locator('main')).toContainText('Fake early-payment courtesy');
 
   // A seeded OPEN invoice lets the portal's separate mock client exercise its own persisted view.
+  await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto(portal(`/lvp/invoices/${sampleId}`));
   await expect(page.locator('main')).toContainText('Fake early-payment courtesy');
   const portalReason = page.getByTestId('discount-reason');
