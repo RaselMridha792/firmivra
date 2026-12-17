@@ -75,7 +75,11 @@ test("FS-R34: All requests keeps its saved date range after a request's detail p
   await range.selectOption('7');
   await status.selectOption('VIEWED');
   const table = page.getByRole('table', { name: 'Signature requests' });
-  await table.getByRole('link', { name: 'Bookkeeping Services Agreement', exact: true }).click();
+  // Earlier specs in the same mock run can add more requests with this title: any of them will do.
+  await table
+    .getByRole('link', { name: 'Bookkeeping Services Agreement', exact: true })
+    .first()
+    .click();
   await expect(page.getByTestId('page-title')).toHaveText('Bookkeeping Services Agreement');
   // Back from the detail page: the saved range (and status) are kept, not reset to All Time.
   await page.goBack();
