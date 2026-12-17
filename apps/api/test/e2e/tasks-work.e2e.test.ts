@@ -2365,6 +2365,14 @@ describe('Tasks Review 3', () => {
     });
     const second = (await rows(t.id)).filter((r) => r.action === 'task.updated')[1];
     expect((second?.metadata as { changes: unknown }).changes).toEqual({ reminders: 'changed' });
+    // Lead follow-up: a related record is recorded by its name, never its id.
+    const third = await create({ clientId: clients.c1, title: mark('R05 third') });
+    await patch(t.id, { dependsOnTaskId: third.id });
+    const moved = (await rows(t.id)).filter((r) => r.action === 'task.updated')[2];
+    expect((moved?.metadata as { changes: unknown }).changes).toEqual({
+      dependsOnTaskId: { from: first.title, to: third.title },
+    });
+    expect(JSON.stringify(moved?.metadata)).not.toContain(third.id);
     const cycle = (await rows(first.id)).filter((r) => r.action === 'task.update_failed');
     expect(cycle.map((r) => r.metadata)).toEqual([
       {

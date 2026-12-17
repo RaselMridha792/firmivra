@@ -180,11 +180,12 @@ const AUDITED_VALUES: Record<string, (t: Audited) => unknown> = {
   assignedUserId: (t) => t.assignedTo?.name ?? null,
   typeId: (t) => t.type?.name ?? null,
   serviceId: (t) => t.service?.name ?? null,
-  engagementId: (t) => t.engagement?.id ?? null,
-  taxPlanId: (t) => t.taxPlan?.id ?? null,
-  deadlineId: (t) => t.deadline?.id ?? null,
-  taxReturnId: (t) => t.taxReturn?.id ?? null,
-  dependsOnTaskId: (t) => t.dependsOn?.id ?? null,
+  // Tasks Review 3 R05 (lead follow-up): a related record reads by its name, not its id.
+  engagementId: (t) => t.engagement?.title ?? null,
+  taxPlanId: (t) => t.taxPlan?.name ?? null,
+  deadlineId: (t) => t.deadline?.name ?? null,
+  taxReturnId: (t) => t.taxReturn?.name ?? null,
+  dependsOnTaskId: (t) => t.dependsOn?.title ?? null,
   additionalAssigneeIds: (t) =>
     t.additionalAssignees
       .map((a) => a.name)

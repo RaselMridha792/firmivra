@@ -242,10 +242,12 @@ test('R03, R04: Convert shows what carries over and what cannot; Completed lists
   await expect(carried).toContainText('Task typeTax Preparation');
   await expect(carried).toContainText('ClientJamie Sample');
   await expect(carried).toContainText(`Title${title}`);
-  // The deadline cannot ride on a series today: it is named, never dropped without a word.
+  // A deadline is one period's: it is named and stays on this first task (lead follow-up).
   const notCarried = dialog.getByTestId('convert-not-carried');
   await expect(notCarried).toContainText(`Related To: Deadline ${deadlineName}`);
-  await expect(notCarried).toContainText('A recurring series cannot hold it yet');
+  await expect(notCarried).toContainText(
+    'The deadline. It is for one period, so it stays on this first task only.',
+  );
   await dialog.getByRole('button', { name: 'Convert' }).click();
 
   await expect(page).toHaveURL(/\/tasks\/recurring\/[0-9a-f-]{36}$/, { timeout: 60_000 });
