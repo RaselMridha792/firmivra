@@ -79,6 +79,14 @@ const fail = (status: number, code: string, message: string) =>
 const copy = <T>(value: T): T => structuredClone(value);
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const today = () => iso(Date.now());
+/** T-D02: the calendar day of a moment in the firm's zone (the availability mock's). */
+const firmDay = (moment: string) =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(moment));
 const plus = (date: string, days: number) => iso(Date.parse(`${date}T12:00:00Z`) + days * DAY);
 const nowIso = () => new Date().toISOString();
 
@@ -999,7 +1007,6 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       await mockDelay();
       const list = visible().filter((t) => t.archivedAt === null && t.status !== 'CANCELLED');
       const open = list.filter((t) => t.status === 'OPEN');
-      const month = today().slice(0, 7);
       return {
         total: list.length,
         pending: open.filter((t) => t.progress === 'PENDING' || t.progress === 'NOT_STARTED')
@@ -1007,7 +1014,10 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         inProgress: open.filter((t) => t.progress === 'IN_PROGRESS').length,
         overdue: open.filter((t) => t.dueOn !== null && t.dueOn < today()).length,
         completedThisMonth: list.filter(
-          (t) => t.status === 'DONE' && (t.completedAt ?? '').startsWith(month),
+          (t) =>
+            t.status === 'DONE' &&
+            t.completedAt !== null &&
+            firmDay(t.completedAt).startsWith(firmDay(new Date().toISOString()).slice(0, 7)),
         ).length,
         mine: open.filter((t) => t.assignedTo?.userId === me.userId).length,
       };
@@ -1042,16 +1052,16 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         .filter((t) => q.dueSet !== true || t.dueOn !== null)
         .filter((t) => !q.dueFrom || (t.dueOn !== null && t.dueOn >= q.dueFrom))
         .filter((t) => !q.dueTo || (t.dueOn !== null && t.dueOn <= q.dueTo))
-        // T-D02, as the API: completed on these days (the mock's days are UTC).
+        // T-D02, as the API: completed on these days of the firm's zone (the card's own days, so
+        // the list matches its count at any hour; out of CI quarantine Dec 17).
         .filter(
           (t) =>
             !q.completedFrom ||
-            (t.completedAt !== null && t.completedAt.slice(0, 10) >= q.completedFrom),
+            (t.completedAt !== null && firmDay(t.completedAt) >= q.completedFrom),
         )
         .filter(
           (t) =>
-            !q.completedTo ||
-            (t.completedAt !== null && t.completedAt.slice(0, 10) <= q.completedTo),
+            !q.completedTo || (t.completedAt !== null && firmDay(t.completedAt) <= q.completedTo),
         )
         .filter(
           (t) =>
