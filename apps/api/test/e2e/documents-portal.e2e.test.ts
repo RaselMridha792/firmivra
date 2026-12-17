@@ -1168,12 +1168,14 @@ describe('document requests', () => {
     const cancelled = exact(FirmDocumentRequest, await decide(r.id, 'cancel'));
     expect(cancelled.status).toBe('CANCELLED');
     expectError(await decide(r.id, 'cancel'), 409, 'REQUEST_CLOSED');
+    // Client Portal Review 3 R01: the client still sees it, as cancelled (View Items' "Canceled
+    // or expired"); nothing on it can be answered any more.
     expect(
       exact(
         MyDocumentRequestList,
         await call('get', '/me/document-requests', people.primary),
-      ).items.map((i) => i.id),
-    ).not.toContain(r.id);
+      ).items.find((i) => i.id === r.id)?.status,
+    ).toBe('CANCELLED');
     const actions = (await auditOf(r.id)).map((a) => a.action);
     expect(actions).toEqual([
       'document_request.created',
@@ -1268,7 +1270,17 @@ describe('document requests', () => {
     ).items;
     const open = items.map((i) => ['REQUESTED', 'REJECTED'].includes(i.status));
     expect(open).toEqual([...open].sort((a, b) => Number(b) - Number(a)));
-    expect(items.some((i) => i.status === 'CANCELLED')).toBe(false);
+    // Client Portal Review 3 R01: a request the firm cancelled is listed too (closed, after the
+    // open ones), for View Items' "Canceled or expired".
+    const cancelled = await newRequest();
+    exact(FirmDocumentRequest, await decide(cancelled.id, 'cancel'));
+    const after = exact(
+      MyDocumentRequestList,
+      await call('get', '/me/document-requests', people.primary),
+    ).items;
+    const at = after.findIndex((i) => i.id === cancelled.id);
+    expect(after[at]?.status).toBe('CANCELLED');
+    expect(after.slice(at).every((i) => !['REQUESTED', 'REJECTED'].includes(i.status))).toBe(true);
   });
 
   it('takes no "I don\'t have this" from an archived client: 404 first, then NO_OPEN_SERVICE', async () => {

@@ -310,8 +310,9 @@ export class DocumentRequestsService {
   // ---------- Portal ----------
 
   /**
-   * The client's requests, open ones first, then the newest; cancelled ones left out. An
-   * AUTHORIZED login sees only the open ones.
+   * The client's requests, open ones first, then the newest. An AUTHORIZED login sees only the
+   * open ones. Client Portal Review 3 R01 (the lead's Dec 16 review): cancelled ones are listed
+   * too, so View Items' "Canceled or expired" can show a standalone request the firm cancelled.
    */
   async mine(caller: PortalCaller): Promise<MyDocumentRequest[]> {
     const { items, clientId } = await this.inFirm(caller.businessId, async (tx) => {
@@ -327,7 +328,7 @@ export class DocumentRequestsService {
       });
       const closed = login.household
         ? await tx.documentRequest.findMany({
-            where: { ...where, status: { notIn: [...OPEN_REQUEST, 'CANCELLED'] } },
+            where: { ...where, status: { notIn: [...OPEN_REQUEST] } },
             orderBy: [...order],
             take: MAX_REQUESTS - open.length,
             select: myRequestSelect,

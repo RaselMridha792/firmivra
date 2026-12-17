@@ -21,9 +21,14 @@ const person = (key: string) => ({
   email: `r6p-${key}-${run}@example.test`,
   name: `Fake R6p ${key}`,
 });
-const people = { primary: person('primary'), spouse: person('spouse'), other: person('other') };
+const people = {
+  primary: person('primary'),
+  spouse: person('spouse'),
+  other: person('other'),
+  proved: person('proved'),
+};
 type Who = (typeof people)[keyof typeof people];
-const ids = { firmA: '', slugA: `r6p-a-${run}`, clientA: '' };
+const ids = { firmA: '', slugA: `r6p-a-${run}`, clientA: '', clientProved: '' };
 const OLD = '+17705550170';
 const NEW = '+17705550171';
 /** A valid E.164 number texts may not go to (SmsPhone: Canadian area code). */
@@ -99,6 +104,34 @@ const profileAudits = () =>
       orderBy: { createdAt: 'asc' },
     }),
   );
+/**
+ * Client Portal Review 3 R15: the phone code sign-up sent to `target` and the login used (a new
+ * code is unused; the database lets only consumed_at change after that).
+ */
+async function proveNumber(
+  tx: TxClient,
+  businessId: string,
+  clientAccountId: string,
+  target: string,
+) {
+  const code = await tx.verificationCode.create({
+    data: {
+      businessId,
+      clientAccountId,
+      channel: 'PHONE',
+      target,
+      codeHash: '0'.repeat(64),
+      expiresAt: new Date(Date.now() + 10 * 60_000),
+    },
+  });
+  await tx.verificationCode.update({ where: { id: code.id }, data: { consumedAt: new Date() } });
+}
+async function getProfile(who: Who) {
+  const token = await tokenFor(who);
+  return request(app.getHttpServer())
+    .get(`/api/v1/portal/${ids.slugA}/me/profile`)
+    .set('authorization', `Bearer ${token}`);
+}
 const account = (who: Who) =>
   inFirm(ids.firmA, (tx) =>
     tx.clientAccount.findFirstOrThrow({ where: { businessId: ids.firmA, userId: who.id } }),
@@ -146,12 +179,19 @@ beforeAll(async () => {
       data: { businessId: ids.firmA, displayName: 'Jamie Sample (fake)', phone: OLD },
     });
     ids.clientA = c.id;
-    await login(tx, ids.firmA, people.primary, c.id, 'PRIMARY');
+    const primary = await login(tx, ids.firmA, people.primary, c.id, 'PRIMARY');
+    await proveNumber(tx, ids.firmA, primary.id, OLD);
     await login(tx, ids.firmA, people.spouse, c.id, 'SPOUSE');
     const c2 = await tx.client.create({
       data: { businessId: ids.firmA, displayName: 'Other (fake)' },
     });
     await login(tx, ids.firmA, people.other, c2.id, 'PRIMARY');
+    const c3 = await tx.client.create({
+      data: { businessId: ids.firmA, displayName: 'Proved (fake)', phone: OLD },
+    });
+    ids.clientProved = c3.id;
+    const proved = await login(tx, ids.firmA, people.proved, c3.id, 'PRIMARY');
+    await proveNumber(tx, ids.firmA, proved.id, OLD);
   });
   for (const who of Object.values(people)) await optIn(ids.firmA, who);
 
@@ -306,5 +346,49 @@ describe("My Profile phone: the PRIMARY login's own number follows", () => {
     expect(await smsChoices(ids.firmA, people.spouse)).toEqual([
       { category: 'DOCUMENTS', sms: true },
     ]);
+  });
+});
+
+describe('Client Portal Review 3 R15: Verified only for the number the code proved', () => {
+  it('the number the sign-up code went to shows as verified', async () => {
+    const res = await getProfile(people.proved);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ phone: OLD, phoneVerified: true });
+  });
+
+  it('a number the firm changed is not verified, though the login once proved one', async () => {
+    await inFirm(ids.firmA, (tx) =>
+      tx.client.update({
+        where: { businessId_id: { businessId: ids.firmA, id: ids.clientProved } },
+        data: { phone: NEW },
+      }),
+    );
+    const res = await getProfile(people.proved);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ phone: NEW, phoneVerified: false });
+    // The proof itself stays: back on the proved number, it shows as verified again.
+    expect((await account(people.proved)).phoneVerifiedAt).not.toBeNull();
+    await inFirm(ids.firmA, (tx) =>
+      tx.client.update({
+        where: { businessId_id: { businessId: ids.firmA, id: ids.clientProved } },
+        data: { phone: OLD },
+      }),
+    );
+    expect((await getProfile(people.proved)).body).toMatchObject({ phoneVerified: true });
+  });
+
+  it('a login marked verified with no phone code is not shown as verified', async () => {
+    const other = await account(people.other);
+    expect(other.phoneVerifiedAt).not.toBeNull();
+    await inFirm(ids.firmA, (tx) =>
+      tx.client.update({
+        where: { businessId_id: { businessId: ids.firmA, id: other.clientId! } },
+        data: { phone: OLD },
+      }),
+    );
+    expect((await getProfile(people.other)).body).toMatchObject({
+      phone: OLD,
+      phoneVerified: false,
+    });
   });
 });
