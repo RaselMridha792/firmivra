@@ -66,7 +66,7 @@ test('an in-person request links to the kiosk', async ({ page }) => {
 
 test("a declined request shows the signer's reason twice", async ({ page }) => {
   await openId(page, ID.declined);
-  const reason = 'The fee is not what we agreed.';
+  const reason = 'Reason: The fee is not what we agreed.';
   await expect(page.getByTestId('recipient').getByText(reason)).toBeVisible();
   await expect(page.getByTestId('timeline').getByText(reason)).toBeVisible();
 });

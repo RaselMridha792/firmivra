@@ -20,10 +20,27 @@ import {
   type EsignRepository,
   type EsignRequestFilter,
 } from './esign.repository.js';
-import { type EsignActor, EsignRequestsService, invalid, seesAll } from './requests.service.js';
+import {
+  type EsignActor,
+  EsignRequestsService,
+  editReason,
+  invalid,
+  seesAll,
+} from './requests.service.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 type Query = z.output<typeof ListEsignRequestsQuery>;
+
+/**
+ * FS-002: an EDITED event stored before the readable wording holds raw draft keys
+ * ("pagePlan,fields"). Read it as the "Changed: page order, field layout" line new edits store;
+ * a reason already in that wording, or anything else, passes through unchanged.
+ */
+export function readableEditReason(reason: string | null): string | null {
+  if (!reason || reason.startsWith('Changed: ')) return reason;
+  const keys = reason.split(',').map((key) => key.trim());
+  return keys.every((key) => /^[A-Za-z]+$/.test(key)) ? editReason(keys) : reason;
+}
 
 /** Each quick filter's conditions, for the list and the counters alike. */
 const QUICK: Record<EsignQuickFilter, (actor: EsignActor, now: number) => EsignRequestFilter> = {
@@ -134,6 +151,7 @@ export class EsignListService {
         ...e,
         createdAt: e.createdAt.toISOString(),
         version: history ? version : null,
+        ...(e.type === 'EDITED' && { reason: readableEditReason(e.reason) }),
       });
     });
     return { items };

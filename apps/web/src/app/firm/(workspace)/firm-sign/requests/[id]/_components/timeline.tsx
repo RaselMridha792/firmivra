@@ -91,7 +91,13 @@ export function Timeline({ id }: { id: string }) {
                     {e.version != null ? ` (v${e.version})` : ''}
                   </span>
                   <span className="text-sm break-words text-text">{who(e)}</span>
-                  {e.reason && <span className="text-sm break-words text-text">{e.reason}</span>}
+                  {/* An edit's reason is already a readable "Changed: …" line; a void or a
+                      decline keeps its "Reason:" label. */}
+                  {e.reason && (
+                    <span className="text-sm break-words text-text">
+                      {e.type === 'EDITED' ? e.reason : `Reason: ${e.reason}`}
+                    </span>
+                  )}
                   {e.authMethod && (
                     <span className="text-sm text-muted">{authLine(e, e.authMethod)}</span>
                   )}

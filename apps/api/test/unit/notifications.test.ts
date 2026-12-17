@@ -77,6 +77,10 @@ describe('notification text', () => {
     expect(notificationText('tax_return.status_changed', 'SERVICES', payload, 'client').body).toBe(
       '2025 1040 tax return: In progress',
     );
+    // FS-R31: the bell names the client from the staff payload's own `client`.
+    expect(notificationText('esign.completed', 'SERVICES', payload, 'staff').body).toBe(
+      '2025 W-2 for Jamie Sample was signed.',
+    );
   });
 
   it('never shows a raw payload: unknown events and odd payloads get plain lines', () => {

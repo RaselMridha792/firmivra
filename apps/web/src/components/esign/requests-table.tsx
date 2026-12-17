@@ -96,18 +96,17 @@ export function RequestsTable({
       return {};
     }
   };
-  // #73/esign-dashboard:59 — an explicit URL filter wins over the saved list filters. The saved
-  // values are only the fallback for coming back from a request's detail page.
-  const fromUrl = Object.fromEntries(
-    Object.entries(initial ?? {}).filter(([, v]) => v !== undefined && v !== ''),
-  ) as Partial<RequestsFilters>;
+  // The saved filters (the date range included) survive a round trip to a request's detail page;
+  // only an explicit ?status= from the address (a dashboard counter) wins over them
+  // (#73/esign-dashboard:59). All requests always passes range 'all', so it is only the default.
   const [filters, setFilters] = useState<RequestsFilters>(() => ({
     q: '',
     status: '',
     clientId: '',
     range: '30',
+    ...initial,
     ...saved(),
-    ...fromUrl,
+    ...(initial?.status ? { status: initial.status } : {}),
   }));
   useEffect(() => {
     if (!storageKey) return;

@@ -18,7 +18,7 @@ import type {
   EsignRequestRecord,
 } from '../../src/esign/requests/esign.repository.js';
 import { allowedActions, nextAction } from '../../src/esign/requests/actions.js';
-import { EsignListService } from '../../src/esign/requests/list.service.js';
+import { EsignListService, readableEditReason } from '../../src/esign/requests/list.service.js';
 import {
   type EsignActor,
   EsignRequestsService,
@@ -471,5 +471,45 @@ describe('the timeline', () => {
     w.repo.seed(w.a, id, (row) => (row.parts.recipients = [approverOf(w.users.managerA)]));
     expect((await lists.events(w.a, manager, id)).items).toHaveLength(1);
     expect(await w.repo.events(w.b, id)).toEqual([]);
+  });
+
+  // FS-002: EDITED events stored before the readable wording hold raw draft keys.
+  it('reads old raw-key edit reasons in the new "Changed: …" wording', () => {
+    expect(readableEditReason('pagePlan,fields')).toBe('Changed: page order, field layout');
+    expect(readableEditReason('title')).toBe('Changed: title');
+    expect(readableEditReason('recipients')).toBe('Changed: recipients');
+    expect(readableEditReason('routing,expiryDays,clientId,engagementId')).toBe(
+      'Changed: signing order, expiry, client, service',
+    );
+    // An unknown key keeps its own name, as a new edit would store it.
+    expect(readableEditReason('internalNote,someNewKey')).toBe(
+      'Changed: internal note, someNewKey',
+    );
+    // Already readable, or not a key list at all: unchanged.
+    expect(readableEditReason('Changed: title, page order')).toBe('Changed: title, page order');
+    expect(readableEditReason('The fee is not what we agreed.')).toBe(
+      'The fee is not what we agreed.',
+    );
+    expect(readableEditReason(null)).toBeNull();
+  });
+
+  it('maps an old EDITED reason in the timeline answer, and leaves other reasons alone', async () => {
+    const id = await make({ clientId: w.ids.c1 });
+    const staffEvent = { actorKind: 'STAFF' as const, actorName: 'owner-a', recipient: null };
+    w.repo.timelines
+      .of(w.a)
+      .set(id, [
+        event({ ...staffEvent, type: 'CREATED', authMethod: null }),
+        event({ ...staffEvent, type: 'EDITED', authMethod: null, reason: 'pagePlan,fields' }),
+        event({ ...staffEvent, type: 'EDITED', authMethod: null, reason: 'Changed: title' }),
+        event({ type: 'DECLINED', reason: 'pagePlan' }),
+      ]);
+    const res = EsignEventList.parse(await lists.events(w.a, owner, id));
+    expect(res.items.map((e) => [e.type, e.version, e.reason])).toEqual([
+      ['CREATED', 1, null],
+      ['EDITED', 2, 'Changed: page order, field layout'],
+      ['EDITED', 3, 'Changed: title'],
+      ['DECLINED', null, 'pagePlan'],
+    ]);
   });
 });

@@ -47,10 +47,10 @@ export interface EsignRequestRecord {
   /** Hex SHA-256 of the packet as sent; null until sent. */
   originalSha256: string | null;
   /** FS-live: the stored completion columns, read back by the detail API. */
-  finalSha256?: string | null;
-  certificateSha256?: string | null;
-  finalDocumentId?: string | null;
-  certificateDocumentId?: string | null;
+  finalSha256: string | null;
+  certificateSha256: string | null;
+  finalDocumentId: string | null;
+  certificateDocumentId: string | null;
   /** The lifecycle (lifecycle.repository.ts): null until it expires, is voided or replaced. */
   expiredAt: Date | null;
   voidedAt: Date | null;
@@ -75,6 +75,10 @@ export type NewEsignRequest = Omit<
   | 'expiresAt'
   | 'completedAt'
   | 'originalSha256'
+  | 'finalSha256'
+  | 'certificateSha256'
+  | 'finalDocumentId'
+  | 'certificateDocumentId'
   | 'expiredAt'
   | 'voidedAt'
   | 'voidReason'
