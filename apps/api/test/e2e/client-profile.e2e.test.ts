@@ -398,6 +398,19 @@ describe('portal: My Profile', () => {
   });
 
   it('the primary login edits phone, address and additional information; nobody else changes it', async () => {
+    // Communications Review 3 R09 (lead follow-up): a bounce on the old number stops leaving the
+    // client out once they enter a new one themselves; the change is audited.
+    await inFirm(ids.firmA, (tx) =>
+      tx.communicationConsent.create({
+        data: {
+          businessId: ids.firmA,
+          clientId: ids.one,
+          channel: 'SMS',
+          status: 'BOUNCED',
+          source: 'provider',
+        },
+      }),
+    );
     const res = ok(
       await portal('patch', '', people.primary, {
         phone: '+15555550199',
@@ -418,6 +431,24 @@ describe('portal: My Profile', () => {
       referralSource: 'A friend',
       dateOfBirth: DOB,
     });
+    const cleared = await inFirm(ids.firmA, async (tx) => ({
+      consent: await tx.communicationConsent.findFirst({
+        where: { businessId: ids.firmA, clientId: ids.one, channel: 'SMS' },
+        select: { status: true, source: true },
+      }),
+      audit: await tx.auditLog.findMany({
+        where: {
+          businessId: ids.firmA,
+          action: 'communication_consent.bounce_cleared',
+          entityId: ids.one,
+        },
+        select: { metadata: true },
+      }),
+    }));
+    expect(cleared.consent).toEqual({ status: 'BOUNCED', source: 'address_changed' });
+    expect(cleared.audit.map((a) => a.metadata)).toEqual([
+      { channel: 'SMS', reason: 'address_changed', byClient: true },
+    ]);
     const spouse = await portal('patch', '', people.spouse, { referralSource: 'x' });
     expect([spouse.status, codeOf(spouse)]).toEqual([403, 'FORBIDDEN']);
     const old = await portal('patch', '', people.archivedLogin, { referralSource: 'x' });

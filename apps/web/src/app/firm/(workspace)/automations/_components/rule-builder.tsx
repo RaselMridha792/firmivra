@@ -1532,7 +1532,17 @@ function ActionField({
           value={text}
           onChange={(e) => onChange(e.target.value || null)}
           options={[
-            { value: '', label: rows.length ? 'Choose a template' : 'No templates available' },
+            {
+              value: '',
+              // Communications follow-up R04: still loading is not "none".
+              label: rows.length
+                ? 'Choose a template'
+                : templates.isPending
+                  ? 'Loading…'
+                  : templates.isError
+                    ? 'Templates could not be loaded'
+                    : 'No templates available',
+            },
             ...(text && !rows.some((t) => t.id === text)
               ? [{ value: text, label: 'Selected template' }]
               : []),

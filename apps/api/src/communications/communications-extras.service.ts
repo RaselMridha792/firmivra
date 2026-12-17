@@ -91,13 +91,20 @@ const unavailable = () =>
     retryAfter: 5,
   });
 
-/** R01: why a test did not go, and what to do, by the provider's reason. */
-const TEST_FAILED: Record<string, string> = {
-  [HELD_ON_DEV]:
-    'This site sends test email only to active team members and approved test addresses. Check that your own membership is active.',
-  provider_error:
-    'The mail provider did not accept the test. Try again in a few minutes; if it keeps failing, check the sender in Integrations.',
-};
+/**
+ * R01: why a test did not go, and what to do, by the provider's reason, in the channel's words
+ * (a text message is not email; follow-up of the lead's Dec 16 review).
+ */
+function testFailed(reason: string, channel: string): string {
+  const sms = channel === 'SMS';
+  if (reason === HELD_ON_DEV)
+    return sms
+      ? 'This site sends test text messages only to active team members and approved test numbers. Check that your own membership is active.'
+      : 'This site sends test email only to active team members and approved test addresses. Check that your own membership is active.';
+  return sms
+    ? 'The text message provider did not accept the test. Try again in a few minutes; if it keeps failing, check the sender in Integrations.'
+    : 'The mail provider did not accept the test. Try again in a few minutes; if it keeps failing, check the sender in Integrations.';
+}
 
 /** Test sends, saving a draft as a template, and the files that go with an email or announcement. */
 @Injectable()
@@ -228,7 +235,7 @@ export class CommunicationExtrasService {
       );
       throw new BadGatewayException({
         code: 'PROVIDER_ERROR',
-        message: TEST_FAILED[reason] ?? TEST_FAILED['provider_error'],
+        message: testFailed(reason, prepared.message.channel),
         details: { code: reason },
       });
     }

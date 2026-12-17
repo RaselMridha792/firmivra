@@ -44,6 +44,7 @@ import { fill } from '../templates/merge-fields.js';
 import { TemplateRenderService } from '../templates/template-render.service.js';
 import { MessagesService } from './messages.service.js';
 import { bodyRequired, NO_TEXT, OutboundFilesService } from './outbound-files.service.js';
+import { ADDRESS_CHANGED } from '../communications/communications.common.js';
 
 type Channel = OutboundMessage['channel'];
 /** M19: a review's per-channel reach. */
@@ -228,14 +229,21 @@ export class OutboundMessagesService {
           OR: [{ clientId: { in: cids } }, { leadId: { in: lids } }],
           channel: { in: ['EMAIL', 'SMS'] },
         },
-        select: { clientId: true, leadId: true, channel: true, status: true },
+        select: { clientId: true, leadId: true, channel: true, status: true, source: true },
       }),
     ]);
     if (clients.length !== cids.length || leads.length !== lids.length) throw notFound();
     const portal = new Set(accounts.map((a) => a.clientId));
+    // Communications Review 3 R09, follow-up of the lead's Dec 16 review: a bounce on an address
+    // that has changed since is cleared here too, as the audience reads it.
     const consentOf = (kind: 'clientId' | 'leadId', id: string) =>
       Object.fromEntries(
-        consents.filter((c) => c[kind] === id).map((c) => [c.channel, c.status]),
+        consents
+          .filter((c) => c[kind] === id)
+          .filter(
+            (c) => !(['BOUNCED', 'INVALID'].includes(c.status) && c.source === ADDRESS_CHANGED),
+          )
+          .map((c) => [c.channel, c.status]),
       ) as Person['consent'];
     return [
       ...cids.map((id) => {

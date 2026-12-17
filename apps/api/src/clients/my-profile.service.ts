@@ -15,6 +15,7 @@ import {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { addressChanged } from '../communications/communications.common.js';
 import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
 import { Notifier } from '../notifications/notifier.js';
@@ -188,6 +189,20 @@ export class MyProfileService {
           where: { businessId_id: { businessId, id: clientId } },
           data: { phone: body.phone },
         });
+        // Communications Review 3 R09, follow-up of the lead's Dec 16 review: the client's own new
+        // number is tried again even if the old one bounced, as a firm-side change is; audited.
+        if (
+          body.phone &&
+          body.phone !== current.client.phone &&
+          (await addressChanged(tx, businessId, { clientId }, 'SMS', current.account.userId))
+        )
+          await this.audit.logIn(
+            tx,
+            'communication_consent.bounce_cleared',
+            { type: 'client', id: clientId },
+            { channel: 'SMS', reason: 'address_changed', byClient: true },
+            { businessId },
+          );
         // R6: the PRIMARY login's own number follows (texts and the SMS switch read users.phone),
         // only if texts may go to it (SmsPhone: US numbers only); any other number leaves the
         // login with none. A new or removed number is unverified and clears every SMS choice, in

@@ -35,7 +35,25 @@ const EMPTY_MODULES = emptySetting
  *   NEXT_PUBLIC_API_MOCK_EMPTY=staff,scheduling   (or `all`). Only mocks that offer `empty` read it.
  */
 export const mockedEmpty = (module: string): boolean =>
-  EMPTY_MODULES.includes('all') || EMPTY_MODULES.includes(module);
+  EMPTY_MODULES.includes('all') || EMPTY_MODULES.includes(module) || tabEmpty().includes(module);
+
+/**
+ * sessionStorage key a mock spec sets (with `page.addInitScript`, before the page loads) to start
+ * these modules' mocks empty in that tab ("communications"), as NEXT_PUBLIC_API_MOCK_EMPTY does for
+ * a whole server. Read when the mock is made, in the browser only.
+ */
+export const MOCK_EMPTY_KEY = 'fv-mock-empty';
+function tabEmpty(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    return (window.sessionStorage.getItem(MOCK_EMPTY_KEY) ?? '')
+      .split(',')
+      .map((m) => m.trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
 
 type MockRole = 'OWNER' | 'ADMIN' | 'STAFF';
 const ROLES: readonly MockRole[] = ['OWNER', 'ADMIN', 'STAFF'];
