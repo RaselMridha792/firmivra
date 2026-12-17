@@ -20,6 +20,7 @@ import {
   PermissionCapability,
   PermissionModule,
   PreviewDashboardCardRequest,
+  RemoveDashboardCardRequest,
   rangeOf,
   revenueRangeOf,
   roleCan,
@@ -79,6 +80,8 @@ function countOf(card: CardFields): { value: number; previous: number } {
 /** The mock's saved cards: none at first, so the dashboard shows the defaults (D5). */
 let saved: DashboardCardTemplate[] | undefined;
 const cardsOf = () => (saved ??= []);
+/** Each card made its own id, even into a slot a removed card freed (Review 3 R04). */
+let made = 0;
 
 /**
  * Mock data for `api.dashboard` (R30): every widget filled. Synthetic data only. The numbers are
@@ -326,7 +329,7 @@ export function createDashboardMock(): DashboardClient {
         );
         if (!slot) throw fail(409, 'CARDS_FULL', 'A dashboard shows six service cards at most.');
         const card: DashboardCardTemplate = {
-          id: `0199c0d4-0000-7000-8000-${String(slot).padStart(12, '0')}`,
+          id: `0199c0d4-0000-7000-8000-${String(++made).padStart(12, '0')}`,
           slot,
           service,
           metric: b.metric,
@@ -359,6 +362,27 @@ export function createDashboardMock(): DashboardClient {
           updatedBy: ME,
         });
         return { ...card };
+      },
+      // Review 3 R04, as the API: the cards after the removed one move up a slot.
+      remove: async (id, body) => {
+        await mockDelay();
+        const b = parseInput(RemoveDashboardCardRequest, body);
+        const cards = cardsOf();
+        const at = cards.findIndex((c) => c.id === id);
+        if (at < 0) throw fail(404, 'NOT_FOUND', "We couldn't find that card");
+        if (cards[at]!.version !== b.version)
+          throw fail(409, 'STALE_VERSION', 'This card was changed somewhere else.');
+        const [gone] = cards.splice(at, 1);
+        for (const c of cards) {
+          if (c.slot < gone!.slot) continue;
+          Object.assign(c, { slot: c.slot - 1, version: c.version + 1, updatedBy: ME });
+        }
+        return settings();
+      },
+      restoreDefaults: async () => {
+        await mockDelay();
+        cardsOf().splice(0);
+        return settings();
       },
       order: async (body) => {
         await mockDelay();

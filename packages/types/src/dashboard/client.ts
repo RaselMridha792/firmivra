@@ -7,6 +7,7 @@ import {
   DashboardCardTemplate,
   OrderDashboardCardsRequest,
   PreviewDashboardCardRequest,
+  RemoveDashboardCardRequest,
   UpdateDashboardCardRequest,
 } from './cards.js';
 import { DashboardPermissions, DashboardSummary, DashboardSummaryQuery } from './schemas.js';
@@ -44,6 +45,18 @@ export function createDashboardClient(request: ApiRequest) {
           method: 'PATCH',
           body: parseInput(UpdateDashboardCardRequest, body),
         }),
+      /** Review 3 R04: removes one card; the ones after it move up. */
+      remove: async (
+        id: string,
+        body: RemoveDashboardCardRequest,
+      ): Promise<DashboardCardSettings> =>
+        request(DashboardCardSettings, card(id), {
+          method: 'DELETE',
+          body: parseInput(RemoveDashboardCardRequest, body),
+        }),
+      /** Review 3 R04: removes every saved card, so the dashboard shows the defaults again. */
+      restoreDefaults: async (): Promise<DashboardCardSettings> =>
+        request(DashboardCardSettings, `${CARDS}/restore-defaults`, { method: 'POST' }),
       order: async (body: OrderDashboardCardsRequest): Promise<DashboardCardSettings> =>
         request(DashboardCardSettings, `${CARDS}/order`, {
           method: 'PUT',

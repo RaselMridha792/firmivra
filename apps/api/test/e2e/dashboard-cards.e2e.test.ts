@@ -55,7 +55,7 @@ const inFirm = <T>(k: 'a' | 'b', work: (tx: TxClient) => Promise<T>) =>
   runInScope(db, { kind: 'business', businessId: firms[k].id }, work);
 
 async function call(
-  method: 'get' | 'post' | 'patch' | 'put',
+  method: 'get' | 'post' | 'patch' | 'put' | 'delete',
   path: string,
   who: Person,
   firm: 'a' | 'b' = 'a',
@@ -644,5 +644,94 @@ describe('Dashboard Review 2 (K4, V1): a past period', () => {
         }
       }
     }
+  });
+});
+
+describe('Dashboard Review 3 R04: Remove a card and Restore Defaults', () => {
+  const list = async (who: Person = people.ownerA, firm: 'a' | 'b' = 'a') =>
+    DashboardCardSettings.parse((await call('get', CARDS, who, firm)).body);
+  const audits = (action: string) =>
+    inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a.id, action },
+        select: { entityId: true, actorUserId: true, metadata: true },
+      }),
+    );
+
+  it('removes one card after a version check; the ones after it move up with no gap', async () => {
+    const before = (await list()).items;
+    expect(before.length).toBeGreaterThanOrEqual(3);
+    const gone = before[1]!;
+    // Staff may not, firm B cannot even find it, and a stale version is refused.
+    const staff = await call('delete', `${CARDS}/${gone.id}`, people.staffA, 'a', {
+      version: gone.version,
+    });
+    expect(staff.status).toBe(403);
+    const theirs = await call('delete', `${CARDS}/${gone.id}`, people.ownerB, 'b', {
+      version: gone.version,
+    });
+    expect(theirs.status).toBe(404);
+    const stale = await call('delete', `${CARDS}/${gone.id}`, people.ownerA, 'a', {
+      version: gone.version + 1,
+    });
+    expect([stale.status, codeOf(stale)]).toEqual([409, 'STALE_VERSION']);
+
+    const res = await call('delete', `${CARDS}/${gone.id}`, people.adminA, 'a', {
+      version: gone.version,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const after = DashboardCardSettings.parse(res.body).items;
+    expect(after.map((c) => c.label)).toEqual(
+      before.filter((c) => c.id !== gone.id).map((c) => c.label),
+    );
+    expect(after.map((c) => c.slot)).toEqual(after.map((_, i) => i + 1));
+    expect(after.some((c) => c.id === gone.id)).toBe(false);
+    // The dashboard follows, and the removal is in the audit log.
+    expect((await cards()).serviceCards.map((c) => c.label)).toEqual(
+      after.filter((c) => c.enabled).map((c) => c.label),
+    );
+    expect(await audits('dashboard_card.removed')).toEqual([
+      {
+        entityId: gone.id,
+        actorUserId: people.adminA.id,
+        metadata: expect.objectContaining({ slot: gone.slot, metric: gone.metric }),
+      },
+    ]);
+    // A card can be added again into the freed slot.
+    const added = await call('post', CARDS, people.ownerA, 'a', {
+      serviceId: null,
+      metric: 'ENGAGEMENTS_IN_STATUS',
+      statusKey: 'tax:IN_PROGRESS',
+      label: 'Returns In Progress again',
+    });
+    expect(added.status, JSON.stringify(added.body)).toBe(201);
+    expect(DashboardCardTemplate.parse(added.body).slot).toBe(after.length + 1);
+  });
+
+  it('Restore Defaults removes every card of the firm, never another firm’s', async () => {
+    // Firm B saves one card of its own first.
+    const b = await call('post', CARDS, people.ownerB, 'b', {
+      serviceId: null,
+      metric: 'ENGAGEMENTS_IN_STATUS',
+      statusKey: 'tax:IN_PROGRESS',
+      label: 'Firm B returns',
+    });
+    expect(b.status, JSON.stringify(b.body)).toBe(201);
+    const count = (await list()).items.length;
+    expect(count).toBeGreaterThan(0);
+
+    expect((await call('post', `${CARDS}/restore-defaults`, people.staffA, 'a')).status).toBe(403);
+    const res = await call('post', `${CARDS}/restore-defaults`, people.ownerA, 'a');
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(DashboardCardSettings.parse(res.body)).toMatchObject({ items: [], usingDefaults: true });
+    expect((await cards()).serviceCards.map((c) => c.label)).toEqual([
+      'Returns In Progress',
+      'Accepted Returns',
+    ]);
+    expect(await audits('dashboard_card.defaults_restored')).toEqual([
+      { entityId: null, actorUserId: people.ownerA.id, metadata: { removed: count } },
+    ]);
+    // Firm B keeps its card.
+    expect((await list(people.ownerB, 'b')).items.map((c) => c.label)).toEqual(['Firm B returns']);
   });
 });

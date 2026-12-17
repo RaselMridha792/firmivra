@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Module,
@@ -21,6 +22,7 @@ import {
   DashboardSummaryQuery,
   OrderDashboardCardsRequest,
   PreviewDashboardCardRequest,
+  RemoveDashboardCardRequest,
   UpdateDashboardCardRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
@@ -78,7 +80,7 @@ const cardId = new ZodValidationPipe(DashboardCardId);
 /**
  * D4, Settings > Dashboard Cards (contract in packages/types/src/dashboard/cards.ts): Owner and
  * Admin read and change the firm's service cards (Settings' Manage for a change). The firm comes
- * from TenantGuard. A card is switched off, never removed.
+ * from TenantGuard. Review 3 R04: a card is switched off, or removed after the firm confirms.
  */
 @Controller('business/settings/dashboard-cards')
 @Access('SETTINGS')
@@ -123,6 +125,27 @@ export class DashboardCardsController {
     body: z.output<typeof OrderDashboardCardsRequest>,
   ): Promise<DashboardCardSettings> {
     return this.cards.order(tenant.businessId, auth.userId, body);
+  }
+
+  /** Review 3 R04: Restore Defaults removes every saved card (the screen asks first). */
+  @Post('restore-defaults')
+  @HttpCode(200)
+  @Access('SETTINGS', 'MANAGE')
+  restoreDefaults(@CurrentTenant() tenant: TenantContext): Promise<DashboardCardSettings> {
+    return this.cards.restoreDefaults(tenant.businessId);
+  }
+
+  /** Review 3 R04: removes one card (the screen asks first); the ones after it move up. */
+  @Delete(':id')
+  @Access('SETTINGS', 'MANAGE')
+  remove(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', cardId) id: string,
+    @Body(new ZodValidationPipe(RemoveDashboardCardRequest))
+    body: z.output<typeof RemoveDashboardCardRequest>,
+  ): Promise<DashboardCardSettings> {
+    return this.cards.remove(tenant.businessId, auth.userId, id, body);
   }
 
   @Patch(':id')
