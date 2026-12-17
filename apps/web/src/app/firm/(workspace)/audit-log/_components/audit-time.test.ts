@@ -1,3 +1,4 @@
+import { AuditLogQuery } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
 import { dayBounds, dayIn, intervalText, presetDays, shiftDay, when } from './audit-time';
 
@@ -51,7 +52,7 @@ describe('date shortcuts and day edges', () => {
     expect(presetDays('year', '2026-12-17')).toEqual({ from: '2025-12-18', to: '2026-12-17' });
     // March 31 back a month is Feb 28, so the month starts on March 1.
     expect(presetDays('month', '2027-03-31')).toEqual({ from: '2027-03-01', to: '2027-03-31' });
-    // A year through Feb 29, 2028: 366 days, the widest range the API takes.
+    // A year through Feb 29, 2028: the last 365 days, within the API's 366.
     const leap = presetDays('year', '2028-03-01');
     const b = {
       from: dayBounds(leap.from, 'America/Chicago'),
@@ -60,6 +61,32 @@ describe('date shortcuts and day edges', () => {
     const span = Date.parse(b.to.to) - Date.parse(b.from.from);
     expect(span).toBeLessThanOrEqual(366 * 24 * 60 * 60_000);
     expect(shiftDay('2028-02-29', { years: -1 })).toBe('2027-02-28');
+  });
+
+  it('Year on Nov 6, 2028 in Chicago (leap year and the fall-back hour) stays within 366 days', () => {
+    // Nov 7, 2027 to Nov 6, 2028 would be 366 days and an hour: the API refuses it.
+    const year = presetDays('year', '2028-11-06');
+    expect(year).toEqual({ from: '2027-11-08', to: '2028-11-06' });
+    for (const zone of ['America/Chicago', 'America/New_York', 'America/Los_Angeles']) {
+      const span =
+        Date.parse(dayBounds(year.to, zone).to) - Date.parse(dayBounds(year.from, zone).from);
+      expect(span).toBeLessThanOrEqual(366 * 24 * 60 * 60_000);
+      expect(
+        AuditLogQuery.safeParse({
+          from: dayBounds(year.from, zone).from,
+          to: dayBounds(year.to, zone).to,
+        }).success,
+      ).toBe(true);
+    }
+    // Every Year in 2028, in a fall-back zone, is a range the API takes.
+    for (let d = Date.UTC(2028, 0, 1); d < Date.UTC(2029, 0, 1); d += 24 * 60 * 60_000) {
+      const range = presetDays('year', new Date(d).toISOString().slice(0, 10));
+      const query = {
+        from: dayBounds(range.from, 'America/Chicago').from,
+        to: dayBounds(range.to, 'America/Chicago').to,
+      };
+      expect(AuditLogQuery.safeParse(query).success, JSON.stringify(query)).toBe(true);
+    }
   });
 
   it('a row a millisecond before local midnight is that day; at midnight, the next', () => {

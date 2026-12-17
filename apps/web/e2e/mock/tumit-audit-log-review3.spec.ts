@@ -103,6 +103,51 @@ test('AL-R04: Employee / Actor, and a client found by name, email or phone', asy
   await expect(rows).toHaveCount(9);
 });
 
+test('AL-R04: a reload or a shared link names the client from the log, never opening the client', async ({
+  page,
+}) => {
+  // Every mock call this page load makes (lib/mock.ts MOCK_CALLS_KEY), fresh on each load.
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-calls', ''));
+  const calls = () =>
+    page.evaluate(() => (window.sessionStorage.getItem('fv-mock-calls') ?? '').split(','));
+  const named = async () => {
+    await expect(page.getByTestId('audit-active-filter')).toHaveText('Client: Jamie Sample');
+    await expect(page.getByTestId('audit-client-chosen')).toHaveText('Jamie Sample');
+    await expect(rowsOf(page)).toHaveCount(4);
+    const made = await calls();
+    expect(made).toContain('auditLog.list');
+    // Opening the client would write a client.viewed entry into the firm's log.
+    expect(made).not.toContain('clients.get');
+  };
+
+  // Chosen by search, then the page is reloaded: the name is gone from the screen's state.
+  await page.goto(app('/audit-log'));
+  await page.getByTestId('audit-client-search').fill('Jamie');
+  await page.getByRole('listbox', { name: 'Matching clients' }).getByText('Jamie Sample').click();
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page).toHaveURL(/clientId=0199b6a1-0000-7000-8000-000000000001/);
+  await page.reload();
+  await named();
+
+  // A shared link, opened fresh.
+  await page.goto(app('/audit-log?clientId=0199b6a1-0000-7000-8000-000000000001'));
+  await named();
+});
+
+test('AL-R04: the client search waits for a pause in typing', async ({ page }) => {
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-calls', ''));
+  await page.goto(app('/audit-log'));
+  await page.getByTestId('audit-client-search').pressSequentially('Jamie Sample', { delay: 40 });
+  await expect(
+    page.getByRole('listbox', { name: 'Matching clients' }).getByText('Jamie Sample'),
+  ).toBeVisible();
+  // One search for the whole name, not one per key (each is a clients.listed entry in the log).
+  const made = await page.evaluate(() =>
+    (window.sessionStorage.getItem('fv-mock-calls') ?? '').split(','),
+  );
+  expect(made.filter((c) => c === 'clients.list')).toHaveLength(1);
+});
+
 test('AL-R05: filters first, More filters, active filters, total, export label, details in place', async ({
   page,
 }) => {
@@ -146,7 +191,7 @@ test('AL-R05: filters first, More filters, active filters, total, export label, 
 test('AL-R12: the retention period, apart from the 30-day default view', async ({ page }) => {
   await page.goto(app('/audit-log'));
   await expect(page.getByTestId('audit-retention')).toHaveText(
-    "Entries are kept for 7 years under Firmivra's audit retention policy, and nobody can change or remove one.",
+    "Entries are kept for 7 years under Firmivra's audit retention policy, and the app cannot change or remove one.",
   );
 });
 

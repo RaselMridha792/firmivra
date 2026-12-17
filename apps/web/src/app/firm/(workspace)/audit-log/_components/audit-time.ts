@@ -69,8 +69,9 @@ export type Preset = (typeof PRESETS)[number]['id'];
 
 /**
  * A shortcut's days, ending today in the firm's zone: Day is today; Week the last 7 days; Month
- * from the day after this date last month; Year from the day after this date last year (at most
- * 366 days, the API's widest range, in a leap year too).
+ * from the day after this date last month; Year the last 365 days. A calendar year back can be
+ * 366 days in a leap year, and a 366-day range that holds the fall-back hour is 366 days and an
+ * hour, which the API (366 days at most) refuses: 365 days always fit.
  */
 export function presetDays(preset: Preset, today: string): { from: string; to: string } {
   const from =
@@ -80,7 +81,7 @@ export function presetDays(preset: Preset, today: string): { from: string; to: s
         ? shiftDay(today, { days: -6 })
         : preset === 'month'
           ? shiftDay(shiftDay(today, { months: -1 }), { days: 1 })
-          : shiftDay(shiftDay(today, { years: -1 }), { days: 1 });
+          : shiftDay(today, { days: -364 });
   return { from, to: today };
 }
 

@@ -224,11 +224,9 @@ export function AuditLogScreen() {
   const area = filters.action ?? '';
   const timeZone = useFirmTimeZone();
   const columns = columnsIn(timeZone);
-  // A client chosen before a reload is named again from the firm's own client record.
-  const client = useApiQuery(['audit-log', 'client', filters.clientId ?? ''], async () =>
-    filters.clientId && !view.clientName ? api.clients.get(filters.clientId) : null,
-  );
-  const clientName = view.clientName ?? client.data?.displayName;
+  // A client chosen before a reload (or in a shared link) is named by the log's own answer, never
+  // by opening the client record, which would write a client.viewed entry into this log.
+  const clientName = view.clientName ?? log.data?.client?.name;
   const team = useApiQuery(TEAM, () => api.team.list());
   const actorName = team.data?.find((m) => m.user.id === filters.actorUserId)?.user.name;
   const show = (next: AuditView) => {

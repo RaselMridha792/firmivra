@@ -596,6 +596,33 @@ describe('AL-R04: the affected-client filter', () => {
     expect(b.total).toBe(0);
   });
 
+  it('names the filtered client on every page, so the screen never opens the client', async () => {
+    const viewed = async () =>
+      (await rowsWhere(firms.a.id, { action: 'client.viewed' })).map((r) => r.id);
+    const before = await viewed();
+    const first = await read(`?clientId=${ids.clientX}&limit=5`);
+    expect(first.client).toEqual({ id: ids.clientX, name: 'Fake R3 Client X' });
+    expect(first.nextCursor).not.toBeNull();
+    const next = await read(
+      `?clientId=${ids.clientX}&limit=5&cursor=${encodeURIComponent(first.nextCursor!)}`,
+    );
+    expect(next.client).toEqual({ id: ids.clientX, name: 'Fake R3 Client X' });
+    // An id in capitals is the same client.
+    const upper = await read(`?clientId=${ids.clientX.toUpperCase()}`);
+    expect(upper.client).toEqual({ id: ids.clientX, name: 'Fake R3 Client X' });
+    expect((await read(`?clientId=${ids.clientY}`, people.adminA)).client).toEqual({
+      id: ids.clientY,
+      name: 'Fake R3 Client Y',
+    });
+    // No filter, another firm's client or an id that is no client: no name.
+    expect((await read('?action=alpage.&limit=1')).client).toBeNull();
+    for (const id of [ids.clientB, randomUUID()]) {
+      expect((await read(`?clientId=${id}`)).client).toBeNull();
+    }
+    // Naming the client is not viewing it: no client.viewed entry is written.
+    expect(await viewed()).toEqual(before);
+  });
+
   it('adds no contact details to rows or the export, and is refused when not an id', async () => {
     const page = await read(`?clientId=${ids.clientX}`);
     expect(JSON.stringify(page)).not.toContain('@r3al.test');

@@ -12,20 +12,24 @@ import type { Prisma, TxClient } from '@firmivra/db';
 type Ids = { id: string }[];
 
 /**
- * The filter for `clientId`, or null when no such client of the firm is in the reader's reach
- * (`reach` is the clients list's own rule): then the log shows nothing, and never says whether
- * the id is a client elsewhere.
+ * The filter for `clientId`, with the client's name for the filter's label, or null when no such
+ * client of the firm is in the reader's reach (`reach` is the clients list's own rule): then the
+ * log shows nothing, and never says whether the id is a client elsewhere. The name is read here,
+ * so the screen never opens the client record (which logs `client.viewed`) to label the filter.
  */
 export async function clientRowsFilter(
   tx: TxClient,
   businessId: string,
   clientId: string,
   reach: Prisma.ClientWhereInput,
-): Promise<Prisma.AuditLogWhereInput | null> {
+): Promise<{
+  where: Prisma.AuditLogWhereInput;
+  client: { id: string; name: string };
+} | null> {
   const id = clientId.toLowerCase();
   const client = await tx.client.findFirst({
     where: { AND: [{ businessId, id }, reach] },
-    select: { id: true },
+    select: { id: true, displayName: true },
   });
   if (!client) return null;
   const own = { businessId, clientId: id };
@@ -60,14 +64,19 @@ export async function clientRowsFilter(
   ];
   const users = accounts.map((a) => a.userId);
   return {
-    OR: [
-      { entityType: 'client', entityId: id },
-      { metadata: { path: ['clientId'], equals: id } },
-      { metadata: { path: ['clientIds'], array_contains: [id] } },
-      ...owned.flatMap(([entityType, rows]) =>
-        rows.length ? [{ entityType, entityId: { in: rows.map((r) => r.id.toLowerCase()) } }] : [],
-      ),
-      ...(users.length ? [{ actorUserId: { in: users } }] : []),
-    ],
+    where: {
+      OR: [
+        { entityType: 'client', entityId: id },
+        { metadata: { path: ['clientId'], equals: id } },
+        { metadata: { path: ['clientIds'], array_contains: [id] } },
+        ...owned.flatMap(([entityType, rows]) =>
+          rows.length
+            ? [{ entityType, entityId: { in: rows.map((r) => r.id.toLowerCase()) } }]
+            : [],
+        ),
+        ...(users.length ? [{ actorUserId: { in: users } }] : []),
+      ],
+    },
+    client: { id: client.id, name: client.displayName },
   };
 }

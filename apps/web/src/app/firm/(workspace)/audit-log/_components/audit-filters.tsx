@@ -3,7 +3,7 @@
 import { AuditLogQuery } from '@firmivra/types';
 import { Button, Input, Select } from '@firmivra/ui';
 import { CaretDown } from '@phosphor-icons/react';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { TEAM } from '../../../setup/_components/shared';
@@ -123,7 +123,7 @@ export function retentionText(days: number): string {
   const span = Number.isInteger(years)
     ? `${years} ${years === 1 ? 'year' : 'years'}`
     : `${days} days`;
-  return `Entries are kept for ${span} under Firmivra's audit retention policy, and nobody can change or remove one.`;
+  return `Entries are kept for ${span} under Firmivra's audit retention policy, and the app cannot change or remove one.`;
 }
 
 /** The draft a view starts from: its dates as the firm's days. */
@@ -142,6 +142,9 @@ function draftOf(view: AuditView, timeZone: string | undefined, clientName?: str
   };
 }
 
+/** How long typing pauses before the client search runs. */
+const SEARCH_PAUSE_MS = 300;
+
 /**
  * AL-R04: the affected-client filter. Searches the firm's clients by name, email or phone (the
  * clients list's own search, which also keeps to the clients this person may see) and shows
@@ -156,7 +159,14 @@ function ClientFilter({
 }) {
   const [text, setText] = useState('');
   const listId = useId();
-  const term = text.trim();
+  const typed = text.trim();
+  // Each search writes a clients.listed entry into this same log: one search when typing
+  // pauses, not one per key.
+  const [term, setTerm] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(typed), SEARCH_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [typed]);
   const found = useApiQuery(['audit-log', 'client-search', term], async () =>
     term.length >= 2 ? api.clients.list({ search: term, status: 'all', limit: 8 }) : null,
   );
@@ -190,18 +200,18 @@ function ClientFilter({
         maxLength={100}
         value={text}
         aria-controls={listId}
-        aria-expanded={term.length >= 2}
+        aria-expanded={typed.length >= 2}
         onChange={(e) => setText(e.target.value)}
         data-testid="audit-client-search"
       />
-      {term.length >= 2 ? (
+      {typed.length >= 2 ? (
         <ul
           id={listId}
           role="listbox"
           aria-label="Matching clients"
           className="absolute top-full right-0 left-0 z-20 mt-1 max-h-64 overflow-auto rounded-lg border border-divider bg-surface p-1 shadow-lg"
         >
-          {found.isPending ? (
+          {term !== typed || found.isPending ? (
             <li className="px-3 py-2 text-sm text-muted">Searching…</li>
           ) : items.length ? (
             items.map((c) => (

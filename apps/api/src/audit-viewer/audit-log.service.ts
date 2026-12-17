@@ -96,7 +96,7 @@ export class AuditLogViewerService {
     const after =
       q.cursor !== undefined ? decodeCursor(q.cursor, this.cursorKey, scope) : undefined;
     const range = resolveRange(q, new Date());
-    const { rows, known, names, total } = await this.read(
+    const { rows, known, names, total, client } = await this.read(
       reader,
       q,
       range,
@@ -120,6 +120,8 @@ export class AuditLogViewerService {
       nextCursor: rows.length > q.limit && last ? encodeCursor(last, this.cursorKey, scope) : null,
       total,
       retention,
+      // AL-R04: the filter's label, read with the filter (a support read keeps ids only).
+      client: support ? null : client,
     };
   }
 
@@ -240,6 +242,7 @@ export class AuditLogViewerService {
       known: { supportAdmins: new Set(), people: new Map() } as KnownActors,
       names: new Map() as RecordNames,
       total: 0,
+      client: null,
     });
 
     const inScope = <T>(fn: (tx: TxClient) => Promise<T>) =>
@@ -254,12 +257,14 @@ export class AuditLogViewerService {
         return nothing();
       }
       // AL-R04: a client the reader cannot see (or not the firm's) matches nothing.
+      let client: { id: string; name: string } | null = null;
       if (q.clientId !== undefined) {
         const reach =
           support || MANAGERS.has(reader.role ?? '') ? {} : { assignedUserId: reader.userId };
         const concerning = await clientRowsFilter(tx, businessId, q.clientId, reach);
         if (!concerning) return nothing();
-        filters.push(concerning);
+        filters.push(concerning.where);
+        client = concerning.client;
       }
       const rows = await tx.auditLog.findMany({
         where: { AND: [...filters, position] },
@@ -285,6 +290,7 @@ export class AuditLogViewerService {
           known: { supportAdmins: new Set(), people: new Map(), signers } as KnownActors,
           names,
           total,
+          client,
         };
       }
       // Super Admins who asked this firm for support access: the firm sees their requests.
@@ -302,7 +308,7 @@ export class AuditLogViewerService {
         people: new Map(people.map((p) => [p.id, { pool: p.pool, name: p.name }])),
         signers,
       };
-      return { rows, known, names, total };
+      return { rows, known, names, total, client };
     });
   }
 

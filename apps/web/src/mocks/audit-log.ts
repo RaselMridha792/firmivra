@@ -6,7 +6,7 @@ import {
   parseInput,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
-import { firstClientId, type MockFirmRole, mockStaff } from './clients';
+import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { mockOffset } from './tasks';
 
 /**
@@ -201,11 +201,15 @@ export function createAuditLogMock(options: { role?: MockFirmRole } = {}): Audit
       const all = matching(q);
       const start = mockOffset(q.cursor);
       const items = all.slice(start, start + q.limit);
+      // AL-R04: the filtered client's name, as the API reads it with the filter (the Owner and
+      // Admins reach every client); null for an id that is no mock client.
+      const chosen = q.clientId ? clientFixtures().find((c) => c.id === q.clientId) : undefined;
       return copy({
         items,
         nextCursor: start + q.limit < all.length ? String(start + q.limit) : null,
         total: all.length,
         retention: { days: 2555, appDeletes: false as const },
+        client: chosen ? { id: chosen.id, name: chosen.displayName } : null,
       });
     },
     // The same filters as the list, every page, as the API's CSV columns.

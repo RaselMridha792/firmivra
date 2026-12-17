@@ -145,6 +145,12 @@ export const AuditLogPage = z.object({
     .object({ days: z.number().int().positive(), appDeletes: z.literal(false) })
     .nullable()
     .default(null),
+  /**
+   * AL-R04: the filtered client's name, when `clientId` is a client of the firm this reader may
+   * see, so a reload or a shared link names it without opening the client (which would log a
+   * `client.viewed`). Null without the filter, for a client out of reach, and on a support read.
+   */
+  client: z.object({ id: z.uuid(), name: z.string() }).nullable().default(null),
 });
 export type AuditLogPage = z.infer<typeof AuditLogPage>;
 
