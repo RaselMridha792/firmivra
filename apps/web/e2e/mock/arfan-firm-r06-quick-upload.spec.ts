@@ -52,3 +52,30 @@ test('R06: a drop with no file it can take stays on Documents and says why', asy
   ).toBeVisible();
   await expect(page).toHaveURL(app('/documents'));
 });
+
+test('R06: with a client chosen, a click or a drop opens Upload Document for that client', async ({
+  page,
+}) => {
+  const client = page.getByLabel('Client', { exact: true });
+  const options = client.locator('option');
+  await expect(options.nth(1)).toBeAttached({ timeout: 60_000 });
+  const id = (await options.nth(1).getAttribute('value')) ?? '';
+  expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  await client.selectOption(id);
+  const zone = page.getByTestId('quick-upload-dropzone');
+  await expect(zone).toHaveAttribute('href', `/documents/upload?clientId=${id}`);
+
+  await dropOnQuickUpload(page, [
+    { name: 'Sample_Receipt.pdf', type: 'application/pdf', size: 2048 },
+  ]);
+  await expect(page).toHaveURL(app(`/documents/upload?clientId=${id}`), { timeout: 60_000 });
+  await expect(page.getByText('Sample_Receipt.pdf').first()).toBeVisible();
+
+  // Opened from the client's address too (`?clientId=`), the click keeps the client.
+  await page.goto(app(`/documents?clientId=${id}`));
+  await expect(zone).toHaveAttribute('href', `/documents/upload?clientId=${id}`, {
+    timeout: 60_000,
+  });
+  await zone.click();
+  await expect(page).toHaveURL(app(`/documents/upload?clientId=${id}`), { timeout: 60_000 });
+});

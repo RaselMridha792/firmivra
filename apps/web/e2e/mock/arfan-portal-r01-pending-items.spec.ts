@@ -116,3 +116,88 @@ test('Pending Items has no sideways scroll at phone width', async ({ page }) => 
   );
   expect(wide).toBe(false);
 });
+
+test('with Appointments hidden for the client, Home and View Items load without an error', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  // The Client Portal module hides Appointments for this client: the mock's routes answer 403.
+  await page.addInitScript(() =>
+    sessionStorage.setItem('firmivra-mock:portal-more', JSON.stringify({ APPOINTMENTS: false })),
+  );
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/home'));
+  const attention = page.getByTestId('home-attention');
+  await expect(attention).toBeVisible({ timeout: 60_000 });
+  await expect(attention.getByText('Loading')).toHaveCount(0, { timeout: 60_000 });
+  // The switch is on: Quick Links has no Schedule an Appointment.
+  await expect(page.getByRole('link', { name: /^Schedule an Appointment/ })).toHaveCount(0);
+  await page.waitForTimeout(1500);
+  await expect(page.getByText(/couldn.t be loaded/i)).toHaveCount(0);
+
+  await attention.getByRole('link', { name: /View Items/ }).click();
+  await expect(page).toHaveURL(portal('/lvp/pending-items'), { timeout: 60_000 });
+  await expect(rows(page).first()).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  await expect(page.getByTestId('pending-items').getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText(/couldn.t be loaded/i)).toHaveCount(0);
+  await expect(rows(page).locator('a[href^="/lvp/appointments"]')).toHaveCount(0);
+  await page.reload();
+  await expect(rows(page).first()).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  await expect(page.getByText(/couldn.t be loaded/i)).toHaveCount(0);
+});
+
+test('Canceled or expired lists a request the firm cancelled; View opens it, marked, on Documents', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/pending-items?status=canceled'));
+  const cancelled = rows(page).locator('a[href^="/lvp/documents?request="]').first();
+  await expect(cancelled).toBeVisible({ timeout: 60_000 });
+  await expect(cancelled).toContainText('Canceled');
+  const title = (await cancelled.locator('span span').first().innerText()).trim();
+  const id = ((await cancelled.getAttribute('href')) ?? '').split('request=')[1] ?? '';
+  expect(id).toMatch(/^[0-9a-f-]{36}$/);
+
+  // Documents' Your Next Steps leaves a cancelled request out unless a link names it.
+  await page.goto(portal('/lvp/documents'));
+  const steps = page.getByRole('region', { name: 'Your Next Steps' });
+  await expect(steps).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(`li#request-${id}`)).toHaveCount(0);
+
+  await page.goto(portal('/lvp/pending-items?status=canceled'));
+  await cancelled.click();
+  await expect(page).toHaveURL(portal(`/lvp/documents?request=${id}`), { timeout: 60_000 });
+  const row = page.locator(`li#request-${id}`);
+  await expect(row).toBeVisible({ timeout: 60_000 });
+  await expect(row).toHaveClass(/\bborder-action\b/);
+  await expect(row).toContainText(title);
+  await expect(row).toContainText('Cancelled');
+  await expect(page.getByRole('dialog', { name: 'Upload Documents' })).toHaveCount(0);
+  await expect(
+    page.getByRole('status').filter({ hasText: "isn't in your list any more" }),
+  ).toHaveCount(0);
+});
+
+test('View on a submitted request opens it on Documents, marked with its status', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/pending-items?status=submitted'));
+  const sent = rows(page).locator('a[href^="/lvp/documents?request="]').first();
+  await expect(sent).toBeVisible({ timeout: 60_000 });
+  const id = ((await sent.getAttribute('href')) ?? '').split('request=')[1] ?? '';
+  await sent.click();
+  await expect(page).toHaveURL(portal(`/lvp/documents?request=${id}`), { timeout: 60_000 });
+  const row = page.locator(`li#request-${id}`);
+  await expect(row).toBeVisible({ timeout: 60_000 });
+  await expect(row).toHaveClass(/\bborder-action\b/);
+  await expect(row).toContainText(/Waiting for review|You don't have it|Accepted/);
+  await expect(page.getByRole('dialog', { name: 'Upload Documents' })).toHaveCount(0);
+  await expect(
+    page.getByRole('status').filter({ hasText: "isn't in your list any more" }),
+  ).toHaveCount(0);
+});

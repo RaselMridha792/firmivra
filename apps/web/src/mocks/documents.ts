@@ -202,6 +202,15 @@ export function documentFixtures(): Readonly<Fixtures> {
       status: 'SUBMITTED',
       documents: [{ id: docId(3), fileName: '1099-NEC_2025.pdf', createdAt: at(13) }],
     }),
+    // Client Portal Review 3 R01: one the firm cancelled. The portal lists it (View Items'
+    // "Canceled or expired"); Documents shows it only when a link names it. The oldest, so it
+    // sorts last everywhere.
+    request(6, {
+      title: 'Prior-year estimated payment receipts',
+      status: 'CANCELLED',
+      createdAt: at(1),
+      resolvedAt: at(3),
+    }),
   ];
   fixtures = { categories, documents, requests };
   return fixtures;
@@ -390,6 +399,26 @@ function bookkeepingDocumentFixture(f: Readonly<Fixtures>): FirmDocument {
   };
 }
 
+/**
+ * Client Portal Review 3 R08: a spec's switch for a client with more uploads than one page of My
+ * Documents holds (sessionStorage 'firmivra-mock:portal-documents' = 'many'): twelve older
+ * synthetic uploads of client 1, so a shared file's link can name one past the first page.
+ */
+function morePortalDocuments(f: Readonly<Fixtures>): FirmDocument[] {
+  try {
+    if (sessionStorage.getItem('firmivra-mock:portal-documents') !== 'many') return [];
+  } catch {
+    return [];
+  }
+  return Array.from({ length: 12 }, (_, i) => ({
+    ...structuredClone(f.documents[0]!),
+    id: docId(60 + i),
+    requestId: null,
+    fileName: `Fake_Older_Receipt_${String(i + 1).padStart(2, '0')}.pdf`,
+    createdAt: `2026-08-${String(i + 1).padStart(2, '0')}T15:00:00.000Z`,
+  }));
+}
+
 /** In-memory state shared by one mock client: documents, requests and pending uploads. */
 function store() {
   const f = documentFixtures();
@@ -398,6 +427,7 @@ function store() {
     ...structuredClone(f.documents),
     payroll.document,
     bookkeepingDocumentFixture(f),
+    ...morePortalDocuments(f),
   ];
   let requests = [...structuredClone(f.requests), payroll.request];
   const categories = structuredClone(f.categories);
@@ -815,6 +845,8 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     return d;
   };
   const myRequests = () => s.requests.filter((r) => r.clientId === me && r.status !== 'CANCELLED');
+  // As the API (Client Portal Review 3 R01): the request list keeps the cancelled ones too.
+  const myListedRequests = () => s.requests.filter((r) => r.clientId === me);
 
   return {
     list: async (query = {}) => {
@@ -906,7 +938,23 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     },
     requests: async () => {
       await mockDelay();
-      return myRequests()
+      // As the API: the items of a sent packet are listed too, each naming its packet (the
+      // portal shows them as their packet; a link to one opens the packet's page).
+      const packet = portalPacket();
+      const packetItems = packet.items.map((i) => ({
+        id: i.id,
+        service: { ...packet.service },
+        category: i.category,
+        title: i.title,
+        instructions: i.instructions,
+        dueOn: packet.dueOn,
+        status: i.status,
+        statusNote: i.statusNote,
+        taxYear: packet.taxYear,
+        taxReturn: null,
+        packet: { id: packet.id, reference: packet.reference, title: packet.title },
+      }));
+      const standalone = myListedRequests()
         .sort((a, b) => Number(isOpen(b)) - Number(isOpen(a)))
         .map(
           ({
@@ -935,6 +983,8 @@ export function createMyDocumentsMock(): MyDocumentsClient {
               packet: null,
             }),
         );
+      // Open ones first (the packet's items are open), as the API orders them.
+      return [...standalone, ...packetItems].sort((a, b) => Number(isOpen(b)) - Number(isOpen(a)));
     },
     // One synthetic request packet with the firm's message (R56): the list and its page.
     packets: async () => {

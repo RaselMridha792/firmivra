@@ -326,6 +326,18 @@ describe('View Items keeps done items under their status (Client Portal Review 3
     expect(attentionItems(sources, TODAY).map((i) => i.key)).toEqual([`invoice:${id(1)}`]);
   });
 
+  it('a standalone request the firm cancelled shows under Canceled or expired, opening it', () => {
+    const cancelled = {
+      ...sources,
+      requests: [{ id: id(9), title: 'K-1 (fake)', status: 'CANCELLED' } as MyDocumentRequest],
+    };
+    const items = resolvedItems(cancelled).filter((i) => i.key === `request:${id(9)}`);
+    expect(items.map((i) => [i.resolved, i.href, i.action])).toEqual([
+      ['canceled', `/test-firm-b/documents?request=${id(9)}`, 'View'],
+    ]);
+    expect(matchesFilter(items[0]!, 'canceled', TODAY)).toBe(true);
+  });
+
   it('filters by action status: All, Needs action, or one status', () => {
     const all = [...attentionItems(sources, TODAY), ...resolvedItems(sources)];
     const count = (f: Parameters<typeof matchesFilter>[1]) =>
