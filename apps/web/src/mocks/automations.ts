@@ -588,7 +588,11 @@ const buildCatalog = (): AutomationCatalog => ({
     recordKind:
       CONFIRMABLE[code] ?? (module === 'COMPLIANCE_DEADLINES' ? 'deadline' : module.toLowerCase()),
     timings,
-    anchor: timings.includes('BEFORE') ? `the ${phrase}` : 'it happens',
+    anchor: timings.includes('BEFORE')
+      ? `the ${phrase}`
+      : code === 'client.on_date'
+        ? 'the chosen day comes'
+        : 'it happens',
     conditionFields: [...clientFields(), ...extra],
     confirmation: CONFIRMABLE[code] ? { integrationAvailable: false } : null,
     // The firm's own events (a team member, a connection) have no client.

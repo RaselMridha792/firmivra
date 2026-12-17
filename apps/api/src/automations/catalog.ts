@@ -296,6 +296,8 @@ const ANCHORS: Record<string, string> = {
   'intake.due': 'the due date',
   'document.request_due': 'the due date',
   'tax_return.due': 'the filing due date',
+  // Automations Review 3 R03: "Runs as soon as the chosen day comes."
+  'client.on_date': 'the chosen day comes',
 };
 
 const EVENT_DEFS: EventDef[] = [
