@@ -212,6 +212,22 @@ export function SeriesDetailScreen({ id }: { id: string }) {
                         ],
                       ]
                     : []),
+                  // Tasks Review 3 R03: the tax plan or custom note every task made starts with.
+                  ...(s.taxPlan
+                    ? [
+                        [
+                          'Related To',
+                          <Link
+                            key="tax-plan"
+                            href={`/tax-planning/plans/${s.taxPlan.id}`}
+                            className="font-medium text-link hover:underline"
+                          >
+                            Tax plan: {s.taxPlan.name}
+                          </Link>,
+                        ],
+                      ]
+                    : []),
+                  ...(s.relatedText ? [['Related To', `Custom: ${s.relatedText}`]] : []),
                   ['Starts', dayText(s.recurrence.startOn)],
                   [
                     'Ends',

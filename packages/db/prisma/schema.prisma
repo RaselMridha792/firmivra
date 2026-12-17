@@ -10374,6 +10374,12 @@ model TaskSeries {
   businessId          String             @map("business_id") @db.Uuid
   clientId            String             @map("client_id") @db.Uuid
   engagementId        String?            @map("engagement_id") @db.Uuid
+  /// Tasks Review 3 R03 (Rasel, Dec 16): the tax plan every task made starts with (Convert carries
+  /// the task's). A tax return or deadline is one period's and is never copied.
+  taxPlanId           String?            @map("tax_plan_id") @db.Uuid
+  /// Tasks Review 3 R03: the custom Related To note every task made starts with. As on tasks, 1 to
+  /// 200 characters and never with an engagement (SQL only: task_series_related_text).
+  relatedText         String?            @map("related_text")
   serviceId           String?            @map("service_id") @db.Uuid
   typeId              String?            @map("type_id") @db.Uuid
   title               String
@@ -10416,6 +10422,7 @@ model TaskSeries {
 
   client         Client           @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
   engagement     Engagement?      @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
+  taxPlan        TaxPlan?         @relation(fields: [businessId, clientId, taxPlanId], references: [businessId, clientId, id], onDelete: Restrict)
   service        Service?         @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
   type           TaskType?        @relation(fields: [businessId, typeId], references: [businessId, id], onDelete: Restrict)
   assignedMember Membership?      @relation(fields: [businessId, assignedUserId], references: [businessId, userId], onDelete: Restrict)
@@ -10425,6 +10432,7 @@ model TaskSeries {
   @@unique([businessId, idempotencyKey])
   @@index([businessId, clientId])
   @@index([businessId, status])
+  @@index([businessId, taxPlanId])
   @@map("task_series")
 }
 
@@ -11552,6 +11560,7 @@ model TaxPlan {
   events              TaxPlanEvent[]
   appointments        Appointment[]
   tasks               Task[]
+  taskSeries          TaskSeries[]
 
   @@unique([businessId, id])
   /// Target of an appointment's or task's same-client plan link (S3, S4).

@@ -818,6 +818,9 @@ function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolea
     ['Priority', PRIORITY_LABEL[t.priority]],
     ['Service', t.service?.name ?? 'None'],
     ...(t.engagement ? [['Related To', t.engagement.title] as [string, string]] : []),
+    // Tasks Review 3 R03: the series keeps the tax plan and the custom note.
+    ...(t.taxPlan ? [['Related To', `Tax plan: ${t.taxPlan.name}`] as [string, string]] : []),
+    ...(t.relatedText ? [['Related To', `Custom: ${t.relatedText}`] as [string, string]] : []),
     [
       'Checklist',
       checklist
@@ -832,9 +835,7 @@ function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolea
     ...(t.taxReturn
       ? [[`Related To: ${t.taxReturn.name}`, `The tax return. ${kept}`] as [string, string]]
       : []),
-    ...(t.taxPlan ? [[`Related To: Tax plan ${t.taxPlan.name}`, kept] as [string, string]] : []),
     ...(t.deadline ? [[`Related To: Deadline ${t.deadline.name}`, kept] as [string, string]] : []),
-    ...(t.relatedText ? [[`Related To: Custom: ${t.relatedText}`, kept] as [string, string]] : []),
     ...(t.attachments.length
       ? [['Files', 'Files belong to one task; attach them to each new task.'] as [string, string]]
       : []),

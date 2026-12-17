@@ -1527,6 +1527,75 @@ describe('Custom reminders on templates and series', () => {
     ]);
   });
 
+  it('carries the tax plan and the custom note into the series and each task it makes (Tasks Review 3 R03)', async () => {
+    const plan = await inFirm('a', (tx) =>
+      tx.taxPlan.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c1,
+          name: mark('Series plan'),
+          planYear: 2031,
+          status: 'IN_PROGRESS',
+        },
+        select: { id: true, name: true },
+      }),
+    );
+    const task = async (body: object) =>
+      TaskDetail.parse(
+        ok(
+          await call('post', '/tasks', people.ownerA, {
+            clientId: clients.c1,
+            title: mark('Related one-off'),
+            dueOn: '2031-04-10',
+            ...body,
+          }),
+          201,
+        ),
+      );
+    const convert = async (id: string) =>
+      series(
+        await call('post', `/tasks/${id}/convert-to-recurring`, people.ownerA, {
+          recurrence: { unit: 'MONTH' },
+        }),
+        201,
+      );
+    const withPlan = await convert((await task({ taxPlanId: plan.id })).id);
+    const withNote = await convert((await task({ relatedText: 'Quarterly estimate letter' })).id);
+    toStop.push(withPlan.id, withNote.id);
+    expect(withPlan).toMatchObject({ taxPlan: plan, relatedText: null });
+    expect(withNote).toMatchObject({ taxPlan: null, relatedText: 'Quarterly estimate letter' });
+
+    // The next month's task starts with them.
+    await runJob('2031-05-10');
+    expect((await tasksOf(withPlan.id)).map((t) => [t.taxPlanId, t.relatedText])).toEqual([
+      [plan.id, null],
+      [plan.id, null],
+    ]);
+    expect((await tasksOf(withNote.id)).map((t) => [t.taxPlanId, t.relatedText])).toEqual([
+      [null, 'Quarterly estimate letter'],
+      [null, 'Quarterly estimate letter'],
+    ]);
+
+    // A closed plan is never given to a new task, as a task refuses one; the task is still made.
+    await inFirm('a', (tx) =>
+      tx.taxPlan.update({ where: { id: plan.id }, data: { status: 'CLOSED' } }),
+    );
+    await runJob('2031-06-10');
+    const made = await tasksOf(withPlan.id);
+    expect(made).toHaveLength(3);
+    expect(made[2]).toMatchObject({ taxPlanId: null, title: withPlan.title });
+
+    // A service chosen for the series replaces the note: an engagement or a note, never both.
+    const edited = series(
+      await call('patch', `/task-series/${withNote.id}`, people.ownerA, {
+        scope: 'FUTURE',
+        version: withNote.version,
+        engagementId: engagements.e1,
+      }),
+    );
+    expect(edited).toMatchObject({ engagementId: engagements.e1, relatedText: null });
+  });
+
   it('a template keeps them; a series from it leaves out the ones that do not fit', async () => {
     const tpl = await mkTemplate({
       reminders: [{ amount: 2, unit: 'HOURS' }, { daysBefore: 1 }, { amount: 1, unit: 'DAYS' }],
