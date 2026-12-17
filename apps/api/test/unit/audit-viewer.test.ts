@@ -13,7 +13,9 @@ import {
   type KnownActors,
   likeEscape,
   metadataOf,
+  outcomeOf,
   resolveRange,
+  signerActor,
   toEntry,
   viewedMetadata,
   zonedTime,
@@ -79,7 +81,11 @@ describe('paging cursor', () => {
   const b64 = (s: string) => Buffer.from(s).toString('base64url');
   /** Any position signed as the server signs it for `scope` (only the server's key can). */
   const signed = (position: string) => {
-    const bound = [scope.businessId, STAFF_ID, null, null, 'client.', null, null, null, position];
+    // from, to, action, person, record type, record id, client (AL-R04), then the position.
+    const bound = [
+      ...[scope.businessId, STAFF_ID, null, null, 'client.', null, null, null, null],
+      position,
+    ];
     const mac = createHmac('sha256', key).update(JSON.stringify(bound)).digest('base64url');
     return `${b64(position)}.${mac}`;
   };
@@ -248,5 +254,137 @@ describe('zonedTime (Audit Log Review 2, R01c)', () => {
     expect(zonedTime(new Date('2026-07-01T05:00:00.000Z'), 'America/Chicago')).toBe(
       '2026-07-01 00:00:00 CDT',
     );
+  });
+});
+
+// Audit Log Review 3, AL-R01: a Firm Sign signer's own actions (written without a login).
+describe('signerActor (AL-R01)', () => {
+  const RECIPIENT = '0199b6e1-0000-7000-8000-0000000000f1';
+  const signers = new Map([[RECIPIENT, 'Fake Signer']]);
+  const row = (action: string, metadata: unknown = { requestId: 'r' }) => ({
+    action,
+    actorUserId: null,
+    entityType: 'esign_recipient',
+    entityId: RECIPIENT.toUpperCase(),
+    metadata,
+  });
+
+  it('is an Unverified visitor before verification: a link opened, a code sent or refused', () => {
+    for (const action of [
+      'esign.signer_link_opened',
+      'esign.signer_code_sent',
+      'esign.signer_auth_failed',
+    ]) {
+      expect(signerActor(row(action), signers)).toEqual({
+        kind: 'VISITOR',
+        userId: null,
+        name: 'Unverified visitor',
+      });
+    }
+  });
+
+  it('is the signer by the name on the request once verified, never an email or code', () => {
+    for (const action of [
+      'esign.signer_auth_passed',
+      'esign.signer_consented',
+      'esign.signer_viewed',
+      'esign.signer_adopted',
+      'esign.signer_signed',
+      'esign.signer_declined',
+      'esign.signer_attachment_added',
+      'esign.signer_copy_downloaded',
+    ]) {
+      expect(signerActor(row(action), signers)).toEqual({
+        kind: 'SIGNER',
+        userId: null,
+        name: 'Fake Signer',
+      });
+    }
+    // A portal or in-person session is the verification itself.
+    expect(
+      signerActor(row('esign.signer_link_opened', { authMethod: 'IN_PERSON' }), signers)?.kind,
+    ).toBe('SIGNER');
+    expect(
+      signerActor(row('esign.signer_link_opened', { authMethod: 'EMAIL_CODE' }), signers)?.kind,
+    ).toBe('VISITOR');
+    // The request's signer is gone: still a signer, never System.
+    expect(signerActor(row('esign.signer_signed'), new Map())?.name).toBe('Signer');
+  });
+
+  it('leaves every other row alone: staff, the system, other records', () => {
+    expect(signerActor({ ...row('esign.signer_signed'), actorUserId: STAFF_ID }, signers)).toBe(
+      null,
+    );
+    expect(signerActor({ ...row('esign.request_completed') }, signers)).toBe(null);
+    expect(
+      signerActor({ ...row('esign.signer_signed'), entityType: 'esign_request' }, signers),
+    ).toBe(null);
+  });
+
+  it('toEntry shows the signer with the IP and passes the contract', () => {
+    const entry = toEntry(
+      {
+        ...row('esign.signer_signed'),
+        id: '0199b6a1-0000-7000-8000-0000000000ab',
+        createdAt: new Date('2026-12-17T12:00:00.000Z'),
+        ip: '203.0.113.40',
+        requestId: 'req-s',
+      },
+      { ...known, signers },
+    );
+    expect(AuditEntry.parse(entry)).toEqual(entry);
+    expect(entry.actor).toEqual({ kind: 'SIGNER', userId: null, name: 'Fake Signer' });
+    expect(entry.ip).toBe('203.0.113.40');
+  });
+});
+
+// AL-R05: what came of each entry.
+describe('outcomeOf (AL-R05)', () => {
+  it('denied, failed, or completed; a stored outcome wins', () => {
+    expect(outcomeOf('access.denied')).toBe('DENIED');
+    expect(outcomeOf('payment.failed')).toBe('FAILED');
+    expect(outcomeOf('esign.signer_auth_failed')).toBe('FAILED');
+    expect(outcomeOf('client.updated')).toBe('COMPLETED');
+    expect(outcomeOf('auth.sign_in', 'FAILURE')).toBe('FAILED');
+    expect(outcomeOf('auth.sign_in', 'DENIED')).toBe('DENIED');
+    expect(outcomeOf('auth.sign_in', 'SUCCESS')).toBe('COMPLETED');
+  });
+});
+
+// AL-R02: a link only for a reader who may open the record, never for a gone one.
+describe('toEntry links (AL-R02)', () => {
+  const ID = '0199b6f1-0000-7000-8000-0000000000d1';
+  const base = {
+    id: '0199b6a1-0000-7000-8000-0000000000ac',
+    createdAt: new Date('2026-12-17T12:00:00.000Z'),
+    action: 'compliance.rule_updated',
+    actorUserId: STAFF_ID,
+    entityType: 'compliance_rule',
+    entityId: ID,
+    metadata: null,
+    ip: null,
+    requestId: null,
+  };
+  const names = new Map([[`compliance_rule:${ID}`, { name: 'Fake rule', deleted: false }]]);
+
+  it('links a rule or a recurrence for the firm’s managers', () => {
+    expect(toEntry(base, known, names, true).entity).toMatchObject({
+      name: 'Fake rule',
+      linked: true,
+    });
+    expect(
+      toEntry({ ...base, entityType: 'compliance_recurrence' }, known, new Map(), true).entity
+        .linked,
+    ).toBe(true);
+  });
+
+  it('no link without the right, for a gone record, a type without a page or a non-id', () => {
+    expect(toEntry(base, known, names, false).entity.linked).toBe(false);
+    const gone = new Map([[`compliance_rule:${ID}`, { name: 'Deleted rule', deleted: true }]]);
+    expect(toEntry(base, known, gone, true).entity).toMatchObject({ deleted: true, linked: false });
+    expect(toEntry({ ...base, entityType: 'rtest_thing' }, known, names, true).entity.linked).toBe(
+      false,
+    );
+    expect(toEntry({ ...base, entityId: 'thing-1' }, known, names, true).entity.linked).toBe(false);
   });
 });
