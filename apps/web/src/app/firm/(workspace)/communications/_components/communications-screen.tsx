@@ -1,6 +1,12 @@
 'use client';
 
-import type { CommunicationRow, CommunicationStatus, CommunicationTab } from '@firmivra/types';
+import {
+  CommunicationChannel,
+  CommunicationStatus as CommunicationStatusEnum,
+  type CommunicationRow,
+  type CommunicationStatus,
+  type CommunicationTab,
+} from '@firmivra/types';
 import {
   ActionMenu,
   Button,
@@ -101,8 +107,13 @@ const LIST_TABS = new Set<string>(['campaigns', 'announcements', 'scheduled', 's
 function presetOf(view: CommsView): ListPreset {
   return {
     ...(view.q ? { search: view.q } : {}),
-    ...(view.channel ? { channel: view.channel as Channel } : {}),
-    ...(view.status ? { status: view.status as CommunicationStatus } : {}),
+    // Lead follow-up R07: an unknown channel or status in the address is left out, not sent.
+    ...(CommunicationChannel.safeParse(view.channel).success
+      ? { channel: view.channel as Channel }
+      : {}),
+    ...(CommunicationStatusEnum.safeParse(view.status).success
+      ? { status: view.status as CommunicationStatus }
+      : {}),
     ...(view.since ? { from: view.since } : {}),
     ...(view.until ? { to: view.until } : {}),
     ...(SORTS.some((s) => s.value === view.sort) ? { sort: view.sort as ListSort } : {}),
@@ -442,7 +453,10 @@ export function CommunicationsScreen({ initial = COMMS_VIEW }: { initial?: Comms
 
       {overview.isError ? (
         <p role="alert" className={quiet} data-testid="comm-error">
-          Communications are not available right now. We could not load them. Try again in a moment.
+          {/* Lead follow-up B01: a role without Communications is told so, not to try again. */}
+          {errorCode(overview.error) === 'FORBIDDEN'
+            ? 'Your role does not include Communications. Ask an Owner or Admin if you need access.'
+            : 'Communications are not available right now. We could not load them. Try again in a moment.'}
         </p>
       ) : null}
 

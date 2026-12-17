@@ -656,6 +656,8 @@ export const CommunicationResults = z.object({
     z.object({ code: z.string(), label: z.string(), count: z.number().int() }),
   ),
   canExport: z.boolean(),
+  /** Communications follow-up B01: whether the member may duplicate, archive, follow up or save. */
+  canWrite: z.boolean(),
   canResendFailed: z.boolean(),
   /**
    * Communications Review 3 R09: how many Resend to Failed takes again (sends that failed and

@@ -91,18 +91,18 @@ export class PortalAnnouncementsService {
     if (!recipient) throw new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
     // R02: recorded once; a later view is already counted.
     if (recipient.firstOpenedAt) return;
-    // The open and its event together.
-    await this.db.withScope({ kind: 'business', businessId }, async (tx) => {
-      await tx.communicationRecipient.update({
-        where: { id: recipient.id },
-        data: {
-          openCount: 1,
-          firstOpenedAt: now,
-          // Delivered becomes Opened; a later state (clicked, unsubscribed) stays.
-          ...(['SENT', 'DELIVERED'].includes(recipient.status)
-            ? { status: 'OPENED' as const }
-            : {}),
-        },
+    // The open and its event together. Follow-up of the lead's Dec 16 review: the first view
+    // claims the open in one statement, so two views at once still write one event.
+    const recorded = await this.db.withScope({ kind: 'business', businessId }, async (tx) => {
+      const claimed = await tx.communicationRecipient.updateMany({
+        where: { id: recipient.id, firstOpenedAt: null },
+        data: { openCount: 1, firstOpenedAt: now },
+      });
+      if (claimed.count !== 1) return false;
+      // Delivered becomes Opened; a later state (clicked, unsubscribed) stays.
+      await tx.communicationRecipient.updateMany({
+        where: { id: recipient.id, status: { in: ['SENT', 'DELIVERED'] } },
+        data: { status: 'OPENED' },
       });
       await tx.communicationEvent.create({
         data: {
@@ -113,7 +113,9 @@ export class PortalAnnouncementsService {
           occurredAt: now,
         },
       });
+      return true;
     });
+    if (!recorded) return;
     await this.audit.log(
       'communication.announcement_opened',
       { type: 'communication', id },

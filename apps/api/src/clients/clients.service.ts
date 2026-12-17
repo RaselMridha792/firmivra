@@ -1418,10 +1418,22 @@ export class ClientsService {
           : [];
       await tx.client.update({ where: { businessId_id: { businessId, id } }, data });
       // Communications Review 3 R09: a new address is tried again even if the old one bounced.
-      if (body.email && body.email !== current.email)
-        await addressChanged(tx, businessId, { clientId: id }, 'EMAIL', actor.userId);
-      if (body.phone && body.phone !== current.phone)
-        await addressChanged(tx, businessId, { clientId: id }, 'SMS', actor.userId);
+      // Follow-up of the lead's Dec 16 review: the cleared bounce is audited.
+      for (const [channel, moved] of [
+        ['EMAIL', !!body.email && body.email !== current.email],
+        ['SMS', !!body.phone && body.phone !== current.phone],
+      ] as const)
+        if (
+          moved &&
+          (await addressChanged(tx, businessId, { clientId: id }, channel, actor.userId))
+        )
+          await this.audit.logIn(
+            tx,
+            'communication_consent.bounce_cleared',
+            { type: 'client', id },
+            { channel, reason: 'address_changed' },
+            { businessId },
+          );
       // A new assignee: the open tasks the previous Staff assignee held move along (R12).
       const before = current.assignedMember?.userId ?? null;
       const reassigned = body.assignedUserId !== undefined && body.assignedUserId !== before;

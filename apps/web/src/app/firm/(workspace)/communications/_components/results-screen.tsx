@@ -170,37 +170,43 @@ export function ResultsScreen({ id }: { id: string }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Actions">
-          <button type="button" className={subtle} onClick={duplicate}>
-            <Copy aria-hidden weight="bold" className="size-4" /> Duplicate
-          </button>
+          {/* Communications follow-up B01: write actions only for a member who may write. */}
+          {r.canWrite ? (
+            <button type="button" className={subtle} onClick={duplicate}>
+              <Copy aria-hidden weight="bold" className="size-4" /> Duplicate
+            </button>
+          ) : null}
           {r.canExport ? (
             <button type="button" className={subtle} onClick={() => void exportResults()}>
               <DownloadSimple aria-hidden weight="bold" className="size-4" /> Export Results
             </button>
           ) : null}
-          {d.status === 'SCHEDULED' ? (
+          {r.canWrite && d.status === 'SCHEDULED' ? (
             <button type="button" className={subtle} onClick={() => setDialog('reschedule')}>
               Reschedule
             </button>
           ) : null}
-          <ActionMenu
-            label="More actions"
-            trigger={<DotsThreeVertical aria-hidden weight="bold" className="size-5" />}
-            align="right"
-            sections={[
-              {
-                items: d.archived
-                  ? [
-                      {
-                        label: 'Restore',
-                        icon: Archive,
-                        onSelect: () => void act(() => api.communications.restore(id), 'Restored.'),
-                      },
-                    ]
-                  : [{ label: 'Archive', icon: Archive, danger: true, onSelect: archive }],
-              },
-            ]}
-          />
+          {r.canWrite ? (
+            <ActionMenu
+              label="More actions"
+              trigger={<DotsThreeVertical aria-hidden weight="bold" className="size-5" />}
+              align="right"
+              sections={[
+                {
+                  items: d.archived
+                    ? [
+                        {
+                          label: 'Restore',
+                          icon: Archive,
+                          onSelect: () =>
+                            void act(() => api.communications.restore(id), 'Restored.'),
+                        },
+                      ]
+                    : [{ label: 'Archive', icon: Archive, danger: true, onSelect: archive }],
+                },
+              ]}
+            />
+          ) : null}
         </div>
       </header>
       {message ? (
@@ -479,43 +485,49 @@ export function ResultsScreen({ id }: { id: string }) {
               View Full Message <ArrowRight aria-hidden weight="bold" className="size-3" />
             </button>
           </section>
-          <section className={card} aria-label="Actions" data-testid="side-actions">
-            <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
-              Actions <CommsHelp area="actions" />
-            </h2>
-            <ul className="flex flex-col gap-1.5">
-              {[
-                { label: 'Duplicate Campaign', icon: Copy, onClick: duplicate, show: true },
-                {
-                  label: 'Save as Template',
-                  icon: FileText,
-                  onClick: () => setDialog('template'),
-                  show: true,
-                },
-                {
-                  label: 'Send Follow-Up',
-                  icon: Repeat,
-                  onClick: () => setDialog('follow'),
-                  show: d.status === 'SENT',
-                },
-                { label: 'Archive Campaign', icon: Archive, onClick: archive, show: !d.archived },
-              ]
-                .filter((a) => a.show)
-                .map((a) => (
-                  <li key={a.label}>
-                    <button
-                      type="button"
-                      onClick={a.onClick}
-                      className="flex w-full items-center gap-3 rounded-lg border border-divider p-2 text-left text-sm font-medium text-heading hover:bg-canvas"
-                    >
-                      <a.icon aria-hidden weight="fill" className="size-5 shrink-0 text-action" />
-                      {a.label}
-                      <CaretRight aria-hidden weight="bold" className="ml-auto size-3 text-muted" />
-                    </button>
-                  </li>
-                ))}
-            </ul>
-          </section>
+          {r.canWrite ? (
+            <section className={card} aria-label="Actions" data-testid="side-actions">
+              <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
+                Actions <CommsHelp area="actions" />
+              </h2>
+              <ul className="flex flex-col gap-1.5">
+                {[
+                  { label: 'Duplicate Campaign', icon: Copy, onClick: duplicate, show: true },
+                  {
+                    label: 'Save as Template',
+                    icon: FileText,
+                    onClick: () => setDialog('template'),
+                    show: true,
+                  },
+                  {
+                    label: 'Send Follow-Up',
+                    icon: Repeat,
+                    onClick: () => setDialog('follow'),
+                    show: d.status === 'SENT',
+                  },
+                  { label: 'Archive Campaign', icon: Archive, onClick: archive, show: !d.archived },
+                ]
+                  .filter((a) => a.show)
+                  .map((a) => (
+                    <li key={a.label}>
+                      <button
+                        type="button"
+                        onClick={a.onClick}
+                        className="flex w-full items-center gap-3 rounded-lg border border-divider p-2 text-left text-sm font-medium text-heading hover:bg-canvas"
+                      >
+                        <a.icon aria-hidden weight="fill" className="size-5 shrink-0 text-action" />
+                        {a.label}
+                        <CaretRight
+                          aria-hidden
+                          weight="bold"
+                          className="ml-auto size-3 text-muted"
+                        />
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            </section>
+          ) : null}
           <p className="flex items-start gap-3 rounded-xl bg-info-soft p-4 text-sm text-info">
             <InfoIcon aria-hidden weight="fill" className="mt-0.5 size-5 shrink-0" />
             Delivery and engagement data is retained according to company communication and

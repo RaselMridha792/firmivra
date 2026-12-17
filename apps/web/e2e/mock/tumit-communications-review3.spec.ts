@@ -199,6 +199,97 @@ test('R08: Review & Send for an announcement shows where and when it shows', asy
     until.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
   );
   await expect(review.getByTestId('review-time-zone')).not.toBeEmpty();
+  // Lead follow-up R08: typed in the firm's zone, whatever the browser's, and reviewed as typed.
+  await expect(review.getByTestId('review-shows-until')).toContainText('5:00 PM');
+});
+
+test('R08 follow-up: Show From and Show Until say they are in the firm’s time zone', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new?channel=ANNOUNCEMENT`);
+  await expect(page.getByTestId('announcement-zone')).toHaveText(
+    "Show From and Show Until are in the firm's time zone, America/New York.",
+  );
+});
+
+// ----- Lead follow-ups of Dec 16 (firmivra-team #80) -----
+
+test('B01: a role without Communications does not see it in the menu, and is told why', async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    window.sessionStorage.setItem('fv-mock-no-view', 'COMMUNICATIONS'),
+  );
+  await page.goto(base);
+  await expect(page.getByTestId('comm-error')).toHaveText(
+    'Your role does not include Communications. Ask an Owner or Admin if you need access.',
+  );
+  const menu = page.getByRole('navigation', { name: 'Main' });
+  await expect(menu.getByRole('link', { name: 'Tasks' })).toBeVisible();
+  await expect(menu.getByRole('link', { name: 'Communications' })).toHaveCount(0);
+});
+
+test('B01: a view-only member sees a result without its write actions', async ({ page }) => {
+  await page.addInitScript(() =>
+    window.sessionStorage.setItem('fv-mock-no-edit', 'COMMUNICATIONS'),
+  );
+  await page.goto(`${base}?tab=sent`);
+  await page
+    .getByTestId('comm-list')
+    .getByRole('link', { name: '2026 Tax Season Reminder' })
+    .click();
+  await expect(page.getByTestId('result-kpis')).toBeVisible();
+  const actions = page.getByRole('group', { name: 'Actions' });
+  await expect(actions.getByRole('button', { name: 'Export Results' })).toBeVisible();
+  for (const name of ['Duplicate', 'Reschedule', 'More actions'])
+    await expect(actions.getByRole('button', { name })).toHaveCount(0);
+  await expect(page.getByTestId('side-actions')).toHaveCount(0);
+  await expect(page.getByText('Save as Template')).toHaveCount(0);
+  await expect(page.getByText('Send Follow-Up')).toHaveCount(0);
+});
+
+test('B01: a member who may write still has every action on a result', async ({ page }) => {
+  await page.goto(`${base}?tab=sent`);
+  await page
+    .getByTestId('comm-list')
+    .getByRole('link', { name: '2026 Tax Season Reminder' })
+    .click();
+  const side = page.getByTestId('side-actions');
+  for (const name of ['Duplicate Campaign', 'Save as Template', 'Send Follow-Up'])
+    await expect(side.getByRole('button', { name })).toBeVisible();
+});
+
+test('R07 follow-up: an unknown channel or status in the address is left out', async ({ page }) => {
+  await page.goto(`${base}?tab=sent&channel=BOGUS&status=NOPE`);
+  const list = page.getByTestId('comm-list');
+  await expect(list.getByTestId('comm-link').first()).toBeVisible();
+  await expect(page.getByText(/not available/)).toHaveCount(0);
+});
+
+test('R07 follow-up: channel and status survive the trip to a result and back', async ({
+  page,
+}) => {
+  await page.goto(`${base}?tab=sent`);
+  const list = page.getByTestId('comm-list');
+  await list.getByLabel('Type').selectOption('EMAIL');
+  await list.getByLabel('Status').selectOption('SENT');
+  await expect(page).toHaveURL(/[?&]channel=EMAIL/);
+  await expect(page).toHaveURL(/[?&]status=SENT/);
+  await list.getByRole('link', { name: '2026 Tax Season Reminder' }).click();
+  await page.getByTestId('back-to-origin').click();
+  await expect(page.getByTestId('comm-list').getByLabel('Type')).toHaveValue('EMAIL');
+  await expect(page.getByTestId('comm-list').getByLabel('Status')).toHaveValue('SENT');
+});
+
+test('R05 follow-up: with nothing sent yet, the list says so and offers no clearing', async ({
+  page,
+}) => {
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-empty', 'communications'));
+  await page.goto(`${base}?tab=sent`);
+  const list = page.getByTestId('comm-list');
+  await expect(list).toContainText('Nothing here yet');
+  await expect(list).toContainText('Communications of this kind will appear here.');
+  await expect(list.getByTestId('comm-clear-filters')).toHaveCount(0);
 });
 
 test('R09: Resend takes only temporary failures; a permanent bounce waits for a new address', async ({
