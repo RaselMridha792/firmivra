@@ -38,6 +38,8 @@ const base = {
   legalStatus: 'US_CITIZEN',
   armedForces: false,
   hasDependents: true,
+  // AT-06.3: from 2025 the credit asks about an SSN valid for employment.
+  ssnValidForEmployment: 'YES',
   dependentDocuments: { notAvailable: true, reason: 'Ordering a birth certificate.' },
   socialSecurityCard: { notAvailable: true, reason: 'Ordered a replacement card.' },
   certifyDocuments: true,
@@ -112,7 +114,7 @@ describe('AT-03 and AT-05 dependents', () => {
       'Could anyone else claim this person for this tax year?',
     );
     expect(dependentField('childTaxCreditAnswer').label).toBe(
-      'Based on this information, do you believe this dependent qualifies for the Child Tax Credit?',
+      'Based on this information, do you believe this dependent qualifies for the Child Tax Credit for {taxYear}?',
     );
   });
 

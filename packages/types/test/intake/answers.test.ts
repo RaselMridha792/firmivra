@@ -308,6 +308,8 @@ describe('checkIntakeAnswers: submit', () => {
       ['dependents.0.otherCanClaim', 'This is required'],
       // Intake guide A AT-05.3: the client's own view of the Child Tax Credit, Not sure allowed.
       ['dependents.0.childTaxCreditAnswer', 'This is required'],
+      // Intake guide A AT-06.3: from 2025, whether the filer has an SSN valid for employment.
+      ['ssnValidForEmployment', 'This is required'],
       ['governmentId', "Upload a file or tell us why you don't have it"],
       ['socialSecurityCard', "Tell us why you don't have this document"],
       ['dependentDocuments', "Upload a file or tell us why you don't have it"],

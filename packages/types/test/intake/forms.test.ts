@@ -264,7 +264,7 @@ describe('the follow-up questions show only for the answer they follow', () => {
     expect(cleaned.answers).not.toHaveProperty('ownerDetails');
   });
 
-  it('Quarterly Tax: one row of state payments per state, a state required', () => {
+  it('Quarterly Tax: one row of state payments per state chosen on Step 1', () => {
     const row = { id: 'r1', q1Amount: 50_000, q1Date: '2026-04-15' };
     // Intake guide A QT-02.2: the state payments show once a state payment was made.
     const paidState = {
@@ -274,7 +274,8 @@ describe('the follow-up questions show only for the answer they follow', () => {
       estimatedPaidTo: ['STATE'],
     };
     const missing = submit(QUARTERLY_TAX_FORM, { ...paidState, statePayments: [row] });
-    expect(issuePaths(missing)).toEqual(['statePayments.0.state']);
+    // A row without its state is no row of GA (QT-02.4: the rows follow Step 1's states).
+    expect(issuePaths(missing)).toEqual(['statePayments.0.state', 'statePayments']);
     expect(issuePaths(submit(QUARTERLY_TAX_FORM, paidState))).toEqual(['statePayments']);
     expect(
       submit(QUARTERLY_TAX_FORM, { ...minimal.QUARTERLY_TAX, statePayments: [row] }).answers,
@@ -284,6 +285,26 @@ describe('the follow-up questions show only for the answer they follow', () => {
       statePayments: [{ ...row, state: 'GA' }],
     });
     expect(ok.issues).toEqual([]);
+    // A row of a state no longer chosen is dropped; a chosen state listed twice is refused.
+    const moved = submit(QUARTERLY_TAX_FORM, {
+      ...paidState,
+      statePayments: [
+        { ...row, state: 'FL' },
+        { ...row, id: 'r2', state: 'GA' },
+      ],
+    });
+    expect(moved.issues).toEqual([]);
+    expect((moved.answers['statePayments'] as { state: string }[]).map((r) => r.state)).toEqual([
+      'GA',
+    ]);
+    const twice = submit(QUARTERLY_TAX_FORM, {
+      ...paidState,
+      statePayments: [
+        { ...row, state: 'GA' },
+        { ...row, id: 'r2', state: 'GA' },
+      ],
+    });
+    expect(twice.issues.map((i) => i.message)).toEqual(['GA is listed twice']);
   });
 
   it('Bookkeeping: the inventory questions and slot only for a business with inventory', () => {
