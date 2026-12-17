@@ -18,6 +18,7 @@ import {
   SetTaskProgressRequest,
   SkipFutureRequest,
   SkipOccurrenceRequest,
+  TaskAssigneeList,
   TaskAttachment,
   TaskAttachmentId,
   TaskCalendar,
@@ -89,6 +90,8 @@ export function createTaskWorkClient(request: ApiRequest) {
   return {
     // ----- Overview -----
     summary: async (): Promise<TaskSummary> => request(TaskSummary, `${TASKS}/summary`),
+    assignees: async (): Promise<TaskAssigneeList> =>
+      request(TaskAssigneeList, `${TASKS}/assignees`),
     overview: async (query: TaskOverviewQuery = {}): Promise<TaskOverviewPage> =>
       request(
         TaskOverviewPage,

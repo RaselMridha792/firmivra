@@ -907,6 +907,26 @@ describe('who reaches which task', () => {
     }
     expect((await call('get', '/tasks/summary', undefined)).status).toBe(401);
   });
+
+  it('N05 one-off: Staff read the members a task can go to (names only, their firm only)', async () => {
+    // Bookkeeping Review 3: the team directory is Owner and Admin only, so the task form reads
+    // this list instead; before it, Staff had no one to choose under Assigned To.
+    const Assignees = z.strictObject({
+      items: z.array(z.strictObject({ userId: z.uuid(), name: z.string() })),
+    });
+    const list = Assignees.parse(ok(await call('get', '/tasks/assignees', people.staffA)));
+    const ids = list.items.map((m) => m.userId);
+    for (const p of [people.ownerA, people.adminA, people.staffA, people.staffA2]) {
+      expect(ids).toContain(p.id);
+    }
+    expect(ids).not.toContain(people.ownerB.id);
+    expect(ids).not.toContain(people.ownerC.id);
+    expect(Assignees.parse(ok(await call('get', '/tasks/assignees', people.ownerA))).items).toEqual(
+      list.items,
+    );
+    expectError(await call('get', '/tasks/assignees', people.clientA), 403, 'FORBIDDEN');
+    expect((await call('get', '/tasks/assignees', undefined)).status).toBe(401);
+  });
 });
 
 describe('overview, summary and calendar', () => {

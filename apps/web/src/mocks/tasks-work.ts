@@ -1003,6 +1003,12 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
   };
 
   return {
+    // Bookkeeping Review 3 (N05 one-off): every role reads it, as the API's does.
+    assignees: async () => {
+      await mockDelay();
+      // The members this mock's tasks are assigned to, so a saved task names who it was given to.
+      return { items: [...members].sort((a, b) => a.name.localeCompare(b.name)) };
+    },
     summary: async () => {
       await mockDelay();
       const list = visible().filter((t) => t.archivedAt === null && t.status !== 'CANCELLED');

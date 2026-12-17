@@ -55,6 +55,7 @@ import { useFirm } from '../../../../../components/firm-context';
 import { OriginLink } from '../../../../../components/origin-link';
 import { pageOf, readListQuery, writeListQuery } from '../../../../../lib/list-query';
 import { BOOKKEEPING_VIEW, type BookkeepingView, dueRange } from './list-view';
+import { syncAllNotice } from './sync-notice';
 import {
   ServiceDocumentsProvider,
   useServiceDocuments,
@@ -389,7 +390,7 @@ export function BookkeepingScreen({
               onClick={() =>
                 void act(
                   () => api.bookkeeping.syncAll(),
-                  'Sync requested for every connected client.',
+                  (r) => syncAllNotice(r.queued),
                 )
               }
             >

@@ -84,21 +84,22 @@ test('Portal My Services: the card buttons keep their labels inside, also at 375
 test('N05: Recurring series shows clickable Bookkeeping engagement in Related To', async ({
   page,
 }) => {
-  test.fixme(
-    true,
-    'CI quarantine Dec 16: intermittent on CI; passes locally. Owner fixes it (team issue).',
-  );
   // The mock has a series with engagementId = BOOKKEEPING_ENGAGEMENT (0199b6a2-0000-7000-8000-000000000002)
   // Series ID format: 0199c0f0-0b10-7000-8000-000000000001 (for n=1)
   const SERIES_ID = '0199c0f0-0b10-7000-8000-000000000001';
   await page.goto(`${app}/tasks/recurring/${SERIES_ID}`);
   await expect(page.getByTestId('series-detail')).toBeVisible({ timeout: 60_000 });
-  const relatedTo = page.getByTestId('series-settings').getByRole('link', { name: 'Bookkeeping' });
+  // Tasks Review 3 R03 (Tumit): Related To names the engagement by its service and opens that
+  // service (its record, or the client's Services tab at it), not always Bookkeeping.
+  const relatedTo = page.getByTestId('series-settings').getByTestId('series-related-link');
   await expect(relatedTo).toBeVisible();
-  // OriginLink adds ?from= parameter for exact-origin Back; check the base path
   await expect(relatedTo).toHaveAttribute(
     'href',
-    /^\/bookkeeping\/clients\/0199b6a2-0000-7000-8000-000000000002/,
+    /^\/clients\/[0-9a-f-]{36}\/services\?engagement=0199b6a2-0000-7000-8000-000000000002&from=|^\/bookkeeping\/clients\//,
+  );
+  await relatedTo.click();
+  await expect(page).toHaveURL(
+    /\/clients\/[0-9a-f-]{36}\/services\?engagement=|\/bookkeeping\/clients\//,
   );
 });
 

@@ -59,7 +59,8 @@ const CARDS: Card[] = [
     icon: FileX,
     tone: 'amber',
     value: (s) => String(s.missingDocuments),
-    href: (_, id) => `/clients/${id}/documents`,
+    // Bookkeeping Review 3 (Flow-N13): the same open requests the count is made of.
+    href: (_, id) => `/clients/${id}/documents?requests=open#document-requests`,
   },
   {
     key: 'messages',

@@ -53,7 +53,18 @@ export interface FigureRow {
   creditCents?: number;
   amountCents?: number;
   count?: number;
+  /** Review 3 (Flow-N11): the lines it is made of, as the Transactions tab filters them. */
+  source?: FigureSource;
 }
+/** A row's source lines: one category, one account, the uncategorized ones or the transfers. */
+export interface FigureSource {
+  categoryId?: string;
+  accountId?: string;
+  status?: 'UNCATEGORIZED';
+  kind?: 'TRANSFER';
+}
+export const UNCATEGORIZED_SOURCE: FigureSource = { status: 'UNCATEGORIZED' };
+export const TRANSFER_SOURCE: FigureSource = { kind: 'TRANSFER' };
 export interface FigureSection {
   title: string;
   rows: FigureRow[];
@@ -197,7 +208,11 @@ export function reportFigures(
                 ? { map: expense, value: -signed }
                 : null;
         if (!target) continue;
-        const row = target.map.get(p.category.id) ?? { label: p.category.name, amountCents: 0 };
+        const row = target.map.get(p.category.id) ?? {
+          label: p.category.name,
+          amountCents: 0,
+          source: { categoryId: p.category.id },
+        };
         row.amountCents = (row.amountCents ?? 0) + target.value;
         target.map.set(p.category.id, row);
       }
@@ -219,8 +234,14 @@ export function reportFigures(
     // Each line is two-sided: its category (or Uncategorized, or Transfers) one way, its bank or
     // card account the other, so the debit and credit totals agree.
     const rows = new Map<string, FigureRow>();
-    const add = (key: string, label: string, side: 'DEBIT' | 'CREDIT', cents: number) => {
-      const row = rows.get(key) ?? { label, debitCents: 0, creditCents: 0 };
+    const add = (
+      key: string,
+      label: string,
+      side: 'DEBIT' | 'CREDIT',
+      cents: number,
+      source: FigureSource,
+    ) => {
+      const row = rows.get(key) ?? { label, debitCents: 0, creditCents: 0, source };
       if (side === 'DEBIT') row.debitCents = (row.debitCents ?? 0) + cents;
       else row.creditCents = (row.creditCents ?? 0) + cents;
       rows.set(key, row);
@@ -228,15 +249,20 @@ export function reportFigures(
     for (const l of counted) {
       // Money out (a debit line) debits the category and credits the account; money in the reverse.
       const accountSide = l.direction === 'DEBIT' ? 'CREDIT' : 'DEBIT';
-      add(`account:${l.account.id}`, l.account.name, accountSide, l.amountCents);
+      add(`account:${l.account.id}`, l.account.name, accountSide, l.amountCents, {
+        accountId: l.account.id,
+      });
       if (l.kind === 'TRANSFER') {
-        add('transfers', 'Transfers between accounts', l.direction, l.amountCents);
+        add('transfers', 'Transfers between accounts', l.direction, l.amountCents, TRANSFER_SOURCE);
         continue;
       }
       for (const p of parts(l)) {
         if (p.category)
-          add(`category:${p.category.id}`, p.category.name, l.direction, p.amountCents);
-        else add('uncategorized', 'Uncategorized', l.direction, p.amountCents);
+          add(`category:${p.category.id}`, p.category.name, l.direction, p.amountCents, {
+            categoryId: p.category.id,
+          });
+        else
+          add('uncategorized', 'Uncategorized', l.direction, p.amountCents, UNCATEGORIZED_SOURCE);
       }
     }
     const list = [...rows.values()].sort((a, b) => a.label.localeCompare(b.label));
@@ -263,7 +289,21 @@ export function reportFigures(
         : l.splits.length
           ? 'Split'
           : (l.category?.name ?? 'Uncategorized');
-    const row = rows.get(label) ?? { label, amountCents: 0, count: 0 };
+    // A split's parts are in several categories: no one filter gives its lines.
+    const source: FigureSource | undefined =
+      l.kind === 'TRANSFER'
+        ? TRANSFER_SOURCE
+        : l.splits.length
+          ? undefined
+          : l.category
+            ? { categoryId: l.category.id }
+            : UNCATEGORIZED_SOURCE;
+    const row = rows.get(label) ?? {
+      label,
+      amountCents: 0,
+      count: 0,
+      ...(source ? { source } : {}),
+    };
     row.amountCents = (row.amountCents ?? 0) + signed;
     row.count = (row.count ?? 0) + 1;
     rows.set(label, row);

@@ -74,6 +74,11 @@ import {
   ListBookkeepingTransactionsQuery,
 } from './transactions.js';
 import {
+  BookkeepingRecordsQuery,
+  BookkeepingRefundList,
+  BookkeepingSettlementList,
+} from './refunds.js';
+import {
   BookkeepingReconciliationItems,
   ClearBookkeepingReconciliationItemsRequest,
 } from './reconciliation-items.js';
@@ -242,6 +247,21 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(
         BookkeepingTransactionPage,
         `${client(id)}/transactions${toQuery(parseInput(ListBookkeepingTransactionsQuery, query))}`,
+      ),
+    /** Review 3 (Flow-N11): the refunds and chargebacks dated in the range, newest first. */
+    refunds: async (id: string, query: BookkeepingRecordsQuery): Promise<BookkeepingRefundList> =>
+      request(
+        BookkeepingRefundList,
+        `${client(id)}/refunds${toQuery(parseInput(BookkeepingRecordsQuery, query))}`,
+      ),
+    /** Review 3 (Flow-N11): the processor settlements paid out in the range, newest first. */
+    settlements: async (
+      id: string,
+      query: BookkeepingRecordsQuery,
+    ): Promise<BookkeepingSettlementList> =>
+      request(
+        BookkeepingSettlementList,
+        `${client(id)}/settlements${toQuery(parseInput(BookkeepingRecordsQuery, query))}`,
       ),
     /** BK-T01: the categories the client's transactions are filed under. */
     categories: async (id: string): Promise<BookkeepingCategoryList> =>

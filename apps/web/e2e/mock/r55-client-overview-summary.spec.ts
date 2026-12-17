@@ -31,7 +31,8 @@ test('N8-12: Overview shows the six summaries, each opening its place with Back 
   // Each opens its place, and Back returns to the client.
   const opens: [string, RegExp][] = [
     ['summary-balance', new RegExp(`/clients/${clientId}/invoices\\?from=`)],
-    ['summary-documents', new RegExp(`/clients/${clientId}/documents\\?from=`)],
+    // Bookkeeping Review 3 (Flow-N13): Missing documents opens the open requests.
+    ['summary-documents', new RegExp(`/clients/${clientId}/documents\\?requests=open&from=`)],
     ['summary-messages', new RegExp(`/clients/${clientId}/messages\\?unread=1&from=`)],
     ['summary-intake', new RegExp(`/clients/${clientId}/intake-forms\\?from=`)],
     ['summary-services', new RegExp(`/clients/${clientId}/services\\?from=`)],

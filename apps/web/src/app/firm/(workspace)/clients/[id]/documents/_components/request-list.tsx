@@ -44,7 +44,7 @@ function RequestStatus({ row }: { row: FirmDocumentRequest }) {
 }
 
 /** Requests still waiting on the client: what Bookkeeping counts as Missing Documents. */
-const isOpen = (row: FirmDocumentRequest) =>
+export const isOpen = (row: Pick<FirmDocumentRequest, 'status'>) =>
   row.status === 'REQUESTED' || row.status === 'REJECTED';
 
 export function RequestList({ clientId }: { clientId: string }) {
@@ -156,7 +156,25 @@ export function RequestList({ clientId }: { clientId: string }) {
   return (
     <section id="document-requests" className="min-w-0 space-y-4" data-testid="document-requests">
       {/* A section of the tab, under its title; Request a document is the tab's primary (P4-7). */}
-      <h3 className="text-lg font-semibold text-heading">Document requests</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-lg font-semibold text-heading">Document requests</h3>
+        {/* Bookkeeping Review 3 (Flow-N13): the Missing Documents count Bookkeeping and the
+            client summary show, opening the same open requests. */}
+        {requests.data ? (
+          <button
+            type="button"
+            data-testid="missing-documents-count"
+            aria-pressed={openOnly}
+            onClick={() => setOpenOnly(true)}
+            className="inline-flex min-h-9 items-center gap-2 rounded-control border border-divider bg-surface px-3 text-sm font-medium text-heading hover:bg-canvas"
+          >
+            Missing Documents
+            <span className="rounded-full bg-warning-soft px-2 text-warning">
+              {requests.data.filter(isOpen).length}
+            </span>
+          </button>
+        ) : null}
+      </div>
       {accept.error || cancel.error ? (
         <p role="alert" className="text-sm text-danger" data-testid="request-accept-error">
           {errorMessage(accept.error ?? cancel.error, DOCUMENT_ERRORS)}
