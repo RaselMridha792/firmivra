@@ -91,9 +91,7 @@ export function Timeline({ id }: { id: string }) {
                     {e.version != null ? ` (v${e.version})` : ''}
                   </span>
                   <span className="text-sm break-words text-text">{who(e)}</span>
-                  {e.reason && (
-                    <span className="text-sm break-words text-text">Reason: {e.reason}</span>
-                  )}
+                  {e.reason && <span className="text-sm break-words text-text">{e.reason}</span>}
                   {e.authMethod && (
                     <span className="text-sm text-muted">{authLine(e, e.authMethod)}</span>
                   )}

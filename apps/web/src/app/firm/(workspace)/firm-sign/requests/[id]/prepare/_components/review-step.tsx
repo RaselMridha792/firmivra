@@ -12,6 +12,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { phone } from '../../../../../../../../components/esign/format';
 import { api } from '../../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../../../lib/query';
@@ -176,7 +177,7 @@ export function ReviewStep({ r }: { r: EsignRequestDetail }) {
                   <span className="text-muted"> — Role: {roleOf(x)}</span>
                   {/* FS-006: the exact identity is visible before send, so it can be checked. */}
                   <span className="text-muted"> — Email: {x.email || 'None'}</span>
-                  {x.phone && <span className="text-muted"> — Phone: {x.phone}</span>}
+                  {x.phone && <span className="text-muted"> — Phone: {phone(x.phone)}</span>}
                   {x.kind === 'SIGNER' && (
                     <>
                       <span className="text-muted"> · Delivery: {DELIVERY[x.delivery]}</span>

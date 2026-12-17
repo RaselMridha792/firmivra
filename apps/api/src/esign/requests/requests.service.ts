@@ -370,6 +370,22 @@ export class EsignRequestsService {
       this.repo.events(businessId, id),
       this.directory.member(businessId, actor.userId),
     ]);
+    const LABELS: Record<string, string> = {
+      title: 'title',
+      internalNote: 'internal note',
+      clientId: 'client',
+      engagementId: 'service',
+      routing: 'signing order',
+      expiryDays: 'expiry',
+      reminders: 'reminders',
+      expiryWarningDays: 'expiry warning',
+      emailSubject: 'email subject',
+      emailMessage: 'email message',
+      pagePlan: 'page order',
+      recipients: 'recipients',
+      fields: 'field layout',
+    };
+    const readable = [...new Set(changed.map((key) => LABELS[key] ?? key))];
     await this.repo.appendEvents(businessId, id, [
       {
         id: randomUUID(),
@@ -378,7 +394,8 @@ export class EsignRequestsService {
         actorKind: 'STAFF',
         actorName: member?.name ?? '',
         recipient: null,
-        reason: changed.length > 0 ? changed.join(',') : null,
+        // A readable line, never internal field keys (FS-002 live-check failure).
+        reason: readable.length > 0 ? `Changed: ${readable.join(', ')}` : null,
         authMethod: null,
         version: events.length + 1,
       },
@@ -579,10 +596,11 @@ export class EsignRequestsService {
       voidReason: r.voidReason,
       voidedBy: r.voidedByUserId ? { userId: r.voidedByUserId, name: voider?.name ?? '' } : null,
       originalSha256: r.originalSha256,
-      finalSha256: null,
-      certificateSha256: null,
-      finalDocumentId: null,
-      certificateDocumentId: null,
+      // The columns are stored by completion (FS-live fix); the mocks used to hide this.
+      finalSha256: r.finalSha256 ?? null,
+      certificateSha256: r.certificateSha256 ?? null,
+      finalDocumentId: r.finalDocumentId ?? null,
+      certificateDocumentId: r.certificateDocumentId ?? null,
     };
   }
 

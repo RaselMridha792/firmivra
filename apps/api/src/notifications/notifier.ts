@@ -231,9 +231,15 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
   esign_request: async (tx, businessId, id) => {
     const r = await tx.esignRequest.findFirst({
       where: { id, businessId },
-      select: { title: true, clientId: true },
+      select: { title: true, clientId: true, client: { select: { displayName: true } } },
     });
-    return r ? { clientId: r.clientId ?? null, values: { title: r.title } } : null;
+    return r
+      ? {
+          clientId: r.clientId ?? null,
+          // FS-R31: the bell names the client as well as the request.
+          values: { title: r.title, clientName: r.client?.displayName ?? null },
+        }
+      : null;
   },
   // CP-3d: a general announcement live in this client's portal (as the portal lists it: the
   // firm's announcements on, published to them, inside its window, not expired, and not a

@@ -181,7 +181,7 @@ const TEXT: Record<NotificationEvent, Writer> = {
   // Firm Sign Review 3 (FS-R31): the last required signature, not a partial one.
   'esign.completed': (p) => ({
     title: 'Signature request completed',
-    body: `${text(p, 'title') ?? 'A document'} was signed${p['signerName'] ? ` by ${text(p, 'signerName')}` : ''}.`,
+    body: `${text(p, 'title') ?? 'A document'}${text(p, 'clientName') ? ` for ${text(p, 'clientName')}` : ''} was signed.`,
   }),
   'tax-return.status-changed': (p) => {
     const year = p['taxYear'];

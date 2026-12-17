@@ -68,6 +68,12 @@ export function toRequest(row: RequestRow): EsignRequestRecord {
     ...{ expiryWarningDays: row.expiryWarningDays, createdAt: row.createdAt },
     ...{ lastActivityAt: row.lastActivityAt, sentAt: row.sentAt, expiresAt: row.expiresAt },
     ...{ completedAt: row.completedAt, originalSha256: row.originalSha256 },
+    ...{
+      finalSha256: row.finalSha256,
+      certificateSha256: row.certificateSha256,
+      finalDocumentId: row.finalDocumentId,
+      certificateDocumentId: row.certificateDocumentId,
+    },
     ...{ expiredAt: row.expiredAt, voidedAt: row.voidedAt, voidReason: row.voidReason },
     ...{ voidedByUserId: row.voidedByUserId, replacesRequestId: row.replacesRequestId },
     ...{ replacedByRequestId: row.replacedByRequestId, expiryWarnedAt: row.expiryWarnedAt },

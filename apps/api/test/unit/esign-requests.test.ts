@@ -813,6 +813,6 @@ describe('draft history (FS-002)', () => {
     ]);
     expect(events.every((e) => e.actorKind === 'STAFF')).toBe(true);
     expect(events.every((e) => e.createdAt instanceof Date)).toBe(true);
-    expect(events[1]?.reason).toBe('title');
+    expect(events[1]?.reason).toBe('Changed: title');
   });
 });

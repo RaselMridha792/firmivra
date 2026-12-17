@@ -36,7 +36,8 @@ const firstOfLast = (days: number) =>
 
 /** format.ts's date, kept on one line in a table cell. */
 const cellDate = (iso: string | null, zone?: string) => (
-  <span className="whitespace-nowrap">{shortDate(iso, zone)}</span>
+  // FS-live: keep adjacent date columns from running together at narrow desktop widths.
+  <span className="inline-block whitespace-nowrap px-1">{shortDate(iso, zone)}</span>
 );
 
 /** Who a request waits on, and how many have signed when there is more than one signer. */
@@ -95,13 +96,18 @@ export function RequestsTable({
       return {};
     }
   };
+  // #73/esign-dashboard:59 — an explicit URL filter wins over the saved list filters. The saved
+  // values are only the fallback for coming back from a request's detail page.
+  const fromUrl = Object.fromEntries(
+    Object.entries(initial ?? {}).filter(([, v]) => v !== undefined && v !== ''),
+  ) as Partial<RequestsFilters>;
   const [filters, setFilters] = useState<RequestsFilters>(() => ({
     q: '',
     status: '',
     clientId: '',
     range: '30',
-    ...initial,
     ...saved(),
+    ...fromUrl,
   }));
   useEffect(() => {
     if (!storageKey) return;
