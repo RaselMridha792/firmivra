@@ -818,6 +818,9 @@ function Builder({
               displayOnWebsite: website,
               bookingTypeId,
               packageId: id,
+              saved: pkg
+                ? { visibleToClients: pkg.visibleToClients, displayOnWebsite: pkg.displayOnWebsite }
+                : undefined,
             }}
           />
         </aside>
