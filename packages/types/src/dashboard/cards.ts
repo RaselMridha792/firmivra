@@ -217,13 +217,23 @@ export type UpdateDashboardCardRequest = z.input<typeof UpdateDashboardCardReque
 
 /**
  * PUT .../dashboard-cards/order: saved cards' ids in the new order (slot 1 first); any not named
- * follow them as they were. A card is never removed, only switched off (`enabled: false`), so a
- * firm keeps at most six.
+ * follow them as they were. A firm keeps at most six (switch one off, or remove it).
  */
 export const OrderDashboardCardsRequest = z.strictObject({
   ids: z.array(z.uuid()).min(1).max(DASHBOARD_CARD_SLOTS),
 });
 export type OrderDashboardCardsRequest = z.input<typeof OrderDashboardCardsRequest>;
+
+/**
+ * POST .../dashboard-cards/{id}/remove (Dashboard Review 3 R04): removes one card, after the firm
+ * confirms; the cards after it move up a slot, so there is no gap. 409 STALE_VERSION if it changed
+ * since it was read. Answers the cards as they are now (the defaults again once none is left).
+ * POST .../dashboard-cards/restore-defaults removes them all, with no body.
+ */
+export const RemoveDashboardCardRequest = z.strictObject({
+  version: z.number().int().min(1),
+});
+export type RemoveDashboardCardRequest = z.input<typeof RemoveDashboardCardRequest>;
 
 /** POST .../dashboard-cards/preview: what a card would show now for This Month; saves nothing. */
 export const PreviewDashboardCardRequest = z.strictObject({

@@ -16,7 +16,15 @@ import {
   dashboardCardProblem,
 } from '@firmivra/types';
 import { Button, Input, Modal, Select, Skeleton, Toast, Toggle } from '@firmivra/ui';
-import { ArrowDown, ArrowUp, PencilSimple, Plus, SquaresFour } from '@phosphor-icons/react';
+import {
+  ArrowCounterClockwise,
+  ArrowDown,
+  ArrowUp,
+  PencilSimple,
+  Plus,
+  SquaresFour,
+  Trash,
+} from '@phosphor-icons/react';
 import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -25,8 +33,9 @@ import { NOT_LOADED, SettingsCard, SettingsHeader } from '../../_components/sett
 
 // D4 and D5 (Octavia's Oct 25 dashboard review): Settings > Dashboard Cards. Owner and Admin choose
 // the service cards the dashboard shows after its fixed cards: a service, what it counts, a status
-// and a label, together, so the label, the number and the list it opens always agree. A card is
-// switched off, never removed; up to six. Review 3 (R04): the first card added keeps the defaults.
+// and a label, together, so the label, the number and the list it opens always agree. Up to six.
+// Review 3 (R04): the first card added keeps the defaults; a card is switched off, or removed after
+// the firm confirms, and Restore Defaults (confirmed too) goes back to the default cards.
 
 const KEY = ['dashboard', 'cards'] as const;
 /** A change refetches the cards and the dashboard's summary (both under 'dashboard'). */
@@ -107,6 +116,14 @@ export function DashboardCardsScreen() {
   );
   const order = useApiMutation((ids: string[]) => api.dashboard.cards.order({ ids }), AFTER);
   const defaults = useApiMutation(saveDefaults, AFTER);
+  // Review 3 R04: Remove and Restore Defaults, each asked first.
+  const [removing, setRemoving] = useState<DashboardCardTemplate | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const remove = useApiMutation(
+    (c: DashboardCardTemplate) => api.dashboard.cards.remove(c.id, { version: c.version }),
+    AFTER,
+  );
+  const restore = useApiMutation(() => api.dashboard.cards.restoreDefaults(), AFTER);
 
   const items = settings.data?.items ?? [];
   const full = items.length >= DASHBOARD_CARD_SLOTS;
@@ -221,11 +238,104 @@ export function DashboardCardsScreen() {
                   <PencilSimple aria-hidden weight="bold" className="size-4" />
                   Edit
                 </Button>
+                <Button
+                  variant="danger"
+                  onClick={() => setRemoving(c)}
+                  aria-label={`Remove ${c.label}`}
+                >
+                  <Trash aria-hidden weight="bold" className="size-4" />
+                  Remove
+                </Button>
               </li>
             ))}
           </ol>
         )}
+        {settings.data && !settings.data.usingDefaults ? (
+          <div className="mt-3 flex justify-end">
+            <Button variant="secondary" onClick={() => setRestoring(true)}>
+              <ArrowCounterClockwise aria-hidden weight="bold" className="size-4" />
+              Restore Defaults
+            </Button>
+          </div>
+        ) : null}
       </SettingsCard>
+      {removing ? (
+        <Modal
+          open
+          title={`Remove ${removing.label}?`}
+          onClose={() => setRemoving(null)}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setRemoving(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                disabled={remove.isPending}
+                onClick={() =>
+                  remove.mutate(removing, {
+                    onSuccess: () => {
+                      setRemoving(null);
+                      setNotice({ text: 'The card is removed.', tone: 'success' });
+                    },
+                    onError: (e) => {
+                      setRemoving(null);
+                      fail(e);
+                    },
+                  })
+                }
+              >
+                Remove Card
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-text" data-testid="remove-card-confirm">
+            {items.length === 1
+              ? 'It is your last card, so your dashboard shows the default cards again. '
+              : 'The card leaves your dashboard and the cards after it move up. '}
+            To show it only some of the time, switch it off instead.
+          </p>
+        </Modal>
+      ) : null}
+      {restoring ? (
+        <Modal
+          open
+          title="Restore the default cards?"
+          onClose={() => setRestoring(false)}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setRestoring(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                disabled={restore.isPending}
+                onClick={() =>
+                  restore.mutate(undefined, {
+                    onSuccess: () => {
+                      setRestoring(false);
+                      setNotice({ text: 'The default cards are back.', tone: 'success' });
+                    },
+                    onError: (e) => {
+                      setRestoring(false);
+                      fail(e);
+                    },
+                  })
+                }
+              >
+                Restore Defaults
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-text" data-testid="restore-defaults-confirm">
+            Your {items.length} {items.length === 1 ? 'card is' : 'cards are'} removed, and the
+            dashboard shows <strong>Returns In Progress</strong> and{' '}
+            <strong>Accepted Returns</strong> again.
+          </p>
+        </Modal>
+      ) : null}
       {editing && settings.data ? (
         <CardDialog
           card={editing === 'new' ? undefined : editing}

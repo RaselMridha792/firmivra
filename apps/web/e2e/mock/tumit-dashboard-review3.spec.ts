@@ -132,6 +132,51 @@ test('R04: the first card added keeps the two default cards before it', async ({
   await expect(rows.nth(2)).toContainText('Active Bookkeeping');
 });
 
+test('R04 (DB): Remove asks first and closes the gap; Restore Defaults asks first and brings the defaults back', async ({
+  page,
+}) => {
+  await page.goto(app('/settings/dashboard-cards'));
+  await page.getByRole('button', { name: 'Start from the defaults' }).click({ timeout: 60_000 });
+  const rows = page.getByTestId('card-row');
+  await expect(rows).toHaveCount(2, { timeout: 30_000 });
+  await page.getByRole('button', { name: 'Add Card' }).click();
+  const dialog = page.getByTestId('card-dialog');
+  await dialog.getByLabel('Service').selectOption({ label: 'Bookkeeping' });
+  await dialog.getByLabel('What it counts').selectOption({ label: 'In a status now' });
+  await dialog.getByLabel('Status').selectOption({ label: 'Active' });
+  await dialog.getByLabel('Label').fill('Active Bookkeeping');
+  await page.getByRole('dialog').getByRole('button', { name: 'Add Card' }).click();
+  await expect(rows).toHaveCount(3, { timeout: 30_000 });
+
+  // Remove asks first; Cancel keeps the card.
+  await page.getByRole('button', { name: 'Remove Accepted Returns' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Remove Accepted Returns?' });
+  await expect(confirm.getByTestId('remove-card-confirm')).toContainText(
+    'the cards after it move up',
+  );
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rows).toHaveCount(3);
+
+  await page.getByRole('button', { name: 'Remove Accepted Returns' }).click();
+  await confirm.getByRole('button', { name: 'Remove Card' }).click();
+  await expect(page.getByText('The card is removed.')).toBeVisible();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Returns In Progress');
+  // No gap: the card after it took its slot.
+  await expect(rows.nth(1)).toContainText('2Active Bookkeeping');
+
+  // Restore Defaults asks first, then the dashboard is back on the two defaults.
+  await page.getByRole('button', { name: 'Restore Defaults' }).click();
+  const restore = page.getByRole('dialog', { name: 'Restore the default cards?' });
+  await expect(restore.getByTestId('restore-defaults-confirm')).toContainText(
+    'Your 2 cards are removed',
+  );
+  await restore.getByRole('button', { name: 'Restore Defaults' }).click();
+  await expect(page.getByText('The default cards are back.')).toBeVisible();
+  await expect(page.getByTestId('using-defaults')).toContainText('Returns In Progress');
+  await expect(rows).toHaveCount(0);
+});
+
 test('R05: a message preview opens that exact thread in one click, with Back to Dashboard', async ({
   page,
 }) => {

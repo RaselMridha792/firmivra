@@ -1,7 +1,8 @@
 // R55's D4 (R1, Oct 25; migration r1_dashboard_card_templates): a firm's Dashboard service-card
 // templates, one per slot 1 to 6, with a trimmed 1-to-40 label, a status only where the metric
-// counts one, a version, and the firm's own service and members. Turned off, never deleted. A firm
-// never sees or writes another firm's cards. Runs as the app role under RLS.
+// counts one, a version, and the firm's own service and members. Turned off, or (Dashboard Review 3
+// R04, Dec 16) removed by its own firm only. A firm never sees, writes or removes another firm's
+// cards. Runs as the app role under RLS.
 import { beforeAll, describe, expect, inject, it } from 'vitest';
 import { runInScope } from '../src/client.js';
 import { connect, createTwoFirms, failure, type TwoFirms } from './r38-helpers.js';
@@ -86,7 +87,7 @@ describe('a card template', () => {
     expect(await failure(card({ slot: 3, updatedByUserId: f.memberB }))).toMatch(/foreign key/i);
   });
 
-  it('is turned off and versioned, never deleted', async () => {
+  it('is turned off and versioned, and removed by its own firm (Review 3 R04)', async () => {
     const row = await card({ slot: 4 });
     const where = { id: row.id };
     expect(
@@ -98,7 +99,9 @@ describe('a card template', () => {
         data: { enabled: false, version: 2, updatedByUserId: f.member2A },
       }),
     ).resolves.toMatchObject({ enabled: false, version: 2 });
-    expect(await failure(A().dashboardCardTemplate.deleteMany({}))).toMatch(/permission denied/i);
+    // Review 3 R04: the app may now remove a card (the delete grant of Dec 16).
+    await expect(A().dashboardCardTemplate.deleteMany({ where })).resolves.toEqual({ count: 1 });
+    expect(await A().dashboardCardTemplate.findFirst({ where })).toBeNull();
   });
 });
 
@@ -111,6 +114,9 @@ describe('isolation', () => {
       data: { enabled: false },
     });
     expect(count).toBe(0);
+    // Review 3 R04: nor remove them; the row-level security policy hides them from the delete.
+    expect((await B().dashboardCardTemplate.deleteMany({ where: { id: row.id } })).count).toBe(0);
+    expect(await A().dashboardCardTemplate.findFirst({ where: { id: row.id } })).not.toBeNull();
     const data = {
       slot: 5,
       metric: 'ACTIVE_ENGAGEMENTS' as const,
