@@ -16,7 +16,7 @@ const TABS: { id: CatalogTab; label: string; href: string }[] = [
 ];
 
 /**
- * The top of the Services & Pricing sub-pages: the tag tile, title, Add New Service, and the five
+ * The top of the Services & Pricing sub-pages: the tag tile, title, Add New Service, and the six
  * section tabs as links (the services list itself keeps its own copy in services-pricing-screen).
  */
 export function CatalogFrame({ tab, children }: { tab: CatalogTab; children: ReactNode }) {
