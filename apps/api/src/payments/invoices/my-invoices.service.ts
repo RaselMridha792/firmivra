@@ -22,6 +22,7 @@ import {
 import { invoicePdfLink } from './invoice-pdf-link.js';
 import {
   firmToday,
+  invoiceIssuer,
   invoiceOf,
   type InvoiceRow,
   invoiceSelect,
@@ -158,7 +159,7 @@ export class MyInvoicesService {
   async get(businessId: string, clientAccountId: string, id: string): Promise<MyInvoiceDetail> {
     const detail = await this.inFirm(businessId, async (tx) => {
       const { row, mine } = await this.mine(tx, businessId, clientAccountId, id);
-      return toMyInvoiceDetail(row, mine);
+      return toMyInvoiceDetail(row, mine, await invoiceIssuer(tx, businessId, row));
     });
     await this.audit.log('my_invoice.viewed', { type: 'invoice', id });
     return detail;
@@ -180,7 +181,7 @@ export class MyInvoicesService {
       return {
         invoice: await invoiceOf(tx, businessId, row, today),
         firm: business.name,
-        logoKeys: await pdfLogoKeys(tx, businessId),
+        logoKeys: await pdfLogoKeys(tx, businessId, row.entityId),
       };
     });
     const link = await invoicePdfLink(

@@ -109,9 +109,10 @@ export async function renderInvoicePdf(
   firmName: string,
   logo?: PdfLogo | null,
 ): Promise<Uint8Array> {
+  const issuerName = invoice.issuer.legalName || firmName;
   const doc = await PDFDocument.create();
   doc.setTitle(winAnsi(`Invoice ${invoice.number}`));
-  doc.setAuthor(winAnsi(firmName));
+  doc.setAuthor(winAnsi(issuerName));
   doc.setProducer('Firmivra');
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -136,7 +137,7 @@ export async function renderInvoicePdf(
       height: drawn.height,
     });
     nameLine = top - drawn.height - 12;
-    page.drawText(fit(firmName, regular, 10, 300), {
+    page.drawText(fit(issuerName, regular, 10, 300), {
       x: PAGE.margin,
       y: nameLine,
       size: 10,
@@ -144,13 +145,37 @@ export async function renderInvoicePdf(
       color: GREY,
     });
   } else {
-    write(fit(firmName, bold, 16, 300), PAGE.margin, 16, bold, NAVY);
+    write(fit(issuerName, bold, 16, 300), PAGE.margin, 16, bold, NAVY);
   }
   writeRight('INVOICE', right, 22, bold, NAVY);
   y -= 26;
   writeRight(winAnsi(invoice.number), right, 11, bold);
   y -= 30;
-  y = Math.min(y, nameLine - 24);
+  const cityLine = [invoice.issuer.city, invoice.issuer.state, invoice.issuer.postalCode]
+    .filter((part) => Boolean(part?.trim()))
+    .join(', ');
+  const addressLines = [
+    invoice.issuer.addressLine1,
+    invoice.issuer.addressLine2,
+    cityLine || null,
+    invoice.issuer.country,
+  ].filter((line): line is string => Boolean(line?.trim()));
+  if (addressLines.length > 0) {
+    let addressY = nameLine - 14;
+    for (const line of addressLines) {
+      page.drawText(fit(winAnsi(line), regular, 8, 300), {
+        x: PAGE.margin,
+        y: addressY,
+        size: 8,
+        font: regular,
+        color: GREY,
+      });
+      addressY -= 11;
+    }
+    y = Math.min(y, addressY - 6);
+  } else {
+    y = Math.min(y, nameLine - 24);
+  }
 
   write('Billed to', PAGE.margin, 9, regular, GREY);
   const facts: [string, string][] = [

@@ -13,6 +13,8 @@ import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
+  BusinessEntity,
+  BusinessEntityList,
   CatalogService,
   CatalogServicePage,
   CatalogSummary,
@@ -76,6 +78,21 @@ async function call(
 ): Promise<Response> {
   let req = request(app.getHttpServer())
     [method](`/api/v1/business/catalog${path}`)
+    .set('x-business-id', businessId)
+    .set('x-forwarded-for', viewer());
+  if (who) req = req.set('authorization', `Bearer ${await tokenFor(who.email)}`);
+  return body === undefined ? req : req.send(body);
+}
+
+async function entityCall(
+  method: 'get' | 'post' | 'patch' | 'delete',
+  path: string,
+  who: Who | undefined,
+  body?: object,
+  businessId = ids.firmA,
+): Promise<Response> {
+  let req = request(app.getHttpServer())
+    [method](`/api/v1/business/entities${path}`)
     .set('x-business-id', businessId)
     .set('x-forwarded-for', viewer());
   if (who) req = req.set('authorization', `Bearer ${await tokenFor(who.email)}`);
@@ -1653,5 +1670,138 @@ describe('firm B against firm A', () => {
     // Firm A's record remains intact; its derived guard still reflects that the package uses it.
     const still = exact(CatalogService, await call('get', `/services/${svc.id}`, people.ownerA));
     expect(still).toEqual({ ...svc, deletable: false });
+  });
+});
+
+describe('business legal entities (T67)', () => {
+  it('keeps separate legal invoice identities, defaults, lifecycle, and tenant boundaries', async () => {
+    const first = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('Legal entity'),
+        addressLine1: '12 Entity Way',
+        city: 'Springfield',
+        state: 'GA',
+        postalCode: '30000',
+        country: 'US',
+        isDefault: true,
+      }),
+      201,
+    );
+    expect(first.isDefault).toBe(true);
+    expect(first.addressLine1).toBe('12 Entity Way');
+    expect(first.hasLogo).toBe(false);
+
+    expectError(
+      await entityCall('post', '', people.ownerA, {
+        legalName: first.legalName.toLowerCase(),
+        country: 'US',
+      }),
+      409,
+      'DUPLICATE_ENTITY_NAME',
+    );
+
+    const second = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('Second legal entity'),
+        country: 'US',
+        isDefault: true,
+      }),
+      201,
+    );
+    expect(second.isDefault).toBe(true);
+    expect(
+      exact(BusinessEntity, await entityCall('get', `/${first.id}`, people.ownerA)).isDefault,
+    ).toBe(false);
+
+    const category = await mkCategory();
+    const service = await mkService(category.id, { entityId: second.id });
+    expect(service.entityId).toBe(second.id);
+
+    expect((await entityCall('post', `/${second.id}/archive`, people.ownerA)).status).toBe(200);
+    const serviceAfterEntityArchive = exact(
+      CatalogService,
+      await call('patch', `/services/${service.id}`, people.ownerA, {
+        version: service.version,
+        entityId: second.id,
+        shortDescription: 'Existing invoice identity retained',
+      }),
+    );
+    expect(serviceAfterEntityArchive.entityId).toBe(second.id);
+
+    const current = exact(BusinessEntity, await entityCall('get', `/${first.id}`, people.ownerA));
+    const updated = exact(
+      BusinessEntity,
+      await entityCall('patch', `/${first.id}`, people.ownerA, {
+        version: current.version,
+        legalName: `${current.legalName} Updated`,
+      }),
+    );
+    expect(updated.legalName).toBe(`${current.legalName} Updated`);
+    expectError(
+      await entityCall('patch', `/${first.id}`, people.ownerA, {
+        version: '2000-01-01T00:00:00.000Z',
+        city: 'Stale city',
+      }),
+      409,
+      'ENTITY_CHANGED',
+    );
+
+    expect((await entityCall('post', `/${first.id}/archive`, people.ownerA)).status).toBe(200);
+    expect(
+      exact(BusinessEntityList, await entityCall('get', '', people.ownerA)).items.map(
+        (item) => item.id,
+      ),
+    ).not.toContain(first.id);
+    expect(
+      exact(
+        BusinessEntityList,
+        await entityCall('get', '?includeArchived=true', people.ownerA),
+      ).items.map((item) => item.id),
+    ).toContain(first.id);
+    expect((await entityCall('post', `/${first.id}/restore`, people.ownerA)).status).toBe(200);
+    expect(
+      (await auditActions(first.id)).filter((action) => action.startsWith('business_entity.')),
+    ).toEqual([
+      'business_entity.created',
+      'business_entity.updated',
+      'business_entity.archived',
+      'business_entity.restored',
+    ]);
+
+    expectError(
+      await entityCall('get', `/${second.id}`, people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await entityCall(
+        'patch',
+        `/${second.id}`,
+        people.ownerB,
+        { version: second.version, legalName: 'Foreign change' },
+        ids.firmB,
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    const categoryB = await mkCategory({}, people.ownerB, ids.firmB);
+    expectError(
+      await call(
+        'post',
+        '/services',
+        people.ownerB,
+        {
+          name: name('foreign entity service'),
+          categoryId: categoryB.id,
+          pricingType: 'CUSTOM_QUOTE',
+          entityId: second.id,
+        },
+        ids.firmB,
+      ),
+      400,
+      'VALIDATION_FAILED',
+    );
   });
 });

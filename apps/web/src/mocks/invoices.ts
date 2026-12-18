@@ -60,6 +60,7 @@ import {
 import { mockBillingStops } from './service-billing-link';
 import { mockOffset } from './tasks';
 import { teamFixtures } from './team';
+import { settingsFixture } from './settings';
 
 /**
  * Mock data for `api.invoices` (firm) and `api.myInvoices(slug)` (portal), R7. Synthetic data
@@ -606,6 +607,20 @@ const serviceOf = (r: Row) => {
 };
 const titleOf = (r: Row) => serviceOf(r)?.title ?? r.lines[0]?.description ?? '';
 
+function invoiceIssuer() {
+  const settings = settingsFixture();
+  return {
+    legalName: settings.business.legalName ?? settings.name,
+    addressLine1: settings.addressLine1,
+    addressLine2: settings.addressLine2,
+    city: settings.city,
+    state: settings.state,
+    postalCode: settings.postalCode,
+    country: settings.country,
+    logoUrl: settings.logoUrl,
+  };
+}
+
 function toListItem(r: Row, day: string): InvoiceListItem {
   const c = clientFixtures().find((x) => x.id === r.clientId);
   const f = figures(r);
@@ -653,6 +668,7 @@ function toInvoice(r: Row, day: string): Invoice {
   return copy({
     ...toListItem(r, day),
     ...f,
+    issuer: invoiceIssuer(),
     payments: r.payments.map(firmPayment),
     offlinePayments: r.offline,
     cancelReason: r.cancelReason,
@@ -716,6 +732,7 @@ function toMyDetail(r: Row, day: string, paymentsEnabled: boolean): MyInvoiceDet
   return copy({
     ...toMine(r, day, paymentsEnabled),
     ...f,
+    issuer: invoiceIssuer(),
     // The client's: never the firm's internal note.
     paymentTerms: r.paymentTerms ?? null,
     notesToClient: r.notesToClient ?? null,

@@ -4,13 +4,15 @@ import { Plus, Tag } from '@phosphor-icons/react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-export type CatalogTab = 'active' | 'inactive' | 'categories' | 'packages' | 'promotions';
+export type CatalogTab =
+  'active' | 'inactive' | 'categories' | 'packages' | 'promotions' | 'entities';
 const TABS: { id: CatalogTab; label: string; href: string }[] = [
   { id: 'active', label: 'Active Services', href: '/services-pricing' },
   { id: 'inactive', label: 'Inactive Services', href: '/services-pricing/inactive' },
   { id: 'categories', label: 'Service Categories', href: '/services-pricing/categories' },
   { id: 'packages', label: 'Package Builder', href: '/services-pricing/packages' },
   { id: 'promotions', label: 'Discounts & Promotions', href: '/services-pricing/promotions' },
+  { id: 'entities', label: 'Business Entities', href: '/services-pricing/entities' },
 ];
 
 /**
@@ -32,12 +34,14 @@ export function CatalogFrame({ tab, children }: { tab: CatalogTab; children: Rea
             </p>
           </div>
         </div>
-        <Link
-          href="/services-pricing/new"
-          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover"
-        >
-          <Plus aria-hidden weight="bold" className="size-5" /> Add New Service
-        </Link>
+        {tab === 'entities' ? null : (
+          <Link
+            href="/services-pricing/new"
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-6 text-base font-medium text-on-action hover:bg-action-hover"
+          >
+            <Plus aria-hidden weight="bold" className="size-5" /> Add New Service
+          </Link>
+        )}
       </header>
       <nav
         aria-label="Services & Pricing sections"

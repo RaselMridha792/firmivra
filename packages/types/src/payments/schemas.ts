@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BusinessEntityInvoiceIdentity } from '../business-entities/schemas.js';
 import { CalendarDate, MemberRef } from '../clients/schemas.js';
 import { SearchText, text } from '../clients/text.js';
 import {
@@ -475,6 +476,8 @@ export type InvoiceListItem = z.infer<typeof InvoiceListItem>;
 /** GET /business/invoices/{id} and the answer of every change: lines, totals and payments. */
 export const Invoice = InvoiceListItem.extend({
   ...AmountDetail,
+  /** The invoice's legal issuer; payment methods and payment accounts stay firm-wide. */
+  issuer: BusinessEntityInvoiceIdentity,
   /** Newest first. */
   payments: z.array(FirmInvoicePayment),
   /** Check and cash payments, voided ones included; newest first. */
@@ -1062,6 +1065,8 @@ export type MyInvoice = z.infer<typeof MyInvoice>;
 /** GET /portal/{firmSlug}/me/invoices/{id} ("View"): lines, totals and the payment history. */
 export const MyInvoiceDetail = MyInvoice.extend({
   ...AmountDetail,
+  /** The invoice's legal issuer; payment methods and payment accounts stay firm-wide. */
+  issuer: BusinessEntityInvoiceIdentity,
   /** The firm's terms and notes for the client (IP-F02); the firm's internal note never comes. */
   paymentTerms: PaymentTerm.nullable(),
   notesToClient: z.string().nullable(),

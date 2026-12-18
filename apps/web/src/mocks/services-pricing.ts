@@ -215,6 +215,7 @@ function seed(empty: boolean): Store {
     ? []
     : rows.map(([name, short, cat, type, price, icon, status], i) => ({
         id: uuid('0a00', i + 1),
+        entityId: null,
         name,
         shortDescription: short,
         icon,
@@ -572,6 +573,7 @@ function storeFor(options: Options): Store {
 
 const toRow = (sv: CatalogService): CatalogServiceRow => ({
   id: sv.id,
+  entityId: sv.entityId,
   name: sv.name,
   shortDescription: sv.shortDescription,
   icon: sv.icon,
@@ -634,6 +636,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     input: Partial<UpdateCatalogServiceRequest> & Record<string, unknown>,
   ) => {
     if (input.name !== undefined) sv.name = input.name;
+    if (input.entityId !== undefined) sv.entityId = input.entityId;
     // As the API (S2): a draft may clear its category; a changed one must be active.
     if (input.categoryId !== undefined && input.categoryId !== (sv.category?.id ?? null))
       sv.category = input.categoryId ? activeCategory(input.categoryId) : null;
@@ -826,6 +829,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const at = new Date().toISOString();
       const sv: CatalogService = {
         id: uuid('0a00', s.next++),
+        entityId: input.entityId ?? null,
         name: input.name,
         shortDescription: input.shortDescription ?? null,
         icon: input.icon ?? null,

@@ -29,7 +29,13 @@ import {
   BrandingController,
   PortalBrandingController,
 } from './branding.controller.js';
-import { FirmLogoController, LOGO_PROVIDERS, PortalLogoController } from './logo.controller.js';
+import {
+  FirmLogoController,
+  LOGO_PROVIDERS,
+  PortalBusinessEntityLogoController,
+  PortalLogoController,
+} from './logo.controller.js';
+import { LogoService } from './logo.service.js';
 import { FirmBillingController } from './firm-billing.controller.js';
 import { FirmBillingService } from './firm-billing.service.js';
 import { ProfileChangesController } from './profile-changes.controller.js';
@@ -137,6 +143,7 @@ export class SettingsController {
     SettingsOverviewController,
     FirmLogoController,
     PortalLogoController,
+    PortalBusinessEntityLogoController,
     BrandingController,
     PortalBrandingController,
     ProfileChangesController,
@@ -154,5 +161,6 @@ export class SettingsController {
     ...LOGO_PROVIDERS,
     ...BRANDING_PROVIDERS,
   ],
+  exports: [LogoService],
 })
 export class SettingsModule {}
