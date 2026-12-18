@@ -144,7 +144,7 @@ export function PromotionsScreen() {
                   <th className="min-w-[14rem] px-4 py-3 font-semibold">Valid</th>
                   <th className="px-4 py-3 font-semibold">Code</th>
                   <th className="px-4 py-3 font-semibold">Stacking</th>
-                  <th className="px-4 py-3 font-semibold">Used</th>
+                  <th className="px-4 py-3 font-semibold">Used / limit</th>
                   <th className="px-4 py-3 font-semibold">Status</th>
                   <th className="px-4 py-3 font-semibold">Updated</th>
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
@@ -168,7 +168,13 @@ export function PromotionsScreen() {
                     <td className="px-4 py-3 text-text">
                       {p.stackable ? 'Allowed' : 'Not allowed'}
                     </td>
-                    <td className="px-4 py-3 text-heading">{p.usageCount}</td>
+                    <td
+                      className="px-4 py-3 text-heading"
+                      aria-label={`${p.usageCount} of ${p.usageLimit ?? 'unlimited'} redemptions`}
+                    >
+                      {p.usageCount}
+                      {p.usageLimit === null ? '' : ` / ${p.usageLimit}`}
+                    </td>
                     <td className="px-4 py-3">
                       <Badge tone={STATUS[p.status].tone}>{STATUS[p.status].label}</Badge>
                     </td>
@@ -240,14 +246,22 @@ export function PromotionsScreen() {
   );
 }
 
-type PromoField = 'name' | 'value' | 'targets' | 'startsOn' | 'endsOn' | 'code';
+type PromoField = 'name' | 'value' | 'targets' | 'startsOn' | 'endsOn' | 'code' | 'usageLimit';
 const TARGET_NOUN: Record<Promotion['appliesTo'], string> = {
   ALL: 'service',
   CATEGORIES: 'category',
   SERVICES: 'service',
   PACKAGES: 'package',
 };
-const FIELD_ORDER: PromoField[] = ['name', 'value', 'targets', 'startsOn', 'endsOn', 'code'];
+const FIELD_ORDER: PromoField[] = [
+  'name',
+  'value',
+  'targets',
+  'startsOn',
+  'endsOn',
+  'code',
+  'usageLimit',
+];
 const FIELD_LABEL: Record<PromoField, string> = {
   name: 'Promotion name',
   value: 'Discount',
@@ -255,6 +269,7 @@ const FIELD_LABEL: Record<PromoField, string> = {
   startsOn: 'Starts on',
   endsOn: 'Ends on',
   code: 'Promo code',
+  usageLimit: 'Usage limit',
 };
 const API_FIELD: Record<string, PromoField> = {
   name: 'name',
@@ -265,6 +280,7 @@ const API_FIELD: Record<string, PromoField> = {
   startsAt: 'startsOn',
   endsAt: 'endsOn',
   promoCode: 'code',
+  usageLimit: 'usageLimit',
 };
 
 function PromotionDialog({
@@ -301,6 +317,11 @@ function PromotionDialog({
     promotion?.eligibility ?? 'ALL_CLIENTS',
   );
   const [code, setCode] = useState(promotion?.promoCode ?? '');
+  const [usageLimit, setUsageLimit] = useState(() =>
+    promotion?.usageLimit === null || promotion?.usageLimit === undefined
+      ? ''
+      : String(promotion.usageLimit),
+  );
   const [stackable, setStackable] = useState(promotion?.stackable ?? false);
   const [issues, setIssues] = useState<Partial<Record<PromoField, string>>>({});
   const categories = useApiQuery([...PROMOS, 'targets', 'categories'], () =>
@@ -334,6 +355,7 @@ function PromotionDialog({
     eligibility,
     promoCode: code.trim().toUpperCase(),
     stackable,
+    usageLimit: usageLimit.trim() === '' ? null : Number(usageLimit),
     activate,
   });
   const save = useApiMutation(
@@ -366,6 +388,16 @@ function PromotionDialog({
     const promo = code.trim();
     if (promo && !/^[A-Z0-9-]{3,30}$/.test(promo))
       found.code = 'Use 3 to 30 capital letters, digits or hyphens.';
+    const limit = usageLimit.trim();
+    if (
+      limit &&
+      (!/^\d+$/.test(limit) ||
+        !Number.isSafeInteger(Number(limit)) ||
+        Number(limit) < 1 ||
+        Number(limit) > 2_147_483_647)
+    ) {
+      found.usageLimit = 'Enter a positive whole number, or leave it blank for no limit.';
+    }
     return found;
   }
   function show(found: Partial<Record<PromoField, string>>) {
@@ -550,6 +582,30 @@ function PromotionDialog({
             error={issues.code}
             onChange={(event) => setCode(event.target.value.toUpperCase())}
           />
+          <div className="flex flex-col gap-1">
+            <Input
+              id="promo-usageLimit"
+              label="Usage limit (optional)"
+              type="number"
+              min={1}
+              step={1}
+              value={usageLimit}
+              error={issues.usageLimit}
+              aria-describedby="promo-usageLimit-rule"
+              onChange={(event) => {
+                setUsageLimit(event.target.value);
+                setIssues((current) => {
+                  const next = { ...current };
+                  delete next.usageLimit;
+                  return next;
+                });
+              }}
+            />
+            <p id="promo-usageLimit-rule" className="text-xs text-muted">
+              Leave blank for unlimited. Completed real redemptions count; test orders stay
+              separate.
+            </p>
+          </div>
         </div>
         <Checkbox
           label="Allow stacking with other promotions"

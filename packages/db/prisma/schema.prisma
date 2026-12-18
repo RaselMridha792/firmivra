@@ -6861,6 +6861,8 @@ model Promotion {
   /// Upper-case letters, digits, hyphens and underscores; unique in the firm.
   promoCode       String?              @map("promo_code")
   allowStacking   Boolean              @default(false) @map("allow_stacking")
+  /// Null means unlimited; completed real redemptions count toward this limit.
+  usageLimit      Int?                 @map("usage_limit")
   status          PromotionStatus      @default(DRAFT)
   createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
