@@ -1062,7 +1062,7 @@ describe('preview and test send', () => {
     );
   });
 
-  it('a test goes only to the caller’s own address; the sending is not available yet', async () => {
+  it('a test goes only to the caller’s own address and now really sends', async () => {
     const t = await make();
     expectError(
       await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
@@ -1080,19 +1080,15 @@ describe('preview and test send', () => {
       400,
       'TEST_SEND_REFUSED',
     );
-    expectError(
-      await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
-        channel: 'EMAIL',
-        toEmail: people.ownerA.email,
-      }),
-      503,
-      'TEST_SEND_UNAVAILABLE',
-    );
-    expectError(
-      await call('post', `/templates/${t.id}/test-send`, people.ownerA, { channel: 'EMAIL' }),
-      503,
-      'TEST_SEND_UNAVAILABLE',
-    );
+    // R3-R03: a valid test send goes through the real outbound path, marked as a test.
+    for (const body of [
+      { channel: 'EMAIL' as const, toEmail: people.ownerA.email },
+      { channel: 'EMAIL' as const },
+    ]) {
+      const sent = await call('post', `/templates/${t.id}/test-send`, people.ownerA, body);
+      expect(sent.status).toBe(200);
+      expect(sent.body).toEqual({ ok: true });
+    }
     expectError(
       await call('post', `/templates/${randomUUID()}/test-send`, people.ownerA, {
         channel: 'EMAIL',

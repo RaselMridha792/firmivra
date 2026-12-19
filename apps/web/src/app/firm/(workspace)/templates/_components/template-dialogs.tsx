@@ -50,9 +50,24 @@ export function PreviewDialog({
   draft?: { subject: string | null; body: string };
   onClose: () => void;
 }) {
+  // R3-R03: a selected client is a live preview; no client is sample data.
+  const [clientId, setClientId] = useState('');
+  const clients = useApiQuery(['clients', 'list', 'template-preview'], () =>
+    api.clients.list({ limit: 50 }),
+  );
   const preview = useApiQuery(
-    [...TEMPLATES_KEY, 'preview', template.id, draft ? JSON.stringify(draft) : 'saved'],
-    () => api.templates.preview(template.id, draft ? { draft } : {}),
+    [
+      ...TEMPLATES_KEY,
+      'preview',
+      template.id,
+      clientId || 'sample',
+      draft ? JSON.stringify(draft) : 'saved',
+    ],
+    () =>
+      api.templates.preview(template.id, {
+        ...(clientId && { clientId }),
+        ...(draft && { draft }),
+      }),
   );
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -71,7 +86,7 @@ export function PreviewDialog({
     <Modal
       open
       title="Preview"
-      subtitle={`${template.name} · ${draft ? 'your unsaved changes, ' : ''}sample data`}
+      subtitle={`${template.name} · ${draft ? 'your unsaved changes, ' : ''}${clientId ? 'selected client' : 'sample data'}`}
       onClose={onClose}
       footer={
         <Button variant="secondary" onClick={onClose}>
@@ -79,8 +94,21 @@ export function PreviewDialog({
         </Button>
       }
     >
-      <DialogLead area="preview">Sample data only. Preview sends nothing.</DialogLead>
+      <DialogLead area="preview">
+        {clientId
+          ? 'Live values for the selected client. Preview sends nothing.'
+          : 'Sample data only. Preview sends nothing.'}
+      </DialogLead>
       <div className="flex flex-col gap-3" data-testid="preview-dialog">
+        <Select
+          label="Preview data"
+          value={clientId}
+          onChange={(e) => setClientId(e.target.value)}
+          options={[
+            { value: '', label: 'Sample data' },
+            ...(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.displayName })),
+          ]}
+        />
         {!p ? (
           <p className={quiet}>
             {preview.isError ? 'The preview is not available right now.' : 'Loading…'}

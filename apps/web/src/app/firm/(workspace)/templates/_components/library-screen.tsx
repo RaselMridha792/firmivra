@@ -493,6 +493,68 @@ export function LibraryScreen({ slug }: { slug: string }) {
               <TemplateHelp area="filters" />
             </span>
           </form>
+          {/* R3-R04: active filters and the result count stay next to the search box. */}
+          <div
+            data-testid="active-filters"
+            className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted"
+          >
+            <span data-testid="result-count">{list.data?.total ?? 0} templates</span>
+            {term && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setPage(1);
+                }}
+              >
+                Search: {term} ×
+              </button>
+            )}
+            {categoryId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryId('');
+                  setPage(1);
+                }}
+              >
+                Category: {cats.data?.find((c) => c.id === categoryId)?.name ?? 'None'} ×
+              </button>
+            )}
+            {status && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatus('');
+                  setPage(1);
+                }}
+              >
+                Status: {status} ×
+              </button>
+            )}
+            {owner && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOwner('');
+                  setPage(1);
+                }}
+              >
+                Owner: {team.data?.find((m) => m.user.id === owner)?.user.name ?? 'None'} ×
+              </button>
+            )}
+            {tag && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTag('');
+                  setPage(1);
+                }}
+              >
+                Tag: {tag} ×
+              </button>
+            )}
+          </div>
           {selected.length > 0 ? (
             <div className="mb-3 flex items-center gap-2">
               <TemplateHelp area="bulk" />

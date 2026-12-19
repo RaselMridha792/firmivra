@@ -330,6 +330,13 @@ type Build<T extends NotifyTemplate> = (
 ) => Content;
 
 const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
+  // R3-R03: the already-rendered template is sent only to the member who asked for the test.
+  'template.test-email': (d) => ({
+    channel: 'email',
+    subject: `Test: ${d.subject}`,
+    blocks: [{ kind: 'html', html: d.body, text: d.body.replace(/<[^>]*>/g, ' ').trim() }],
+  }),
+  'template.test-sms': (d) => ({ channel: 'sms', text: d.body }),
   'staff.invite': (d, b, o) => {
     const firm = b.name;
     return {
