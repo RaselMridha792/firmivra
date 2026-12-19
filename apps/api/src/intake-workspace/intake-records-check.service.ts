@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { Database } from '@firmivra/db';
 import type { IntakeRecordsCheck } from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
@@ -16,10 +16,10 @@ interface Tally {
 
 /**
  * Intake Forms Review Two 18c: the records check. Read-only and tenant-scoped (the firm's own
- * client), Owner and Admin only. It counts what is stored, per template and version, so the
- * counts on the screens can be checked against the database, and names any record whose identity
- * does not hold together. It never returns form content or a client's name, and the audit entry
- * holds counts only.
+ * client), for those with Manage on Intake Forms (the route checks it; R2-24c). It counts what is
+ * stored, per template and version, so the counts on the screens can be checked against the
+ * database, and names any record whose identity does not hold together. It never returns form
+ * content or a client's name, and the audit entry holds counts only.
  */
 @Injectable()
 export class IntakeRecordsCheckService {
@@ -29,9 +29,6 @@ export class IntakeRecordsCheckService {
   ) {}
 
   async check(tenant: TenantContext): Promise<IntakeRecordsCheck> {
-    if (tenant.role !== 'OWNER' && tenant.role !== 'ADMIN') {
-      throw new ForbiddenException({ code: 'FORBIDDEN', message: 'This action is not permitted' });
-    }
     const { businessId } = tenant;
     const db = this.database.forBusiness(businessId);
     const [templates, forms, counts] = await Promise.all([

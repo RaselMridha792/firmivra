@@ -1268,10 +1268,11 @@ const sections = [
 
 describe('the form builder', () => {
   it('creates a draft, refuses an incomplete publish, then publishes it', async () => {
+    // R2-24c: Staff's grid gives Create on Intake Forms, so the request is let in and checked.
     expectError(
-      await call('post', '/intake-forms', staffA, { name: 'Nope', category: 'PERSONAL_TAX' }),
-      403,
-      'FORBIDDEN',
+      await call('post', '/intake-forms', staffA, { name: 'Nope', category: 'PAYROLL' }),
+      400,
+      'VALIDATION_FAILED',
     );
     expectError(
       await call('post', '/intake-forms', ownerA, { name: 'Nope', category: 'PAYROLL' }),

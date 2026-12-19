@@ -22,6 +22,7 @@ import {
   type IntakeView,
   type MemberRef,
   parseInput,
+  type PermissionCapability,
   publicIntakeEmbedCode,
   publicButtonCode,
   publicPortalEntryUrl,
@@ -37,7 +38,7 @@ import {
   UpdateIntakeSettingsRequest,
   submissionIdOf,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockGrantsOf } from '../lib/mock';
 import { appointmentIntakes } from './appointment-intakes';
 import { mockIntakeAnswers } from './intake-forms-answers';
 import { teamFixtures } from './team';
@@ -546,6 +547,11 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
   };
   const managers = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+  };
+  /** Intake Forms Review 3 (R2-24c), as the API: each builder action by its own permission. */
+  const needs = (capability: PermissionCapability) => {
+    if (!mockGrantsOf('INTAKE_FORMS', role).includes(capability))
+      throw fail(403, 'FORBIDDEN', 'You do not have access to this action');
   };
   const event = (r: AssignedFormRecord, kind: AssignedFormEvent['kind'], label: string) => {
     const e: AssignedFormEvent = {
@@ -1092,7 +1098,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     createForm: async (body) => {
       await mockDelay();
-      managers();
+      needs('CREATE');
       const input = parseInput(SaveIntakeFormRequest, body);
       const source =
         input.startFrom && input.startFrom.kind !== 'SCRATCH'
@@ -1160,7 +1166,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     saveForm: async (id, body) => {
       await mockDelay();
-      managers();
+      needs('EDIT');
       const input = parseInput(SaveIntakeFormRequest, body);
       const f = findForm(id);
       if (f.status === 'RETIRED') throw fail(409, 'INVALID_STATUS', 'This form is archived');
@@ -1196,7 +1202,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     publishForm: async (id) => {
       await mockDelay();
-      managers();
+      needs('EDIT');
       const f = findForm(id);
       const bad = f.sections
         .flatMap((sec) => sec.questions)
@@ -1214,7 +1220,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     duplicateForm: async (id, asTemplate = false, formId?: string) => {
       void formId;
       await mockDelay();
-      managers();
+      needs('CREATE');
       const f = findForm(id);
       const d: IntakeFormDetail = {
         ...copy(f),
@@ -1234,17 +1240,17 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     archiveForm: async (id) => {
       await mockDelay();
-      managers();
+      needs('DELETE');
       const f = findForm(id);
       f.status = 'RETIRED';
       f.archived = true;
       s.live.delete(f.id);
       return copy(f);
     },
-    // Intake Review 2 24c-i, as the API: Owner and Admin bring it back as a draft to publish.
+    // Intake Review 2 24c-i, as the API: Delete brings it back as a draft to publish.
     restoreForm: async (id) => {
       await mockDelay();
-      managers();
+      needs('DELETE');
       const f = findForm(id);
       if (f.archived) {
         f.archived = false;
@@ -1265,7 +1271,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     saveShare: async (id, body) => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       const input = parseInput(SaveIntakeShareRequest, body);
       const before = shareOf(id);
       if ((input.sharing || input.portalPublished) && !before.shareable) {
@@ -1280,7 +1286,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     // P4-16, as the API: a new link generation; a main form has no link of its own (409).
     rotateShare: async (id) => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       const before = shareOf(id);
       if (before.main)
         throw fail(409, 'NOT_SHAREABLE', 'This form is reached through its Begin Online page');
@@ -1294,7 +1300,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     updateSettings: async (body) => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       const input = parseInput(UpdateIntakeSettingsRequest, body);
       if (input.version !== s.settings.version)
         throw fail(409, 'SAVE_CONFLICT', 'Someone saved the settings first');
@@ -1358,7 +1364,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     resetSettings: async (body) => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       parseInput(ResetIntakeSettingsRequest, body);
       const version = s.settings.version;
       s.settings = {
@@ -1376,7 +1382,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     },
     testReminder: async () => {
       await mockDelay();
-      managers();
+      needs('MANAGE');
       return { ok: true };
     },
     settingsChanges: async () => {
