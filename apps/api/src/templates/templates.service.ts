@@ -746,10 +746,10 @@ export class TemplatesService {
       kind = t.kind === 'SMS' ? 'SMS' : 'EMAIL';
       if ((body.channel === 'SMS') !== (kind === 'SMS')) throw templateErrors.testRefused();
       if (kind === 'EMAIL') {
-        const email = (body.toEmail ?? me?.email)?.toLowerCase();
-        if (!email || (body.toEmail && email !== body.toEmail.toLowerCase()))
+        const own = me?.email?.toLowerCase();
+        if (!own || (body.toEmail && body.toEmail.toLowerCase() !== own))
           throw templateErrors.testRefused();
-        to = email;
+        to = body.toEmail?.toLowerCase() ?? own;
       } else {
         if (!me?.phone || (body.toPhone && body.toPhone !== me.phone))
           throw templateErrors.testRefused();
