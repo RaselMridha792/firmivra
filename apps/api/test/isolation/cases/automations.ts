@@ -135,6 +135,15 @@ export const records: CaseModule['records'] = {
 };
 
 export const cases: CaseModule['cases'] = {
+  [`GET ${BASE}/custom-fields`]: { params: {} },
+  [`POST ${BASE}/custom-fields`]: {
+    params: {},
+    body: () => ({
+      key: `isolated${randomUUID().replaceAll('-', '').slice(0, 8)}`,
+      label: 'Isolation custom field',
+      valueType: 'TEXT',
+    }),
+  },
   [`POST ${BASE}/rules`]: {
     params: {},
     bodyIds: { ownerUserId: 'adminUser', [NOTIFY]: 'adminUser' },

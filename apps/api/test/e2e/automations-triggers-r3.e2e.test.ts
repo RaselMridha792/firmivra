@@ -11,6 +11,7 @@ import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
   AutomationCatalog,
+  AutomationCustomFieldDefinition,
   AutomationRuleDetail,
   AutomationRunPage,
   INTAKE_FORMS,
@@ -20,6 +21,7 @@ import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { addDays, zonedDate } from '../../src/appointments/calendar.js';
 import { AutomationEngine } from '../../src/automations/engine.service.js';
+import { AutomationIntegrationEventsService } from '../../src/automations/integration-events.service.js';
 import { NOTIFY_SERVICE } from '../../src/notify/notify.types.js';
 
 const fx = inject('fixtures');
@@ -33,6 +35,7 @@ const clients = {} as Record<'c1' | 'cB', string>;
 
 let app: INestApplication;
 let engine: AutomationEngine;
+let integrationEvents: AutomationIntegrationEventsService;
 const tokens = new Map<string, string>();
 let viewers = 0;
 const viewer = () => `198.61.${100 + Math.floor(++viewers / 250)}.${viewers % 250}, 10.0.0.5`;
@@ -208,6 +211,7 @@ beforeAll(async () => {
   await nest.listen(0, '127.0.0.1');
   app = nest;
   engine = nest.get(AutomationEngine, { strict: false });
+  integrationEvents = nest.get(AutomationIntegrationEventsService, { strict: false });
 });
 
 afterAll(async () => {
@@ -537,5 +541,221 @@ describe('Automations Review 3 R03: a custom event and a date you choose', () =>
     expect(await engine.scanRule(firms.a, due.id)).toMatchObject({ started: 0 });
     expect((await runsOf(due.id)).items.map((r) => r.client?.id)).toEqual([clientId]);
     for (const r of (await runsOf(due.id)).items) expect(r.recordKind).toBe('client');
+  });
+});
+
+describe('Automations Review 3 R03: firm custom fields and incoming provider events', () => {
+  const profileUpdate = async (businessId: string, email: string, clientId: string, body: object) =>
+    request(app.getHttpServer())
+      .put(`/api/v1/business/clients/${clientId}/profile`)
+      .set('x-business-id', businessId)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(email)}`)
+      .send(body);
+
+  const ruleFor = async (module: string, event: string, conditions: object[]): Promise<string> => {
+    const created = AutomationRuleDetail.parse(
+      ok(
+        await call('post', '/rules', ownerA, {
+          name: mark(event),
+          category: module,
+          definition: {
+            trigger: { module, event },
+            conditions,
+            actions: [note()],
+          },
+        }),
+        201,
+      ),
+    );
+    ok(await call('post', `/rules/${created.id}/activate`, ownerA, {}));
+    return created.id;
+  };
+
+  it('creates firm-defined fields and fires once for each changed key without logging its value', async () => {
+    const fieldKey = `reviewStage${run.replaceAll('-', '')}`;
+    const definition = AutomationCustomFieldDefinition.parse(
+      ok(
+        await call('post', '/custom-fields', ownerA, {
+          key: fieldKey,
+          label: 'Review stage',
+          valueType: 'TEXT',
+        }),
+        201,
+      ),
+    );
+    expect(definition).toMatchObject({ key: fieldKey, label: 'Review stage', valueType: 'TEXT' });
+    expect(
+      AutomationCustomFieldDefinition.array().parse(
+        ok(await call('get', '/custom-fields', ownerA)),
+      ),
+    ).toContainEqual(definition);
+    expect(
+      (
+        await call('post', '/custom-fields', ownerA, {
+          key: fieldKey,
+          label: 'Duplicate field',
+          valueType: 'TEXT',
+        })
+      ).status,
+    ).toBe(409);
+
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    expect(
+      catalog.events
+        .find((event) => event.code === 'client.custom_field_changed')
+        ?.conditionFields.find((field) => field.field === 'customFieldKey')?.options,
+    ).toContainEqual({ value: fieldKey, label: 'Review stage' });
+    const ruleId = await ruleFor('CLIENTS', 'client.custom_field_changed', [
+      { field: 'customFieldKey', operator: 'IS', value: fieldKey },
+    ]);
+
+    const first = await profileUpdate(firms.a, ownerA.email, clients.c1, {
+      customFields: { [fieldKey]: 'Ready for review' },
+    });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.customFields).toEqual({ [fieldKey]: 'Ready for review' });
+    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 1 });
+    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 0 });
+
+    const noChange = await profileUpdate(firms.a, ownerA.email, clients.c1, {
+      customFields: { [fieldKey]: 'Ready for review' },
+    });
+    expect(noChange.status, JSON.stringify(noChange.body)).toBe(200);
+    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 0 });
+
+    const wrongType = await profileUpdate(firms.a, ownerA.email, clients.c1, {
+      customFields: { [fieldKey]: 12 },
+    });
+    expect(wrongType.status).toBe(400);
+    const otherFirm = await profileUpdate(firms.b, ownerB.email, clients.cB, {
+      customFields: { [fieldKey]: 'Not shared across firms' },
+    });
+    expect(otherFirm.status).toBe(400);
+
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'client.custom_field_changed', entityId: clients.c1 },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit).toEqual([{ metadata: { fieldKey } }]);
+  });
+
+  it('deduplicates normalized provider events and runs only the matching firm rule', async () => {
+    const connectionA = await inFirm('a', async (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.a,
+          provider: 'quickbooks',
+          status: 'CONNECTED',
+          accountLabel: 'Synthetic account',
+        },
+        select: { id: true },
+      }),
+    );
+    const connectionB = await inFirm('b', async (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.b,
+          provider: 'quickbooks',
+          status: 'CONNECTED',
+          accountLabel: 'Synthetic account B',
+        },
+        select: { id: true },
+      }),
+    );
+    const ruleId = await ruleFor('INTEGRATIONS', 'integration.provider_event', [
+      { field: 'integrationConnectionId', operator: 'IS', value: connectionA.id },
+      { field: 'providerEventType', operator: 'IS', value: 'invoice.paid' },
+    ]);
+    const input = {
+      businessId: firms.a,
+      connectionId: connectionA.id,
+      clientId: clients.c1,
+      eventType: 'invoice.paid',
+      providerEventId: `synthetic-provider-event-${run}`,
+      occurredAt: new Date(),
+    };
+    expect(await integrationEvents.record(input)).toEqual({ created: true });
+    expect(await integrationEvents.record(input)).toEqual({ created: false });
+    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 1 });
+    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 0 });
+
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    const event = catalog.events.find((entry) => entry.code === 'integration.provider_event');
+    expect(
+      event?.conditionFields.find((field) => field.field === 'integrationConnectionId')?.options,
+    ).toContainEqual({ value: connectionA.id, label: 'QuickBooks Online · Synthetic account' });
+    expect(
+      event?.conditionFields.find((field) => field.field === 'providerEventType')?.options,
+    ).toContainEqual({ value: 'invoice.paid', label: 'invoice.paid' });
+
+    await integrationEvents.record({
+      ...input,
+      businessId: firms.b,
+      connectionId: connectionB.id,
+      clientId: clients.cB,
+    });
+    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 0 });
+    expect((await runsOf(ruleId)).total).toBe(1);
+
+    const stored = await inFirm('a', (tx) =>
+      tx.automationIntegrationEvent.findMany({
+        where: { businessId: firms.a, connectionId: connectionA.id },
+        select: { eventType: true, providerEventHash: true },
+      }),
+    );
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.eventType).toBe('invoice.paid');
+    expect(stored[0]?.providerEventHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('pages through a burst of provider events instead of dropping the oldest matching event', async () => {
+    const connection = await inFirm('a', async (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.a,
+          provider: 'quickbooks',
+          environment: 'TEST',
+          status: 'CONNECTED',
+          accountLabel: 'Synthetic burst account',
+        },
+        select: { id: true },
+      }),
+    );
+    const ruleId = await ruleFor('INTEGRATIONS', 'integration.provider_event', [
+      { field: 'integrationConnectionId', operator: 'IS', value: connection.id },
+      { field: 'providerEventType', operator: 'IS', value: 'invoice.paid' },
+    ]);
+    const older = new Date();
+    const newer = new Date(older.getTime() + 1);
+    await inFirm('a', (tx) =>
+      tx.automationIntegrationEvent.createMany({
+        data: [
+          {
+            businessId: firms.a,
+            connectionId: connection.id,
+            clientId: clients.c1,
+            eventType: 'invoice.paid',
+            providerEventHash: 'f'.repeat(64),
+            occurredAt: older,
+            receivedAt: older,
+          },
+          ...Array.from({ length: 2000 }, (_, index) => ({
+            businessId: firms.a,
+            connectionId: connection.id,
+            clientId: clients.c1,
+            eventType: 'invoice.ignored',
+            providerEventHash: index.toString(16).padStart(64, '0'),
+            occurredAt: newer,
+            receivedAt: newer,
+          })),
+        ],
+      }),
+    );
+
+    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 1 });
+    expect((await runsOf(ruleId)).total).toBe(1);
   });
 });

@@ -2,6 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query } from 
 import { z } from 'zod';
 import {
   type AutomationCatalog,
+  type AutomationCustomFieldDefinition,
   AutomationConfirmationList,
   AutomationConfirmationsQuery,
   AutomationEventConfirmation,
@@ -25,6 +26,7 @@ import {
   type AutomationTemplatePage,
   type AutomationVersionDetail,
   ConfirmAutomationEventRequest,
+  CreateAutomationCustomFieldRequest,
   ResumeAutomationsRequest,
   type ImportAutomationTemplateRequest,
 } from '@firmivra/types';
@@ -106,6 +108,25 @@ export class AutomationsController {
     @CurrentTenant() tenant: TenantContext,
   ): Promise<AutomationCatalog> {
     return this.overviewService.catalog(who(auth, tenant).businessId);
+  }
+
+  @Get('custom-fields')
+  customFields(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<AutomationCustomFieldDefinition[]> {
+    return this.overviewService.customFields(who(auth, tenant).businessId);
+  }
+
+  @Post('custom-fields')
+  createCustomField(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateAutomationCustomFieldRequest))
+    body: z.output<typeof CreateAutomationCustomFieldRequest>,
+  ): Promise<AutomationCustomFieldDefinition> {
+    const w = who(auth, tenant);
+    return this.overviewService.createCustomField(w.businessId, w.tenant, w.userId, body);
   }
 
   // ----- Rules -----

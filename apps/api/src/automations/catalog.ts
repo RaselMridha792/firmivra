@@ -365,6 +365,14 @@ const EVENT_DEFS: EventDef[] = [
     'client',
     [CLIENT_TYPE, CLIENT_STATUS],
   ),
+  change(
+    'client.custom_field_changed',
+    'CLIENTS',
+    'Custom field changed',
+    'When a firm-defined client field changes',
+    'client',
+    [field('customFieldKey', 'Custom field', 'STATUS'), CLIENT_TYPE],
+  ),
   change('client.archived', 'CLIENTS', 'Client archived', 'When a client is archived', 'client', [
     CLIENT_TYPE,
   ]),
@@ -969,6 +977,19 @@ const EVENT_DEFS: EventDef[] = [
     'integration_connection',
     [PROVIDER, statuses('syncStatus', 'Result', ['SUCCEEDED', 'PARTIAL'])],
   ),
+  {
+    code: 'integration.provider_event',
+    module: 'INTEGRATIONS',
+    label: 'Provider event received',
+    example: 'When a connected provider sends a supported event for a client',
+    recordKind: 'client',
+    timings: ['IMMEDIATE', 'AFTER'],
+    conditionFields: [
+      field('integrationConnectionId', 'Connection', 'STATUS'),
+      field('providerEventType', 'Event type', 'STATUS'),
+      CLIENT_TYPE,
+    ],
+  },
   firmEvent(
     'integration.sync_failed',
     'INTEGRATIONS',

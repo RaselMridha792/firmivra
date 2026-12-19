@@ -1,8 +1,10 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
 import type {
   AutomationCatalog,
   AutomationKpi,
+  AutomationCustomFieldDefinition,
+  CreateAutomationCustomFieldRequest,
   AutomationOverview,
   AutomationSettingsView,
 } from '@firmivra/types';
@@ -12,6 +14,7 @@ import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { memberNames, memberRef, notAMember, sentFields } from '../workspaces/common.js';
 import { autoErrors } from './automations.common.js';
+import { providerName } from './audit-events.js';
 import {
   type AutoCtx,
   AutomationsReadService,
@@ -65,45 +68,69 @@ export class AutomationsOverviewService {
    * its active members, read in the firm's scope. Never another firm's.
    */
   async catalog(businessId: string): Promise<AutomationCatalog> {
-    const { tags, members, types, taskTemplates, services, resources } = await this.read.inFirm(
-      businessId,
-      async (tx) => ({
-        tags: await tx.tag.findMany({
-          where: { businessId, archivedAt: null },
-          select: { id: true, name: true },
-          orderBy: { name: 'asc' },
-        }),
-        members: await tx.membership.findMany({
-          where: { businessId, status: 'ACTIVE' },
-          select: { userId: true, user: { select: { name: true } } },
-          orderBy: { createdAt: 'asc' },
-        }),
-        types: await tx.appointmentType.findMany({
-          where: { businessId, archivedAt: null },
-          select: { id: true, name: true },
-          orderBy: { name: 'asc' },
-        }),
-        taskTemplates: await tx.taskTemplate.findMany({
-          where: { businessId, archivedAt: null },
-          select: { id: true, name: true },
-          orderBy: { name: 'asc' },
-        }),
-        services: await tx.service.findMany({
-          where: { businessId, archivedAt: null },
-          select: { id: true, name: true },
-          orderBy: { name: 'asc' },
-        }),
-        resources: await tx.contentItem.findMany({
-          where: {
-            businessId,
-            publishedAt: { not: null },
-            OR: [{ kind: 'EXTERNAL_LINK' }, { kind: 'RESOURCE', category: { in: RESOURCE_PAGES } }],
-          },
-          select: { id: true, title: true },
-          orderBy: { title: 'asc' },
-        }),
+    const {
+      tags,
+      members,
+      types,
+      taskTemplates,
+      services,
+      resources,
+      customFields,
+      connections,
+      observedEventTypes,
+    } = await this.read.inFirm(businessId, async (tx) => ({
+      tags: await tx.tag.findMany({
+        where: { businessId, archivedAt: null },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
       }),
-    );
+      members: await tx.membership.findMany({
+        where: { businessId, status: 'ACTIVE' },
+        select: { userId: true, user: { select: { name: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      types: await tx.appointmentType.findMany({
+        where: { businessId, archivedAt: null },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      taskTemplates: await tx.taskTemplate.findMany({
+        where: { businessId, archivedAt: null },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      services: await tx.service.findMany({
+        where: { businessId, archivedAt: null },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      resources: await tx.contentItem.findMany({
+        where: {
+          businessId,
+          publishedAt: { not: null },
+          OR: [{ kind: 'EXTERNAL_LINK' }, { kind: 'RESOURCE', category: { in: RESOURCE_PAGES } }],
+        },
+        select: { id: true, title: true },
+        orderBy: { title: 'asc' },
+      }),
+      customFields: await tx.automationCustomField.findMany({
+        where: { businessId, archivedAt: null },
+        select: { key: true, label: true },
+        orderBy: { label: 'asc' },
+      }),
+      connections: await tx.integrationConnection.findMany({
+        where: { businessId, status: 'CONNECTED' },
+        select: { id: true, provider: true, accountLabel: true },
+        orderBy: [{ provider: 'asc' }, { createdAt: 'asc' }],
+      }),
+      observedEventTypes: await tx.automationIntegrationEvent.findMany({
+        where: { businessId },
+        select: { eventType: true },
+        distinct: ['eventType'],
+        orderBy: { eventType: 'asc' },
+        take: 500,
+      }),
+    }));
     // A setting naming one of the firm's records offers the firm's own (another firm's never).
     const settingChoices: Record<string, { value: string; label: string }[]> = {
       TASK_TEMPLATE: taskTemplates.map((t) => ({ value: t.id, label: t.name })),
@@ -118,6 +145,15 @@ export class AutomationsOverviewService {
       [TAGS_REMOVED_FIELD.field]: tags.map((t) => ({ value: t.id, label: t.name })),
       ...Object.fromEntries(MEMBER_FIELDS.map((f) => [f, people])),
       appointmentTypeId: types.map((t) => ({ value: t.id, label: t.name })),
+      customFieldKey: customFields.map((f) => ({ value: f.key, label: f.label })),
+      integrationConnectionId: connections.map((c) => ({
+        value: c.id,
+        label: `${providerName(c.provider)}${c.accountLabel ? ` · ${c.accountLabel}` : ''}`,
+      })),
+      providerEventType: observedEventTypes.map((e) => ({
+        value: e.eventType,
+        label: e.eventType,
+      })),
     };
     return {
       modules: Object.entries(MODULES).map(([module, m]) => ({
@@ -139,6 +175,61 @@ export class AutomationsOverviewService {
       })),
       variables: VARIABLES,
     };
+  }
+
+  async customFields(businessId: string): Promise<AutomationCustomFieldDefinition[]> {
+    const rows = await this.read.inFirm(businessId, (tx) =>
+      tx.automationCustomField.findMany({
+        where: { businessId },
+        orderBy: [{ archivedAt: 'asc' }, { label: 'asc' }],
+      }),
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      key: row.key,
+      label: row.label,
+      valueType: row.valueType,
+      archivedAt: row.archivedAt?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
+  async createCustomField(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    body: CreateAutomationCustomFieldRequest,
+  ): Promise<AutomationCustomFieldDefinition> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      if (!ctx.perms.write) throw autoErrors.forbidden();
+      let row;
+      try {
+        row = await ctx.tx.automationCustomField.create({ data: { businessId, ...body } });
+      } catch (error) {
+        if ((error as { code?: string }).code === 'P2002') {
+          throw new ConflictException({
+            code: 'DUPLICATE_CUSTOM_FIELD',
+            message: 'A custom field already uses this key',
+          });
+        }
+        throw error;
+      }
+      await this.audit.logIn(
+        ctx.tx,
+        'automation.custom_field_created',
+        { type: 'automation_custom_field', id: row.id },
+        { fieldKey: row.key, valueType: row.valueType },
+        { businessId },
+      );
+      return {
+        id: row.id,
+        key: row.key,
+        label: row.label,
+        valueType: row.valueType,
+        archivedAt: null,
+        createdAt: row.createdAt.toISOString(),
+      };
+    });
   }
 
   overview(businessId: string, tenant: TenantContext, userId: string): Promise<AutomationOverview> {

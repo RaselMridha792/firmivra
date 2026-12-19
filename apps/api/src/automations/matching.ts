@@ -97,6 +97,7 @@ const DATE_EVENTS: Record<string, number> = {
 /** The events whose `at` is the moment it happened (a row written then): findable from then on. */
 const EVENT_MOMENTS: ReadonlySet<string> = new Set([
   'client.created',
+  'integration.provider_event',
   'integration.sync_completed',
   'integration.sync_failed',
   'integration.reauthorization_needed',
@@ -586,6 +587,73 @@ const LOADERS: Record<string, Loader> = {
     }));
   },
   // AU-F20: the firm's syncs with a provider that finished, one occurrence per sync run.
+  'integration.provider_event': async (tx, s) => {
+    const where = {
+      businessId: s.businessId,
+      receivedAt: { gte: s.since, lte: s.now },
+      ...(s.recordId ? { clientId: s.recordId } : {}),
+    };
+    const select = {
+      id: true,
+      connectionId: true,
+      eventType: true,
+      providerEventHash: true,
+      receivedAt: true,
+      client: {
+        select: {
+          id: true,
+          displayName: true,
+          accountType: true,
+          status: true,
+          assignedUserId: true,
+          tags: { select: { tagId: true } },
+        },
+      },
+    } as const;
+    const pageSize = 500;
+    const loadPage = (cursor?: { receivedAt: Date; id: string }) =>
+      tx.automationIntegrationEvent.findMany({
+        where: cursor
+          ? {
+              ...where,
+              OR: [
+                { receivedAt: { lt: cursor.receivedAt } },
+                { receivedAt: cursor.receivedAt, id: { lt: cursor.id } },
+              ],
+            }
+          : where,
+        select,
+        orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+        take: s.limit ?? pageSize,
+      });
+    let rows = await loadPage();
+    while (s.limit === undefined && rows.length >= pageSize) {
+      const last = rows[rows.length - 1];
+      if (!last) break;
+      const page = await loadPage({ receivedAt: last.receivedAt, id: last.id });
+      if (page.length === 0) break;
+      rows = rows.concat(page);
+      if (page.length < pageSize) break;
+    }
+    rows.reverse();
+    return rows.map((r) => ({
+      recordKind: 'client',
+      recordId: r.client.id,
+      clientId: r.client.id,
+      label: r.client.displayName,
+      at: r.receivedAt,
+      changedAt: r.receivedAt,
+      occurrence: r.providerEventHash,
+      fields: {
+        clientType: r.client.accountType,
+        status: r.client.status,
+        tags: r.client.tags.map((t) => t.tagId),
+        assignedUserId: r.client.assignedUserId,
+        integrationConnectionId: r.connectionId,
+        providerEventType: r.eventType,
+      },
+    }));
+  },
   'integration.sync_completed': (tx, s) => syncRuns(tx, s, ['SUCCEEDED', 'PARTIAL']),
   'integration.sync_failed': (tx, s) => syncRuns(tx, s, ['FAILED']),
   'integration.reauthorization_needed': (tx, s) => syncRuns(tx, s, ['FAILED'], REAUTHORIZE),
