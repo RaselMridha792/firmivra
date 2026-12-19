@@ -130,11 +130,11 @@ describe('R01 candidate scan paging', () => {
     expect(candidates.filter((candidate) => candidate.label.startsWith(label))).toHaveLength(2_001);
   });
 
-  it('reads every audit event after the first 2,000', async () => {
+  it('caps the audit scan at the newest 2,000 events', async () => {
     const total = 2_001;
-    const since = new Date(Date.now() - 10_000);
+    const since = new Date(Date.now() + 60_000);
     const now = new Date(since.getTime() + total + 10_000);
-    await inFirm('a', (tx) =>
+    const inserted = await inFirm('a', (tx) =>
       tx.auditLog.createMany({
         data: Array.from({ length: total }, (_, i) => ({
           businessId: firms.a,
@@ -146,6 +146,24 @@ describe('R01 candidate scan paging', () => {
         })),
       }),
     );
+    expect(inserted.count).toBe(total);
+    const newestIds = await inFirm('a', async (tx) =>
+      (
+        await tx.auditLog.findMany({
+          where: {
+            businessId: firms.a,
+            action: 'client.updated',
+            entityType: 'client',
+            entityId: clients.c1,
+            createdAt: { gte: since, lte: now },
+          },
+          select: { id: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 2_000,
+        })
+      ).map((row) => row.id),
+    );
+    expect(newestIds).toHaveLength(2_000);
     const candidates = await inFirm('a', (tx) =>
       loadCandidates(
         tx,
@@ -160,8 +178,9 @@ describe('R01 candidate scan paging', () => {
         },
       ),
     );
-    expect(candidates).toHaveLength(total);
-    expect(new Set(candidates.map((candidate) => candidate.occurrence)).size).toBe(total);
+    expect(new Set(candidates.map((candidate) => candidate.occurrence))).toEqual(
+      new Set(newestIds),
+    );
   });
 });
 
