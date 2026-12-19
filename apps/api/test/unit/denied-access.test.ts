@@ -13,6 +13,9 @@ describe('deniedCategory', () => {
     expect(deniedCategory('/business/team/:id/role')).toBe('permissions');
     expect(deniedCategory('/business/settings')).toBe('settings');
     expect(deniedCategory('/business/intake-settings')).toBe('settings');
+    // Tax Returns F31/F32: a full SSN or EIN refused to a role that may not see it.
+    expect(deniedCategory('/business/clients/:id/tax-ids/reveal')).toBe('sensitive_data');
+    expect(deniedCategory('/business/tax-returns/:id/business-ein/reveal')).toBe('sensitive_data');
     for (const route of [
       '/business/audit-log',
       '/business/clients/:id',

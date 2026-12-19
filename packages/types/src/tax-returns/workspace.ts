@@ -264,6 +264,11 @@ export type TaxReturnBusinessIdentity = z.infer<typeof TaxReturnBusinessIdentity
 
 export const TaxReturnDetail = TaxReturnRow.extend({
   client: ClientCell.extend({ email: z.string().nullable(), phone: z.string().nullable() }),
+  /**
+   * Tax Returns F31/F32: the signed-in member may see the business return's full EIN, one view at
+   * a time (POST .../business-ein/reveal; TAX_ID_FULL_VIEW_ROLES). Absent (an older API) is false.
+   */
+  taxIdFullViewAllowed: z.boolean().optional(),
   engagement: z.object({ id: z.uuid(), title: z.string() }).nullable(),
   statusReason: z.string().nullable(),
   /** Individual returns only. */
