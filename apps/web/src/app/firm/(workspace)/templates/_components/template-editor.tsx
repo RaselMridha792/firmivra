@@ -920,6 +920,9 @@ function Editor({
                   Version {u.version} · {USE_PURPOSE[u.purpose]}
                 </span>
                 <span className="text-xs text-muted">
+                  {u.usedIn
+                    ? `Used in ${u.usedIn.module}${u.usedIn.id ? ` (${u.usedIn.id.slice(0, 8)})` : ''} · `
+                    : ''}
                   {dayText(u.usedAt)} · {u.usedBy?.name ?? 'Automation'}
                 </span>
               </li>
