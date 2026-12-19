@@ -23,6 +23,7 @@ import {
   type ManageAction,
   ManageDialog,
   manageItems,
+  useIntakeGrants,
   useManager,
 } from '../../_components/form-manage';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
@@ -93,6 +94,8 @@ export function DetailFrame({ tab, children }: { tab: DetailTab; children: React
   const exportPdf = useApiMutation(() => api.intakeForms.exportPdf(id));
   const timeZone = useFirmTimeZone();
   const manager = useManager();
+  const grants = useIntakeGrants();
+  const may = { assign: manager, duplicate: grants.create };
   const [managing, setManaging] = useState<ManageAction>();
   const remind = useApiMutation(() => api.intakeForms.remind(id), options);
   const review = useApiMutation(() => api.intakeForms.markReviewed(id), options);
@@ -208,11 +211,11 @@ export function DetailFrame({ tab, children }: { tab: DetailTab; children: React
             >
               <UserCheck aria-hidden weight="bold" className="size-4" /> Accept
             </Button>
-            {r && manageItems(r, manager, setManaging).length > 0 ? (
+            {r && manageItems(r, may, setManaging).length > 0 ? (
               <ActionMenu
                 label="More actions"
                 trigger={<DotsThreeVertical aria-hidden weight="bold" className="size-5" />}
-                sections={[{ items: manageItems(r, manager, setManaging) }]}
+                sections={[{ items: manageItems(r, may, setManaging) }]}
               />
             ) : null}
           </div>

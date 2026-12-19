@@ -403,7 +403,7 @@ export class IntakeLibraryService {
   }
 
   /**
-   * PUT /business/intake-forms/{id}/share (Owner and Admin): the share link on or off (a main
+   * PUT /business/intake-forms/{id}/share (Manage): the share link on or off (a main
    * form's is its Begin Online page, so it has none of its own) and Publish in client portal.
    * Turning either on needs a published, unarchived form (409 NOT_SHAREABLE); off always works,
    * and the link refuses at once. Audited with the two switches only.
@@ -450,7 +450,7 @@ export class IntakeLibraryService {
   }
 
   /**
-   * POST /business/intake-forms/{id}/share/rotate (Owner and Admin; Intake Review 2 P4-16): Make
+   * POST /business/intake-forms/{id}/share/rotate (Manage; Intake Review 2 P4-16): Make
    * a New Link. The link's generation goes up by one: the old link stops at once (its visitors see
    * the closed-link page) and, while sharing is on, the new one works now. A main form (its link
    * is its Begin Online page) has none to rotate (409 NOT_SHAREABLE). Audited with the generation.
