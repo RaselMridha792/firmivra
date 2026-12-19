@@ -67,3 +67,21 @@ export function outcomeOf(action: string): 'Denied' | 'Failed' | null {
   if (action === 'access.denied') return 'Denied';
   return /(^|[._])(failed|failure)$/.test(action) ? 'Failed' : null;
 }
+
+export type AuditOutcome = 'COMPLETED' | 'DENIED' | 'FAILED';
+
+/** Older API responses omit outcome; infer denials and failures from their action. */
+export function outcomeValue(action: string, outcome?: AuditOutcome): AuditOutcome {
+  if (outcome) return outcome;
+  const inferred = outcomeOf(action);
+  return inferred === 'Denied' ? 'DENIED' : inferred === 'Failed' ? 'FAILED' : 'COMPLETED';
+}
+
+/** The CSV is capped at 10,000; tell the reader when more matching entries remain. */
+export function exportCountText(entries: number, total?: number): string {
+  const shown = entries.toLocaleString('en-US');
+  if (entries === 10_000 && total !== undefined && total > entries) {
+    return `Downloaded ${shown} of ${total.toLocaleString('en-US')} entries.`;
+  }
+  return `Downloaded ${shown} ${entries === 1 ? 'entry' : 'entries'}.`;
+}
