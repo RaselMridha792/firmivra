@@ -4820,6 +4820,8 @@ model Invoice {
   /// PERCENT: `discount_percent` is what the firm typed and the API sets `discount_cents` from it.
   discountType            InvoiceDiscountType    @default(FIXED) @map("discount_type")
   discountPercent         Decimal?               @map("discount_percent") @db.Decimal(5, 2)
+  /// Client-visible explanation for the discount; blank values are stored as null.
+  discountReason          String?                @map("discount_reason")
   /// Tax, kept by the database: the rate is copied from `tax_rate_id` while the invoice is a draft
   /// or scheduled, and tax is that rate on the taxable lines (after the discount's share).
   taxRateId               String?                @map("tax_rate_id") @db.Uuid
@@ -6530,6 +6532,8 @@ model RecurringInvoice {
   discountType    InvoiceDiscountType    @default(FIXED) @map("discount_type")
   discountPercent Decimal?               @map("discount_percent") @db.Decimal(5, 2)
   discountCents   Int                    @default(0) @map("discount_cents")
+  /// Copied to every invoice this schedule creates; blank values are stored as null.
+  discountReason  String?                @map("discount_reason")
   notesToClient   String?                @map("notes_to_client")
   assignedUserId  String?                @map("assigned_user_id") @db.Uuid
   createdByUserId String?                @map("created_by_user_id") @db.Uuid
