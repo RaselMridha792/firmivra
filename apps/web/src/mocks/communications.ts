@@ -396,10 +396,16 @@ export function createCommunicationsMock({
   ];
   // Dev-only fixture states for browser checks (`?mockState=email-off` or `sms-off`: that channel
   // is not connected, CM-F04); this does not add an API contract.
-  const off = () =>
-    typeof window === 'undefined'
-      ? null
-      : new URLSearchParams(window.location.search).get('mockState');
+  const off = () => {
+    if (typeof window === 'undefined') return null;
+    const fromAddress = new URLSearchParams(window.location.search).get('mockState');
+    if (fromAddress) return fromAddress;
+    try {
+      return window.sessionStorage.getItem('fv-mock-communications-state');
+    } catch {
+      return null;
+    }
+  };
   const notConnected = (channel: 'EMAIL' | 'SMS', what: string) => ({
     channel,
     ready: false,
@@ -932,6 +938,9 @@ export function createCommunicationsMock({
       14,
       'Small Business Clients',
     );
+    if (off() === 'sent-pagination')
+      for (let i = 1; i <= 8; i += 1)
+        sent('EMAIL', `Pagination Campaign ${i}`, `Pagination test ${i}`, 40 + i, 'All Clients');
     const s1 = make({
       channel: 'EMAIL',
       name: 'Tax Prep Reminder',
@@ -1377,6 +1386,8 @@ export function createCommunicationsMock({
           throw fail(400, 'TEST_SEND_REFUSED', 'An announcement cannot be test-sent.');
         if (r.d.channel === 'SMS' && !input.toPhone)
           throw fail(400, 'TEST_SEND_REFUSED', 'Enter a phone number.');
+        if (r.d.channel === 'SMS' && off() === 'sms-no-profile-phone')
+          throw fail(400, 'TEST_SEND_REFUSED', 'Add your mobile number to your profile first');
         if (r.d.channel === 'EMAIL' && !input.toEmail)
           throw fail(400, 'TEST_SEND_REFUSED', 'Enter an email address.');
         // Communications Review 3 R01: as the API, a test goes only to your own address.
