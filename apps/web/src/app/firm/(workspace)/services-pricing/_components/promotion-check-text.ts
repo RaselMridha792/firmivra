@@ -38,5 +38,7 @@ export function checkText(c: PromotionCodeCheck): string {
       return `${name} is for other packages${list ? `: ${list}` : ''}. Choose an eligible package or ask the firm which packages qualify.`;
     case 'DOES_NOT_STACK':
       return `${name} cannot combine with "${c.conflict?.name ?? 'another promotion'}", which already applies. Remove one discount or ask the firm which one to use.`;
+    case 'USAGE_LIMIT_REACHED':
+      return `${name} has reached its usage limit. Ask the firm for another current code.`;
   }
 }

@@ -356,6 +356,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 14,
+        usageLimit: 100,
         updatedAt: ago(10),
       },
       {
@@ -374,6 +375,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 31,
+        usageLimit: null,
         updatedAt: ago(40),
       },
       {
@@ -392,6 +394,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 6,
+        usageLimit: 6,
         updatedAt: ago(30),
       },
     );
@@ -1242,6 +1245,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         stackable: input.stackable,
         status: input.activate ? activePromotionStatus(input) : 'DRAFT',
         usageCount: 0,
+        usageLimit: input.usageLimit ?? null,
         updatedAt: new Date().toISOString(),
       };
       s.promotions.push(p);
@@ -1269,6 +1273,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         promoCode: input.promoCode ?? null,
         stackable: input.stackable,
         status: input.activate ? activePromotionStatus(input) : p.status,
+        ...(input.usageLimit === undefined ? {} : { usageLimit: input.usageLimit }),
         updatedAt: new Date().toISOString(),
       });
       return copy(p);
@@ -1351,9 +1356,13 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
             : p.status === 'EXPIRED' || (endsAt !== null && endsAt <= now)
               ? 'EXPIRED'
               : (covers(p) ?? (clash ? 'DOES_NOT_STACK' : 'APPLIES'));
+      const checkedResult: PromotionCheckResult =
+        result === 'APPLIES' && p.usageLimit !== null && p.usageCount >= p.usageLimit
+          ? 'USAGE_LIMIT_REACHED'
+          : result;
       const price = item.priceCents;
       const off =
-        result !== 'APPLIES' || price === null
+        checkedResult !== 'APPLIES' || price === null
           ? null
           : p.discountType === 'PERCENTAGE'
             ? Math.round((price * p.value) / 10_000)
@@ -1363,18 +1372,20 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         .map((x) => x.name)
         .sort((a, b) => a.localeCompare(b));
       return {
-        result,
+        result: checkedResult,
         promotion: {
           id: p.id,
           name: p.name,
           startsOn: p.startsOn,
           endsOn: p.endsOn,
           eligibility: p.eligibility,
+          usageLimit: p.usageLimit,
         },
         priceCents: price,
         discountCents: off,
-        conflict: result === 'DOES_NOT_STACK' && clash ? { id: clash.id, name: clash.name } : null,
-        scope: result.startsWith('WRONG_') ? names : [],
+        conflict:
+          checkedResult === 'DOES_NOT_STACK' && clash ? { id: clash.id, name: clash.name } : null,
+        scope: checkedResult.startsWith('WRONG_') ? names : [],
       };
     },
   };

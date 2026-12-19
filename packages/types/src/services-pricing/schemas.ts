@@ -569,6 +569,8 @@ export const Promotion = z.object({
   stackable: z.boolean(),
   status: PromotionStatus,
   usageCount: z.number().int(),
+  /** Null means unlimited. Default keeps a rolling deploy compatible with older API servers. */
+  usageLimit: z.number().int().positive().nullable().default(null),
   updatedAt: DateTime,
 });
 export type Promotion = z.infer<typeof Promotion>;
@@ -592,6 +594,8 @@ export const SavePromotionRequest = z
       z.string().regex(/^[A-Z0-9-]{3,30}$/, 'Use 3 to 30 capitals, digits or -'),
     ),
     stackable: z.boolean().default(false),
+    /** Null clears the cap; omitted by older clients so an existing cap stays unchanged. */
+    usageLimit: z.number().int().min(1).max(2_147_483_647).nullable().optional(),
     activate: z.boolean().default(false),
   })
   .refine((p) => p.discountType !== 'PERCENTAGE' || p.value <= 10_000, {
@@ -615,7 +619,8 @@ export type SavePromotionRequest = z.input<typeof SavePromotionRequest>;
 /**
  * Services & Pricing Review Two R9/R13 (decided Nov 19): "Check a Code", staff only. Whether a
  * promo code applies to one of the firm's services or packages today, and if not, the one exact
- * reason. Nothing is ordered, charged or counted; codes are not yet redeemed at payment.
+ * reason. Nothing is ordered, charged or added to the usage count; existing redemptions may exhaust
+ * a limited code.
  * 404 for another firm's or an unknown item.
  */
 export const CheckPromotionCodeRequest = z.strictObject({
@@ -631,10 +636,8 @@ export const CheckPromotionCodeRequest = z.strictObject({
 export type CheckPromotionCodeRequest = z.input<typeof CheckPromotionCodeRequest>;
 
 /**
- * The answer, in the order it is decided: no promotion has the code; it is not live (a draft or
- * ended); it has not started; it has expired; it is for other categories, services or packages;
- * it does not stack with a promotion that already applies to the item by itself (one without a
- * code). Otherwise it applies.
+ * A code is checked for existence, live dates, item scope, stacking and an exhausted real-redemption
+ * limit, in that order. Otherwise it applies.
  */
 export const PromotionCheckResult = z.enum([
   'APPLIES',
@@ -646,6 +649,7 @@ export const PromotionCheckResult = z.enum([
   'WRONG_SERVICE',
   'WRONG_PACKAGE',
   'DOES_NOT_STACK',
+  'USAGE_LIMIT_REACHED',
 ]);
 export type PromotionCheckResult = z.infer<typeof PromotionCheckResult>;
 
@@ -660,6 +664,7 @@ export const PromotionCodeCheck = z.object({
       endsOn: CalendarDate.nullable(),
       /** Who may use it; the check has no client, so it is shown, not decided. */
       eligibility: z.enum(['ALL_CLIENTS', 'NEW_CLIENTS', 'EXISTING_CLIENTS']),
+      usageLimit: z.number().int().positive().nullable().default(null),
     })
     .nullable(),
   /** The item's current price; null when it is quoted. */
