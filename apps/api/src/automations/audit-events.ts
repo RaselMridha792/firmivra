@@ -758,7 +758,6 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
 };
 
 const PAGE_SIZE = 500;
-const MAX_ROWS = 2_000;
 
 /** The occurrences of an audit-sourced event since the rule's version began. */
 export async function loadAuditEvent(
@@ -766,23 +765,41 @@ export async function loadAuditEvent(
   spec: AuditEvent,
   s: Scope,
 ): Promise<Candidate[]> {
-  // The scan is bounded to the newest changes so a busy firm does not keep an old backlog while
-  // missing today's events. Return the selected rows in event order, resolving each page separately
-  // to keep `IN (...)` lookups bounded.
-  const maxRows = Math.max(0, Math.min(MAX_ROWS, s.limit ?? MAX_ROWS));
-  if (maxRows === 0) return [];
-  const selected = await tx.auditLog.findMany({
-    where: {
-      businessId: s.businessId,
-      action: { in: [...spec.actions] },
-      entityType: spec.entity,
-      entityId: s.recordId && !spec.parent ? s.recordId : { not: null },
-      createdAt: { gte: s.since, lte: s.now },
-    },
-    select: { id: true, entityId: true, metadata: true, createdAt: true },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    take: maxRows,
-  });
+  // Page newest-first so one busy scan can read every change after the rule began. Keep each
+  // resolver batch small, then restore event order before returning candidates.
+  let remaining = s.limit ?? Number.POSITIVE_INFINITY;
+  let cursor: { createdAt: Date; id: string } | undefined;
+  const selected: { id: string; entityId: string | null; metadata: unknown; createdAt: Date }[] =
+    [];
+  while (remaining > 0) {
+    const take = Math.min(PAGE_SIZE, remaining);
+    const page = await tx.auditLog.findMany({
+      where: {
+        businessId: s.businessId,
+        action: { in: [...spec.actions] },
+        entityType: spec.entity,
+        entityId: s.recordId && !spec.parent ? s.recordId : { not: null },
+        createdAt: { gte: s.since, lte: s.now },
+        ...(cursor
+          ? {
+              OR: [
+                { createdAt: { lt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+              ],
+            }
+          : {}),
+      },
+      select: { id: true, entityId: true, metadata: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take,
+    });
+    selected.push(...page);
+    if (page.length < take) break;
+    const last = page.at(-1);
+    if (!last || page.length === 0) break;
+    cursor = { createdAt: last.createdAt, id: last.id };
+    remaining -= page.length;
+  }
   const rows = selected.reverse();
   const out: Candidate[] = [];
   const seen = new Set<string>();
