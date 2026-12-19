@@ -223,6 +223,10 @@ export class AutomationEngine {
       const v = rule?.currentVersion;
       if (!rule || !v) return [];
       const view = viewOf(v);
+      const calendar =
+        v.offsetUnit === 'BUSINESS_DAY'
+          ? await this.calendarIn(tx, businessId, ctx.timezone, now)
+          : undefined;
       const found = await loadCandidates(
         tx,
         v.triggerEvent,
@@ -233,6 +237,7 @@ export class AutomationEngine {
           today: ctx.today,
           timezone: ctx.timezone,
           since: v.createdAt,
+          ...(calendar ? { calendar } : {}),
           ...(view.trigger.source ? { source: view.trigger.source } : {}),
           ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
         },
@@ -318,7 +323,7 @@ export class AutomationEngine {
         // Missed: it came due while this version was live, and more than three scans ago (the
         // first moment a running scheduler would have found it, never a record that only now
         // became due: missedSince).
-        const due = missedSince(v.triggerEvent, timing, c, ctx.timezone);
+        const due = missedSince(v.triggerEvent, timing, c, ctx.timezone, calendar);
         if (
           missed.policy !== 'RUN_ONCE' &&
           due !== null &&
@@ -766,24 +771,35 @@ export class AutomationEngine {
   private calendarOf(businessId: string): Promise<BusinessCalendar> {
     return this.inFirm(businessId, async (tx) => {
       const ctx = await this.system(tx, businessId);
-      const office = await tx.firmOffice.findFirst({
-        where: { businessId, archivedAt: null },
-        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-        select: { id: true },
-      });
-      const hours = office
-        ? await tx.firmOfficeHours.findMany({
-            where: { businessId, officeId: office.id },
-            select: { weekday: true, opensAt: true, closesAt: true },
-          })
-        : [];
-      const closed = await tx.blockedTime.findMany({
-        where: { businessId, userId: null, endsAt: { gte: new Date() } },
-        select: { startsAt: true, endsAt: true },
-        take: 500,
-      });
-      return { timezone: ctx.timezone, hours: hoursOf(hours), closed };
+      return this.calendarIn(tx, businessId, ctx.timezone, new Date());
     });
+  }
+
+  /** Load the firm calendar inside an already-scoped transaction. */
+  private async calendarIn(
+    tx: TxClient,
+    businessId: string,
+    timezone: string,
+    now: Date,
+  ): Promise<BusinessCalendar> {
+    const office = await tx.firmOffice.findFirst({
+      where: { businessId, archivedAt: null },
+      orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+      select: { id: true },
+    });
+    const hours = office
+      ? await tx.firmOfficeHours.findMany({
+          where: { businessId, officeId: office.id },
+          select: { weekday: true, opensAt: true, closesAt: true },
+        })
+      : [];
+    const closed = await tx.blockedTime.findMany({
+      where: { businessId, userId: null, endsAt: { gte: now } },
+      select: { startsAt: true, endsAt: true },
+      orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+      take: 500,
+    });
+    return { timezone, hours: hoursOf(hours), closed };
   }
 
   private async finish(businessId: string, executionId: string, outcome: Outcome, as?: 'SKIPPED') {

@@ -276,7 +276,7 @@ export type AutomationStatus = z.infer<typeof AutomationStatus>;
 export const AutomationTiming = z.enum(['IMMEDIATE', 'BEFORE', 'AFTER', 'SCHEDULED']);
 export type AutomationTiming = z.infer<typeof AutomationTiming>;
 
-export const OffsetUnit = z.enum(['MINUTE', 'HOUR', 'DAY']);
+export const OffsetUnit = z.enum(['MINUTE', 'HOUR', 'DAY', 'BUSINESS_DAY']);
 export type OffsetUnit = z.infer<typeof OffsetUnit>;
 
 export const MatchMode = z.enum(['ALL', 'ANY']);

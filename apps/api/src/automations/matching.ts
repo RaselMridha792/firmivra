@@ -5,6 +5,8 @@ import { AUDIT_EVENTS, clientTypes, loadAuditEvent, providerName } from './audit
 import { CONFIRMABLE_EVENTS } from './catalog.js';
 import type { FieldValue } from './logic.js';
 import { withClient } from '../appointments/appointment-party.js';
+import type { BusinessCalendar } from './business-days.js';
+import { businessDateShifted, businessDaysShifted } from './business-days.js';
 
 // The records an event can start a rule for. Each event reads the firm's own tables (the
 // transaction's scope is the firm), puts what a condition can test into `fields`, and gives the
@@ -31,7 +33,7 @@ export interface Candidate {
 export interface Timing {
   timing: 'IMMEDIATE' | 'BEFORE' | 'AFTER' | 'SCHEDULED';
   offsetValue: number | null;
-  offsetUnit: 'MINUTE' | 'HOUR' | 'DAY' | null;
+  offsetUnit: 'MINUTE' | 'HOUR' | 'DAY' | 'BUSINESS_DAY' | null;
 }
 
 export interface Scope {
@@ -49,6 +51,8 @@ export interface Scope {
   onDate?: string;
   /** The firm's time zone: a moment's day (a client added, an appointment) is the firm's day. */
   timezone?: string;
+  /** The firm's hours and holidays, loaded only for a business-day trigger offset. */
+  calendar?: BusinessCalendar;
 }
 
 const UNIT_MS = { MINUTE: 60_000, HOUR: 3_600_000, DAY: 86_400_000 } as const;
@@ -56,11 +60,18 @@ const DAY = 86_400_000;
 const LIMIT = 2_000;
 
 /** Has the timing's moment come for a record whose reference date is `at`? */
-export function timingHolds(t: Timing, at: Date | null, now: Date, timezone?: string): boolean {
+export function timingHolds(
+  t: Timing,
+  at: Date | null,
+  now: Date,
+  timezone?: string,
+  calendar?: BusinessCalendar,
+  dateOnly = false,
+): boolean {
   if (t.timing === 'IMMEDIATE') return true;
   if (t.timing === 'SCHEDULED' || at === null || t.offsetValue === null || t.offsetUnit === null)
     return false;
-  const moment = dueMoment(t, at, timezone)!;
+  const moment = dueMoment(t, at, timezone, calendar, dateOnly)!;
   return t.timing === 'BEFORE'
     ? now.getTime() >= moment && now.getTime() <= at.getTime() + DAY
     : now.getTime() >= moment;
@@ -71,13 +82,27 @@ export function timingHolds(t: Timing, at: Date | null, now: Date, timezone?: st
  * Automations Review 3 R32: in the firm's zone a day offset is calendar days at the same wall time
  * ("1 day before" a 09:00 appointment is 09:00 the day before, even across a clock change).
  */
-export function dueMoment(t: Timing, at: Date | null, timezone?: string): number | null {
+export function dueMoment(
+  t: Timing,
+  at: Date | null,
+  timezone?: string,
+  calendar?: BusinessCalendar,
+  dateOnly = false,
+): number | null {
   if (at === null) return null;
   if (t.timing === 'IMMEDIATE') return at.getTime();
   if (t.timing === 'SCHEDULED' || t.offsetValue === null || t.offsetUnit === null) return null;
   const sign = t.timing === 'BEFORE' ? -1 : 1;
+  if (t.offsetUnit === 'BUSINESS_DAY') {
+    if (!calendar) return null;
+    return (
+      dateOnly
+        ? businessDateShifted(at, sign * t.offsetValue, calendar)
+        : businessDaysShifted(at, sign * t.offsetValue, calendar)
+    ).getTime();
+  }
   return t.offsetUnit === 'DAY' && timezone
-    ? shiftDays(at, sign * t.offsetValue, timezone)
+    ? shiftDays(at, sign * t.offsetValue, timezone, dateOnly)
     : at.getTime() + sign * t.offsetValue * UNIT_MS[t.offsetUnit];
 }
 
@@ -117,20 +142,24 @@ export function missedSince(
   t: Timing,
   c: Pick<Candidate, 'at' | 'changedAt'>,
   timezone: string,
+  calendar?: BusinessCalendar,
 ): number | null {
   if (c.at === null || (t.timing !== 'IMMEDIATE' && t.timing !== 'AFTER')) return null;
   const days = DATE_EVENTS[event];
   if (days !== undefined) {
     const start = zonedInstant(timezone, addDays(dayOf(c.at), days), 0);
     const due =
-      t.timing === 'AFTER' ? Math.max(start, dueMoment(t, c.at, timezone) ?? start) : start;
+      t.timing === 'AFTER'
+        ? Math.max(start, dueMoment(t, c.at, timezone, calendar, true) ?? start)
+        : start;
     return c.changedAt ? Math.max(due, c.changedAt.getTime()) : due;
   }
-  return EVENT_MOMENTS.has(event) ? dueMoment(t, c.at, timezone) : null;
+  return EVENT_MOMENTS.has(event) ? dueMoment(t, c.at, timezone, calendar) : null;
 }
 
 /** The instant `days` calendar days from `at` in `timezone`, at the same wall-clock time. */
-export function shiftDays(at: Date, days: number, timezone: string): number {
+export function shiftDays(at: Date, days: number, timezone: string, dateOnly = false): number {
+  if (dateOnly) return zonedInstant(timezone, addDays(dayOf(at), days), 0);
   const date = zonedDate(timezone, at.getTime());
   const wallMinutes = (wallTime(timezone, at.getTime()) - Date.parse(`${date}T00:00:00Z`)) / 60_000;
   return zonedInstant(timezone, addDays(date, days), wallMinutes);
@@ -683,7 +712,16 @@ export async function loadCandidates(
   return withClientContext(
     tx,
     scope,
-    rows.filter((c) => timingHolds(timing, c.at, scope.now, scope.timezone)),
+    rows.filter((c) =>
+      timingHolds(
+        timing,
+        c.at,
+        scope.now,
+        scope.timezone,
+        scope.calendar,
+        DATE_EVENTS[event] !== undefined,
+      ),
+    ),
   );
 }
 

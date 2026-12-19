@@ -46,4 +46,17 @@ describe('triggerSentence', () => {
       ).toBe('Enter how long before or after to see an example.');
     }
   });
+
+  it('explains business-day offsets without showing a misleading calendar-day example', () => {
+    expect(
+      triggerSentence(
+        due,
+        { timing: 'BEFORE', offsetValue: '2', offsetUnit: 'BUSINESS_DAY' },
+        zone,
+        now,
+      ),
+    ).toBe(
+      'Runs 2 business days before the due date. The firm calendar skips weekends and firm holidays and uses office hours.',
+    );
+  });
 });

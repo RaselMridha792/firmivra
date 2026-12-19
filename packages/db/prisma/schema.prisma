@@ -398,6 +398,7 @@ enum OffsetUnit {
   MINUTE
   HOUR
   DAY
+  BUSINESS_DAY
 }
 
 enum MatchMode {

@@ -1,4 +1,4 @@
-import { addDays, zonedDate, zonedInstant } from '../appointments/calendar.js';
+import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 
 /**
  * Automations Review 3 R20: a delay in business days. The firm's time zone, the firm's opening
@@ -56,6 +56,15 @@ function nextBusinessDay(cal: BusinessCalendar, date: string): string {
   throw new Error('No business day in the next two years');
 }
 
+function previousBusinessDay(cal: BusinessCalendar, date: string): string {
+  let d = date;
+  for (let i = 0; i < 731; i++) {
+    d = addDays(d, -1);
+    if (isBusinessDay(cal, d)) return d;
+  }
+  throw new Error('No business day in the previous two years');
+}
+
 /**
  * The moment `days` business days after `from`. Inside opening hours the same day counts as the
  * start (a 10:00 Monday change, 1 business day: 10:00 Tuesday). Before opening it starts at
@@ -64,7 +73,7 @@ function nextBusinessDay(cal: BusinessCalendar, date: string): string {
  */
 export function businessDaysLater(from: Date, days: number, cal: BusinessCalendar): Date {
   let date = zonedDate(cal.timezone, from.getTime());
-  const local = Math.round((from.getTime() - zonedInstant(cal.timezone, date, 0)) / 60_000);
+  const local = (wallTime(cal.timezone, from.getTime()) - Date.parse(`${date}T00:00:00Z`)) / 60_000;
   const today = cal.hours.get(weekdayOf(date));
   let at: number;
   if (today && isBusinessDay(cal, date) && local < today.close) {
@@ -76,6 +85,43 @@ export function businessDaysLater(from: Date, days: number, cal: BusinessCalenda
   for (let i = 0; i < Math.max(0, Math.floor(days)); i++) date = nextBusinessDay(cal, date);
   const h = cal.hours.get(weekdayOf(date))!;
   return new Date(zonedInstant(cal.timezone, date, Math.min(Math.max(at, h.open), h.close)));
+}
+
+/** Shift a moment by business days in either direction, keeping its local wall time in hours. */
+export function businessDaysShifted(from: Date, days: number, cal: BusinessCalendar): Date {
+  if (days >= 0) return businessDaysLater(from, days, cal);
+  let date = zonedDate(cal.timezone, from.getTime());
+  let local = (wallTime(cal.timezone, from.getTime()) - Date.parse(`${date}T00:00:00Z`)) / 60_000;
+  const h = cal.hours.get(weekdayOf(date));
+  let remaining = Math.abs(Math.floor(days));
+  if (!h || !isBusinessDay(cal, date) || local < h.open) {
+    date = previousBusinessDay(cal, date);
+    local = cal.hours.get(weekdayOf(date))!.close;
+    remaining -= 1;
+  }
+  while (remaining-- > 0) date = previousBusinessDay(cal, date);
+  const target = cal.hours.get(weekdayOf(date))!;
+  return new Date(
+    zonedInstant(cal.timezone, date, Math.min(Math.max(local, target.open), target.close)),
+  );
+}
+
+/**
+ * Shift a date-only anchor by business dates and return the firm's opening time on that date.
+ * The anchor is a YYYY-MM-DD stored at UTC midnight; interpreting it as an instant in a western
+ * time zone would incorrectly move it to the previous date.
+ */
+export function businessDateShifted(anchor: Date, days: number, cal: BusinessCalendar): Date {
+  let date = anchor.toISOString().slice(0, 10);
+  let remaining = Math.abs(Math.floor(days));
+  const move = days < 0 ? previousBusinessDay : nextBusinessDay;
+  if (!isBusinessDay(cal, date)) {
+    date = days < 0 ? previousBusinessDay(cal, date) : nextBusinessDay(cal, date);
+    remaining = Math.max(0, remaining - 1);
+  }
+  while (remaining-- > 0) date = move(cal, date);
+  const hours = cal.hours.get(weekdayOf(date))!;
+  return new Date(zonedInstant(cal.timezone, date, hours.open));
 }
 
 /** The minutes a delay of business days is kept as (the amount; the moment is worked out above). */
