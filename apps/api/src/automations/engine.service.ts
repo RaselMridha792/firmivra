@@ -484,8 +484,17 @@ export class AutomationEngine {
           const previousDidNotRun =
             previous?.status === 'SKIPPED' &&
             ['DUPLICATE_WINDOW', 'MISSED_RUN', 'RULE_CONFLICT'].includes(previous.errorCode ?? '');
-          // An already acted occurrence still wins precedence. A recorded skip does not.
-          if (previous) return !previousDidNotRun;
+          // A prior RULE_CONFLICT skip still proves a clash under Skip both: its rival must also
+          // skip. Under precedence policies, only a rule that actually ran wins over its rival.
+          if (previous) {
+            if (
+              ctx.settings.conflictPolicy === 'SKIP_BOTH' &&
+              previous.status === 'SKIPPED' &&
+              previous.errorCode === 'RULE_CONFLICT'
+            )
+              return true;
+            return !previousDidNotRun;
+          }
 
           const hasRecentRun = recentRivalRuns.some(
             (run) =>
