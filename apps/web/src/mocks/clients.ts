@@ -948,10 +948,13 @@ export function createClientsMock(
         return {
           // G8: client 1's first service is the engagements mock's first engagement, so the
           // Services tab's actions reach a real mock record.
+          // Client 2's Bookkeeping is the tasks mock's bookkeeping engagement (its recurring series).
           id:
             n === 1 && i === 0
               ? '0199b6a2-0000-7000-8000-000000000001'
-              : `0199b6a5-0000-7000-8000-${String(n * 10 + i).padStart(12, '0')}`,
+              : n === 2 && s.kind === 'BOOKKEEPING'
+                ? '0199b6a2-0000-7000-8000-000000000002'
+                : `0199b6a5-0000-7000-8000-${String(n * 10 + i).padStart(12, '0')}`,
           service: s,
           title,
           status,

@@ -174,9 +174,11 @@ test('A Quarterly Review and a Year-to-Date Summary show the net income by month
   await page.goto(`${app}/bookkeeping/clients/${GREEN}?tab=reports`);
   const tab = page.getByTestId('reports-tab');
   // Bookkeeping Review 3 (#1866): the form takes From and To, the basis and a Due Date of its own.
-  for (const [type, from, to] of [
-    ['QUARTERLY_REVIEW', '2026-07-01', '2026-09-30'],
-    ['YEAR_TO_DATE_SUMMARY', '2026-01-01', '2026-10-31'],
+  // A whole quarter goes by its label; a Year to Date Summary that stops before today (or the
+  // year's end) is no label, so the form offers to add its period with it.
+  for (const [type, from, to, needsPeriod] of [
+    ['QUARTERLY_REVIEW', '2026-07-01', '2026-09-30', false],
+    ['YEAR_TO_DATE_SUMMARY', '2026-01-01', '2026-10-31', true],
   ] as const) {
     await tab.getByRole('button', { name: 'Generate Report' }).click({ timeout: 60_000 });
     const add = page.getByTestId('add-report');
@@ -188,12 +190,10 @@ test('A Quarterly Review and a Year-to-Date Summary show the net income by month
     await add.getByLabel('Due Date (optional)').fill('2031-01-15');
     const dialog = page.getByRole('dialog', { name: 'Generate Report' });
     await dialog.getByRole('button', { name: 'Add Report' }).click();
-    // Dates no period has yet: the form offers to add the period with the report.
-    const withPeriod = dialog.getByRole('button', { name: 'Add Period and Report' });
-    await expect
-      .poll(async () => (await withPeriod.isVisible()) || !(await add.isVisible()))
-      .toBe(true);
-    if (await withPeriod.isVisible()) await withPeriod.click();
+    // Review 3 follow-up (Dec 17): each path asserted, no branch on what shows.
+    if (needsPeriod) {
+      await dialog.getByRole('button', { name: 'Add Period and Report' }).click();
+    }
     await expect(add).toBeHidden();
   }
   await tab.getByRole('button', { name: 'Actions for Quarterly Review' }).first().click();
