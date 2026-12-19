@@ -142,6 +142,31 @@ describe('recurring invoices from Create Invoice (IP-F05)', () => {
     });
   });
 
+  it('keeps the discount reason on the schedule and copies it to each generated invoice', async () => {
+    const reason = 'Fake loyalty credit';
+    const draft = await create({ discountCents: 1_000, discountReason: reason });
+    const id = draft.recurring!.id;
+    expect(await schedule(id)).toMatchObject({ discountCents: 1_000, discountReason: reason });
+    expect(expectOk(await t.firm('get', `/recurring/${id}`, t.people.ownerA)).body).toMatchObject({
+      discountCents: 1_000,
+      discountReason: reason,
+    });
+
+    expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {}));
+    expectOk(await t.firm('post', `/recurring/${id}/send-now`, t.people.ownerA, {}));
+    const generated = await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoice.findFirstOrThrow({
+        where: {
+          businessId: t.ids.firmA,
+          recurringInvoiceId: id,
+          recurringPeriodOn: new Date(`${nyDay(21)}T00:00:00Z`),
+        },
+        select: { discountCents: true, discountReason: true },
+      }),
+    );
+    expect(generated).toEqual({ discountCents: 1_000, discountReason: reason });
+  });
+
   it('ends the waiting schedule when the draft is canceled', async () => {
     const draft = await create();
     expectOk(

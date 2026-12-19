@@ -127,6 +127,7 @@ interface Row {
     taxable?: boolean;
   }[];
   discountCents: number;
+  discountReason?: string | null;
   scheduledFor: string | null;
   dueOn: string | null;
   issuedAt: string | null;
@@ -200,6 +201,7 @@ function built() {
       engagementId: null,
       status: 'OPEN',
       discountCents: 0,
+      discountReason: null,
       scheduledFor: null,
       dueOn: null,
       issuedAt: null,
@@ -219,6 +221,8 @@ function built() {
       number: 'INV-2026-0101',
       engagementId: service(2),
       lines: lines(['Monthly bookkeeping, September', 1, 30_000]),
+      discountCents: 2_500,
+      discountReason: 'Fake early-payment courtesy',
       issuedAt: noonOn(day(-20)),
       dueOn: day(20),
       // Set before I-D01 withdrew it: stored, and shown nowhere.
@@ -486,6 +490,8 @@ function mockSchedules(): Map<string, RecurringInvoiceDetail> {
     lines: [
       { description: 'Monthly bookkeeping', quantity: 1, unitAmountCents: 45_000, taxable: false },
     ],
+    discountCents: 0,
+    discountReason: null,
     invoices: [0, 1, 2].map((k) => ({
       id: `0199c3b1-0000-7000-8000-${String(k + 1).padStart(12, '0')}`,
       number: `INV-2026-R${k + 1}`,
@@ -588,6 +594,7 @@ function figures(r: Row) {
     lines,
     subtotalCents,
     discountCents: r.discountCents,
+    discountReason: r.discountReason ?? null,
     tax: r.tax
       ? { name: r.tax.name, rateBps: r.tax.rateBps, taxableSubtotalCents, cents: taxCents }
       : null,
@@ -780,9 +787,10 @@ function store() {
       return r;
     },
     /** A draft's fields from a parsed create or update body. */
-    draft: (b: ReturnType<typeof UpdateInvoiceRequest.parse>) => ({
+    draft: (b: ReturnType<typeof UpdateInvoiceRequest.parse>, currentReason?: string | null) => ({
       lines: b.lines.map((l) => ({ ...l, id: lineId(nextLine++) })),
       discountCents: b.discountCents,
+      discountReason: b.discountCents === 0 ? null : (b.discountReason ?? currentReason ?? null),
       dueOn: b.dueOn,
       scheduledFor: b.scheduledFor ?? null,
       paymentTerms: b.paymentTerms ?? null,
@@ -1101,7 +1109,7 @@ export function createInvoicesMock(
       const before = figures(r).totalCents;
       const was = { ...r };
       const change: Partial<Row> = {
-        ...s.draft(b),
+        ...s.draft(b, r.discountReason),
         ...extras(r.clientId, r, b),
         ...(sent
           ? {}

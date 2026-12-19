@@ -195,6 +195,8 @@ function ClientFilter({
       <Input
         label="Client"
         type="search"
+        role="combobox"
+        aria-autocomplete="list"
         autoComplete="off"
         placeholder="Name, email or phone"
         maxLength={100}

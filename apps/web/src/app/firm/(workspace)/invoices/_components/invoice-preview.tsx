@@ -66,7 +66,11 @@ function PreviewBody({ invoice: i }: { invoice: Invoice }) {
   const row = (label: string, value: string, strong = false) => (
     <div className="flex justify-between gap-3">
       <dt className={strong ? 'font-semibold text-heading' : 'text-muted'}>{label}</dt>
-      <dd className={strong ? 'font-semibold text-heading' : 'text-text'}>{value}</dd>
+      <dd
+        className={`${strong ? 'font-semibold text-heading' : 'text-text'} max-w-[65%] whitespace-pre-wrap break-words text-right`}
+      >
+        {value}
+      </dd>
     </div>
   );
   return (
@@ -120,6 +124,7 @@ function PreviewBody({ invoice: i }: { invoice: Invoice }) {
       <dl className="flex flex-col gap-1 border-t border-divider pt-2">
         {row('Subtotal', money(i.subtotalCents, i.currency))}
         {i.discountCents > 0 ? row('Discount', `−${money(i.discountCents, i.currency)}`) : null}
+        {i.discountCents > 0 && i.discountReason ? row('Discount reason', i.discountReason) : null}
         {i.tax ? row(i.tax.name, money(i.tax.cents, i.currency)) : null}
         {row('Total', money(i.totalCents, i.currency), true)}
         {i.amountPaidCents > 0 ? row('Amount paid', money(i.amountPaidCents, i.currency)) : null}

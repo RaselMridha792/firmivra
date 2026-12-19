@@ -4852,6 +4852,8 @@ model Invoice {
   /// PERCENT: `discount_percent` is what the firm typed and the API sets `discount_cents` from it.
   discountType            InvoiceDiscountType    @default(FIXED) @map("discount_type")
   discountPercent         Decimal?               @map("discount_percent") @db.Decimal(5, 2)
+  /// Client-visible explanation for the discount; blank values are stored as null.
+  discountReason          String?                @map("discount_reason")
   /// Tax, kept by the database: the rate is copied from `tax_rate_id` while the invoice is a draft
   /// or scheduled, and tax is that rate on the taxable lines (after the discount's share).
   taxRateId               String?                @map("tax_rate_id") @db.Uuid
@@ -6563,6 +6565,8 @@ model RecurringInvoice {
   discountType    InvoiceDiscountType    @default(FIXED) @map("discount_type")
   discountPercent Decimal?               @map("discount_percent") @db.Decimal(5, 2)
   discountCents   Int                    @default(0) @map("discount_cents")
+  /// Copied to every invoice this schedule creates; blank values are stored as null.
+  discountReason  String?                @map("discount_reason")
   notesToClient   String?                @map("notes_to_client")
   assignedUserId  String?                @map("assigned_user_id") @db.Uuid
   createdByUserId String?                @map("created_by_user_id") @db.Uuid
@@ -6894,6 +6898,8 @@ model Promotion {
   /// Upper-case letters, digits, hyphens and underscores; unique in the firm.
   promoCode       String?              @map("promo_code")
   allowStacking   Boolean              @default(false) @map("allow_stacking")
+  /// Null means unlimited; completed real redemptions count toward this limit.
+  usageLimit      Int?                 @map("usage_limit")
   status          PromotionStatus      @default(DRAFT)
   createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)

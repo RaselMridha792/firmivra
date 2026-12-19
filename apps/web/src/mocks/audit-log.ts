@@ -148,7 +148,45 @@ const copy = <T>(value: T): T => structuredClone(value);
 
 /** The fixtures a query matches, as the API filters them. */
 function matching(q: ReturnType<typeof parseInput<typeof AuditLogQuery>>) {
-  return auditFixtures().filter(
+  const base = auditFixtures()[0]!;
+  const compliance = auditFixtures()[8]!;
+  const legacyDenied =
+    q.action === 'access.'
+      ? [
+          AuditEntry.parse({
+            ...base,
+            id: entryId(91),
+            action: 'access.denied',
+            entity: { type: 'route', id: 'GET /business/audit-log/export' },
+            outcome: undefined,
+            metadata: {},
+          }),
+        ]
+      : null;
+  const pageRestore =
+    q.action === 'mock.history.'
+      ? Array.from({ length: 55 }, (_, i) =>
+          AuditEntry.parse({
+            ...compliance,
+            id: entryId(100 + i),
+            at: new Date(Date.now() - (i + 1) * 60_000).toISOString(),
+            action: 'mock.history.page_viewed',
+            metadata: { page: i + 1 },
+          }),
+        )
+      : null;
+  const exportCap =
+    q.action === 'mock.exportcap.'
+      ? [
+          AuditEntry.parse({
+            ...base,
+            id: entryId(90),
+            action: 'mock.exportcap.entry',
+          }),
+        ]
+      : null;
+  const source = legacyDenied ?? pageRestore ?? exportCap ?? auditFixtures();
+  return source.filter(
     (e) =>
       (!q.action ||
         (q.action.endsWith('.') ? e.action.startsWith(q.action) : e.action === q.action)) &&
@@ -207,7 +245,9 @@ export function createAuditLogMock(options: { role?: MockFirmRole } = {}): Audit
       return copy({
         items,
         nextCursor: start + q.limit < all.length ? String(start + q.limit) : null,
-        total: all.length,
+        ...(q.action === 'access.'
+          ? {}
+          : { total: q.action === 'mock.exportcap.' ? 12_345 : all.length }),
         retention: { days: 2555, appDeletes: false as const },
         client: chosen ? { id: chosen.id, name: chosen.displayName } : null,
       });
@@ -235,7 +275,7 @@ export function createAuditLogMock(options: { role?: MockFirmRole } = {}): Audit
             e.requestId,
             Object.keys(e.metadata).length ? JSON.stringify(e.metadata) : null,
           ]
-            .map(cell)
+            .map((value) => cell(value ?? null))
             .join(','),
         ),
       ];
@@ -244,7 +284,7 @@ export function createAuditLogMock(options: { role?: MockFirmRole } = {}): Audit
         name: 'audit-log.csv',
         type: 'text/csv; charset=utf-8',
         text: `${lines.join(crlf)}${crlf}`,
-        entries: rows.length,
+        entries: query.action === 'mock.exportcap.' ? 10_000 : rows.length,
       };
     },
   };

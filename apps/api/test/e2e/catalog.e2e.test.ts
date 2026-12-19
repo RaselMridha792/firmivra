@@ -1277,6 +1277,7 @@ describe('promotions', () => {
       stackable: false,
       eligibility: 'ALL_CLIENTS',
       usageCount: 0,
+      usageLimit: null,
     });
 
     const live = exact(
@@ -1386,6 +1387,8 @@ describe('promotions', () => {
       body({ targetIds: [] }),
       body({ startsOn: '2030-02-01', endsOn: '2030-01-01' }),
       body({ promoCode: 'bad code' }),
+      body({ usageLimit: 0 }),
+      body({ usageLimit: 1.5 }),
     ]) {
       expectError(await call('post', '/promotions', people.ownerA, bad), 400, 'VALIDATION_FAILED');
     }
@@ -1491,6 +1494,7 @@ describe('Check a Code (R9/R13)', () => {
         startsOn: null,
         endsOn: null,
         eligibility: 'ALL_CLIENTS',
+        usageLimit: null,
       },
       priceCents: 20_000,
       discountCents: 2_000,
@@ -1544,6 +1548,129 @@ describe('Check a Code (R9/R13)', () => {
       400,
       'VALIDATION_FAILED',
     );
+  });
+
+  it('reports an exhausted code and serializes concurrent real redemptions', async () => {
+    const cat = await mkCategory();
+    const svc = await mkService(cat.id, { basePriceCents: 20_000 });
+    const code = `LIMIT-${run.toUpperCase()}`;
+    const promo = exact(
+      Promotion,
+      await call('post', '/promotions', people.ownerA, {
+        name: name('limited promo'),
+        discountType: 'PERCENTAGE',
+        value: 1_000,
+        appliesTo: 'SERVICES',
+        targetIds: [svc.id],
+        promoCode: code,
+        stackable: true,
+        usageLimit: 1,
+        activate: true,
+      }),
+      201,
+    );
+    const olderClientUpdate = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+      }),
+    );
+    expect(olderClientUpdate.usageLimit).toBe(1);
+    const clearLimit = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+        usageLimit: null,
+      }),
+    );
+    expect(clearLimit.usageLimit).toBeNull();
+    const restoreLimit = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+        usageLimit: 1,
+      }),
+    );
+    expect(restoreLimit.usageLimit).toBe(1);
+    const clientId = randomUUID();
+    const invoiceIds = [randomUUID(), randomUUID()];
+    await asOwner(ids.firmA, async (tx) => {
+      await tx.client.create({
+        data: {
+          id: clientId,
+          businessId: ids.firmA,
+          displayName: name('client'),
+          email: `limit-${run}@r55.test`,
+        },
+      });
+      for (const [index, id] of invoiceIds.entries()) {
+        await tx.invoice.create({
+          data: {
+            id,
+            businessId: ids.firmA,
+            clientId,
+            number: `LIMIT-${run}-${index}`,
+          },
+        });
+      }
+    });
+    const redeem = (invoiceId: string) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.promotionRedemption.create({
+          data: {
+            businessId: ids.firmA,
+            promotionId: promo.id,
+            invoiceId,
+            clientId,
+            discountCents: 2_000,
+          },
+        }),
+      );
+    const attempts = await Promise.allSettled(invoiceIds.map(redeem));
+    expect(attempts.filter((attempt) => attempt.status === 'fulfilled')).toHaveLength(1);
+    const rejected = attempts.find((attempt) => attempt.status === 'rejected');
+    expect(rejected?.status).toBe('rejected');
+    if (rejected?.status === 'rejected') {
+      expect(String(rejected.reason).toLowerCase()).toContain('usage limit reached');
+    }
+
+    const checked = exact(
+      PromotionCodeCheck,
+      await call('post', '/promotions/check', people.staffA, {
+        code,
+        itemType: 'SERVICE',
+        itemId: svc.id,
+      }),
+    );
+    expect(checked).toMatchObject({
+      result: 'USAGE_LIMIT_REACHED',
+      promotion: { id: promo.id, usageLimit: 1 },
+      priceCents: 20_000,
+      discountCents: null,
+    });
+    const listed = exact(PromotionList, await call('get', '/promotions', people.staffA)).items;
+    expect(listed.find((item) => item.id === promo.id)).toMatchObject({
+      usageCount: 1,
+      usageLimit: 1,
+    });
   });
 });
 

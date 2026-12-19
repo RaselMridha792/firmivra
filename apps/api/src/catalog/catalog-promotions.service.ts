@@ -82,13 +82,15 @@ export const toPromotion = (p: PromotionShape): Promotion => ({
   stackable: p.allowStacking,
   status: promotionStatus(p),
   usageCount: p._count.redemptions,
+  usageLimit: p.usageLimit,
   updatedAt: iso(p.updatedAt),
 });
 
 /**
  * Discounts & promotions. Changing or ending a promotion never touches an invoice it already
- * discounted: the discount is on the invoice and in its redemption. Codes are unique in the firm;
- * a promotion that does not stack cannot be live together with another that overlaps it.
+ * discounted: the discount is on the invoice and in its redemption. Real redemptions serialize
+ * against the promotion's usage limit. Codes are unique in the firm; a promotion that does not
+ * stack cannot be live together with another that overlaps it.
  */
 @Injectable()
 export class CatalogPromotionsService {
@@ -102,9 +104,9 @@ export class CatalogPromotionsService {
 
   /**
    * R9/R13 (decided Nov 19), "Check a Code": whether `code` applies to one of the firm's services
-   * or packages today, by the shared rule (promotion-eligibility.ts). Staff only; it orders,
-   * charges and counts nothing, so it writes no audit entry. 404 for an item that is not the
-   * firm's; an unknown code is an answer (UNKNOWN_CODE), never a 404.
+   * or packages today, by the shared rule (promotion-eligibility.ts). Staff only; it does not add
+   * a redemption or audit entry, but it reads real redemption counts to report an exhausted limit.
+   * 404 for an item that is not the firm's; an unknown code is an answer (UNKNOWN_CODE), never a 404.
    */
   async checkCode(businessId: string, body: CheckBody): Promise<PromotionCodeCheck> {
     const db = this.tenantPrisma.db;
@@ -124,7 +126,7 @@ export class CatalogPromotionsService {
           }));
     const p = await db.promotion.findFirst({
       where: { businessId, promoCode: body.code },
-      include: { targets: true },
+      include: { targets: true, _count: { select: { redemptions: true } } },
     });
     if (!p) {
       return {
@@ -141,17 +143,22 @@ export class CatalogPromotionsService {
       include: { targets: true },
     });
     const verdict = promotionEligibility(rulesOf(p), item, new Date(), automatic.map(rulesOf));
+    const result =
+      verdict.result === 'APPLIES' && p.usageLimit !== null && p._count.redemptions >= p.usageLimit
+        ? 'USAGE_LIMIT_REACHED'
+        : verdict.result;
     return {
-      result: verdict.result,
+      result,
       promotion: {
         id: p.id,
         name: p.name,
         startsOn: dayOf(p.startsAt),
         endsOn: dayOf(p.endsAt),
         eligibility: p.eligibility,
+        usageLimit: p.usageLimit,
       },
       priceCents: item.priceCents,
-      discountCents: verdict.discountCents,
+      discountCents: result === 'APPLIES' ? verdict.discountCents : null,
       conflict: verdict.conflict,
       scope: verdict.result.startsWith('WRONG_') ? await this.scopeOf(businessId, p.targets) : [],
     };
@@ -249,6 +256,7 @@ export class CatalogPromotionsService {
         eligibility: p.eligibility,
         promoCode: p.promoCode,
         stackable: p.allowStacking,
+        usageLimit: p.usageLimit,
         status: p.status,
       });
       return diff(flat(cur), flat(after));
@@ -388,5 +396,6 @@ function columns(b: SaveBody) {
     eligibility: b.eligibility,
     promoCode: b.promoCode ?? null,
     allowStacking: b.stackable,
+    ...(b.usageLimit === undefined ? {} : { usageLimit: b.usageLimit }),
   };
 }

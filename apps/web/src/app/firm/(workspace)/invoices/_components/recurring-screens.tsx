@@ -455,6 +455,18 @@ export function RecurringDetailScreen({ id }: { id: string }) {
             </li>
           ))}
         </ul>
+        {d.discountCents > 0 ? (
+          <div className="mt-3 flex flex-wrap justify-between gap-3 border-t border-divider pt-2 text-sm">
+            <span>Discount</span>
+            <span>-{money(d.discountCents)}</span>
+          </div>
+        ) : null}
+        {d.discountCents > 0 && d.discountReason ? (
+          <p className="mt-2 rounded-lg bg-canvas p-3 text-sm" data-testid="discount-reason">
+            <span className="block text-xs text-muted">Discount reason</span>
+            {d.discountReason}
+          </p>
+        ) : null}
       </section>
       <section className={card} aria-label="Invoices made" data-testid="recurring-invoices-made">
         <h2 className="mb-3 font-display text-lg font-bold text-heading">Invoices made</h2>

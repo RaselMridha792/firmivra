@@ -180,6 +180,7 @@ const recurringSelect = {
   status: true,
   autoSend: true,
   autopay: true,
+  discountReason: true,
 } satisfies Prisma.RecurringInvoiceSelect;
 type RecurringRow = Prisma.RecurringInvoiceGetPayload<{ select: typeof recurringSelect }>;
 
@@ -192,6 +193,7 @@ export const invoiceSelect = {
   currency: true,
   subtotalCents: true,
   discountCents: true,
+  discountReason: true,
   totalCents: true,
   scheduledFor: true,
   dueOn: true,
@@ -420,6 +422,7 @@ export const amountDetail = (row: InvoiceRow) => ({
   lines: row.lines.map(lineOf),
   subtotalCents: row.subtotalCents,
   discountCents: row.discountCents,
+  discountReason: row.discountReason,
   tax:
     row.taxRateId === null
       ? null
