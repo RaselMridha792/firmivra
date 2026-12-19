@@ -49,10 +49,13 @@ export interface Scope {
   onDate?: string;
   /** The firm's time zone: a moment's day (a client added, an appointment) is the firm's day. */
   timezone?: string;
+  /** Audit-backed scans may stop paging after a page of matching occurrences was handled. */
+  stopAuditPageIfHandled?: (candidates: Candidate[]) => Promise<boolean>;
 }
 
 const UNIT_MS = { MINUTE: 60_000, HOUR: 3_600_000, DAY: 86_400_000 } as const;
 const DAY = 86_400_000;
+const PAGE_SIZE = 500;
 const LIMIT = 2_000;
 
 /** Has the timing's moment come for a record whose reference date is `at`? */
@@ -165,39 +168,52 @@ const LOADERS: Record<string, Loader> = {
     // A run's record looked up as it is now (a re-run, a branch's condition) has no day: today.
     const day = s.onDate ?? (s.recordId ? s.today : undefined);
     if (!day || s.today < day || day < (dayIn(s, s.since) ?? day)) return [];
-    const rows = await tx.client.findMany({
-      where: {
-        businessId: s.businessId,
-        archivedAt: null,
-        ...(s.recordId ? { id: s.recordId } : {}),
-      },
-      select: {
-        id: true,
-        accountType: true,
-        displayName: true,
-        status: true,
-        assignedUserId: true,
-        updatedAt: true,
-        tags: { select: { tagId: true } },
-      },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: s.limit ?? LIMIT,
-    });
-    return rows.map((c) => ({
-      recordKind: 'client',
-      recordId: c.id,
-      clientId: c.id,
-      label: c.displayName,
-      at: todayDate(day),
-      occurrence: `date:${day}`,
-      changedAt: c.updatedAt,
-      fields: {
-        clientType: c.accountType,
-        status: c.status,
-        tags: c.tags.map((t) => t.tagId),
-        assignedUserId: c.assignedUserId,
-      },
-    }));
+    const out: Candidate[] = [];
+    const maxRows = s.limit ?? Number.MAX_SAFE_INTEGER;
+    let cursorId: string | undefined;
+    while (out.length < maxRows) {
+      const take = Math.min(PAGE_SIZE, maxRows - out.length);
+      const rows = await tx.client.findMany({
+        where: {
+          businessId: s.businessId,
+          archivedAt: null,
+          ...(s.recordId ? { id: s.recordId } : {}),
+        },
+        select: {
+          id: true,
+          accountType: true,
+          displayName: true,
+          status: true,
+          assignedUserId: true,
+          updatedAt: true,
+          tags: { select: { tagId: true } },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+        take,
+      });
+      if (rows.length === 0) break;
+      out.push(
+        ...rows.map((c) => ({
+          recordKind: 'client',
+          recordId: c.id,
+          clientId: c.id,
+          label: c.displayName,
+          at: todayDate(day),
+          occurrence: `date:${day}`,
+          changedAt: c.updatedAt,
+          fields: {
+            clientType: c.accountType,
+            status: c.status,
+            tags: c.tags.map((t) => t.tagId),
+            assignedUserId: c.assignedUserId,
+          },
+        })),
+      );
+      cursorId = rows.at(-1)!.id;
+      if (rows.length < take) break;
+    }
+    return out;
   },
   'client.created': async (tx, s) => {
     const rows = await tx.client.findMany({
@@ -695,19 +711,35 @@ export async function loadCandidates(
 async function withClientContext(tx: TxClient, s: Scope, rows: Candidate[]): Promise<Candidate[]> {
   const ids = [...new Set(rows.flatMap((c) => (c.clientId ? [c.clientId] : [])))];
   if (ids.length === 0) return rows;
-  const clients = await tx.client.findMany({
-    where: { businessId: s.businessId, id: { in: ids } },
-    select: {
-      id: true,
-      status: true,
-      assignedUserId: true,
-      createdAt: true,
-      lastActivityAt: true,
-      tags: { select: { tagId: true } },
-      profile: { select: { state: true } },
-    },
-  });
-  const byId = new Map(clients.map((c) => [c.id, c]));
+  const byId = new Map<
+    string,
+    {
+      id: string;
+      status: string;
+      assignedUserId: string | null;
+      createdAt: Date;
+      lastActivityAt: Date | null;
+      tags: { tagId: string }[];
+      profile: { state: string | null } | null;
+    }
+  >();
+  // Audit and date-based triggers can return every row across many pages. Keep each context lookup
+  // bounded so a busy firm's candidate list stays below PostgreSQL's bind parameter limit.
+  for (let i = 0; i < ids.length; i += PAGE_SIZE) {
+    const clients = await tx.client.findMany({
+      where: { businessId: s.businessId, id: { in: ids.slice(i, i + PAGE_SIZE) } },
+      select: {
+        id: true,
+        status: true,
+        assignedUserId: true,
+        createdAt: true,
+        lastActivityAt: true,
+        tags: { select: { tagId: true } },
+        profile: { select: { state: true } },
+      },
+    });
+    for (const client of clients) byId.set(client.id, client);
+  }
   return rows.map((r) => {
     const c = r.clientId ? byId.get(r.clientId) : undefined;
     if (!c) return r;
