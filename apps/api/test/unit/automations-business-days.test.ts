@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   type BusinessCalendar,
   STANDARD_HOURS,
+  businessDateShifted,
   businessDaysLater,
+  businessDaysShifted,
   hoursOf,
   isBusinessDay,
 } from '../../src/automations/business-days.js';
@@ -72,6 +74,25 @@ describe('business days (Automations Review 3 R20)', () => {
   it('keeps the local time across a daylight saving change', () => {
     // Friday Oct 30, 2026 10:00 EDT, one business day: Monday Nov 2 10:00 EST.
     expect(later('2026-10-30T14:00:00Z', 1)).toBe('2026-11-02T15:00:00.000Z');
+  });
+
+  it('shifts before and after by business days, including date-only anchors', () => {
+    expect(businessDaysShifted(at('2026-12-16T15:00:00Z'), -1, cal()).toISOString()).toBe(
+      '2026-12-15T15:00:00.000Z',
+    );
+    // At opening, the current business day counts: one day before Monday 9:00 is Friday 9:00.
+    expect(businessDaysShifted(at('2026-12-14T14:00:00Z'), -1, cal()).toISOString()).toBe(
+      '2026-12-11T14:00:00.000Z',
+    );
+    expect(businessDateShifted(at('2027-01-06T00:00:00Z'), -2, cal()).toISOString()).toBe(
+      '2027-01-04T14:00:00.000Z',
+    );
+    const holiday = cal({
+      closed: [{ startsAt: at('2027-01-04T05:00:00Z'), endsAt: at('2027-01-05T05:00:00Z') }],
+    });
+    expect(businessDateShifted(at('2027-01-06T00:00:00Z'), -2, holiday).toISOString()).toBe(
+      '2027-01-01T14:00:00.000Z',
+    );
   });
 });
 

@@ -264,6 +264,17 @@ test('R03: "On a date you choose" asks for its day, and the rule keeps it', asyn
   await expect(day).toHaveValue('2026-12-31');
 });
 
+test('R20: a trigger offset can use the firm calendar business days', async ({ page }) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Trigger Event *').selectOption({ label: 'Deadline Approaching' });
+  await page.getByLabel('When *').selectOption('BEFORE');
+  await page.getByLabel('Before *').fill('2');
+  await page.getByLabel('Unit').selectOption('BUSINESS_DAY');
+  await expect(page.getByTestId('trigger-sentence')).toHaveText(
+    'Runs 2 business days before the due date. The firm calendar skips weekends and firm holidays and uses office hours.',
+  );
+});
+
 test('R03: a custom event is confirmed for a client by its name, with no other record', async ({
   page,
 }) => {
