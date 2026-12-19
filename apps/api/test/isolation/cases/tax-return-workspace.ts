@@ -3,6 +3,11 @@ import { randomUUID } from 'node:crypto';
 import type { CaseModule } from '../world.js';
 
 const PLACEHOLDER = randomUUID();
+/**
+ * A sealed value in the shape the database accepts (version 1, a 1-byte wrapped key, 33 bytes)
+ * that no key opens, whatever KMS_MODE the suite runs with: a found number answers 503.
+ */
+const UNREADABLE = () => new Uint8Array([1, 1, 0, 1, ...Array<number>(29).fill(0)]);
 
 export const records: CaseModule['records'] = {
   /** Client X's 2024 return, filed (R10's way), so it can be amended. */
@@ -18,6 +23,23 @@ export const records: CaseModule['records'] = {
           status: 'FILED',
           filedOn: new Date('2025-04-10T00:00:00Z'),
         },
+      });
+      return row.id;
+    },
+  },
+  /**
+   * Tax Returns F31/F32: client X's business return with its own EIN on file (sealed, unreadable
+   * in tests). The database copies the identity from the profile at creation, so it is set after.
+   */
+  sealedEinTaxReturn: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      const row = await tx.taxReturn.create({
+        data: { businessId, clientId: await get('client'), taxYear: 2023, filingType: 'BUSINESS' },
+      });
+      await tx.taxReturn.update({
+        where: { id: row.id },
+        data: { businessEinEnc: UNREADABLE(), businessEinLast4: '0000' },
       });
       return row.id;
     },
@@ -49,6 +71,12 @@ export const cases: CaseModule['cases'] = {
     },
   },
   'GET /api/v1/business/tax-returns/:id': { params: ret },
+  // Tax Returns F31/F32: one view of a business return's own EIN. Another firm's return is 404;
+  // the firm's own Owner reaches it, and the sealed test value can't be opened, so 503.
+  'POST /api/v1/business/tax-returns/:id/business-ein/reveal': {
+    params: { id: 'sealedEinTaxReturn' },
+    expect: 503,
+  },
   // The fixture's return is an individual one: the firm's own call is 400 (no business identity).
   'PUT /api/v1/business/tax-returns/:id/business-identity': {
     params: ret,

@@ -6,14 +6,14 @@ import { AuditService } from './audit.service.js';
  * Audit Log Review 2, M02b (the lead's DECISIONS.md, "Audit Log" 3): a refused request worth a
  * row in the log, never every 403.
  * - In a firm: a request refused (403) on an export, on roles, permissions or a member's access,
- *   or on settings writes `access.denied` to that firm's log (who, the route, the code), never
- *   the request's body or query.
+ *   on settings, or on a reveal of a full SSN or EIN (Tax Returns F31/F32) writes `access.denied`
+ *   to that firm's log (who, the route, the code), never the request's body or query.
  * - Across firms: asking for a firm the signed-in person is not a member of writes
  *   `access.denied` to the platform's log; the firm's own log never names someone outside it.
  * Each person and route writes at most one row per window, so a script retrying cannot flood the
  * log. A row that cannot be written never changes the answer the request gets.
  */
-export type DeniedCategory = 'export' | 'permissions' | 'settings';
+export type DeniedCategory = 'export' | 'permissions' | 'settings' | 'sensitive_data';
 
 /** One row per person, firm and route in this window. */
 const WINDOW_MS = 10 * 60_000;
@@ -32,6 +32,8 @@ export function deniedCategory(route: string): DeniedCategory | null {
   if (parts.some((p) => p === 'export' || p.endsWith('-export') || p === 'exports'))
     return 'export';
   if (parts.some((p) => p === 'settings' || p.endsWith('-settings'))) return 'settings';
+  // Tax Returns F31/F32: a full SSN or EIN asked for by a role that may not see it.
+  if (parts.at(-1) === 'reveal') return 'sensitive_data';
   if (
     parts.some((p) =>
       [
