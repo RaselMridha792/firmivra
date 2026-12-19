@@ -190,6 +190,18 @@ test('R29: the trigger picker searches every module, grouped, with an example an
   await expect(results).toContainText('No trigger matches');
 });
 
+test('R28: the explanation dialog finds clients beyond its initial list', async ({ page }) => {
+  await page.goto(base);
+  await expect(page.getByTestId('rule-link').first()).toBeVisible();
+  await page.getByTestId('explain-rule').first().click();
+  const dialog = page.getByTestId('explain-dialog');
+  const client = dialog.getByRole('combobox', { name: 'Client *' });
+  await client.fill('Northwind');
+  await expect(dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' })).toBeVisible();
+  await dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' }).click();
+  await expect(dialog.getByTestId('explain-answer')).toBeVisible();
+});
+
 test('R30: a run shows its status and counts first; the logs keep their filters for Back', async ({
   page,
 }) => {
@@ -260,8 +272,14 @@ test('R03: "On a date you choose" asks for its day, and the rule keeps it', asyn
   await expect(
     page.getByText('once for each client that matches the conditions').first(),
   ).toBeVisible();
+  await page.getByLabel('Rule Name *').fill('Chosen date follow-up');
+  await page.getByRole('button', { name: 'Add Action' }).click();
   await day.fill('2026-12-31');
   await expect(day).toHaveValue('2026-12-31');
+  await page.getByTestId('test-only').click();
+  await expect(page.getByTestId('activate-review')).toContainText(
+    'On a date you choose: 2026-12-31',
+  );
 });
 
 test('R03: a custom event is confirmed for a client by its name, with no other record', async ({
@@ -277,4 +295,9 @@ test('R03: a custom event is confirmed for a client by its name, with no other r
   await expect(dialog.getByLabel('Event name *')).toBeVisible();
   await expect(dialog).toContainText('The name rules look for');
   await expect(dialog).toContainText('each one is confirmed once');
+  const client = dialog.getByRole('combobox', { name: 'Client *' });
+  await client.fill('Northwind');
+  await expect(dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' })).toBeVisible();
+  await dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' }).click();
+  await expect(client).toHaveValue('Northwind Bakery LLC (fake)');
 });

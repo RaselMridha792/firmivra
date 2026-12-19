@@ -757,7 +757,7 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
   },
 };
 
-const LIMIT = 2_000;
+const PAGE_SIZE = 500;
 
 /** The occurrences of an audit-sourced event since the rule's version began. */
 export async function loadAuditEvent(
@@ -765,11 +765,20 @@ export async function loadAuditEvent(
   spec: AuditEvent,
   s: Scope,
 ): Promise<Candidate[]> {
-  // Automations Review 3 R01: the newest rows first, then back in the order they happened. Read
-  // oldest-first, a busy firm's first 2,000 changes after the rule was saved filled every scan
-  // and its newer ones were never seen; the ones already acted on are skipped by their key.
-  const rows = (
-    await tx.auditLog.findMany({
+  // Page oldest-first so a burst larger than one database page is still fully scanned in order.
+  // Each page is resolved separately to keep `IN (...)` lookups bounded for large firms.
+  const maxRows = s.limit ?? Number.MAX_SAFE_INTEGER;
+  const pageSize = Math.min(PAGE_SIZE, maxRows);
+  let cursor: string | undefined;
+  let scanned = 0;
+  const out: Candidate[] = [];
+  const seen = new Set<string>();
+  const parent = spec.parent;
+  const entity = parent?.entity ?? spec.entity;
+  const resolve = RESOLVERS[entity as keyof typeof RESOLVERS];
+  while (scanned < maxRows) {
+    const take = Math.min(pageSize, maxRows - scanned);
+    const rows = await tx.auditLog.findMany({
       where: {
         businessId: s.businessId,
         action: { in: [...spec.actions] },
@@ -778,47 +787,51 @@ export async function loadAuditEvent(
         createdAt: { gte: s.since, lte: s.now },
       },
       select: { id: true, entityId: true, metadata: true, createdAt: true },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: s.limit ?? LIMIT,
-    })
-  ).reverse();
-  const hits = rows.filter((r) => !spec.when || spec.when(metaOf(r.metadata)));
-  if (hits.length === 0) return [];
-  if (spec.via === 'meta') return byMetaClient(tx, spec, s, hits);
-  // R17: the record is the row's parent (a request, for its item's row), when the event says so.
-  const parent = spec.parent;
-  const idOf = (r: (typeof hits)[number]) =>
-    parent ? parent.idOf(metaOf(r.metadata)) : r.entityId!;
-  const entity = parent?.entity ?? spec.entity;
-  const resolve = RESOLVERS[entity as keyof typeof RESOLVERS];
-  if (!resolve) return [];
-  const ids = [...new Set(hits.flatMap((r) => idOf(r) ?? []))].filter(
-    (id) => !parent || !s.recordId || id === s.recordId,
-  );
-  const records = await resolve(tx, s.businessId, ids);
-  const seen = new Set<string>();
-  return hits.flatMap((r) => {
-    const id = idOf(r);
-    const record = id ? records.get(id) : undefined;
-    if (!id || !record) return [];
-    // `once`: the record's first row only; its key is the record, so a later row never reruns it.
-    if (parent?.once) {
-      if (seen.has(id)) return [];
-      seen.add(id);
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      take,
+    });
+    if (rows.length === 0) break;
+    scanned += rows.length;
+    cursor = rows.at(-1)!.id;
+    const hits = rows.filter((r) => !spec.when || spec.when(metaOf(r.metadata)));
+    if (hits.length > 0 && spec.via === 'meta') {
+      out.push(...(await byMetaClient(tx, spec, s, hits)));
+    } else if (hits.length > 0 && resolve) {
+      // R17: the record is a row's parent (an item for its request), when the event says so.
+      const idOf = (r: (typeof hits)[number]) =>
+        parent ? parent.idOf(metaOf(r.metadata)) : r.entityId!;
+      const ids = [...new Set(hits.flatMap((r) => idOf(r) ?? []))].filter(
+        (id) => !parent || !s.recordId || id === s.recordId,
+      );
+      const records = await resolve(tx, s.businessId, ids);
+      out.push(
+        ...hits.flatMap((r) => {
+          const id = idOf(r);
+          const record = id ? records.get(id) : undefined;
+          if (!id || !record) return [];
+          // `once`: oldest row wins across pages; later rows never create another occurrence.
+          if (parent?.once) {
+            if (seen.has(id)) return [];
+            seen.add(id);
+          }
+          return [
+            {
+              recordKind: entity === 'document_request_packet' ? 'document_request' : entity,
+              recordId: id,
+              clientId: record.clientId,
+              label: record.label,
+              at: r.createdAt,
+              occurrence: parent?.once ? id : r.id,
+              fields: { ...record.fields, ...(spec.fieldsOf?.(metaOf(r.metadata)) ?? {}) },
+            },
+          ];
+        }),
+      );
     }
-    return [
-      {
-        recordKind: entity === 'document_request_packet' ? 'document_request' : entity,
-        recordId: id,
-        clientId: record.clientId,
-        label: record.label,
-        at: r.createdAt,
-        // One run per audit row: the same change is never acted on twice.
-        occurrence: parent?.once ? id : r.id,
-        fields: { ...record.fields, ...(spec.fieldsOf?.(metaOf(r.metadata)) ?? {}) },
-      },
-    ];
-  });
+    if (rows.length < take) break;
+  }
+  return out;
 }
 
 /** A record of one client's service: its client is the id the module wrote on the row. */

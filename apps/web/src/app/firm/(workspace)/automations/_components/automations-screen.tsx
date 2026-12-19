@@ -652,7 +652,7 @@ export function AutomationsScreen({
                 </div>
               </div>
             </header>
-            <div className="relative" data-testid="rules-table">
+            <div className="relative" data-testid="rules-table" aria-busy={rules.isFetching}>
               <Table
                 rows={rules.data?.items ?? []}
                 columns={columns}

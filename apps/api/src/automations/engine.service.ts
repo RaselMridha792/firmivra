@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import { wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
+import { canonicalJson } from '../esign/core/evidence.js';
 import { type BusinessCalendar, businessDaysLater, hoursOf } from './business-days.js';
 import { AuditService } from '../audit/audit.service.js';
 import { recordTemplateUse } from '../templates/template-use.js';
@@ -68,6 +69,9 @@ const FIELD_ACTIONS = {
   ASSIGN_CLIENT: 'assigned staff',
   UPDATE_CLIENT_PRIORITY: 'priority',
 } as const;
+/** Config equality for conflict checks must ignore object key insertion order. */
+export const sameActionConfig = (left: unknown, right: unknown): boolean =>
+  canonicalJson(left) === canonicalJson(right);
 const RANK: Record<string, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
 /** Higher priority first, then the older rule, then by id: the same order from every rule's scan. */
 const byPrecedence = (
@@ -341,13 +345,34 @@ export class AutomationEngine {
           );
           continue;
         }
-        const clash = rivals.filter((r) =>
+        const applicableActions = view.actions.filter((action) =>
           matches(
             c.fields,
-            r.matchMode,
-            r.conditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
+            'ALL',
+            (action.onlyIf ?? []).map((condition) => ({
+              ...condition,
+              value: condition.value ?? undefined,
+            })),
             ctx.today,
           ),
+        );
+        const clash = rivals.filter(
+          (r) =>
+            matches(
+              c.fields,
+              r.matchMode,
+              r.conditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
+              ctx.today,
+            ) &&
+            matches(
+              c.fields,
+              'ALL',
+              r.actionConditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
+              ctx.today,
+            ) &&
+            applicableActions.some(
+              (action) => action.type === r.type && !sameActionConfig(action.config, r.config),
+            ),
         );
         if (clash.length > 0) {
           const self = {
@@ -443,23 +468,27 @@ export class AutomationEngine {
       )
         return [];
       const view = viewOf(ov);
-      const hit = view.actions.find((a) =>
-        mine.some(
-          (m) => m.type === a.type && JSON.stringify(m.config) !== JSON.stringify(a.config),
-        ),
-      );
-      if (!hit) return [];
-      return [
-        {
-          id: o.id,
-          name: o.name,
-          priority: o.priority,
-          createdAt: o.createdAt,
-          field: FIELD_ACTIONS[hit.type as keyof typeof FIELD_ACTIONS],
-          matchMode: ov.matchMode,
-          conditions: view.conditions,
-        },
-      ];
+      return view.actions.flatMap((action) => {
+        if (
+          !(action.type in FIELD_ACTIONS) ||
+          !mine.some((m) => m.type === action.type && !sameActionConfig(m.config, action.config))
+        )
+          return [];
+        return [
+          {
+            id: o.id,
+            name: o.name,
+            priority: o.priority,
+            createdAt: o.createdAt,
+            type: action.type,
+            config: action.config,
+            actionConditions: action.onlyIf ?? [],
+            field: FIELD_ACTIONS[action.type as keyof typeof FIELD_ACTIONS],
+            matchMode: ov.matchMode,
+            conditions: view.conditions,
+          },
+        ];
+      });
     });
   }
 
@@ -780,6 +809,7 @@ export class AutomationEngine {
       const closed = await tx.blockedTime.findMany({
         where: { businessId, userId: null, endsAt: { gte: new Date() } },
         select: { startsAt: true, endsAt: true },
+        orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
         take: 500,
       });
       return { timezone: ctx.timezone, hours: hoursOf(hours), closed };

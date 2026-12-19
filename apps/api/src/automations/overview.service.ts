@@ -65,9 +65,8 @@ export class AutomationsOverviewService {
    * its active members, read in the firm's scope. Never another firm's.
    */
   async catalog(businessId: string): Promise<AutomationCatalog> {
-    const { tags, members, types, taskTemplates, services, resources } = await this.read.inFirm(
-      businessId,
-      async (tx) => ({
+    const { tags, members, types, taskTemplates, services, resources, connectedProviders } =
+      await this.read.inFirm(businessId, async (tx) => ({
         tags: await tx.tag.findMany({
           where: { businessId, archivedAt: null },
           select: { id: true, name: true },
@@ -102,8 +101,11 @@ export class AutomationsOverviewService {
           select: { id: true, title: true },
           orderBy: { title: 'asc' },
         }),
-      }),
-    );
+        connectedProviders: await tx.integrationConnection.findMany({
+          where: { businessId, status: { in: ['CONNECTED', 'SYNCING'] } },
+          select: { provider: true },
+        }),
+      }));
     // A setting naming one of the firm's records offers the firm's own (another firm's never).
     const settingChoices: Record<string, { value: string; label: string }[]> = {
       TASK_TEMPLATE: taskTemplates.map((t) => ({ value: t.id, label: t.name })),
@@ -138,6 +140,7 @@ export class AutomationsOverviewService {
         ),
       })),
       variables: VARIABLES,
+      connectedProviders: [...new Set(connectedProviders.map((c) => c.provider))].sort(),
     };
   }
 

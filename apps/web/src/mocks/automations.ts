@@ -600,6 +600,7 @@ const buildCatalog = (): AutomationCatalog => ({
   })),
   actions: ACTIONS.map((a) => ({ ...a, needsClient: a.type !== 'NOTIFY_STAFF' })),
   variables: VARIABLES,
+  connectedProviders: [],
 });
 let catalogCache: AutomationCatalog | undefined;
 const catalog = () => (catalogCache ??= buildCatalog());
@@ -641,13 +642,15 @@ const viewOf = (d: Def): AutomationDefinitionView => ({
 });
 const unit = (n: number, u: string) => `${n} ${u.toLowerCase()}${n === 1 ? '' : 's'}`;
 const triggerText = (t: AutomationDefinitionView['trigger']) =>
-  t.timing === 'BEFORE' && t.offsetValue !== null
-    ? `${unit(t.offsetValue, t.offsetUnit ?? 'DAY')} before ${phraseOf(t.event)}`
-    : t.timing === 'AFTER' && t.offsetValue !== null
-      ? `${unit(t.offsetValue, t.offsetUnit ?? 'DAY')} after ${phraseOf(t.event)}`
-      : t.timing === 'SCHEDULED'
-        ? labelOf(t.event)
-        : labelOf(t.event);
+  t.event === 'client.on_date' && t.onDate
+    ? `${labelOf(t.event)}: ${t.onDate}`
+    : t.timing === 'BEFORE' && t.offsetValue !== null
+      ? `${unit(t.offsetValue, t.offsetUnit ?? 'DAY')} before ${phraseOf(t.event)}`
+      : t.timing === 'AFTER' && t.offsetValue !== null
+        ? `${unit(t.offsetValue, t.offsetUnit ?? 'DAY')} after ${phraseOf(t.event)}`
+        : t.timing === 'SCHEDULED'
+          ? labelOf(t.event)
+          : labelOf(t.event);
 const actionLabel = (type: string) =>
   ACTIONS.find((a) => a.type === type)?.label.replace(' (optional)', '') ?? type;
 const actionsText = (v: AutomationDefinitionView) =>

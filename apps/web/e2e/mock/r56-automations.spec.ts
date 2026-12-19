@@ -47,17 +47,17 @@ test('Filters, categories and the on or off switch', async ({ page }) => {
 });
 
 test('Row menu: test, duplicate, archive', async ({ page }) => {
-  // Back from the Dec 16 quarantine: the list redraws while it settles, so a menu opened on the
-  // row as it was can close before its item is clicked. Open it and pick the item again until the
-  // item is clicked on the row as it stands.
-  const pick = async (rule: string, item: string) =>
-    expect(async () => {
-      await page.getByRole('button', { name: `Actions for ${rule}` }).click();
-      await page.getByRole('menuitem', { name: item }).click({ timeout: 3_000 });
-    }).toPass({ timeout: 30_000 });
+  const table = page.getByTestId('rules-table');
+  const pick = async (rule: string, item: string) => {
+    await expect(table).toHaveAttribute('aria-busy', 'false');
+    await page.getByRole('button', { name: `Actions for ${rule}` }).click();
+    await expect(page.getByRole('menuitem', { name: item })).toBeVisible();
+    await page.getByRole('menuitem', { name: item }).click();
+  };
   await page.goto(base);
   // By name, so the rule is on the first page however the list is ordered.
   await page.getByRole('searchbox', { name: 'Search rules' }).fill('extension reminder');
+  await expect(table).toHaveAttribute('aria-busy', 'false');
   await expect(
     page.getByRole('button', { name: 'Actions for Send Extension Reminder' }),
   ).toBeVisible({ timeout: 60_000 });
@@ -67,6 +67,7 @@ test('Row menu: test, duplicate, archive', async ({ page }) => {
   await pick('Send Extension Reminder', 'Archive');
   await expect(page.getByText('Send Extension Reminder archived.')).toBeVisible();
   await page.getByRole('searchbox', { name: 'Search rules' }).fill('mark overdue');
+  await expect(table).toHaveAttribute('aria-busy', 'false');
   await pick('Mark Overdue & Notify', 'Duplicate');
   await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   await expect(page.getByLabel('Rule Name *')).toHaveValue('Mark Overdue & Notify (Copy)');
