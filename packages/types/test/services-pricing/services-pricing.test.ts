@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CreateCatalogServiceRequest,
   CreateServicePackageRequest,
+  CatalogServiceRow,
   createRequest,
   createServicesPricingClient,
   PackagePricing,
@@ -31,6 +32,10 @@ const service = {
 const ok = (body: object) => CreateCatalogServiceRequest.safeParse({ ...service, ...body }).success;
 
 describe('api.servicesPricing', () => {
+  it('treats a missing entity id from an older API as the firm default', () => {
+    expect(CatalogServiceRow.shape.entityId.parse(undefined)).toBeNull();
+  });
+
   it('lists a tab with sorting', async () => {
     const { fn, calls } = fakeFetch(200, { items: [], total: 0, page: 1, pageSize: 8 });
     const client = createServicesPricingClient(createRequest({ baseUrl: '/api/v1', fetch: fn }));

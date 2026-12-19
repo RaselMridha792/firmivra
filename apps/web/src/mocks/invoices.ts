@@ -60,6 +60,7 @@ import {
 import { mockBillingStops } from './service-billing-link';
 import { mockOffset } from './tasks';
 import { teamFixtures } from './team';
+import { settingsFixture } from './settings';
 
 /**
  * Mock data for `api.invoices` (firm) and `api.myInvoices(slug)` (portal), R7. Synthetic data
@@ -613,6 +614,20 @@ const serviceOf = (r: Row) => {
 };
 const titleOf = (r: Row) => serviceOf(r)?.title ?? r.lines[0]?.description ?? '';
 
+function invoiceIssuer() {
+  const settings = settingsFixture();
+  return {
+    legalName: settings.business.legalName ?? settings.name,
+    addressLine1: settings.addressLine1,
+    addressLine2: settings.addressLine2,
+    city: settings.city,
+    state: settings.state,
+    postalCode: settings.postalCode,
+    country: settings.country,
+    logoUrl: settings.logoUrl,
+  };
+}
+
 function toListItem(r: Row, day: string): InvoiceListItem {
   const c = clientFixtures().find((x) => x.id === r.clientId);
   const f = figures(r);
@@ -660,6 +675,7 @@ function toInvoice(r: Row, day: string): Invoice {
   return copy({
     ...toListItem(r, day),
     ...f,
+    issuer: invoiceIssuer(),
     payments: r.payments.map(firmPayment),
     offlinePayments: r.offline,
     cancelReason: r.cancelReason,
@@ -723,6 +739,7 @@ function toMyDetail(r: Row, day: string, paymentsEnabled: boolean): MyInvoiceDet
   return copy({
     ...toMine(r, day, paymentsEnabled),
     ...f,
+    issuer: invoiceIssuer(),
     // The client's: never the firm's internal note.
     paymentTerms: r.paymentTerms ?? null,
     notesToClient: r.notesToClient ?? null,
@@ -1696,7 +1713,16 @@ export function createMyInvoicesMock(
     get: async (id) => {
       await mockDelay();
       const day = today();
-      return toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      const detail = toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      // R03 entity rollout: let portal specs model an older server response with no issuer field.
+      try {
+        if (sessionStorage.getItem('firmivra-mock:legacy-invoice-issuer') === 'active') {
+          return { ...detail, issuer: null };
+        }
+      } catch {
+        // No storage: return the current response.
+      }
+      return detail;
     },
     // R10: as the API, a link to the invoice's PDF; one not shown to this client is 404.
     pdf: async (id) => {

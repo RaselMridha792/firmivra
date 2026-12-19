@@ -83,6 +83,8 @@ export type CatalogServicesQuery = z.input<typeof CatalogServicesQuery>;
 /** One row (Service Name with icon and short description, Category, Pricing, Status, Last Updated). */
 export const CatalogServiceRow = z.object({
   id: z.uuid(),
+  /** Null uses the firm's default invoice identity. */
+  entityId: z.uuid().nullable().default(null),
   name: z.string(),
   shortDescription: z.string().nullable(),
   icon: z.string().nullable(),
@@ -195,6 +197,8 @@ const AddOnInput = z.strictObject({
 
 const serviceFields = {
   name: text(120),
+  /** The legal invoice identity for this service; null keeps the firm's identity. */
+  entityId: z.uuid().nullable().optional(),
   /** Needed to activate; a draft may leave it empty (Octavia's review S2). */
   categoryId: clearable(z.uuid()),
   /** Needed to activate; a draft may leave it empty (S2). */

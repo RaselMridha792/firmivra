@@ -3,14 +3,15 @@
 import { type MyInvoiceDetail, paymentTermLabel } from '@firmivra/types';
 import { Button, Card } from '@firmivra/ui';
 import { ArrowLeft, CircleCheck, Download, Printer, ReceiptText } from 'lucide-react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { openLinkInNewTab } from '../../../../../../../lib/open-link';
-import { FirmLogo } from '../../../_components/firm-logo';
 import { useApiQuery } from '../../../../../../../lib/query';
+import { FirmLogo } from '../../../_components/firm-logo';
 import { usePortal } from '../../../../layout';
 import {
   InvoiceStatus,
@@ -70,6 +71,16 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
   const m = (cents: number) => money(cents, i.currency);
   const receipts = receiptsOf(i);
   const paid = alreadyPaid(i);
+  const issuerAddress = i.issuer
+    ? [
+        i.issuer.addressLine1,
+        i.issuer.addressLine2,
+        [i.issuer.city, i.issuer.state, i.issuer.postalCode].filter(Boolean).join(', '),
+        i.issuer.country,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
   const totals: [string, number][] = [
     ['Subtotal', i.subtotalCents],
     ...(i.discountCents > 0 ? [['Discount', -i.discountCents] as [string, number]] : []),
@@ -83,11 +94,28 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
     <Card className="grid min-w-0 gap-6">
       <header className="flex flex-wrap items-start gap-4">
         <div className="flex-1">
-          {/* Client Portal Review 3 R10: the firm's logo heads its invoice. */}
-          <div className="mb-2 text-lg font-bold text-firm-text" data-testid="invoice-firm-logo">
-            <FirmLogo className="h-14 w-auto max-w-full object-contain" />
+          <div className="mb-2" data-testid="invoice-firm-logo">
+            {i.issuer?.logoUrl ? (
+              <Image
+                unoptimized
+                src={i.issuer.logoUrl}
+                alt={`${i.issuer.legalName} logo`}
+                width={224}
+                height={56}
+                className="h-auto max-h-14 max-w-full object-contain object-left"
+              />
+            ) : i.issuer ? null : (
+              <FirmLogo className="h-auto max-h-14 w-auto max-w-full object-contain object-left" />
+            )}
           </div>
-          <p className="text-sm text-muted">{business.name}</p>
+          <p className="text-sm font-medium text-heading" data-testid="invoice-issuer-name">
+            {i.issuer?.legalName ?? business.name}
+          </p>
+          {issuerAddress ? (
+            <p className="text-sm text-muted" data-testid="invoice-issuer-address">
+              {issuerAddress}
+            </p>
+          ) : null}
           <h1 className="font-display text-3xl font-bold text-heading">Invoice {i.number}</h1>
           <p className="text-text">{i.title}</p>
         </div>

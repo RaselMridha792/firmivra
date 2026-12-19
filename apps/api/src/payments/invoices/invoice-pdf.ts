@@ -128,6 +128,19 @@ async function embedLogo(doc: PDFDocument, logo: PdfLogo | null | undefined) {
   return { image, width: image.width * scale, height: image.height * scale };
 }
 
+export function pdfIssuerAddressLines(issuer: Invoice['issuer']): string[] {
+  if (!issuer) return [];
+  const cityLine = [issuer.city, issuer.state, issuer.postalCode]
+    .filter((part) => Boolean(part?.trim()))
+    .join(', ');
+  const addressLine1 = issuer.addressLine1;
+  const addressLine2 = issuer.addressLine2;
+  const hasAddress = [addressLine1, addressLine2, cityLine].some((line) => Boolean(line?.trim()));
+  return [addressLine1, addressLine2, cityLine || null, hasAddress ? issuer.country : null].filter(
+    (line): line is string => Boolean(line?.trim()),
+  );
+}
+
 /**
  * Client Portal Review 3 R10: the firm's logo heads the PDF, as on the client's invoice page, with
  * the firm's name under it; with no logo (or one the PDF can't draw) the name stands alone.
@@ -137,9 +150,11 @@ export async function renderInvoicePdf(
   firmName: string,
   logo?: PdfLogo | null,
 ): Promise<Uint8Array> {
+  const issuer = invoice.issuer;
+  const issuerName = issuer?.legalName || firmName;
   const doc = await PDFDocument.create();
   doc.setTitle(winAnsi(`Invoice ${invoice.number}`));
-  doc.setAuthor(winAnsi(firmName));
+  doc.setAuthor(winAnsi(issuerName));
   doc.setProducer('Firmivra');
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -164,7 +179,7 @@ export async function renderInvoicePdf(
       height: drawn.height,
     });
     nameLine = top - drawn.height - 12;
-    page.drawText(fit(firmName, regular, 10, 300), {
+    page.drawText(fit(issuerName, regular, 10, 300), {
       x: PAGE.margin,
       y: nameLine,
       size: 10,
@@ -172,13 +187,29 @@ export async function renderInvoicePdf(
       color: GREY,
     });
   } else {
-    write(fit(firmName, bold, 16, 300), PAGE.margin, 16, bold, NAVY);
+    write(fit(issuerName, bold, 16, 300), PAGE.margin, 16, bold, NAVY);
   }
   writeRight('INVOICE', right, 22, bold, NAVY);
   y -= 26;
   writeRight(winAnsi(invoice.number), right, 11, bold);
   y -= 30;
-  y = Math.min(y, nameLine - 24);
+  const addressLines = pdfIssuerAddressLines(issuer);
+  if (addressLines.length > 0) {
+    let addressY = nameLine - 14;
+    for (const line of addressLines) {
+      page.drawText(fit(winAnsi(line), regular, 8, 300), {
+        x: PAGE.margin,
+        y: addressY,
+        size: 8,
+        font: regular,
+        color: GREY,
+      });
+      addressY -= 11;
+    }
+    y = Math.min(y, addressY - 6);
+  } else {
+    y = Math.min(y, nameLine - 24);
+  }
 
   write('Billed to', PAGE.margin, 9, regular, GREY);
   const facts: [string, string][] = [

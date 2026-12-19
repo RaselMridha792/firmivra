@@ -8,14 +8,24 @@ import { codeOf, expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-set
 
 let t: Awaited<ReturnType<typeof startInvoiceApp>>;
 const svc = { bookkeeping: '', payroll: '', inactive: '', other: '' };
+const legalEntity = {
+  legalName: 'Northstar Books LLC',
+  addressLine1: '42 Market Street',
+  city: 'Springfield',
+  state: 'GA',
+  postalCode: '30000',
+  country: 'US',
+};
 beforeAll(async () => {
   t = await startInvoiceApp('r1ics');
   await t.inScope(t.ids.firmA, async (tx) => {
     const A = { businessId: t.ids.firmA };
+    const entity = await tx.businessEntity.create({ data: { ...A, ...legalEntity } });
     svc.bookkeeping = (
       await tx.service.create({
         data: {
           ...A,
+          entityId: entity.id,
           kind: 'BOOKKEEPING',
           name: `Books ${t.run}`,
           packages: ['Starter', 'Growth'],
@@ -75,6 +85,7 @@ describe('An invoice for a catalog service (I-N01)', () => {
       expectOk(await create(t.ids.one, { serviceId: svc.bookkeeping, servicePackage: 'Growth' }))
         .body,
     );
+    expect(first.issuer).toEqual({ ...legalEntity, addressLine2: null, logoUrl: null });
     const made = await engagementsOf(t.ids.one, svc.bookkeeping);
     expect(made).toEqual([
       {

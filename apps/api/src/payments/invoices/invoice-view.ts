@@ -2,6 +2,7 @@ import { isLiveDocument } from '../../storage/document-records.js';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { Prisma, TxClient } from '@firmivra/db';
 import {
+  type BusinessEntityInvoiceIdentity,
   type FirmInvoicePayment,
   type Invoice,
   type InvoiceRecurrence,
@@ -185,6 +186,7 @@ type RecurringRow = Prisma.RecurringInvoiceGetPayload<{ select: typeof recurring
 
 export const invoiceSelect = {
   id: true,
+  entityId: true,
   clientId: true,
   number: true,
   status: true,
@@ -239,6 +241,20 @@ export const invoiceSelect = {
   updatedAt: true,
   client: { select: { id: true, displayName: true } },
   engagement: { select: { id: true, title: true } },
+  businessEntity: {
+    select: {
+      id: true,
+      legalName: true,
+      addressLine1: true,
+      addressLine2: true,
+      city: true,
+      state: true,
+      postalCode: true,
+      country: true,
+      logoKey: true,
+      logoLightKey: true,
+    },
+  },
   createdBy: { select: { userId: true, user: { select: { name: true } } } },
   lines: {
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
@@ -470,7 +486,11 @@ function methodsOf(row: InvoiceRow): PaymentMethodKey[] {
   return [...out];
 }
 
-export function toInvoice(row: InvoiceRow, today: string, sentAt: string | null = null): Invoice {
+export function toInvoice(
+  row: InvoiceRow,
+  today: string,
+  sentAt: string | null = null,
+): Omit<Invoice, 'issuer'> {
   return {
     ...toListItem(row, today, sentAt),
     ...amountDetail(row),
@@ -549,10 +569,15 @@ export function toMyInvoice(
   };
 }
 
-export function toMyInvoiceDetail(row: InvoiceRow, mine: MyInvoice): MyInvoiceDetail {
+export function toMyInvoiceDetail(
+  row: InvoiceRow,
+  mine: MyInvoice,
+  issuer: BusinessEntityInvoiceIdentity,
+): MyInvoiceDetail {
   return {
     ...mine,
     ...amountDetail(row),
+    issuer,
     // The client's: the terms and the note to them. Never `internalNote`.
     paymentTerms: termOf(row.paymentTerms),
     notesToClient: row.notesToClient,
@@ -605,5 +630,63 @@ export async function invoiceOf(
   today: string,
 ): Promise<Invoice> {
   const sentAt = (await dispatchTimes(tx, businessId, [row.id])).get(row.id) ?? null;
-  return toInvoice(row, today, sentAt);
+  return { ...toInvoice(row, today, sentAt), issuer: await invoiceIssuer(tx, businessId, row) };
+}
+
+/** Resolves the current legal identity for this invoice; payment settings are never entity-scoped. */
+export async function invoiceIssuer(
+  tx: TxClient,
+  businessId: string,
+  row: InvoiceRow,
+): Promise<BusinessEntityInvoiceIdentity> {
+  const [business, settings] = await Promise.all([
+    tx.business.findUniqueOrThrow({
+      where: { id: businessId },
+      select: { name: true, legalName: true, slug: true },
+    }),
+    row.businessEntity
+      ? Promise.resolve(null)
+      : tx.businessSettings.findUnique({
+          where: { businessId },
+          select: {
+            addressLine1: true,
+            addressLine2: true,
+            city: true,
+            state: true,
+            postalCode: true,
+            country: true,
+            logoKey: true,
+            logoLightKey: true,
+          },
+        }),
+  ]);
+  const entity = row.businessEntity;
+  if (entity) {
+    const hasLogo = Boolean(entity.logoLightKey || entity.logoKey);
+    return {
+      legalName: entity.legalName,
+      addressLine1: entity.addressLine1,
+      addressLine2: entity.addressLine2,
+      city: entity.city,
+      state: entity.state,
+      postalCode: entity.postalCode,
+      country: entity.country,
+      logoUrl: hasLogo
+        ? `/api/v1/portal/${business.slug}/entities/${entity.id}/logo?variant=${entity.logoLightKey ? 'light' : 'dark'}`
+        : null,
+    };
+  }
+  return {
+    legalName: business.legalName ?? business.name,
+    addressLine1: settings?.addressLine1 ?? null,
+    addressLine2: settings?.addressLine2 ?? null,
+    city: settings?.city ?? null,
+    state: settings?.state ?? null,
+    postalCode: settings?.postalCode ?? null,
+    country: settings?.country ?? 'US',
+    logoUrl:
+      settings?.logoLightKey || settings?.logoKey
+        ? `/api/v1/portal/${business.slug}/logo?variant=${settings.logoLightKey ? 'light' : 'dark'}`
+        : null,
+  };
 }

@@ -28,6 +28,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { activationGap, CATALOG_ERRORS, recurringPrice } from '../../_components/catalog-shared';
+import { InvoiceEntitySelect } from '../../_components/invoice-entity-select';
 import { ServiceReadiness } from '../../_components/service-readiness';
 import { lineCents, serviceTotalCents } from '../../_components/service-total';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
@@ -36,6 +37,7 @@ import { CatalogHeader, ClientPreview, IconPicker, money, Panel, TextList } from
 type Values = CreateCatalogServiceRequest;
 const defaults: Values = {
   name: '',
+  entityId: null,
   categoryId: '',
   shortDescription: '',
   pricingType: 'FIXED',
@@ -112,6 +114,7 @@ export function ServiceEditor({
       reset({
         ...defaults,
         name: initial.name,
+        entityId: initial.entityId,
         categoryId: initial.category?.id ?? '',
         shortDescription: initial.shortDescription ?? '',
         pricingType: initial.price.type,
@@ -256,6 +259,14 @@ export function ServiceEditor({
                     </p>
                   </div>
                 </div>
+                <InvoiceEntitySelect
+                  value={value.entityId}
+                  initialId={initial?.entityId}
+                  autoDefault={!initial}
+                  onDefault={(entityId) => setValue('entityId', entityId, { shouldValidate: true })}
+                  onChange={(entityId) => put('entityId', entityId)}
+                  error={errors.entityId?.message}
+                />
               </div>
               <div className="space-y-3">
                 <div className="space-y-2">
