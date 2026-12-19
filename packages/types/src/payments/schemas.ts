@@ -918,7 +918,7 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
       taxable: z.boolean(),
     }),
   ),
-  discountCents: Cents,
+  discountCents: Cents.default(0),
   /** Copied to each invoice the schedule creates. */
   discountReason: z.string().nullable().default(null),
   invoices: z.array(
