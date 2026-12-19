@@ -1399,7 +1399,7 @@ function Form({
           {editing || draft ? null : (
             <Button
               variant="outline"
-              disabled={save.isPending}
+              disabled={save.isPending || typeChoice.state === 'loading'}
               onClick={() => submit(true)}
               data-testid="task-save-another"
             >
@@ -1407,7 +1407,7 @@ function Form({
             </Button>
           )}
           <Button
-            disabled={save.isPending || !!loadNote}
+            disabled={save.isPending || !!loadNote || typeChoice.state === 'loading'}
             onClick={() => submit(false)}
             data-testid="task-save"
           >

@@ -198,6 +198,14 @@ const AUDITED_VALUES: Record<string, (t: Audited) => unknown> = {
  * to another record of the same name is still a change.
  */
 const AUDITED_IDS: Record<string, (t: Audited) => unknown> = {
+  assignedUserId: (t) => t.assignedTo?.userId ?? null,
+  additionalAssigneeIds: (t) =>
+    t.additionalAssignees
+      .map((a) => a.userId)
+      .sort()
+      .join(', ') || null,
+  typeId: (t) => t.type?.id ?? null,
+  serviceId: (t) => t.service?.id ?? null,
   engagementId: (t) => t.engagement?.id ?? null,
   taxPlanId: (t) => t.taxPlan?.id ?? null,
   deadlineId: (t) => t.deadline?.id ?? null,

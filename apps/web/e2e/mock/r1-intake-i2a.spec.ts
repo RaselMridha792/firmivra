@@ -30,6 +30,8 @@ test('EXPIRY-01: the form shows its due date and exact expiration; Extend Expira
   await expect(dialog.getByLabel('Expiration', { exact: true })).toHaveValue('AT');
   await expect(dialog).toContainText('Times are in');
   await dialog.getByLabel('Expiration date').fill(day(-1));
+  // Use an early local time so yesterday is always in the past, even near UTC midnight.
+  await dialog.getByLabel('Expiration time').fill('00:01');
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toContainText(LATER);
   await dialog.getByLabel('Expiration date').fill(day(10));
