@@ -255,7 +255,14 @@ export class TemplateReadService {
       where: { businessId, templateId: t.id },
       orderBy: [{ usedAt: 'desc' }, { id: 'desc' }],
       take: 10,
-      select: { version: true, purpose: true, usedByUserId: true, usedAt: true },
+      select: {
+        version: true,
+        purpose: true,
+        usedByUserId: true,
+        usedAt: true,
+        entityType: true,
+        entityId: true,
+      },
     });
     const users = await memberNames(
       tx,
@@ -289,6 +296,7 @@ export class TemplateReadService {
             purpose: purpose.data,
             usedBy: u.usedByUserId ? ownerRef(users, u.usedByUserId) : null,
             usedAt: u.usedAt.toISOString(),
+            usedIn: u.entityType ? { module: u.entityType, id: u.entityId ?? null } : null,
           },
         ];
       }),

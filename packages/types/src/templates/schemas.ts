@@ -204,6 +204,8 @@ export const TemplateUse = z.object({
   purpose: TemplateUsePurpose,
   usedBy: MemberRef.nullable(),
   usedAt: DateTime,
+  /** M01: the module and record the sent copy belongs to, when the caller recorded one. */
+  usedIn: z.object({ module: z.string(), id: z.string().nullable() }).nullable().optional(),
 });
 export type TemplateUse = z.infer<typeof TemplateUse>;
 

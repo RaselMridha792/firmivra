@@ -2230,6 +2230,7 @@ describe('test send, templates and files', () => {
         purpose: 'COMMUNICATION',
         usedBy: { userId: ownerA.id, name: expect.any(String) as string },
         usedAt: expect.any(String) as string,
+        usedIn: null,
       },
     ]);
     expect(used.lastUsedAt).toBe(used.recentUses[0]?.usedAt);

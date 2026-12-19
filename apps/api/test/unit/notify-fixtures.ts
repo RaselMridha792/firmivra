@@ -23,6 +23,8 @@ const appointment = {
 const { link: _portal, ...leadAppointment } = appointment;
 
 export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
+  'template.test-email': { subject: 'Template test', body: '<p>Synthetic test body.</p>' },
+  'template.test-sms': { body: 'Synthetic test body.' },
   'staff.invite': {
     name: 'Sam Staff',
     link: 'https://app.example.test/activate#token=synthetic-token',
