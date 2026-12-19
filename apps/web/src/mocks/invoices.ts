@@ -1713,7 +1713,16 @@ export function createMyInvoicesMock(
     get: async (id) => {
       await mockDelay();
       const day = today();
-      return toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      const detail = toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      // R03 entity rollout: let portal specs model an older server response with no issuer field.
+      try {
+        if (sessionStorage.getItem('firmivra-mock:legacy-invoice-issuer') === 'active') {
+          return { ...detail, issuer: null };
+        }
+      } catch {
+        // No storage: return the current response.
+      }
+      return detail;
     },
     // R10: as the API, a link to the invoice's PDF; one not shown to this client is 404.
     pdf: async (id) => {

@@ -47,6 +47,25 @@ ALTER TABLE invoices ADD CONSTRAINT invoices_business_id_entity_id_fkey
   FOREIGN KEY (business_id, entity_id) REFERENCES business_entities(business_id, id)
   ON DELETE RESTRICT ON UPDATE CASCADE;
 
+-- Once issued, an invoice's legal issuer is part of its immutable identity, including corrections.
+CREATE FUNCTION invoices_entity_issuer_rules() RETURNS trigger
+  LANGUAGE plpgsql
+  AS $$
+BEGIN
+  IF OLD.status NOT IN ('DRAFT', 'SCHEDULED')
+     AND NEW.entity_id IS DISTINCT FROM OLD.entity_id THEN
+    RAISE EXCEPTION 'invoices: an issued invoice keeps its legal issuer'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION invoices_entity_issuer_rules() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION invoices_entity_issuer_rules() TO firmivra_app;
+CREATE TRIGGER invoices_entity_issuer_lock
+  BEFORE UPDATE ON invoices
+  FOR EACH ROW EXECUTE FUNCTION invoices_entity_issuer_rules();
+
 GRANT SELECT, INSERT, UPDATE ON business_entities TO firmivra_app;
 ALTER TABLE business_entities ENABLE ROW LEVEL SECURITY;
 ALTER TABLE business_entities FORCE ROW LEVEL SECURITY;

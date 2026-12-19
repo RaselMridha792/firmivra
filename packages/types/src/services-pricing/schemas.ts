@@ -84,7 +84,7 @@ export type CatalogServicesQuery = z.input<typeof CatalogServicesQuery>;
 export const CatalogServiceRow = z.object({
   id: z.uuid(),
   /** Null uses the firm's default invoice identity. */
-  entityId: z.uuid().nullable(),
+  entityId: z.uuid().nullable().default(null),
   name: z.string(),
   shortDescription: z.string().nullable(),
   icon: z.string().nullable(),

@@ -11,6 +11,7 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
+import { DOCUMENT_STORAGE } from '../../src/storage/document-storage.js';
 import type { z } from 'zod';
 import {
   BusinessEntity,
@@ -45,7 +46,8 @@ const people = {
   ownerB: person('owner-b'),
 };
 type Who = { email: string };
-const ids = { firmA: '', firmB: '' };
+const ids = { firmA: '', firmB: '', slugA: '', slugB: '' };
+const logoObjects = new Map<string, Uint8Array>();
 
 let app: INestApplication;
 const tokens = new Map<string, string>();
@@ -189,6 +191,8 @@ beforeAll(async () => {
     }
     for (const key of ['firmA', 'firmB'] as const) {
       const slug = `r55c-${key.toLowerCase()}-${run}`;
+      if (key === 'firmA') ids.slugA = slug;
+      else ids.slugB = slug;
       ids[key] = (
         await tx.business.create({
           data: { slug, name: slug, status: 'ACTIVE' },
@@ -229,7 +233,10 @@ beforeAll(async () => {
   });
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.forRoot(env)],
-  }).compile();
+  })
+    .overrideProvider(DOCUMENT_STORAGE)
+    .useValue({ read: async (key: string) => logoObjects.get(key) ?? null })
+    .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
   await nest.listen(0, '127.0.0.1');
@@ -1930,5 +1937,69 @@ describe('business legal entities (T67)', () => {
       400,
       'VALIDATION_FAILED',
     );
+  });
+
+  it('allows staff to read entities but forbids every entity write', async () => {
+    const entity = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('staff write guard'),
+        country: 'US',
+      }),
+      201,
+    );
+    exact(BusinessEntity, await entityCall('get', `/${entity.id}`, people.staffA));
+    const writes = [
+      await entityCall('post', '', people.staffA, {
+        legalName: name('staff create denied'),
+        country: 'US',
+      }),
+      await entityCall('patch', `/${entity.id}`, people.staffA, {
+        version: entity.version,
+        legalName: name('staff update denied'),
+      }),
+      await entityCall('post', `/${entity.id}/archive`, people.staffA),
+      await entityCall('post', `/${entity.id}/restore`, people.staffA),
+      await entityCall('post', `/${entity.id}/logo/uploads`, people.staffA, {
+        variant: 'dark',
+        contentType: 'image/png',
+        sizeBytes: 1,
+        sha256: '0'.repeat(64),
+      }),
+      await entityCall('post', `/${entity.id}/logo/uploads/confirm`, people.staffA, {
+        uploadToken: 'not-a-ticket',
+      }),
+      await entityCall('delete', `/${entity.id}/logo`, people.staffA),
+    ];
+    for (const response of writes) expectError(response, 403, 'FORBIDDEN');
+  });
+
+  it('serves an entity logo only through its owning firm slug', async () => {
+    const entity = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('public logo'),
+        country: 'US',
+      }),
+      201,
+    );
+    const key = `tenant/${ids.firmA}/entity/${entity.id}/${randomUUID()}.png`;
+    await asOwner(ids.firmA, (tx) =>
+      tx.businessEntity.update({
+        where: { businessId_id: { businessId: ids.firmA, id: entity.id } },
+        data: { logoKey: key },
+      }),
+    );
+    logoObjects.set(key, new Uint8Array([1, 2, 3]));
+    const own = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${ids.slugA}/entities/${entity.id}/logo`)
+      .set('x-forwarded-for', viewer());
+    expect(own.status).toBe(200);
+    expect(own.headers['content-type']).toContain('image/png');
+
+    const foreign = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${ids.slugB}/entities/${entity.id}/logo`)
+      .set('x-forwarded-for', viewer());
+    expectError(foreign, 404, 'NOT_FOUND');
   });
 });

@@ -443,11 +443,12 @@ export class InvoicesService {
     actorUserId: string,
   ) {
     const where = { businessId_id: { businessId, id } };
-    const entityId = await this.entityIdForDraft(tx, businessId, body);
     await this.checkTerms(tx, businessId, id, body.paymentTerms ?? null);
     const current = await tx.invoice.findUniqueOrThrow({
       where,
       select: {
+        status: true,
+        entityId: true,
         clientId: true,
         taxRateId: true,
         templateId: true,
@@ -455,6 +456,10 @@ export class InvoicesService {
         discountReason: true,
       },
     });
+    const entityId =
+      current.status === 'DRAFT' || current.status === 'SCHEDULED'
+        ? await this.entityIdForDraft(tx, businessId, body)
+        : current.entityId;
     await checkDraftExtras(tx, businessId, current, body);
     await tx.invoice.update({ where, data: { discountCents: 0 } });
     await tx.invoiceLine.deleteMany({ where: { businessId, invoiceId: id } });
@@ -587,6 +592,32 @@ export class InvoicesService {
       throw conflict('MIXED_ENTITIES', 'An invoice can include services from only one entity');
     }
     return services[0]?.entityId ?? null;
+  }
+
+  /** Recurring invoices use the engagement's legal issuer, then the firm's default, then none. */
+  private async entityIdForRecurring(
+    tx: TxClient,
+    businessId: string,
+    engagementId: string | null,
+  ): Promise<string | null> {
+    if (engagementId) {
+      const engagement = await tx.engagement.findFirst({
+        where: { businessId, id: engagementId },
+        select: { serviceId: true, catalogServiceId: true },
+      });
+      if (!engagement) throw notFound();
+      const service = await tx.service.findFirst({
+        where: { businessId, id: engagement.catalogServiceId ?? engagement.serviceId },
+        select: { entityId: true },
+      });
+      if (!service) throw notFound();
+      if (service.entityId) return service.entityId;
+    }
+    const defaultEntity = await tx.businessEntity.findFirst({
+      where: { businessId, isDefault: true, archivedAt: null },
+      select: { id: true },
+    });
+    return defaultEntity?.id ?? null;
   }
 
   /** IP-F05: the draft's schedule follows its Recurring settings (see invoice-recurrence.ts). */
@@ -757,12 +788,7 @@ export class InvoicesService {
         where: { businessId_id: { businessId, id: invoiceId } },
         data: {
           engagementId: s.engagementId,
-          entityId: await this.entityIdForReferences(
-            tx,
-            businessId,
-            s.engagementId,
-            s.lines.map((line) => line.serviceId),
-          ),
+          entityId: await this.entityIdForRecurring(tx, businessId, s.engagementId),
           taxRateId: s.taxRateId,
           assignedUserId: s.assignedUserId,
           templateId: s.templateId,

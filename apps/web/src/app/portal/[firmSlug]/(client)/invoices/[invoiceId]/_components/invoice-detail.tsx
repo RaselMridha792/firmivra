@@ -11,6 +11,8 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { openLinkInNewTab } from '../../../../../../../lib/open-link';
 import { useApiQuery } from '../../../../../../../lib/query';
+import { FirmLogo } from '../../../_components/firm-logo';
+import { usePortal } from '../../../../layout';
 import {
   InvoiceStatus,
   PayButton,
@@ -45,6 +47,7 @@ export function InvoiceDetail() {
 }
 
 function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDetail }) {
+  const { business } = usePortal();
   const pay = usePay(slug);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
@@ -68,6 +71,16 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
   const m = (cents: number) => money(cents, i.currency);
   const receipts = receiptsOf(i);
   const paid = alreadyPaid(i);
+  const issuerAddress = i.issuer
+    ? [
+        i.issuer.addressLine1,
+        i.issuer.addressLine2,
+        [i.issuer.city, i.issuer.state, i.issuer.postalCode].filter(Boolean).join(', '),
+        i.issuer.country,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
   const totals: [string, number][] = [
     ['Subtotal', i.subtotalCents],
     ...(i.discountCents > 0 ? [['Discount', -i.discountCents] as [string, number]] : []),
@@ -82,7 +95,7 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
       <header className="flex flex-wrap items-start gap-4">
         <div className="flex-1">
           <div className="mb-2" data-testid="invoice-firm-logo">
-            {i.issuer.logoUrl ? (
+            {i.issuer?.logoUrl ? (
               <Image
                 unoptimized
                 src={i.issuer.logoUrl}
@@ -91,21 +104,18 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
                 height={56}
                 className="h-auto max-h-14 max-w-full object-contain object-left"
               />
-            ) : null}
+            ) : i.issuer ? null : (
+              <FirmLogo className="h-auto max-h-14 w-auto max-w-full object-contain object-left" />
+            )}
           </div>
           <p className="text-sm font-medium text-heading" data-testid="invoice-issuer-name">
-            {i.issuer.legalName}
+            {i.issuer?.legalName ?? business.name}
           </p>
-          <p className="text-sm text-muted" data-testid="invoice-issuer-address">
-            {[
-              i.issuer.addressLine1,
-              i.issuer.addressLine2,
-              [i.issuer.city, i.issuer.state, i.issuer.postalCode].filter(Boolean).join(', '),
-              i.issuer.country,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
+          {issuerAddress ? (
+            <p className="text-sm text-muted" data-testid="invoice-issuer-address">
+              {issuerAddress}
+            </p>
+          ) : null}
           <h1 className="font-display text-3xl font-bold text-heading">Invoice {i.number}</h1>
           <p className="text-text">{i.title}</p>
         </div>

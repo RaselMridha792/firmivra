@@ -187,7 +187,7 @@ export class BusinessEntitiesService {
   }
 
   private async lockFirm(tx: TxClient, businessId: string) {
-    await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${businessId}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${businessId}::uuid FOR NO KEY UPDATE`;
   }
 
   private async clearDefault(tx: TxClient, businessId: string, exceptId?: string) {

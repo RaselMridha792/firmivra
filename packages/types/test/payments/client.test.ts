@@ -11,6 +11,7 @@ import {
   InvoiceErrorCode,
   InvoiceList,
   MyInvoice,
+  MyInvoiceDetail,
   PayInvoiceRequest,
 } from '../../src/index.js';
 
@@ -445,6 +446,10 @@ describe('api.invoices (firm)', () => {
       ...invoice,
       discountReason: null,
     });
+    const { issuer: oldIssuer, ...legacyInvoice } = invoice;
+    expect(oldIssuer.legalName).toBe('Example Bookkeeping LLC');
+    expect(Invoice.parse({ ...legacyInvoice, stripeAccountId: 'acct_1' }).issuer).toBeNull();
+    expect(MyInvoiceDetail.shape.issuer.parse(undefined)).toBeNull();
     // IP-F02: the standard terms or a firm's own, Net 1 to Net 365.
     expect(Invoice.parse({ ...invoice, paymentTerms: 'net_45' }).paymentTerms).toBe('net_45');
     for (const paymentTerms of ['net_0', 'net_366', 'net_07', 'net_x', 'due_later']) {

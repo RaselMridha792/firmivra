@@ -128,6 +128,19 @@ async function embedLogo(doc: PDFDocument, logo: PdfLogo | null | undefined) {
   return { image, width: image.width * scale, height: image.height * scale };
 }
 
+export function pdfIssuerAddressLines(issuer: Invoice['issuer']): string[] {
+  if (!issuer) return [];
+  const cityLine = [issuer.city, issuer.state, issuer.postalCode]
+    .filter((part) => Boolean(part?.trim()))
+    .join(', ');
+  const addressLine1 = issuer.addressLine1;
+  const addressLine2 = issuer.addressLine2;
+  const hasAddress = [addressLine1, addressLine2, cityLine].some((line) => Boolean(line?.trim()));
+  return [addressLine1, addressLine2, cityLine || null, hasAddress ? issuer.country : null].filter(
+    (line): line is string => Boolean(line?.trim()),
+  );
+}
+
 /**
  * Client Portal Review 3 R10: the firm's logo heads the PDF, as on the client's invoice page, with
  * the firm's name under it; with no logo (or one the PDF can't draw) the name stands alone.
@@ -137,7 +150,8 @@ export async function renderInvoicePdf(
   firmName: string,
   logo?: PdfLogo | null,
 ): Promise<Uint8Array> {
-  const issuerName = invoice.issuer.legalName || firmName;
+  const issuer = invoice.issuer;
+  const issuerName = issuer?.legalName || firmName;
   const doc = await PDFDocument.create();
   doc.setTitle(winAnsi(`Invoice ${invoice.number}`));
   doc.setAuthor(winAnsi(issuerName));
@@ -179,15 +193,7 @@ export async function renderInvoicePdf(
   y -= 26;
   writeRight(winAnsi(invoice.number), right, 11, bold);
   y -= 30;
-  const cityLine = [invoice.issuer.city, invoice.issuer.state, invoice.issuer.postalCode]
-    .filter((part) => Boolean(part?.trim()))
-    .join(', ');
-  const addressLines = [
-    invoice.issuer.addressLine1,
-    invoice.issuer.addressLine2,
-    cityLine || null,
-    invoice.issuer.country,
-  ].filter((line): line is string => Boolean(line?.trim()));
+  const addressLines = pdfIssuerAddressLines(issuer);
   if (addressLines.length > 0) {
     let addressY = nameLine - 14;
     for (const line of addressLines) {

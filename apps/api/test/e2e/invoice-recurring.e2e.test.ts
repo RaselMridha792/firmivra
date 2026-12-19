@@ -372,6 +372,68 @@ describe('making the invoices of a recurring schedule (IP-F18, part 2)', () => {
     expect((await audits(id)).map((a) => a.action)).toContain('recurring_invoice.invoice_made');
   });
 
+  it('uses the engagement issuer for mixed recurring services, then the firm default without one', async () => {
+    const entities = await t.inScope(t.ids.firmA, async (tx) => {
+      const engagementEntity = await tx.businessEntity.create({
+        data: {
+          businessId: t.ids.firmA,
+          legalName: `Fake engagement issuer ${t.ids.firmA}`,
+        },
+      });
+      const defaultEntity = await tx.businessEntity.create({
+        data: {
+          businessId: t.ids.firmA,
+          legalName: `Fake default issuer ${t.ids.firmA}`,
+          isDefault: true,
+        },
+      });
+      const engagement = await tx.engagement.findFirstOrThrow({
+        where: { businessId: t.ids.firmA, id: t.ids.engagementOne },
+        select: { serviceId: true },
+      });
+      await tx.service.update({
+        where: { businessId_id: { businessId: t.ids.firmA, id: engagement.serviceId } },
+        data: { entityId: engagementEntity.id },
+      });
+      const otherService = await tx.service.create({
+        data: {
+          businessId: t.ids.firmA,
+          kind: 'ANNUAL_TAX',
+          name: `Fake other service ${t.ids.firmA}`,
+          entityId: defaultEntity.id,
+        },
+        select: { id: true },
+      });
+      return {
+        engagementEntityId: engagementEntity.id,
+        defaultEntityId: defaultEntity.id,
+        otherServiceId: otherService.id,
+      };
+    });
+
+    const mixed = await dueToday({ engagementId: t.ids.engagementOne });
+    await t.inScope(t.ids.firmA, async (tx) => {
+      const line = await tx.recurringInvoiceLine.findFirstOrThrow({
+        where: { businessId: t.ids.firmA, recurringInvoiceId: mixed },
+        select: { id: true },
+      });
+      await tx.recurringInvoiceLine.update({
+        where: { id: line.id },
+        data: { serviceId: entities.otherServiceId },
+      });
+    });
+    await run();
+    const mixedInvoice = (await made(mixed)).find((i) => day(i.recurringPeriodOn) === nyDay(0))!;
+    expect(mixedInvoice.entityId).toBe(entities.engagementEntityId);
+
+    const firmDefault = await dueToday();
+    await run();
+    const defaultInvoice = (await made(firmDefault)).find(
+      (i) => day(i.recurringPeriodOn) === nyDay(0),
+    )!;
+    expect(defaultInvoice.entityId).toBe(entities.defaultEntityId);
+  });
+
   it('with Auto-send it opens and goes to the client, never while the firm cannot take payments', async () => {
     const id = await dueToday();
     expectOk(await t.firm('patch', `/recurring/${id}`, t.people.ownerA, { autoSend: true }));

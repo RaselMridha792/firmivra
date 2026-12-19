@@ -479,7 +479,7 @@ export type InvoiceListItem = z.infer<typeof InvoiceListItem>;
 export const Invoice = InvoiceListItem.extend({
   ...AmountDetail,
   /** The invoice's legal issuer; payment methods and payment accounts stay firm-wide. */
-  issuer: BusinessEntityInvoiceIdentity,
+  issuer: BusinessEntityInvoiceIdentity.nullable().default(null),
   /** Newest first. */
   payments: z.array(FirmInvoicePayment),
   /** Check and cash payments, voided ones included; newest first. */
@@ -1081,7 +1081,7 @@ export type MyInvoice = z.infer<typeof MyInvoice>;
 export const MyInvoiceDetail = MyInvoice.extend({
   ...AmountDetail,
   /** The invoice's legal issuer; payment methods and payment accounts stay firm-wide. */
-  issuer: BusinessEntityInvoiceIdentity,
+  issuer: BusinessEntityInvoiceIdentity.nullable().default(null),
   /** The firm's terms and notes for the client (IP-F02); the firm's internal note never comes. */
   paymentTerms: PaymentTerm.nullable(),
   notesToClient: z.string().nullable(),

@@ -3548,6 +3548,7 @@ model Service {
   @@unique([businessId, id])
   @@index([businessId, status])
   @@index([businessId, categoryId])
+  @@index([businessId, entityId])
   @@map("services")
 }
 
@@ -4898,6 +4899,7 @@ model Invoice {
   @@index([businessId, status, dueOn])
   @@index([businessId, assignedUserId])
   @@index([businessId, recurringInvoiceId])
+  @@index([businessId, entityId])
   @@map("invoices")
 }
 
