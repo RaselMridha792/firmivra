@@ -2301,7 +2301,9 @@ describe('trigger events from the source modules (AU-F08 to F11)', () => {
 
   it('Review 3 R01: the scan reads the newest changes first, so a busy firm’s latest change is seen', async () => {
     const c = await freshClient('Busy');
-    const since = new Date(Date.now() - 1_000);
+    // The test performs three API writes before reading the audit log; give the first write a
+    // stable window so slow CI workers do not move it outside the scan cutoff.
+    const since = new Date(Date.now() - 60_000);
     for (const tags of [[`R01 One ${run}`], [`R01 Two ${run}`], [`R01 Three ${run}`]])
       await clientsApi('put', `${c}/tags`, { tags });
     const read = (limit: number) =>
