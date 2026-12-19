@@ -40,6 +40,7 @@ import {
   UpdateLeadTaskRequest,
 } from './pipeline.js';
 import { LeadReport, LeadReportLeads, LeadReportLeadsQuery, LeadReportQuery } from './reports.js';
+import { LeadConversionReceipt } from './conversion.js';
 import {
   ConfirmEmailImageUploadRequest,
   CreateEmailImageUploadRequest,
@@ -228,6 +229,9 @@ export function createLeadPipelineClient(request: ApiRequest) {
         `${one(id)}/convert-to-client`,
         post(parseInput(ConvertLeadToClientRequest, body)),
       ),
+    /** Red-N2: the conversion receipt (404 until the lead is converted). */
+    conversion: async (id: string): Promise<LeadConversionReceipt> =>
+      request(LeadConversionReceipt, `${one(id)}/conversion`),
     /** Convert to Client from the bulk bar: each lead converted or skipped with the reason. */
     bulkConvert: async (body: BulkConvertLeadsRequest): Promise<BulkConvertLeadsResult> =>
       request(

@@ -44,6 +44,7 @@ import {
   stageTone,
 } from '../../_components/lead-shared';
 import { useFirmTimeZone } from '../../../intake-forms/_components/expiry';
+import { NextActionPanel } from './next-action-panel';
 import { type LeadTab, TABS, dayText, profileKey, shortName, stamp } from './profile-shared';
 
 export type ProfileDialog = 'email' | 'sms' | 'appointment' | 'edit';
@@ -206,6 +207,7 @@ export function ProfileFrame({ tab, children }: { tab: LeadTab; children: ReactN
                     </button>
                   </span>
                 </div>
+                <NextActionPanel lead={lead} timeZone={timeZone} />
               </div>
             </div>
           </div>
