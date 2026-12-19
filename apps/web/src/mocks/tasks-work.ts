@@ -1060,8 +1060,8 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         .filter((t) => q.dueSet !== true || t.dueOn !== null)
         .filter((t) => !q.dueFrom || (t.dueOn !== null && t.dueOn >= q.dueFrom))
         .filter((t) => !q.dueTo || (t.dueOn !== null && t.dueOn <= q.dueTo))
-        // T-D02, as the API: completed on these days of the firm's zone (the card's own days, so
-        // the list matches its count at any hour; out of CI quarantine Dec 17).
+        // T-D02, as the API: completed on these days of the firm's zone, so the list matches its
+        // count at any hour.
         .filter(
           (t) =>
             !q.completedFrom ||
