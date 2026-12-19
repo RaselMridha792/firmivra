@@ -11,7 +11,10 @@ import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
   AutomationEventConfirmation,
+  AutomationExplanation,
+  AutomationMatches,
   AutomationOverview,
+  AutomationPreview,
   AutomationRuleDetail,
   AutomationRunDetail,
   AutomationRunPage,
@@ -264,6 +267,92 @@ describe('action timing (Automations Review 3 R20, R21)', () => {
       [{ id: 'one', ...note, delayMinutes: 90, delayUnit: 'BUSINESS_DAYS' }],
       /actions\.0\.delayMinutes/,
     );
+  });
+
+  it('uses past firm holidays for business-day match, preview, explain and runtime', async () => {
+    await inFirm((tx) =>
+      tx.businessSettings.upsert({
+        where: { businessId: firm },
+        create: { businessId: firm, timezone: NY },
+        update: { timezone: NY },
+      }),
+    );
+    ok(await call('put', '/settings', { manualConfirmationEnabled: true }));
+
+    const today = zonedDate(NY, Date.now());
+    const anchorDay = addDays(today, -6);
+    const anchor = new Date(zonedInstant(NY, anchorDay, 10 * 60));
+    const plain: BusinessCalendar = { timezone: NY, hours: STANDARD_HOURS, closed: [] };
+    const holidayDay = zonedDate(NY, businessDaysLater(anchor, 1, plain).getTime());
+    const block = {
+      startsAt: new Date(zonedInstant(NY, holidayDay, 0)),
+      endsAt: new Date(zonedInstant(NY, addDays(holidayDay, 1), 0)),
+    };
+    await inFirm((tx) =>
+      tx.blockedTime.create({
+        data: {
+          businessId: firm,
+          userId: null,
+          ...block,
+          reason: 'Past business-day test holiday',
+        },
+      }),
+    );
+
+    const trigger = {
+      module: 'CLIENTS',
+      event: 'client.custom_event',
+      timing: 'AFTER',
+      offsetValue: 2,
+      offsetUnit: 'BUSINESS_DAY',
+    } as const;
+    const actions = [
+      { id: 'note', type: 'ADD_CLIENT_NOTE', config: { body: 'Past holiday test' } },
+    ];
+    const rule = await createRule(actions, trigger);
+    await activate(rule.id);
+    const clientId = await newClient('Past holiday');
+    const confirmation = AutomationEventConfirmation.parse(
+      ok(
+        await call('post', '/confirmations', {
+          event: 'client.custom_event',
+          recordId: clientId,
+          occurrence: mark('Past holiday'),
+          reference: 'Past holiday',
+        }),
+        201,
+      ),
+    );
+    await inFirm(async (tx) => {
+      await tx.automationEventConfirmation.update({
+        where: { businessId_id: { businessId: firm, id: confirmation.id } },
+        data: { confirmedAt: anchor },
+      });
+      await tx.automationRuleVersion.updateMany({
+        where: { businessId: firm, ruleId: rule.id },
+        data: { createdAt: new Date(anchor.getTime() - 60_000) },
+      });
+    });
+
+    const due = businessDaysLater(anchor, 2, { ...plain, closed: [block] });
+    expect(due.getTime()).toBeLessThan(Date.now());
+    const matches = AutomationMatches.parse(
+      ok(await call('post', '/rules/matches', { trigger, sample: 5 })),
+    );
+    expect(matches.matchCount).toBe(1);
+    const preview = AutomationPreview.parse(
+      ok(
+        await call('post', '/rules/validate', {
+          definition: { trigger, actions },
+        }),
+      ),
+    );
+    expect(preview.matchCount).toBe(1);
+    const explanation = AutomationExplanation.parse(
+      ok(await call('get', `/rules/${rule.id}/explain?clientId=${clientId}`)),
+    );
+    expect(explanation.outcome).toBe('DUE_NEXT_CHECK');
+    expect(await engine.scanRule(firm, rule.id, due)).toMatchObject({ started: 1 });
   });
 
   it('counts a delay from when the previous action finished, and business days on the firm calendar', async () => {

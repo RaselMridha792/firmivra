@@ -214,6 +214,9 @@ const ConfigValue = z.union([
 export const AutomationEventSource = z.enum(['INTEGRATION_VERIFIED', 'MANUAL', 'EITHER']);
 export type AutomationEventSource = z.infer<typeof AutomationEventSource>;
 
+/** Maximum business-day offset accepted by automation trigger definitions. */
+export const MAX_BUSINESS_DAY_OFFSET = 260;
+
 /** Step 1: what starts the rule. BEFORE and AFTER need an offset; IMMEDIATE and SCHEDULED have none. */
 export const AutomationTrigger = z
   .strictObject({
@@ -248,6 +251,17 @@ export const AutomationTrigger = z
         code: 'custom',
         path: ['offsetValue'],
         message: 'An immediate or scheduled rule has no offset',
+      });
+    }
+    if (
+      t.offsetUnit === 'BUSINESS_DAY' &&
+      t.offsetValue != null &&
+      t.offsetValue > MAX_BUSINESS_DAY_OFFSET
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['offsetValue'],
+        message: `Use at most ${MAX_BUSINESS_DAY_OFFSET} business days`,
       });
     }
   });

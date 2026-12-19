@@ -2,7 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import { wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
-import { type BusinessCalendar, businessDaysLater, hoursOf } from './business-days.js';
+import {
+  type BusinessCalendar,
+  businessCalendarLookbackStart,
+  businessDaysLater,
+} from './business-days.js';
 import { AuditService } from '../audit/audit.service.js';
 import { recordTemplateUse } from '../templates/template-use.js';
 import { legacyFirmRole, requestContext, type TenantContext } from '../common/request-context.js';
@@ -225,7 +229,12 @@ export class AutomationEngine {
       const view = viewOf(v);
       const calendar =
         v.offsetUnit === 'BUSINESS_DAY'
-          ? await this.calendarIn(tx, businessId, ctx.timezone, now)
+          ? await this.read.businessCalendar(
+              tx,
+              businessId,
+              ctx.timezone,
+              businessCalendarLookbackStart(now, ctx.timezone),
+            )
           : undefined;
       const found = await loadCandidates(
         tx,
@@ -771,35 +780,14 @@ export class AutomationEngine {
   private calendarOf(businessId: string): Promise<BusinessCalendar> {
     return this.inFirm(businessId, async (tx) => {
       const ctx = await this.system(tx, businessId);
-      return this.calendarIn(tx, businessId, ctx.timezone, new Date());
+      const now = new Date();
+      return this.read.businessCalendar(
+        tx,
+        businessId,
+        ctx.timezone,
+        businessCalendarLookbackStart(now, ctx.timezone),
+      );
     });
-  }
-
-  /** Load the firm calendar inside an already-scoped transaction. */
-  private async calendarIn(
-    tx: TxClient,
-    businessId: string,
-    timezone: string,
-    now: Date,
-  ): Promise<BusinessCalendar> {
-    const office = await tx.firmOffice.findFirst({
-      where: { businessId, archivedAt: null },
-      orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-      select: { id: true },
-    });
-    const hours = office
-      ? await tx.firmOfficeHours.findMany({
-          where: { businessId, officeId: office.id },
-          select: { weekday: true, opensAt: true, closesAt: true },
-        })
-      : [];
-    const closed = await tx.blockedTime.findMany({
-      where: { businessId, userId: null, endsAt: { gte: now } },
-      select: { startsAt: true, endsAt: true },
-      orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
-      take: 500,
-    });
-    return { timezone, hours: hoursOf(hours), closed };
   }
 
   private async finish(businessId: string, executionId: string, outcome: Outcome, as?: 'SKIPPED') {

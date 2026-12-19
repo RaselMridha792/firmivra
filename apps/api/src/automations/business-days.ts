@@ -1,3 +1,4 @@
+import { MAX_BUSINESS_DAY_OFFSET } from '@firmivra/types';
 import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 
 /**
@@ -11,6 +12,13 @@ export interface BusinessCalendar {
   hours: ReadonlyMap<number, { open: number; close: number }>;
   /** Firm-wide closed time on the firm calendar (a holiday). */
   closed: readonly { startsAt: Date; endsAt: Date }[];
+}
+
+/** Earliest day whose closure can change a due moment within the maximum offset. */
+export function businessCalendarLookbackStart(now: Date, timezone: string): Date {
+  const today = zonedDate(timezone, now.getTime());
+  // Two calendar days per business day conservatively covers weekends and holiday gaps.
+  return new Date(zonedInstant(timezone, addDays(today, -MAX_BUSINESS_DAY_OFFSET * 2), 0));
 }
 
 /** Monday to Friday, 9:00 to 17:00. */

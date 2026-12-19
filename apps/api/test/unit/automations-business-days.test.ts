@@ -9,6 +9,7 @@ import {
   isBusinessDay,
 } from '../../src/automations/business-days.js';
 import { delayWords } from '../../src/automations/logic.js';
+import { timingHolds } from '../../src/automations/matching.js';
 
 // Automations Review 3 R20: business days in the firm's zone, hours and closed days. Dec 14, 2026
 // is a Monday; New York is UTC-5 in December and UTC-4 before Nov 1, 2026.
@@ -56,6 +57,15 @@ describe('business days (Automations Review 3 R20)', () => {
     expect(isBusinessDay(part, '2026-12-15')).toBe(true);
   });
 
+  it('counts a closure in the past when shifting from a past event', () => {
+    const anchor = '2026-12-10T15:00:00Z'; // Thursday, 10:00 in New York
+    const holiday = cal({
+      closed: [{ startsAt: at('2026-12-11T05:00:00Z'), endsAt: at('2026-12-12T05:00:00Z') }],
+    });
+    expect(later(anchor, 2)).toBe('2026-12-14T15:00:00.000Z');
+    expect(later(anchor, 2, holiday)).toBe('2026-12-15T15:00:00.000Z');
+  });
+
   it('uses the firm’s own hours, and never lands after a shorter day’s closing', () => {
     const t = (h: number, m = 0) => new Date(Date.UTC(1970, 0, 1, h, m));
     const hours = hoursOf([
@@ -93,6 +103,17 @@ describe('business days (Automations Review 3 R20)', () => {
     expect(businessDateShifted(at('2027-01-06T00:00:00Z'), -2, holiday).toISOString()).toBe(
       '2027-01-01T14:00:00.000Z',
     );
+  });
+
+  it('does not treat a business-day offset as due without its calendar', () => {
+    expect(
+      timingHolds(
+        { timing: 'AFTER', offsetValue: 1, offsetUnit: 'BUSINESS_DAY' },
+        at('2026-12-14T15:00:00Z'),
+        at('2026-12-15T15:00:00Z'),
+        NY,
+      ),
+    ).toBe(false);
   });
 });
 

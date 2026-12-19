@@ -71,7 +71,8 @@ export function timingHolds(
   if (t.timing === 'IMMEDIATE') return true;
   if (t.timing === 'SCHEDULED' || at === null || t.offsetValue === null || t.offsetUnit === null)
     return false;
-  const moment = dueMoment(t, at, timezone, calendar, dateOnly)!;
+  const moment = dueMoment(t, at, timezone, calendar, dateOnly);
+  if (moment === null) return false;
   return t.timing === 'BEFORE'
     ? now.getTime() >= moment && now.getTime() <= at.getTime() + DAY
     : now.getTime() >= moment;
