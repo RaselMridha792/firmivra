@@ -89,6 +89,17 @@ const duplicateEmail = () =>
 const archived = () =>
   new ConflictException({ code: 'CLIENT_ARCHIVED', message: 'Restore the client first' });
 
+function customFieldValueMatches(type: string, value: string | number | boolean | null): boolean {
+  if (value === null) return true;
+  if (type === 'TEXT') return typeof value === 'string';
+  if (type === 'NUMBER') return typeof value === 'number' && Number.isFinite(value);
+  if (type === 'BOOLEAN') return typeof value === 'boolean';
+  if (type !== 'DATE' || typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+    return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 /**
  * Clients Review 2: what else a list search finds. The Client ID: "CL-10024" or "10024", or the
  * record's own id. A phone typed as shown, "(202) 555-0103" or "+1 202-555-0103": phones are kept
@@ -256,6 +267,7 @@ function toRecord(row: RecordRow, dob: DateOfBirthView): ClientRecord {
         postalCode: p?.postalCode ?? null,
         country: p?.country ?? 'US',
       },
+      customFields: customFieldValues(p?.customFields),
       preferredContactMethod: p?.preferredContactMethod ?? null,
       referralSource: p?.referralSource ?? null,
       additionalInfo: p?.additionalInfo ?? null,
@@ -287,6 +299,20 @@ function toRecord(row: RecordRow, dob: DateOfBirthView): ClientRecord {
   };
 }
 
+function customFieldValues(value: Prisma.JsonValue | null | undefined) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([key, field]) =>
+        /^[a-z][a-zA-Z0-9_]{0,39}$/.test(key) &&
+        (field === null ||
+          typeof field === 'string' ||
+          typeof field === 'boolean' ||
+          (typeof field === 'number' && Number.isFinite(field))),
+    ),
+  ) as Record<string, string | number | boolean | null>;
+}
+
 /**
  * An advisory workstream the client is enrolled in (Octavia's E3): the counterpart of a PENDING or
  * ACTIVE engagement. Interested, proposed, completed and declined ones are not enrolments.
@@ -305,6 +331,7 @@ const OPEN_INTAKES = [
 function profileData(body: ProfileBody): Prisma.ClientProfileUncheckedUpdateInput {
   const {
     address,
+    customFields: _customFields,
     ssn: _s,
     ein: _e,
     dateOfBirth: _d,
@@ -1479,7 +1506,7 @@ export class ClientsService {
     const reachable = await this.inFirm(businessId, (tx) => this.find(tx, businessId, actor, id));
     if (reachable.archivedAt) throw archived();
     const secrets = await secretColumns(this.fe, businessId, reachable.id, body);
-    const row = await this.inFirm(businessId, async (tx) => {
+    const updated = await this.inFirm(businessId, async (tx) => {
       const current = await this.findForChange(tx, businessId, actor, id);
       if (current.archivedAt) throw archived();
       // E5: a Business keeps its responsible party; it is changed, never cleared.
@@ -1499,6 +1526,44 @@ export class ClientsService {
         'profile',
       );
       const data = { ...profileData(body), ...secrets };
+      const changedCustomFieldKeys: string[] = [];
+      if (body.customFields !== undefined) {
+        const entries = Object.entries(body.customFields);
+        const definitions = await tx.automationCustomField.findMany({
+          where: { businessId, key: { in: entries.map(([key]) => key) }, archivedAt: null },
+          select: { key: true, valueType: true },
+        });
+        const byKey = new Map(definitions.map((definition) => [definition.key, definition]));
+        const stored = current.profile?.customFields;
+        const next =
+          stored && typeof stored === 'object' && !Array.isArray(stored)
+            ? ({ ...stored } as Record<string, Prisma.JsonValue>)
+            : ({} as Record<string, Prisma.JsonValue>);
+        for (const [key, value] of entries) {
+          const definition = byKey.get(key);
+          if (!definition || !customFieldValueMatches(definition.valueType, value)) {
+            throw new BadRequestException({
+              code: 'VALIDATION_FAILED',
+              message: 'The request is not valid',
+              details: [
+                {
+                  path: `customFields.${key}`,
+                  message: definition
+                    ? 'Use a value that matches this field type'
+                    : 'Unknown custom field',
+                },
+              ],
+            });
+          }
+          const previous = next[key];
+          if (value === null ? previous === undefined || previous === null : previous === value)
+            continue;
+          changedCustomFieldKeys.push(key);
+          if (value === null) delete next[key];
+          else next[key] = value;
+        }
+        data['customFields'] = next as Prisma.InputJsonValue;
+      }
       await tx.clientProfile.upsert({
         where: { clientId: current.id },
         create: {
@@ -1509,14 +1574,26 @@ export class ClientsService {
         update: data,
       });
       await syncComplianceFacts(tx, businessId, current.id, body, actor.userId);
-      return this.find(tx, businessId, actor, id);
+      for (const fieldKey of changedCustomFieldKeys) {
+        await this.audit.logIn(
+          tx,
+          'client.custom_field_changed',
+          { type: 'client', id: current.id },
+          { fieldKey },
+        );
+      }
+      return {
+        row: await this.find(tx, businessId, actor, id),
+        changedCustomFieldKeys,
+      };
     });
-    await this.audit.log(
-      'client.profile_updated',
-      { type: 'client', id },
-      { fields: changedFields(body) },
-    );
-    const profile = (await this.record(businessId, row, { dateOfBirth: body.dateOfBirth })).profile;
+    const fields = changedFields(body).filter((field) => field !== 'customFields');
+    if (updated.changedCustomFieldKeys.length > 0) fields.push('customFields');
+    if (fields.length > 0) {
+      await this.audit.log('client.profile_updated', { type: 'client', id }, { fields });
+    }
+    const profile = (await this.record(businessId, updated.row, { dateOfBirth: body.dateOfBirth }))
+      .profile;
     // P4-6: the address just saved, checked as the forms check it; a warning never blocks.
     const warnings = body.address ? addressWarnings(profile, '') : null;
     return warnings ? { ...profile, warnings } : profile;

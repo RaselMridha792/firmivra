@@ -2830,8 +2830,15 @@ describe('Notify staff, and the firm’s own events with no client (AU-F18 to F2
     );
     const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
     const events = (module: string) => catalog.events.filter((e) => e.module === module);
-    for (const module of ['STAFF_MANAGEMENT', 'INTEGRATIONS'])
-      expect(events(module).every((e) => !e.hasClient)).toBe(true);
+    expect(events('STAFF_MANAGEMENT').every((e) => !e.hasClient)).toBe(true);
+    expect(
+      events('INTEGRATIONS')
+        .filter((event) => event.code !== 'integration.provider_event')
+        .every((event) => !event.hasClient),
+    ).toBe(true);
+    expect(
+      catalog.events.find((event) => event.code === 'integration.provider_event')?.hasClient,
+    ).toBe(true);
     expect(catalog.events.find((e) => e.code === 'communication.sent')?.hasClient).toBe(false);
     expect(catalog.events.find((e) => e.code === 'communication.consent_changed')?.hasClient).toBe(
       true,
