@@ -61,6 +61,7 @@ const people = {
   ownerA: person('owner-a'),
   adminA: person('admin-a'),
   staffA: person('staff-a'),
+  managerA: person('manager-a'),
   preparerA: person('preparer-a'),
   ownerB: person('owner-b'),
 };
@@ -127,7 +128,7 @@ const ok = (res: Response, status = 200) => {
   return res.body as unknown;
 };
 const mark = (what: string) => `${what} ${run} ${randomUUID().slice(0, 6)}`;
-const { ownerA, adminA, staffA, preparerA, ownerB } = people;
+const { ownerA, adminA, staffA, managerA, preparerA, ownerB } = people;
 
 const DAY = 86_400_000;
 // The firm's day (New York, the default zone), as the rules, the job and the runs filter use it:
@@ -218,6 +219,7 @@ beforeAll(async () => {
     ['a', ownerA.id, 'OWNER'],
     ['a', adminA.id, 'ADMIN'],
     ['a', staffA.id, 'STAFF'],
+    ['a', managerA.id, 'MANAGER'],
     ['a', preparerA.id, 'TAX_PREPARER'],
     ['b', ownerB.id, 'OWNER'],
   ] as const) {
@@ -1653,6 +1655,12 @@ describe('the logs', () => {
     expect(staff.total).toBeGreaterThan(0);
     const c2Run = (await runs(`?clientId=${clients.c2}`)).items[0]!;
     expectError(await call('get', `/runs/${c2Run.id}`, staffA), 404, 'NOT_FOUND');
+    for (const viewer of [managerA, preparerA]) {
+      expect((await runs(`?clientId=${clients.c2}&pageSize=100`, viewer)).items).toContainEqual(
+        expect.objectContaining({ id: c2Run.id }),
+      );
+      expect((await runDetail(c2Run.id, viewer)).id).toBe(c2Run.id);
+    }
     expect(
       AutomationRunPage.parse(ok(await call('get', '/runs', ownerB, undefined, 'b'))).total,
     ).toBe(0);
@@ -1760,6 +1768,19 @@ describe('templates', () => {
         ok(await call('get', '/templates?category=APPOINTMENTS', ownerA)),
       ).total,
     ).toBe(1);
+    const sourceRule = await createRule(clientCreated(), { name: mark('R31 source rule') });
+    const recentTemplate = AutomationTemplateDetail.parse(
+      ok(
+        await call('post', `/rules/${sourceRule.id}/save-as-template`, ownerA, {
+          name: `zzz ${mark('R31 new template')}`,
+        }),
+        201,
+      ),
+    );
+    const firstTemplatePage = AutomationTemplatePage.parse(
+      ok(await call('get', '/templates?pageSize=6', ownerA)),
+    );
+    expect(firstTemplatePage.items[0]?.id).toBe(recentTemplate.id);
     expectError(await call('post', '/templates/starters', staffA), 403, 'FORBIDDEN');
     expect(
       AutomationTemplatePage.parse(ok(await call('get', '/templates', ownerB, undefined, 'b')))
@@ -2330,6 +2351,171 @@ describe('trigger events from the source modules (AU-F08 to F11)', () => {
     expect((await read(10)).map((r) => r.occurrence)).toEqual(rows.map((r) => r.id));
   });
 
+  it('R12: a higher-priority rule skipped by its duplicate window does not block the next rule', async () => {
+    const client = await freshClient('Conflict window');
+    const profile = { trigger: { module: 'CLIENTS', event: 'client.profile_changed' } };
+    const high = await createRule(
+      {
+        ...profile,
+        actions: [
+          { id: 'status', type: 'UPDATE_CLIENT_STATUS', config: { status: 'IN_PROGRESS' } },
+        ],
+        settings: { preventDuplicatesDays: 30 },
+      },
+      { name: mark('R12 high'), priority: 'HIGH' },
+    );
+    const low = await createRule(
+      {
+        ...profile,
+        actions: [{ id: 'status', type: 'UPDATE_CLIENT_STATUS', config: { status: 'ON_HOLD' } }],
+        settings: { preventDuplicatesDays: 0 },
+      },
+      { name: mark('R12 low'), priority: 'LOW' },
+    );
+    const originalSettings = AutomationSettingsView.parse(
+      ok(await call('get', '/settings', ownerA)),
+    );
+    try {
+      ok(
+        await call('put', '/settings', ownerA, {
+          conflictPolicy: 'PRIORITY_THEN_OLDEST',
+          missedRunPolicy: 'RUN_ONCE',
+        }),
+      );
+      ok(await activate(high.id));
+      ok(await activate(low.id));
+      await clientsApi('patch', client, { displayName: `Conflict first ${run}` });
+      const first = await engine.scanRule(firms.a, high.id);
+      expect(first).toEqual({ started: 1, duplicates: 0, stopped: false, skipped: 0 });
+      await clientsApi('patch', client, { displayName: `Conflict second ${run}` });
+
+      expect(await engine.scanRule(firms.a, low.id)).toMatchObject({ started: 1, skipped: 1 });
+      expect(
+        await inFirm('a', (tx) =>
+          tx.client.findUniqueOrThrow({ where: { id: client }, select: { status: true } }),
+        ),
+      ).toEqual({ status: 'ON_HOLD' });
+      const lowRuns = await inFirm('a', (tx) =>
+        tx.automationRun.findMany({
+          where: { businessId: firms.a, ruleId: low.id },
+          select: { status: true, errorCode: true },
+        }),
+      );
+      expect(lowRuns).toEqual(
+        expect.arrayContaining([
+          { status: 'SKIPPED', errorCode: 'RULE_CONFLICT' },
+          { status: 'SUCCESS', errorCode: null },
+        ]),
+      );
+    } finally {
+      ok(await call('post', `/rules/${high.id}/pause`, ownerA, {}));
+      ok(await call('post', `/rules/${low.id}/pause`, ownerA, {}));
+      ok(
+        await call('put', '/settings', ownerA, {
+          conflictPolicy: originalSettings.conflictPolicy,
+          missedRunPolicy: originalSettings.missedRunPolicy,
+          missedRunWindowDays: originalSettings.missedRunWindowDays,
+        }),
+      );
+    }
+  });
+
+  it('R12: a higher-priority rule outside its missed-run policy does not block the next rule', async () => {
+    const createdRule = (priority: 'HIGH' | 'LOW', policy: 'SKIP' | 'RUN_ONCE') =>
+      createRule(
+        {
+          trigger: { module: 'CLIENTS', event: 'client.created' },
+          actions: [
+            {
+              id: 'priority',
+              type: 'UPDATE_CLIENT_PRIORITY',
+              config: { priority },
+            },
+          ],
+          settings: { missedRunPolicy: policy, preventDuplicatesDays: 0 },
+        },
+        { name: mark(`R12 missed ${priority}`), priority },
+      );
+    const high = await createdRule('HIGH', 'SKIP');
+    const low = await createdRule('LOW', 'RUN_ONCE');
+    ok(await activate(high.id));
+    ok(await activate(low.id));
+    try {
+      const versionCreatedAt = Math.max(
+        Date.parse(high.versions[0]!.createdAt),
+        Date.parse(low.versions[0]!.createdAt),
+      );
+      const eventAt = new Date(versionCreatedAt + 1_000);
+      const scanAt = new Date(eventAt.getTime() + 20 * 60_000);
+      const client = await inFirm(
+        'a',
+        async (tx) =>
+          (
+            await tx.client.create({
+              data: {
+                businessId: firms.a,
+                displayName: `Missed conflict ${run} (fake)`,
+                createdAt: eventAt,
+              },
+              select: { id: true },
+            })
+          ).id,
+      );
+
+      expect(await engine.scanRule(firms.a, low.id, scanAt)).toMatchObject({ started: 1 });
+      expect(
+        await inFirm('a', (tx) =>
+          tx.client.findUniqueOrThrow({ where: { id: client }, select: { priority: true } }),
+        ),
+      ).toEqual({ priority: 'LOW' });
+      expect((await runs(`?ruleId=${high.id}`)).total).toBe(0);
+    } finally {
+      ok(await call('post', `/rules/${high.id}/pause`, ownerA, {}));
+      ok(await call('post', `/rules/${low.id}/pause`, ownerA, {}));
+    }
+  });
+
+  it('Review 3 R01: an older matching change beyond the first audit page still starts a run', async () => {
+    const client = await freshClient('Paged audit');
+    const matchingTag = randomUUID();
+    const otherTag = randomUUID();
+    const live = await createRule(
+      {
+        trigger: { module: 'CLIENTS', event: 'client.tags_changed' },
+        conditions: [{ field: 'tagsAdded', operator: 'INCLUDES', value: [matchingTag] }],
+        actions: [note({ config: { body: 'Paged audit event' } })],
+      },
+      { name: mark('Paged audit event') },
+    );
+    ok(await activate(live.id));
+    try {
+      const first = Date.now() + 1;
+      const count = 501;
+      await inFirm('a', (tx) =>
+        tx.auditLog.createMany({
+          data: Array.from({ length: count }, (_, index) => ({
+            businessId: firms.a,
+            action: 'client.tags_set',
+            entityType: 'client',
+            entityId: client,
+            metadata: {
+              addedTagIds: [index === 0 ? matchingTag : otherTag],
+              removedTagIds: [],
+            },
+            createdAt: new Date(first + index * 10),
+          })),
+        }),
+      );
+      // The matching row is the oldest, on page two. Scan after all fixture rows are visible.
+      expect(await engine.scanRule(firms.a, live.id, new Date(first + count * 10))).toMatchObject({
+        started: 1,
+      });
+      expect((await runs(`?ruleId=${live.id}`)).total).toBe(1);
+    } finally {
+      ok(await call('post', `/rules/${live.id}/pause`, ownerA, {}));
+    }
+  });
+
   it('Review 3 R01: a complete fake profile, from Edit Client and the Profile tab, is a profile change each', async () => {
     const c = await freshClient('Profile');
     const live = await createRule(
@@ -2830,6 +3016,58 @@ describe('Notify staff, and the firm’s own events with no client (AU-F18 to F2
       400,
       'INVALID_DEFINITION',
     );
+    await inFirm('b', async (tx) => {
+      await tx.integrationConnection.updateMany({
+        where: { businessId: firms.b, status: { in: ['CONNECTED', 'SYNCING'] } },
+        data: { status: 'DISCONNECTED' },
+      });
+      await tx.integrationConnection.upsert({
+        where: {
+          businessId_provider_environment: {
+            businessId: firms.b,
+            provider: 'firmivra_mail',
+            environment: 'LIVE',
+          },
+        },
+        create: {
+          businessId: firms.b,
+          provider: 'firmivra_mail',
+          environment: 'LIVE',
+          status: 'CONNECTED',
+          connectedByUserId: ownerB.id,
+        },
+        update: { status: 'CONNECTED' },
+      });
+    });
+    const mailOnly = AutomationCatalog.parse(
+      ok(await call('get', '/catalog', ownerB, undefined, 'b')),
+    );
+    expect(mailOnly.connectedProviders).toEqual([]);
+    await inFirm('b', (tx) =>
+      tx.integrationConnection.upsert({
+        where: {
+          businessId_provider_environment: {
+            businessId: firms.b,
+            provider: 'quickbooks',
+            environment: 'LIVE',
+          },
+        },
+        create: {
+          businessId: firms.b,
+          provider: 'quickbooks',
+          environment: 'LIVE',
+          status: 'CONNECTED',
+          connectedByUserId: ownerB.id,
+        },
+        update: { status: 'CONNECTED' },
+      }),
+    );
+    const accounting = AutomationCatalog.parse(
+      ok(await call('get', '/catalog', ownerB, undefined, 'b')),
+    );
+    expect(accounting.connectedProviders).toContain('quickbooks');
+    expect(accounting.connectedProviders).not.toContain('firmivra_mail');
+
     const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
     const events = (module: string) => catalog.events.filter((e) => e.module === module);
     for (const module of ['STAFF_MANAGEMENT', 'INTEGRATIONS'])

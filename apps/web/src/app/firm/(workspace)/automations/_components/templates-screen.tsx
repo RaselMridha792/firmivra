@@ -2,10 +2,17 @@
 
 import type { AutomationTemplateRow } from '@firmivra/types';
 import { type Column, Select, Table, Toast } from '@firmivra/ui';
-import { ArrowLeft, Copy, DownloadSimple, Plus, Trash } from '@phosphor-icons/react';
+import {
+  ArrowLeft,
+  Copy,
+  DownloadSimple,
+  MagnifyingGlass,
+  Plus,
+  Trash,
+} from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
@@ -25,6 +32,7 @@ export function TemplatesScreen() {
   const router = useRouter();
   const [category, setCategory] = useState('');
   const [archived, setArchived] = useState(false);
+  const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [importing, setImporting] = useState(false);
   const [exported, setExported] = useState<string>();
@@ -32,9 +40,11 @@ export function TemplatesScreen() {
   const [previewing, setPreviewing] = useState<AutomationTemplateRow>();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
+  const term = useDeferredValue(search.trim());
   const catalog = useApiQuery([...AUTOMATIONS_KEY, 'catalog'], () => api.automations.catalog());
-  const list = useApiQuery([...AUTOMATIONS_KEY, 'templates', category, archived, page], () =>
+  const list = useApiQuery([...AUTOMATIONS_KEY, 'templates', term, category, archived, page], () =>
     api.automations.templates({
+      ...(term ? { search: term } : {}),
       ...(category ? { category: category as 'CLIENTS' } : {}),
       includeArchived: archived,
       page,
@@ -74,7 +84,7 @@ export function TemplatesScreen() {
       },
     },
     { id: 'trigger', label: 'Trigger', cell: (t) => t.triggerSummary },
-    { id: 'actions', label: 'Actions', cell: (t) => t.actionsSummary },
+    { id: 'action-summary', label: 'Actions', cell: (t) => t.actionsSummary },
     { id: 'updated', label: 'Updated', cell: (t) => <DayText iso={t.updatedAt} /> },
   ];
   return (
@@ -140,6 +150,20 @@ export function TemplatesScreen() {
       ) : null}
       <section className={card} aria-label="Templates">
         <div className="mb-3 flex flex-wrap items-end gap-3">
+          <label className="flex h-10 w-full max-w-72 items-center gap-2 rounded-lg border border-divider bg-canvas px-3 text-muted focus-within:outline-2 focus-within:outline-focus">
+            <MagnifyingGlass aria-hidden weight="bold" className="size-4 shrink-0" />
+            <span className="sr-only">Search automation templates</span>
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search templates"
+              className="w-full bg-transparent text-sm text-text outline-none placeholder:text-muted"
+            />
+          </label>
           <div className="w-52">
             <Select
               label="Category"

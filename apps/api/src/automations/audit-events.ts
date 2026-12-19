@@ -758,6 +758,8 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
 };
 
 const PAGE_SIZE = 500;
+/** Keep a busy firm's audit scan bounded even when it has no previously handled page to stop on. */
+const MAX_SCAN_ROWS = 2_000;
 
 /** The occurrences of an audit-sourced event since the rule's version began. */
 export async function loadAuditEvent(
@@ -765,9 +767,10 @@ export async function loadAuditEvent(
   spec: AuditEvent,
   s: Scope,
 ): Promise<Candidate[]> {
-  // Page newest-first so one busy scan can read every change after the rule began. Keep each
-  // resolver batch small, then restore event order before returning candidates.
-  let remaining = s.limit ?? Number.POSITIVE_INFINITY;
+  // Read newest-first so recent events are visible even if an older page is busy. Existing runs
+  // stop the scan once it reaches history already handled; a hard cap bounds a first/backlogged
+  // scan. Keep resolver batches small, then restore event order before returning candidates.
+  let remaining = Math.min(s.limit ?? MAX_SCAN_ROWS, MAX_SCAN_ROWS);
   let cursor: { createdAt: Date; id: string } | undefined;
   const selected: { id: string; entityId: string | null; metadata: unknown; createdAt: Date }[] =
     [];
@@ -794,13 +797,26 @@ export async function loadAuditEvent(
       take,
     });
     selected.push(...page);
+    if (
+      s.stopAuditPageIfHandled &&
+      (await s.stopAuditPageIfHandled(await resolveAuditRows(tx, spec, s, page)))
+    )
+      break;
     if (page.length < take) break;
     const last = page.at(-1);
     if (!last || page.length === 0) break;
     cursor = { createdAt: last.createdAt, id: last.id };
     remaining -= page.length;
   }
-  const rows = selected.reverse();
+  return resolveAuditRows(tx, spec, s, selected.reverse());
+}
+
+async function resolveAuditRows(
+  tx: TxClient,
+  spec: AuditEvent,
+  s: Scope,
+  rows: { id: string; entityId: string | null; metadata: unknown; createdAt: Date }[],
+): Promise<Candidate[]> {
   const out: Candidate[] = [];
   const seen = new Set<string>();
   const parent = spec.parent;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 
@@ -12,6 +12,9 @@ export function AutomationClientPicker({
   value: string;
   onChange: (id: string) => void;
 }) {
+  const id = useId();
+  const inputId = `${id}-client`;
+  const listId = `${id}-clients`;
   const [search, setSearch] = useState('');
   const [term, setTerm] = useState('');
   const [open, setOpen] = useState(false);
@@ -39,22 +42,16 @@ export function AutomationClientPicker({
   const options = currentResults ? (clients.data?.items ?? []) : [];
   return (
     <div className="relative">
-      <label
-        htmlFor="automation-client-picker"
-        className="mb-1 block text-sm font-medium text-heading"
-      >
-        Client *
+      <label htmlFor={inputId} className="mb-1 block text-sm font-medium text-heading">
+        Client <span aria-hidden="true">*</span>
       </label>
       <input
-        id="automation-client-picker"
+        id={inputId}
         role="combobox"
-        aria-label="Client *"
         aria-required="true"
         aria-expanded={open}
-        aria-controls="automation-client-picker-list"
-        aria-activedescendant={
-          open && options[active] ? `automation-client-option-${active}` : undefined
-        }
+        aria-controls={listId}
+        aria-activedescendant={open && options[active] ? `${listId}-option-${active}` : undefined}
         aria-autocomplete="list"
         autoComplete="off"
         placeholder="Search clients by name"
@@ -104,7 +101,7 @@ export function AutomationClientPicker({
       ) : null}
       {open ? (
         <ul
-          id="automation-client-picker-list"
+          id={listId}
           role="listbox"
           aria-label="Clients"
           className="absolute z-30 mt-1 max-h-64 w-full overflow-y-auto rounded-control border border-border bg-surface py-1 shadow-md"
@@ -121,7 +118,7 @@ export function AutomationClientPicker({
             options.map((client, index) => (
               <li
                 key={client.id}
-                id={`automation-client-option-${index}`}
+                id={`${listId}-option-${index}`}
                 role="option"
                 aria-selected={client.id === value}
                 className={`cursor-pointer px-3 py-2 text-sm text-text ${index === active ? 'bg-subtle' : ''}`}

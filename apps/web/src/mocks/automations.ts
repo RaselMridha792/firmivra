@@ -316,6 +316,15 @@ const buildEvents = (): [
   ],
   // Automations Review 3 R29: an event only a connected integration sends.
   [
+    'integration.connected',
+    'INTEGRATIONS',
+    'Connection established',
+    'When the firm connects a provider.',
+    'connection established',
+    ['IMMEDIATE'],
+    [],
+  ],
+  [
     'integration.sync_failed',
     'INTEGRATIONS',
     'Integration Sync Failed',
@@ -603,7 +612,17 @@ const buildCatalog = (): AutomationCatalog => ({
   connectedProviders: [],
 });
 let catalogCache: AutomationCatalog | undefined;
-const catalog = () => (catalogCache ??= buildCatalog());
+const catalog = () => {
+  const value = copy((catalogCache ??= buildCatalog()));
+  if (typeof window !== 'undefined') {
+    const providers = sessionStorage.getItem('firmivra-mock:automation-connected-providers');
+    // Mail-only stays empty in the API contract: the service filters outbound senders before
+    // returning this list to the trigger picker.
+    if (providers === 'mail-only') value.connectedProviders = [];
+    if (providers === 'accounting') value.connectedProviders = ['quickbooks'];
+  }
+  return value;
+};
 
 type Def = ReturnType<typeof parseInput<typeof AutomationDefinition>>;
 const viewOf = (d: Def): AutomationDefinitionView => ({
@@ -1850,6 +1869,7 @@ export function createAutomationsMock({
                 (!query.category || t.d.category === query.category) &&
                 (!term || `${t.d.name} ${t.d.description ?? ''}`.toLowerCase().includes(term)),
             )
+            .sort((a, b) => b.d.updatedAt.localeCompare(a.d.updatedAt) || a.id.localeCompare(b.id))
             .map(tplRow),
           query,
         );

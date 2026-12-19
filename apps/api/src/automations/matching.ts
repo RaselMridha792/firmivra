@@ -49,6 +49,8 @@ export interface Scope {
   onDate?: string;
   /** The firm's time zone: a moment's day (a client added, an appointment) is the firm's day. */
   timezone?: string;
+  /** Audit-backed scans may stop paging after a page of matching occurrences was handled. */
+  stopAuditPageIfHandled?: (candidates: Candidate[]) => Promise<boolean>;
 }
 
 const UNIT_MS = { MINUTE: 60_000, HOUR: 3_600_000, DAY: 86_400_000 } as const;

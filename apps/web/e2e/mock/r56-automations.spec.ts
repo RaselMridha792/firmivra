@@ -73,6 +73,18 @@ test('Row menu: test, duplicate, archive', async ({ page }) => {
   await expect(page.getByLabel('Rule Name *')).toHaveValue('Mark Overdue & Notify (Copy)');
 });
 
+test('Row menu stays open while changing a filter refetches the rules', async ({ page }) => {
+  await page.goto(base);
+  await page.getByRole('tab', { name: 'Manage Rules' }).click();
+  const table = page.getByTestId('rules-table');
+  await page.getByRole('button', { name: 'Actions for Document Upload Notification' }).click();
+  const pause = page.getByRole('menuitem', { name: 'Pause' });
+  await expect(pause).toBeVisible();
+  await page.getByLabel('Status').selectOption('ACTIVE');
+  await expect(table).toHaveAttribute('aria-busy', 'false');
+  await expect(pause).toBeVisible();
+});
+
 test('Builder: validation, a full rule, the live review and activation', async ({ page }) => {
   await page.goto(`${base}/new`);
   await expect(page.getByTestId('builder-title')).toHaveText('Create Automation Rule');

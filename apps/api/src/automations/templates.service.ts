@@ -202,7 +202,9 @@ export class TemplatesService {
         ctx.tx.automationTemplate.count({ where }),
         ctx.tx.automationTemplate.findMany({
           where,
-          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+          // Surface just-created or updated templates immediately in the first page and the
+          // overview's short list, so their preview can be opened without paging through names.
+          orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
           skip: (q.page - 1) * q.pageSize,
           take: q.pageSize,
         }),
