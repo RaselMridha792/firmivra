@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   CreateCatalogServiceRequest,
   CreateServicePackageRequest,
+  CatalogServiceRow,
   createRequest,
   createServicesPricingClient,
   PackagePricing,
+  Promotion,
   SavePromotionRequest,
 } from '../../src/index.js';
 
@@ -30,6 +32,10 @@ const service = {
 const ok = (body: object) => CreateCatalogServiceRequest.safeParse({ ...service, ...body }).success;
 
 describe('api.servicesPricing', () => {
+  it('treats a missing entity id from an older API as the firm default', () => {
+    expect(CatalogServiceRow.shape.entityId.parse(undefined)).toBeNull();
+  });
+
   it('lists a tab with sorting', async () => {
     const { fn, calls } = fakeFetch(200, { items: [], total: 0, page: 1, pageSize: 8 });
     const client = createServicesPricingClient(createRequest({ baseUrl: '/api/v1', fetch: fn }));
@@ -94,9 +100,33 @@ describe('api.servicesPricing', () => {
       stackable: false,
       eligibility: 'ALL_CLIENTS',
     });
+    expect(SavePromotionRequest.parse(promo).usageLimit).toBeUndefined();
+    expect(SavePromotionRequest.safeParse({ ...promo, usageLimit: 25 }).success).toBe(true);
+    expect(SavePromotionRequest.safeParse({ ...promo, usageLimit: null }).success).toBe(true);
+    expect(SavePromotionRequest.safeParse({ ...promo, usageLimit: 0 }).success).toBe(false);
+    expect(SavePromotionRequest.safeParse({ ...promo, usageLimit: 1.5 }).success).toBe(false);
     expect(SavePromotionRequest.safeParse({ ...promo, value: 20000 }).success).toBe(false);
     expect(SavePromotionRequest.safeParse({ ...promo, appliesTo: 'SERVICES' }).success).toBe(false);
     const backwards = { ...promo, startsOn: '2026-12-01', endsOn: '2026-11-01' };
     expect(SavePromotionRequest.safeParse(backwards).success).toBe(false);
+
+    expect(
+      Promotion.parse({
+        id,
+        name: 'Legacy promotion',
+        discountType: 'PERCENTAGE',
+        value: 1000,
+        appliesTo: 'ALL',
+        targetIds: [],
+        startsOn: null,
+        endsOn: null,
+        eligibility: 'ALL_CLIENTS',
+        promoCode: null,
+        stackable: false,
+        status: 'ACTIVE',
+        usageCount: 0,
+        updatedAt: '2026-12-18T00:00:00.000Z',
+      }).usageLimit,
+    ).toBeNull();
   });
 });

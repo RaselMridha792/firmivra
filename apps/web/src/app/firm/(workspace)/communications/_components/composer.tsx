@@ -88,8 +88,7 @@ interface Form {
  * shows them, whatever zone the browser is in.
  */
 const local = (iso: string | null, zone: string) => (iso ? zonedInputDateTime(iso, zone) : '');
-const fromLocal = (value: string, zone: string) =>
-  value ? (zonedInputToIso(value, zone) ?? value) : null;
+const fromLocal = (value: string, zone: string) => (value ? zonedInputToIso(value, zone) : null);
 const formOf = (d: CommunicationDetail): Form => ({
   name: d.name,
   senderId: d.sender?.id ?? '',
@@ -312,6 +311,14 @@ function ComposerForm({
     setFieldErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !(k in p))));
     setSaveError(undefined);
   };
+  const updateWhen = (value: string) => {
+    setWhen(value);
+    setFieldErrors((e) => {
+      const { when: _when, ...rest } = e;
+      return rest;
+    });
+    setSaveError(undefined);
+  };
   const senders = useApiQuery([...COMM_KEY, 'senders'], () => api.communications.senders());
   const locations = useApiQuery([...COMM_KEY, 'locations'], () =>
     api.communications.announcementLocations(),
@@ -341,6 +348,23 @@ function ComposerForm({
     form.publishEndsAt &&
     form.publishEndsAt <= form.publishStartsAt
       ? FIELD_ERRORS.publishEndsAt
+      : undefined;
+  const publishTimeErrors: Record<string, string> = {};
+  if (
+    channel === 'ANNOUNCEMENT' &&
+    form.publishStartsAt &&
+    !zonedInputToIso(form.publishStartsAt, d.timezone)
+  )
+    publishTimeErrors.publishStartsAt = FIELD_ERRORS.publishStartsAt!;
+  if (
+    channel === 'ANNOUNCEMENT' &&
+    form.publishEndsAt &&
+    !zonedInputToIso(form.publishEndsAt, d.timezone)
+  )
+    publishTimeErrors.publishEndsAt = FIELD_ERRORS.publishStartsAt!;
+  const scheduleProblem =
+    mode === 'LATER' && channel !== 'ANNOUNCEMENT' && !fromLocal(when, d.timezone)
+      ? FIELD_ERRORS.publishStartsAt
       : undefined;
 
   // CM-F06: the shared Back bar (SH1, a composer opened with ?from=) asks first too, and closing or
@@ -378,6 +402,13 @@ function ComposerForm({
    * names it, so a reload opens it.
    */
   const save = async (quiet = false): Promise<CommunicationDetail | undefined> => {
+    if (Object.keys(publishTimeErrors).length > 0) {
+      setFieldErrors(publishTimeErrors);
+      const text = Object.values(publishTimeErrors)[0]!;
+      setSaveError(text);
+      notice(text, 'error');
+      return undefined;
+    }
     if (!dirty && !isNew) return d;
     if (windowProblem) {
       setFieldErrors({ publishEndsAt: windowProblem });
@@ -503,11 +534,17 @@ function ComposerForm({
       type="button"
       disabled={readOnly || saving || !d.canSend}
       className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-5 text-sm font-semibold text-on-action hover:opacity-90 disabled:opacity-50"
-      onClick={() =>
+      onClick={() => {
+        if (scheduleProblem) {
+          setFieldErrors((errors) => ({ ...errors, when: scheduleProblem }));
+          setSaveError(scheduleProblem);
+          notice(scheduleProblem, 'error');
+          return;
+        }
         void save(true).then((s) => {
           if (s) setDialog('review');
-        })
-      }
+        });
+      }}
     >
       Review &amp; {mode === 'LATER' && channel !== 'ANNOUNCEMENT' ? 'Schedule' : 'Send'}
     </button>
@@ -846,7 +883,7 @@ function ComposerForm({
                 type="datetime-local"
                 value={form.publishStartsAt}
                 disabled={readOnly}
-                error={fieldErrors.publishStartsAt}
+                error={fieldErrors.publishStartsAt ?? publishTimeErrors.publishStartsAt}
                 onChange={(e) => set({ publishStartsAt: e.target.value })}
               />
               <Input
@@ -854,7 +891,9 @@ function ComposerForm({
                 type="datetime-local"
                 value={form.publishEndsAt}
                 disabled={readOnly}
-                error={fieldErrors.publishEndsAt ?? windowProblem}
+                error={
+                  fieldErrors.publishEndsAt ?? publishTimeErrors.publishEndsAt ?? windowProblem
+                }
                 onChange={(e) => set({ publishEndsAt: e.target.value })}
               />
               <p
@@ -1001,14 +1040,18 @@ function ComposerForm({
                     type="date"
                     value={when.slice(0, 10)}
                     disabled={readOnly}
-                    onChange={(e) => setWhen(`${e.target.value}T${when.slice(11, 16) || '09:00'}`)}
+                    error={fieldErrors.when}
+                    onChange={(e) =>
+                      updateWhen(`${e.target.value}T${when.slice(11, 16) || '09:00'}`)
+                    }
                   />
                   <Input
                     label="Time"
                     type="time"
                     value={when.slice(11, 16)}
                     disabled={readOnly}
-                    onChange={(e) => setWhen(`${when.slice(0, 10)}T${e.target.value}`)}
+                    error={fieldErrors.when}
+                    onChange={(e) => updateWhen(`${when.slice(0, 10)}T${e.target.value}`)}
                   />
                 </div>
               ) : null}

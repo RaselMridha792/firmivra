@@ -31,6 +31,7 @@ import {
   requireFirmAdmin,
 } from './pipeline.shared.js';
 import { addSteps, syncNextAction } from './lead-follow-ups.js';
+import { applySequence } from './lead-sequence-apply.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
 /** A lead's lists, changed by name in its audit row (their own rows hold the items). */
@@ -103,7 +104,7 @@ export class LeadPipelineWriteService {
     if (serviceIds.length === 0) throw invalid('Choose at least one service');
     // L8: the next action and any more steps ("+ Add Follow-Up").
     const steps = [...(body.nextAction ? [body.nextAction] : []), ...(body.followUps ?? [])];
-    if (CLOSED_STATUSES.includes(body.stage) && steps.length) {
+    if (CLOSED_STATUSES.includes(body.stage) && (steps.length || body.sequence)) {
       throw invalid('A closed lead has no follow-up');
     }
     const staff = legacyFirmRole(actor.role) === 'STAFF';
@@ -153,6 +154,21 @@ export class LeadPipelineWriteService {
       if (steps.length) {
         await addSteps(tx, businessId, lead.id, actor.userId, steps);
         await syncNextAction(tx, businessId, lead.id, actor.userId);
+      }
+      // R2 19: the sequence as previewed in the dialog, in this transaction. A step with no owner
+      // goes to the lead's owner as it is now (chosen, the Staff member, or routed).
+      if (body.sequence) {
+        const owner = await tx.lead.findFirst({
+          where: { businessId, id: lead.id },
+          select: { assignedUserId: true },
+        });
+        await applySequence(tx, this.audit, businessId, actor.userId, lead.id, {
+          ...body.sequence,
+          steps: body.sequence.steps.map((st) => ({
+            ...st,
+            assignedUserId: st.assignedUserId ?? owner?.assignedUserId ?? null,
+          })),
+        });
       }
       // R2 7: audited in the same transaction, so an error always means nothing was saved.
       await this.audit.logIn(

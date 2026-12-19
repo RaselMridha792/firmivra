@@ -33,6 +33,25 @@ test('R01: Send Test starts with your own address, and another one says what to 
   await expect(page.getByText('Test sent to owner@lvp.test.')).toBeVisible();
 });
 
+test('R01 follow-up: an SMS profile refusal gives one clear next step', async ({ page }) => {
+  await page.addInitScript(() =>
+    window.sessionStorage.setItem('fv-mock-communications-state', 'sms-no-profile-phone'),
+  );
+  await page.goto(base);
+  await page.getByRole('tab', { name: 'Bulk Campaigns' }).click();
+  await page.getByRole('link', { name: 'Missing Docs Text' }).click();
+  await page.getByRole('button', { name: 'Send Test' }).first().click();
+  const dialog = page.getByTestId('test-dialog');
+  await dialog.getByLabel(/Send a test to/).fill('+14045550147');
+  await page.getByRole('dialog').getByRole('button', { name: 'Send Test' }).click();
+  await expect(dialog.getByTestId('test-problem')).toHaveText(
+    'Add your mobile number to your profile first.',
+  );
+  await expect(dialog.getByTestId('test-problem')).not.toContainText(
+    'Use the mobile number on your profile.',
+  );
+});
+
 test('R02: an announcement on a portal page counts as viewed once, after a second on screen', async ({
   page,
 }) => {
@@ -266,19 +285,50 @@ test('R07 follow-up: an unknown channel or status in the address is left out', a
   await expect(page.getByText(/not available/)).toHaveCount(0);
 });
 
-test('R07 follow-up: channel and status survive the trip to a result and back', async ({
-  page,
-}) => {
-  await page.goto(`${base}?tab=sent`);
+test('R07 follow-up: filters and page survive the trip to a result and back', async ({ page }) => {
+  await page.goto(`${base}?tab=sent&mockState=sent-pagination`);
   const list = page.getByTestId('comm-list');
   await list.getByLabel('Type').selectOption('EMAIL');
   await list.getByLabel('Status').selectOption('SENT');
   await expect(page).toHaveURL(/[?&]channel=EMAIL/);
   await expect(page).toHaveURL(/[?&]status=SENT/);
-  await list.getByRole('link', { name: '2026 Tax Season Reminder' }).click();
+  await page
+    .getByRole('navigation', { name: 'Pagination' })
+    .getByRole('button', { name: 'Next' })
+    .click();
+  await expect(page).toHaveURL(/[?&]page=2/);
+  await list.getByRole('link').first().click();
   await page.getByTestId('back-to-origin').click();
   await expect(page.getByTestId('comm-list').getByLabel('Type')).toHaveValue('EMAIL');
   await expect(page.getByTestId('comm-list').getByLabel('Status')).toHaveValue('SENT');
+  await expect(page).toHaveURL(/[?&]page=2/);
+  await expect(
+    page.getByRole('navigation', { name: 'Pagination' }).getByRole('button', { name: 'Page 2' }),
+  ).toHaveAttribute('aria-current', 'page');
+});
+
+test('R08 follow-up: invalid firm-local times show field errors before save or review', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new?channel=ANNOUNCEMENT`);
+  await page.getByLabel('Show From').fill('2026-03-08T02:30');
+  await page.getByRole('button', { name: 'Save Draft' }).first().click();
+  await expect(page.getByLabel('Show From')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByText('Choose a real date and time.').first()).toBeVisible();
+  await expect(page).toHaveURL(/\/communications\/new\?channel=ANNOUNCEMENT/);
+
+  await page.goto(`${base}/new?channel=SMS`);
+  await page.getByLabel('Schedule for Later').check();
+  await page.getByLabel('Date').fill('2026-03-08');
+  await page.getByRole('textbox', { name: 'Time' }).fill('02:30');
+  await page
+    .getByRole('group', { name: 'Top actions' })
+    .getByRole('button', { name: 'Review & Schedule' })
+    .click();
+  await expect(page.getByRole('textbox', { name: 'Time' })).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByText('Choose a real date and time.').first()).toBeVisible();
+  await expect(page.getByTestId('review-dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(/\/communications\/new\?channel=SMS/);
 });
 
 test('R05 follow-up: with nothing sent yet, the list says so and offers no clearing', async ({

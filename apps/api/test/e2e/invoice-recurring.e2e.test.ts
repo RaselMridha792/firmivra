@@ -142,6 +142,31 @@ describe('recurring invoices from Create Invoice (IP-F05)', () => {
     });
   });
 
+  it('keeps the discount reason on the schedule and copies it to each generated invoice', async () => {
+    const reason = 'Fake loyalty credit';
+    const draft = await create({ discountCents: 1_000, discountReason: reason });
+    const id = draft.recurring!.id;
+    expect(await schedule(id)).toMatchObject({ discountCents: 1_000, discountReason: reason });
+    expect(expectOk(await t.firm('get', `/recurring/${id}`, t.people.ownerA)).body).toMatchObject({
+      discountCents: 1_000,
+      discountReason: reason,
+    });
+
+    expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {}));
+    expectOk(await t.firm('post', `/recurring/${id}/send-now`, t.people.ownerA, {}));
+    const generated = await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoice.findFirstOrThrow({
+        where: {
+          businessId: t.ids.firmA,
+          recurringInvoiceId: id,
+          recurringPeriodOn: new Date(`${nyDay(21)}T00:00:00Z`),
+        },
+        select: { discountCents: true, discountReason: true },
+      }),
+    );
+    expect(generated).toEqual({ discountCents: 1_000, discountReason: reason });
+  });
+
   it('ends the waiting schedule when the draft is canceled', async () => {
     const draft = await create();
     expectOk(
@@ -345,6 +370,68 @@ describe('making the invoices of a recurring schedule (IP-F18, part 2)', () => {
     expect((await schedule(id)).nextSendOn?.toISOString().slice(0, 10)).toBe(nyDay(21));
     expect((await schedule(id)).occurrences).toBe(2);
     expect((await audits(id)).map((a) => a.action)).toContain('recurring_invoice.invoice_made');
+  });
+
+  it('uses the engagement issuer for mixed recurring services, then the firm default without one', async () => {
+    const entities = await t.inScope(t.ids.firmA, async (tx) => {
+      const engagementEntity = await tx.businessEntity.create({
+        data: {
+          businessId: t.ids.firmA,
+          legalName: `Fake engagement issuer ${t.ids.firmA}`,
+        },
+      });
+      const defaultEntity = await tx.businessEntity.create({
+        data: {
+          businessId: t.ids.firmA,
+          legalName: `Fake default issuer ${t.ids.firmA}`,
+          isDefault: true,
+        },
+      });
+      const engagement = await tx.engagement.findFirstOrThrow({
+        where: { businessId: t.ids.firmA, id: t.ids.engagementOne },
+        select: { serviceId: true },
+      });
+      await tx.service.update({
+        where: { businessId_id: { businessId: t.ids.firmA, id: engagement.serviceId } },
+        data: { entityId: engagementEntity.id },
+      });
+      const otherService = await tx.service.create({
+        data: {
+          businessId: t.ids.firmA,
+          kind: 'ANNUAL_TAX',
+          name: `Fake other service ${t.ids.firmA}`,
+          entityId: defaultEntity.id,
+        },
+        select: { id: true },
+      });
+      return {
+        engagementEntityId: engagementEntity.id,
+        defaultEntityId: defaultEntity.id,
+        otherServiceId: otherService.id,
+      };
+    });
+
+    const mixed = await dueToday({ engagementId: t.ids.engagementOne });
+    await t.inScope(t.ids.firmA, async (tx) => {
+      const line = await tx.recurringInvoiceLine.findFirstOrThrow({
+        where: { businessId: t.ids.firmA, recurringInvoiceId: mixed },
+        select: { id: true },
+      });
+      await tx.recurringInvoiceLine.update({
+        where: { id: line.id },
+        data: { serviceId: entities.otherServiceId },
+      });
+    });
+    await run();
+    const mixedInvoice = (await made(mixed)).find((i) => day(i.recurringPeriodOn) === nyDay(0))!;
+    expect(mixedInvoice.entityId).toBe(entities.engagementEntityId);
+
+    const firmDefault = await dueToday();
+    await run();
+    const defaultInvoice = (await made(firmDefault)).find(
+      (i) => day(i.recurringPeriodOn) === nyDay(0),
+    )!;
+    expect(defaultInvoice.entityId).toBe(entities.defaultEntityId);
   });
 
   it('with Auto-send it opens and goes to the client, never while the firm cannot take payments', async () => {

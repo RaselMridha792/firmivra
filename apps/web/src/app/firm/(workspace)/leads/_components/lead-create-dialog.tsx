@@ -5,6 +5,7 @@ import {
   CreateLeadRequest,
   type CreateLeadRequest as CreateLeadBody,
   type LeadOptions,
+  type LeadSequenceTemplate,
   type NextActionType,
   previewSequence,
 } from '@firmivra/types';
@@ -22,6 +23,7 @@ import { useMe } from '../../../../../components/signed-in';
 import { SEQUENCES_KEY } from '../../templates/lead-sequences/_components/lead-sequences-screen';
 import { LEAD_PIPELINE_KEY, PRIORITIES, SOURCES, STAGES } from './lead-shared';
 import { OtherContactsField } from './other-contacts-field';
+import { type SequenceSteps, SequenceStepList } from './sequence-steps';
 
 /**
  * "No campaign" and "Unassigned" are empty choices: none, not an id. Without this the form
@@ -69,13 +71,32 @@ export function LeadCreateDialog({
   options?: LeadOptions;
   onClose: () => void;
 }) {
-  // R2 19: a follow-up sequence applied once the lead exists (its steps from today).
+  // R2 19: a follow-up sequence, its steps shown before Save Lead to change or leave out for this
+  // lead only, then saved with the lead in one request. Nothing is sent.
   const { me } = useMe();
   const [sequenceId, setSequenceId] = useState('');
+  const [sequenceStart, setSequenceStart] = useState('');
+  const [sequenceSteps, setSequenceSteps] = useState<SequenceSteps>([]);
   const [sequenceError, setSequenceError] = useState('');
   const sequences = useApiQuery(SEQUENCES_KEY, () => api.leadSequences.list());
   // Leads time zone (DECISIONS, Nov 16): follow-up times are entered in the firm's time zone.
   const timeZone = useFirmTimeZone();
+  const chooseSequence = (template: LeadSequenceTemplate | undefined, start: string) => {
+    setSequenceError('');
+    setSequenceId(template?.id ?? '');
+    setSequenceStart(start);
+    setSequenceSteps(
+      template && timeZone
+        ? previewSequence(template, {
+            startOn: start,
+            // The lead's owner is known once it is saved (chosen, you, or a routing rule).
+            leadOwnerId: null,
+            applierId: me.user.id,
+            timeZone,
+          })
+        : [],
+    );
+  };
   // L8: "+ Add Follow-Up" adds a step; each has its action, date and time, and notes.
   const [steps, setSteps] = useState<
     { key: number; type: NextActionType; date: string; time: string; notes: string }[]
@@ -110,8 +131,18 @@ export function LeadCreateDialog({
   const preferredContact = useWatch({ control, name: 'preferredContact' }) ?? [];
   const allowDuplicate = useWatch({ control, name: 'allowDuplicate' }) ?? false;
   const others = useWatch({ control, name: 'otherContacts' }) ?? [];
+  const assignedUserId = useWatch({ control, name: 'assignedUserId' });
+  const assignedName = options?.staff.find((m) => m.userId === assignedUserId)?.name;
+  const sequenceOwner = (step: SequenceSteps[number]) =>
+    step.assignedUserId === me.user.id
+      ? `${me.user.name} (you)`
+      : (assignedName ?? "The lead's owner when saved (you or the routing rule)");
 
   const submit = (body: CreateLeadBody) => {
+    if (sequenceId && sequenceSteps.length === 0) {
+      setSequenceError('Keep at least one step, or choose None for the sequence.');
+      return;
+    }
     const { campaignId, assignedUserId, ...rest } = body;
     const payload: CreateLeadBody = {
       ...rest,
@@ -131,32 +162,13 @@ export function LeadCreateDialog({
               })),
           }
         : {}),
+      // R2 19: saved with the lead, in the same transaction.
+      ...(sequenceId && sequenceSteps.length
+        ? { sequence: { templateId: sequenceId, steps: sequenceSteps } }
+        : {}),
     };
     create.mutate(payload, {
-      onSuccess: async (lead) => {
-        const template = sequences.data?.find((t) => t.id === sequenceId);
-        if (template) {
-          const startOn = timeZone ? todayIn(timeZone) : new Date().toLocaleDateString('en-CA');
-          try {
-            await api.leadSequences.apply(lead.id, {
-              templateId: template.id,
-              steps: previewSequence(template, {
-                startOn,
-                leadOwnerId: lead.assignedTo?.userId ?? null,
-                applierId: me.user.id,
-                ...(timeZone ? { timeZone } : {}),
-              }),
-            });
-          } catch (error) {
-            // The lead is saved; say the sequence wasn't, so it can be applied from the lead.
-            setSequenceError(
-              `The lead was added, but the sequence was not applied: ${errorMessage(error)} Apply it from the lead's Tasks tab.`,
-            );
-            return;
-          }
-        }
-        onClose();
-      },
+      onSuccess: () => onClose(),
       onError: (error) => setDuplicateFound(errorCode(error) === 'POSSIBLE_DUPLICATE'),
     });
   };
@@ -390,18 +402,65 @@ export function LeadCreateDialog({
           >
             + Add Follow-Up
           </Button>
-          {/* R2 19: a reusable sequence, applied once the lead is saved (its steps from today). */}
-          <Select
-            label="Follow-up sequence (optional)"
-            options={[
-              { value: '', label: 'None' },
-              ...(sequences.data ?? []).map((t) => ({ value: t.id, label: t.name })),
-            ]}
-            value={sequenceId}
-            onChange={(event) => setSequenceId(event.target.value)}
-          />
+          {/* R2 19: a reusable sequence, its steps shown here before Save Lead. */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select
+              label="Follow-up sequence (optional)"
+              options={[
+                { value: '', label: 'None' },
+                ...(sequences.data ?? []).map((t) => ({ value: t.id, label: t.name })),
+              ]}
+              value={sequenceId}
+              disabled={!timeZone}
+              onChange={(event) =>
+                chooseSequence(
+                  sequences.data?.find((t) => t.id === event.target.value),
+                  sequenceStart || (timeZone ? todayIn(timeZone) : ''),
+                )
+              }
+            />
+            {sequenceId ? (
+              <Input
+                label="Sequence starts on"
+                type="date"
+                value={sequenceStart}
+                onChange={(event) =>
+                  event.target.value &&
+                  chooseSequence(
+                    sequences.data?.find((t) => t.id === sequenceId),
+                    event.target.value,
+                  )
+                }
+              />
+            ) : null}
+          </div>
+          {sequenceId && timeZone ? (
+            <div className="flex flex-col gap-2" data-testid="lead-create-sequence">
+              {sequenceSteps.length ? (
+                <SequenceStepList
+                  steps={sequenceSteps}
+                  onChange={(next) => {
+                    setSequenceError('');
+                    setSequenceSteps(next);
+                  }}
+                  timeZone={timeZone}
+                  ownerOf={sequenceOwner}
+                />
+              ) : (
+                <p className="text-sm text-muted">Every step is left out.</p>
+              )}
+              <p className="text-xs text-muted">
+                These steps are saved with the lead as its follow-ups, for this lead only. Nothing
+                is sent: an outreach step reminds its owner to send the message.
+              </p>
+            </div>
+          ) : null}
           {sequenceError ? (
-            <p role="alert" className="text-sm text-danger">
+            <p
+              role="alert"
+              className="text-sm text-danger"
+              data-testid="lead-create-sequence-error"
+            >
               {sequenceError}
             </p>
           ) : null}

@@ -349,4 +349,151 @@ describe('Leads R2 19: follow-up sequences', () => {
     // The conversion's own invitation only: still no message from the sequence.
     expect(outbox.map((m) => m.template)).toEqual(['client.portal-invite']);
   });
+  it('Add New Lead (R2 19): the previewed and edited steps are saved with the lead in one request; nothing is sent', async () => {
+    const steps = previewSequence(welcome, {
+      startOn: '2030-07-01',
+      leadOwnerId: null,
+      applierId: people.ownerA.id,
+    });
+    // Changed for this lead only: the call moves a day later.
+    steps[0]!.dueAt = '2030-07-02T15:00:00.000Z';
+    outbox.length = 0;
+    const lead = await newLead({ sequence: { templateId: welcome.id, steps } });
+    const made = lead.followUps.filter((f) => f.sequence === welcome.name);
+    expect(made.map((f) => [f.type, f.mode, f.dueAt, f.assignedTo?.userId])).toEqual([
+      // A step with no owner goes to the lead's owner; "Whoever applies it" stays with the applier.
+      ['CALL', 'REMINDER', '2030-07-02T15:00:00.000Z', people.staffA.id],
+      ['EMAIL', 'OUTREACH', steps[1]!.dueAt, people.ownerA.id],
+    ]);
+    expect(lead.sequences?.[0]).toMatchObject({ templateId: welcome.id, stoppedAt: null });
+    expect(lead.nextAction).toMatchObject({ type: 'CALL', dueAt: '2030-07-02T15:00:00.000Z' });
+    expect(outbox).toEqual([]);
+
+    // A step left out is not saved.
+    const one = await newLead({ sequence: { templateId: welcome.id, steps: [steps[1]!] } });
+    expect(one.followUps.filter((f) => f.sequence === welcome.name)).toHaveLength(1);
+  });
+
+  it('Add New Lead (R2 19): a bad sequence saves no lead at all', async () => {
+    const steps = previewSequence(welcome, {
+      startOn: '2030-07-01',
+      leadOwnerId: null,
+      applierId: people.ownerA.id,
+    });
+    const email = `nolead-${run}@example.test`;
+    const body = {
+      firstName: 'No',
+      lastName: `Lead${run}`,
+      email,
+      source: 'REFERRAL',
+      serviceIds: [ids.tax],
+    };
+    // Another firm's template, an owner outside the firm, a closed lead, no steps.
+    const other = LeadSequenceTemplate.parse(
+      ok(
+        await call('post', '/lead-sequences', people.ownerB, template(`B ${run}`), ids.firmB),
+        201,
+      ),
+    );
+    expectError(
+      await call('post', '/leads', people.ownerA, {
+        ...body,
+        sequence: { templateId: other.id, steps },
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('post', '/leads', people.ownerA, {
+        ...body,
+        sequence: {
+          templateId: welcome.id,
+          steps: steps.map((s) => ({ ...s, assignedUserId: people.ownerB.id })),
+        },
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('post', '/leads', people.ownerA, {
+        ...body,
+        stage: 'LOST',
+        sequence: { templateId: welcome.id, steps },
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('post', '/leads', people.ownerA, {
+        ...body,
+        sequence: { templateId: welcome.id, steps: [] },
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
+    const saved = await runInScope(owner, { kind: 'business', businessId: ids.firmA }, (tx) =>
+      tx.lead.count({ where: { businessId: ids.firmA, email } }),
+    );
+    await owner.$disconnect();
+    expect(saved).toBe(0);
+  });
+  it('Red-N2: the conversion receipt says what moved, what was not selected, and why follow-ups stay', async () => {
+    const lead = await newLead({
+      phone: '(555) 019-7711',
+      followUps: [{ type: 'CALL', dueAt: '2030-08-01T15:00:00.000Z', notes: null }],
+    });
+    const note = await call('post', `/leads/${lead.id}/notes`, people.ownerA, {
+      text: 'Synthetic note',
+    });
+    expect(note.status, JSON.stringify(note.body)).toBeLessThan(300);
+    // Not converted yet: no receipt.
+    expectError(await call('get', `/leads/${lead.id}/conversion`, people.ownerA), 404, 'NOT_FOUND');
+    const result = ok(
+      await call('post', `/leads/${lead.id}/convert-to-client`, people.ownerA, {
+        idempotencyKey: randomUUID(),
+        accountType: 'INDIVIDUAL',
+        fullName: 'Sam Receipt',
+        email: lead.email,
+        phone: '+15550197711',
+        serviceIds: [ids.tax],
+        primaryStaffUserId: people.staffA.id,
+        carryOver: { notes: false },
+        sendPortalInvite: false,
+      }),
+    ) as {
+      clientId: string;
+      receipt: { category: string; outcome: string; count: number | null }[];
+    };
+    const byCategory = (items: typeof result.receipt) =>
+      Object.fromEntries(items.map((i) => [i.category, [i.outcome, i.count]]));
+    expect(byCategory(result.receipt)).toMatchObject({
+      contactInfo: ['MOVED', null],
+      notes: ['NOT_SELECTED', null],
+      tasks: ['NOTHING', 0],
+      followUps: ['NOT_MOVED', 1],
+    });
+    // Read back the same after a reload, by the assigned Staff member too; never by another firm.
+    for (const who of [people.ownerA, people.staffA]) {
+      const receipt = ok(await call('get', `/leads/${lead.id}/conversion`, who)) as {
+        clientId: string;
+        clientName: string;
+        clientNumber: string;
+        leadNumber: string;
+        items: typeof result.receipt;
+      };
+      expect(receipt).toMatchObject({
+        clientId: result.clientId,
+        clientName: 'Sam Receipt',
+        leadNumber: lead.number,
+      });
+      expect(receipt.clientNumber).toMatch(/^CL-\d+$/);
+      expect(receipt.items).toEqual(result.receipt);
+    }
+    expectError(
+      await call('get', `/leads/${lead.id}/conversion`, people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+  });
 });

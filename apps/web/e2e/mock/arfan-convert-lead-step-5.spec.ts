@@ -6,7 +6,7 @@ const convertedLeadId = '0199c0c0-0a00-7000-8000-000000000007';
 const activeLeadId = '0199c0c0-0a00-7000-8000-000000000001';
 const missingLeadId = '0199c0c0-0a00-7000-8000-000000000999';
 
-test('shows the completed conversion and all five follow-up details', async ({ page }) => {
+test('shows the completed conversion and its receipt', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${origin}/leads/${convertedLeadId}/convert/done?inviteSent=false`, {
     waitUntil: 'domcontentloaded',
@@ -17,7 +17,11 @@ test('shows the completed conversion and all five follow-up details', async ({ p
   await expect(
     page.getByRole('list', { name: 'Conversion progress' }).getByText('completed'),
   ).toHaveCount(5);
-  await expect(page.getByTestId('after-conversion-card').getByRole('listitem')).toHaveCount(5);
+  // Red-N2: the receipt (a lead seeded as converted: nothing was counted, so follow-ups say why).
+  await expect(
+    page.getByRole('list', { name: 'What moved to the client' }).getByRole('listitem'),
+  ).toHaveCount(10);
+  await expect(page.getByTestId('receipt-client')).toContainText('(CL-');
   await expect(page.getByRole('link', { name: 'View Client' })).toHaveAttribute(
     'href',
     '/clients/0199c0c0-1c00-7000-8000-000000000007',

@@ -620,6 +620,8 @@ describe('the first support view: GET /admin/firms/{businessId}/audit-log', () =
     const res = await read(firms.a.id, people.super1, '?limit=100');
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const page = AuditLogPage.parse(res.body);
+    // A support read is read-only and never returns firm record links.
+    expect(page.items.every((item) => !item.entity.linked)).toBe(true);
     // The firm's own rows: the approval this test just made, by the firm's Owner.
     expect(page.items.some((i) => i.action === 'support.approved')).toBe(true);
     // Another Super Admin's grant is theirs alone; another firm needs its own grant.

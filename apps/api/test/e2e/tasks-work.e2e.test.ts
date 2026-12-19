@@ -487,11 +487,12 @@ describe('create and read a task', () => {
 // Octavia's Tasks review (Oct 21), C1 and C2: a task saves without a type or a template, and
 // each save makes one task. The bodies are what Create Task sends.
 describe('saving from Create Task', () => {
+  const dueOn = day(30);
   const form = (title: string) => ({
     clientId: clients.c1,
     title,
     details: 'Synthetic task for the review retest.',
-    dueOn: '2027-03-02',
+    dueOn,
     assignedUserId: people.staffA.id,
     typeId: null,
     priority: 'HIGH',
@@ -527,7 +528,7 @@ describe('saving from Create Task', () => {
       type: null,
       priority: 'HIGH',
       progress: 'NOT_STARTED',
-      dueOn: '2027-03-02',
+      dueOn,
       assignedTo: { userId: people.staffA.id },
     });
     expect(await get(made.id)).toEqual(made);
@@ -2419,14 +2420,36 @@ describe('Tasks Review 3', () => {
   });
 
   it('R05 (lead fix): a move to another record of the same name is still recorded', async () => {
-    // A series' tasks share a title; deadlines repeat each year with the same name.
+    // Related records can share names; audit compares their ids while showing their names.
     const title = mark('R05 same title');
     const [one, two] = [
       await create({ clientId: clients.c1, title }),
       await create({ clientId: clients.c1, title }),
     ];
-    const name = mark('R05 same deadline');
-    const [d1, d2] = await inFirm('a', async (tx) => {
+    const name = mark('R05 same related record');
+    const records = await inFirm('a', async (tx) => {
+      const serviceId = (
+        await tx.engagement.findUniqueOrThrow({
+          where: { id: engagements.e1 },
+          select: { serviceId: true },
+        })
+      ).serviceId;
+      const engagement = () =>
+        tx.engagement.create({
+          data: { businessId: firms.a, clientId: clients.c1, serviceId, title: name },
+          select: { id: true },
+        });
+      const plan = () =>
+        tx.taxPlan.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c1,
+            name,
+            planYear: 2028,
+            status: 'IN_PROGRESS',
+          },
+          select: { id: true },
+        });
       const deadline = (dueOn: string) =>
         tx.complianceDeadline
           .create({
@@ -2440,26 +2463,85 @@ describe('Tasks Review 3', () => {
             select: { id: true },
           })
           .then((d) => d.id);
-      return [await deadline('2027-04-15'), await deadline('2028-04-15')];
+      const taxReturn = () =>
+        tx.taxReturn.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c1,
+            taxYear: 2028,
+            filingType: 'INDIVIDUAL',
+            formType: '1040',
+          },
+          select: { id: true },
+        });
+      return {
+        engagements: [await engagement(), await engagement()].map((item) => item.id),
+        plans: [await plan(), await plan()].map((item) => item.id),
+        deadlines: [await deadline('2027-04-15'), await deadline('2028-04-15')],
+        returns: [(await taxReturn()).id, (await taxReturn()).id],
+      };
     });
-    const t = await create({
+
+    const engagementTask = await create({
+      clientId: clients.c1,
+      title: mark('R05 same-name engagement'),
+      engagementId: records.engagements[0],
+    });
+    await patch(engagementTask.id, { engagementId: records.engagements[1] });
+    const planTask = await create({
+      clientId: clients.c1,
+      title: mark('R05 same-name plan'),
+      taxPlanId: records.plans[0],
+    });
+    await patch(planTask.id, { taxPlanId: records.plans[1] });
+    const periodTask = await create({
+      clientId: clients.c1,
+      title: mark('R05 same-name period records'),
+      deadlineId: records.deadlines[0],
+      taxReturnId: records.returns[0],
+    });
+    const movedPeriod = await patch(periodTask.id, {
+      deadlineId: records.deadlines[1],
+      taxReturnId: records.returns[1],
+    });
+    expect([movedPeriod.deadline?.id, movedPeriod.taxReturn?.id]).toEqual([
+      records.deadlines[1],
+      records.returns[1],
+    ]);
+
+    const dependencyTask = await create({
       clientId: clients.c1,
       title: mark('R05 same-name move'),
       dependsOnTaskId: one.id,
-      deadlineId: d1,
     });
-    const moved = await patch(t.id, { dependsOnTaskId: two.id, deadlineId: d2 });
-    expect([moved.dependsOn?.id, moved.deadline?.id]).toEqual([two.id, d2]);
-    const updated = await inFirm('a', (tx) =>
-      tx.auditLog.findMany({ where: { entityId: t.id, action: 'task.updated' } }),
-    );
-    expect(updated).toHaveLength(1);
-    expect(updated[0]?.metadata).toMatchObject({
-      fields: ['deadlineId', 'dependsOnTaskId'],
+    const movedDependency = await patch(dependencyTask.id, { dependsOnTaskId: two.id });
+    expect(movedDependency.dependsOn?.id).toBe(two.id);
+
+    const audit = (id: string) =>
+      inFirm('a', (tx) =>
+        tx.auditLog.findFirst({
+          where: { entityId: id, action: 'task.updated' },
+          select: { metadata: true },
+        }),
+      );
+    expect((await audit(engagementTask.id))?.metadata).toMatchObject({
+      fields: ['engagementId'],
+      changes: { engagementId: { from: name, to: name } },
+    });
+    expect((await audit(planTask.id))?.metadata).toMatchObject({
+      fields: ['taxPlanId'],
+      changes: { taxPlanId: { from: name, to: name } },
+    });
+    expect((await audit(periodTask.id))?.metadata).toMatchObject({
+      fields: ['deadlineId', 'taxReturnId'],
       changes: {
-        dependsOnTaskId: { from: title, to: title },
         deadlineId: { from: name, to: name },
+        taxReturnId: { from: 'Tax return 2028 (1040)', to: 'Tax return 2028 (1040)' },
       },
+    });
+    expect((await audit(dependencyTask.id))?.metadata).toMatchObject({
+      fields: ['dependsOnTaskId'],
+      changes: { dependsOnTaskId: { from: title, to: title } },
     });
   });
 

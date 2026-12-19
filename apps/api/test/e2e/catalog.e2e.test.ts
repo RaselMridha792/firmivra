@@ -11,8 +11,11 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
+import { DOCUMENT_STORAGE } from '../../src/storage/document-storage.js';
 import type { z } from 'zod';
 import {
+  BusinessEntity,
+  BusinessEntityList,
   CatalogService,
   CatalogServicePage,
   CatalogSummary,
@@ -43,7 +46,8 @@ const people = {
   ownerB: person('owner-b'),
 };
 type Who = { email: string };
-const ids = { firmA: '', firmB: '' };
+const ids = { firmA: '', firmB: '', slugA: '', slugB: '' };
+const logoObjects = new Map<string, Uint8Array>();
 
 let app: INestApplication;
 const tokens = new Map<string, string>();
@@ -76,6 +80,21 @@ async function call(
 ): Promise<Response> {
   let req = request(app.getHttpServer())
     [method](`/api/v1/business/catalog${path}`)
+    .set('x-business-id', businessId)
+    .set('x-forwarded-for', viewer());
+  if (who) req = req.set('authorization', `Bearer ${await tokenFor(who.email)}`);
+  return body === undefined ? req : req.send(body);
+}
+
+async function entityCall(
+  method: 'get' | 'post' | 'patch' | 'delete',
+  path: string,
+  who: Who | undefined,
+  body?: object,
+  businessId = ids.firmA,
+): Promise<Response> {
+  let req = request(app.getHttpServer())
+    [method](`/api/v1/business/entities${path}`)
     .set('x-business-id', businessId)
     .set('x-forwarded-for', viewer());
   if (who) req = req.set('authorization', `Bearer ${await tokenFor(who.email)}`);
@@ -172,6 +191,8 @@ beforeAll(async () => {
     }
     for (const key of ['firmA', 'firmB'] as const) {
       const slug = `r55c-${key.toLowerCase()}-${run}`;
+      if (key === 'firmA') ids.slugA = slug;
+      else ids.slugB = slug;
       ids[key] = (
         await tx.business.create({
           data: { slug, name: slug, status: 'ACTIVE' },
@@ -212,7 +233,10 @@ beforeAll(async () => {
   });
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.forRoot(env)],
-  }).compile();
+  })
+    .overrideProvider(DOCUMENT_STORAGE)
+    .useValue({ read: async (key: string) => logoObjects.get(key) ?? null })
+    .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
   await nest.listen(0, '127.0.0.1');
@@ -1260,6 +1284,7 @@ describe('promotions', () => {
       stackable: false,
       eligibility: 'ALL_CLIENTS',
       usageCount: 0,
+      usageLimit: null,
     });
 
     const live = exact(
@@ -1369,6 +1394,8 @@ describe('promotions', () => {
       body({ targetIds: [] }),
       body({ startsOn: '2030-02-01', endsOn: '2030-01-01' }),
       body({ promoCode: 'bad code' }),
+      body({ usageLimit: 0 }),
+      body({ usageLimit: 1.5 }),
     ]) {
       expectError(await call('post', '/promotions', people.ownerA, bad), 400, 'VALIDATION_FAILED');
     }
@@ -1474,6 +1501,7 @@ describe('Check a Code (R9/R13)', () => {
         startsOn: null,
         endsOn: null,
         eligibility: 'ALL_CLIENTS',
+        usageLimit: null,
       },
       priceCents: 20_000,
       discountCents: 2_000,
@@ -1527,6 +1555,129 @@ describe('Check a Code (R9/R13)', () => {
       400,
       'VALIDATION_FAILED',
     );
+  });
+
+  it('reports an exhausted code and serializes concurrent real redemptions', async () => {
+    const cat = await mkCategory();
+    const svc = await mkService(cat.id, { basePriceCents: 20_000 });
+    const code = `LIMIT-${run.toUpperCase()}`;
+    const promo = exact(
+      Promotion,
+      await call('post', '/promotions', people.ownerA, {
+        name: name('limited promo'),
+        discountType: 'PERCENTAGE',
+        value: 1_000,
+        appliesTo: 'SERVICES',
+        targetIds: [svc.id],
+        promoCode: code,
+        stackable: true,
+        usageLimit: 1,
+        activate: true,
+      }),
+      201,
+    );
+    const olderClientUpdate = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+      }),
+    );
+    expect(olderClientUpdate.usageLimit).toBe(1);
+    const clearLimit = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+        usageLimit: null,
+      }),
+    );
+    expect(clearLimit.usageLimit).toBeNull();
+    const restoreLimit = exact(
+      Promotion,
+      await call('put', `/promotions/${promo.id}`, people.ownerA, {
+        name: promo.name,
+        discountType: promo.discountType,
+        value: promo.value,
+        appliesTo: promo.appliesTo,
+        targetIds: promo.targetIds,
+        promoCode: promo.promoCode,
+        stackable: promo.stackable,
+        usageLimit: 1,
+      }),
+    );
+    expect(restoreLimit.usageLimit).toBe(1);
+    const clientId = randomUUID();
+    const invoiceIds = [randomUUID(), randomUUID()];
+    await asOwner(ids.firmA, async (tx) => {
+      await tx.client.create({
+        data: {
+          id: clientId,
+          businessId: ids.firmA,
+          displayName: name('client'),
+          email: `limit-${run}@r55.test`,
+        },
+      });
+      for (const [index, id] of invoiceIds.entries()) {
+        await tx.invoice.create({
+          data: {
+            id,
+            businessId: ids.firmA,
+            clientId,
+            number: `LIMIT-${run}-${index}`,
+          },
+        });
+      }
+    });
+    const redeem = (invoiceId: string) =>
+      asOwner(ids.firmA, (tx) =>
+        tx.promotionRedemption.create({
+          data: {
+            businessId: ids.firmA,
+            promotionId: promo.id,
+            invoiceId,
+            clientId,
+            discountCents: 2_000,
+          },
+        }),
+      );
+    const attempts = await Promise.allSettled(invoiceIds.map(redeem));
+    expect(attempts.filter((attempt) => attempt.status === 'fulfilled')).toHaveLength(1);
+    const rejected = attempts.find((attempt) => attempt.status === 'rejected');
+    expect(rejected?.status).toBe('rejected');
+    if (rejected?.status === 'rejected') {
+      expect(String(rejected.reason).toLowerCase()).toContain('usage limit reached');
+    }
+
+    const checked = exact(
+      PromotionCodeCheck,
+      await call('post', '/promotions/check', people.staffA, {
+        code,
+        itemType: 'SERVICE',
+        itemId: svc.id,
+      }),
+    );
+    expect(checked).toMatchObject({
+      result: 'USAGE_LIMIT_REACHED',
+      promotion: { id: promo.id, usageLimit: 1 },
+      priceCents: 20_000,
+      discountCents: null,
+    });
+    const listed = exact(PromotionList, await call('get', '/promotions', people.staffA)).items;
+    expect(listed.find((item) => item.id === promo.id)).toMatchObject({
+      usageCount: 1,
+      usageLimit: 1,
+    });
   });
 });
 
@@ -1653,5 +1804,202 @@ describe('firm B against firm A', () => {
     // Firm A's record remains intact; its derived guard still reflects that the package uses it.
     const still = exact(CatalogService, await call('get', `/services/${svc.id}`, people.ownerA));
     expect(still).toEqual({ ...svc, deletable: false });
+  });
+});
+
+describe('business legal entities (T67)', () => {
+  it('keeps separate legal invoice identities, defaults, lifecycle, and tenant boundaries', async () => {
+    const first = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('Legal entity'),
+        addressLine1: '12 Entity Way',
+        city: 'Springfield',
+        state: 'GA',
+        postalCode: '30000',
+        country: 'US',
+        isDefault: true,
+      }),
+      201,
+    );
+    expect(first.isDefault).toBe(true);
+    expect(first.addressLine1).toBe('12 Entity Way');
+    expect(first.hasLogo).toBe(false);
+
+    expectError(
+      await entityCall('post', '', people.ownerA, {
+        legalName: first.legalName.toLowerCase(),
+        country: 'US',
+      }),
+      409,
+      'DUPLICATE_ENTITY_NAME',
+    );
+
+    const second = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('Second legal entity'),
+        country: 'US',
+        isDefault: true,
+      }),
+      201,
+    );
+    expect(second.isDefault).toBe(true);
+    expect(
+      exact(BusinessEntity, await entityCall('get', `/${first.id}`, people.ownerA)).isDefault,
+    ).toBe(false);
+
+    const category = await mkCategory();
+    const service = await mkService(category.id, { entityId: second.id });
+    expect(service.entityId).toBe(second.id);
+
+    expect((await entityCall('post', `/${second.id}/archive`, people.ownerA)).status).toBe(200);
+    const serviceAfterEntityArchive = exact(
+      CatalogService,
+      await call('patch', `/services/${service.id}`, people.ownerA, {
+        version: service.version,
+        entityId: second.id,
+        shortDescription: 'Existing invoice identity retained',
+      }),
+    );
+    expect(serviceAfterEntityArchive.entityId).toBe(second.id);
+
+    const current = exact(BusinessEntity, await entityCall('get', `/${first.id}`, people.ownerA));
+    const updated = exact(
+      BusinessEntity,
+      await entityCall('patch', `/${first.id}`, people.ownerA, {
+        version: current.version,
+        legalName: `${current.legalName} Updated`,
+      }),
+    );
+    expect(updated.legalName).toBe(`${current.legalName} Updated`);
+    expectError(
+      await entityCall('patch', `/${first.id}`, people.ownerA, {
+        version: '2000-01-01T00:00:00.000Z',
+        city: 'Stale city',
+      }),
+      409,
+      'ENTITY_CHANGED',
+    );
+
+    expect((await entityCall('post', `/${first.id}/archive`, people.ownerA)).status).toBe(200);
+    expect(
+      exact(BusinessEntityList, await entityCall('get', '', people.ownerA)).items.map(
+        (item) => item.id,
+      ),
+    ).not.toContain(first.id);
+    expect(
+      exact(
+        BusinessEntityList,
+        await entityCall('get', '?includeArchived=true', people.ownerA),
+      ).items.map((item) => item.id),
+    ).toContain(first.id);
+    expect((await entityCall('post', `/${first.id}/restore`, people.ownerA)).status).toBe(200);
+    expect(
+      (await auditActions(first.id)).filter((action) => action.startsWith('business_entity.')),
+    ).toEqual([
+      'business_entity.created',
+      'business_entity.updated',
+      'business_entity.archived',
+      'business_entity.restored',
+    ]);
+
+    expectError(
+      await entityCall('get', `/${second.id}`, people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await entityCall(
+        'patch',
+        `/${second.id}`,
+        people.ownerB,
+        { version: second.version, legalName: 'Foreign change' },
+        ids.firmB,
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    const categoryB = await mkCategory({}, people.ownerB, ids.firmB);
+    expectError(
+      await call(
+        'post',
+        '/services',
+        people.ownerB,
+        {
+          name: name('foreign entity service'),
+          categoryId: categoryB.id,
+          pricingType: 'CUSTOM_QUOTE',
+          entityId: second.id,
+        },
+        ids.firmB,
+      ),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
+  it('allows staff to read entities but forbids every entity write', async () => {
+    const entity = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('staff write guard'),
+        country: 'US',
+      }),
+      201,
+    );
+    exact(BusinessEntity, await entityCall('get', `/${entity.id}`, people.staffA));
+    const writes = [
+      await entityCall('post', '', people.staffA, {
+        legalName: name('staff create denied'),
+        country: 'US',
+      }),
+      await entityCall('patch', `/${entity.id}`, people.staffA, {
+        version: entity.version,
+        legalName: name('staff update denied'),
+      }),
+      await entityCall('post', `/${entity.id}/archive`, people.staffA),
+      await entityCall('post', `/${entity.id}/restore`, people.staffA),
+      await entityCall('post', `/${entity.id}/logo/uploads`, people.staffA, {
+        variant: 'dark',
+        contentType: 'image/png',
+        sizeBytes: 1,
+        sha256: '0'.repeat(64),
+      }),
+      await entityCall('post', `/${entity.id}/logo/uploads/confirm`, people.staffA, {
+        uploadToken: 'not-a-ticket',
+      }),
+      await entityCall('delete', `/${entity.id}/logo`, people.staffA),
+    ];
+    for (const response of writes) expectError(response, 403, 'FORBIDDEN');
+  });
+
+  it('serves an entity logo only through its owning firm slug', async () => {
+    const entity = exact(
+      BusinessEntity,
+      await entityCall('post', '', people.ownerA, {
+        legalName: name('public logo'),
+        country: 'US',
+      }),
+      201,
+    );
+    const key = `tenant/${ids.firmA}/entity/${entity.id}/${randomUUID()}.png`;
+    await asOwner(ids.firmA, (tx) =>
+      tx.businessEntity.update({
+        where: { businessId_id: { businessId: ids.firmA, id: entity.id } },
+        data: { logoKey: key },
+      }),
+    );
+    logoObjects.set(key, new Uint8Array([1, 2, 3]));
+    const own = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${ids.slugA}/entities/${entity.id}/logo`)
+      .set('x-forwarded-for', viewer());
+    expect(own.status).toBe(200);
+    expect(own.headers['content-type']).toContain('image/png');
+
+    const foreign = await request(app.getHttpServer())
+      .get(`/api/v1/portal/${ids.slugB}/entities/${entity.id}/logo`)
+      .set('x-forwarded-for', viewer());
+    expectError(foreign, 404, 'NOT_FOUND');
   });
 });

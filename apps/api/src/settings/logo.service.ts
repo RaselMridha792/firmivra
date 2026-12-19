@@ -5,6 +5,7 @@ import type { Database } from '@firmivra/db';
 import {
   type ConfirmLogoUploadRequest,
   type CreateLogoUploadRequest,
+  type BusinessEntityLogoUploadRequest,
   LOGO_ERRORS,
   LogoContentType,
   LogoVariant,
@@ -30,6 +31,8 @@ const LogoClaim = z.object({
   businessId: z.uuid(),
   /** Only the person who asked can confirm. */
   userId: z.uuid(),
+  /** Present only for a legal entity logo. */
+  entityId: z.uuid().optional(),
   variant: LogoVariant,
   /** tenant/{businessId}/logo/{uuid}.{ext}, chosen by the API. */
   key: z.string(),
@@ -87,10 +90,42 @@ export class LogoService {
     return ticket;
   }
 
+  async ticketEntity(
+    businessId: string,
+    userId: string,
+    entityId: string,
+    body: BusinessEntityLogoUploadRequest,
+  ) {
+    const entity = await this.database.forBusiness(businessId).businessEntity.findFirst({
+      where: { businessId, id: entityId, archivedAt: null },
+      select: { id: true },
+    });
+    if (!entity) throw notFound();
+    const key = `tenant/${businessId}/entity/${entityId}/${randomUUID()}.${logoExtension(body.contentType)}`;
+    const claim: LogoClaim = {
+      pool: 'STAFF',
+      businessId,
+      userId,
+      entityId,
+      key,
+      ...body,
+      variant: body.variant ?? 'dark',
+    };
+    const presigned = await this.s3('presign PUT', () => this.storage.presignUpload(claim));
+    const put = onlyPut(presigned);
+    return {
+      uploadToken: await this.tokens.seal(claim, UPLOAD_TOKEN_SECONDS),
+      url: put.url,
+      method: 'PUT' as const,
+      headers: put.headers,
+      expiresAt: new Date(Date.now() + PUT_URL_SECONDS * 1000).toISOString(),
+    } satisfies UploadTicket;
+  }
+
   /** Makes the stored file the logo; 410 for a ticket that is not this person's in this firm. */
   async confirm(businessId: string, userId: string, body: ConfirmLogoUploadRequest) {
     const claim = (await this.tokens.open(body.uploadToken, 'STAFF'))?.value;
-    if (claim?.businessId !== businessId || claim.userId !== userId)
+    if (claim?.businessId !== businessId || claim.userId !== userId || claim.entityId)
       throw refusal('UPLOAD_EXPIRED');
     const head = await this.s3('HEAD', () => this.storage.head(claim.key));
     const bytes = head ? await this.s3('GET', () => this.storage.read(claim.key)) : null;
@@ -109,6 +144,47 @@ export class LogoService {
     if (old && old !== claim.key) await this.discard(old);
   }
 
+  async confirmEntity(
+    businessId: string,
+    userId: string,
+    entityId: string,
+    body: ConfirmLogoUploadRequest,
+  ) {
+    const entity = await this.database.forBusiness(businessId).businessEntity.findFirst({
+      where: { businessId, id: entityId, archivedAt: null },
+      select: { id: true },
+    });
+    if (!entity) throw notFound();
+    const claim = (await this.tokens.open(body.uploadToken, 'STAFF'))?.value;
+    if (claim?.businessId !== businessId || claim.userId !== userId || claim.entityId !== entityId)
+      throw refusal('UPLOAD_EXPIRED');
+    const head = await this.s3('HEAD', () => this.storage.head(claim.key));
+    const bytes = head ? await this.s3('GET', () => this.storage.read(claim.key)) : null;
+    const problem =
+      !head ||
+      head.contentEncoding !== null ||
+      bytes?.byteLength !== claim.sizeBytes ||
+      createHash('sha256').update(bytes).digest('hex') !== claim.sha256
+        ? ('UPLOAD_MISMATCH' as const)
+        : checkLogo(claim.contentType, bytes);
+    if (problem) {
+      await this.discard(claim.key);
+      throw refusal('UPLOAD_MISMATCH', LOGO_ERRORS[problem]);
+    }
+    const old = await this.setEntity(businessId, entityId, claim.variant, claim.key);
+    if (old === undefined) {
+      await this.discard(claim.key);
+      throw refusal('UPLOAD_EXPIRED');
+    }
+    if (old && old !== claim.key) await this.discard(old);
+  }
+
+  async removeEntity(businessId: string, entityId: string, variant: LogoVariant): Promise<void> {
+    const old = await this.setEntity(businessId, entityId, variant, null);
+    if (old === undefined) throw notFound();
+    if (old) await this.discard(old);
+  }
+
   async remove(businessId: string, variant: LogoVariant): Promise<void> {
     const old = await this.set(businessId, variant, null, 'business.logo_removed');
     if (old) await this.discard(old);
@@ -122,6 +198,20 @@ export class LogoService {
     });
     const key = variant === 'light' ? settings?.logoLightKey : settings?.logoKey;
     const bytes = key ? await this.s3('GET', () => this.storage.read(key)) : null;
+    if (!key || !bytes) throw notFound();
+    return { bytes, contentType: logoTypeOfKey(key), version: logoIdOf(key) };
+  }
+
+  async storedEntity(businessId: string, entityId: string, variant: LogoVariant) {
+    const entity = await this.database.forBusiness(businessId).businessEntity.findFirst({
+      where: { businessId, id: entityId },
+      select: { logoKey: true, logoLightKey: true },
+    });
+    const key = variant === 'light' ? entity?.logoLightKey : entity?.logoKey;
+    const prefix = `tenant/${businessId}/entity/${entityId}/`;
+    const bytes = key?.startsWith(prefix)
+      ? await this.s3('GET', () => this.storage.read(key))
+      : null;
     if (!key || !bytes) throw notFound();
     return { bytes, contentType: logoTypeOfKey(key), version: logoIdOf(key) };
   }
@@ -151,6 +241,37 @@ export class LogoService {
         tx,
         action,
         entity,
+        { logoId: logoIdOf(key ?? old!), variant },
+        { businessId },
+      );
+      return old;
+    });
+  }
+
+  /** Sets one entity logo variant; `undefined` means the entity was archived or does not exist. */
+  private setEntity(
+    businessId: string,
+    entityId: string,
+    variant: LogoVariant,
+    key: string | null,
+  ): Promise<string | null | undefined> {
+    const column = variant === 'light' ? 'logoLightKey' : 'logoKey';
+    return this.database.withScope({ kind: 'business', businessId }, async (tx) => {
+      const row = await tx.businessEntity.findFirst({
+        where: { businessId, id: entityId, archivedAt: null },
+        select: { logoKey: true, logoLightKey: true },
+      });
+      if (!row) return undefined;
+      const old = row[column];
+      if (key === null && old === null) return null;
+      await tx.businessEntity.update({
+        where: { businessId_id: { businessId, id: entityId } },
+        data: { [column]: key },
+      });
+      await this.audit.logIn(
+        tx,
+        key ? 'business_entity.logo_uploaded' : 'business_entity.logo_removed',
+        { type: 'business_entity', id: entityId },
         { logoId: logoIdOf(key ?? old!), variant },
         { businessId },
       );

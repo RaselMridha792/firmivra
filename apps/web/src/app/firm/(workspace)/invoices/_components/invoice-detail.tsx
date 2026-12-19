@@ -333,27 +333,52 @@ export function InvoiceDetail({
             {!i ? (
               <p className={quiet}>No line items to show.</p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-canvas text-xs text-heading">
-                    <tr>
-                      <th className="p-2">Description</th>
-                      <th className="p-2 text-right">Qty</th>
-                      <th className="p-2 text-right">Rate</th>
-                      <th className="p-2 text-right">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {i.lines.map((l) => (
-                      <tr key={l.id} className="border-b border-divider">
-                        <td className="p-2 wrap-anywhere">{l.description}</td>
-                        <td className="p-2 text-right">{l.quantity}</td>
-                        <td className="p-2 text-right">{money(l.unitAmountCents, i.currency)}</td>
-                        <td className="p-2 text-right">{money(l.amountCents, i.currency)}</td>
+              <div className="min-w-0">
+                <ul className="grid gap-3 md:hidden" aria-label="Invoice lines">
+                  {i.lines.map((l) => (
+                    <li key={l.id} className="rounded-lg border border-divider p-3">
+                      <p className="wrap-anywhere text-sm font-semibold text-heading">
+                        {l.description}
+                      </p>
+                      <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+                        <div>
+                          <dt className="text-muted">Qty</dt>
+                          <dd className="text-heading">{l.quantity}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted">Rate</dt>
+                          <dd className="text-heading">{money(l.unitAmountCents, i.currency)}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted">Amount</dt>
+                          <dd className="text-heading">{money(l.amountCents, i.currency)}</dd>
+                        </div>
+                      </dl>
+                    </li>
+                  ))}
+                </ul>
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full min-w-[32rem] text-left text-sm">
+                    <thead className="bg-canvas text-xs text-heading">
+                      <tr>
+                        <th className="p-2">Description</th>
+                        <th className="p-2 text-right">Qty</th>
+                        <th className="p-2 text-right">Rate</th>
+                        <th className="p-2 text-right">Amount</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {i.lines.map((l) => (
+                        <tr key={l.id} className="border-b border-divider">
+                          <td className="p-2 wrap-anywhere">{l.description}</td>
+                          <td className="p-2 text-right">{l.quantity}</td>
+                          <td className="p-2 text-right">{money(l.unitAmountCents, i.currency)}</td>
+                          <td className="p-2 text-right">{money(l.amountCents, i.currency)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </section>
@@ -471,12 +496,29 @@ export function InvoiceDetail({
               ...(i?.tax
                 ? [[`Tax (${i.tax.name} ${i.tax.rateBps / 100}%)`, i.tax.cents] as const]
                 : []),
-            ].map(([label, v]) => (
+            ].flatMap(([label, v]) => [
               <div key={String(label)} className="flex justify-between">
                 <dt>{label}</dt>
                 <dd>{typeof v === 'number' ? money(v, i?.currency) : '—'}</dd>
-              </div>
-            ))}
+              </div>,
+              ...(label === 'Discount' &&
+              i?.discountCents &&
+              i.discountCents > 0 &&
+              i.discountReason
+                ? [
+                    <div
+                      key={`${String(label)}-reason`}
+                      className="grid gap-0.5 text-right text-xs text-muted"
+                    >
+                      <dt className="sr-only">Discount reason</dt>
+                      <dd data-testid="discount-reason" className="whitespace-pre-line break-words">
+                        <span className="font-semibold">Reason: </span>
+                        {i.discountReason}
+                      </dd>
+                    </div>,
+                  ]
+                : []),
+            ])}
             <div className="flex justify-between rounded-lg bg-info-soft p-3 text-lg font-bold text-heading">
               <dt>Total</dt>
               <dd>{i ? money(i.totalCents, i.currency) : '—'}</dd>

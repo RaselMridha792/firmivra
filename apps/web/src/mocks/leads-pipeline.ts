@@ -1,4 +1,6 @@
 import {
+  conversionReceipt,
+  type LeadConversionReceipt,
   AddLeadNoteRequest,
   ApiRequestError,
   CompleteFollowUpRequest,
@@ -113,6 +115,9 @@ function services() {
 let sequenceRuns: Map<string, LeadSequenceRun[]> | undefined;
 /** R2 19: the sequences applied to each lead (mocks/lead-sequences.ts writes them). */
 export const mockLeadSequenceRuns = () => (sequenceRuns ??= new Map<string, LeadSequenceRun[]>());
+let sequenceNames: Map<string, string> | undefined;
+/** R2 19: each live template's name by id (mocks/lead-sequences.ts keeps it), for Add New Lead. */
+export const mockLeadSequenceNames = () => (sequenceNames ??= new Map<string, string>());
 
 export function team() {
   return [
@@ -634,6 +639,8 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
   const role = options.role ?? 'OWNER';
   const s = storeFor(options);
   const me = role === 'STAFF' ? staff(3, 'Daniel Okafor') : staff(1, 'Morgan Avery');
+  /** Red-N2: each converted lead's receipt, as the API keeps it with the CONVERTED activity. */
+  const receipts = new Map<string, LeadConversionReceipt>();
   const reachable = (l: Lead) => role !== 'STAFF' || l.profile.assignedTo?.userId === me.userId;
   const visible = (l: Lead) => !l.profile.archivedAt && reachable(l);
   /** Archived Leads (L10): only the archived ones the member reaches. */
@@ -978,6 +985,39 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
         tasks: [],
         appointments: [],
       };
+      // R2 19: the sequence previewed in Add New Lead, saved with the lead (a step with no owner
+      // goes to the lead's owner), as the API does in one transaction.
+      if (input.sequence) {
+        const name = mockLeadSequenceNames().get(input.sequence.templateId);
+        if (!name) throw fail(404, 'NOT_FOUND', 'Not found');
+        const runId = uuid('0d10', n);
+        input.sequence.steps.forEach((step, i) =>
+          l.profile.followUps.push({
+            id: uuid('0f10', n * 20 + i),
+            type: step.actionType,
+            dueAt: step.dueAt,
+            notes: step.note ?? null,
+            doneAt: null,
+            outcome: null,
+            sequence: name,
+            mode: step.mode,
+            assignedTo:
+              [...team(), me].find(
+                (m) => m.userId === (step.assignedUserId ?? l.profile.assignedTo?.userId),
+              ) ?? null,
+          }),
+        );
+        mockLeadSequenceRuns().set(l.profile.id, [
+          {
+            id: runId,
+            templateId: input.sequence.templateId,
+            name,
+            appliedAt: at,
+            stoppedAt: null,
+            stopReason: null,
+          },
+        ]);
+      }
       sync(l);
       log(l, 'CREATED', 'Lead created');
       s.leads.unshift(l);
@@ -1467,22 +1507,78 @@ export function createLeadPipelineMock(options: Options = {}): LeadPipelineClien
       bump(l);
       s.converted.set(input.idempotencyKey, clientId);
       const c = input.carryOver;
+      const carried = {
+        campaigns: c.communications && l.profile.campaign ? 1 : 0,
+        notes: c.notes ? l.notes.length : 0,
+        communications: c.communications
+          ? l.activity.filter((a) => ['CALL', 'EMAIL_SENT', 'SMS_SENT'].includes(a.kind)).length
+          : 0,
+        appointments: c.appointments ? l.appointments.length : 0,
+        tasks: c.tasks ? l.tasks.length : 0,
+        documents: c.documents && l.profile.beginOnline ? 1 : 0,
+        intakeForms: c.intakeForms && l.profile.beginOnline ? 1 : 0,
+      };
+      // Red-N2: as the API, the follow-ups stay on the lead (a client has none).
+      const receipt = conversionReceipt({
+        carry: c,
+        newClient: !input.clientId,
+        counts: {
+          ...carried,
+          tags: c.tags ? l.profile.tags.length : 0,
+          followUps: l.profile.followUps.filter((f) => !f.doneAt).length,
+        },
+      });
+      receipts.set(id, {
+        leadId: id,
+        leadName: `${l.profile.firstName} ${l.profile.lastName}`.trim(),
+        leadNumber: l.profile.number,
+        clientId,
+        clientName: input.fullName,
+        clientNumber: `CL-${1000 + s.next}`,
+        convertedAt: new Date().toISOString(),
+        items: receipt,
+      });
       return {
         clientId,
         engagementIds: input.serviceIds.map((_, i) => uuid('1e00', s.next + i)),
         inviteSent: input.sendPortalInvite,
-        carried: {
-          campaigns: c.communications && l.profile.campaign ? 1 : 0,
-          notes: c.notes ? l.notes.length : 0,
-          communications: c.communications
-            ? l.activity.filter((a) => ['CALL', 'EMAIL_SENT', 'SMS_SENT'].includes(a.kind)).length
-            : 0,
-          appointments: c.appointments ? l.appointments.length : 0,
-          tasks: c.tasks ? l.tasks.length : 0,
-          documents: c.documents && l.profile.beginOnline ? 1 : 0,
-          intakeForms: c.intakeForms && l.profile.beginOnline ? 1 : 0,
-        },
+        carried,
+        receipt,
       };
+    },
+    conversion: async (id) => {
+      await mockDelay();
+      const l = find(id);
+      const r = receipts.get(id);
+      if (!reachable(l) || l.profile.stage !== 'CONVERTED' || !l.profile.client)
+        throw fail(404, 'NOT_FOUND', 'Not found');
+      // A lead seeded as converted: its receipt rebuilt from nothing counted, as the API does.
+      return structuredClone(
+        r ?? {
+          leadId: id,
+          leadName: `${l.profile.firstName} ${l.profile.lastName}`.trim(),
+          leadNumber: l.profile.number,
+          clientId: l.profile.client.id,
+          clientName: l.profile.client.name,
+          clientNumber: 'CL-1001',
+          convertedAt: l.profile.createdAt,
+          items: conversionReceipt({
+            carry: null,
+            newClient: null,
+            counts: {
+              campaigns: 0,
+              notes: 0,
+              communications: 0,
+              appointments: 0,
+              tasks: 0,
+              documents: 0,
+              intakeForms: 0,
+              tags: null,
+              followUps: null,
+            },
+          }),
+        },
+      );
     },
     // As the API: each lead from its own record, or skipped with the reason.
     async bulkConvert(body) {

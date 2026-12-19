@@ -257,6 +257,8 @@ const NOT_ROUTED: Record<string, string> = {
   reports: 'PDFs and exports the API writes itself',
   branding: 'brand images: type and size checked at upload, shown only as images; no scan record',
   logo: 'the firm logo: as branding',
+  entity:
+    'entity logos: image type, size and digest checked on confirm, shown only as images; no scan record',
   offices: 'location photos: as branding',
   'email-images': 'images placed in lead emails: as branding',
   integrations: 'not an S3 key: a Secrets Manager name (firmivra/tenant/…)',

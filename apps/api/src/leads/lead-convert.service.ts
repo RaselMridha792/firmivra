@@ -15,7 +15,9 @@ import {
   type ConvertLeadResponse,
   ConvertLeadToClientRequest,
   type ConvertLeadToClientResult,
+  conversionReceipt,
   type DownloadLink,
+  type LeadConversionReceipt,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -43,7 +45,9 @@ import {
   loadProfile,
   lockLead,
   type PipelineActor,
+  reach,
   requireActiveMember,
+  visibleLead,
 } from './pipeline.shared.js';
 
 type ConvertBody = z.output<typeof ConvertLeadRequest>;
@@ -301,6 +305,70 @@ export class LeadConvertService {
     return out;
   }
 
+  /**
+   * Red-N2: the conversion receipt, read back from the lead's CONVERTED activity (a conversion
+   * from before the receipt existed is rebuilt from its counts). 404 until the lead is converted,
+   * and for a lead the member cannot reach.
+   */
+  async conversion(
+    businessId: string,
+    actor: PipelineActor,
+    id: string,
+  ): Promise<LeadConversionReceipt> {
+    return this.inFirm(businessId, async (tx) => {
+      const lead = await tx.lead.findFirst({
+        where: { AND: [visibleLead(businessId), reach(actor), { id, status: 'CONVERTED' }] },
+        select: {
+          firstName: true,
+          lastName: true,
+          number: true,
+          clientId: true,
+        },
+      });
+      const client = lead?.clientId
+        ? await tx.client.findFirst({
+            where: { businessId, id: lead.clientId },
+            select: { id: true, displayName: true, clientNumber: true },
+          })
+        : null;
+      if (!lead || !client) throw notFound();
+      const activity = await tx.leadActivity.findFirst({
+        where: { businessId, leadId: id, kind: 'CONVERTED' },
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        select: { occurredAt: true, metadata: true },
+      });
+      if (!activity) throw notFound();
+      const stored = (activity.metadata as unknown as Partial<Stored> | null)?.result;
+      const items =
+        stored?.receipt ??
+        conversionReceipt({
+          carry: null,
+          newClient: null,
+          counts: {
+            campaigns: stored?.carried?.campaigns ?? 0,
+            notes: stored?.carried?.notes ?? 0,
+            communications: stored?.carried?.communications ?? 0,
+            appointments: stored?.carried?.appointments ?? 0,
+            tasks: stored?.carried?.tasks ?? 0,
+            documents: stored?.carried?.documents ?? 0,
+            intakeForms: stored?.carried?.intakeForms ?? 0,
+            tags: null,
+            followUps: null,
+          },
+        });
+      return {
+        leadId: id,
+        leadName: `${lead.firstName} ${lead.lastName}`.trim(),
+        leadNumber: `LD-${lead.number}`,
+        clientId: client.id,
+        clientName: client.displayName,
+        clientNumber: `CL-${client.clientNumber}`,
+        convertedAt: activity.occurredAt.toISOString(),
+        items,
+      };
+    });
+  }
+
   async convertToClient(
     businessId: string,
     actor: ClientsActor,
@@ -391,11 +459,13 @@ export class LeadConvertService {
         await stopSequences(tx, businessId, [id], 'Converted');
         // Automations Review 3 R01: the lead's tags the client didn't have, for a tag-change row.
         let addedTagIds: string[] = [];
+        let tagCount = 0;
         if (carry.tags) {
           const tags = await tx.leadTag.findMany({
             where: { businessId, leadId: id, tag: { archivedAt: null } },
             select: { tagId: true },
           });
+          tagCount = tags.length;
           const had = new Set(
             (
               await tx.clientTag.findMany({
@@ -494,7 +564,16 @@ export class LeadConvertService {
             taxYear: lead.taxYear,
           });
         }
-        const out = { clientId, engagementIds, inviteSent: false, carried };
+        // Red-N2: what came of each kind of history, kept with the CONVERTED activity.
+        const followUps = await tx.leadFollowUp.count({
+          where: { businessId, leadId: id, doneAt: null },
+        });
+        const receipt = conversionReceipt({
+          carry,
+          newClient: !body.clientId,
+          counts: { ...carried, tags: tagCount, followUps },
+        });
+        const out = { clientId, engagementIds, inviteSent: false, carried, receipt };
         await tx.leadActivity.create({
           data: {
             businessId,

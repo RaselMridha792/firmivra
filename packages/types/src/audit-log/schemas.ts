@@ -73,7 +73,7 @@ export const AuditEntry = z
      * AL-R05: what came of it. DENIED for a refused request, FAILED for a recorded failure,
      * COMPLETED for every other entry (a change that did not happen writes no row).
      */
-    outcome: z.enum(['COMPLETED', 'DENIED', 'FAILED']).default('COMPLETED'),
+    outcome: z.enum(['COMPLETED', 'DENIED', 'FAILED']).optional(),
     metadata: z.record(z.string(), z.unknown()),
     /** The request's IP; always null for Firmivra Support. */
     ip: z.string().nullable(),
@@ -136,7 +136,7 @@ export const AuditLogPage = z.object({
   items: z.array(AuditEntry).max(100),
   nextCursor: z.string().nullable(),
   /** AL-R05: every entry matching the filters, on every page. */
-  total: z.number().int().nonnegative().default(0),
+  total: z.number().int().nonnegative().optional(),
   /**
    * AL-R12: how long the firm's entries are kept (Firmivra's audit retention policy, days), and
    * that the app never deletes or changes one. Not the 30-day default view.

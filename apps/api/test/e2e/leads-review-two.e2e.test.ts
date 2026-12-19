@@ -664,13 +664,33 @@ describe('Leads Review Two, R2 15', () => {
       phone: '(404) 555-0182',
       otherContacts: [{ kind: 'EMAIL', value: `work-${run}@example.test`, label: 'Work' }],
     });
+    await asOwnerA((tx) =>
+      tx.communicationConsent.createMany({
+        data: [
+          {
+            businessId: ids.firmA,
+            leadId: kept.id,
+            channel: 'EMAIL',
+            status: 'BOUNCED',
+            source: 'provider',
+          },
+          {
+            businessId: ids.firmA,
+            leadId: kept.id,
+            channel: 'SMS',
+            status: 'INVALID',
+            source: 'provider',
+          },
+        ],
+      }),
+    );
     profile(await call('patch', `/${kept.id}`, people.ownerA, { tags: [`Keep ${run}`] }));
     const tagged = profile(
       await call('patch', `/${merged.id}`, people.ownerA, { tags: [`Merge ${run}`] }),
     );
     const body = (extra: object = {}) => ({
       mergeLeadId: merged.id,
-      take: { name: 'MERGED', email: 'MERGED' },
+      take: { name: 'MERGED', email: 'MERGED', phone: 'MERGED' },
       ...extra,
     });
     expectError(await call('post', `/${kept.id}/merge`, people.staffA, body()), 403, 'FORBIDDEN');
@@ -699,10 +719,10 @@ describe('Leads Review Two, R2 15', () => {
     expect(after).toMatchObject({
       firstName: 'Patricia',
       email: `merge-${run}@example.test`,
-      phone: '(404) 555-0181',
+      phone: '(404) 555-0182',
     });
     expect(after.otherContacts.map((c) => c.value).sort()).toEqual(
-      [`keep-${run}@example.test`, `work-${run}@example.test`, '(404) 555-0182'].sort(),
+      [`keep-${run}@example.test`, `work-${run}@example.test`, '(404) 555-0181'].sort(),
     );
     expect([...after.tags].sort()).toEqual([`Keep ${run}`, `Merge ${run}`].sort());
     expect(after.mergedFrom).toEqual([
@@ -728,7 +748,36 @@ describe('Leads Review Two, R2 15', () => {
       tx.auditLog.findMany({ where: { action: 'lead.merged', entityId: kept.id } }),
     );
     expect(audit.map((a) => a.metadata)).toEqual([
-      { mergedLeadId: merged.id, taken: ['name', 'email'] },
+      { mergedLeadId: merged.id, taken: ['name', 'email', 'phone'] },
+    ]);
+    const consent = await asOwnerA((tx) =>
+      tx.communicationConsent.findMany({
+        where: { leadId: kept.id },
+        select: { channel: true, status: true, source: true },
+      }),
+    );
+    expect(consent).toEqual(
+      expect.arrayContaining([
+        { channel: 'EMAIL', status: 'BOUNCED', source: 'address_changed' },
+        { channel: 'SMS', status: 'INVALID', source: 'address_changed' },
+      ]),
+    );
+    const cleared = await asOwnerA((tx) =>
+      tx.auditLog.findMany({
+        where: { action: 'communication_consent.bounce_cleared', entityId: kept.id },
+      }),
+    );
+    expect(
+      cleared
+        .map((a) => a.metadata)
+        .sort((a, b) =>
+          String((a as { channel?: string }).channel).localeCompare(
+            String((b as { channel?: string }).channel),
+          ),
+        ),
+    ).toEqual([
+      { channel: 'EMAIL', reason: 'address_changed' },
+      { channel: 'SMS', reason: 'address_changed' },
     ]);
   });
 });

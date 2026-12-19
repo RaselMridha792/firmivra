@@ -18,7 +18,7 @@ const WHO: Record<NonNullable<PromotionCodeCheck['promotion']>['eligibility'], s
 /**
  * Services & Pricing Review Two R9/R13 (decided Nov 19), "Check a Code": a staff test of whether
  * a promo code applies to one of the firm's services or packages today. Nothing is ordered,
- * charged or counted; codes are not yet redeemed at payment.
+ * charged or added to the usage count; existing redemptions may exhaust a limited code.
  */
 export function CheckCodeDialog({ onClose }: { onClose: () => void }) {
   const [code, setCode] = useState('');
