@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
 import type {
   BulkTemplatesResult,
@@ -92,6 +92,8 @@ export interface NewTemplate extends StructureInput {
  */
 @Injectable()
 export class TemplatesService {
+  private readonly logger = new Logger(TemplatesService.name);
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
@@ -759,16 +761,23 @@ export class TemplatesService {
     // A test uses sample data, never a client's record.
     const rendered = await this.preview(businessId, actor, id, {});
     if (this.notify) {
-      await this.notify.send(
-        kind === 'EMAIL'
-          ? {
-              template: 'template.test-email',
-              to: to!,
-              businessId,
-              data: { subject: rendered.subject ?? 'Template test', body: rendered.body },
-            }
-          : { template: 'template.test-sms', to: to!, businessId, data: { body: rendered.body } },
-      );
+      try {
+        await this.notify.send(
+          kind === 'EMAIL'
+            ? {
+                template: 'template.test-email',
+                to: to!,
+                businessId,
+                data: { subject: rendered.subject ?? 'Template test', body: rendered.body },
+              }
+            : { template: 'template.test-sms', to: to!, businessId, data: { body: rendered.body } },
+        );
+      } catch (error) {
+        // Like the other notification callers: a failed delivery must not undo the audit row or
+        // fail the caller. Log the class name only, never the destination or rendered content.
+        const name = error instanceof Error ? error.name : typeof error;
+        this.logger.warn(`template test send failed (${name}) for template ${id}`);
+      }
     }
     await this.audit.log('message_template.test_sent', { type: ENTITY, id }, { channel: kind });
     return { ok: true };
