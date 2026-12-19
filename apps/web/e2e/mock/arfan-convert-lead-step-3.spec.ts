@@ -125,11 +125,7 @@ async function captureStepThree(page: Page, filename: string) {
   });
 }
 
-test('keeps all seven cards on steps 1 and 2, highlighting the active column', async ({ page }) => {
-  test.fixme(
-    true,
-    'CI quarantine Dec 16: the spec expects all seven cards on the details step; the screen shows two (stale spec). Owner fixes it (team issue).',
-  );
+test('step 1 shows all seven cards; step 2 shows its two, highlighted', async ({ page }) => {
   const cardIds = [
     'convert-lead-lead-info',
     'convert-lead-details',
@@ -151,10 +147,17 @@ test('keeps all seven cards on steps 1 and 2, highlighting the active column', a
     page.getByRole('listitem').filter({ has: page.getByText('Review Lead Information') }),
   ).toHaveAttribute('aria-current', 'step');
 
+  // Step 2 (since FIR-678) shows only its own two cards, side by side and highlighted.
   await page.goto(stepUrl(basePort, 'details'));
   await expect(page).toHaveTitle(/^Convert lead: Client details & services/);
-  for (const id of cardIds) await expect(page.getByTestId(id)).toBeVisible();
-  await expect(detailsColumn).toHaveClass(/border-info-soft/);
+  const active = ['convert-lead-client-fields', 'convert-lead-staff-assignment'];
+  for (const id of active) {
+    await expect(detailsColumn.getByTestId(id)).toBeVisible();
+    await expect(detailsColumn.getByTestId(id)).toHaveClass(/border-info-soft/);
+  }
+  for (const id of cardIds.filter((c) => !active.includes(c))) {
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  }
   await expect(
     page.getByRole('listitem').filter({ has: page.getByText('Client Details & Services') }),
   ).toHaveAttribute('aria-current', 'step');
