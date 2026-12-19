@@ -1656,6 +1656,20 @@ describe('QuickBooks setup in Firmivra before a client syncs (Review 3, I01)', (
     await call('post', '/clients/sync', people.ownerA, {});
     expect(await runs()).toBe(before);
   });
+
+  it('queues no sync on connect or reconnect while the provider is not set up (Review 3 follow-up)', async () => {
+    const runs = () =>
+      asOwner(ids.firmA, (tx) => tx.bookkeepingSyncRun.count({ where: { connectionId: xero } }));
+    expect(await runs()).toBe(0);
+    await call('post', `/connections/${xero}/disconnect`, people.ownerA, {});
+    expect(
+      exact(
+        BookkeepingConnection,
+        await call('post', `/connections/${xero}/reconnect`, people.ownerA, {}),
+      ),
+    ).toMatchObject({ status: 'CONNECTED' });
+    expect(await runs()).toBe(0);
+  });
 });
 
 describe('bank and credit card accounts', () => {
@@ -3362,6 +3376,33 @@ describe('transaction engines (BK-T01)', () => {
       'NOT_FOUND',
     );
   });
+
+  it('a category drill-down takes split lines by their parts and leaves excluded lines out (Review 3, N11)', async () => {
+    const { bk, checking, rent, supplies, mk, T } = await setup();
+    const whole = await mk(checking.id, 4_000, 'DEBIT', 'Drill whole rent');
+    const split = await mk(checking.id, 5_000, 'DEBIT', 'Drill split line');
+    const gone = await mk(checking.id, 1_500, 'DEBIT', 'Drill excluded rent');
+    await call('patch', T(whole, '/category'), people.staffA, { categoryId: rent });
+    await call('put', T(split, '/split'), people.staffA, {
+      parts: [
+        { categoryId: rent, amountCents: 2_000 },
+        { categoryId: supplies, amountCents: 3_000 },
+      ],
+    });
+    await call('patch', T(gone, '/category'), people.staffA, { categoryId: rent });
+    await call('post', T(gone, '/exclude'), people.staffA, { reason: 'Fake duplicate line' });
+    const payees = async (query: string) =>
+      exact(
+        BookkeepingTransactionPage,
+        await call('get', `/clients/${bk}/transactions?${query}`, people.ownerA),
+      )
+        .items.map((r) => r.payee)
+        .sort();
+    expect(await payees(`categoryId=${rent}`)).toEqual(['Drill split line', 'Drill whole rent']);
+    expect(await payees(`categoryId=${supplies}`)).toEqual(['Drill split line']);
+    // A chosen status still wins: the excluded line shows under Excluded.
+    expect(await payees(`categoryId=${rent}&status=EXCLUDED`)).toEqual(['Drill excluded rent']);
+  });
 });
 
 describe('report figures and versions (BK-RPT part 1)', () => {
@@ -3736,8 +3777,51 @@ describe('report figures from statements, status and documents (BK-RPT part 2)',
         await call('get', `/clients/${bk}/refunds${before}`, people.ownerA),
       ).items,
     ).toEqual([]);
-    // Without the days: the 365 days up to today, so the list still answers.
-    exact(BookkeepingRefundList, await call('get', `/clients/${bk}/refunds`, people.ownerA));
+    expect(refunds.more).toBe(false);
+    // Without the days: the 365 days up to today on the firm's clock (Review 3 follow-up, Dec 17),
+    // so a refund dated the firm's today is in.
+    const zone = await asOwner(ids.firmA, (tx) =>
+      tx.businessSettings.findUnique({
+        where: { businessId: ids.firmA },
+        select: { timezone: true },
+      }),
+    );
+    const firmToday = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone?.timezone ?? 'America/New_York',
+    }).format(new Date());
+    await asOwner(ids.firmA, (tx) =>
+      tx.bookkeepingRefund.create({
+        data: {
+          ...A,
+          kind: 'REFUND_ISSUED',
+          refundDate: at(firmToday),
+          amountCents: 1_234,
+          status: 'COMPLETED',
+        },
+      }),
+    );
+    expect(
+      exact(BookkeepingRefundList, await call('get', `/clients/${bk}/refunds`, people.ownerA))
+        .items[0],
+    ).toMatchObject({ refundDate: firmToday, amountCents: 1_234 });
+    // Past the limit the list says there is more, rather than cutting silently.
+    await asOwner(ids.firmA, (tx) =>
+      tx.bookkeepingRefund.createMany({
+        data: Array.from({ length: 501 }, () => ({
+          ...A,
+          kind: 'REFUND_ISSUED' as const,
+          refundDate: at('2019-03-15'),
+          amountCents: 100,
+          status: 'COMPLETED' as const,
+        })),
+      }),
+    );
+    const many = exact(
+      BookkeepingRefundList,
+      await call('get', `/clients/${bk}/refunds?from=2019-03-01&to=2019-03-31`, people.ownerA),
+    );
+    expect(many.items).toHaveLength(500);
+    expect(many.more).toBe(true);
     exact(
       BookkeepingSettlementList,
       await call('get', `/clients/${bk}/settlements?to=2020-01-31`, people.ownerA),

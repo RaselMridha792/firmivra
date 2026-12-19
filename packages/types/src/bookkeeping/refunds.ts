@@ -59,7 +59,14 @@ export const BookkeepingRefundRow = z.object({
 });
 export type BookkeepingRefundRow = z.infer<typeof BookkeepingRefundRow>;
 
-export const BookkeepingRefundList = z.object({ items: z.array(BookkeepingRefundRow) });
+/** The most records one list returns; `more` says the range holds more than that. */
+export const BOOKKEEPING_RECORDS_LIMIT = 500;
+
+/** Review 3 follow-up (Dec 17): `more` is true when the range holds more than the limit. */
+export const BookkeepingRefundList = z.object({
+  items: z.array(BookkeepingRefundRow),
+  more: z.boolean(),
+});
 export type BookkeepingRefundList = z.infer<typeof BookkeepingRefundList>;
 
 /** One processor payout, paid out in the range, with the parts its net is made of. */
@@ -83,5 +90,8 @@ export const BookkeepingSettlementRow = z.object({
 });
 export type BookkeepingSettlementRow = z.infer<typeof BookkeepingSettlementRow>;
 
-export const BookkeepingSettlementList = z.object({ items: z.array(BookkeepingSettlementRow) });
+export const BookkeepingSettlementList = z.object({
+  items: z.array(BookkeepingSettlementRow),
+  more: z.boolean(),
+});
 export type BookkeepingSettlementList = z.infer<typeof BookkeepingSettlementList>;

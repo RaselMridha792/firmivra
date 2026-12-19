@@ -1,4 +1,8 @@
-import { type BookkeepingFigureSource, BookkeepingTxnKind } from '@firmivra/types';
+import {
+  type BookkeepingFigureSource,
+  BookkeepingTxnKind,
+  BookkeepingTxnStatus,
+} from '@firmivra/types';
 
 /**
  * Bookkeeping Review 3 (Flow-N11): where a report row's source lines are: the client's
@@ -34,7 +38,8 @@ export function sourceFilters(params: { get: (k: string) => string | null }) {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const STATUSES = new Set(['UNCATEGORIZED', 'NEEDS_REVIEW', 'CATEGORIZED', 'MATCHED', 'EXCLUDED']);
+// Review 3 follow-up (Dec 17): from the enum, so a new status is never left out.
+const STATUSES = new Set(BookkeepingTxnStatus.options as readonly string[]);
 const KINDS = new Set(BookkeepingTxnKind.options as readonly string[]);
 
 /**
