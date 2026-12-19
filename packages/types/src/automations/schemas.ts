@@ -65,6 +65,9 @@ export const AutomationCustomFieldDefinition = z.object({
 });
 export type AutomationCustomFieldDefinition = z.infer<typeof AutomationCustomFieldDefinition>;
 
+/** A firm may define at most this many client fields. */
+export const MAX_AUTOMATION_CUSTOM_FIELDS = 50;
+
 export const CreateAutomationCustomFieldRequest = z.strictObject({
   key: z.string().regex(/^[a-z][a-zA-Z0-9_]{0,39}$/),
   label: z.string().trim().min(1).max(80),

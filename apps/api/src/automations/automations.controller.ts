@@ -111,6 +111,7 @@ export class AutomationsController {
   }
 
   @Get('custom-fields')
+  @Access('CLIENTS')
   customFields(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
@@ -119,6 +120,7 @@ export class AutomationsController {
   }
 
   @Post('custom-fields')
+  @Access('CLIENTS', 'EDIT')
   createCustomField(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,

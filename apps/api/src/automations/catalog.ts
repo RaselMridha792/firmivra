@@ -977,19 +977,6 @@ const EVENT_DEFS: EventDef[] = [
     'integration_connection',
     [PROVIDER, statuses('syncStatus', 'Result', ['SUCCEEDED', 'PARTIAL'])],
   ),
-  {
-    code: 'integration.provider_event',
-    module: 'INTEGRATIONS',
-    label: 'Provider event received',
-    example: 'When a connected provider sends a supported event for a client',
-    recordKind: 'client',
-    timings: ['IMMEDIATE', 'AFTER'],
-    conditionFields: [
-      field('integrationConnectionId', 'Connection', 'STATUS'),
-      field('providerEventType', 'Event type', 'STATUS'),
-      CLIENT_TYPE,
-    ],
-  },
   firmEvent(
     'integration.sync_failed',
     'INTEGRATIONS',

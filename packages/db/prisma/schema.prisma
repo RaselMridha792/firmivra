@@ -11105,6 +11105,7 @@ model AutomationCustomField {
   businessId String                    @map("business_id") @db.Uuid
   key        String
   label      String
+  labelKey   String                    @map("label_key")
   valueType  AutomationCustomFieldType @map("value_type")
   archivedAt DateTime?                 @map("archived_at") @db.Timestamptz(3)
   createdAt  DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -11114,6 +11115,7 @@ model AutomationCustomField {
 
   @@unique([businessId, id])
   @@unique([businessId, key])
+  @@unique([businessId, labelKey])
   @@index([businessId, archivedAt, label])
   @@map("automation_custom_fields")
 }
@@ -11135,6 +11137,7 @@ model AutomationIntegrationEvent {
   client     Client                @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
 
   @@unique([businessId, connectionId, providerEventHash])
+  @@index([businessId, receivedAt, id])
   @@index([businessId, eventType, receivedAt])
   @@index([businessId, clientId, receivedAt])
   @@map("automation_integration_events")

@@ -9,6 +9,7 @@ CREATE TABLE "automation_custom_fields" (
     "business_id" UUID NOT NULL,
     "key" TEXT NOT NULL,
     "label" TEXT NOT NULL,
+    "label_key" TEXT NOT NULL,
     "value_type" "AutomationCustomFieldType" NOT NULL,
     "archived_at" TIMESTAMPTZ(3),
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -20,6 +21,8 @@ CREATE UNIQUE INDEX "automation_custom_fields_business_id_id_key"
   ON "automation_custom_fields"("business_id", "id");
 CREATE UNIQUE INDEX "automation_custom_fields_business_id_key_key"
   ON "automation_custom_fields"("business_id", "key");
+CREATE UNIQUE INDEX "automation_custom_fields_business_id_label_key_key"
+  ON "automation_custom_fields"("business_id", "label_key");
 CREATE INDEX "automation_custom_fields_business_id_archived_at_label_idx"
   ON "automation_custom_fields"("business_id", "archived_at", "label");
 ALTER TABLE "automation_custom_fields"
@@ -50,21 +53,23 @@ CREATE TABLE "automation_integration_events" (
     CONSTRAINT "automation_integration_events_pkey" PRIMARY KEY ("id")
 );
 
-CREATE UNIQUE INDEX "automation_integration_events_business_connection_hash_key"
+CREATE UNIQUE INDEX "automation_integration_events_business_id_connection_id_provider_event_hash_key"
   ON "automation_integration_events"("business_id", "connection_id", "provider_event_hash");
-CREATE INDEX "automation_integration_events_business_event_received_idx"
+CREATE INDEX "automation_integration_events_business_id_received_at_id_idx"
+  ON "automation_integration_events"("business_id", "received_at", "id");
+CREATE INDEX "automation_integration_events_business_id_event_type_received_at_idx"
   ON "automation_integration_events"("business_id", "event_type", "received_at");
-CREATE INDEX "automation_integration_events_business_client_received_idx"
+CREATE INDEX "automation_integration_events_business_id_client_id_received_at_idx"
   ON "automation_integration_events"("business_id", "client_id", "received_at");
 ALTER TABLE "automation_integration_events"
   ADD CONSTRAINT "automation_integration_events_business_id_fkey"
   FOREIGN KEY ("business_id") REFERENCES "businesses"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "automation_integration_events"
-  ADD CONSTRAINT "automation_integration_events_connection_fkey"
+  ADD CONSTRAINT "automation_integration_events_business_id_connection_id_fkey"
   FOREIGN KEY ("business_id", "connection_id")
   REFERENCES "integration_connections"("business_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "automation_integration_events"
-  ADD CONSTRAINT "automation_integration_events_client_fkey"
+  ADD CONSTRAINT "automation_integration_events_business_id_client_id_fkey"
   FOREIGN KEY ("business_id", "client_id")
   REFERENCES "clients"("business_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "automation_integration_events"

@@ -570,11 +570,20 @@ export function createClientsMock(
     return member ? { ...member } : null;
   };
   const saveProfile = (row: ClientRecord, body: UpdateClientProfileRequest) => {
-    const { ssn, ein, address, ...data } = parseInput(UpdateClientProfileRequest, body);
+    const { ssn, ein, address, customFields, ...data } = parseInput(
+      UpdateClientProfileRequest,
+      body,
+    );
     const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
+    const nextCustomFields = { ...row.profile.customFields };
+    for (const [key, value] of Object.entries(customFields ?? {})) {
+      if (value === null) delete nextCustomFields[key];
+      else nextCustomFields[key] = value;
+    }
     const profile: ClientRecord['profile'] = {
       ...row.profile,
       ...defined,
+      customFields: nextCustomFields,
       address: {
         ...row.profile.address,
         ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),
