@@ -758,6 +758,7 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
 };
 
 const PAGE_SIZE = 500;
+const MAX_ROWS = 2_000;
 
 /** The occurrences of an audit-sourced event since the rule's version began. */
 export async function loadAuditEvent(
@@ -765,36 +766,32 @@ export async function loadAuditEvent(
   spec: AuditEvent,
   s: Scope,
 ): Promise<Candidate[]> {
-  // Page oldest-first so a burst larger than one database page is still fully scanned in order.
-  // Each page is resolved separately to keep `IN (...)` lookups bounded for large firms.
-  const maxRows = s.limit ?? Number.MAX_SAFE_INTEGER;
-  const pageSize = Math.min(PAGE_SIZE, maxRows);
-  let cursor: string | undefined;
-  let scanned = 0;
+  // The scan is bounded to the newest changes so a busy firm does not keep an old backlog while
+  // missing today's events. Return the selected rows in event order, resolving each page separately
+  // to keep `IN (...)` lookups bounded.
+  const maxRows = Math.max(0, Math.min(MAX_ROWS, s.limit ?? MAX_ROWS));
+  if (maxRows === 0) return [];
+  const selected = await tx.auditLog.findMany({
+    where: {
+      businessId: s.businessId,
+      action: { in: [...spec.actions] },
+      entityType: spec.entity,
+      entityId: s.recordId && !spec.parent ? s.recordId : { not: null },
+      createdAt: { gte: s.since, lte: s.now },
+    },
+    select: { id: true, entityId: true, metadata: true, createdAt: true },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: maxRows,
+  });
+  const rows = selected.reverse();
   const out: Candidate[] = [];
   const seen = new Set<string>();
   const parent = spec.parent;
   const entity = parent?.entity ?? spec.entity;
   const resolve = RESOLVERS[entity as keyof typeof RESOLVERS];
-  while (scanned < maxRows) {
-    const take = Math.min(pageSize, maxRows - scanned);
-    const rows = await tx.auditLog.findMany({
-      where: {
-        businessId: s.businessId,
-        action: { in: [...spec.actions] },
-        entityType: spec.entity,
-        entityId: s.recordId && !spec.parent ? s.recordId : { not: null },
-        createdAt: { gte: s.since, lte: s.now },
-      },
-      select: { id: true, entityId: true, metadata: true, createdAt: true },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      take,
-    });
-    if (rows.length === 0) break;
-    scanned += rows.length;
-    cursor = rows.at(-1)!.id;
-    const hits = rows.filter((r) => !spec.when || spec.when(metaOf(r.metadata)));
+  for (let offset = 0; offset < rows.length; offset += PAGE_SIZE) {
+    const page = rows.slice(offset, offset + PAGE_SIZE);
+    const hits = page.filter((r) => !spec.when || spec.when(metaOf(r.metadata)));
     if (hits.length > 0 && spec.via === 'meta') {
       out.push(...(await byMetaClient(tx, spec, s, hits)));
     } else if (hits.length > 0 && resolve) {
@@ -829,7 +826,6 @@ export async function loadAuditEvent(
         }),
       );
     }
-    if (rows.length < take) break;
   }
   return out;
 }
