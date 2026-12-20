@@ -1,6 +1,7 @@
 'use client';
 
 import type { AutomationModule, AutomationRuleRow, AutomationRulesQuery } from '@firmivra/types';
+import { keepPreviousData } from '@tanstack/react-query';
 import {
   Callout,
   type Column,
@@ -124,8 +125,10 @@ export function AutomationsScreen({
   const all = useApiQuery([...AUTOMATIONS_KEY, 'rules', 'counts'], () =>
     api.automations.rules({ pageSize: 100 }),
   );
-  const rules = useApiQuery([...AUTOMATIONS_KEY, 'rules', query], () =>
-    api.automations.rules(query),
+  const rules = useApiQuery(
+    [...AUTOMATIONS_KEY, 'rules', query],
+    () => api.automations.rules(query),
+    { placeholderData: keepPreviousData },
   );
   const templates = useApiQuery([...AUTOMATIONS_KEY, 'templates', 'popular'], () =>
     api.automations.templates({ pageSize: 6 }),
@@ -216,7 +219,7 @@ export function AutomationsScreen({
       cell: (r) => <span className="block min-w-32">{r.triggerSummary}</span>,
     },
     {
-      id: 'actions',
+      id: 'action-summary',
       label: 'Action(s)',
       cell: (r) => <span className="block min-w-32">{r.actionsSummary}</span>,
     },
@@ -652,7 +655,7 @@ export function AutomationsScreen({
                 </div>
               </div>
             </header>
-            <div className="relative" data-testid="rules-table">
+            <div className="relative" data-testid="rules-table" aria-busy={rules.isFetching}>
               <Table
                 rows={rules.data?.items ?? []}
                 columns={columns}

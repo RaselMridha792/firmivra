@@ -41,6 +41,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useFirm } from '../../../../../components/firm-context';
 import { AUTOMATIONS_KEY, AUTOMATION_ERRORS, quiet } from './automations-shared';
+import { needsConnection } from './automation-trigger';
 
 /** The three-dot menu of a rule: Edit, Duplicate, Test, Pause or Activate, View Logs, Save as Template, Archive. */
 export function RuleMenu({
@@ -330,15 +331,6 @@ export function ListActivateReview({
 type CatalogEvent = AutomationCatalog['events'][number];
 
 /**
- * Automations Review 3 R29: an event only a connected app sends says so before it is chosen, so
- * a rule never waits on a connection the firm doesn't have.
- */
-export const needsConnection = (e: CatalogEvent): string | null =>
-  e.module === 'INTEGRATIONS'
-    ? 'Needs a connected app. Connect it in Integrations first, or this trigger never starts.'
-    : null;
-
-/**
  * Automations Review 3 R29: find a trigger by its name, its example or its module, grouped by
  * the sidebar module, each with its one-line example. Choosing one sets the category and event.
  */
@@ -397,7 +389,7 @@ export function TriggerSearch({
                       >
                         <span className="text-sm font-semibold text-heading">{e.label}</span>
                         <span className="text-xs text-muted">{e.example}</span>
-                        {needsConnection(e) ? (
+                        {needsConnection(e, catalog.connectedProviders) ? (
                           <Badge tone="warning">Needs a connection</Badge>
                         ) : null}
                       </button>

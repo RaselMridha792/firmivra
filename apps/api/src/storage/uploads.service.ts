@@ -306,6 +306,19 @@ export class UploadsService {
           actorUserId: claim.clientAccountId ? null : claim.userId,
         });
         if (target.request) {
+          const { packetId } = await tx.documentRequest.findFirstOrThrow({
+            where: { businessId, id: target.request.id },
+            select: { packetId: true },
+          });
+          // Serialize the last required uploads in one packet. Without the parent lock, two
+          // transactions can each count the other's request as outstanding and neither records
+          // the packet's transition to complete. The advisory lock works for portal uploads too,
+          // where the client can submit requests but cannot lock the firm's packet row under RLS.
+          if (packetId)
+            await tx.$queryRaw<{ locked: boolean }[]>`
+              SELECT true AS locked
+              FROM (SELECT pg_advisory_xact_lock(hashtextextended(${packetId}, 0::bigint))) AS l
+            `;
           // Answered: the client's own note or the firm's reason no longer applies.
           await tx.documentRequest.update({
             where: { id: target.request.id },
@@ -313,10 +326,6 @@ export class UploadsService {
           });
           // Automations Review 3 R17: the item's request, and whether this file made its last
           // required item received, so "All requested documents received" runs once for it.
-          const { packetId } = await tx.documentRequest.findFirstOrThrow({
-            where: { businessId, id: target.request.id },
-            select: { packetId: true },
-          });
           const packetReceived =
             packetId !== null &&
             (await tx.documentRequest.count({

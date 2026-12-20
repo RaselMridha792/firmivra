@@ -5,6 +5,7 @@ import {
   type QueryKey,
   useMutation,
   type UseMutationResult,
+  type UseQueryOptions,
   useQuery,
   useQueryClient,
   type UseQueryResult,
@@ -40,8 +41,12 @@ export const shouldRetry = (failureCount: number, error: unknown): boolean =>
  *   const statuses = useApiQuery(['tax-statuses'], () => api.taxStatuses.list());
  * Pass the result to <PageState query={statuses}> for the loading, empty and error states.
  */
-export function useApiQuery<T>(key: QueryKey, fn: () => Promise<T>): UseQueryResult<T> {
-  return useQuery({ queryKey: key, queryFn: fn });
+export function useApiQuery<T>(
+  key: QueryKey,
+  fn: () => Promise<T>,
+  options: Pick<UseQueryOptions<T, Error, T, QueryKey>, 'placeholderData'> = {},
+): UseQueryResult<T> {
+  return useQuery({ queryKey: key, queryFn: fn, ...options });
 }
 
 /**
