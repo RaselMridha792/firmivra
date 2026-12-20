@@ -29,12 +29,12 @@ test("the Owner sees a client's full SSN on Show, and Hide masks it again", asyn
   await expect(ssn).toHaveText('•••-••-0001');
 
   await overview.getByRole('button', { name: 'Show full SSN' }).click();
-  await expect(ssn).toHaveText('000-00-0001');
-  await expectNotKept(page, '000000001');
+  await expect(ssn).toHaveText('987-65-0001');
+  await expectNotKept(page, '987650001');
 
   await overview.getByRole('button', { name: 'Hide full SSN' }).click();
   await expect(ssn).toHaveText('•••-••-0001');
-  await expect(overview).not.toContainText('000-00-0001');
+  await expect(overview).not.toContainText('987-65-0001');
   await expect(overview.getByRole('button', { name: 'Show full SSN' })).toBeVisible();
 });
 
@@ -47,7 +47,7 @@ test('a shown EIN is masked again after 60 seconds', async ({ page }) => {
   const overview = page.getByTestId('client-overview');
   const ein = overview.getByTestId('tax-id-ein');
   await overview.getByRole('button', { name: 'Show full EIN' }).click();
-  await expect(ein).toHaveText('00-0000002');
+  await expect(ein).toHaveText('98-7650002');
   await page.clock.fastForward(61_000);
   await expect(ein).toHaveText('••-•••0002');
   await expect(overview.getByRole('button', { name: 'Show full EIN' })).toBeVisible();
@@ -67,7 +67,7 @@ test("the Owner sees a business return's own EIN on Show", async ({ page }) => {
   const last4 = ((await ein.textContent()) ?? '').slice(-4);
 
   await card.getByRole('button', { name: 'Show full business EIN' }).click();
-  await expect(ein).toHaveText(`00-000${last4}`);
+  await expect(ein).toHaveText(`98-765${last4}`);
   await card.getByRole('button', { name: 'Hide full business EIN' }).click();
   await expect(ein).toHaveText(`••-•••${last4}`);
 });

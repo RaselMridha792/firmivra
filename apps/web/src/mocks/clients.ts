@@ -790,7 +790,7 @@ export function createClientsMock(
           `No ${field === 'ssn' ? 'SSN' : 'EIN'} is on file for this client.`,
         );
       }
-      return { field, value: `00000${last4}` };
+      return { field, value: `98765${last4}` };
     },
     // N8-12: the Overview summaries, from the same work as the list's row (balance, documents,
     // services, next appointment), as the API counts them; client 1 also has unread messages and

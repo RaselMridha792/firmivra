@@ -1229,7 +1229,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       }
       const last4 = toDetail(r).businessIdentity?.einLast4;
       if (!last4) throw fail(404, 'NOT_FOUND', 'No business EIN is on file for this return.');
-      return { field: 'ein', value: `00000${last4}` };
+      return { field: 'ein', value: `98765${last4}` };
     },
     correctBusinessIdentity: async (id, body) => {
       await mockDelay();
