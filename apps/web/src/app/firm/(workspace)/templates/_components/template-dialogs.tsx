@@ -52,8 +52,9 @@ export function PreviewDialog({
 }) {
   // R3-R03: a selected client is a live preview; no client is sample data.
   const [clientId, setClientId] = useState('');
-  const clients = useApiQuery(['clients', 'list', 'template-preview'], () =>
-    api.clients.list({ limit: 50 }),
+  const [clientSearch, setClientSearch] = useState('');
+  const clients = useApiQuery(['clients', 'list', 'template-preview', clientSearch.trim()], () =>
+    api.clients.list({ limit: 20, ...(clientSearch.trim() && { search: clientSearch.trim() }) }),
   );
   const preview = useApiQuery(
     [
@@ -100,15 +101,28 @@ export function PreviewDialog({
           : 'Sample data only. Preview sends nothing.'}
       </DialogLead>
       <div className="flex flex-col gap-3" data-testid="preview-dialog">
-        <Select
-          label="Preview data"
-          value={clientId}
-          onChange={(e) => setClientId(e.target.value)}
-          options={[
-            { value: '', label: 'Sample data' },
-            ...(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.displayName })),
-          ]}
-        />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <Input
+              label="Find a client"
+              type="search"
+              value={clientSearch}
+              onChange={(e) => setClientSearch(e.target.value)}
+              placeholder="Name, email or phone"
+            />
+          </div>
+          <div className="sm:w-64">
+            <Select
+              label="Preview data"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              options={[
+                { value: '', label: 'Sample data' },
+                ...(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.displayName })),
+              ]}
+            />
+          </div>
+        </div>
         {!p ? (
           <p className={quiet}>
             {preview.isError ? 'The preview is not available right now.' : 'Loading…'}

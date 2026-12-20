@@ -719,5 +719,9 @@ export const TemplateErrorCode = z.enum([
   'FIELD_IN_USE',
   /** 400: the test destination is not allowed (use your own address or number). */
   'TEST_SEND_REFUSED',
+  /** 503: the test could not be delivered; retry later. */
+  'TEST_SEND_FAILED',
+  /** 503: no SMS provider is configured for the firm yet. */
+  'TEST_SEND_SMS_NOT_SET_UP',
 ]);
 export type TemplateErrorCode = z.infer<typeof TemplateErrorCode>;

@@ -775,6 +775,8 @@ export interface SendResult {
 }
 
 export interface NotifyService {
+  /** False when the firm has no SMS provider (a log-only stand-in). */
+  readonly smsConfigured?: boolean;
   /**
    * Sends one message. Resolves once the provider (or, in a log mode, the API log) has it.
    * Rejects with NotifyDeliveryError when the provider refuses it or cannot be reached, and with

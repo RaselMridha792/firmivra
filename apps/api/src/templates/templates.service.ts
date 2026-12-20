@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
 import type {
   BulkTemplatesResult,
@@ -92,15 +92,13 @@ export interface NewTemplate extends StructureInput {
  */
 @Injectable()
 export class TemplatesService {
-  private readonly logger = new Logger(TemplatesService.name);
-
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly reader: TemplateReadService,
     private readonly renderer: TemplateRenderService,
     private readonly importFiles: TemplateImportFilesService,
-    @Optional() @Inject(NOTIFY_SERVICE) private readonly notify?: NotifyService,
+    @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -760,24 +758,33 @@ export class TemplatesService {
     });
     // A test uses sample data, never a client's record.
     const rendered = await this.preview(businessId, actor, id, {});
-    if (this.notify) {
-      try {
-        await this.notify.send(
-          kind === 'EMAIL'
-            ? {
-                template: 'template.test-email',
-                to: to!,
-                businessId,
-                data: { subject: rendered.subject ?? 'Template test', body: rendered.body },
-              }
-            : { template: 'template.test-sms', to: to!, businessId, data: { body: rendered.body } },
-        );
-      } catch (error) {
-        // Like the other notification callers: a failed delivery must not undo the audit row or
-        // fail the caller. Log the class name only, never the destination or rendered content.
-        const name = error instanceof Error ? error.name : typeof error;
-        this.logger.warn(`template test send failed (${name}) for template ${id}`);
-      }
+    if (kind === 'SMS' && this.notify.smsConfigured === false) {
+      await this.audit.log(
+        'message_template.test_send_failed',
+        { type: ENTITY, id },
+        { channel: kind },
+      );
+      throw templateErrors.smsNotSetUp();
+    }
+    try {
+      await this.notify.send(
+        kind === 'EMAIL'
+          ? {
+              template: 'template.test-email',
+              to,
+              businessId,
+              data: { subject: rendered.subject ?? 'Template test', body: rendered.body },
+            }
+          : { template: 'template.test-sms', to, businessId, data: { body: rendered.body } },
+      );
+    } catch {
+      // A failed action is never shown as a success: audit the failure and answer a plain error.
+      await this.audit.log(
+        'message_template.test_send_failed',
+        { type: ENTITY, id },
+        { channel: kind },
+      );
+      throw templateErrors.testFailed();
     }
     await this.audit.log('message_template.test_sent', { type: ENTITY, id }, { channel: kind });
     return { ok: true };
