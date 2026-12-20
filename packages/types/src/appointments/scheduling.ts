@@ -780,6 +780,12 @@ export const AppointmentNoticeSettings = z.object({
   copyMasterOnChanges: z.boolean(),
   copyMasterOnReminders: z.boolean(),
   defaultReminders: z.array(AppointmentReminder),
+  /**
+   * Appointments Review 4 R13: when on, a client cannot move an appointment to another time on the
+   * same day (the firm's calendar day); another day is fine and cancelling is never blocked. Staff
+   * can still move it. Off by default.
+   */
+  blockSameDayReschedule: z.boolean(),
 });
 export type AppointmentNoticeSettings = z.infer<typeof AppointmentNoticeSettings>;
 
@@ -787,6 +793,7 @@ export const SetAppointmentNoticeSettingsRequest = z.strictObject({
   copyMasterOnChanges: z.boolean().optional(),
   copyMasterOnReminders: z.boolean().optional(),
   defaultReminders: z.array(AppointmentReminder).max(10).optional(),
+  blockSameDayReschedule: z.boolean().optional(),
 });
 export type SetAppointmentNoticeSettingsRequest = z.input<
   typeof SetAppointmentNoticeSettingsRequest
