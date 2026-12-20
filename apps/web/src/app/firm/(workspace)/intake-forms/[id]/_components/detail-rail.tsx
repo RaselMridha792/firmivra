@@ -12,7 +12,7 @@ import {
   LinkSimple,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
@@ -248,10 +248,13 @@ export function SecureLinkCard({
   const turnOff = useApiMutation(() => api.intakeForms.turnOffSecureLink(id), {
     invalidate: DETAIL_KEY as unknown as string[],
   });
+  const [now] = useState(() => Date.now());
   const link = record?.secureLink;
   const hadLink =
     !!link && (link.expiresAt !== null || record.history.some((e) => e.kind === 'LINK_OFF'));
   if (!hadLink) return null;
+  // A kept link that has not expired can be turned off, open or not.
+  const live = link.expiresAt !== null && Date.parse(link.expiresAt) > now;
   return (
     <RailCard title="Secure Link" testId="rail-secure-link">
       <p className="flex items-start gap-2 text-sm text-text" data-testid="secure-link-state">
@@ -259,12 +262,14 @@ export function SecureLinkCard({
         <span>
           {link.active && link.expiresAt
             ? `On: the emailed link opens this form without a sign-in until ${dayText(link.expiresAt)}.`
-            : link.expiresAt
-              ? `Off: the emailed link stopped working on ${dayText(link.expiresAt)}.`
-              : 'Off: the emailed link no longer opens this form. A resend sends a new one.'}
+            : live && link.expiresAt
+              ? `Off while the form is not open to fill in. The link ends on ${dayText(link.expiresAt)}.`
+              : link.expiresAt
+                ? `Off: the emailed link stopped working on ${dayText(link.expiresAt)}.`
+                : 'Off: the emailed link no longer opens this form. A resend sends a new one.'}
         </span>
       </p>
-      {link.active && grants.edit ? (
+      {live && grants.edit ? (
         <Button
           variant="danger"
           className="mt-3"

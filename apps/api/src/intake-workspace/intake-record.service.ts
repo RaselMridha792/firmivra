@@ -31,6 +31,7 @@ import {
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { checkDue, chosenExpiry } from './intake-expiry.js';
 import { newLeadLink } from './lead-link.js';
+import { endClientLink, linkOpensIn } from '../intake-link/client-link.js';
 import { rowInclude, toRow } from './intake-workspace.service.js';
 import type { UpdateAssignedBody } from './workspace-input.js';
 import { day, iso, reachOf } from './workspace.common.js';
@@ -130,11 +131,14 @@ export function officeNoticeLabel(metadata: unknown): string {
 }
 
 /**
- * R2-19b/21: the form's emailed secure link as the record shows it: on while it still opens the
- * form (the form open and not expired, the link not expired).
+ * R2-19b/21: the form's emailed secure link as the record shows it: on while it opens the form
+ * (linkOpensIn, the rule IntakeLinkService applies: a client's only while the client can still
+ * act on it), the form and the link not expired. `expiresAt` while a link is kept (Turn off ends
+ * it).
  */
 function secureLinkOf(row: {
   status: IntakeStatus;
+  leadId: string | null;
   expiresAt: Date | null;
   accessTokenHash: string | null;
   accessTokenExpiresAt: Date | null;
@@ -144,7 +148,7 @@ function secureLinkOf(row: {
   const active =
     expiresAt !== null &&
     expiresAt.getTime() > now &&
-    FILLABLE.includes(row.status) &&
+    linkOpensIn(row.status, row.leadId !== null) &&
     (row.expiresAt === null || row.expiresAt.getTime() > now);
   return { active, expiresAt: expiresAt?.toISOString() ?? null };
 }
@@ -600,13 +604,8 @@ export class IntakeRecordService {
     const changed = await this.inFirm(tenant, async (tx) => {
       const row = await this.find(tx, tenant, userId, id, true);
       if (row.status === 'ARCHIVED') return false;
-      await tx.intake.update({
-        where: { id: row.id },
-        data: {
-          status: 'ARCHIVED',
-          ...(row.leadId ? {} : { accessTokenHash: null, accessTokenExpiresAt: null }),
-        },
-      });
+      await tx.intake.update({ where: { id: row.id }, data: { status: 'ARCHIVED' } });
+      await endClientLink(tx, tenant.businessId, row.id);
       return true;
     });
     if (changed) await this.audit.log('intake.archived', { type: 'intake', id });

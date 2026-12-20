@@ -547,9 +547,11 @@ export const AssignedFormRecord = AssignedFormRow.extend({
   formVersionId: z.uuid().nullable().default(null),
   /**
    * Intake Forms Review 3, R2-19b/21: the no-login secure link of a form sent by email (a
-   * lead's, or a client's). `active` while it still opens the form (the form open, the link
-   * not past `expiresAt`). Each email of the form gives a new link that replaces the older one;
-   * Turn off secure link (`api.intakeForms.turnOffSecureLink`) ends it at once.
+   * lead's, or a client's). `active` while it opens the form (a client's only while the client
+   * can still act on it: Sent, In Progress, Needs Correction; the link not past `expiresAt`).
+   * `expiresAt` while a link is kept: Turn off secure link (`api.intakeForms.turnOffSecureLink`)
+   * ends it at once, offered while `expiresAt` is ahead. Each email of the form gives a new link
+   * that replaces the older one; a client's submit or completion ends it.
    */
   secureLink: z
     .object({ active: z.boolean(), expiresAt: DateTime.nullable() })

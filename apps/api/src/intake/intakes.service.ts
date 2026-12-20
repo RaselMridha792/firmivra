@@ -40,6 +40,7 @@ import {
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { currentAgreements } from '../agreements/agreements.service.js';
+import { endClientLink } from '../intake-link/client-link.js';
 import {
   portalSignatureRequired,
   requireFirmWideAgreement,
@@ -593,6 +594,8 @@ export class IntakesService {
       const row = await this.lockRow(tx, businessId, reach, id);
       if (!from.includes(row.status)) throw invalidStatus();
       await tx.intake.update({ where: { id }, data: { status: to } });
+      // R2-19b/21: no client secure link outlives the submit (lockVersion ends it); this keeps it so.
+      await endClientLink(tx, businessId, id);
       return this.view(tx, businessId, await this.row(tx, businessId, reach, id));
     });
     await this.audit.log(to === 'COMPLETED' ? 'intake.completed' : 'intake.review_started', {
@@ -614,6 +617,7 @@ export class IntakesService {
       const row = await this.lockRow(tx, businessId, reach, id);
       if (row.status !== 'SUBMITTED' && row.status !== 'UNDER_REVIEW') throw invalidStatus();
       await tx.intake.update({ where: { id }, data: { status: 'COMPLETED' } });
+      await endClientLink(tx, businessId, id);
       const owner = await tx.intake.findFirst({
         where: { businessId, id },
         select: { engagement: { select: { clientId: true } } },

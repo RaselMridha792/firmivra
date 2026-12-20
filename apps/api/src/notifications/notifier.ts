@@ -25,7 +25,11 @@ import {
   type NotifyTemplate,
 } from '../notify/notify.types.js';
 import { lockClient } from '../workspaces/common.js';
-import { issueClientLink } from '../intake-link/client-link.js';
+import {
+  type PendingClientLink,
+  prepareClientLink,
+  storeClientLink,
+} from '../intake-link/client-link.js';
 import { eventOfType, type Payload, type Side, storedType } from './notification-text.js';
 
 /**
@@ -1293,21 +1297,27 @@ export class Notifier {
 
   /**
    * Intake Forms Review 3, R2-19b/21: a client's form sent by email carries a no-login secure link
-   * to that one form (issueClientLink: a new token for each email, only its hash kept, the older
-   * link replaced), beside the portal link. Nothing for a form that takes none (a portal form, or
-   * one no longer open). The token is in the email only: never in the outbox or a log.
+   * to that one form, beside the portal link: a new token for this email (prepareClientLink), its
+   * hash kept on the form only once the email went (storeClientLink), replacing the older link.
+   * Only the login the link is for gets it; a scheduled reminder only renews a link that is on.
+   * The token is in the email only: never in the outbox or a log.
    */
-  private async secureLink(
+  private async pendingLink(
+    template: NotifyTemplate,
     businessId: string,
-    intakeId: string,
-  ): Promise<{ secureLink?: string; secureLinkExpiresAt?: Date }> {
-    const issued = await issueClientLink(
+    recipient: Recipient,
+    target: { kind: NotificationTargetKind; id: string },
+  ): Promise<PendingClientLink | null> {
+    if (template !== 'intake.sent' && template !== 'intake.reminder') return null;
+    if (recipient.side !== 'client' || target.kind !== 'intake') return null;
+    return prepareClientLink(
       this.database,
       businessId,
-      intakeId,
+      target.id,
+      recipient.userId,
       this.env.PORTAL_BASE_URL,
+      template === 'intake.reminder',
     );
-    return issued ? { secureLink: issued.link, secureLinkExpiresAt: issued.expiresAt } : {};
   }
 
   /**
@@ -1328,6 +1338,7 @@ export class Notifier {
           : await this.portalLink(businessId, target);
       const v = target.values;
       const str = (key: string) => (typeof v[key] === 'string' ? v[key] : '');
+      const secure = await this.pendingLink(template, businessId, recipient, target);
       const data =
         template === 'task.reminder'
           ? {
@@ -1408,9 +1419,12 @@ export class Notifier {
                                 { kind: 'business', businessId },
                                 (tx) => intakeWords(tx, businessId, target.id),
                               )),
-                              // R2-19b/21: the client's no-login link, issued for this email.
-                              ...(recipient.side === 'client'
-                                ? await this.secureLink(businessId, target.id)
+                              // R2-19b/21: the client's no-login link, made for this email.
+                              ...(secure
+                                ? {
+                                    secureLink: secure.link,
+                                    secureLinkExpiresAt: secure.expiresAt,
+                                  }
                                 : {}),
                             }
                           : template === 'invoice.sent' ||
@@ -1447,6 +1461,13 @@ export class Notifier {
       } as NotifyMessage);
       const store = attemptSink.getStore();
       if (store && sent && sent.providerMessageId) store.providerMessageId = sent.providerMessageId;
+      // The email went: its link replaces the older one (a failed send left that one working).
+      if (secure) {
+        await storeClientLink(this.database, businessId, target.id, secure).catch(
+          (error: unknown) =>
+            this.logger.warn(`intake ${target.id}: secure link not kept (${errorName(error)})`),
+        );
+      }
       return null;
     } catch (error) {
       this.logger.warn(

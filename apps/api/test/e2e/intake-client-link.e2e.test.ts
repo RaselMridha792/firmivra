@@ -2,9 +2,13 @@
 // ("Fill Out This Form") next to "Complete in My Client Portal". The link is the leads' secure
 // link (/portal/{slug}/intake-link..., contract: packages/types/src/intake/link.ts), issued for
 // each email of a client's form sent by email: only its hash is kept, it expires with the form (or
-// sooner), a newer email replaces it, Turn off secure link ends it. It opens only that form of that
-// client (opening submits nothing); saving, files (into that client's documents, in the form's
-// slots) and submitting are the client's own actions. Synthetic data only.
+// sooner), a newer email replaces it (only once that email went), Turn off secure link ends it, and
+// so do the submit, completion, archiving and any change to the client's portal logins. It opens
+// only that form of that client, as the client's oldest active primary login (the one the email
+// with the link went to), only while the client can still act on it (opening submits nothing);
+// saving, files (into that client's documents, in the form's slots) and submitting are the
+// client's own actions. The link never signs: a form that needs a signature is signed in the
+// portal. Synthetic data only.
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -23,6 +27,7 @@ import {
   SendIntakeFormResult,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import { LOCAL_PASSWORD } from '../../src/auth/identity/local-identity.provider.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { FIRMIVRA_BRANDING } from '../../src/notify/branding.js';
@@ -33,12 +38,14 @@ import {
   render,
   type RenderedEmail,
 } from '../../src/notify/templates.js';
+import { IntakeScheduleJobs } from '../../src/intake-workspace/intake-schedule.jobs.js';
 import { DOCUMENTS_CONFIG } from '../../src/storage/config.js';
 import {
   DOCUMENT_STORAGE,
   type DocumentStorage,
   type FileFacts,
 } from '../../src/storage/document-storage.js';
+import { signatureFor } from '../intake-signing.js';
 import { MemoryUploads } from '../memory-uploads.js';
 import { pdf, sha256 } from '../office-files.js';
 
@@ -78,19 +85,42 @@ const storage = new MemoryStorage();
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
 const outbox: NotifyMessage[] = [];
+/** The mail service refuses while set (a failed send). */
+let failMail = false;
+const MIN = 60_000;
 const person = (key: string) => ({ id: randomUUID(), email: `r3cl-${key}-${run}@r3cl.test` });
 const staff = {
   ownerA: person('owner-a'),
   supportA: person('support-a'),
   ownerB: person('owner-b'),
 };
-/** Each client has its own ACTIVE PRIMARY portal login (the email's recipient). */
-const CLIENTS = ['flow', 'rotate', 'expire', 'archived', 'portal'] as const;
+/**
+ * Each client has its own ACTIVE PRIMARY portal login (the email's recipient), except `nologin`
+ * (none); `pair` has a second, newer one (`pairNewer`).
+ */
+const CLIENTS = [
+  'flow',
+  'rotate',
+  'expire',
+  'archived',
+  'portal',
+  'locked',
+  'nologin',
+  'deact',
+  'turnoff',
+  'mover',
+  'pair',
+  'remind',
+  'failsend',
+  'sign',
+] as const;
 type ClientKey = (typeof CLIENTS)[number];
 const logins = Object.fromEntries(CLIENTS.map((k) => [k, person(`login-${k}`)])) as Record<
   ClientKey,
   { id: string; email: string }
 >;
+const pairNewer = person('login-pair-newer');
+const leadEmail = `r3cl-lead-${run}@lead.test`;
 const firms = {} as Record<'a' | 'b', { id: string; slug: string }>;
 const ids = {} as Record<string, string>;
 let app: INestApplication;
@@ -232,9 +262,14 @@ const file = (bytes: Buffer) => ({
   sha256: sha256(bytes),
 });
 
-/** The newest email of a template to a client's login. */
-const lastMail = (key: ClientKey, template: 'intake.sent' | 'intake.reminder' = 'intake.sent') =>
-  outbox.filter((m) => m.template === template && m.to === logins[key].email).at(-1);
+/** The newest email of a template to a client's login (or another address). */
+const lastMail = (
+  key: ClientKey | { email: string },
+  template: 'intake.sent' | 'intake.reminder' = 'intake.sent',
+) => {
+  const to = typeof key === 'string' ? logins[key].email : key.email;
+  return outbox.filter((m) => m.template === template && m.to === to).at(-1);
+};
 const tokenOf = (mail: NotifyMessage | undefined) => {
   const link = (mail?.data as { secureLink?: string } | undefined)?.secureLink ?? '';
   return /#token=([A-Za-z0-9_-]{43})$/.exec(link)?.[1];
@@ -274,7 +309,13 @@ const linkOf = (intakeId: string) =>
   inFirmA((tx) =>
     tx.intake.findUniqueOrThrow({
       where: { id: intakeId },
-      select: { status: true, expiresAt: true, accessTokenHash: true, accessTokenExpiresAt: true },
+      select: {
+        status: true,
+        sentAt: true,
+        expiresAt: true,
+        accessTokenHash: true,
+        accessTokenExpiresAt: true,
+      },
     }),
   );
 
@@ -287,8 +328,10 @@ beforeAll(async () => {
         data: { id: p.id, cognitoSub: p.id, pool: 'STAFF', email: p.email, name: `Fake ${key}` },
       });
     }
-    for (const key of CLIENTS) {
-      const p = logins[key];
+    for (const [key, p] of [
+      ...CLIENTS.map((k) => [k, logins[k]] as const),
+      ['pair-newer', pairNewer] as const,
+    ]) {
       await tx.user.create({
         data: { id: p.id, cognitoSub: p.id, pool: 'CLIENT', email: p.email, name: `Cleo ${key}` },
       });
@@ -319,6 +362,7 @@ beforeAll(async () => {
       data: { businessId, kind: 'TAX_PLANNING', name: `Tax Planning ${run}`, status: 'ACTIVE' },
       select: { id: true },
     });
+    ids.service = service.id;
     const form = await tx.intakeForm.create({
       data: {
         businessId,
@@ -341,6 +385,7 @@ beforeAll(async () => {
       await tx.engagement.create({
         data: { businessId, clientId: client.id, serviceId: service.id, title: `${key} planning` },
       });
+      if (key === 'nologin') continue;
       await tx.clientAccount.create({
         data: {
           businessId,
@@ -349,9 +394,37 @@ beforeAll(async () => {
           email: logins[key].email,
           portalRole: 'PRIMARY',
           status: 'ACTIVE',
+          emailVerifiedAt: new Date(),
+          // `pair`: this login is the older of the client's two primary logins.
+          ...(key === 'pair' ? { createdAt: new Date(Date.now() - 86_400_000) } : {}),
         },
       });
     }
+    await tx.clientAccount.create({
+      data: {
+        businessId,
+        userId: pairNewer.id,
+        clientId: ids.pairClient!,
+        email: pairNewer.email,
+        portalRole: 'PRIMARY',
+        status: 'ACTIVE',
+        emailVerifiedAt: new Date(),
+      },
+    });
+    ids.lead = (
+      await tx.lead.create({
+        data: {
+          businessId,
+          serviceId: service.id,
+          status: 'CONTACTED',
+          submittedAt: new Date(),
+          firstName: 'Lee',
+          lastName: 'Lead (fake)',
+          email: leadEmail,
+        },
+        select: { id: true },
+      })
+    ).id;
   });
   const env = loadEnv({
     ...process.env,
@@ -365,6 +438,7 @@ beforeAll(async () => {
     .overrideProvider(NOTIFY_SERVICE)
     .useValue({
       send: (message: NotifyMessage) => {
+        if (failMail) return Promise.reject(new Error('Throttling'));
         outbox.push(message);
         return Promise.resolve();
       },
@@ -420,9 +494,16 @@ describe("a client's request email carries a secure link (R2-19b/21)", () => {
 
   it('opening shows the form and submits nothing; saving, a file and submitting are the client’s', async () => {
     const id = ids.flowIntake!;
-    const { v, res } = await open(tokenOf(lastMail('flow'))!);
+    const token = tokenOf(lastMail('flow'))!;
+    const { v, res } = await open(token);
     const shown = LinkIntake.parse(ok(res));
-    expect(shown).toMatchObject({ id, recipient: 'CLIENT', status: 'SENT', canEdit: true });
+    expect(shown).toMatchObject({
+      id,
+      recipient: 'CLIENT',
+      status: 'SENT',
+      canEdit: true,
+      signInToSign: false,
+    });
     expect(shown.firstName).toBe('Cleo');
     expect((await linkOf(id)).status).toBe('SENT');
     expect(
@@ -457,22 +538,48 @@ describe("a client's request email carries a secure link (R2-19b/21)", () => {
       ),
     ).toBe(0);
 
+    // The answer says it was submitted, and shows no answers or files: the link has ended.
     const sent = LinkIntake.parse(ok(await v.post('/submit', { consent: true })));
-    expect(sent).toMatchObject({ status: 'SUBMITTED', canEdit: false });
+    expect(sent).toMatchObject({
+      status: 'SUBMITTED',
+      canEdit: false,
+      answers: {},
+      uploads: [],
+      savedSteps: [],
+      signature: null,
+    });
     const audit = await inFirmA((tx) =>
       tx.auditLog.findFirstOrThrow({ where: { entityId: id, action: 'intake.submitted' } }),
     );
     expect(audit.metadata).toMatchObject({ via: 'link' });
+    expect(await linkOf(id)).toMatchObject({
+      status: 'SUBMITTED',
+      accessTokenHash: null,
+      accessTokenExpiresAt: null,
+    });
+    // The firm's record shows it off, and the link opens nothing any more.
+    const record = AssignedFormRecord.parse(ok(await firmCall('get', `/intakes/${id}/record`)));
+    expect(record.secureLink).toEqual({ active: false, expiresAt: null });
     expectError(
       await v.put('/steps/goals', { answers: stepAnswers('goals') }),
-      409,
-      'INTAKE_LOCKED',
+      410,
+      'LINK_INVALID',
     );
+    expectError((await open(token)).res, 410, 'LINK_INVALID');
 
-    // Completed by the firm: the link opens nothing any more.
+    // Completed, then unlocked by the firm: the emailed link stays dead; the next email has a new one.
     ok(await firmCall('post', `/intakes/${id}/complete`, {}));
-    expectError(await v.get(), 410, 'LINK_INVALID');
-    expectError((await open(tokenOf(lastMail('flow'))!)).res, 410, 'LINK_INVALID');
+    ok(await firmCall('post', `/intakes/${id}/unlock`, {}));
+    expect(await linkOf(id)).toMatchObject({ status: 'IN_PROGRESS', accessTokenHash: null });
+    expectError((await open(token)).res, 410, 'LINK_INVALID');
+    ok(await firmCall('post', `/intakes/${id}/resend`));
+    const fresh = tokenOf(lastMail('flow'))!;
+    expect(fresh).not.toBe(token);
+    expect(LinkIntake.parse(ok((await open(fresh)).res))).toMatchObject({
+      id,
+      status: 'IN_PROGRESS',
+      canEdit: true,
+    });
   });
 
   it('a resend rotates the link (the older one is dead); Turn off ends it until the next email', async () => {
@@ -565,5 +672,208 @@ describe("a client's request email carries a secure link (R2-19b/21)", () => {
     expect((await linkOf(id)).accessTokenHash).toBeNull();
     const record = AssignedFormRecord.parse(ok(await firmCall('get', `/intakes/${id}/record`)));
     expect(record.secureLink).toEqual({ active: false, expiresAt: null });
+  });
+});
+
+describe('the link acts only as the login it was emailed to, and only while that holds (R2-19b/21)', () => {
+  it('a locked portal, no portal login, or a deactivated portal opens nothing', async () => {
+    // Locked: the link refuses while the lock stands.
+    await sendTo('locked');
+    const locked = tokenOf(lastMail('locked'))!;
+    ok((await open(locked)).res);
+    await inFirmA((tx) =>
+      tx.clientPortalLock.create({
+        data: {
+          businessId: firms.a.id,
+          clientId: ids.lockedClient!,
+          lockedByUserId: staff.ownerA.id,
+        },
+      }),
+    );
+    expectError((await open(locked)).res, 410, 'LINK_INVALID');
+
+    // No portal login: nothing is emailed, so no link is kept.
+    const none = await sendTo('nologin');
+    expect(outbox.filter((m) => m.to === logins.nologin.email)).toEqual([]);
+    expect((await linkOf(none)).accessTokenHash).toBeNull();
+
+    // Deactivate Portal: every link of the client's forms ends with its logins.
+    const id = await sendTo('deact');
+    const token = tokenOf(lastMail('deact'))!;
+    const { v, res } = await open(token);
+    ok(res);
+    ok(await firmCall('post', `/client-portal/clients/${ids.deactClient}/deactivate`, {}));
+    expect((await linkOf(id)).accessTokenHash).toBeNull();
+    expectError(await v.get(), 410, 'LINK_INVALID');
+    expectError((await open(token)).res, 410, 'LINK_INVALID');
+  });
+
+  it('Turn off mid-session refuses the file being uploaded and the submit', async () => {
+    const id = await sendTo('turnoff');
+    const { v, res } = await open(tokenOf(lastMail('turnoff'))!);
+    ok(res);
+    for (const step of FORM.steps) {
+      ok(await v.put(`/steps/${step.key}`, { answers: stepAnswers(step.key) }));
+    }
+    const bytes = pdf(`file ${randomUUID()}`);
+    const ticket = ok(await v.post('/uploads', file(bytes))) as {
+      url: string;
+      uploadToken: string;
+    };
+    storage.put(ticket, bytes);
+    ok(await firmCall('post', `/intakes/${id}/secure-link/turn-off`));
+    expectError(
+      await v.post('/uploads/confirm', { uploadToken: ticket.uploadToken }),
+      410,
+      'LINK_INVALID',
+    );
+    expectError(await v.post('/submit', { consent: true }), 410, 'LINK_INVALID');
+    expect(await linkOf(id)).toMatchObject({ status: 'IN_PROGRESS', accessTokenHash: null });
+    expect(await inFirmA((tx) => tx.document.count({ where: { intakeId: id } }))).toBe(0);
+  });
+
+  it('a change of the login’s sign-in email ends the link', async () => {
+    const id = await sendTo('mover');
+    const token = tokenOf(lastMail('mover'))!;
+    const { v, res } = await open(token);
+    ok(res);
+    const moved = `r3cl-moved-${run}@r3cl.test`;
+    const bearer = await tokenFor(logins.mover.email);
+    const profile = (path: string, body: object) =>
+      request(app.getHttpServer())
+        .post(`/api/v1/portal/${firms.a.slug}/me/profile${path}`)
+        .set('authorization', `Bearer ${bearer}`)
+        .set('x-forwarded-for', `${viewer()}, 10.0.0.5`)
+        .send(body);
+    ok(await profile('/email-change', { email: moved, currentPassword: LOCAL_PASSWORD }));
+    const code = (
+      outbox.find((m) => m.template === 'client.email-change-code' && m.to === moved)?.data as
+        { code: string } | undefined
+    )?.code;
+    expect(code).toMatch(/^\d{6}$/);
+    ok(await profile('/email-change/verify', { email: moved, code }));
+    expect((await linkOf(id)).accessTokenHash).toBeNull();
+    expectError(await v.get(), 410, 'LINK_INVALID');
+    expectError((await open(token)).res, 410, 'LINK_INVALID');
+  });
+
+  it('with two primary logins only the older one’s email carries the link', async () => {
+    const id = await sendTo('pair');
+    const older = lastMail('pair');
+    const newer = lastMail(pairNewer);
+    expect(older).toBeDefined();
+    expect(newer).toBeDefined();
+    expect((newer!.data as { secureLink?: string }).secureLink).toBeUndefined();
+    expect((newer!.data as { link: string }).link).toBe(
+      `${portalOrigin}/${firms.a.slug}/intake/${id}`,
+    );
+    const token = tokenOf(older)!;
+    expect(LinkIntake.parse(ok((await open(token)).res)).id).toBe(id);
+    // One link per send: the newer login's copy replaced nothing.
+    expect(await linkOf(id)).toMatchObject({
+      accessTokenHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(LinkIntake.parse(ok((await open(token)).res)).id).toBe(id);
+  });
+});
+
+describe('sending and reminders keep the link as the firm left it (R2-19b/21)', () => {
+  it('a failed send leaves the previous link working', async () => {
+    const id = await sendTo('failsend');
+    const token = tokenOf(lastMail('failsend'))!;
+    const before = (await linkOf(id)).accessTokenHash;
+    failMail = true;
+    try {
+      ok(await firmCall('post', `/intakes/${id}/resend`));
+    } finally {
+      failMail = false;
+    }
+    expect((await linkOf(id)).accessTokenHash).toBe(before);
+    expect(LinkIntake.parse(ok((await open(token)).res)).id).toBe(id);
+  });
+
+  it('a scheduled reminder renews a link that is on; after Turn off it goes with the portal button only', async () => {
+    const jobs = app.get(IntakeScheduleJobs);
+    const id = await sendTo('remind');
+    const first = tokenOf(lastMail('remind'))!;
+    const row = await linkOf(id);
+    expect(row.expiresAt).not.toBeNull();
+    const at = (ms: number) => ({ now: new Date(ms), businessIds: [firms.a.id] });
+    await jobs.run('intake-reminders', at(row.sentAt!.getTime() + 4320 * MIN + MIN));
+    const renewed = tokenOf(lastMail('remind', 'intake.reminder'));
+    expect(renewed).toBeDefined();
+    expect(renewed).not.toBe(first);
+    expectError((await open(first)).res, 410, 'LINK_INVALID');
+    expect(LinkIntake.parse(ok((await open(renewed!)).res)).id).toBe(id);
+
+    ok(await firmCall('post', `/intakes/${id}/secure-link/turn-off`));
+    const reminders = () =>
+      outbox.filter((m) => m.template === 'intake.reminder' && m.to === logins.remind.email);
+    expect(reminders()).toHaveLength(1);
+    await jobs.run('intake-reminders', at(row.expiresAt!.getTime() - 10080 * MIN + MIN));
+    expect(reminders()).toHaveLength(2);
+    const final = reminders().at(-1)!.data as { link: string; secureLink?: string };
+    expect(final.secureLink).toBeUndefined();
+    expect(final.link).toBe(`${portalOrigin}/${firms.a.slug}/intake/${id}`);
+    expect((await linkOf(id)).accessTokenHash).toBeNull();
+    expectError((await open(renewed!)).res, 410, 'LINK_INVALID');
+  });
+});
+
+describe('signing stays where it is recorded (R2-19b/21)', () => {
+  it('a lead’s submit without a signature is 400 VALIDATION_FAILED before anything is saved', async () => {
+    ok(
+      await firmCall('post', '/intakes/send', {
+        idempotencyKey: randomUUID(),
+        recipient: { kind: 'LEAD', id: ids.lead },
+        formId: ids.template,
+        channel: 'EMAIL',
+        subject: 'Your tax planning form',
+        message: 'Please fill this in.',
+      }),
+    );
+    const mail = outbox
+      .filter((m) => m.template === 'intake.lead-link' && m.to === leadEmail)
+      .at(-1);
+    const token = /#token=([A-Za-z0-9_-]{43})$/.exec((mail?.data as { link: string }).link)?.[1];
+    const { v, res } = await open(token!);
+    const shown = LinkIntake.parse(ok(res));
+    expect(shown).toMatchObject({ recipient: 'LEAD', signInToSign: false });
+    const refused = await v.post('/submit', { answers: { fullName: 'Lee Lead' }, consent: true });
+    expectError(refused, 400, 'VALIDATION_FAILED');
+    expect(JSON.stringify(refused.body)).toContain('signature');
+    expect(LinkIntake.parse(ok(await v.get()))).toMatchObject({ status: 'SENT', canEdit: true });
+  });
+
+  it('a client form that needs a signature is signed in the portal, never through the link', async () => {
+    await inFirmA((tx) =>
+      tx.intakeSettings.update({
+        where: { businessId: firms.a.id },
+        data: { requireSignature: true },
+      }),
+    );
+    try {
+      const id = await sendTo('sign');
+      const { v, res } = await open(tokenOf(lastMail('sign'))!);
+      expect(LinkIntake.parse(ok(res))).toMatchObject({ id, signInToSign: true, canEdit: true });
+      for (const step of FORM.steps) {
+        ok(await v.put(`/steps/${step.key}`, { answers: stepAnswers(step.key) }));
+      }
+      expectError(await v.post('/submit', { consent: true }), 409, 'SIGN_IN_TO_SIGN');
+      const signature = signatureFor(
+        { agreementId: randomUUID(), version: 1, bodySha256: 'a'.repeat(64) },
+        'Cleo Sign',
+      );
+      expectError(await v.post('/submit', { consent: true, signature }), 400, 'SIGN_IN_TO_SIGN');
+      expect(await linkOf(id)).toMatchObject({ status: 'IN_PROGRESS' });
+      expect(await inFirmA((tx) => tx.intakeSignature.count({ where: { intakeId: id } }))).toBe(0);
+    } finally {
+      await inFirmA((tx) =>
+        tx.intakeSettings.update({
+          where: { businessId: firms.a.id },
+          data: { requireSignature: false },
+        }),
+      );
+    }
   });
 });

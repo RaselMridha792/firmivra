@@ -47,9 +47,15 @@ export const LinkIntake = z
     id: z.uuid(),
     /**
      * R2-19b/21: whose form it is. CLIENT: a client's form (the page also offers the client
-     * portal, and a signature is asked for only where the form asks for one).
+     * portal; it opens only while the client can still act on it, and once submitted through the
+     * link the answer carries no answers or files).
      */
     recipient: z.enum(['LEAD', 'CLIENT']).default('LEAD'),
+    /**
+     * R2-19b/21: a client's form that needs a signature. The link never signs: the client fills it
+     * in here and signs and submits it in the client portal (a link submit is 409 SIGN_IN_TO_SIGN).
+     */
+    signInToSign: z.boolean().default(false),
     form: IntakeFormKey,
     title: z.string(),
     /** "Hi Pat": the lead's (or the client's) first name only. */
@@ -89,6 +95,7 @@ export type LinkIntake = z.infer<typeof LinkIntake>;
 export const INTAKE_LINK_ERRORS = {
   LINK_INVALID: 'This link is not valid or has expired. Ask your firm to send a new one.',
   INTAKE_LOCKED: 'This form was already sent, so it can no longer be changed.',
+  SIGN_IN_TO_SIGN: 'Sign in to your client portal to sign this form.',
 } as const;
 
 /**
@@ -110,7 +117,7 @@ export function createIntakeLinkClient(request: ApiRequest, firmSlug: string) {
         method: 'PUT',
         body: parseInput(SaveIntakeStepRequest, body),
       }),
-    /** A lead's link always signs; a client's form only when its agreements block asks. */
+    /** A lead's link always signs; a client's never does (`signInToSign`: sign in the portal). */
     submit: async (body: PortalSubmitIntakeRequest): Promise<LinkIntake> =>
       request(LinkIntake, `${base}/submit`, {
         method: 'POST',
