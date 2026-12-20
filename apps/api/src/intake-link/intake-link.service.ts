@@ -15,6 +15,7 @@ import {
   type IntakeAnswersInput,
   IntakeFormKey,
   type IntakeSignatureInput,
+  type IntakeUpload,
   LinkIntake,
   type SavedIntakeStep,
 } from '@firmivra/types';
@@ -43,6 +44,13 @@ import { readDefinition, showsProgressBar } from '../intake/intake-forms.js';
 import { maskStoredNumbers } from '../intake/intake-numbers.js';
 import type { IntakeSigner } from '../intake/intake-signing.js';
 import { intakeLocked, OPEN_STATUSES, requireOpen, saveIntakeStep } from '../intake/intake-step.js';
+import {
+  IntakesService,
+  type PortalClient,
+  toIntakeUpload,
+  uploadSelect,
+} from '../intake/intakes.service.js';
+import { LIVE_DOCUMENT } from '../storage/document-records.js';
 import { lockVersion, prepareSubmit, type SlotFile } from '../intake/intake-submit.js';
 import {
   sendClientConfirmation,
@@ -65,10 +73,13 @@ const changed = () =>
 const SUBMIT_ATTEMPTS = 3;
 const answersOf = (v: unknown) => (v ?? {}) as Record<string, unknown>;
 const iso = (d: Date) => d.toISOString();
+/** "Pat" from "Pat Doe": a client's link greets the login by first name ("there" without one). */
+const firstName = (name: string | null | undefined) => name?.trim().split(/\s+/)[0] || 'there';
 
 const linkSelect = {
   id: true,
   leadId: true,
+  engagementId: true,
   status: true,
   dueOn: true,
   correctionNote: true,
@@ -87,6 +98,16 @@ const linkSelect = {
     },
   },
   lead: { select: { firstName: true, email: true, taxYear: true } },
+  // R2-19b/21: a client's emailed request (no lead): its engagement and client.
+  engagement: {
+    select: {
+      id: true,
+      clientId: true,
+      taxYear: true,
+      status: true,
+      client: { select: { displayName: true } },
+    },
+  },
   submissions: {
     orderBy: { version: 'desc' },
     take: 2,
@@ -101,7 +122,15 @@ const linkSelect = {
     },
   },
 } satisfies Prisma.IntakeSelect;
-export type LinkRow = Prisma.IntakeGetPayload<{ select: typeof linkSelect }>;
+type LinkIntakeRow = Prisma.IntakeGetPayload<{ select: typeof linkSelect }>;
+/** The client's PRIMARY portal login a client link acts as (the email went to it). */
+export interface LinkLogin {
+  userId: string;
+  clientAccountId: string;
+  name: string | null;
+}
+/** The intake behind a live link, and for a client's link the login it acts as (null: a lead). */
+export type LinkRow = LinkIntakeRow & { login: LinkLogin | null };
 export type LinkFirm = { id: string; slug: string };
 type Firm = LinkFirm;
 
@@ -113,6 +142,26 @@ export const linkFiles = (tx: TxClient, businessId: string, intakeId: string) =>
     select: LEAD_FILE_FIELDS,
   });
 
+/** A client's files in the intake's upload slots (R2-19b/21), as the portal shows them. */
+export const clientFiles = (tx: TxClient, businessId: string, intakeId: string) =>
+  tx.document.findMany({
+    // CP-PT-03: never a file the firm trashed, archived or replaced.
+    where: { businessId, intakeId, ...LIVE_DOCUMENT },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: uploadSelect,
+  });
+
+/** The files in the link's form: a lead's link files, or the client's intake documents. */
+export async function linkUploads(
+  tx: TxClient,
+  businessId: string,
+  row: { id: string; leadId: string | null },
+): Promise<IntakeUpload[]> {
+  return row.leadId
+    ? (await linkFiles(tx, businessId, row.id)).map(intakeUpload)
+    : (await clientFiles(tx, businessId, row.id)).map(toIntakeUpload);
+}
+
 /**
  * A lead's secure intake link (Intake Forms Review Two, INTAKE-ACCESS-01; contract:
  * packages/types/src/intake/link.ts). The firm emails the lead `{PORTAL_BASE_URL}/{slug}/form
@@ -123,6 +172,11 @@ export const linkFiles = (tx: TxClient, businessId: string, intakeId: string) =>
  * expiry, or on a form that was archived or expired answers 410 LINK_INVALID, the same answer for
  * each. The lead fills, saves and signs the one form, and adds files to its upload fields
  * (LinkUploadsService, Leads item n: lead_uploads rows naming this intake).
+ * Intake Forms Review 3, R2-19b/21: a client's request emailed with its link (issueClientLink)
+ * opens the same way, for that one intake of that one client: never once completed, while the
+ * client is not archived, its portal not locked and it has an ACTIVE PRIMARY login (the email's
+ * recipient, whom the link acts as: the portal's own submit signs as it). Its files go into the
+ * client's documents in that intake; it never opens a portal session or any other record.
  * Audit rows hold ids and step keys only: never answers, names, emails or tokens.
  */
 @Injectable()
@@ -142,6 +196,7 @@ export class IntakeLinkService {
     private readonly agreementsService: AgreementsService,
     private readonly cookies: IntakeLinkCookies,
     private readonly automations: IntakeAutomations,
+    private readonly intakes: IntakesService,
   ) {
     this.secure = env.NODE_ENV === 'production';
   }
@@ -150,7 +205,11 @@ export class IntakeLinkService {
     return this.database.withScope({ kind: 'business', businessId }, fn);
   }
 
-  /** The lead's intake behind a live link: by the token's hash (and, from a cookie, its id). */
+  /**
+   * The intake behind a live link: by the token's hash (and, from a cookie, its id). A lead's
+   * form while the lead is not archived; a client's (R2-19b/21) never once completed, while the
+   * client is not archived, its portal not locked, with the login it acts as.
+   */
   private async find(
     tx: TxClient,
     businessId: string,
@@ -162,14 +221,40 @@ export class IntakeLinkService {
         ...(where.intakeId ? { id: where.intakeId } : {}),
         accessTokenHash: where.tokenHash,
         accessTokenExpiresAt: { gt: new Date() },
-        leadId: { not: null },
         status: { notIn: ['DRAFT', 'ARCHIVED', 'EXPIRED'] },
-        lead: { archivedAt: null },
+        OR: [
+          { leadId: { not: null }, lead: { archivedAt: null } },
+          {
+            leadId: null,
+            status: { not: 'COMPLETED' },
+            engagement: { client: { archivedAt: null } },
+          },
+        ],
       },
       select: linkSelect,
     });
-    if (!row?.lead || !row.accessTokenExpiresAt) throw linkInvalid();
-    return row;
+    if (!row?.accessTokenExpiresAt) throw linkInvalid();
+    if (row.leadId) {
+      if (!row.lead) throw linkInvalid();
+      return { ...row, login: null };
+    }
+    const clientId = row.engagement?.clientId;
+    if (!clientId) throw linkInvalid();
+    const locked = await tx.clientPortalLock.findFirst({
+      where: { businessId, clientId },
+      select: { id: true },
+    });
+    const login = locked
+      ? null
+      : await tx.clientAccount.findFirst({
+          where: { businessId, clientId, status: 'ACTIVE', portalRole: 'PRIMARY' },
+          select: { id: true, userId: true, user: { select: { name: true } } },
+        });
+    if (!login) throw linkInvalid();
+    return {
+      ...row,
+      login: { userId: login.userId, clientAccountId: login.id, name: login.user.name },
+    };
   }
 
   /** The live intake behind this browser's cookie, read in the caller's transaction. */
@@ -199,9 +284,11 @@ export class IntakeLinkService {
     const saved = new Set(current?.savedSteps ?? []);
     return LinkIntake.parse({
       id: row.id,
+      recipient: row.leadId ? 'LEAD' : 'CLIENT',
       form: IntakeFormKey.parse(row.form.service.kind),
       title: row.form.title,
-      firstName: row.lead!.firstName,
+      firstName:
+        row.lead?.firstName ?? firstName(row.login?.name ?? row.engagement?.client.displayName),
       status: row.status,
       version: current?.version ?? 1,
       correction:
@@ -211,9 +298,9 @@ export class IntakeLinkService {
       dueOn: row.dueOn?.toISOString().slice(0, 10) ?? null,
       expiresAt: iso(row.accessTokenExpiresAt!),
       definition,
-      taxYear: row.lead!.taxYear ?? new Date().getUTCFullYear(),
+      taxYear: row.lead?.taxYear ?? row.engagement?.taxYear ?? new Date().getUTCFullYear(),
       answers: await maskStoredNumbers(definition, answersOf(current?.answers)),
-      uploads: (await linkFiles(tx, businessId, row.id)).map(intakeUpload),
+      uploads: await linkUploads(tx, businessId, row),
       maxFileSizeMb: await intakeFileSizeMb(tx, businessId),
       savedSteps: definition.steps.map((s) => s.key).filter((k) => saved.has(k)),
       signature:
@@ -265,11 +352,17 @@ export class IntakeLinkService {
     return intake;
   }
 
-  /** GET .../intake-link/agreements: what the lead signs on the review step. */
+  /**
+   * GET .../intake-link/agreements: what the lead signs on the review step (with the firm's Terms
+   * and Privacy); for a client's link, the portal's own block (signed only when an agreement
+   * applies; the client accepted Terms and Privacy at sign-up).
+   */
   async agreements(slug: string, req: Request): Promise<IntakeAgreementBlock> {
     const { firm, claim } = await this.claim(slug, req);
     const row = await this.current(firm, claim);
-    return this.agreementsService.linkIntakeBlock(firm.id, row.id);
+    return row.login
+      ? this.agreementsService.myIntakeBlock(firm.id, row.login.clientAccountId, row.id)
+      : this.agreementsService.linkIntakeBlock(firm.id, row.id);
   }
 
   /**
@@ -342,6 +435,8 @@ export class IntakeLinkService {
       const definition = readDefinition(first.form, first.form.service.kind);
       await this.saveOn(firm, first, definition.steps.at(-1)!.key, body.answers);
     }
+    if (first.login)
+      return this.submitClient(firm, claim, first, first.login, body, signer, source);
     // Review Two row 21: the firm's consent checkbox, when it asks for one (answers stay saved).
     if (!body.consent && (await this.inFirm(firm.id, (tx) => intakeConsentRequired(tx, firm.id)))) {
       throw consentRequiredError();
@@ -356,6 +451,49 @@ export class IntakeLinkService {
         if (!again || attempt >= SUBMIT_ATTEMPTS) throw error;
       }
     }
+  }
+
+  /**
+   * R2-19b/21: a client's link submits as the portal does (IntakesService.submit, run as the
+   * client's PRIMARY login, whom the email reached: its signature, its files in hidden slots taken
+   * out, its return, notices and automations), with the link checked again inside that submit's
+   * locked transaction. The review step's answers were saved through the link first.
+   */
+  private async submitClient(
+    firm: Firm,
+    claim: LinkClaim,
+    row: LinkRow,
+    login: LinkLogin,
+    body: { signature?: z.output<typeof IntakeSignatureInput>; consent?: true },
+    signer: IntakeSigner,
+    source: { ip: string | null; userAgent: string | null },
+  ): Promise<LinkIntake> {
+    const who: PortalClient = { kind: 'client', clientId: row.engagement!.clientId, primary: true };
+    await this.intakes.submit(
+      firm.id,
+      who,
+      row.id,
+      { userId: login.userId, clientAccountId: login.clientAccountId },
+      {
+        ...(body.signature ? { signature: body.signature } : {}),
+        ...(body.consent ? { consent: body.consent } : {}),
+      },
+      signer,
+      source,
+      {
+        via: 'link',
+        recheck: async (tx) => {
+          await this.find(tx, firm.id, { tokenHash: claim.tokenHash, intakeId: claim.intakeId });
+        },
+      },
+    );
+    return this.inFirm(firm.id, async (tx) =>
+      this.view(
+        tx,
+        firm.id,
+        await this.find(tx, firm.id, { tokenHash: claim.tokenHash, intakeId: claim.intakeId }),
+      ),
+    );
   }
 
   private async submitOnce(

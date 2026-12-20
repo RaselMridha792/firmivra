@@ -25,6 +25,7 @@ import {
   type NotifyTemplate,
 } from '../notify/notify.types.js';
 import { lockClient } from '../workspaces/common.js';
+import { issueClientLink } from '../intake-link/client-link.js';
 import { eventOfType, type Payload, type Side, storedType } from './notification-text.js';
 
 /**
@@ -1291,6 +1292,25 @@ export class Notifier {
   }
 
   /**
+   * Intake Forms Review 3, R2-19b/21: a client's form sent by email carries a no-login secure link
+   * to that one form (issueClientLink: a new token for each email, only its hash kept, the older
+   * link replaced), beside the portal link. Nothing for a form that takes none (a portal form, or
+   * one no longer open). The token is in the email only: never in the outbox or a log.
+   */
+  private async secureLink(
+    businessId: string,
+    intakeId: string,
+  ): Promise<{ secureLink?: string; secureLinkExpiresAt?: Date }> {
+    const issued = await issueClientLink(
+      this.database,
+      businessId,
+      intakeId,
+      this.env.PORTAL_BASE_URL,
+    );
+    return issued ? { secureLink: issued.link, secureLinkExpiresAt: issued.expiresAt } : {};
+  }
+
+  /**
    * The email copy, to the client login's own address. Ids only in the log. Resolves null when
    * sent, or the error's name.
    */
@@ -1388,6 +1408,10 @@ export class Notifier {
                                 { kind: 'business', businessId },
                                 (tx) => intakeWords(tx, businessId, target.id),
                               )),
+                              // R2-19b/21: the client's no-login link, issued for this email.
+                              ...(recipient.side === 'client'
+                                ? await this.secureLink(businessId, target.id)
+                                : {}),
                             }
                           : template === 'invoice.sent' ||
                               template === 'payment.received' ||

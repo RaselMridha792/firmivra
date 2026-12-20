@@ -426,6 +426,18 @@ export class IntakesController {
     return this.records.remind(tenant, auth.userId, id);
   }
 
+  /** Intake Forms Review 3, R2-19b/21: the emailed secure link stops opening the form. */
+  @Post(':id/secure-link/turn-off')
+  @HttpCode(200)
+  @Access('INTAKE_FORMS', 'EDIT')
+  turnOffSecureLink(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<AssignedFormRecord> {
+    return this.records.turnOffLink(tenant, auth.userId, id);
+  }
+
   @Post(':id/archive')
   @HttpCode(200)
   archive(

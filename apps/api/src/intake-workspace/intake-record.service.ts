@@ -80,6 +80,8 @@ const EVENTS: Record<string, { kind: EventKind; label: string }> = {
   'intake.unlocked': { kind: 'REVISION_REQUESTED', label: 'Unlocked for changes' },
   'intake.completed': { kind: 'COMPLETED', label: 'Marked reviewed' },
   'intake.archived': { kind: 'ARCHIVED', label: 'Form archived' },
+  // Intake Forms Review 3, R2-19b/21.
+  'intake.link_turned_off': { kind: 'LINK_OFF', label: 'Secure link turned off' },
 };
 const COMMUNICATION: EventKind[] = ['SENT', 'RESENT', 'REMINDER'];
 
@@ -125,6 +127,26 @@ export function officeNoticeLabel(metadata: unknown): string {
   ].filter(Boolean);
   if (notSent.length) return `Office email sent to ${sent}, ${notSent.join(', ')}`;
   return sent === 1 ? 'Office notified by email' : `Office notified by email (${sent})`;
+}
+
+/**
+ * R2-19b/21: the form's emailed secure link as the record shows it: on while it still opens the
+ * form (the form open and not expired, the link not expired).
+ */
+function secureLinkOf(row: {
+  status: IntakeStatus;
+  expiresAt: Date | null;
+  accessTokenHash: string | null;
+  accessTokenExpiresAt: Date | null;
+}): AssignedFormRecord['secureLink'] {
+  const expiresAt = row.accessTokenHash ? row.accessTokenExpiresAt : null;
+  const now = Date.now();
+  const active =
+    expiresAt !== null &&
+    expiresAt.getTime() > now &&
+    FILLABLE.includes(row.status) &&
+    (row.expiresAt === null || row.expiresAt.getTime() > now);
+  return { active, expiresAt: expiresAt?.toISOString() ?? null };
 }
 
 /** A Resend or Remind in History, with its true result (19b). Older rows: delivered only. */
@@ -386,6 +408,7 @@ export class IntakeRecordService {
       communications: history.filter((e) => COMMUNICATION.includes(e.kind)),
       revisionNote: row.correctionNote,
       formVersionId: row.formId,
+      secureLink: secureLinkOf(row),
     };
     return record;
   }
@@ -466,8 +489,13 @@ export class IntakeRecordService {
       const chosen = chosenExpiry(body, timeZone);
       if (chosen !== undefined) {
         data.expiresAt = chosen;
-        // A lead's link follows the form's expiration (intakes_access_token: never past it).
-        if (chosen && row.accessTokenHash) data.accessTokenExpiresAt = chosen;
+        // A lead's link follows the form's expiration (intakes_access_token: never past it); a
+        // client's (R2-19b/21) keeps its own lifetime, never past the form's new expiration.
+        if (chosen && row.accessTokenHash) {
+          const own = row.accessTokenExpiresAt;
+          data.accessTokenExpiresAt =
+            row.leadId || !own || own.getTime() > chosen.getTime() ? chosen : own;
+        }
       }
       checkDue(dueOn, chosen === undefined ? row.expiresAt : chosen, timeZone);
       if (body.dueOn !== undefined) data.dueOn = body.dueOn ? toDay(body.dueOn) : null;
@@ -564,15 +592,49 @@ export class IntakeRecordService {
     return this.nudge(tenant, userId, id, 'intake.reminded');
   }
 
-  /** POST /business/intakes/{id}/archive: hidden from the table; the record stays. */
+  /**
+   * POST /business/intakes/{id}/archive: hidden from the table; the record stays. A client's
+   * secure link (R2-19b/21) ends with it: a restore never opens an older email's link again.
+   */
   async archive(tenant: TenantContext, userId: string, id: string): Promise<AssignedFormRecord> {
     const changed = await this.inFirm(tenant, async (tx) => {
       const row = await this.find(tx, tenant, userId, id, true);
       if (row.status === 'ARCHIVED') return false;
-      await tx.intake.update({ where: { id: row.id }, data: { status: 'ARCHIVED' } });
+      await tx.intake.update({
+        where: { id: row.id },
+        data: {
+          status: 'ARCHIVED',
+          ...(row.leadId ? {} : { accessTokenHash: null, accessTokenExpiresAt: null }),
+        },
+      });
       return true;
     });
     if (changed) await this.audit.log('intake.archived', { type: 'intake', id });
+    return this.load(tenant, userId, id);
+  }
+
+  /**
+   * POST /business/intakes/{id}/secure-link/turn-off (Intake Forms Review 3, R2-19b/21): the
+   * emailed no-login link of this form stops opening it at once (only its hash was kept, and it is
+   * cleared; a browser that opened it is refused on its next step). The portal still opens a
+   * client's form, and the next email (a resend or a reminder) carries a new link. Edit on Intake
+   * Forms; a form without a link answers as it is. Kept in History.
+   */
+  async turnOffLink(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<AssignedFormRecord> {
+    const changed = await this.inFirm(tenant, async (tx) => {
+      const row = await this.find(tx, tenant, userId, id, true);
+      if (!row.accessTokenHash) return false;
+      await tx.intake.update({
+        where: { id: row.id },
+        data: { accessTokenHash: null, accessTokenExpiresAt: null },
+      });
+      return true;
+    });
+    if (changed) await this.audit.log('intake.link_turned_off', { type: 'intake', id });
     return this.load(tenant, userId, id);
   }
 

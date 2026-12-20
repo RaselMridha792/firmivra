@@ -16,7 +16,7 @@ import {
   refuseFullNumbers,
   SavedIntakeStep,
   SaveIntakeStepRequest,
-  SubmitIntakeRequest,
+  PortalSubmitIntakeRequest,
 } from './schemas.js';
 
 // A lead's secure intake link (Intake Forms Review Two, INTAKE-ACCESS-01; Leads R2 3). The firm
@@ -25,6 +25,9 @@ import {
 // submits the one form the link was sent for, with files in its upload fields (Leads item n). No
 // portal sign-in. The link opens again until the form expires; a resend or a reminder sends a new
 // link, which replaces it.
+// Intake Forms Review 3, R2-19b/21: a client's form sent by email carries the same link (the
+// email's "Fill Out This Form"), next to "Complete in My Client Portal". It opens only that form
+// of that client: no portal session, its files go to that client's documents in the form's slots.
 
 /** The link page's path on the portal: `/{firmSlug}/form#token=...`. */
 export const INTAKE_LINK_PATH = 'form';
@@ -38,13 +41,18 @@ const DateTime = z.iso.datetime({ offset: true });
 export const OpenIntakeLinkRequest = z.strictObject({ token: ResumeToken });
 export type OpenIntakeLinkRequest = z.input<typeof OpenIntakeLinkRequest>;
 
-/** The form the link opens, as the lead sees it (numbers as `{ last4 }`, never full). */
+/** The form the link opens, as the lead (or client) sees it (numbers as `{ last4 }`, never full). */
 export const LinkIntake = z
   .object({
     id: z.uuid(),
+    /**
+     * R2-19b/21: whose form it is. CLIENT: a client's form (the page also offers the client
+     * portal, and a signature is asked for only where the form asks for one).
+     */
+    recipient: z.enum(['LEAD', 'CLIENT']).default('LEAD'),
     form: IntakeFormKey,
     title: z.string(),
-    /** "Hi Pat": the lead's first name only. */
+    /** "Hi Pat": the lead's (or the client's) first name only. */
     firstName: z.string(),
     status: IntakeStatus,
     /** The answers' version (a correction starts the next one). */
@@ -57,7 +65,10 @@ export const LinkIntake = z
     definition: IntakeFormDefinition,
     taxYear: z.number().int(),
     answers: IntakeAnswers,
-    /** The lead's files in the form's upload fields, through this link (lead_uploads). */
+    /**
+     * The files in the form's upload fields: a lead's through this link (lead_uploads), a
+     * client's in the form's slots (documents, from the link or the portal).
+     */
     uploads: z.array(IntakeUpload),
     maxFileSizeMb: IntakeFileSizeMb,
     savedSteps: z.array(z.string()).max(10),
@@ -81,7 +92,7 @@ export const INTAKE_LINK_ERRORS = {
 } as const;
 
 /**
- * `api.intakeLink(firmSlug)`: the secure link's form for a lead (no sign-in). `open(token)` with
+ * `api.intakeLink(firmSlug)`: the secure link's form for a lead or a client (no sign-in). `open(token)` with
  * the link's #token; the rest use the cookie it sets. A link that is unknown, replaced or expired
  * (or a cookie from one) answers 410 LINK_INVALID; a sent form 409 INTAKE_LOCKED for changes.
  */
@@ -99,10 +110,11 @@ export function createIntakeLinkClient(request: ApiRequest, firmSlug: string) {
         method: 'PUT',
         body: parseInput(SaveIntakeStepRequest, body),
       }),
-    submit: async (body: SubmitIntakeRequest): Promise<LinkIntake> =>
+    /** A lead's link always signs; a client's form only when its agreements block asks. */
+    submit: async (body: PortalSubmitIntakeRequest): Promise<LinkIntake> =>
       request(LinkIntake, `${base}/submit`, {
         method: 'POST',
-        body: parseInput(SubmitIntakeRequest, body),
+        body: parseInput(PortalSubmitIntakeRequest, body),
       }),
     /** The firm's agreements for this form's service, with its Terms and Privacy to accept. */
     agreements: async (): Promise<IntakeAgreementBlock> =>

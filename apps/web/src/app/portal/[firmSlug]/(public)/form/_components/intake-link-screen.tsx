@@ -4,6 +4,7 @@ import { INTAKE_LINK_ERRORS, type LinkIntake, resumeTokenFromHash } from '@firmi
 import { Card, PageContainer } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle, LockKeyhole } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -26,6 +27,9 @@ const day = (iso: string) =>
  * the form from the cookie. The lead fills it step by step with the portal's own form (each step
  * saves as it is left), adds files to its upload fields, signs and submits; once sent it reads
  * back without editing. An unknown, replaced or expired link says to ask the firm for a new one.
+ * Intake Forms Review 3, R2-19b/21: a client's emailed form opens the same way (opening sends
+ * nothing; saving and submitting are the client's own actions), signed only where the form asks
+ * for a signature, with "Complete in My Client Portal" for a client who would rather sign in.
  */
 export function IntakeLinkScreen({ firmSlug }: { firmSlug: string }) {
   const client = useMemo(() => api.intakeLink(firmSlug), [firmSlug]);
@@ -101,16 +105,20 @@ function LinkForm({ firmSlug }: { firmSlug: string }) {
   const { business } = usePortal();
   const intake = useApiQuery(linkKey(firmSlug), () => client.get());
   const expiresAt = intake.data?.expiresAt;
+  const isClient = intake.data?.recipient === 'CLIENT';
   const source = useMemo<IntakeSource>(
     () => ({
       key: linkKey(firmSlug),
       get: () => client.get(),
       saveStep: (step, body) => client.saveStep(step, body),
-      // A lead's link always signs (its block never says signatureRequired: false).
+      // A lead's link always signs (its block never says signatureRequired: false); a client's
+      // form is signed only when its block asks (the API refuses a missing one).
       submit: ({ signature, ...rest }) =>
         signature
           ? client.submit({ ...rest, signature })
-          : Promise.reject(new Error('Sign the agreement to submit this form.')),
+          : isClient
+            ? client.submit(rest)
+            : Promise.reject(new Error('Sign the agreement to submit this form.')),
       agreementsKey: [...linkKey(firmSlug), 'agreements'],
       agreements: () => client.agreements(),
       // Leads item n: files in the form's upload fields, through this link's cookie.
@@ -121,7 +129,7 @@ function LinkForm({ firmSlug }: { firmSlug: string }) {
         ? `Your answers are saved. Open the link in your email again before ${day(expiresAt)} to finish and submit.`
         : 'Your answers are saved. Open the link in your email again to finish and submit.',
     }),
-    [client, firmSlug, expiresAt],
+    [client, firmSlug, expiresAt, isClient],
   );
 
   if (intake.isPending) return <Opening />;
@@ -134,6 +142,19 @@ function LinkForm({ firmSlug }: { firmSlug: string }) {
         <span>
           Hi {found.firstName}, {business.name} sent you this form through a secure link. It works
           until {day(found.expiresAt)}.
+          {found.recipient === 'CLIENT' ? (
+            <>
+              {' '}
+              <Link
+                href={`/${firmSlug}/intake/${found.id}`}
+                className="font-medium underline"
+                data-testid="intake-link-portal"
+              >
+                Complete in My Client Portal
+              </Link>{' '}
+              instead (sign-in needed).
+            </>
+          ) : null}
         </span>
       </p>
       <IntakeForm slug={firmSlug} intake={found} source={source} />

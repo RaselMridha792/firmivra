@@ -14,6 +14,7 @@ import {
   Lightning,
   UserSwitch,
   CalendarPlus,
+  LinkBreak,
   type Icon,
 } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
@@ -74,6 +75,8 @@ export const EVENT: Record<AssignedFormEvent['kind'], { icon: Icon; tone: TileTo
   ASSIGNED: { icon: UserSwitch, tone: 'blue' },
   EXTENDED: { icon: CalendarPlus, tone: 'amber' },
   ARCHIVED: { icon: Archive, tone: 'grey' },
+  // Intake Forms Review 3, R2-19b/21.
+  LINK_OFF: { icon: LinkBreak, tone: 'grey' },
 } as Record<AssignedFormEvent['kind'], { icon: Icon; tone: TileTone }>;
 export const eventMeta = (kind: AssignedFormEvent['kind']) =>
   EVENT[kind] ?? { icon: Lightning, tone: 'grey' as TileTone };
