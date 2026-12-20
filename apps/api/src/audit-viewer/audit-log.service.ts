@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import type { AuditLogPage } from '@firmivra/types';
+import { AUDIT_LOG_EXPORT_LIMIT, type AuditLogPage } from '@firmivra/types';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { csvRow } from '../bookkeeping/bookkeeping.shared.js';
@@ -25,7 +25,7 @@ import {
 } from './audit-log.logic.js';
 
 /** The most rows one export holds; a wider export narrows its filters. */
-export const EXPORT_LIMIT = 10_000;
+export const EXPORT_LIMIT = AUDIT_LOG_EXPORT_LIMIT;
 
 /** HKDF label for the key that signs paging cursors (the readers are staff logins). */
 const CURSOR_KEY_LABEL = 'fv-audit-cursor-v1';

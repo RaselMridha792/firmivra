@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AUDIT_LOG_EXPORT_LIMIT } from '@firmivra/types';
 import { detailLines, exportCountText, outcomeOf, outcomeValue, plainValue } from './audit-details';
 
 // Audit Log Review 2, R03c: changes read "old → new", and null, "", false and 0 stay distinct.
@@ -89,11 +90,13 @@ describe('audit entry outcome', () => {
 
 describe('audit export count', () => {
   it('reports the full match count when the CSV reaches its cap', () => {
-    expect(exportCountText(10_000, 12_345)).toBe('Downloaded 10,000 of 12,345 entries.');
+    expect(exportCountText(AUDIT_LOG_EXPORT_LIMIT, 12_345)).toBe(
+      'Downloaded 10,000 of 12,345 entries.',
+    );
   });
 
   it('uses the downloaded count when the export is not capped or total is unavailable', () => {
     expect(exportCountText(42, 100)).toBe('Downloaded 42 entries.');
-    expect(exportCountText(10_000)).toBe('Downloaded 10,000 entries.');
+    expect(exportCountText(AUDIT_LOG_EXPORT_LIMIT)).toBe('Downloaded 10,000 entries.');
   });
 });

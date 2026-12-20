@@ -617,11 +617,48 @@ describe('the first support view: GET /admin/firms/{businessId}/audit-log', () =
 
   it("an approved grant reads the firm's log, read-only, logged in both logs as the view", async () => {
     await answer(asked.super1A2.id, 'approve');
+
+    const db = owner();
+    const linkableClientId = await runInScope(
+      db,
+      { kind: 'business', businessId: firms.a.id },
+      async (tx) => {
+        const client = await tx.client.create({
+          data: { businessId: firms.a.id, displayName: `Fake linked client ${run}` },
+          select: { id: true },
+        });
+        await tx.auditLog.create({
+          data: {
+            businessId: firms.a.id,
+            actorUserId: people.ownerA.id,
+            action: 'client.updated',
+            entityType: 'client',
+            entityId: client.id,
+          },
+        });
+        return client.id;
+      },
+    );
+    await db.$disconnect();
+
+    const firmLog = await request(app.getHttpServer())
+      .get(`/api/v1/business/audit-log?entityId=${linkableClientId}`)
+      .set('x-business-id', firms.a.id)
+      .set('authorization', `Bearer ${await tokenFor(people.ownerA.email)}`);
+    expect(firmLog.status, JSON.stringify(firmLog.body)).toBe(200);
+    const firmPage = AuditLogPage.parse(firmLog.body);
+    expect(firmPage.items.find((item) => item.entity.id === linkableClientId)?.entity.linked).toBe(
+      true,
+    );
+
     const res = await read(firms.a.id, people.super1, '?limit=100');
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const page = AuditLogPage.parse(res.body);
     // A support read is read-only and never returns firm record links.
     expect(page.items.every((item) => !item.entity.linked)).toBe(true);
+    expect(page.items.find((item) => item.entity.id === linkableClientId)?.entity.linked).toBe(
+      false,
+    );
     // The firm's own rows: the approval this test just made, by the firm's Owner.
     expect(page.items.some((i) => i.action === 'support.approved')).toBe(true);
     // Another Super Admin's grant is theirs alone; another firm needs its own grant.
