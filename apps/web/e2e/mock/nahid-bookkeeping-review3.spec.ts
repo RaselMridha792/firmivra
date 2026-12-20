@@ -92,14 +92,17 @@ test('N05: Recurring series shows clickable Bookkeeping engagement in Related To
   // Tasks Review 3 R03 (Tumit): Related To names the engagement by its service and opens that
   // service (its record, or the client's Services tab at it), not always Bookkeeping.
   const relatedTo = page.getByTestId('series-settings').getByTestId('series-related-link');
+  // Review 3 follow-up (Dec 17): the one href (the client's Services tab at the engagement)
+  // and the service's own label, no either-or.
   await expect(relatedTo).toBeVisible();
+  await expect(relatedTo).toContainText('Bookkeeping');
   await expect(relatedTo).toHaveAttribute(
     'href',
-    /^\/clients\/[0-9a-f-]{36}\/services\?engagement=0199b6a2-0000-7000-8000-000000000002&from=|^\/bookkeeping\/clients\//,
+    /^\/clients\/[0-9a-f-]{36}\/services\?engagement=0199b6a2-0000-7000-8000-000000000002&from=/,
   );
   await relatedTo.click();
   await expect(page).toHaveURL(
-    /\/clients\/[0-9a-f-]{36}\/services\?engagement=|\/bookkeeping\/clients\//,
+    /\/clients\/[0-9a-f-]{36}\/services\?engagement=0199b6a2-0000-7000-8000-000000000002/,
   );
 });
 
