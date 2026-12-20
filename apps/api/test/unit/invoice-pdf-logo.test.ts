@@ -3,11 +3,37 @@
 import type { Logger } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { pdfLogo, readPdfLogo } from '../../src/payments/invoices/invoice-logo.js';
+import { pdfIssuerAddressLines } from '../../src/payments/invoices/invoice-pdf.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]);
 const WEBP = Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'latin1');
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+
+describe('pdfIssuerAddressLines', () => {
+  const identity = {
+    legalName: 'Example Firm LLC',
+    addressLine1: null,
+    addressLine2: null,
+    city: null,
+    state: null,
+    postalCode: null,
+    country: 'US',
+    logoUrl: null,
+  };
+
+  it('does not show a country by itself when an entity has no address', () => {
+    expect(pdfIssuerAddressLines(identity)).toEqual([]);
+    expect(pdfIssuerAddressLines(null)).toEqual([]);
+  });
+
+  it('shows the country after a real address', () => {
+    expect(pdfIssuerAddressLines({ ...identity, addressLine1: '42 Market Street' })).toEqual([
+      '42 Market Street',
+      'US',
+    ]);
+  });
+});
 
 describe('pdfLogo', () => {
   it('takes a PNG or a JPEG by its bytes', () => {

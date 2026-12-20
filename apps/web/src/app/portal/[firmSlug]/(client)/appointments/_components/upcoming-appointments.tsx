@@ -333,22 +333,10 @@ function Upcoming({
     onStale(error);
   };
 
-  const appointmentDay = dayOf(new Date(item.startsAt), clientTimezone);
-  const todayDay = today(clientTimezone);
-  const isSameDay = appointmentDay === todayDay;
-
-  // Support/check firm toggle for same-day rescheduling
-  const typeRecord = item.type as Record<string, unknown> | null;
-  const itemRecord = item as unknown as Record<string, unknown>;
-  const sameDayToggle =
-    typeRecord?.['allowSameDayReschedule'] ??
-    typeRecord?.['sameDayReschedule'] ??
-    itemRecord['allowSameDayReschedule'];
-  const isSameDayDisallowed = isSameDay && sameDayToggle === false;
+  // R13: a firm that blocks same-day reschedules still lets the client move it to another day,
+  // so Reschedule stays; the picker says why its own day has no times (FreeTimes).
   const cutoffPassed = !item.changeableUntil;
-  const canReschedule = Boolean(
-    item.type && !item.attending && !cutoffPassed && !isSameDayDisallowed,
-  );
+  const canReschedule = Boolean(item.type && !item.attending && !cutoffPassed);
 
   return (
     <li data-testid="my-appointment" ref={rowRef} className="flex flex-col gap-3 py-4">
@@ -363,7 +351,6 @@ function Upcoming({
             <RowMenu
               item={item}
               canReschedule={canReschedule}
-              isSameDayDisallowed={isSameDayDisallowed}
               clientTimezone={clientTimezone}
               firmTimezone={firmTimezone}
               onChoose={open}
@@ -403,9 +390,7 @@ function Upcoming({
           {/* Appointments A1: another client's group appointment, read only. */}
           {item.attending
             ? 'You are attending as a guest. To change this appointment, please contact us.'
-            : isSameDayDisallowed
-              ? 'To reschedule a same-day appointment, please contact the firm.'
-              : 'To reschedule this appointment, please contact us.'}
+            : 'To reschedule this appointment, please contact us.'}
         </p>
       ) : null}
       {action === 'reschedule' && item.type ? (
@@ -442,14 +427,12 @@ function Upcoming({
 function RowMenu({
   item,
   canReschedule,
-  isSameDayDisallowed,
   clientTimezone,
   firmTimezone,
   onChoose,
 }: {
   item: MyAppointment;
   canReschedule: boolean;
-  isSameDayDisallowed: boolean;
   clientTimezone?: string;
   firmTimezone?: string;
   onChoose: (action: Action) => void;
@@ -546,9 +529,7 @@ function RowMenu({
           <p id={`${id}-note`} className="px-3 py-2 text-xs text-muted">
             {canReschedule && item.changeableUntil
               ? `You can change this online until ${when(item.changeableUntil, clientTimezone, firmTimezone)}.`
-              : isSameDayDisallowed
-                ? 'To reschedule a same-day appointment, please contact the firm.'
-                : 'To reschedule, please contact us.'}
+              : 'To reschedule, please contact us.'}
           </p>
         </div>
       ) : null}

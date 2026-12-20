@@ -1000,6 +1000,7 @@ model Business {
   invites              Invite[]
   clients              Client[]
   services             Service[]
+  entities             BusinessEntity[]
   documentCategories   DocumentCategory[]
   notifications        Notification[]
   notificationPrefs    NotificationPreference[]
@@ -3434,6 +3435,34 @@ model ClientTaxStatusHistory {
   @@map("client_tax_status_history")
 }
 
+/// A legal invoice identity owned by one firm. Archived, never deleted, so old invoices keep theirs.
+model BusinessEntity {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  businessId   String    @map("business_id") @db.Uuid
+  legalName    String    @map("legal_name")
+  isDefault    Boolean   @default(false) @map("is_default")
+  archivedAt   DateTime? @map("archived_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  addressLine1 String?   @map("address_line1")
+  addressLine2 String?   @map("address_line2")
+  city         String?
+  state        String?
+  postalCode   String?   @map("postal_code")
+  country      String    @default("US")
+  /// S3 keys under `tenant/<business_id>/entity/<entity_id>/`.
+  logoKey      String?   @map("logo_key")
+  logoLightKey String?   @map("logo_light_key")
+
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  services Service[]
+  invoices Invoice[]
+
+  @@unique([businessId, id])
+  @@index([businessId, archivedAt])
+  @@map("business_entities")
+}
+
 /// A service the firm offers (its catalog). Archived, not deleted, once engagements use it.
 model Service {
   id              String          @id @default(uuid(7)) @db.Uuid
@@ -3458,6 +3487,7 @@ model Service {
   // R36 (Services and Pricing, r36_service_catalog): the catalog screens' fields. `description` is
   // the short description; a service made before R36 is ACTIVE with a custom quote.
   categoryId             String?             @map("category_id") @db.Uuid
+  entityId               String?             @map("entity_id") @db.Uuid
   status                 ServiceStatus       @default(ACTIVE)
   pricingType            ServicePricingType  @default(CUSTOM_QUOTE) @map("pricing_type")
   basePriceCents         Int?                @map("base_price_cents")
@@ -3478,6 +3508,7 @@ model Service {
   updatedByUserId        String?             @map("updated_by_user_id") @db.Uuid
 
   business         Business               @relation(fields: [businessId], references: [id])
+  businessEntity   BusinessEntity?        @relation(fields: [businessId, entityId], references: [businessId, id], onDelete: Restrict)
   engagements      Engagement[]           @relation("EngagementService")
   /// Engagements on this catalog service as their plan (SH9).
   planEngagements  Engagement[]           @relation("EngagementCatalogService")
@@ -3517,6 +3548,7 @@ model Service {
   @@unique([businessId, id])
   @@index([businessId, status])
   @@index([businessId, categoryId])
+  @@index([businessId, entityId])
   @@map("services")
 }
 
@@ -3853,6 +3885,9 @@ model Document {
   /// document for good and never becomes a date.
   retentionUntil   DateTime?         @map("retention_until") @db.Date
   legalHold        Boolean           @default(false) @map("legal_hold")
+  /// Null on a client file answering an intake (not a carried-over lead file): a file through that
+  /// intake's secure link (R2-19b/21), taken only while the client's intake is open and its link
+  /// live (SQL documents_intake_rules).
   uploadedByUserId String?           @map("uploaded_by_user_id") @db.Uuid
   /// Firm Sign's filed copy (the final PDF or the certificate) of this completed request: the one
   /// kind of document that starts CLEAN (the scan exception), set on insert only.
@@ -4051,7 +4086,8 @@ model Intake {
   /// Set by the database (its clock) whenever correctionNote is set or changed; cleared with it.
   correctionRequestedAt DateTime? @map("correction_requested_at") @db.Timestamptz(3)
 
-  // R37 (Intake Forms module): send setup, dates, assignee, secure link for leads.
+  // R37 (Intake Forms module): send setup, dates, assignee, secure link (a lead's; a client's
+  // since R2-19b/21).
   /// First send, set by the database when the intake leaves DRAFT; a resend never changes it.
   sentAt               DateTime?       @map("sent_at") @db.Timestamptz(3)
   /// After sentAt, and not before dueOn. The API extends it; a sweep sets EXPIRED from it.
@@ -4069,7 +4105,9 @@ model Intake {
   /// Set by the database while the status is COMPLETED, cleared when it leaves COMPLETED.
   completedAt          DateTime?       @map("completed_at") @db.Timestamptz(3)
   completedByUserId    String?         @map("completed_by_user_id") @db.Uuid
-  /// Lead recipients only: SHA-256 of the secure link's token, with its expiry (both or neither).
+  /// The secure link of a form sent by email: SHA-256 of its token, with its expiry (both or
+  /// neither, never past expiresAt). A lead's form, or (Intake Forms Review 3, R2-19b/21) a client's
+  /// form not delivered in the portal; each email of it gets a new token, which replaces the older.
   accessTokenHash      String?         @unique @map("access_token_hash")
   accessTokenExpiresAt DateTime?       @map("access_token_expires_at") @db.Timestamptz(3)
   /// "Auto-generate submission ID": a per-firm number the database gives when the firm's
@@ -4790,6 +4828,7 @@ model Invoice {
   businessId      String        @map("business_id") @db.Uuid
   clientId        String        @map("client_id") @db.Uuid
   engagementId    String?       @map("engagement_id") @db.Uuid
+  entityId        String?       @map("entity_id") @db.Uuid
   /// Unique per firm, e.g. "INV-1001".
   number          String
   status          InvoiceStatus @default(DRAFT)
@@ -4820,6 +4859,8 @@ model Invoice {
   /// PERCENT: `discount_percent` is what the firm typed and the API sets `discount_cents` from it.
   discountType            InvoiceDiscountType    @default(FIXED) @map("discount_type")
   discountPercent         Decimal?               @map("discount_percent") @db.Decimal(5, 2)
+  /// Client-visible explanation for the discount; blank values are stored as null.
+  discountReason          String?                @map("discount_reason")
   /// Tax, kept by the database: the rate is copied from `tax_rate_id` while the invoice is a draft
   /// or scheduled, and tax is that rate on the taxable lines (after the discount's share).
   taxRateId               String?                @map("tax_rate_id") @db.Uuid
@@ -4843,6 +4884,7 @@ model Invoice {
   recurringPeriodOn       DateTime?              @map("recurring_period_on") @db.Date
 
   client               Client                @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+  businessEntity       BusinessEntity?       @relation(fields: [businessId, entityId], references: [businessId, id], onDelete: Restrict)
   engagement           Engagement?           @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
   createdBy            Membership?           @relation(fields: [businessId, createdByUserId], references: [businessId, userId], onDelete: Restrict)
   assignedTo           Membership?           @relation("InvoiceAssignedTo", fields: [businessId, assignedUserId], references: [businessId, userId], onDelete: Restrict)
@@ -4863,6 +4905,7 @@ model Invoice {
   @@index([businessId, status, dueOn])
   @@index([businessId, assignedUserId])
   @@index([businessId, recurringInvoiceId])
+  @@index([businessId, entityId])
   @@map("invoices")
 }
 
@@ -6530,6 +6573,8 @@ model RecurringInvoice {
   discountType    InvoiceDiscountType    @default(FIXED) @map("discount_type")
   discountPercent Decimal?               @map("discount_percent") @db.Decimal(5, 2)
   discountCents   Int                    @default(0) @map("discount_cents")
+  /// Copied to every invoice this schedule creates; blank values are stored as null.
+  discountReason  String?                @map("discount_reason")
   notesToClient   String?                @map("notes_to_client")
   assignedUserId  String?                @map("assigned_user_id") @db.Uuid
   createdByUserId String?                @map("created_by_user_id") @db.Uuid
@@ -6861,6 +6906,8 @@ model Promotion {
   /// Upper-case letters, digits, hyphens and underscores; unique in the firm.
   promoCode       String?              @map("promo_code")
   allowStacking   Boolean              @default(false) @map("allow_stacking")
+  /// Null means unlimited; completed real redemptions count toward this limit.
+  usageLimit      Int?                 @map("usage_limit")
   status          PromotionStatus      @default(DRAFT)
   createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -13115,6 +13162,10 @@ model AppointmentSettings {
   waitlistEnabled         Boolean                 @default(false) @map("waitlist_enabled")
   /// What a client's request for an offered earlier time does: one mode at a time.
   waitlistMode            AppointmentWaitlistMode @default(STAFF_APPROVAL) @map("waitlist_mode")
+  /// Appointments Review 4 R13 (approved by Rasel for dev, Dec 20): when on, a client cannot move
+  /// an appointment to another time on the same day (another day is fine; cancelling is never
+  /// blocked). Staff can still move it. Off by default.
+  blockSameDayReschedule  Boolean                 @default(false) @map("block_same_day_reschedule")
 
   business Business @relation(fields: [businessId], references: [id])
 

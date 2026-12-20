@@ -215,6 +215,7 @@ function seed(empty: boolean): Store {
     ? []
     : rows.map(([name, short, cat, type, price, icon, status], i) => ({
         id: uuid('0a00', i + 1),
+        entityId: null,
         name,
         shortDescription: short,
         icon,
@@ -356,6 +357,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 14,
+        usageLimit: 100,
         updatedAt: ago(10),
       },
       {
@@ -374,6 +376,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 31,
+        usageLimit: null,
         updatedAt: ago(40),
       },
       {
@@ -392,6 +395,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 6,
+        usageLimit: 6,
         updatedAt: ago(30),
       },
     );
@@ -572,6 +576,7 @@ function storeFor(options: Options): Store {
 
 const toRow = (sv: CatalogService): CatalogServiceRow => ({
   id: sv.id,
+  entityId: sv.entityId,
   name: sv.name,
   shortDescription: sv.shortDescription,
   icon: sv.icon,
@@ -634,6 +639,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     input: Partial<UpdateCatalogServiceRequest> & Record<string, unknown>,
   ) => {
     if (input.name !== undefined) sv.name = input.name;
+    if (input.entityId !== undefined) sv.entityId = input.entityId;
     // As the API (S2): a draft may clear its category; a changed one must be active.
     if (input.categoryId !== undefined && input.categoryId !== (sv.category?.id ?? null))
       sv.category = input.categoryId ? activeCategory(input.categoryId) : null;
@@ -826,6 +832,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const at = new Date().toISOString();
       const sv: CatalogService = {
         id: uuid('0a00', s.next++),
+        entityId: input.entityId ?? null,
         name: input.name,
         shortDescription: input.shortDescription ?? null,
         icon: input.icon ?? null,
@@ -1242,6 +1249,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         stackable: input.stackable,
         status: input.activate ? activePromotionStatus(input) : 'DRAFT',
         usageCount: 0,
+        usageLimit: input.usageLimit ?? null,
         updatedAt: new Date().toISOString(),
       };
       s.promotions.push(p);
@@ -1269,6 +1277,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         promoCode: input.promoCode ?? null,
         stackable: input.stackable,
         status: input.activate ? activePromotionStatus(input) : p.status,
+        ...(input.usageLimit === undefined ? {} : { usageLimit: input.usageLimit }),
         updatedAt: new Date().toISOString(),
       });
       return copy(p);
@@ -1351,9 +1360,13 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
             : p.status === 'EXPIRED' || (endsAt !== null && endsAt <= now)
               ? 'EXPIRED'
               : (covers(p) ?? (clash ? 'DOES_NOT_STACK' : 'APPLIES'));
+      const checkedResult: PromotionCheckResult =
+        result === 'APPLIES' && p.usageLimit !== null && p.usageCount >= p.usageLimit
+          ? 'USAGE_LIMIT_REACHED'
+          : result;
       const price = item.priceCents;
       const off =
-        result !== 'APPLIES' || price === null
+        checkedResult !== 'APPLIES' || price === null
           ? null
           : p.discountType === 'PERCENTAGE'
             ? Math.round((price * p.value) / 10_000)
@@ -1363,18 +1376,20 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         .map((x) => x.name)
         .sort((a, b) => a.localeCompare(b));
       return {
-        result,
+        result: checkedResult,
         promotion: {
           id: p.id,
           name: p.name,
           startsOn: p.startsOn,
           endsOn: p.endsOn,
           eligibility: p.eligibility,
+          usageLimit: p.usageLimit,
         },
         priceCents: price,
         discountCents: off,
-        conflict: result === 'DOES_NOT_STACK' && clash ? { id: clash.id, name: clash.name } : null,
-        scope: result.startsWith('WRONG_') ? names : [],
+        conflict:
+          checkedResult === 'DOES_NOT_STACK' && clash ? { id: clash.id, name: clash.name } : null,
+        scope: checkedResult.startsWith('WRONG_') ? names : [],
       };
     },
   };

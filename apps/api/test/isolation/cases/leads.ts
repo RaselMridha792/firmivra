@@ -169,6 +169,33 @@ export const records: CaseModule['records'] = {
       },
     ]),
   ),
+  /** Red-N2: a converted lead, its client and the CONVERTED activity its receipt is read from. */
+  leadConverted: {
+    async create({ tx, businessId, own, get }) {
+      const clientId = await get('client');
+      // A converted lead keeps its client and the engagement made for it (leads_converted).
+      const engagement = await tx.engagement.create({
+        data: { businessId, clientId, serviceId: own.service, title: 'Fake converted lead' },
+      });
+      const row = await tx.lead.create({
+        data: {
+          businessId,
+          serviceId: own.service,
+          status: 'CONVERTED',
+          submittedAt: new Date(),
+          clientId,
+          engagementId: engagement.id,
+          firstName: 'Fake',
+          lastName: 'Converted',
+          email: `iso-converted-${randomUUID().slice(0, 8)}@iso.test`,
+        },
+      });
+      await tx.leadActivity.create({
+        data: { businessId, leadId: row.id, kind: 'CONVERTED', metadata: {} },
+      });
+      return row.id;
+    },
+  },
   /** An open lead to apply `leadSequence` to. */
   leadSequenceLead: {
     async create({ tx, businessId, own }) {
@@ -346,11 +373,26 @@ export const cases: CaseModule['cases'] = {
       email: 'iso-created@iso.test',
       source: 'REFERRAL',
       allowDuplicate: true,
+      // R2 19: a sequence saved with the lead.
+      sequence: {
+        templateId: null,
+        steps: [
+          {
+            actionType: 'CALL',
+            dueAt: '2030-01-01T09:00:00.000Z',
+            mode: 'REMINDER',
+            assignedUserId: null,
+            note: null,
+          },
+        ],
+      },
     },
     bodyIds: {
       serviceIds: 'leadService',
       assignedUserId: 'staffUser',
       campaignId: 'communication',
+      'sequence.templateId': 'leadSequence',
+      'sequence.steps.assignedUserId': 'staffUser',
     },
   },
   'POST /api/v1/business/leads/bulk': {
@@ -359,6 +401,7 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { assignedUserId: 'staffUser' },
   },
   'GET /api/v1/business/leads/:id/profile': { params: { id: 'lead' } },
+  'GET /api/v1/business/leads/:id/conversion': { params: { id: 'leadConverted' } },
   'PATCH /api/v1/business/leads/:id': {
     params: { id: 'leadConvert' },
     body: { priority: 'COLD' },

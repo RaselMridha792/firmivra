@@ -83,7 +83,7 @@ const FILE_SIZE_WORDS = `${INTAKE_FILE_SIZE_CHOICES.slice(0, -1).join(', ')} or 
 
 /**
  * The firm's Intake Forms settings: one row per firm, created on first read with the defaults.
- * Owner and Admin change them. A change names the sections it touched in the audit log, which is
+ * Those with Manage on Intake Forms change them (the routes check it; R2-24c). A change names the sections it touched in the audit log, which is
  * also the "recent changes" list; no value or message is logged.
  */
 @Injectable()
@@ -96,10 +96,6 @@ export class IntakeSettingsService {
 
   private inFirm<T>(tenant: TenantContext, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId: tenant.businessId }, fn);
-  }
-
-  private requireAdmin(tenant: TenantContext) {
-    if (tenant.role !== 'OWNER' && tenant.role !== 'ADMIN') throw forbidden();
   }
 
   /**
@@ -213,7 +209,6 @@ export class IntakeSettingsService {
     userId: string,
     body: Out<typeof UpdateSettingsBody>,
   ): Promise<IntakeSettings> {
-    this.requireAdmin(tenant);
     return this.inFirm(tenant, async (tx) => {
       const businessId = tenant.businessId;
       await tx.$queryRaw`SELECT 1 FROM intake_settings WHERE business_id = ${businessId}::uuid FOR UPDATE`;
@@ -383,7 +378,6 @@ export class IntakeSettingsService {
     userId: string,
     _body: Out<typeof ResetSettingsBody>,
   ): Promise<IntakeSettings> {
-    this.requireAdmin(tenant);
     return this.inFirm(tenant, async (tx) => {
       const businessId = tenant.businessId;
       await this.row(tx, businessId);
@@ -481,7 +475,6 @@ export class IntakeSettingsService {
    * Sent with the firm's own message email until intake reminders have their own template.
    */
   async testReminder(tenant: TenantContext, userId: string): Promise<OkResponse> {
-    this.requireAdmin(tenant);
     const businessId = tenant.businessId;
     const { member, settings } = await this.inFirm(tenant, async (tx) => ({
       member: await tx.membership.findFirst({

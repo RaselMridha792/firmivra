@@ -220,7 +220,7 @@ export function LogsScreen({
     { id: 'trigger', label: 'Trigger', className: 'hidden 2xl:table-cell', cell: (r) => r.trigger },
     { id: 'client', label: 'Client/Record', cell: (r) => r.client?.name ?? '—' },
     {
-      id: 'actions',
+      id: 'actions-performed',
       label: 'Actions Performed',
       cell: (r) =>
         `${r.actionsSucceeded} of ${r.actionCount} done${r.actionsFailed ? `, ${r.actionsFailed} failed` : ''}`,

@@ -84,6 +84,63 @@ describe('Edit a scheduled invoice (I-N06)', () => {
 });
 
 describe('Edit a sent invoice with nothing paid (I-N06)', () => {
+  it("keeps the issued invoice's legal issuer when its service changes entity before correction", async () => {
+    const entities = await t.inScope(t.ids.firmA, async (tx) => {
+      const original = await tx.businessEntity.create({
+        data: { businessId: t.ids.firmA, legalName: `Fake original issuer ${t.ids.firmA}` },
+      });
+      const replacement = await tx.businessEntity.create({
+        data: { businessId: t.ids.firmA, legalName: `Fake replacement issuer ${t.ids.firmA}` },
+      });
+      const engagement = await tx.engagement.findFirstOrThrow({
+        where: { businessId: t.ids.firmA, id: t.ids.engagementOne },
+        select: { serviceId: true },
+      });
+      await tx.service.update({
+        where: { businessId_id: { businessId: t.ids.firmA, id: engagement.serviceId } },
+        data: { entityId: original.id },
+      });
+      return { original, replacement, serviceId: engagement.serviceId };
+    });
+    const issued = await send((await create({ engagementId: t.ids.engagementOne })).id);
+    expect(issued.issuer?.legalName).toBe(entities.original.legalName);
+
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.service.update({
+        where: {
+          businessId_id: { businessId: t.ids.firmA, id: entities.serviceId },
+        },
+        data: { entityId: entities.replacement.id },
+      }),
+    );
+    const corrected = Invoice.parse(
+      expectOk(
+        await edit(issued.id, {
+          engagementId: t.ids.engagementOne,
+          lines: lines(15_000),
+          dueOn: nyDay(30),
+          reason: 'Fake due date correction',
+        }),
+      ).body,
+    );
+    expect(corrected.issuer?.legalName).toBe(entities.original.legalName);
+    const stored = await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoice.findUniqueOrThrow({
+        where: { businessId_id: { businessId: t.ids.firmA, id: issued.id } },
+        select: { entityId: true },
+      }),
+    );
+    expect(stored.entityId).toBe(entities.original.id);
+    await expect(
+      t.inScope(t.ids.firmA, (tx) =>
+        tx.invoice.update({
+          where: { businessId_id: { businessId: t.ids.firmA, id: issued.id } },
+          data: { entityId: entities.replacement.id },
+        }),
+      ),
+    ).rejects.toThrow('legal issuer');
+  });
+
   it('ends the open Pay Now page, keeps the number, sends the update, and the next page charges the new total', async () => {
     const o = await send((await create()).id);
     expect(o.status).toBe('OPEN');

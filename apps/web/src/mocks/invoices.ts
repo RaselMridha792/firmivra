@@ -60,6 +60,7 @@ import {
 import { mockBillingStops } from './service-billing-link';
 import { mockOffset } from './tasks';
 import { teamFixtures } from './team';
+import { settingsFixture } from './settings';
 
 /**
  * Mock data for `api.invoices` (firm) and `api.myInvoices(slug)` (portal), R7. Synthetic data
@@ -126,6 +127,7 @@ interface Row {
     taxable?: boolean;
   }[];
   discountCents: number;
+  discountReason?: string | null;
   scheduledFor: string | null;
   dueOn: string | null;
   issuedAt: string | null;
@@ -199,6 +201,7 @@ function built() {
       engagementId: null,
       status: 'OPEN',
       discountCents: 0,
+      discountReason: null,
       scheduledFor: null,
       dueOn: null,
       issuedAt: null,
@@ -218,6 +221,8 @@ function built() {
       number: 'INV-2026-0101',
       engagementId: service(2),
       lines: lines(['Monthly bookkeeping, September', 1, 30_000]),
+      discountCents: 2_500,
+      discountReason: 'Fake early-payment courtesy',
       issuedAt: noonOn(day(-20)),
       dueOn: day(20),
       // Set before I-D01 withdrew it: stored, and shown nowhere.
@@ -485,6 +490,8 @@ function mockSchedules(): Map<string, RecurringInvoiceDetail> {
     lines: [
       { description: 'Monthly bookkeeping', quantity: 1, unitAmountCents: 45_000, taxable: false },
     ],
+    discountCents: 0,
+    discountReason: null,
     invoices: [0, 1, 2].map((k) => ({
       id: `0199c3b1-0000-7000-8000-${String(k + 1).padStart(12, '0')}`,
       number: `INV-2026-R${k + 1}`,
@@ -587,6 +594,7 @@ function figures(r: Row) {
     lines,
     subtotalCents,
     discountCents: r.discountCents,
+    discountReason: r.discountReason ?? null,
     tax: r.tax
       ? { name: r.tax.name, rateBps: r.tax.rateBps, taxableSubtotalCents, cents: taxCents }
       : null,
@@ -605,6 +613,20 @@ const serviceOf = (r: Row) => {
   return r.requested && r.requested.id === r.engagementId ? { ...r.requested } : null;
 };
 const titleOf = (r: Row) => serviceOf(r)?.title ?? r.lines[0]?.description ?? '';
+
+function invoiceIssuer() {
+  const settings = settingsFixture();
+  return {
+    legalName: settings.business.legalName ?? settings.name,
+    addressLine1: settings.addressLine1,
+    addressLine2: settings.addressLine2,
+    city: settings.city,
+    state: settings.state,
+    postalCode: settings.postalCode,
+    country: settings.country,
+    logoUrl: settings.logoUrl,
+  };
+}
 
 function toListItem(r: Row, day: string): InvoiceListItem {
   const c = clientFixtures().find((x) => x.id === r.clientId);
@@ -653,6 +675,7 @@ function toInvoice(r: Row, day: string): Invoice {
   return copy({
     ...toListItem(r, day),
     ...f,
+    issuer: invoiceIssuer(),
     payments: r.payments.map(firmPayment),
     offlinePayments: r.offline,
     cancelReason: r.cancelReason,
@@ -716,6 +739,7 @@ function toMyDetail(r: Row, day: string, paymentsEnabled: boolean): MyInvoiceDet
   return copy({
     ...toMine(r, day, paymentsEnabled),
     ...f,
+    issuer: invoiceIssuer(),
     // The client's: never the firm's internal note.
     paymentTerms: r.paymentTerms ?? null,
     notesToClient: r.notesToClient ?? null,
@@ -763,9 +787,10 @@ function store() {
       return r;
     },
     /** A draft's fields from a parsed create or update body. */
-    draft: (b: ReturnType<typeof UpdateInvoiceRequest.parse>) => ({
+    draft: (b: ReturnType<typeof UpdateInvoiceRequest.parse>, currentReason?: string | null) => ({
       lines: b.lines.map((l) => ({ ...l, id: lineId(nextLine++) })),
       discountCents: b.discountCents,
+      discountReason: b.discountCents === 0 ? null : (b.discountReason ?? currentReason ?? null),
       dueOn: b.dueOn,
       scheduledFor: b.scheduledFor ?? null,
       paymentTerms: b.paymentTerms ?? null,
@@ -1084,7 +1109,7 @@ export function createInvoicesMock(
       const before = figures(r).totalCents;
       const was = { ...r };
       const change: Partial<Row> = {
-        ...s.draft(b),
+        ...s.draft(b, r.discountReason),
         ...extras(r.clientId, r, b),
         ...(sent
           ? {}
@@ -1688,7 +1713,16 @@ export function createMyInvoicesMock(
     get: async (id) => {
       await mockDelay();
       const day = today();
-      return toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      const detail = toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      // R03 entity rollout: let portal specs model an older server response with no issuer field.
+      try {
+        if (sessionStorage.getItem('firmivra-mock:legacy-invoice-issuer') === 'active') {
+          return { ...detail, issuer: null };
+        }
+      } catch {
+        // No storage: return the current response.
+      }
+      return detail;
     },
     // R10: as the API, a link to the invoice's PDF; one not shown to this client is 404.
     pdf: async (id) => {

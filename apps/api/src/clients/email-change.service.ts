@@ -22,6 +22,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
+import { endClientLinks } from '../intake-link/client-link.js';
 
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
 const taken = () =>
@@ -218,6 +219,8 @@ export class EmailChangeService {
           where: { businessId, id: account.id },
           data: { email, emailVerifiedAt: now },
         });
+        // R2-19b/21: a secure link emailed to the old address no longer opens the client's forms.
+        if (account.clientId) await endClientLinks(tx, businessId, account.clientId);
         await this.audit.logIn(
           tx,
           'portal.email_changed',

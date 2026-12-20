@@ -25,7 +25,6 @@ const PAGES: Record<string, (id: string) => string> = {
   firm_office: (id) => `/settings/locations/${id}`,
   automation_rule: (id) => `/automations/${id}`,
   communication: (id) => `/communications/${id}`,
-  payroll_run: (id) => `/payroll/runs/${id}`,
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

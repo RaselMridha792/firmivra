@@ -17,14 +17,18 @@ import { Avatar, Badge, Button, Card, Skeleton } from '@firmivra/ui';
 import { CategoryChip, CategoryTile, shortDate, shortName } from './template-look';
 import { TemplateMenu } from './template-menu';
 
+/**
+ * What a card offers. Intake Forms Review 3 (R2-24c): Edit, Duplicate, Archive and Restore are
+ * each absent when the member lacks their own permission (Edit, Create, Delete, Delete).
+ */
 export interface TemplateActions {
   onPreview: (template: IntakeFormListItem) => void;
-  onEdit: (template: IntakeFormListItem) => void;
+  onEdit?: (template: IntakeFormListItem) => void;
   onUse: (template: IntakeFormListItem) => void;
-  onDuplicate: (template: IntakeFormListItem) => void;
-  onArchive: (template: IntakeFormListItem) => void;
-  /** Intake Review 2 24c-i: an archived one back in the library, as a draft (Owner and Admin). */
-  onRestore: (template: IntakeFormListItem) => void;
+  onDuplicate?: (template: IntakeFormListItem) => void;
+  onArchive?: (template: IntakeFormListItem) => void;
+  /** Intake Review 2 24c-i: an archived one back in the library, as a draft. */
+  onRestore?: (template: IntakeFormListItem) => void;
   /** Form Link: the main form's public link and embed code (I3). */
   onLink: (template: IntakeFormListItem) => void;
   /** A duplicate or archive is on its way: those two wait. */
@@ -82,22 +86,32 @@ export function TemplateCard({
             archived
               ? [
                   { label: 'Preview', icon: Eye, onSelect: () => onPreview(template) },
-                  {
-                    label: 'Restore',
-                    icon: ArrowCounterClockwise,
-                    onSelect: () => onRestore(template),
-                    disabled: busy,
-                  },
+                  ...(onRestore
+                    ? [
+                        {
+                          label: 'Restore',
+                          icon: ArrowCounterClockwise,
+                          onSelect: () => onRestore(template),
+                          disabled: busy,
+                        },
+                      ]
+                    : []),
                 ]
               : [
                   { label: 'Preview', icon: Eye, onSelect: () => onPreview(template) },
-                  { label: 'Edit', icon: PencilSimple, onSelect: () => onEdit(template) },
-                  {
-                    label: 'Duplicate',
-                    icon: Copy,
-                    onSelect: () => onDuplicate(template),
-                    disabled: busy,
-                  },
+                  ...(onEdit
+                    ? [{ label: 'Edit', icon: PencilSimple, onSelect: () => onEdit(template) }]
+                    : []),
+                  ...(onDuplicate
+                    ? [
+                        {
+                          label: 'Duplicate',
+                          icon: Copy,
+                          onSelect: () => onDuplicate(template),
+                          disabled: busy,
+                        },
+                      ]
+                    : []),
                   {
                     label: 'Send to a client',
                     icon: PaperPlaneTilt,
@@ -105,13 +119,17 @@ export function TemplateCard({
                     disabled: draft,
                   },
                   { label: 'Share & Publish', icon: LinkSimple, onSelect: () => onLink(template) },
-                  {
-                    label: 'Archive',
-                    icon: Archive,
-                    onSelect: () => onArchive(template),
-                    danger: true,
-                    disabled: busy,
-                  },
+                  ...(onArchive
+                    ? [
+                        {
+                          label: 'Archive',
+                          icon: Archive,
+                          onSelect: () => onArchive(template),
+                          danger: true,
+                          disabled: busy,
+                        },
+                      ]
+                    : []),
                 ]
           }
         />
@@ -163,7 +181,7 @@ export function TemplateCard({
           <Eye aria-hidden weight="fill" className="size-4 text-action" />
           Preview
         </Button>
-        {archived ? (
+        {archived && onRestore ? (
           <Button className={`${small} grow`} disabled={busy} onClick={() => onRestore(template)}>
             <ArrowCounterClockwise aria-hidden weight="bold" className="size-4" />
             Restore
@@ -171,10 +189,12 @@ export function TemplateCard({
         ) : null}
         {archived ? null : (
           <>
-            <Button variant="secondary" className={small} onClick={() => onEdit(template)}>
-              <PencilSimple aria-hidden weight="fill" className="size-4 text-action" />
-              Edit
-            </Button>
+            {onEdit ? (
+              <Button variant="secondary" className={small} onClick={() => onEdit(template)}>
+                <PencilSimple aria-hidden weight="fill" className="size-4 text-action" />
+                Edit
+              </Button>
+            ) : null}
             <Button
               className={`${small} grow`}
               disabled={draft}

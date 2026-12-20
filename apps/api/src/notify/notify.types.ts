@@ -22,6 +22,14 @@ type IgnoredFirmName = {
 };
 
 /**
+ * Intake Forms Review 3, R2-19b/21: a client's emailed form also carries its no-login secure link
+ * (`{PORTAL_BASE_URL}/{slug}/form#token=...`, issued for this email) and when it stops working;
+ * both or neither. The email then shows "Fill Out This Form" to it and a separate "Complete in My
+ * Client Portal" to `link`.
+ */
+type ClientSecureLink = { secureLink?: string; secureLinkExpiresAt?: Date };
+
+/**
  * The data each template needs. Add a template here (and to TEMPLATE_CHANNEL and
  * TEMPLATE_SENDER) before using it.
  */
@@ -142,7 +150,7 @@ export interface NotifyTemplates {
     /** YYYY-MM-DD in the firm's calendar, or null. */
     dueOn: string | null;
     expiresAt: Date | null;
-  };
+  } & ClientSecureLink;
   /** The form's first or final reminder by email (an Email form), with the same words as its send. */
   'intake.reminder': IgnoredFirmName & {
     name: string;
@@ -152,7 +160,7 @@ export interface NotifyTemplates {
     message: string | null;
     dueOn: string | null;
     expiresAt: Date | null;
-  };
+  } & ClientSecureLink;
   /** The firm converted the lead: an invitation to sign up on the client portal. */
   'client.portal-invite': IgnoredFirmName & { name: string; signUpLink: string };
   /** The firm invites an existing client to its portal: a sealed link that expires. */

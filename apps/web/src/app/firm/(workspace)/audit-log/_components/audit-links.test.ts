@@ -27,6 +27,7 @@ describe('audit record links', () => {
     expect(recordHref(entity('rtest_thing'))).toBeNull();
     expect(recordHref(entity('client', { id: 'thing-1' }))).toBeNull();
     expect(recordHref(entity('client', { id: null }))).toBeNull();
+    expect(recordHref(entity('payroll_run'))).toBeNull();
   });
 
   it('AL-R02: rules and recurring deadlines open in setup; nothing the API does not link', () => {

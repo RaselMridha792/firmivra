@@ -318,6 +318,8 @@ function seed(empty: boolean): Store {
       copyMasterOnChanges: true,
       copyMasterOnReminders: false,
       defaultReminders: [{ channel: 'EMAIL', amount: 1, unit: 'DAYS' }],
+      // Appointments Review 4 R13: off by default, as the API.
+      blockSameDayReschedule: false,
     },
     idempotent: new Map(),
     next: 100,

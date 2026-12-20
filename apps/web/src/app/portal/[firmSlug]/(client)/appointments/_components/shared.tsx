@@ -1,6 +1,6 @@
 'use client';
 
-import type { LocationKind } from '@firmivra/types';
+import { type LocationKind, SAME_DAY_RESCHEDULE_MESSAGE } from '@firmivra/types';
 import { useState } from 'react';
 
 /** Every query of the client's appointments starts with this key, so one invalidate covers all. */
@@ -21,6 +21,8 @@ export const APPOINTMENT_ERRORS: Record<string, string> = {
   APPOINTMENT_CLOSED: 'This appointment can no longer be changed.',
   TYPE_ARCHIVED: 'This kind of appointment is no longer offered.',
   CLIENT_ARCHIVED: 'Your account is closed for new appointments. Please contact us.',
+  // Appointments Review 4 R13: the firm blocks moving to another time on the same day.
+  SAME_DAY_RESCHEDULE_BLOCKED: SAME_DAY_RESCHEDULE_MESSAGE,
 };
 
 /** Someone took the time meanwhile: ask for the free times again. */

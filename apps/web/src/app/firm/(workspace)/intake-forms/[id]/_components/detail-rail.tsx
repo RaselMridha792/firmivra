@@ -1,7 +1,7 @@
 'use client';
 
 import type { AssignedFormRecord, FormDocument } from '@firmivra/types';
-import { Avatar, DonutChart, Timeline, type TimelineItem } from '@firmivra/ui';
+import { Avatar, Button, DonutChart, Timeline, type TimelineItem } from '@firmivra/ui';
 import {
   CheckCircle,
   DotsThreeVertical,
@@ -9,11 +9,16 @@ import {
   FilePdf,
   File as FileGeneric,
   Circle,
+  LinkSimple,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
+import { api } from '../../../../../../lib/api';
+import { errorMessage } from '../../../../../../lib/errors';
+import { useApiMutation } from '../../../../../../lib/query';
+import { useIntakeGrants } from '../../_components/form-manage';
 import { useDetail } from './detail-frame';
-import { Quiet, eventMeta, shortName, stamp } from './detail-shared';
+import { DETAIL_KEY, Quiet, dayText, eventMeta, shortName, stamp } from './detail-shared';
 
 function RailCard({
   title,
@@ -226,12 +231,71 @@ export function ActivityTimeline({
   );
 }
 
+/**
+ * Intake Forms Review 3, R2-19b/21: the emailed no-login link of the form (a lead's, or a
+ * client's next to the portal button): on until when, or off, with Turn off secure link for a
+ * member with Edit on Intake Forms (the API refuses anyone else). Shown once the form had a link.
+ */
+export function SecureLinkCard({
+  record,
+  id,
+}: {
+  record: AssignedFormRecord | undefined;
+  id: string;
+}) {
+  const { notify } = useDetail();
+  const grants = useIntakeGrants();
+  const turnOff = useApiMutation(() => api.intakeForms.turnOffSecureLink(id), {
+    invalidate: DETAIL_KEY as unknown as string[],
+  });
+  const [now] = useState(() => Date.now());
+  const link = record?.secureLink;
+  const hadLink =
+    !!link && (link.expiresAt !== null || record.history.some((e) => e.kind === 'LINK_OFF'));
+  if (!hadLink) return null;
+  // A kept link that has not expired can be turned off, open or not.
+  const live = link.expiresAt !== null && Date.parse(link.expiresAt) > now;
+  return (
+    <RailCard title="Secure Link" testId="rail-secure-link">
+      <p className="flex items-start gap-2 text-sm text-text" data-testid="secure-link-state">
+        <LinkSimple aria-hidden weight="bold" className="mt-0.5 size-4 shrink-0 text-muted" />
+        <span>
+          {link.active && link.expiresAt
+            ? `On: the emailed link opens this form without a sign-in until ${dayText(link.expiresAt)}.`
+            : live && link.expiresAt
+              ? `Off while the form is not open to fill in. The link ends on ${dayText(link.expiresAt)}.`
+              : link.expiresAt
+                ? `Off: the emailed link stopped working on ${dayText(link.expiresAt)}.`
+                : 'Off: the emailed link no longer opens this form. A resend sends a new one.'}
+        </span>
+      </p>
+      {live && grants.edit ? (
+        <Button
+          variant="danger"
+          className="mt-3"
+          disabled={turnOff.isPending}
+          data-testid="secure-link-turn-off"
+          onClick={() =>
+            turnOff.mutate(undefined, {
+              onSuccess: () => notify('Secure link turned off.'),
+              onError: (error) => notify(errorMessage(error), 'error'),
+            })
+          }
+        >
+          Turn off secure link
+        </Button>
+      ) : null}
+    </RailCard>
+  );
+}
+
 /** The right column of the Overview. */
 export function Rail() {
   const { id, record } = useDetail();
   return (
     <aside aria-label="Summary" className="flex flex-col gap-4">
       <SubmissionSummary record={record} id={id} />
+      <SecureLinkCard record={record} id={id} />
       <UploadedDocuments record={record} id={id} />
       <InternalNotes record={record} id={id} />
       <ActivityTimeline record={record} id={id} />

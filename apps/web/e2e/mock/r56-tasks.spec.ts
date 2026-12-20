@@ -5,6 +5,14 @@ import { expect, type Page, test } from '@playwright/test';
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/tasks`;
 
+function dueDateAfter(days: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate(),
+  ).padStart(2, '0')}`;
+}
+
 /** T-C04: the Task Type dropdown: open it and choose a type (the first by default). */
 async function chooseType(page: Page, name?: string) {
   await page.getByLabel('Task type').click();
@@ -78,7 +86,7 @@ test('Create Task: checks the fields, saves, and opens the new task', async ({ p
   await chooseType(page, 'Tax Preparation');
   await chooseClient(page);
   await page.getByLabel('Assigned to').selectOption({ index: 1 });
-  await page.locator('#tf-due').fill('2027-03-02');
+  await page.locator('#tf-due').fill(dueDateAfter(30));
   await page.getByRole('button', { name: 'Add Checklist Item' }).click();
   await page.getByLabel('Checklist item 1').fill('Pull the ledger');
   await expect(page.getByTestId('form-summary')).not.toContainText('Client: —');
@@ -106,12 +114,9 @@ test('Edit Task saves into the same task', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Edit Task' })).toBeVisible();
   await expect(page.getByLabel('Task Name *')).not.toHaveValue('');
   await page.getByLabel('Task Name *').fill('Prepare business plan draft v2');
-  // Out of CI quarantine (Dec 16): on a slow CI build the first click can land before the form
-  // is ready to save; it is clicked again while the page is still on Edit Task.
-  await expect(async () => {
-    if (page.url().endsWith('/edit')) await page.getByTestId('task-save').click();
-    await expect(page).toHaveURL(new RegExp(`/tasks/${FIRST}$`), { timeout: 10_000 });
-  }).toPass({ timeout: 60_000 });
+  // Save waits for the async task-type list; one click must complete the edit.
+  await page.getByTestId('task-save').click();
+  await expect(page).toHaveURL(new RegExp(`/tasks/${FIRST}$`), { timeout: 60_000 });
   await expect(page.getByTestId('task-title')).toHaveText('Prepare business plan draft v2');
 });
 

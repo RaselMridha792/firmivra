@@ -1,6 +1,6 @@
 'use client';
 
-import type { MySlot } from '@firmivra/types';
+import { type MySlot, SAME_DAY_RESCHEDULE_MESSAGE } from '@firmivra/types';
 import { Button, Input } from '@firmivra/ui';
 import { useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
@@ -11,7 +11,9 @@ import { myAppointmentsKey, slotLabel } from './shared';
 /**
  * A day's free times for a kind of appointment. `round` asks again: after a time was taken, the
  * caller bumps it so the list no longer offers it. The firm picks the staff member. When moving
- * an appointment, `current` is its start: shown, but not offered.
+ * an appointment, `current` is its start: shown, but not offered. When the firm blocks same-day
+ * reschedules (Appointments Review 4 R13), the API lists no time on the appointment's own day
+ * (`blockedDay`), and that day says why instead.
  */
 export function FreeTimes({
   slug,
@@ -73,8 +75,12 @@ export function FreeTimes({
       />
       {usable(typed) ? (
         <PageState query={slots}>
-          {({ slots: free }) =>
-            free.length ? (
+          {({ slots: free, blockedDay }) =>
+            blockedDay === date ? (
+              <p className="text-sm text-muted" data-testid="same-day-blocked">
+                {SAME_DAY_RESCHEDULE_MESSAGE}
+              </p>
+            ) : free.length ? (
               <div role="group" aria-label="Free times" className="flex flex-wrap gap-2">
                 {free.map((slot) => (
                   <Button

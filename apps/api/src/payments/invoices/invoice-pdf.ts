@@ -60,6 +60,34 @@ function fit(text: string, font: PDFFont, size: number, width: number): string {
   return `${cut}...`;
 }
 
+/** Wrap client-visible text without losing a long word or silently clipping the invoice. */
+function wrap(text: string, font: PDFFont, size: number, width: number): string[] {
+  const words = winAnsi(text).trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let line = '';
+  for (const word of words) {
+    if (font.widthOfTextAtSize(word, size) > width) {
+      if (line) lines.push(line);
+      let part = '';
+      for (const char of word) {
+        if (part && font.widthOfTextAtSize(part + char, size) > width) {
+          lines.push(part);
+          part = char;
+        } else part += char;
+      }
+      line = part;
+      continue;
+    }
+    const next = line ? `${line} ${word}` : word;
+    if (font.widthOfTextAtSize(next, size) > width) {
+      lines.push(line);
+      line = word;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
 /**
  * The amounts at the foot of the PDF, as label, cents and bold: Subtotal, Discount, Tax (R55's
  * IP-F03 rate on the taxable lines), Total, Paid and Balance due. Subtotal - Discount + Tax is the
@@ -100,6 +128,19 @@ async function embedLogo(doc: PDFDocument, logo: PdfLogo | null | undefined) {
   return { image, width: image.width * scale, height: image.height * scale };
 }
 
+export function pdfIssuerAddressLines(issuer: Invoice['issuer']): string[] {
+  if (!issuer) return [];
+  const cityLine = [issuer.city, issuer.state, issuer.postalCode]
+    .filter((part) => Boolean(part?.trim()))
+    .join(', ');
+  const addressLine1 = issuer.addressLine1;
+  const addressLine2 = issuer.addressLine2;
+  const hasAddress = [addressLine1, addressLine2, cityLine].some((line) => Boolean(line?.trim()));
+  return [addressLine1, addressLine2, cityLine || null, hasAddress ? issuer.country : null].filter(
+    (line): line is string => Boolean(line?.trim()),
+  );
+}
+
 /**
  * Client Portal Review 3 R10: the firm's logo heads the PDF, as on the client's invoice page, with
  * the firm's name under it; with no logo (or one the PDF can't draw) the name stands alone.
@@ -109,9 +150,11 @@ export async function renderInvoicePdf(
   firmName: string,
   logo?: PdfLogo | null,
 ): Promise<Uint8Array> {
+  const issuer = invoice.issuer;
+  const issuerName = issuer?.legalName || firmName;
   const doc = await PDFDocument.create();
   doc.setTitle(winAnsi(`Invoice ${invoice.number}`));
-  doc.setAuthor(winAnsi(firmName));
+  doc.setAuthor(winAnsi(issuerName));
   doc.setProducer('Firmivra');
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -136,7 +179,7 @@ export async function renderInvoicePdf(
       height: drawn.height,
     });
     nameLine = top - drawn.height - 12;
-    page.drawText(fit(firmName, regular, 10, 300), {
+    page.drawText(fit(issuerName, regular, 10, 300), {
       x: PAGE.margin,
       y: nameLine,
       size: 10,
@@ -144,13 +187,29 @@ export async function renderInvoicePdf(
       color: GREY,
     });
   } else {
-    write(fit(firmName, bold, 16, 300), PAGE.margin, 16, bold, NAVY);
+    write(fit(issuerName, bold, 16, 300), PAGE.margin, 16, bold, NAVY);
   }
   writeRight('INVOICE', right, 22, bold, NAVY);
   y -= 26;
   writeRight(winAnsi(invoice.number), right, 11, bold);
   y -= 30;
-  y = Math.min(y, nameLine - 24);
+  const addressLines = pdfIssuerAddressLines(issuer);
+  if (addressLines.length > 0) {
+    let addressY = nameLine - 14;
+    for (const line of addressLines) {
+      page.drawText(fit(winAnsi(line), regular, 8, 300), {
+        x: PAGE.margin,
+        y: addressY,
+        size: 8,
+        font: regular,
+        color: GREY,
+      });
+      addressY -= 11;
+    }
+    y = Math.min(y, addressY - 6);
+  } else {
+    y = Math.min(y, nameLine - 24);
+  }
 
   write('Billed to', PAGE.margin, 9, regular, GREY);
   const facts: [string, string][] = [
@@ -217,11 +276,38 @@ export async function renderInvoicePdf(
 
   // The amounts.
   y -= 6;
-  for (const [label, cents, strong] of pdfTotals(invoice)) {
+  const totals = pdfTotals(invoice);
+  const discountReasonLines =
+    invoice.discountCents > 0 && invoice.discountReason
+      ? wrap(invoice.discountReason, regular, 9, 200)
+      : [];
+  const totalsHeight =
+    totals.length * 18 +
+    (discountReasonLines.length ? (discountReasonLines.length + 1) * 12 : 0) +
+    (invoice.status === 'CANCELED' ? 20 : 0);
+  if (y < PAGE.margin + totalsHeight) {
+    page = doc.addPage([PAGE.width, PAGE.height]);
+    y = PAGE.height - PAGE.margin;
+  }
+  for (const [label, cents, strong] of totals) {
     const font = strong ? bold : regular;
     page.drawText(label, { x: right - 200, y, size: 10, font, color: strong ? NAVY : GREY });
     writeRight(money(cents), right, strong ? 11 : 10, font);
     y -= 18;
+    if (label === 'Discount' && discountReasonLines.length) {
+      page.drawText('Discount reason', {
+        x: right - 200,
+        y,
+        size: 9,
+        font: bold,
+        color: GREY,
+      });
+      y -= 12;
+      for (const line of discountReasonLines) {
+        page.drawText(line, { x: right - 200, y, size: 9, font: regular, color: INK });
+        y -= 12;
+      }
+    }
   }
   if (invoice.status === 'CANCELED') {
     y -= 10;

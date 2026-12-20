@@ -61,7 +61,8 @@ type Block =
   | { kind: 'code'; code: string }
   | { kind: 'quote'; label: string; text: string }
   | { kind: 'facts'; rows: [label: string, value: string][] }
-  | { kind: 'button'; label: string; url: string }
+  /** `secondary`: drawn as an outline, under the main button (R2-19b/21's portal button). */
+  | { kind: 'button'; label: string; url: string; secondary?: true }
   /** Formatted text a member wrote (email-html.ts, cleaned again here), with its plain form. */
   | { kind: 'html'; html: string; text: string };
 
@@ -205,7 +206,41 @@ function optionalMessage(data: { message: string | null }): string | null {
 const text = (value: string): Block => ({ kind: 'text', text: value });
 const small = (value: string): Block => ({ kind: 'small', text: value });
 const button = (label: string, url: string): Block => ({ kind: 'button', label, url });
+const secondaryButton = (label: string, url: string): Block => ({
+  kind: 'button',
+  label,
+  url,
+  secondary: true,
+});
 const quote = (label: string, value: string): Block => ({ kind: 'quote', label, text: value });
+
+/** The task-specific words of a client request's secure link button (R2-19b/21). */
+export const INTAKE_SECURE_LINK_ACTION = 'Fill Out This Form';
+/** Its separate button to the same form in the portal, behind sign-in. */
+export const INTAKE_PORTAL_ACTION = 'Complete in My Client Portal';
+
+/**
+ * Intake Forms Review 3, R2-19b/21: a client request's two ways in, when its email carries the
+ * no-login secure link: "Fill Out This Form" to the link, a separate "Complete in My Client Portal"
+ * to the form in the portal, and when the link stops working. Null without a link.
+ */
+function intakeSecureLink(
+  data: { link: string; secureLink?: string; secureLinkExpiresAt?: Date },
+  b: Branding,
+  o: RenderOptions,
+): { buttons: Block[]; note: Block } | null {
+  if (field(data, 'secureLink') === undefined) return null;
+  return {
+    buttons: [
+      button(INTAKE_SECURE_LINK_ACTION, link(data, 'secureLink', o)),
+      text('Prefer to sign in? The same form is in your client portal.'),
+      secondaryButton(INTAKE_PORTAL_ACTION, link(data, 'link', o)),
+    ],
+    note: small(
+      `The secure link opens only this form and works until ${dateTime(data, 'secureLinkExpiresAt', b.timeZone)}. Opening it sends nothing: you submit when you are ready. A newer email from ${b.name} replaces this link.`,
+    ),
+  };
+}
 
 /** "Hi Sam," or, without a name, "Hello,". */
 function hello(data: { name: string }): Block {
@@ -1084,6 +1119,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const message = typeof given === 'string' ? multiLine(given) : '';
     const due = field(d, 'dueOn');
     const expires = field(d, 'expiresAt');
+    const secure = intakeSecureLink(d, b, o);
     return {
       channel: 'email',
       subject: shown ? capped(shown, 200) : `${firm} sent you a form to fill in`,
@@ -1091,13 +1127,16 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
         hello(d),
         ...(message ? [text(message)] : []),
         text(
-          `${firm} sent you ${required(d, 'formTitle')}. Open it in your client portal to fill it in, save it as you go and submit it.`,
+          secure
+            ? `${firm} sent you ${required(d, 'formTitle')}. Fill it out with the secure link below, no sign-in needed, or complete it in your client portal.`
+            : `${firm} sent you ${required(d, 'formTitle')}. Open it in your client portal to fill it in, save it as you go and submit it.`,
         ),
         ...(typeof due === 'string' ? [text(`Please complete it by ${calendarDate(due)}.`)] : []),
-        button('Open my form', link(d, 'link', o)),
+        ...(secure ? secure.buttons : [button('Open my form', link(d, 'link', o))]),
         ...(expires instanceof Date
           ? [small(`The form can be filled in until ${dateTime(d, 'expiresAt', b.timeZone)}.`)]
           : []),
+        ...(secure ? [secure.note] : []),
       ],
     };
   },
@@ -1106,19 +1145,23 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     const firm = b.name;
     const due = field(d, 'dueOn');
     const expires = field(d, 'expiresAt');
+    const secure = intakeSecureLink(d, b, o);
     return {
       channel: 'email',
       subject: `Reminder: ${capped(oneLine(required(d, 'formTitle')), 180)}`,
       blocks: [
         hello(d),
         text(
-          `${firm} is still waiting for ${required(d, 'formTitle')}. Open it in your client portal to fill it in and submit it.`,
+          secure
+            ? `${firm} is still waiting for ${required(d, 'formTitle')}. Fill it out with the secure link below, no sign-in needed, or complete it in your client portal.`
+            : `${firm} is still waiting for ${required(d, 'formTitle')}. Open it in your client portal to fill it in and submit it.`,
         ),
         ...(typeof due === 'string' ? [text(`Please complete it by ${calendarDate(due)}.`)] : []),
-        button('Open my form', link(d, 'link', o)),
+        ...(secure ? secure.buttons : [button('Open my form', link(d, 'link', o))]),
         ...(expires instanceof Date
           ? [small(`The form can be filled in until ${dateTime(d, 'expiresAt', b.timeZone)}.`)]
           : []),
+        ...(secure ? [secure.note] : []),
       ],
     };
   },
@@ -1519,6 +1562,13 @@ function htmlBody(blocks: Block[], b: Branding): string {
           );
         case 'button': {
           const href = escapeHtml(block.url);
+          if (block.secondary) {
+            return (
+              `<p style="margin:16px 0 24px;"><a href="${href}" style="display:inline-block;padding:11px 19px;` +
+              `background:${INK.surface};color:${linkColour};border:1px solid ${linkColour};` +
+              `border-radius:6px;font-weight:bold;text-decoration:none;">${escapeHtml(block.label)}</a></p>`
+            );
+          }
           return (
             `<p style="margin:24px 0;"><a href="${href}" style="display:inline-block;padding:12px 20px;` +
             `background:${primary};color:${textOn(primary)};border:1px solid ${contrast(primary, INK.surface) >= 1.5 ? primary : INK.border};` +

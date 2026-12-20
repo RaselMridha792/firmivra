@@ -10,6 +10,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
+import { PROVIDERS } from '../integrations/catalog.js';
 import { memberNames, memberRef, notAMember, sentFields } from '../workspaces/common.js';
 import { autoErrors } from './automations.common.js';
 import {
@@ -36,6 +37,14 @@ type Out<S extends z.ZodType> = z.output<S>;
 const DAY = 86_400_000;
 /** R23: an action this late (three missed 5-minute passes) means the scheduler is behind. */
 const BEHIND_MS = 15 * 60_000;
+/** Mail and SMS senders do not supply events that can start an automation. */
+const EVENT_PROVIDER_CODES = new Set(
+  PROVIDERS.filter(
+    (provider) =>
+      provider.provider !== 'textmagic' &&
+      provider.directions.some((direction) => direction === 'IMPORT' || direction === 'TWO_WAY'),
+  ).map((provider) => provider.provider),
+);
 const delta = (now: number, before: number): number | null =>
   before > 0 ? Math.round(((now - before) / before) * 100) : null;
 const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
@@ -65,9 +74,8 @@ export class AutomationsOverviewService {
    * its active members, read in the firm's scope. Never another firm's.
    */
   async catalog(businessId: string): Promise<AutomationCatalog> {
-    const { tags, members, types, taskTemplates, services, resources } = await this.read.inFirm(
-      businessId,
-      async (tx) => ({
+    const { tags, members, types, taskTemplates, services, resources, connectedProviders } =
+      await this.read.inFirm(businessId, async (tx) => ({
         tags: await tx.tag.findMany({
           where: { businessId, archivedAt: null },
           select: { id: true, name: true },
@@ -102,8 +110,15 @@ export class AutomationsOverviewService {
           select: { id: true, title: true },
           orderBy: { title: 'asc' },
         }),
-      }),
-    );
+        connectedProviders: await tx.integrationConnection.findMany({
+          where: {
+            businessId,
+            provider: { in: [...EVENT_PROVIDER_CODES] },
+            status: { in: ['CONNECTED', 'SYNCING'] },
+          },
+          select: { provider: true },
+        }),
+      }));
     // A setting naming one of the firm's records offers the firm's own (another firm's never).
     const settingChoices: Record<string, { value: string; label: string }[]> = {
       TASK_TEMPLATE: taskTemplates.map((t) => ({ value: t.id, label: t.name })),
@@ -138,6 +153,7 @@ export class AutomationsOverviewService {
         ),
       })),
       variables: VARIABLES,
+      connectedProviders: [...new Set(connectedProviders.map((c) => c.provider))].sort(),
     };
   }
 

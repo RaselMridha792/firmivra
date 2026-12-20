@@ -40,6 +40,7 @@ import {
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { currentAgreements } from '../agreements/agreements.service.js';
+import { endClientLink } from '../intake-link/client-link.js';
 import {
   portalSignatureRequired,
   requireFirmWideAgreement,
@@ -91,6 +92,13 @@ export interface PortalClient {
   kind: 'client';
   clientId: string;
   primary: boolean;
+}
+
+/** How a submit came: the portal (none), or a client's secure link (R2-19b/21). */
+export interface SubmitOptions {
+  via?: 'link';
+  /** Run in the submit's transaction once the intake row is held; throws to refuse it. */
+  recheck?: (tx: TxClient) => Promise<void>;
 }
 
 /** Who may reach an intake: the client of its engagement (portal) or a member (firm). */
@@ -586,6 +594,8 @@ export class IntakesService {
       const row = await this.lockRow(tx, businessId, reach, id);
       if (!from.includes(row.status)) throw invalidStatus();
       await tx.intake.update({ where: { id }, data: { status: to } });
+      // R2-19b/21: no client secure link outlives the submit (lockVersion ends it); this keeps it so.
+      await endClientLink(tx, businessId, id);
       return this.view(tx, businessId, await this.row(tx, businessId, reach, id));
     });
     await this.audit.log(to === 'COMPLETED' ? 'intake.completed' : 'intake.review_started', {
@@ -607,6 +617,7 @@ export class IntakesService {
       const row = await this.lockRow(tx, businessId, reach, id);
       if (row.status !== 'SUBMITTED' && row.status !== 'UNDER_REVIEW') throw invalidStatus();
       await tx.intake.update({ where: { id }, data: { status: 'COMPLETED' } });
+      await endClientLink(tx, businessId, id);
       const owner = await tx.intake.findFirst({
         where: { businessId, id },
         select: { engagement: { select: { clientId: true } } },
@@ -696,7 +707,9 @@ export class IntakesService {
    * takes no Terms and Privacy acceptance (400 VALIDATION_FAILED). A save or an upload that lands
    * between the check and the lock starts the submit again (at most SUBMIT_ATTEMPTS times, then
    * 409 INTAKE_CHANGED), so what was checked is what is locked; one that comes while the submit
-   * holds the row waits and then finds it locked.
+   * holds the row waits and then finds it locked. `options`: Intake Forms Review 3 R2-19b/21's
+   * secure link submits through here too (`via: 'link'` in the audit), its link checked again by
+   * `recheck` once the row is held (it throws when the link is no longer live).
    */
   async submit(
     businessId: string,
@@ -710,6 +723,7 @@ export class IntakesService {
     },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
+    options: SubmitOptions = {},
   ): Promise<MyIntake> {
     if (body.signature?.acceptLegal) {
       throw new BadRequestException({
@@ -733,7 +747,7 @@ export class IntakesService {
     }
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.submitOnce(businessId, who, id, login, body, signer, source);
+        return await this.submitOnce(businessId, who, id, login, body, signer, source, options);
       } catch (error) {
         const again =
           error instanceof HttpException &&
@@ -751,6 +765,7 @@ export class IntakesService {
     body: { signature?: z.output<typeof IntakeSignatureInput>; consent?: true },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
+    options: SubmitOptions,
   ): Promise<MyIntake> {
     const before = await this.inFirm(businessId, async (tx) => ({
       row: await this.row(tx, businessId, who, id),
@@ -775,6 +790,7 @@ export class IntakesService {
       await tx.$queryRaw`SELECT 1 FROM intakes WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
       const row = await this.row(tx, businessId, who, id);
       requireOpen(row.status);
+      await options.recheck?.(tx);
       const current = row.submissions[0];
       if (current?.id !== draft.id || current.submittedAt) throw locked();
       const files = await this.slotFiles(tx, businessId, id);
@@ -836,7 +852,12 @@ export class IntakesService {
     await this.audit.log(
       'intake.submitted',
       { type: 'intake', id },
-      { version: draft.version, detached: hidden.length, ...consentEvidence(body.consent) },
+      {
+        version: draft.version,
+        detached: hidden.length,
+        ...(options.via ? { via: options.via } : {}),
+        ...consentEvidence(body.consent),
+      },
     );
     // Row 23: Notify assigned staff member off leaves the assigned staff out of the notice.
     const excludes = await this.inFirm(businessId, (tx) =>

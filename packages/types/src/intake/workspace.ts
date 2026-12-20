@@ -492,6 +492,8 @@ export const AssignedFormEvent = z.object({
     'ARCHIVED',
     // The schedule job set it Expired at its expiration.
     'EXPIRED',
+    // Intake Forms Review 3, R2-19b/21: a member turned the form's secure link off.
+    'LINK_OFF',
   ]),
   label: z.string(),
   by: z.string().nullable(),
@@ -543,6 +545,17 @@ export const AssignedFormRecord = AssignedFormRow.extend({
   revisionNote: z.string().nullable(),
   /** USABILITY-03: the form version this one was sent with (Duplicate copies exactly it). */
   formVersionId: z.uuid().nullable().default(null),
+  /**
+   * Intake Forms Review 3, R2-19b/21: the no-login secure link of a form sent by email (a
+   * lead's, or a client's). `active` while it opens the form (a client's only while the client
+   * can still act on it: Sent, In Progress, Needs Correction; the link not past `expiresAt`).
+   * `expiresAt` while a link is kept: Turn off secure link (`api.intakeForms.turnOffSecureLink`)
+   * ends it at once, offered while `expiresAt` is ahead. Each email of the form gives a new link
+   * that replaces the older one; a client's submit or completion ends it.
+   */
+  secureLink: z
+    .object({ active: z.boolean(), expiresAt: DateTime.nullable() })
+    .default({ active: false, expiresAt: null }),
   /**
    * Review Two 19b: only in the answer to Resend or Remind, what really happened, as a send's
    * `delivery` says it (SENT: the mail service took the email or the portal notice was written;

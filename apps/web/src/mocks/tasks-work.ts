@@ -406,7 +406,9 @@ function seed(empty: boolean): Store {
       store,
       1,
       'Quarterly Bookkeeping Review',
-      CLIENTS[2]!,
+      // Its engagement is the clients mock's Bookkeeping service for this client, so Related To
+      // names it by the service, as the API does (Bookkeeping Review 3 follow-up, Dec 17).
+      { id: '0199b6a1-0000-7000-8000-000000000002', displayName: 'Acme Widgets LLC (fake)' },
       3,
       'MONTH',
       '0199b6a2-0000-7000-8000-000000000002',
@@ -1060,8 +1062,8 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         .filter((t) => q.dueSet !== true || t.dueOn !== null)
         .filter((t) => !q.dueFrom || (t.dueOn !== null && t.dueOn >= q.dueFrom))
         .filter((t) => !q.dueTo || (t.dueOn !== null && t.dueOn <= q.dueTo))
-        // T-D02, as the API: completed on these days of the firm's zone (the card's own days, so
-        // the list matches its count at any hour; out of CI quarantine Dec 17).
+        // T-D02, as the API: completed on these days of the firm's zone, so the list matches its
+        // count at any hour.
         .filter(
           (t) =>
             !q.completedFrom ||
