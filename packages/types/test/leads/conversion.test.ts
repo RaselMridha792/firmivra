@@ -66,16 +66,31 @@ describe('conversionReceipt', () => {
     });
   });
 
-  it('an older conversion with no counts for tags and follow-ups still says what it can', () => {
+  it('an older conversion says Not recorded where it cannot know, and Moved only what it counted', () => {
+    // Rasel's #1943 review: rebuilt from counts, a 0 may be "not selected", an unknown client
+    // may be an existing one, and tags and follow-ups were not counted at all.
     const items = conversionReceipt({
       carry: null,
       newClient: null,
       counts: { ...counts, tags: null, followUps: null },
     });
-    expect(outcome(items)).toMatchObject({
-      contactInfo: ['MOVED', null],
-      tags: ['MOVED', null],
-      followUps: ['NOT_MOVED', null],
+    expect(outcome(items)).toEqual({
+      contactInfo: ['NOT_RECORDED', null],
+      attribution: ['MOVED', 1],
+      notes: ['MOVED', 2],
+      communications: ['NOT_RECORDED', null],
+      appointments: ['MOVED', 1],
+      tasks: ['NOT_RECORDED', null],
+      documents: ['MOVED', 3],
+      intakeForms: ['NOT_RECORDED', null],
+      tags: ['NOT_RECORDED', null],
+      followUps: ['NOT_RECORDED', null],
     });
+    expect(items.find((i) => i.category === 'tasks')!.detail).toMatch(/^Not recorded/);
+    expect(
+      outcome(
+        conversionReceipt({ carry: null, newClient: null, counts: { ...counts, campaigns: 0 } }),
+      ).attribution,
+    ).toEqual(['NOT_RECORDED', null]);
   });
 });

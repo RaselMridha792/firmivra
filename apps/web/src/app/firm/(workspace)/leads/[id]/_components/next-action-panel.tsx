@@ -10,7 +10,10 @@ import { ACTIONS, FollowUpCard } from './tab-tasks';
 // Octavia's Leads Review 3 (Red-N1): the lead's next action at the top of every tab, next to its
 // status and assigned staff: what is next, when (with the firm's zone), whose it is and whether
 // it is overdue; or "No follow-up scheduled" with Add Follow-Up, which opens the follow-up form
-// and sends nothing.
+// and sends nothing. A closed lead (converted, lost or declined) runs no follow-ups, so it says
+// "Lead closed" and offers no Add Follow-Up (the API refuses that save; Rasel's #1943 review).
+
+const CLOSED: readonly LeadProfile['stage'][] = ['CONVERTED', 'DECLINED', 'LOST'];
 
 /** The owner of the next step: the step's own (a sequence's), else the lead's. */
 export function nextOwner(lead: LeadProfile): string | null {
@@ -34,6 +37,7 @@ export function NextActionPanel({
   if (!lead) return null;
   const next = lead.nextAction;
   const owner = nextOwner(lead);
+  const closed = CLOSED.includes(lead.stage);
   return (
     <section
       aria-label="Next action"
@@ -44,7 +48,11 @@ export function NextActionPanel({
     >
       <CalendarCheck aria-hidden weight="fill" className="size-4 shrink-0 text-action" />
       <span className="font-semibold text-heading">Next Action:</span>
-      {next ? (
+      {closed ? (
+        <span data-testid="next-action-closed" className="text-muted">
+          Lead closed: no follow-ups run on it.
+        </span>
+      ) : next ? (
         <>
           <span data-testid="next-action-what" className="font-medium text-heading">
             {ACTIONS.find((a) => a.value === next.type)?.label ?? next.type}

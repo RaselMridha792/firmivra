@@ -19,6 +19,7 @@ const OUTCOME_TONE: Record<ConversionOutcome, 'success' | 'neutral' | 'info' | '
   STAYED: 'info',
   NOT_SELECTED: 'neutral',
   NOT_MOVED: 'warning',
+  NOT_RECORDED: 'neutral',
 };
 
 /**

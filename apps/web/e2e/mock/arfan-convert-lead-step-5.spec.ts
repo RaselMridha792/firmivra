@@ -22,6 +22,13 @@ test('shows the completed conversion and its receipt', async ({ page }) => {
     page.getByRole('list', { name: 'What moved to the client' }).getByRole('listitem'),
   ).toHaveCount(10);
   await expect(page.getByTestId('receipt-client')).toContainText('(CL-');
+  // Rasel's #1943 review: rebuilt with nothing counted, it claims nothing it does not know.
+  for (const category of ['contactInfo', 'notes', 'tags', 'followUps']) {
+    await expect(page.getByTestId(`receipt-${category}`)).toContainText('Not recorded');
+  }
+  await expect(page.getByRole('list', { name: 'What moved to the client' })).not.toContainText(
+    'Moved to the client',
+  );
   await expect(page.getByRole('link', { name: 'View Client' })).toHaveAttribute(
     'href',
     '/clients/0199c0c0-1c00-7000-8000-000000000007',
