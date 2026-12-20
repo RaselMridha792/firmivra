@@ -177,6 +177,7 @@ export const cases: CaseModule['cases'] = {
   },
   'POST /api/v1/business/intakes/:id/resend': { params: { id: 'intake' } },
   'POST /api/v1/business/intakes/:id/remind': { params: { id: 'intake' } },
+  'POST /api/v1/business/intakes/:id/secure-link/turn-off': { params: { id: 'intake' } },
   'POST /api/v1/business/intakes/:id/archive': { params: { id: 'intake' } },
   // Intake Forms Review 3 (R2-24c): Restore an archived form.
   'POST /api/v1/business/intakes/:id/restore': { params: { id: 'intake' } },

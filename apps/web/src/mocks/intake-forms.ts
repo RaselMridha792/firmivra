@@ -397,6 +397,13 @@ function seed(empty: boolean): Store {
           revisionNote: null,
           // Intake Review 2 23-g: the mock firm numbers its forms (Auto-generate submission ID on).
           submissionId: submissionIdOf(i + 1),
+          // R2-19b/21: an open form sent by email has its secure link on (Owen: none, no login).
+          secureLink: ['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(status)
+            ? {
+                active: name !== 'Owen Hartley',
+                expiresAt: name !== 'Owen Hartley' ? ago(-24 * 20) : null,
+              }
+            : { active: false, expiresAt: null },
         };
       });
   return {
@@ -842,6 +849,11 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         history: [],
         communications: [],
         revisionNote: null,
+        // R2-19b/21: an emailed form carries a secure link of up to 30 days.
+        secureLink:
+          input.channel === 'EMAIL'
+            ? { active: true, expiresAt: ago(-24 * 14) }
+            : { active: false, expiresAt: null },
       };
       event(r, 'SENT', `Form sent by ${input.channel.toLowerCase()}`);
       s.assigned.unshift(r);
@@ -977,6 +989,17 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     // 19b as the API: only an open form, and the answer says what really happened.
     resend: async (id) => nudge(id, 'resend'),
     remind: async (id) => nudge(id, 'remind'),
+    // R2-19b/21 as the API: the emailed link off at once, kept in History.
+    turnOffSecureLink: async (id) => {
+      await mockDelay();
+      const r = find(id);
+      needs('EDIT');
+      if (r.secureLink.expiresAt) {
+        r.secureLink = { active: false, expiresAt: null };
+        event(r, 'LINK_OFF', 'Secure link turned off');
+      }
+      return copy(r);
+    },
     markReviewed: async (id) => {
       await mockDelay();
       const r = find(id);

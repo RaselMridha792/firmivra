@@ -10,6 +10,7 @@ import {
 import type { FieldEncryption } from '../field-encryption/field-encryption.service.js';
 import { maskStoredNumbers, sealIntakeNumbers } from './intake-numbers.js';
 import { signingRefusal } from './intake-signing.js';
+import { endClientLink } from '../intake-link/client-link.js';
 
 type Values = Record<string, unknown>;
 
@@ -100,4 +101,7 @@ export async function lockVersion(
     where: { id: ids.intakeId },
     data: { status: 'SUBMITTED', correctionNote: null },
   });
+  // R2-19b/21: a client's secure link ends with the submit (portal or link); a reopened form
+  // gets a new one with its next email.
+  await endClientLink(tx, ids.businessId, ids.intakeId);
 }

@@ -20,6 +20,7 @@ import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
 import { Notifier } from '../notifications/notifier.js';
 import { changedFields, NO_DATE_OF_BIRTH, readDateOfBirth } from './client-secrets.js';
+import { endClientLinks } from '../intake-link/client-link.js';
 
 type UpdateBody = z.output<typeof UpdateMyProfileRequest>;
 /** Whose login number follows which firm's client record. */
@@ -332,6 +333,8 @@ export class MyProfileService {
         where: { businessId, id: clientAccountId, status: 'ACTIVE' },
         data: { status: 'DISABLED' },
       });
+      // R2-19b/21: the client's emailed secure links end with this login.
+      await endClientLinks(tx, businessId, client.id);
       if (count === 0) {
         throw new ConflictException({
           code: 'NOT_ACTIVE',

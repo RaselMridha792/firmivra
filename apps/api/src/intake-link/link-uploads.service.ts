@@ -42,26 +42,50 @@ import { checkFile, type FileRefusal } from '../storage/file-checks.js';
 import { readBudget } from '../storage/read-budget.js';
 import { MultipartUploadId, uploadTokenSeconds } from '../storage/upload-token.js';
 import { REFUSALS_SINCE_MS } from '../storage/uploads.service.js';
-import { IntakeLinkService, type LinkFirm, linkFiles, linkInvalid } from './intake-link.service.js';
+import { addServiceEvent } from '../bookkeeping/bookkeeping-activity.js';
+import { toIntakeUpload, uploadSelect } from '../intake/intakes.service.js';
+import {
+  IntakeLinkService,
+  type LinkFirm,
+  type LinkRow,
+  linkInvalid,
+  linkUploads,
+} from './intake-link.service.js';
 
-/** What `createUpload` decided, sealed into the ticket: confirm takes everything from here. */
-const LinkUploadClaim = z.object({
-  pool: z.literal('CLIENT'),
-  businessId: z.uuid(),
-  intakeId: z.uuid(),
-  leadId: z.uuid(),
-  /** The link's token hash: a ticket answers only the link (and so the cookie) that asked. */
-  tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
-  slot: z.string(),
-  /** tenant/{businessId}/leads/{leadId}/{uuid}, chosen by the API (the leads scan prefix). */
-  key: z.string(),
-  fileName: z.string(),
-  contentType: UploadContentType,
-  sizeBytes: z.number().int().positive(),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  /** The multipart upload confirm completes; null or absent for a PUT. */
-  uploadId: MultipartUploadId.nullable().optional(),
-});
+/**
+ * What `createUpload` decided, sealed into the ticket: confirm takes everything from here. A
+ * lead's link (`leadId`) keeps lead_uploads rows; a client's (R2-19b/21: `client`) keeps
+ * documents of that client's engagement, in the intake's slot.
+ */
+const LinkUploadClaim = z
+  .object({
+    pool: z.literal('CLIENT'),
+    businessId: z.uuid(),
+    intakeId: z.uuid(),
+    leadId: z.uuid().optional(),
+    client: z
+      .object({
+        clientId: z.uuid(),
+        engagementId: z.uuid(),
+        taxYear: z.number().int().nullable(),
+      })
+      .optional(),
+    /** The link's token hash: a ticket answers only the link (and so the cookie) that asked. */
+    tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
+    slot: z.string(),
+    /**
+     * Chosen by the API, under the scanned prefixes: tenant/{businessId}/leads/{leadId}/{uuid} for a
+     * lead, tenant/{businessId}/documents/{uuid} for a client (as the portal's uploads).
+     */
+    key: z.string(),
+    fileName: z.string(),
+    contentType: UploadContentType,
+    sizeBytes: z.number().int().positive(),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    /** The multipart upload confirm completes; null or absent for a PUT. */
+    uploadId: MultipartUploadId.nullable().optional(),
+  })
+  .refine((c) => (c.leadId === undefined) !== (c.client === undefined));
 type LinkUploadClaim = z.infer<typeof LinkUploadClaim>;
 
 export class LinkUploadTokens extends Sealer<LinkUploadClaim> {
@@ -87,6 +111,11 @@ export const LINK_UPLOAD_PROVIDERS: Provider[] = [
 ];
 
 const tooMany = draftErrors.tooManyFiles;
+/** A client's file goes only into an open service (as the portal's: ACTIVE, or PENDING for a form). */
+const noOpenService = () => refusal('NO_OPEN_SERVICE');
+/** Where a client's link file is kept: the firm's documents prefix, as a portal upload. */
+const clientUploadKey = (businessId: string, uploadId: string) =>
+  `tenant/${businessId}/documents/${uploadId}`;
 const notAnUpload = () =>
   draftErrors.invalid([
     { step: '', path: ['slot'], label: 'slot', message: 'Not an upload of this form' },
@@ -102,6 +131,10 @@ const notAnUpload = () =>
  * is bound to that intake and token. Remove deletes only a file of that same intake (never by id
  * alone), while it is open. Open tickets count toward the caps; a ticket that can no longer be
  * confirmed has its object deleted. The audit holds ids and slot keys, never a file name.
+ * Intake Forms Review 3, R2-19b/21: a client's link keeps each file as one of the client's
+ * documents in the intake's slot (no signed-in uploader: documents_intake_rules takes it only
+ * through the live link), under the documents prefix and its scan; Remove takes it out of the form
+ * and it stays one of the client's documents, as the portal's Remove does.
  */
 @Injectable()
 export class LinkUploadsService {
@@ -135,15 +168,27 @@ export class LinkUploadsService {
       await checkIntakeFileSize(tx, businessId, body.sizeBytes);
       await checkIntakeFileType(tx, businessId, body.contentType);
     });
-    const leadId = row.leadId!;
+    const engagement = row.engagement;
+    if (!row.leadId && engagement?.status !== 'ACTIVE' && engagement?.status !== 'PENDING') {
+      throw noOpenService();
+    }
+    const whose = row.leadId
+      ? { leadId: row.leadId, key: leadUploadKey(businessId, row.leadId, randomUUID()) }
+      : {
+          client: {
+            clientId: engagement!.clientId,
+            engagementId: engagement!.id,
+            taxYear: engagement!.taxYear,
+          },
+          key: clientUploadKey(businessId, randomUUID()),
+        };
     const ticket: LinkUploadClaim = {
       pool: 'CLIENT',
       businessId,
       intakeId: row.id,
-      leadId,
+      ...whose,
       tokenHash: claim.tokenHash,
       slot: body.slot,
-      key: leadUploadKey(businessId, leadId, randomUUID()),
       fileName: body.fileName,
       contentType: body.contentType,
       sizeBytes: body.sizeBytes,
@@ -158,7 +203,7 @@ export class LinkUploadsService {
     await this.inFirm(businessId, async (tx) => {
       await holdIntake(tx, row.id);
       requireOpen((await this.links.rowIn(tx, firm, claim)).status);
-      const files = await linkFiles(tx, businessId, row.id);
+      const files = await linkUploads(tx, businessId, row);
       const taken = [...files, ...(await openTickets(tx, row.id, LINK_UPLOAD_ACTIONS))];
       const inSlot = taken.filter((f) => f.slot === body.slot).length;
       if (inSlot >= field.maxFiles || taken.length >= INTAKE_LIMITS.maxFiles) throw tooMany();
@@ -186,33 +231,29 @@ export class LinkUploadsService {
       if (await this.stillOpen(ticket)) throw refusal('UPLOAD_EXPIRED');
       return this.refuse(ticket, refusal('UPLOAD_EXPIRED'));
     }
-    const db = this.database.forBusiness(firm.id);
-    if (await db.leadUpload.findFirst({ where: { s3Key: ticket.key }, select: { id: true } })) {
-      throw refusal('UPLOAD_EXPIRED');
-    }
+    if (await this.inFirm(firm.id, (tx) => saved(tx, ticket))) throw refusal('UPLOAD_EXPIRED');
     const refused = await this.checkStored(ticket);
     if (refused) return this.refuse(ticket, refusal(refused));
     try {
       return await this.inFirm(firm.id, async (tx) => {
         await lockKey(tx, ticket.key);
-        if (await tx.leadUpload.findFirst({ where: { s3Key: ticket.key } })) {
-          throw refusal('UPLOAD_EXPIRED');
-        }
+        if (await saved(tx, ticket)) throw refusal('UPLOAD_EXPIRED');
         if (await this.refusedBefore(tx, ticket)) throw refusal('UPLOAD_MISMATCH');
         // The intake first (as submit holds it), then count: parallel confirms count one by one.
         await holdIntake(tx, ticket.intakeId);
         const row = await this.links.rowIn(tx, firm, claim);
         requireOpen(row.status);
-        const files = await linkFiles(tx, firm.id, row.id);
+        const files = await linkUploads(tx, firm.id, row);
         const definition = readDefinition(row.form, row.form.service.kind);
         const field = intakeFields(definition).find((f) => f.key === ticket.slot);
         const inSlot = files.filter((f) => f.slot === ticket.slot).length;
         const max = field?.type === 'upload' ? field.maxFiles : 0;
         if (inSlot >= max || files.length >= INTAKE_LIMITS.maxFiles) throw tooMany();
+        if (ticket.client) return this.keepClientFile(tx, ticket, ticket.client, row);
         const created = await tx.leadUpload.create({
           data: {
             businessId: firm.id,
-            leadId: ticket.leadId,
+            leadId: ticket.leadId!,
             intakeId: ticket.intakeId,
             slot: ticket.slot,
             fileName: ticket.fileName,
@@ -225,7 +266,7 @@ export class LinkUploadsService {
         });
         // A new upload starts PENDING (the database insists); local mode scans it at once.
         const scanned = this.config.scanMode === 'local';
-        const saved = await tx.leadUpload.update({
+        const stored = await tx.leadUpload.update({
           where: { id: created.id },
           data: scanned ? { scanStatus: 'CLEAN', scannedAt: new Date() } : {},
         });
@@ -236,12 +277,17 @@ export class LinkUploadsService {
           { uploadId: uploadIdOf(ticket.key), leadUploadId: created.id, slot: ticket.slot },
           { businessId: firm.id },
         );
-        return intakeUpload(saved);
+        return intakeUpload(stored);
       });
     } catch (error) {
       if ((error as { code?: string }).code === 'P2002') throw refusal('UPLOAD_EXPIRED');
       const code = codeOf(error);
-      if (code === 'TOO_MANY_FILES' || code === 'INTAKE_LOCKED' || code === 'LINK_INVALID') {
+      if (
+        code === 'TOO_MANY_FILES' ||
+        code === 'INTAKE_LOCKED' ||
+        code === 'LINK_INVALID' ||
+        code === 'NO_OPEN_SERVICE'
+      ) {
         return this.refuse(ticket, error as HttpException);
       }
       // The database refused the row: the link or the intake closed while this confirm waited.
@@ -260,6 +306,7 @@ export class LinkUploadsService {
       const row = await this.links.rowIn(tx, firm, claim);
       await holdIntake(tx, row.id);
       requireOpen((await this.links.rowIn(tx, firm, claim)).status);
+      if (!row.leadId) return this.detachClientFile(tx, firm.id, row, id);
       const file = z.uuid().safeParse(id).success
         ? await tx.leadUpload.findFirst({
             where: { id, businessId: firm.id, intakeId: row.id, leadId: row.leadId! },
@@ -277,11 +324,112 @@ export class LinkUploadsService {
       );
       return file.s3Key;
     });
+    if (key === null) return { ok: true };
     await this.storage.remove(key).catch((error: unknown) => {
       const name = error instanceof Error ? error.name : typeof error;
       this.logger.warn(`Could not delete the file of lead upload ${id}: ${name}`);
     });
     return { ok: true };
+  }
+
+  /**
+   * R2-19b/21: the client's file, kept as one of the client's documents in the intake's slot, in
+   * the confirm's transaction (the intake held, the slot counted): CLIENT_TO_FIRM, no signed-in
+   * uploader (the database takes it only through the live link), no category or retention yet
+   * (as a portal upload without one), PENDING until scanned (local mode: CLEAN at once).
+   */
+  private async keepClientFile(
+    tx: TxClient,
+    ticket: LinkUploadClaim,
+    client: NonNullable<LinkUploadClaim['client']>,
+    row: LinkRow,
+  ): Promise<IntakeUpload> {
+    const businessId = ticket.businessId;
+    const status = row.engagement?.status;
+    if (status !== 'ACTIVE' && status !== 'PENDING') throw noOpenService();
+    const created = await tx.document.create({
+      data: {
+        businessId,
+        clientId: client.clientId,
+        engagementId: client.engagementId,
+        direction: 'CLIENT_TO_FIRM',
+        fileName: ticket.fileName,
+        contentType: ticket.contentType,
+        sizeBytes: ticket.sizeBytes,
+        sha256: ticket.sha256,
+        s3Key: ticket.key,
+        taxYear: client.taxYear,
+        intakeId: row.id,
+        intakeSlot: ticket.slot,
+        uploadedByUserId: null,
+      },
+      select: { id: true },
+    });
+    const scanned = this.config.scanMode === 'local';
+    const doc = await tx.document.update({
+      where: { id: created.id },
+      data: scanned ? { scanStatus: 'CLEAN', scannedAt: new Date() } : {},
+      select: uploadSelect,
+    });
+    await this.audit.logIn(
+      tx,
+      LINK_UPLOAD_ACTIONS.confirmed,
+      { type: 'intake', id: row.id },
+      { uploadId: uploadIdOf(ticket.key), documentId: created.id, slot: ticket.slot },
+      { businessId },
+    );
+    await this.audit.logIn(
+      tx,
+      'document.uploaded',
+      { type: 'document', id: created.id },
+      {
+        clientId: client.clientId,
+        serviceId: client.engagementId,
+        direction: 'CLIENT_TO_FIRM',
+        uploadId: uploadIdOf(ticket.key),
+        scanMode: this.config.scanMode,
+        intakeId: row.id,
+        intakeSlot: ticket.slot,
+        via: 'intake_link',
+      },
+      { businessId },
+    );
+    await addServiceEvent(tx, businessId, client.engagementId, {
+      kind: 'document',
+      documentId: created.id,
+      fileName: ticket.fileName,
+      actorUserId: null,
+    });
+    return toIntakeUpload(doc);
+  }
+
+  /**
+   * R2-19b/21: Remove on a client's link takes a file of this intake (any of the client's files
+   * in its slots) out of the form while it is open; it stays one of the client's documents, as
+   * the portal's Remove does. Any other id is 404. Nothing to delete from storage (null).
+   */
+  private async detachClientFile(
+    tx: TxClient,
+    businessId: string,
+    row: LinkRow,
+    id: string,
+  ): Promise<null> {
+    const file = z.uuid().safeParse(id).success
+      ? await tx.document.findFirst({
+          where: { id, businessId, intakeId: row.id, clientId: row.engagement!.clientId },
+          select: { intakeSlot: true },
+        })
+      : null;
+    if (!file) throw notFound();
+    await tx.document.update({ where: { id }, data: { intakeId: null, intakeSlot: null } });
+    await this.audit.logIn(
+      tx,
+      'intake_link.upload_removed',
+      { type: 'intake', id: row.id },
+      { documentId: id, slot: file.intakeSlot },
+      { businessId },
+    );
+    return null;
   }
 
   /** Whether the ticket's own intake still takes files through that ticket's link. */
@@ -359,9 +507,9 @@ export class LinkUploadsService {
    * commits; then the object is deleted. A later confirm of the key finds the refusal.
    */
   private async refuse(ticket: LinkUploadClaim, error: HttpException): Promise<never> {
-    const saved = await this.inFirm(ticket.businessId, async (tx) => {
+    const kept = await this.inFirm(ticket.businessId, async (tx) => {
       await lockKey(tx, ticket.key);
-      if (await tx.leadUpload.findFirst({ where: { s3Key: ticket.key } })) return true;
+      if (await saved(tx, ticket)) return true;
       await this.audit.logIn(
         tx,
         LINK_UPLOAD_ACTIONS.refused,
@@ -371,7 +519,7 @@ export class LinkUploadsService {
       );
       return false;
     });
-    if (saved) throw refusal('UPLOAD_EXPIRED');
+    if (kept) throw refusal('UPLOAD_EXPIRED');
     if (ticket.uploadId) {
       await this.storage.abortUpload(ticket.key, ticket.uploadId).catch(() => {
         this.logger.warn(`Could not drop the refused multipart upload ${uploadIdOf(ticket.key)}`);
@@ -392,6 +540,15 @@ export class LinkUploadsService {
       throw storageUnavailable();
     }
   }
+}
+
+/** Whether the ticket's key is saved already (a lead's link file, or a client's document). */
+async function saved(tx: TxClient, ticket: LinkUploadClaim): Promise<boolean> {
+  const where = { businessId: ticket.businessId, s3Key: ticket.key };
+  const row = ticket.client
+    ? await tx.document.findFirst({ where, select: { id: true } })
+    : await tx.leadUpload.findFirst({ where, select: { id: true } });
+  return row !== null;
 }
 
 /** The intake row, as submit holds it: a confirm, a removal and a submit take turns. */

@@ -92,6 +92,12 @@ export function createIntakeFormsClient(request: ApiRequest) {
     remind: async (id: string): Promise<AssignedFormRecord> =>
       request(AssignedFormRecord, `${intake(id)}/remind`, post()),
     /**
+     * Intake Forms Review 3, R2-19b/21: Turn off secure link (Edit on Intake Forms). The emailed
+     * link stops opening the form at once; the portal and the next email's new link still work.
+     */
+    turnOffSecureLink: async (id: string): Promise<AssignedFormRecord> =>
+      request(AssignedFormRecord, `${intake(id)}/secure-link/turn-off`, post()),
+    /**
      * Clients Review Two N8-17: Accept (SUBMITTED or UNDER_REVIEW to COMPLETED, as Mark Reviewed),
      * and the form's client New → Active (a client past New stays as it is).
      */
