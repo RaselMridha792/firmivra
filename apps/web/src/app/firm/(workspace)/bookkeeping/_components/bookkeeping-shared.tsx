@@ -208,6 +208,8 @@ export const BK_ERRORS: Record<string, string> = {
   REPORT_STATE: 'The report is not in the right state for that.',
   REPORT_NOT_PUBLISHED: 'Publish the report first.',
   NOT_THIS_CLIENTS: 'That belongs to another client.',
+  // Review 3 (Flow-N4).
+  REVIEWER_IS_PREPARER: 'Choose a reviewer other than the person who prepared it.',
   // BK-RPT.
   REPORT_NOT_SUPPORTED: 'Figures for this report type are not worked out yet.',
   NO_PERIOD: 'Set the bookkeeping period this report covers first.',

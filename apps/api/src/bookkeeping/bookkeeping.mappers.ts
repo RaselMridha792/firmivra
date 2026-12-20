@@ -207,6 +207,8 @@ export const reportSelect = {
   deliveredAt: true,
   deliveredByUserId: true,
   engagementReportId: true,
+  reviewRouting: true,
+  reviewerUserId: true,
   engagement: {
     select: { bookkeepingProfile: { select: { id: true } }, client: { select: clientRefSelect } },
   },
@@ -239,6 +241,8 @@ export function toReport(
     deliveredAt: iso(r.deliveredAt),
     deliveredBy: memberRefOf(names, r.deliveredByUserId),
     engagementReportId: r.engagementReportId,
+    reviewRouting: r.reviewRouting,
+    reviewer: memberRefOf(names, r.reviewerUserId),
   };
 }
 
@@ -247,8 +251,15 @@ export const reportMemberIds = (
     generatedByUserId: string | null;
     reviewedByUserId: string | null;
     deliveredByUserId: string | null;
+    reviewerUserId?: string | null;
   }[],
-) => rows.flatMap((r) => [r.generatedByUserId, r.reviewedByUserId, r.deliveredByUserId]);
+) =>
+  rows.flatMap((r) => [
+    r.generatedByUserId,
+    r.reviewedByUserId,
+    r.deliveredByUserId,
+    r.reviewerUserId ?? null,
+  ]);
 
 export const reconSelect = {
   id: true,
@@ -272,6 +283,8 @@ export const reconSelect = {
   discrepancyNote: true,
   discrepancyNoteBy: true,
   discrepancyNoteAt: true,
+  reviewRouting: true,
+  reviewerUserId: true,
   updatedAt: true,
   account: { select: { id: true, name: true, type: true, mask: true } },
 } satisfies Prisma.BookkeepingReconciliationSelect;
@@ -309,6 +322,8 @@ export const toReconciliation = (
           at: r.discrepancyNoteAt.toISOString(),
         }
       : null,
+  reviewRouting: r.reviewRouting,
+  reviewer: memberRefOf(names, r.reviewerUserId),
   updatedAt: r.updatedAt.toISOString(),
 });
 

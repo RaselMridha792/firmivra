@@ -557,6 +557,15 @@ enum BookkeepingReportType {
   SETTLEMENT
 }
 
+/// Bookkeeping Review 3 (Flow-N4): who reviews a report or reconciliation. ASSIGNED: the chosen
+/// reviewer (never the preparer; Owner and Admin may also act). SELF: the preparer approves their
+/// own work (Owner and Admin only). NONE: no review step (Owner and Admin only).
+enum ReviewRouting {
+  ASSIGNED
+  SELF
+  NONE
+}
+
 /// The work and review of one report: not started, being prepared, in review, approved, delivered
 /// to the client (which freezes it).
 enum ReportReviewStatus {
@@ -1268,6 +1277,9 @@ model Membership {
   automationRules              AutomationRule[]
   automationEventConfirmations AutomationEventConfirmation[]
   bookkeepingProfiles          BookkeepingProfile[]
+  /// Flow-N4: the reports and reconciliations this member reviews.
+  bookkeepingReportReviews     BookkeepingReport[]           @relation("BookkeepingReportReviewer")
+  bookkeepingReconReviews      BookkeepingReconciliation[]   @relation("BookkeepingReconciliationReviewer")
   taxPlans                     TaxPlan[]                     @relation("TaxPlanAssignee")
   taxPlansReviewing            TaxPlan[]                     @relation("TaxPlanReviewer")
   taxPlanApprovalsRecorded     TaxPlanApproval[]             @relation("TaxPlanApprovalRecordedBy")
@@ -11456,9 +11468,14 @@ model BookkeepingReconciliation {
   discrepancyNote       String?              @map("discrepancy_note")
   discrepancyNoteBy     String?              @map("discrepancy_note_by") @db.Uuid
   discrepancyNoteAt     DateTime?            @map("discrepancy_note_at") @db.Timestamptz(3)
+  /// Flow-N4: who reviews it; null until chosen (an Owner or Admin approves, as before). ASSIGNED
+  /// needs reviewerUserId (a CHECK). New rows take the client's reviewer when it has one.
+  reviewRouting         ReviewRouting?       @map("review_routing")
+  reviewerUserId        String?              @map("reviewer_user_id") @db.Uuid
   createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  reviewer            Membership?              @relation("BookkeepingReconciliationReviewer", fields: [businessId, reviewerUserId], references: [businessId, userId], onDelete: Restrict)
   period              BookkeepingPeriod        @relation(fields: [businessId, periodId], references: [businessId, id], onDelete: Restrict)
   account             BookkeepingAccount       @relation(fields: [businessId, accountId], references: [businessId, id], onDelete: Restrict)
   statement           Document?                @relation(fields: [businessId, statementDocumentId], references: [businessId, id], onDelete: Restrict)
@@ -11468,6 +11485,7 @@ model BookkeepingReconciliation {
   @@unique([businessId, id])
   @@unique([businessId, periodId, accountId])
   @@index([businessId, status])
+  @@index([businessId, reviewerUserId])
   @@map("bookkeeping_reconciliations")
 }
 
@@ -11499,9 +11517,14 @@ model BookkeepingReport {
   deliveredByUserId  String?               @map("delivered_by_user_id") @db.Uuid
   /// The published engagement report the client sees.
   engagementReportId String?               @map("engagement_report_id") @db.Uuid
+  /// Flow-N4: who reviews it; null until chosen (an Owner or Admin approves, as before). ASSIGNED
+  /// needs reviewerUserId (a CHECK). New rows take the client's reviewer when it has one.
+  reviewRouting      ReviewRouting?        @map("review_routing")
+  reviewerUserId     String?               @map("reviewer_user_id") @db.Uuid
   createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  reviewer         Membership?                @relation("BookkeepingReportReviewer", fields: [businessId, reviewerUserId], references: [businessId, userId], onDelete: Restrict)
   engagement       Engagement                 @relation(fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
   period           BookkeepingPeriod?         @relation(fields: [businessId, periodId], references: [businessId, id], onDelete: Restrict)
   engagementReport EngagementReport?          @relation(fields: [engagementReportId], references: [id], onDelete: Restrict)
@@ -11512,6 +11535,7 @@ model BookkeepingReport {
   @@unique([engagementReportId])
   @@index([businessId, engagementId, status])
   @@index([businessId, status, dueOn])
+  @@index([businessId, reviewerUserId])
   @@map("bookkeeping_reports")
 }
 

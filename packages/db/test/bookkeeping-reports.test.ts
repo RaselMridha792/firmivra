@@ -171,3 +171,73 @@ describe('delivery', () => {
     }
   });
 });
+
+describe('who reviews it (Review 3, Flow-N4, migration bookkeeping_review_routing)', () => {
+  it('names a reviewer only for an assigned review, and only a member of the same firm', async () => {
+    // Not chosen: no routing and no reviewer (an Owner or Admin approves, as before).
+    const r = await report();
+    expect(r).toMatchObject({ reviewRouting: null, reviewerUserId: null });
+    for (const data of [
+      { reviewRouting: 'ASSIGNED' },
+      { reviewRouting: 'SELF', reviewerUserId: f.memberA },
+      { reviewRouting: 'NONE', reviewerUserId: f.memberA },
+      { reviewRouting: null, reviewerUserId: f.memberA },
+    ]) {
+      expect(await failure(report(data))).toMatch(/check constraint/i);
+    }
+    await expect(report({ reviewRouting: 'SELF' })).resolves.toBeTruthy();
+    await expect(report({ reviewRouting: 'NONE' })).resolves.toBeTruthy();
+    // Firm B's member is no member of firm A.
+    expect(await failure(report({ reviewRouting: 'ASSIGNED', reviewerUserId: f.memberB }))).toMatch(
+      /foreign key/i,
+    );
+    const routed = await set(r.id, { reviewRouting: 'ASSIGNED', reviewerUserId: f.member2A });
+    expect(routed).toMatchObject({ reviewRouting: 'ASSIGNED', reviewerUserId: f.member2A });
+    // The reviewer's membership stays while it is named.
+    expect(
+      await failure(
+        runInScope(owner, { kind: 'business', businessId: f.firmA }, (tx) =>
+          tx.membership.delete({
+            where: { businessId_userId: { businessId: f.firmA, userId: f.member2A } },
+          }),
+        ),
+      ),
+    ).toMatch(/foreign key|restrict/i);
+  });
+
+  it('the same rule holds for a reconciliation', async () => {
+    const period = await A().bookkeepingPeriod.create({
+      data: {
+        businessId: f.firmA,
+        engagementId: eng,
+        label: 'Review routing period',
+        periodStart: new Date('2041-02-01'),
+        periodEnd: new Date('2041-02-28'),
+      },
+    });
+    const account = await A().bookkeepingAccount.create({
+      data: { businessId: f.firmA, engagementId: eng, name: 'Fake routing account', type: 'BANK' },
+    });
+    const recon = (data: Record<string, unknown>) =>
+      A().bookkeepingReconciliation.create({
+        data: {
+          businessId: f.firmA,
+          periodId: period.id,
+          accountId: account.id,
+          statementStart: new Date('2041-02-01'),
+          statementEnd: new Date('2041-02-28'),
+          beginningBalanceCents: 0,
+          endingBalanceCents: 0,
+          differenceCents: 0,
+          ...data,
+        },
+      });
+    expect(await failure(recon({ reviewRouting: 'ASSIGNED' }))).toMatch(/check constraint/i);
+    expect(await failure(recon({ reviewRouting: 'ASSIGNED', reviewerUserId: f.memberB }))).toMatch(
+      /foreign key/i,
+    );
+    await expect(
+      recon({ reviewRouting: 'ASSIGNED', reviewerUserId: f.member2A }),
+    ).resolves.toMatchObject({ reviewerUserId: f.member2A });
+  });
+});
