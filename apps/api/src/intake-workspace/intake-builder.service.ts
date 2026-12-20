@@ -49,7 +49,7 @@ const versionSelect = {
  * edits the newest draft version, or starts the next one over a published version (sent forms
  * keep the version they were sent with). Publishing checks the definition with the form engine's
  * schema, retires the version that was live and freezes the new one. Templates are archived,
- * never deleted. Owner and Admin (the controller's roles).
+ * never deleted. Each action by its own Intake Forms permission (the controller's, R2-24c).
  */
 @Injectable()
 export class IntakeBuilderService {
@@ -389,7 +389,7 @@ export class IntakeBuilderService {
   }
 
   /**
-   * Intake Review 2 24c-i (lead, Nov 17): Restore an archived form or template (Owner and Admin).
+   * Intake Review 2 24c-i (lead, Nov 17): Restore an archived form or template (Delete).
    * It comes back to the library as a draft, its last version's content copied into the next
    * version (a retired version is never published again), ready to publish; its share link and
    * portal place stay off until the firm turns them on. Restoring a live one changes nothing.
