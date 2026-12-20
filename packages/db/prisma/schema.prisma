@@ -13156,6 +13156,10 @@ model AppointmentSettings {
   waitlistEnabled         Boolean                 @default(false) @map("waitlist_enabled")
   /// What a client's request for an offered earlier time does: one mode at a time.
   waitlistMode            AppointmentWaitlistMode @default(STAFF_APPROVAL) @map("waitlist_mode")
+  /// Appointments Review 4 R13 (approved by Rasel for dev, Dec 20): when on, a client cannot move
+  /// an appointment to another time on the same day (another day is fine; cancelling is never
+  /// blocked). Staff can still move it. Off by default.
+  blockSameDayReschedule  Boolean                 @default(false) @map("block_same_day_reschedule")
 
   business Business @relation(fields: [businessId], references: [id])
 
