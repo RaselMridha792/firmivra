@@ -262,7 +262,9 @@ test('Lists keep their place: a client at risk, Back, and Cancel from Add Deadli
   await expect(page).toHaveURL(/tab=all/);
   await page.getByLabel('Date Range').selectOption('ALL');
   await page.getByLabel('Deadline Type').first().selectOption({ index: 1 });
-  await expect(page).toHaveURL(/tab=all&type=/);
+  // The list writes its filters in any order, with range=ALL or without it (ALL is the default).
+  await expect(page).toHaveURL(/[?&]type=[A-Z_]+/);
+  await expect(page).toHaveURL(/[?&]tab=all(&|$)/);
   const list = page.url();
   await page.getByRole('link', { name: 'Add Deadline' }).first().click();
   await expect(page).toHaveURL(/\/compliance\/new\?from=/);
