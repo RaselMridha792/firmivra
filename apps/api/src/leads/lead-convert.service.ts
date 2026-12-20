@@ -16,10 +16,11 @@ import {
   ConvertLeadToClientRequest,
   type ConvertLeadToClientResult,
   conversionReceipt,
+  ConversionReceiptItem,
   type DownloadLink,
   type LeadConversionReceipt,
 } from '@firmivra/types';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { stopSequences } from './lead-sequence-stop.js';
 import {
@@ -339,23 +340,26 @@ export class LeadConvertService {
       });
       if (!activity) throw notFound();
       const stored = (activity.metadata as unknown as Partial<Stored> | null)?.result;
-      const items =
-        stored?.receipt ??
-        conversionReceipt({
-          carry: null,
-          newClient: null,
-          counts: {
-            campaigns: stored?.carried?.campaigns ?? 0,
-            notes: stored?.carried?.notes ?? 0,
-            communications: stored?.carried?.communications ?? 0,
-            appointments: stored?.carried?.appointments ?? 0,
-            tasks: stored?.carried?.tasks ?? 0,
-            documents: stored?.carried?.documents ?? 0,
-            intakeForms: stored?.carried?.intakeForms ?? 0,
-            tags: null,
-            followUps: null,
-          },
-        });
+      // Rasel's #1943 review: the stored receipt is checked before it goes out; one that does not
+      // parse (or an older conversion with none) is rebuilt from the counts.
+      const parsed = z.array(ConversionReceiptItem).safeParse(stored?.receipt);
+      const items = parsed.success
+        ? parsed.data
+        : conversionReceipt({
+            carry: null,
+            newClient: null,
+            counts: {
+              campaigns: stored?.carried?.campaigns ?? 0,
+              notes: stored?.carried?.notes ?? 0,
+              communications: stored?.carried?.communications ?? 0,
+              appointments: stored?.carried?.appointments ?? 0,
+              tasks: stored?.carried?.tasks ?? 0,
+              documents: stored?.carried?.documents ?? 0,
+              intakeForms: stored?.carried?.intakeForms ?? 0,
+              tags: null,
+              followUps: null,
+            },
+          });
       return {
         leadId: id,
         leadName: `${lead.firstName} ${lead.lastName}`.trim(),

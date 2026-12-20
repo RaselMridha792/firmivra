@@ -496,4 +496,56 @@ describe('Leads R2 19: follow-up sequences', () => {
       'NOT_FOUND',
     );
   });
+  it("Red-N2: a stored receipt that doesn't parse, or none, is rebuilt and says Not recorded where it can't know", async () => {
+    const lead = await newLead({ phone: '(555) 019-7722' });
+    const result = ok(
+      await call('post', `/leads/${lead.id}/convert-to-client`, people.ownerA, {
+        idempotencyKey: randomUUID(),
+        accountType: 'INDIVIDUAL',
+        fullName: 'Sam Older',
+        email: lead.email,
+        phone: '+15550197722',
+        serviceIds: [ids.tax],
+        primaryStaffUserId: people.staffA.id,
+        sendPortalInvite: false,
+      }),
+    ) as { clientId: string };
+    expect(result.clientId).toBeTruthy();
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner);
+    const items = async () =>
+      (
+        ok(await call('get', `/leads/${lead.id}/conversion`, people.ownerA)) as {
+          items: { category: string; outcome: string; count: number | null }[];
+        }
+      ).items;
+    const byCategory = (list: Awaited<ReturnType<typeof items>>) =>
+      Object.fromEntries(list.map((i) => [i.category, [i.outcome, i.count]]));
+    // Rasel's #1943 review: a broken stored receipt never goes out as it is.
+    for (const receipt of [[{ category: 'notes', outcome: 'EVERYTHING' }], undefined]) {
+      await runInScope(owner, { kind: 'business', businessId: ids.firmA }, async (tx) => {
+        const act = await tx.leadActivity.findFirstOrThrow({
+          where: { businessId: ids.firmA, leadId: lead.id, kind: 'CONVERTED' },
+          select: { id: true, metadata: true },
+        });
+        const meta = act.metadata as { result: Record<string, unknown> };
+        await tx.leadActivity.update({
+          where: { id: act.id },
+          data: { metadata: { ...meta, result: { ...meta.result, receipt } } as object },
+        });
+      });
+      expect(byCategory(await items())).toEqual({
+        contactInfo: ['NOT_RECORDED', null],
+        attribution: ['NOT_RECORDED', null],
+        notes: ['NOT_RECORDED', null],
+        communications: ['NOT_RECORDED', null],
+        appointments: ['NOT_RECORDED', null],
+        tasks: ['NOT_RECORDED', null],
+        documents: ['NOT_RECORDED', null],
+        intakeForms: ['NOT_RECORDED', null],
+        tags: ['NOT_RECORDED', null],
+        followUps: ['NOT_RECORDED', null],
+      });
+    }
+    await owner.$disconnect();
+  });
 });
