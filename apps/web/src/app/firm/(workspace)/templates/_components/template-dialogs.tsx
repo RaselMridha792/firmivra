@@ -2,6 +2,7 @@
 
 import {
   TEMPLATE_ATTACHMENT_MAX_BYTES,
+  TEMPLATE_IMPORT_MAX_BYTES,
   TEMPLATE_DOCX_TYPE,
   type MergeField,
   type MessageTemplateKind,
@@ -280,7 +281,7 @@ export function ImportDialog({
         });
       if (!file) throw new Error('Choose a Word document');
       return uploadFile(file, {
-        maxBytes: TEMPLATE_ATTACHMENT_MAX_BYTES,
+        maxBytes: TEMPLATE_IMPORT_MAX_BYTES,
         start: (facts) => api.templates.startImport({ ...facts, contentType: TEMPLATE_DOCX_TYPE }),
         finish: (uploadToken) =>
           api.templates.importTemplate({ kind, name: name.trim(), format: 'DOCX', uploadToken }),
