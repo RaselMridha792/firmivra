@@ -127,7 +127,8 @@ let app: INestApplication;
 let portalOrigin = '';
 const tokens = new Map<string, string>();
 let viewers = 0;
-const viewer = () => `198.71.${100 + Math.floor(++viewers / 250)}.${viewers % 250}`;
+/** A new viewer on its own /24 network (opening a link is limited per network). */
+const viewer = () => `198.${51 + Math.floor(++viewers / 250)}.${viewers % 250}.7`;
 const codeOf = (res: Response) => (res.body as { error?: { code: string } }).error?.code;
 const expectError = (res: Response, status: number, code: string) =>
   expect([res.status, codeOf(res)], JSON.stringify(res.body)).toEqual([status, code]);
@@ -797,9 +798,20 @@ describe('sending and reminders keep the link as the firm left it (R2-19b/21)', 
     const id = await sendTo('remind');
     const first = tokenOf(lastMail('remind'))!;
     const row = await linkOf(id);
+    const plan = await inFirmA((tx) =>
+      tx.intake.findUniqueOrThrow({
+        where: { id },
+        select: { reminderFirstMinutes: true, reminderFinalMinutes: true },
+      }),
+    );
     expect(row.expiresAt).not.toBeNull();
+    expect(plan.reminderFirstMinutes).not.toBeNull();
+    expect(plan.reminderFinalMinutes).not.toBeNull();
     const at = (ms: number) => ({ now: new Date(ms), businessIds: [firms.a.id] });
-    await jobs.run('intake-reminders', at(row.sentAt!.getTime() + 4320 * MIN + MIN));
+    await jobs.run(
+      'intake-reminders',
+      at(row.sentAt!.getTime() + plan.reminderFirstMinutes! * MIN + MIN),
+    );
     const renewed = tokenOf(lastMail('remind', 'intake.reminder'));
     expect(renewed).toBeDefined();
     expect(renewed).not.toBe(first);
@@ -810,7 +822,10 @@ describe('sending and reminders keep the link as the firm left it (R2-19b/21)', 
     const reminders = () =>
       outbox.filter((m) => m.template === 'intake.reminder' && m.to === logins.remind.email);
     expect(reminders()).toHaveLength(1);
-    await jobs.run('intake-reminders', at(row.expiresAt!.getTime() - 10080 * MIN + MIN));
+    await jobs.run(
+      'intake-reminders',
+      at(row.expiresAt!.getTime() - plan.reminderFinalMinutes! * MIN + MIN),
+    );
     expect(reminders()).toHaveLength(2);
     const final = reminders().at(-1)!.data as { link: string; secureLink?: string };
     expect(final.secureLink).toBeUndefined();
