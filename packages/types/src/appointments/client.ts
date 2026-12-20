@@ -231,6 +231,10 @@ export function createMyAppointmentsClient(request: ApiRequest, firmSlug: string
     },
     book: async (body: BookMyAppointmentRequest): Promise<MyAppointment> =>
       request(MyAppointment, base(), post(parseInput(BookMyAppointmentRequest, body))),
+    /**
+     * A new start from `slots()`. While the firm blocks same-day reschedules (R13), another time
+     * on the appointment's own day is 409 SAME_DAY_RESCHEDULE_BLOCKED; another day is fine.
+     */
     reschedule: async (id: string, body: RescheduleMyAppointmentRequest): Promise<MyAppointment> =>
       request(
         MyAppointment,

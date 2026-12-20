@@ -4,13 +4,15 @@ import { CalendarCheck } from '@phosphor-icons/react';
 import { RequireRole } from '../../../../../../components/require-role';
 import { SettingsHeader } from '../../_components/settings-parts';
 import { EquipmentCard } from './equipment-card';
+import { RescheduleCard } from './reschedule-card';
 import { RoomsCard } from './rooms-card';
 import { WaitlistCard } from './waitlist-card';
 
 /**
  * Settings > Appointment Settings (Appointments Review 2): Owner and Admin only (the API answers
  * Staff 403). Each card is its own component that reads and changes its own data, so a card is
- * one import and one line below (A2: Rooms and Equipment; A3's Waitlist joins the same way).
+ * one import and one line below (A2: Rooms and Equipment; A3's Waitlist joins the same way;
+ * Review 4 R13: Client Rescheduling).
  */
 export function AppointmentSettingsScreen() {
   return (
@@ -18,7 +20,7 @@ export function AppointmentSettingsScreen() {
       <SettingsHeader
         icon={CalendarCheck}
         title="Appointment Settings"
-        subtitle="The rooms and equipment your team books with appointments, and the waitlist for earlier times."
+        subtitle="The rooms and equipment your team books with appointments, the waitlist for earlier times, and what clients can reschedule."
       />
       <RequireRole
         roles={['OWNER', 'ADMIN']}
@@ -32,6 +34,7 @@ export function AppointmentSettingsScreen() {
           <RoomsCard />
           <EquipmentCard />
           <WaitlistCard />
+          <RescheduleCard />
         </div>
       </RequireRole>
     </div>
