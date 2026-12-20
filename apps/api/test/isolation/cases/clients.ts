@@ -4,6 +4,11 @@ import type { CaseModule } from '../world.js';
 
 /** Replaced by each case's real ids (bodyIds). */
 const PLACEHOLDER = randomUUID();
+/**
+ * A sealed value in the shape the database accepts (version 1, a 1-byte wrapped key, 33 bytes)
+ * that no key opens, whatever KMS_MODE the suite runs with: a found number answers 503.
+ */
+const UNREADABLE = () => new Uint8Array([1, 1, 0, 1, ...Array<number>(29).fill(0)]);
 
 export const records: CaseModule['records'] = {
   /** Client X: a client with a portal login. Each world has its own. */
@@ -81,6 +86,18 @@ export const records: CaseModule['records'] = {
       return link.id;
     },
   },
+  /** Tax Returns F31/F32: a client with an SSN on file (sealed, unreadable in tests). */
+  sealedTaxIdClient: {
+    async create({ tx, businessId }) {
+      const client = await tx.client.create({
+        data: { businessId, displayName: 'Fake sealed SSN client' },
+      });
+      await tx.clientProfile.create({
+        data: { businessId, clientId: client.id, ssnEnc: UNREADABLE(), ssnLast4: '0000' },
+      });
+      return client.id;
+    },
+  },
   /** G9: a client not yet linked to client X (what Add Link names in its body). */
   linkTarget: {
     async create({ tx, businessId }) {
@@ -151,6 +168,13 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'client' },
     bodyIds: { assignedUserId: 'staffUser' },
     body: { displayName: 'Fake renamed client' },
+  },
+  // Tax Returns F31/F32: one view of the full SSN. Another firm's client is 404; the firm's own
+  // Owner reaches it, and the sealed test value can't be opened, so 503.
+  'POST /api/v1/business/clients/:id/tax-ids/reveal': {
+    params: { id: 'sealedTaxIdClient' },
+    body: { field: 'ssn' },
+    expect: 503,
   },
   'POST /api/v1/business/clients/:id/archive': { params: { id: 'client' } },
   'POST /api/v1/business/clients/:id/restore': { params: { id: 'client' } },
