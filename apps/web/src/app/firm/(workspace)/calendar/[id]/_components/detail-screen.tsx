@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  type AppointmentNotice,
   type AppointmentRecord,
   LEAD_APPOINTMENT_OUTCOME_LABELS,
   LeadAppointmentOutcome,
@@ -140,6 +141,17 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
     </dl>
   );
 }
+
+/** Appointments Review 4 R06: each notice in the delivery history, in plain words. */
+const NOTICE_LABEL: Record<AppointmentNotice['kind'], string> = {
+  CONFIRMATION: 'Confirmation',
+  REMINDER: 'Reminder',
+  UPDATE: 'Update',
+  RESCHEDULE: 'Rescheduled',
+  COMPLETED: 'Completed',
+  NO_SHOW: 'No-show',
+  CANCELLATION: 'Cancellation',
+};
 
 export type Ask = 'cancel' | 'complete' | 'noShow';
 
@@ -398,9 +410,7 @@ export function DetailScreen({ id }: { id: string }) {
                         >
                           <div className="flex flex-col gap-0.5">
                             <span className="font-medium text-heading">
-                              {n.kind.charAt(0)}
-                              {n.kind.slice(1).toLowerCase()} · {n.channel.toLowerCase()} ·{' '}
-                              {n.recipient}
+                              {NOTICE_LABEL[n.kind]} · {n.channel.toLowerCase()} · {n.recipient}
                             </span>
                             <span className="text-xs text-muted">Sent: {sentTime}</span>
                           </div>
