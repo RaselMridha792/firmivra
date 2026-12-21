@@ -82,6 +82,7 @@ import {
   BookkeepingReconciliationItems,
   ClearBookkeepingReconciliationItemsRequest,
 } from './reconciliation-items.js';
+import { BookkeepingStatementRead } from './statement-read.js';
 
 const BASE = '/business/bookkeeping';
 const client = (id: string) => `${BASE}/clients/${parseInput(BookkeepingClientId, id)}`;
@@ -435,6 +436,9 @@ export function createBookkeepingClient(request: ApiRequest) {
         `${recon(id)}/items`,
         post(parseInput(ClearBookkeepingReconciliationItemsRequest, body)),
       ),
+    /** Flow-N12: read the attached statement PDF and propose its figures and lines; nothing is saved. */
+    readStatement: async (id: string): Promise<BookkeepingStatementRead> =>
+      request(BookkeepingStatementRead, `${recon(id)}/statement/read`, post({})),
     markReconciliationReady: async (id: string): Promise<BookkeepingReconciliation> =>
       request(BookkeepingReconciliation, `${recon(id)}/ready`, post({})),
     approveReconciliation: async (id: string): Promise<BookkeepingReconciliation> =>
