@@ -15,6 +15,8 @@ import { mockBusiness } from './me';
 
 /** The mock's one live link token (43 base64url characters, as the API's). */
 export const MOCK_INTAKE_LINK_TOKEN = 'mock-intake-link-token-00000000000000000000';
+/** R2-19b/21: the same form opened as a client's emailed link (43 characters too). */
+export const MOCK_CLIENT_INTAKE_LINK_TOKEN = 'mock-client-link-token-00000000000000000000';
 
 let linkMocks: Map<string, IntakeLinkClient> | undefined;
 
@@ -34,12 +36,13 @@ export function intakeLinkMock(firmSlug: string): IntakeLinkClient {
  * An in-memory `api.intakeLink(slug)`: a lead's secure link to the SENT Quarterly Taxes fixture,
  * opened with MOCK_INTAKE_LINK_TOKEN. As the API, any other token (or a read before `open`, which
  * stands for the cookie) is 410 LINK_INVALID, and the form's rules (and its files) are the
- * portal mock's.
+ * portal mock's. MOCK_CLIENT_INTAKE_LINK_TOKEN opens it as a client's link (R2-19b/21).
  */
 export function createIntakeLinkMock(firmSlug: string = mockBusiness.slug): IntakeLinkClient {
   const portal = createMyIntakesMock({}, firmSlug);
   const id = intakeFixtures().find((r) => r.item.status === 'SENT')!.item.id;
   let opened = false;
+  let recipient: 'LEAD' | 'CLIENT' = 'LEAD';
   const invalid = () => new ApiRequestError(410, 'LINK_INVALID', INTAKE_LINK_ERRORS.LINK_INVALID);
   const live = () => {
     if (parseInput(FirmSlug, firmSlug) !== mockBusiness.slug || !opened) throw invalid();
@@ -47,9 +50,10 @@ export function createIntakeLinkMock(firmSlug: string = mockBusiness.slug): Inta
   const asLink = (i: MyIntake): LinkIntake =>
     LinkIntake.parse({
       id: i.id,
+      recipient,
       form: i.form,
       title: i.title,
-      firstName: 'Pat',
+      firstName: recipient === 'CLIENT' ? 'Jordan' : 'Pat',
       status: i.status,
       version: i.version,
       correction: i.correction,
@@ -73,8 +77,11 @@ export function createIntakeLinkMock(firmSlug: string = mockBusiness.slug): Inta
       await mockDelay();
       parseInput(OpenIntakeLinkRequest, { token });
       if (parseInput(FirmSlug, firmSlug) !== mockBusiness.slug) throw invalid();
-      if (token !== MOCK_INTAKE_LINK_TOKEN) throw invalid();
+      if (token !== MOCK_INTAKE_LINK_TOKEN && token !== MOCK_CLIENT_INTAKE_LINK_TOKEN) {
+        throw invalid();
+      }
       opened = true;
+      recipient = token === MOCK_CLIENT_INTAKE_LINK_TOKEN ? 'CLIENT' : 'LEAD';
       return asLink(await portal.get(id));
     },
     get: async () => {

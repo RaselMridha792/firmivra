@@ -3,6 +3,7 @@ import {
   ListBookkeepingTransactionsQuery,
   BookkeepingRecordsQuery,
   recordsRange,
+  BOOKKEEPING_RECORDS_LIMIT,
   type BookkeepingRefundRow,
   type BookkeepingSettlementRow,
   type BookkeepingReportFigures,
@@ -759,10 +760,16 @@ const STATUS_WORDS: Record<BookkeepingClientWorkspace['status'], string> = {
   NOT_STARTED: 'Not started',
 };
 
+/** Review 3 follow-up (Dec 17): "today" on the mock firm's clock (LVP is in New York), as the API. */
+const mockFirmToday = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+
 export function createBookkeepingMock({
   role = 'OWNER',
   empty = false,
 }: Options = {}): BookkeepingClient {
+  /** A split line's part categories (the mock keeps only the count on the line). */
+  const mockSplitCategories = new Map<string, string[]>();
   let next = 9000;
   const id = (block: string) => uid(block, next++);
   const run = async <T>(work: () => T): Promise<T> => {
@@ -1987,28 +1994,26 @@ export function createBookkeepingMock({
     // Review 3 (Flow-N11): as the API, the records dated in the days, newest first.
     refunds: (cid, q) =>
       run(() => {
-        const { from, to } = recordsRange(
-          parseInput(BookkeepingRecordsQuery, q),
-          new Date().toISOString().slice(0, 10),
-        );
+        const { from, to } = recordsRange(parseInput(BookkeepingRecordsQuery, q), mockFirmToday());
         findClient(cid);
+        const all = mockRefundRecords
+          .filter((r) => r.refundDate >= from && r.refundDate <= to)
+          .sort((a, b) => b.refundDate.localeCompare(a.refundDate));
         return {
-          items: mockRefundRecords
-            .filter((r) => r.refundDate >= from && r.refundDate <= to)
-            .sort((a, b) => b.refundDate.localeCompare(a.refundDate)),
+          items: all.slice(0, BOOKKEEPING_RECORDS_LIMIT),
+          more: all.length > BOOKKEEPING_RECORDS_LIMIT,
         };
       }),
     settlements: (cid, q) =>
       run(() => {
-        const { from, to } = recordsRange(
-          parseInput(BookkeepingRecordsQuery, q),
-          new Date().toISOString().slice(0, 10),
-        );
+        const { from, to } = recordsRange(parseInput(BookkeepingRecordsQuery, q), mockFirmToday());
         findClient(cid);
+        const all = mockSettlementRecords
+          .filter((r) => r.payoutDate >= from && r.payoutDate <= to)
+          .sort((a, b) => b.payoutDate.localeCompare(a.payoutDate));
         return {
-          items: mockSettlementRecords
-            .filter((r) => r.payoutDate >= from && r.payoutDate <= to)
-            .sort((a, b) => b.payoutDate.localeCompare(a.payoutDate)),
+          items: all.slice(0, BOOKKEEPING_RECORDS_LIMIT),
+          more: all.length > BOOKKEEPING_RECORDS_LIMIT,
         };
       }),
     // BK-T01: a ledger for each client with an account (made on first read), newest first.
@@ -2019,11 +2024,17 @@ export function createBookkeepingMock({
         const term = query.search?.toLowerCase();
         const rows = all.filter(
           (t) =>
-            (!query.status || t.status === query.status) &&
+            // Review 3 follow-up (Dec 17), as the API: a category filter takes split parts
+            // too, and leaves EXCLUDED lines out unless a status is chosen.
+            (query.status
+              ? t.status === query.status
+              : !query.categoryId || t.status !== 'EXCLUDED') &&
             (!query.kind || t.kind === query.kind) &&
             (!query.direction || t.direction === query.direction) &&
             (!query.accountId || t.account.id === query.accountId) &&
-            (!query.categoryId || t.category?.id === query.categoryId) &&
+            (!query.categoryId ||
+              t.category?.id === query.categoryId ||
+              (mockSplitCategories.get(t.id) ?? []).includes(query.categoryId)) &&
             (!query.from || t.transactionDate >= query.from) &&
             (!query.to || t.transactionDate <= query.to) &&
             (!term || `${t.payee ?? ''} ${t.description}`.toLowerCase().includes(term)),
@@ -2077,6 +2088,10 @@ export function createBookkeepingMock({
           throw fail(409, 'SPLIT_TOTAL', 'The parts must add up to the transaction amount');
         }
         input.parts.forEach((p) => categoryOf(p.categoryId));
+        mockSplitCategories.set(
+          t.id,
+          input.parts.map((p) => p.categoryId),
+        );
         Object.assign(t, { category: null, status: 'CATEGORIZED', splitCount: input.parts.length });
         return { ...t };
       }),

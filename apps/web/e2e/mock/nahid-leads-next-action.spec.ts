@@ -66,6 +66,27 @@ test('Red-N1: with nothing scheduled, Add Follow-Up opens the form and sends not
   await expect(panel.getByTestId('next-action-none')).toHaveCount(0);
 });
 
+test('Red-N1: a converted, lost or declined lead says Lead closed and offers no Add Follow-Up', async ({
+  page,
+}) => {
+  // Rasel's #1943 review: the API refuses a follow-up on a closed lead, so the panel never offers
+  // one. Kendra Gill (lost), Lena Brooks (converted), Jonah Yates (declined).
+  for (const n of [6, 7, 8]) {
+    await page.goto(lead(n));
+    const panel = page.getByTestId('next-action-panel');
+    await expect(panel.getByTestId('next-action-closed')).toHaveText(
+      'Lead closed: no follow-ups run on it.',
+      { timeout: 60_000 },
+    );
+    await expect(panel.getByRole('button', { name: 'Add Follow-Up' })).toHaveCount(0);
+    await expect(panel.getByTestId('next-action-none')).toHaveCount(0);
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByTestId('next-action-panel').screenshot({
+    path: test.info().outputPath('next-action-closed.png'),
+  });
+});
+
 test('Red-N1 at 375 px: the panel fits without sideways scrolling', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto(lead(12));

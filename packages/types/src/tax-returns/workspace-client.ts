@@ -52,6 +52,7 @@ import {
   WetSignatureRequest,
   TaxAmountHistory,
 } from './workspace.js';
+import { RevealedTaxId } from '../clients/tax-ids.js';
 
 const BASE = '/business/tax-returns';
 const ret = (id: string) => `${BASE}/${parseInput(TaxReturnId, id)}`;
@@ -125,6 +126,13 @@ export function createTaxReturnWorkspaceClient(request: ApiRequest) {
         method: 'PUT',
         body: parseInput(CorrectTaxReturnBusinessIdentityRequest, body),
       }),
+    /**
+     * Tax Returns F31/F32: one view of a business return's own full EIN (Owner, Admin, Tax
+     * Preparer; each view audited). 403 TAX_ID_FULL_VIEW_DENIED for any other role, 404 when the
+     * return has none, 503 ENCRYPTION_UNAVAILABLE when it can't be read now. Never cache it.
+     */
+    revealBusinessEin: async (id: string): Promise<RevealedTaxId> =>
+      request(RevealedTaxId, `${ret(id)}/business-ein/reveal`, post()),
     /**
      * 409 STATUS_BLOCKED (with `details.blockers`), 400 REASON_REQUIRED going back, 409
      * REJECTION_NOT_RECORDED for Rejected without a recorded rejection.

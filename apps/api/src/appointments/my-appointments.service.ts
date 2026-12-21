@@ -80,6 +80,18 @@ const lengthOf = (row: { startsAt: Date; endsAt: Date }) =>
   row.endsAt.getTime() - row.startsAt.getTime();
 
 /**
+ * Appointments Review 4 R13: whether the firm blocks a client's move to another time on the
+ * appointment's own day (Settings > Appointment Settings; off by default and without a row).
+ */
+async function blocksSameDay(tx: TxClient, businessId: string): Promise<boolean> {
+  const settings = await tx.appointmentSettings.findUnique({
+    where: { businessId },
+    select: { blockSameDayReschedule: true },
+  });
+  return settings?.blockSameDayReschedule ?? false;
+}
+
+/**
  * What the client sees: never internal reasons, other clients or the staff member's id. A1: an
  * appointment the client attends (another client's group appointment) shows the same, never who
  * else attends, and only its own client changes it (`changeableUntil` null for the attendee).
@@ -132,7 +144,9 @@ export const needsConfirmation = (
  * member is their assigned one when free, else the free member with the fewest appointments
  * that day. They meet in one of the type's meeting methods (A1; its first unless they choose
  * another). They reschedule or cancel until the start (Client Portal Review 3 R17; the type's cutoff waits for R0 to add
- * appointment_types.cancel_cutoff_hours), then 409 CHANGE_WINDOW_CLOSED.
+ * appointment_types.cancel_cutoff_hours), then 409 CHANGE_WINDOW_CLOSED. While the firm blocks
+ * same-day reschedules (R13), a new time on the appointment's own day (the firm's calendar day) is
+ * 409 SAME_DAY_RESCHEDULE_BLOCKED and is not listed among the free starts; cancelling is unchanged.
  */
 @Injectable()
 export class MyAppointmentsService {
@@ -318,6 +332,11 @@ export class MyAppointmentsService {
         businessId,
         members.map((m) => m.userId),
       );
+      // R13: while the firm blocks same-day moves, no other time on the moving one's own day.
+      const blockedDay =
+        moving && (await blocksSameDay(tx, businessId))
+          ? zonedDate(timeZone, moving.startsAt.getTime())
+          : null;
       const busy = await busyTimes(tx, businessId, dateSpan(timeZone, q.from, q.to));
       // Review 2 row 2: only starts inside the type's Minimum Notice and Booking Window.
       const query = { timeZone, from: q.from, to: q.to, minutes, ...bookingSpan(type, Date.now()) };
@@ -336,9 +355,10 @@ export class MyAppointmentsService {
         }
       }
       const slots = [...starts]
+        .filter(([start]) => blockedDay === null || zonedDate(timeZone, start) !== blockedDay)
         .sort(([a], [b]) => a - b)
         .map(([start, end]) => ({ startsAt: iso(start), endsAt: iso(end) }));
-      return { timezone: timeZone, slots };
+      return { timezone: timeZone, slots, ...(blockedDay ? { blockedDay } : {}) };
     });
   }
 
@@ -441,6 +461,13 @@ export class MyAppointmentsService {
       const current = await this.changeable(tx, businessId, me, id);
       const start = Date.parse(body.startsAt);
       if (!me || start === current.startsAt.getTime()) return { before: current, after: null };
+      // R13: the firm may block a move to another time on the same day (its calendar day).
+      if (await blocksSameDay(tx, businessId)) {
+        const timeZone = await firmTimeZone(tx, businessId);
+        if (zonedDate(timeZone, start) === zonedDate(timeZone, current.startsAt.getTime())) {
+          throw errors.sameDayBlocked();
+        }
+      }
       const slot = { start, end: start + lengthOf(current) };
       endsInCalendar(slot.end);
       // The type's Minimum Notice and Booking Window apply to the new time too.

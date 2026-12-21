@@ -47,6 +47,9 @@ export const CALENDAR_ERRORS: Record<string, string> = {
   SMS_UNAVAILABLE: 'Text reminders are not available for this firm or this contact.',
   SMS_STOPPED: 'This client has opted out of text messages, so no text reminder was sent.',
   LEAD_APPOINTMENT: 'This appointment is for a lead. Convert the lead to a client first.',
+  // Review 4 R13: only clients meet it (the firm app is not limited); here so every code has words.
+  SAME_DAY_RESCHEDULE_BLOCKED:
+    'The firm blocks clients from moving an appointment to another time on the same day.',
   OFFER_TAKEN: 'That time was taken since it was offered.',
   RATE_LIMITED: 'The calendar is busy with another change. Try again in a moment.',
 };

@@ -7,6 +7,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { AUTOMATIONS_KEY, AUTOMATION_ERRORS } from './automations-shared';
+import { AutomationClientPicker } from './automation-client-picker';
 
 // AU-F31 to F33 (Octavia's Oct 28 review): a member confirms one known external outcome for one
 // record and occurrence: never in bulk, only while Manual Event Confirmation is on. It records the
@@ -40,7 +41,6 @@ export function ConfirmEventDialog({
   const isClient = kind === 'client';
   const settings = useApiQuery([...AUTOMATIONS_KEY, 'settings'], () => api.automations.settings());
   const off = settings.data ? !settings.data.manualConfirmationEnabled : false;
-  const clients = useApiQuery(['clients', 'confirm-event'], () => api.clients.list({ limit: 100 }));
   const records = useApiQuery(
     [...AUTOMATIONS_KEY, 'confirm-records', kind, clientId],
     async (): Promise<Choice[]> => {
@@ -138,18 +138,13 @@ export function ConfirmEventDialog({
           options={events.map((e) => ({ value: e.code, label: e.label }))}
         />
         {kind !== 'payroll_run' ? (
-          <Select
-            label="Client *"
+          <AutomationClientPicker
             value={clientId}
-            onChange={(e) => {
-              setClientId(e.target.value);
+            onChange={(id) => {
+              setClientId(id);
               setRecordId('');
               setOccurrence('');
             }}
-            options={[
-              { value: '', label: 'Choose a client' },
-              ...(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.displayName })),
-            ]}
           />
         ) : null}
         {isClient ? null : (

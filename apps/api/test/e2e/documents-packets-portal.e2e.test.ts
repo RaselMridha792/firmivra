@@ -363,6 +363,39 @@ describe('who sees which packets', () => {
   });
 });
 
+describe('concurrent answers to a request packet', () => {
+  it('records the packet-complete event when the final required uploads land together', async () => {
+    await seedPacket('race', { items: [{ title: 'Left' }, { title: 'Right' }] });
+    const [left, right] = await Promise.all([
+      uploadFor(ids['race.Left']!, people.primary, 'Left.pdf'),
+      uploadFor(ids['race.Right']!, people.primary, 'Right.pdf'),
+    ]);
+    ok(left, MyDocument);
+    ok(right, MyDocument);
+
+    const events = await asOwner((tx) =>
+      tx.auditLog.findMany({
+        where: {
+          businessId: firm.id,
+          action: 'document_request.submitted',
+          entityType: 'document_request',
+          entityId: { in: [ids['race.Left']!, ids['race.Right']!] },
+        },
+        select: { metadata: true },
+      }),
+    );
+    expect(
+      events.filter(
+        (event) =>
+          event.metadata &&
+          typeof event.metadata === 'object' &&
+          !Array.isArray(event.metadata) &&
+          (event.metadata as Record<string, unknown>)['packetReceived'] === true,
+      ),
+    ).toHaveLength(1);
+  });
+});
+
 describe('Document Request & Upload', () => {
   it('shows the packet with its message, details, items and activity', async () => {
     const p = await packet(ids.tax!);

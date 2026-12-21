@@ -236,6 +236,27 @@ describe('types and settings', () => {
       settings({ copyEmail: 'master@firm.test', copyReminders: true, defaultBufferMinutes: 10 }),
     ).resolves.toBeTruthy();
   });
+
+  it('blocking same-day client moves is off by default and the firm can turn it on (R13)', async () => {
+    const read = () =>
+      A().appointmentSettings.findUniqueOrThrow({ where: { businessId: ids.firmA } });
+    expect((await read()).blockSameDayReschedule).toBe(false);
+    await A().appointmentSettings.update({
+      where: { businessId: ids.firmA },
+      data: { blockSameDayReschedule: true },
+    });
+    expect((await read()).blockSameDayReschedule).toBe(true);
+    // Another firm neither sees nor changes it.
+    expect(
+      (
+        await B().appointmentSettings.updateMany({
+          where: { businessId: ids.firmA },
+          data: { blockSameDayReschedule: false },
+        })
+      ).count,
+    ).toBe(0);
+    expect((await read()).blockSameDayReschedule).toBe(true);
+  });
 });
 
 describe('one-day availability changes and time off', () => {

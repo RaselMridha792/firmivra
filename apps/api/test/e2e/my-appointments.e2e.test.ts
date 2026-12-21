@@ -1251,3 +1251,100 @@ describe('booking rules (Review 2 row 2): Minimum Notice and Booking Window, on 
     expect(kept).toEqual({ bufferBeforeMinutes: 30, bufferAfterMinutes: 30 });
   });
 });
+
+describe('Block same-day rescheduling (Appointments Review 4 R13), on the portal', () => {
+  const setBlock = async (on: boolean) => {
+    const res = await firm('put', '/appointments/settings', { blockSameDayReschedule: on });
+    expect([
+      res.status,
+      (res.body as { blockSameDayReschedule?: boolean }).blockSameDayReschedule,
+    ]).toEqual([200, on]);
+  };
+  const slotsFor = async (id: string, n: number) =>
+    exact(
+      MySlotList,
+      await portal(
+        'get',
+        `/slots?typeId=${consult.id}&from=${day(n)}&to=${day(n)}&excludeAppointmentId=${id}`,
+        people.clientA,
+      ),
+    );
+  const move = (id: string, startsAt: string) =>
+    portal('post', `/${id}/reschedule`, people.clientA, { startsAt });
+
+  beforeAll(() => setBlock(true));
+  afterAll(() => setBlock(false));
+
+  it('lists no other time on the same day and refuses one (409); another day moves; cancel stays', async () => {
+    const mine = await book(people.clientA, consult.id, at(17, '09:00'));
+    // The picker: no time of its own day, which it names; the next day lists its times.
+    const sameDay = await slotsFor(mine.id, 17);
+    expect([sameDay.slots, sameDay.blockedDay]).toEqual([[], day(17)]);
+    const nextDay = await slotsFor(mine.id, 18);
+    expect(nextDay.blockedDay).toBe(day(17));
+    expect(nextDay.slots.map((s) => s.startsAt)).toContain(at(18, '10:00'));
+    outbox.length = 0;
+    const refused = await move(mine.id, at(17, '10:00'));
+    expectError(refused, 409, 'SAME_DAY_RESCHEDULE_BLOCKED');
+    expect((refused.body as { error: { message: string } }).error.message).toBe(
+      "Your firm doesn't allow moving an appointment to another time on the same day. Choose another day.",
+    );
+    expect(outbox).toEqual([]);
+    const kept = await firmDetail(mine.id);
+    expect([kept.startsAt, kept.rescheduleCount, kept.history.length]).toEqual([
+      at(17, '09:00'),
+      0,
+      1,
+    ]);
+    // Its own time again is no move, so nothing to refuse.
+    expect(exact(MyAppointment, await move(mine.id, at(17, '09:00'))).startsAt).toBe(
+      at(17, '09:00'),
+    );
+    const moved = exact(MyAppointment, await move(mine.id, at(18, '10:00')));
+    expect(moved.startsAt).toBe(at(18, '10:00'));
+    // On its new day the rule follows it: another time that day is refused too.
+    expectError(await move(mine.id, at(18, '11:00')), 409, 'SAME_DAY_RESCHEDULE_BLOCKED');
+    const cancelled = exact(
+      MyAppointment,
+      await portal('post', `/${mine.id}/cancel`, people.clientA, {}),
+    );
+    expect(cancelled.status).toBe('CANCELLED');
+  });
+
+  it('staff still move it to another time the same day', async () => {
+    const theirs = await firmBook({
+      clientId: ids.cA,
+      staffUserId: people.staffP1.id,
+      typeId: consult.id,
+      startsAt: at(19, '09:00'),
+    });
+    // Its staff member moves it within the day (the firm app is not limited).
+    const moved = exact(
+      Appointment,
+      await firm(
+        'post',
+        `/appointments/${theirs.id}/reschedule`,
+        { startsAt: at(19, '10:00') },
+        people.staffP1,
+      ),
+    );
+    expect(moved.startsAt).toBe(at(19, '10:00'));
+    // The client cannot move it within that day.
+    expectError(await move(theirs.id, at(19, '11:00')), 409, 'SAME_DAY_RESCHEDULE_BLOCKED');
+  });
+
+  it('with the setting off, the client moves within the day as before', async () => {
+    await setBlock(false);
+    try {
+      const mine = await book(people.clientA, consult.id, at(22, '09:00'));
+      const list = await slotsFor(mine.id, 22);
+      expect(list.blockedDay).toBeUndefined();
+      expect(list.slots.map((s) => s.startsAt)).toContain(at(22, '10:00'));
+      expect(exact(MyAppointment, await move(mine.id, at(22, '10:00'))).startsAt).toBe(
+        at(22, '10:00'),
+      );
+    } finally {
+      await setBlock(true);
+    }
+  });
+});

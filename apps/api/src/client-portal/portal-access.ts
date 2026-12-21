@@ -47,6 +47,7 @@ import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { DATABASE } from '../database/database.module.js';
 import { recordStaffActivity } from './portal-activity.js';
 import { PortalTabsModule, PortalTabsService } from './portal-tabs.js';
+import { endClientLinks } from '../intake-link/client-link.js';
 
 // The Client Portal module, API part 2 (Client Portal developer instructions 15, 16, 18, 20 and
 // 26): Portal Content & Visibility, Deactivate and Reactivate Portal, Reset Client Access, MFA
@@ -138,6 +139,8 @@ export class PortalAccessService {
         where: { id: { in: ids } },
         data: { status: 'DISABLED' },
       });
+      // R2-19b/21: the client's emailed secure links end with its logins.
+      await endClientLinks(tx, businessId, clientId);
       await this.audit.logIn(
         tx,
         DEACTIVATED,
@@ -202,6 +205,8 @@ export class PortalAccessService {
           message: 'This client’s portal was not deactivated here.',
         });
       }
+      // R2-19b/21: a login back may be the one a link now acts as: a link emailed to another ends.
+      await endClientLinks(tx, businessId, clientId);
       await this.audit.logIn(
         tx,
         REACTIVATED,

@@ -775,7 +775,16 @@ export type PublicBookingType = z.infer<typeof PublicBookingType>;
 export const MySlot = z.object({ startsAt: DateTime, endsAt: DateTime });
 export type MySlot = z.infer<typeof MySlot>;
 
-export const MySlotList = z.object({ timezone: z.string(), slots: z.array(MySlot) });
+export const MySlotList = z.object({
+  timezone: z.string(),
+  slots: z.array(MySlot),
+  /**
+   * Appointments Review 4 R13: when moving an appointment while the firm blocks same-day
+   * reschedules, its own day (firm time zone, as `from`/`to`). No times of that day are listed;
+   * say SAME_DAY_RESCHEDULE_MESSAGE instead. Left out otherwise.
+   */
+  blockedDay: CalendarDate.optional(),
+});
 export type MySlotList = z.infer<typeof MySlotList>;
 
 /**
@@ -864,5 +873,14 @@ export const AppointmentErrorCode = z.enum([
    * portal, the waitlist, a client's reminders): convert the lead first.
    */
   'LEAD_APPOINTMENT',
+  /**
+   * 409 (Appointments Review 4 R13): the firm blocks moving an appointment to another time on the
+   * same day; the client chooses another day (or cancels). Staff are not limited.
+   */
+  'SAME_DAY_RESCHEDULE_BLOCKED',
 ]);
 export type AppointmentErrorCode = z.infer<typeof AppointmentErrorCode>;
+
+/** The words of SAME_DAY_RESCHEDULE_BLOCKED, also shown in the portal's reschedule picker. */
+export const SAME_DAY_RESCHEDULE_MESSAGE =
+  "Your firm doesn't allow moving an appointment to another time on the same day. Choose another day.";

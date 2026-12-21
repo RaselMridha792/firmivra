@@ -10,6 +10,7 @@ import { databaseErrorCode } from '@firmivra/db';
 import {
   type AppointmentErrorCode,
   type ConflictResult,
+  SAME_DAY_RESCHEDULE_MESSAGE,
   type SchedulingErrorCode,
   TEXTS_STOPPED_LABELS,
   type TextsStoppedReason,
@@ -52,6 +53,8 @@ export const errors = {
       'It is too late to change this online. Please contact the firm.',
     ),
   closed: () => conflict('APPOINTMENT_CLOSED', 'This appointment can no longer change'),
+  /** Appointments Review 4 R13: the firm blocks a client's move to another time that same day. */
+  sameDayBlocked: () => conflict('SAME_DAY_RESCHEDULE_BLOCKED', SAME_DAY_RESCHEDULE_MESSAGE),
   notStarted: () => conflict('APPOINTMENT_NOT_STARTED', 'This appointment has not started yet'),
   typeArchived: () => conflict('TYPE_ARCHIVED', 'This appointment type is archived'),
   blocksAppointment: () =>

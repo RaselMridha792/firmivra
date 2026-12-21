@@ -3885,6 +3885,9 @@ model Document {
   /// document for good and never becomes a date.
   retentionUntil   DateTime?         @map("retention_until") @db.Date
   legalHold        Boolean           @default(false) @map("legal_hold")
+  /// Null on a client file answering an intake (not a carried-over lead file): a file through that
+  /// intake's secure link (R2-19b/21), taken only while the client's intake is open and its link
+  /// live (SQL documents_intake_rules).
   uploadedByUserId String?           @map("uploaded_by_user_id") @db.Uuid
   /// Firm Sign's filed copy (the final PDF or the certificate) of this completed request: the one
   /// kind of document that starts CLEAN (the scan exception), set on insert only.
@@ -4083,7 +4086,8 @@ model Intake {
   /// Set by the database (its clock) whenever correctionNote is set or changed; cleared with it.
   correctionRequestedAt DateTime? @map("correction_requested_at") @db.Timestamptz(3)
 
-  // R37 (Intake Forms module): send setup, dates, assignee, secure link for leads.
+  // R37 (Intake Forms module): send setup, dates, assignee, secure link (a lead's; a client's
+  // since R2-19b/21).
   /// First send, set by the database when the intake leaves DRAFT; a resend never changes it.
   sentAt               DateTime?       @map("sent_at") @db.Timestamptz(3)
   /// After sentAt, and not before dueOn. The API extends it; a sweep sets EXPIRED from it.
@@ -4101,7 +4105,9 @@ model Intake {
   /// Set by the database while the status is COMPLETED, cleared when it leaves COMPLETED.
   completedAt          DateTime?       @map("completed_at") @db.Timestamptz(3)
   completedByUserId    String?         @map("completed_by_user_id") @db.Uuid
-  /// Lead recipients only: SHA-256 of the secure link's token, with its expiry (both or neither).
+  /// The secure link of a form sent by email: SHA-256 of its token, with its expiry (both or
+  /// neither, never past expiresAt). A lead's form, or (Intake Forms Review 3, R2-19b/21) a client's
+  /// form not delivered in the portal; each email of it gets a new token, which replaces the older.
   accessTokenHash      String?         @unique @map("access_token_hash")
   accessTokenExpiresAt DateTime?       @map("access_token_expires_at") @db.Timestamptz(3)
   /// "Auto-generate submission ID": a per-firm number the database gives when the firm's
@@ -13156,6 +13162,10 @@ model AppointmentSettings {
   waitlistEnabled         Boolean                 @default(false) @map("waitlist_enabled")
   /// What a client's request for an offered earlier time does: one mode at a time.
   waitlistMode            AppointmentWaitlistMode @default(STAFF_APPROVAL) @map("waitlist_mode")
+  /// Appointments Review 4 R13 (approved by Rasel for dev, Dec 20): when on, a client cannot move
+  /// an appointment to another time on the same day (another day is fine; cancelling is never
+  /// blocked). Staff can still move it. Off by default.
+  blockSameDayReschedule  Boolean                 @default(false) @map("block_same_day_reschedule")
 
   business Business @relation(fields: [businessId], references: [id])
 

@@ -4,9 +4,11 @@ import {
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
+  RevealedTaxId,
   TaxReturnActivityList,
   TaxReturnDetail,
   TaxReturnHistoryList,
@@ -14,10 +16,15 @@ import type {
   TaxReturnSummary,
   TaxReturnWorkflowStatus,
 } from '@firmivra/types';
-import { TAX_RETURN_IN_PROGRESS_STATUSES, TAX_RETURN_KPI_STATUSES } from '@firmivra/types';
+import {
+  canSeeFullTaxId,
+  TAX_RETURN_IN_PROGRESS_STATUSES,
+  TAX_RETURN_KPI_STATUSES,
+} from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { likeEscape } from '../clients/clients.service.js';
+import { readTaxId, taxIdViewDenied } from '../clients/client-secrets.js';
 import { legacyFirmRole, type TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
@@ -163,6 +170,8 @@ export class TaxReturnWorkspaceService {
       ...toDetail(r, names),
       canFinalize,
       amountRounding: settings?.taxAmountRounding ?? 'EXACT',
+      // Tax Returns F31/F32: the member's role may see the business EIN in full, one view at a time.
+      taxIdFullViewAllowed: tenant.kind === 'staff' && canSeeFullTaxId(tenant.role),
     };
   }
 
@@ -761,6 +770,43 @@ export class TaxReturnWorkspaceService {
       );
     });
     return this.get(tenant, userId, id, false);
+  }
+
+  /**
+   * Tax Returns F31/F32: one view of a business return's own full EIN, for the Owner, an Admin or
+   * a Tax Preparer (TAX_ID_FULL_VIEW_ROLES) who can read the return. Out of reach is 404 as on a
+   * read; another role 403 TAX_ID_FULL_VIEW_DENIED; no EIN on the return (an individual return
+   * has none) 404; a value that can't be decrypted now 503. The EIN was sealed in the client's
+   * context (see correctBusinessIdentity). Each view is audited with the field only, never the
+   * number, and the number goes back only after its audit row is written.
+   */
+  async revealBusinessEin(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<RevealedTaxId> {
+    const businessId = tenant.businessId;
+    const r = await this.inFirm(tenant, (tx) =>
+      tx.taxReturn.findFirst({
+        where: { AND: [{ businessId, id }, returnReach(tenant, userId)] },
+        select: { id: true, clientId: true, businessEinEnc: true },
+      }),
+    );
+    if (!r) throw notFound();
+    if (tenant.kind !== 'staff' || !canSeeFullTaxId(tenant.role)) throw taxIdViewDenied();
+    if (!r.businessEinEnc) {
+      throw new NotFoundException({
+        code: 'NOT_FOUND',
+        message: 'No business EIN is on file for this return.',
+      });
+    }
+    const value = await readTaxId(this.fields, businessId, r.clientId, 'ein', r.businessEinEnc);
+    await this.audit.log(
+      'tax_return.business_ein_viewed',
+      { type: 'tax_return', id: r.id },
+      { field: 'ein' },
+    );
+    return { field: 'ein', value };
   }
 
   async updateDetails(

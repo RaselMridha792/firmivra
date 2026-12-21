@@ -2,12 +2,12 @@
 
 import type { IntakeFormListItem, IntakeShare } from '@firmivra/types';
 import { Button, Modal, Toggle } from '@firmivra/ui';
-import { useFirm } from '../../../../../components/firm-context';
 import { PublicLinkSection } from '../../../../../components/public-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useState } from 'react';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { INTAKE_NEEDS, useIntakeGrants } from './form-manage';
 import { WebsiteGuide } from './website-guide';
 
 /**
@@ -68,8 +68,9 @@ export function FormLinkDialog({
   name: string;
   onClose: () => void;
 }) {
-  const { role } = useFirm();
-  const manager = role === 'OWNER' || role === 'ADMIN';
+  // R2-24c: sharing is the tab's own setting, Manage on Intake Forms (the API checks the same).
+  const grants = useIntakeGrants();
+  const manager = grants.manage;
   const key = ['intake-forms', 'form', formId, 'share'] as const;
   const share = useApiQuery(key, () => api.intakeForms.share(formId));
   const save = useApiMutation(
@@ -215,8 +216,8 @@ export function FormLinkDialog({
                 ) : null}
               </div>
             ) : null}
-            {manager ? null : (
-              <p className="text-xs text-muted">Only an Owner or Admin can change these.</p>
+            {manager || !grants.loaded ? null : (
+              <p className="text-xs text-muted">{INTAKE_NEEDS.manage}</p>
             )}
             {save.isError ? (
               <p role="alert" className="text-sm text-danger">
