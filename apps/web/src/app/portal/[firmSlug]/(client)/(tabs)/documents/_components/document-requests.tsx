@@ -42,6 +42,7 @@ const PACKET_LABELS: Record<MyRequestPacketRow['view'], string> = {
   SUBMITTED: 'Submitted',
   COMPLETED: 'Completed',
   EXPIRED: 'Expired',
+  CANCELLED: 'Cancelled',
 };
 const PACKET_TONES = {
   NOT_STARTED: 'info',
@@ -50,6 +51,7 @@ const PACKET_TONES = {
   SUBMITTED: 'info',
   COMPLETED: 'success',
   EXPIRED: 'neutral',
+  CANCELLED: 'neutral',
 } as const;
 const open = (r: MyDocumentRequest) => r.status === 'REQUESTED' || r.status === 'REJECTED';
 /** R07: before the firm reviews it, a sent file can be replaced on the same request. */
