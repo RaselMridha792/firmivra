@@ -4,15 +4,91 @@
 -- on), so nothing changes for existing services until staff turn it off.
 --   1. services.agreement_off (BOOLEAN NOT NULL DEFAULT false). The app role already has UPDATE on
 --      the whole table (r0_services), so no new grant is needed; RLS on services covers it.
---   2. intake_submissions_rules(): a submit with no signature is allowed when the intake's form's
---      service has agreement_off. A signature that is given is still checked in full.
+--   2. intake_legal_acceptances (follow-up approved by Rasel for dev, Dec 21): Begin Online and a
+--      lead's link keep the lead's acceptance of the firm's Terms of Service and Privacy Policy
+--      inside the signature (intake_signatures.terms_document_id and privacy_document_id). With
+--      the agreement off nothing is signed, so the acceptance is kept here instead: one row per
+--      document version accepted, for the version submitted, with the IP and browser. Insert-only
+--      (SELECT and INSERT for the app), like legal_acceptances (portal sign-up) and the signature
+--      evidence; RLS by firm.
+--   3. intake_submissions_rules(): a submit with no signature is allowed when the intake's form's
+--      service has agreement_off. A signature that is given is still checked in full. A lead's
+--      unsigned submit for such a service needs its acceptance of the firm's current Terms and
+--      Privacy from the same transaction, when the firm has published both (Begin Online's rule).
 
 -- 1. The column -----------------------------------------------------------------------------------
 ALTER TABLE services ADD COLUMN agreement_off BOOLEAN NOT NULL DEFAULT false;
 
--- 2. The submit rule ------------------------------------------------------------------------------
--- As r55_db_batch section 8, except the signature condition (see the note inside). The trigger
--- binding from r0_intake is unchanged.
+-- 2. A lead's Terms and Privacy acceptance on an unsigned submit ----------------------------------
+-- CreateTable
+CREATE TABLE "intake_legal_acceptances" (
+    "id" UUID NOT NULL,
+    "business_id" UUID NOT NULL,
+    "submission_id" UUID NOT NULL,
+    "legal_document_id" UUID NOT NULL,
+    "accepted_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "ip" INET,
+    "user_agent" TEXT,
+
+    CONSTRAINT "intake_legal_acceptances_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateIndex
+CREATE UNIQUE INDEX "intake_legal_acceptances_submission_id_legal_document_id_key" ON "intake_legal_acceptances"("submission_id", "legal_document_id");
+
+-- AddForeignKey
+ALTER TABLE "intake_legal_acceptances" ADD CONSTRAINT "intake_legal_acceptances_business_id_submission_id_fkey" FOREIGN KEY ("business_id", "submission_id") REFERENCES "intake_submissions"("business_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "intake_legal_acceptances" ADD CONSTRAINT "intake_legal_acceptances_business_id_legal_document_id_fkey" FOREIGN KEY ("business_id", "legal_document_id") REFERENCES "firm_legal_documents"("business_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- Insert-only: an acceptance is a record and never changes (no UPDATE or DELETE for the app, and
+-- the trigger refuses them for any role).
+GRANT SELECT, INSERT ON intake_legal_acceptances TO firmivra_app;
+ALTER TABLE intake_legal_acceptances ENABLE ROW LEVEL SECURITY;
+ALTER TABLE intake_legal_acceptances FORCE ROW LEVEL SECURITY;
+-- Begin Online and a lead's link submit signed out, in the firm's business scope.
+CREATE POLICY intake_legal_acceptances_business ON intake_legal_acceptances
+  USING (business_id = app_current_business_id())
+  WITH CHECK (business_id = app_current_business_id());
+
+ALTER TABLE intake_legal_acceptances ADD CONSTRAINT intake_legal_acceptances_user_agent
+  CHECK (user_agent IS NULL OR char_length(user_agent) <= 512);
+
+CREATE TRIGGER intake_legal_acceptances_insert_only
+  BEFORE UPDATE OR DELETE ON intake_legal_acceptances
+  FOR EACH ROW EXECUTE FUNCTION app_insert_only();
+
+-- On a draft version of a lead's intake (Begin Online or a lead's link); the database's time.
+CREATE FUNCTION intake_legal_acceptances_rules() RETURNS trigger
+  LANGUAGE plpgsql
+  AS $$
+DECLARE
+  sub intake_submissions%ROWTYPE;
+BEGIN
+  -- FOR UPDATE: the draft can't be submitted or changed by another transaction meanwhile.
+  SELECT * INTO sub FROM intake_submissions s WHERE s.id = NEW.submission_id FOR UPDATE;
+  IF sub.id IS NULL OR sub.submitted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'intake legal acceptances: only a draft version can be accepted'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM intakes i WHERE i.id = sub.intake_id AND i.lead_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'intake legal acceptances: only a lead''s intake (a client accepts at sign-up)'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The transaction's time, so the submit can tell it was accepted with it.
+  NEW.accepted_at := now();
+  RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER intake_legal_acceptances_rules
+  BEFORE INSERT ON intake_legal_acceptances
+  FOR EACH ROW EXECUTE FUNCTION intake_legal_acceptances_rules();
+
+-- 3. The submit rule ------------------------------------------------------------------------------
+-- As r55_db_batch section 8, except the signature condition and the lead's acceptance at the end
+-- (see the notes inside). The trigger binding from r0_intake is unchanged.
 CREATE OR REPLACE FUNCTION intake_submissions_rules() RETURNS trigger
   LANGUAGE plpgsql
   AS $$
@@ -96,6 +172,28 @@ BEGIN
                JOIN firm_agreement_versions v ON v.id = ga.agreement_version_id
                WHERE ga.signature_id = g.id AND v.agreement_id = a.id))) THEN
     RAISE EXCEPTION 'intake submissions: submitting needs the signature from this transaction (with the firm-wide and the service''s agreements) matching signer_name, signed_at, IP and browser'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Appointments Review 4 (R10): a lead's submit with no signature, for a service whose client
+  -- agreement is off, keeps the lead's acceptance of the firm's current Terms and Privacy when the
+  -- firm has published both: an intake_legal_acceptances row for each, from this transaction.
+  IF NOT EXISTS (SELECT 1 FROM intake_signatures g1 WHERE g1.submission_id = NEW.id)
+     AND EXISTS (
+       SELECT 1 FROM intakes i
+       JOIN intake_forms f ON f.id = i.form_id
+       JOIN services sv ON sv.id = f.service_id
+       WHERE i.id = NEW.intake_id AND i.lead_id IS NOT NULL AND sv.agreement_off)
+     AND EXISTS (SELECT 1 FROM firm_legal_documents d
+                 WHERE d.business_id = NEW.business_id AND d.kind = 'TERMS')
+     AND EXISTS (SELECT 1 FROM firm_legal_documents d
+                 WHERE d.business_id = NEW.business_id AND d.kind = 'PRIVACY')
+     AND (SELECT count(DISTINCT d.kind) FROM intake_legal_acceptances la
+          JOIN firm_legal_documents d ON d.id = la.legal_document_id
+          WHERE la.submission_id = NEW.id
+            AND la.accepted_at = now()::timestamptz(3)
+            AND d.version = (SELECT max(d2.version) FROM firm_legal_documents d2
+                             WHERE d2.business_id = d.business_id AND d2.kind = d.kind)) < 2 THEN
+    RAISE EXCEPTION 'intake submissions: a lead''s unsigned submit needs its acceptance of the firm''s current Terms and Privacy from this transaction'
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;

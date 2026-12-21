@@ -3,6 +3,8 @@
 // signature given, the check is as in r0_intake_agreements. Runs as the app role under RLS.
 // Appointments Review 4 (R10, appointments_r10_service_agreement_off): a service with its client
 // agreement off (services.agreement_off) needs no signature either, whatever the firm's switch says.
+// A lead's unsigned submit for such a service keeps the lead's acceptance of the firm's current
+// Terms and Privacy (intake_legal_acceptances, insert-only) when the firm has published both.
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createDatabase, createPrismaClient, runInScope, type TxClient } from '../src/client.js';
@@ -310,5 +312,199 @@ describe('A service with its client agreement off (Appointments Review 4 R10)', 
       .forBusiness(firms.sw.id)
       .service.updateMany({ where: { id: form.serviceId }, data: { agreementOff: true } });
     expect(updated.count).toBe(0);
+  });
+});
+
+describe("A lead's Terms and Privacy acceptance on an unsigned submit (Appointments Review 4 R10)", () => {
+  const ACCEPTS = /acceptance of the firm's current Terms and Privacy/;
+  /** A firm whose one service has its agreement off, with Terms and Privacy version 1 published. */
+  async function legalFirm(tag: string) {
+    const firm = await makeFirm(tag);
+    await setServiceOff(firm, true);
+    const user = randomUUID();
+    await runInScope(owner, { kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: {
+          id: user,
+          cognitoSub: user,
+          pool: 'STAFF',
+          email: `${user}@iss.test`,
+          name: 'Fake',
+        },
+      }),
+    );
+    const publish = (kind: 'TERMS' | 'PRIVACY', version: number) =>
+      runInScope(owner, { kind: 'business', businessId: firm.id }, (tx) =>
+        tx.firmLegalDocument.create({
+          data: {
+            businessId: firm.id,
+            kind,
+            version,
+            body: 'Synthetic. Not legal text.',
+            publishedByUserId: user,
+          },
+        }),
+      );
+    const terms = await publish('TERMS', 1);
+    const privacy = await publish('PRIVACY', 1);
+    return { firm, terms, privacy, publish };
+  }
+  const accept = (firm: Firm, tx: TxClient, submissionId: string, legalDocumentId: string) =>
+    tx.intakeLegalAcceptance.create({
+      data: {
+        businessId: firm.id,
+        submissionId,
+        legalDocumentId,
+        // Any value sent is replaced by the transaction's time.
+        acceptedAt: new Date('2020-01-01T00:00:00.000Z'),
+        ip: '203.0.113.9',
+        userAgent: 'Test browser',
+      },
+    });
+
+  it('an unsigned submit with both current versions accepted in the same transaction goes through', async () => {
+    const { firm, terms, privacy } = await legalFirm('legal-ok');
+    await setSwitch(firm, true);
+    const d = await newDraft(firm);
+    const submitted = await inFirm(firm, async (tx) => {
+      await accept(firm, tx, d.submission.id, terms.id);
+      await accept(firm, tx, d.submission.id, privacy.id);
+      return submit(tx, d.submission.id, null);
+    });
+    expect(submitted.submittedAt).not.toBeNull();
+    expect(submitted.signerName).toBeNull();
+    const rows = await db.forBusiness(firm.id).intakeLegalAcceptance.findMany({
+      where: { submissionId: d.submission.id },
+      orderBy: { legalDocumentId: 'asc' },
+    });
+    expect(rows.map((r) => r.legalDocumentId).sort()).toEqual([terms.id, privacy.id].sort());
+    for (const r of rows) {
+      expect(r).toMatchObject({ ip: '203.0.113.9', userAgent: 'Test browser' });
+      expect(r.acceptedAt.getTime()).toBe(submitted.submittedAt!.getTime());
+    }
+  });
+
+  it('is refused without the acceptance, with only one, or with one from an earlier transaction', async () => {
+    const { firm, terms, privacy } = await legalFirm('legal-no');
+    const none = await newDraft(firm);
+    await expect(inFirm(firm, (tx) => submit(tx, none.submission.id, null))).rejects.toThrow(
+      ACCEPTS,
+    );
+    const one = await newDraft(firm);
+    await expect(
+      inFirm(firm, async (tx) => {
+        await accept(firm, tx, one.submission.id, terms.id);
+        return submit(tx, one.submission.id, null);
+      }),
+    ).rejects.toThrow(ACCEPTS);
+    const earlier = await newDraft(firm);
+    await inFirm(firm, async (tx) => {
+      await accept(firm, tx, earlier.submission.id, terms.id);
+      await accept(firm, tx, earlier.submission.id, privacy.id);
+    });
+    await expect(inFirm(firm, (tx) => submit(tx, earlier.submission.id, null))).rejects.toThrow(
+      ACCEPTS,
+    );
+  });
+
+  it('is refused when an accepted version is no longer the current one', async () => {
+    const { firm, terms, privacy, publish } = await legalFirm('legal-old');
+    await publish('TERMS', 2);
+    const d = await newDraft(firm);
+    await expect(
+      inFirm(firm, async (tx) => {
+        await accept(firm, tx, d.submission.id, terms.id);
+        await accept(firm, tx, d.submission.id, privacy.id);
+        return submit(tx, d.submission.id, null);
+      }),
+    ).rejects.toThrow(ACCEPTS);
+  });
+
+  it('a signed submit needs no acceptance rows (it keeps the versions on the signature)', async () => {
+    const { firm } = await legalFirm('legal-signed');
+    const d = await newDraft(firm);
+    const submitted = await inFirm(firm, async (tx) => {
+      const sig = await signIn(firm, tx, d);
+      return submit(tx, d.submission.id, {
+        name: sig.printedName,
+        at: sig.signedAt,
+        ip: sig.ip,
+        ua: sig.userAgent,
+      });
+    });
+    expect(submitted.signerName).toBe('Lena Lead');
+  });
+
+  it('accepts only on a draft version', async () => {
+    const { firm, terms, privacy, publish } = await legalFirm('legal-draft');
+    const d = await newDraft(firm);
+    await inFirm(firm, async (tx) => {
+      await accept(firm, tx, d.submission.id, terms.id);
+      await accept(firm, tx, d.submission.id, privacy.id);
+      return submit(tx, d.submission.id, null);
+    });
+    const newer = await publish('TERMS', 2);
+    await expect(inFirm(firm, (tx) => accept(firm, tx, d.submission.id, newer.id))).rejects.toThrow(
+      /only a draft version/,
+    );
+  });
+
+  it('rows are insert-only, even for the owner role', async () => {
+    const { firm, terms, privacy } = await legalFirm('legal-io');
+    const d = await newDraft(firm);
+    await inFirm(firm, async (tx) => {
+      await accept(firm, tx, d.submission.id, terms.id);
+      await accept(firm, tx, d.submission.id, privacy.id);
+      return submit(tx, d.submission.id, null);
+    });
+    const row = await db.forBusiness(firm.id).intakeLegalAcceptance.findFirstOrThrow({
+      where: { submissionId: d.submission.id },
+    });
+    await expect(
+      db
+        .forBusiness(firm.id)
+        .intakeLegalAcceptance.update({ where: { id: row.id }, data: { ip: '198.51.100.1' } }),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      db.forBusiness(firm.id).intakeLegalAcceptance.delete({ where: { id: row.id } }),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      runInScope(owner, { kind: 'business', businessId: firm.id }, (tx) =>
+        tx.intakeLegalAcceptance.update({ where: { id: row.id }, data: { ip: '198.51.100.1' } }),
+      ),
+    ).rejects.toThrow(/insert-only/);
+    await expect(
+      runInScope(owner, { kind: 'business', businessId: firm.id }, (tx) =>
+        tx.intakeLegalAcceptance.deleteMany({ where: { submissionId: d.submission.id } }),
+      ),
+    ).rejects.toThrow(/insert-only/);
+  });
+
+  it("another firm cannot read a firm's acceptances or write one into it", async () => {
+    const { firm, terms, privacy } = await legalFirm('legal-iso');
+    const d = await newDraft(firm);
+    await inFirm(firm, async (tx) => {
+      await accept(firm, tx, d.submission.id, terms.id);
+      await accept(firm, tx, d.submission.id, privacy.id);
+    });
+    expect(
+      await db.forBusiness(firm.id).intakeLegalAcceptance.count({
+        where: { submissionId: d.submission.id },
+      }),
+    ).toBe(2);
+    expect(
+      await db.forBusiness(firms.sw.id).intakeLegalAcceptance.findMany({
+        where: { submissionId: d.submission.id },
+      }),
+    ).toEqual([]);
+    const fresh = await newDraft(firm);
+    await expect(
+      inFirm(firms.sw, (tx) => accept(firm, tx, fresh.submission.id, terms.id)),
+    ).rejects.toThrow();
+    expect(
+      await db.forBusiness(firm.id).intakeLegalAcceptance.count({
+        where: { submissionId: fresh.submission.id },
+      }),
+    ).toBe(0);
   });
 });
