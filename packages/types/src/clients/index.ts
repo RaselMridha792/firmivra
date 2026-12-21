@@ -4,6 +4,7 @@ export * from './services.js';
 export * from './office.js';
 export * from './links.js';
 export * from './zip-state.js';
+export * from './tax-ids.js';
 export {
   createClientsClient,
   createMyProfileClient,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BusinessEntityInvoiceIdentity } from '../business-entities/schemas.js';
 import { CalendarDate, MemberRef } from '../clients/schemas.js';
 import { SearchText, text } from '../clients/text.js';
 import {
@@ -382,6 +383,8 @@ const AmountDetail = {
   lines: z.array(InvoiceLine).max(INVOICE_LIMITS.maxLines),
   subtotalCents: Cents,
   discountCents: Cents,
+  /** The client's explanation for the discount, or null when there is no discount reason. */
+  discountReason: z.string().nullable().default(null),
   /**
    * IP-F03: the tax the database computed from the firm's rate (copied while the invoice is a
    * draft or scheduled) on the taxable lines after the discount's share; null without a rate.
@@ -475,6 +478,8 @@ export type InvoiceListItem = z.infer<typeof InvoiceListItem>;
 /** GET /business/invoices/{id} and the answer of every change: lines, totals and payments. */
 export const Invoice = InvoiceListItem.extend({
   ...AmountDetail,
+  /** The invoice's legal issuer; payment methods and payment accounts stay firm-wide. */
+  issuer: BusinessEntityInvoiceIdentity.nullable().default(null),
   /** Newest first. */
   payments: z.array(FirmInvoicePayment),
   /** Check and cash payments, voided ones included; newest first. */
@@ -599,6 +604,14 @@ const InvoiceNote = z
   .transform((v) => v || null)
   .nullable();
 
+/** A client-visible explanation for a discount: up to 200 characters; empty is none. */
+const DiscountReason = z
+  .string()
+  .trim()
+  .max(200, 'Use 200 characters or fewer')
+  .transform((v) => v || null)
+  .nullable();
+
 /** A draft's fields: what create takes (with the client) and what update replaces. */
 const DraftFields = {
   /** One of this client's services (an engagement id from api.engagements); null or left out: none. */
@@ -618,6 +631,8 @@ const DraftFields = {
     .min(1, 'Add at least one line')
     .max(INVOICE_LIMITS.maxLines, `Use at most ${INVOICE_LIMITS.maxLines} lines`),
   discountCents: Amount.optional().default(0),
+  /** Shown beside the discount on the invoice, in its PDF and in the client portal. */
+  discountReason: DiscountReason.optional(),
   dueOn: z.iso.date('Choose a due date'),
   /** A later day makes `send` schedule it (Upcoming) to open that day; left out, it opens when sent. */
   scheduledFor: CalendarDate.nullable().optional(),
@@ -906,6 +921,9 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
       taxable: z.boolean(),
     }),
   ),
+  discountCents: Cents.default(0),
+  /** Copied to each invoice the schedule creates. */
+  discountReason: z.string().nullable().default(null),
   invoices: z.array(
     z.object({
       id: z.uuid(),
@@ -1062,6 +1080,8 @@ export type MyInvoice = z.infer<typeof MyInvoice>;
 /** GET /portal/{firmSlug}/me/invoices/{id} ("View"): lines, totals and the payment history. */
 export const MyInvoiceDetail = MyInvoice.extend({
   ...AmountDetail,
+  /** The invoice's legal issuer; payment methods and payment accounts stay firm-wide. */
+  issuer: BusinessEntityInvoiceIdentity.nullable().default(null),
   /** The firm's terms and notes for the client (IP-F02); the firm's internal note never comes. */
   paymentTerms: PaymentTerm.nullable(),
   notesToClient: z.string().nullable(),

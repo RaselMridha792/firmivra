@@ -3715,6 +3715,7 @@ describe('notice settings', () => {
       copyMasterOnChanges: true,
       copyMasterOnReminders: false,
       defaultReminders: [],
+      blockSameDayReschedule: false,
     });
     await asOwner(ids.firmA, (tx) =>
       tx.businessSettings.update({
@@ -3734,6 +3735,7 @@ describe('notice settings', () => {
       copyMasterOnChanges: false,
       copyMasterOnReminders: true,
       defaultReminders: [],
+      blockSameDayReschedule: false,
     });
     const again = exact(
       AppointmentNoticeSettings,
@@ -3765,6 +3767,7 @@ describe('notice settings', () => {
       copyMasterOnChanges: true,
       copyMasterOnReminders: false,
       defaultReminders: [],
+      blockSameDayReschedule: false,
     });
     expectError(
       await call('put', '/appointments/settings', people.ownerA, {
@@ -3794,6 +3797,52 @@ describe('notice settings', () => {
       tx.appointmentSettings.count({ where: { businessId: ids.firmB } }),
     );
     expect(rowsB).toBe(0);
+  });
+
+  it('R13: Owner and Admin turn Block same-day rescheduling on and off; Staff cannot; another firm keeps its own', async () => {
+    const on = exact(
+      AppointmentNoticeSettings,
+      await call('put', '/appointments/settings', people.ownerA, { blockSameDayReschedule: true }),
+    );
+    expect(on.blockSameDayReschedule).toBe(true);
+    // The copy rules stay as they were.
+    expect(on).toMatchObject({ copyMasterOnChanges: true, copyMasterOnReminders: true });
+    expect(
+      exact(AppointmentNoticeSettings, await call('get', '/appointments/settings', people.adminA))
+        .blockSameDayReschedule,
+    ).toBe(true);
+    expectError(
+      await call('put', '/appointments/settings', people.staffA, { blockSameDayReschedule: false }),
+      403,
+      'FORBIDDEN',
+    );
+    expect(
+      exact(
+        AppointmentNoticeSettings,
+        await call('get', '/appointments/settings', people.ownerB, undefined, ids.firmB),
+      ).blockSameDayReschedule,
+    ).toBe(false);
+    expectError(
+      await call('put', '/appointments/settings', people.ownerA, { blockSameDayReschedule: 'yes' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    const off = exact(
+      AppointmentNoticeSettings,
+      await call('put', '/appointments/settings', people.adminA, { blockSameDayReschedule: false }),
+    );
+    expect(off.blockSameDayReschedule).toBe(false);
+    const audit = await asOwner(ids.firmA, (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: ids.firmA, action: 'appointment_settings.updated' },
+        orderBy: { createdAt: 'asc' },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit.slice(-2).map((a) => a.metadata)).toEqual([
+      { fields: ['blockSameDayReschedule'] },
+      { fields: ['blockSameDayReschedule'] },
+    ]);
   });
 });
 

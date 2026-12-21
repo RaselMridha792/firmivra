@@ -573,7 +573,7 @@ export function ClientWorkspace({ id }: { id: string }) {
                     <>
                       {', '}
                       <Link
-                        href={`/clients/${w.client.id}/documents?requests=open#document-requests`}
+                        href={`/clients/${w.client.id}/documents?requests=open&serviceId=${w.engagementId}#document-requests`}
                         className="font-medium text-link underline"
                         data-testid="outstanding-requests-link"
                       >

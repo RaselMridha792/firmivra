@@ -10,6 +10,7 @@ import type {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { legacyFirmRole } from '../common/request-context.js';
+import { addressChanged } from '../communications/communications.common.js';
 import { DATABASE } from '../database/database.module.js';
 import { notFound } from './leads.service.js';
 import {
@@ -283,6 +284,22 @@ export class LeadMergeService {
         Object.assign(data, { assignedUserId: merged.assignedUserId, assignedByRuleId: null });
       }
       await tx.lead.update({ where: { id }, data });
+      // Communications Review 3 R09: a primary address picked from the other lead no longer has
+      // the kept lead's old bounce. Keep the consent history, mark it cleared, and audit it here.
+      for (const [channel, changed] of [
+        ['EMAIL', data.email !== undefined && data.email !== kept.email],
+        ['SMS', data.phone !== undefined && data.phone !== kept.phone],
+      ] as const)
+        if (
+          changed &&
+          (await addressChanged(tx, businessId, { leadId: id }, channel, actor.userId))
+        )
+          await this.audit.logIn(
+            tx,
+            'communication_consent.bounce_cleared',
+            { type: 'lead', id },
+            { channel, reason: 'address_changed' },
+          );
 
       // Every phone and email of both, but the kept primaries, as the kept lead's other contacts.
       const email = (data.email as string | undefined) ?? kept.email;

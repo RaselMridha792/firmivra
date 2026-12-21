@@ -42,8 +42,8 @@ import {
   PreviewPanel,
   SaveTemplateDialog,
   TriggerSearch,
-  needsConnection,
 } from './automation-dialogs';
+import { needsConnection } from './automation-trigger';
 import { triggerSentence } from './trigger-sentence';
 
 /** Automations Review 3 R03: the trigger that runs on a day the rule names. */
@@ -719,9 +719,9 @@ function Builder({
               ) : null}
             </div>
             {errors.event ? <p className="mt-1 text-xs text-danger">{errors.event}</p> : null}
-            {ev && needsConnection(ev) ? (
+            {ev && needsConnection(ev, catalog.connectedProviders) ? (
               <p className="mt-3 text-sm text-warning" data-testid="trigger-needs-connection">
-                {needsConnection(ev)}
+                {needsConnection(ev, catalog.connectedProviders)}
               </p>
             ) : null}
             {/* AU-F04, F07: the trigger in words with an example, in the firm's time zone. */}

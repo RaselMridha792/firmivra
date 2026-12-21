@@ -30,6 +30,8 @@ import {
   AddClientLinkRequest,
   type ClientLink,
   UpdateClientLinkRequest,
+  canSeeFullTaxId,
+  RevealTaxIdRequest,
 } from '@firmivra/types';
 import { mockedEmpty } from '../lib/mock';
 import { serviceEntriesOf, timelineOf } from './client-timeline';
@@ -395,6 +397,8 @@ export function createClientsMock(
   options: { role?: MockFirmRole; empty?: boolean } = {},
 ): ClientsClient {
   const staffOnly = options.role === 'STAFF';
+  /** Tax Returns F31/F32, as the API: Owner and Admin may see a full SSN or EIN; Staff may not. */
+  const fullView = canSeeFullTaxId(options.role ?? 'OWNER');
   /** PRT-1 part 2: two synthetic locations, and the offices changed in this session. */
   const MOCK_OFFICES = [
     {
@@ -772,7 +776,30 @@ export function createClientsMock(
     },
     get: async (id) => {
       await pause();
-      return structuredClone(find(parseInput(ClientId, id)));
+      return { ...structuredClone(find(parseInput(ClientId, id))), taxIdFullViewAllowed: fullView };
+    },
+    // Tax Returns F31/F32: one view of the full number. Synthetic: zeros, then the last 4.
+    revealTaxId: async (id, body) => {
+      await pause();
+      const cid = parseInput(ClientId, id);
+      const { field } = parseInput(RevealTaxIdRequest, body);
+      const row = find(cid);
+      if (!fullView) {
+        throw fail(
+          403,
+          'TAX_ID_FULL_VIEW_DENIED',
+          'Only the Owner, an Admin or a Tax Preparer can see the full number.',
+        );
+      }
+      const last4 = field === 'ssn' ? row.profile.ssnLast4 : row.profile.einLast4;
+      if (!last4) {
+        throw fail(
+          404,
+          'NOT_FOUND',
+          `No ${field === 'ssn' ? 'SSN' : 'EIN'} is on file for this client.`,
+        );
+      }
+      return { field, value: `98765${last4}` };
     },
     // N8-12: the Overview summaries, from the same work as the list's row (balance, documents,
     // services, next appointment), as the API counts them; client 1 also has unread messages and
@@ -957,10 +984,13 @@ export function createClientsMock(
         return {
           // G8: client 1's first service is the engagements mock's first engagement, so the
           // Services tab's actions reach a real mock record.
+          // Client 2's Bookkeeping is the tasks mock's bookkeeping engagement (its recurring series).
           id:
             n === 1 && i === 0
               ? '0199b6a2-0000-7000-8000-000000000001'
-              : `0199b6a5-0000-7000-8000-${String(n * 10 + i).padStart(12, '0')}`,
+              : n === 2 && s.kind === 'BOOKKEEPING'
+                ? '0199b6a2-0000-7000-8000-000000000002'
+                : `0199b6a5-0000-7000-8000-${String(n * 10 + i).padStart(12, '0')}`,
           service: s,
           title,
           status,

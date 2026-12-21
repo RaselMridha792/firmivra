@@ -1,14 +1,14 @@
 'use client';
 
 import type { AutomationExplanation, AutomationRuleRow } from '@firmivra/types';
-import { Button, Modal, Select } from '@firmivra/ui';
+import { Button, Modal } from '@firmivra/ui';
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
-import { useApiQuery } from '../../../../../lib/query';
 import { AUTOMATIONS_KEY, AUTOMATION_ERRORS } from './automations-shared';
+import { AutomationClientPicker } from './automation-client-picker';
 
 // Automations Review 3 R28: "Why didn't this rule run?" for one client. The answer is the engine's
 // own decision (the API reads the same events, conditions and runs the engine does), in words, with
@@ -34,9 +34,6 @@ export function ExplainDialog({
   onClose: () => void;
 }) {
   const [clientId, setClientId] = useState('');
-  const clients = useApiQuery(['clients', 'automation-explain'], () =>
-    api.clients.list({ limit: 100 }),
-  );
   // Asked only once a client is chosen.
   const answer = useQuery({
     queryKey: [...AUTOMATIONS_KEY, 'explain', row.id, clientId],
@@ -58,15 +55,7 @@ export function ExplainDialog({
       }
     >
       <div className="flex flex-col gap-3" data-testid="explain-dialog">
-        <Select
-          label="Client *"
-          value={clientId}
-          onChange={(e) => setClientId(e.target.value)}
-          options={[
-            { value: '', label: clients.isPending ? 'Loading…' : 'Choose a client' },
-            ...(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.displayName })),
-          ]}
-        />
+        <AutomationClientPicker value={clientId} onChange={setClientId} />
         {clientId && answer.isPending ? <p className="text-sm text-muted">Checking…</p> : null}
         {answer.error ? (
           <p role="alert" className="text-sm text-danger">

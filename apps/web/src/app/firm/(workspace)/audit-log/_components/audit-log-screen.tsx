@@ -29,7 +29,7 @@ import {
   type AuditView,
   viewAddress,
 } from './audit-filters';
-import { detailLines } from './audit-details';
+import { detailLines, exportCountText, outcomeValue } from './audit-details';
 import { recordHref } from './audit-links';
 import { dayIn, intervalText, PRESETS, when } from './audit-time';
 
@@ -102,7 +102,7 @@ function Details({ entry }: { entry: AuditEntry }) {
         <div className="grid min-w-0 gap-1 sm:flex sm:flex-wrap">
           <dt className="text-muted">Outcome:</dt>
           <dd data-testid="audit-outcome" className="min-w-0 font-medium text-heading">
-            {OUTCOME[entry.outcome]}
+            {OUTCOME[outcomeValue(entry.action, entry.outcome)]}
           </dd>
         </div>
         {metadata.length ? (
@@ -164,8 +164,8 @@ const columnsIn = (timeZone: string | undefined): Column<AuditEntry>[] => [
         <span className="flex flex-wrap items-center gap-2 font-medium text-heading">
           {actionText(entry.action)}
           {/* M02b: a refused request or a recorded failure says so. */}
-          {entry.outcome !== 'COMPLETED' ? (
-            <Badge tone="danger">{OUTCOME[entry.outcome]}</Badge>
+          {outcomeValue(entry.action, entry.outcome) !== 'COMPLETED' ? (
+            <Badge tone="danger">{OUTCOME[outcomeValue(entry.action, entry.outcome)]}</Badge>
           ) : null}
         </span>
         <span className="block font-mono text-xs text-muted">{entry.action}</span>
@@ -237,13 +237,16 @@ export function AuditLogScreen() {
   // R02a: the export downloads through the session (an expired access cookie is refreshed, not
   // shown as raw JSON); it says how many entries it saved, or why it failed.
   const exporter = useApiMutation((f: AuditFilters) => api.auditLog.export(f));
-  const [exported, setExported] = useState<number | null>(null);
+  const [exported, setExported] = useState<{ entries: number; total?: number } | null>(null);
   const runExport = () => {
     setExported(null);
     exporter.mutate(filters, {
       onSuccess: (file) => {
         saveFile(file);
-        setExported(file.entries);
+        setExported({
+          entries: file.entries,
+          ...(log.data?.total !== undefined ? { total: log.data.total } : {}),
+        });
       },
     });
   };
@@ -324,7 +327,7 @@ export function AuditLogScreen() {
           <button
             type="button"
             onClick={runExport}
-            disabled={exporter.isPending}
+            disabled={exporter.isPending || log.isFetching}
             data-testid="audit-export"
             className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border border-action px-4 text-sm font-semibold text-action hover:bg-folder-surface disabled:opacity-60 sm:ml-auto"
           >
@@ -340,7 +343,7 @@ export function AuditLogScreen() {
           </p>
         ) : exported !== null ? (
           <p role="status" data-testid="audit-export-result" className="text-sm text-success">
-            Downloaded {exported} {exported === 1 ? 'entry' : 'entries'}.
+            {exportCountText(exported.entries, exported.total)}
           </p>
         ) : null}
         <nav aria-label="Audit log areas" className="flex flex-wrap gap-2">
@@ -375,11 +378,15 @@ export function AuditLogScreen() {
           />
         </Card>
         <div className="flex min-w-0 flex-wrap items-center gap-2" aria-live="polite">
-          <p data-testid="audit-total" className="text-sm font-semibold text-heading">
-            {log.data
-              ? `${log.data.total.toLocaleString('en-US')} matching ${log.data.total === 1 ? 'entry' : 'entries'}`
-              : 'Counting entries…'}
-          </p>
+          {log.data?.total !== undefined ? (
+            <p data-testid="audit-total" className="text-sm font-semibold text-heading">
+              {`${log.data.total.toLocaleString('en-US')} matching ${log.data.total === 1 ? 'entry' : 'entries'}`}
+            </p>
+          ) : log.isPending ? (
+            <p data-testid="audit-total" className="text-sm font-semibold text-heading">
+              Counting entries…
+            </p>
+          ) : null}
           {chips.length ? (
             <ul aria-label="Active filters" className="flex flex-wrap gap-2">
               {chips.map((c) => (

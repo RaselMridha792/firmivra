@@ -141,10 +141,12 @@ export const cases: CaseModule['cases'] = {
     body: {
       version: VERSION,
       shortDescription: 'Changed',
+      entityId: PLACEHOLDER,
       lineItems: [{ id: PLACEHOLDER, name: 'Line', quantity: 1, rateCents: 100 }],
       addOns: [{ id: PLACEHOLDER, name: 'Add-on', priceCents: 100, linkedServiceId: PLACEHOLDER }],
     },
     bodyIds: {
+      entityId: 'businessEntity',
       categoryId: 'catalogCategory',
       'lineItems.id': 'catalogLineItem',
       'addOns.id': 'catalogAddOn',
@@ -157,9 +159,14 @@ export const cases: CaseModule['cases'] = {
       name: `Fake new service ${tag()}`,
       shortDescription: 'A fake service',
       pricingType: 'CUSTOM_QUOTE',
+      entityId: PLACEHOLDER,
       addOns: [{ name: 'Add-on', priceCents: 100, linkedServiceId: PLACEHOLDER }],
     }),
-    bodyIds: { categoryId: 'catalogCategory', 'addOns.linkedServiceId': 'catalogService' },
+    bodyIds: {
+      entityId: 'businessEntity',
+      categoryId: 'catalogCategory',
+      'addOns.linkedServiceId': 'catalogService',
+    },
   },
 
   // ---------- Categories ----------

@@ -20,6 +20,18 @@ test('R10: Download PDF saves the invoice under its number', async ({ page }) =>
   await expect(page.getByRole('button', { name: 'Download PDF' })).toBeHidden();
 });
 
+test('R03: a legacy invoice without an issuer shows the firm logo and name', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.sessionStorage.setItem('firmivra-mock:legacy-invoice-issuer', 'active');
+  });
+  await page.goto(portal('/lvp/invoices'));
+  await page.getByRole('link', { name: 'View INV-2026-0012' }).click();
+  await expect(page.getByTestId('invoice-issuer-name')).toHaveText('LVP Accounting & Taxes');
+  await expect(
+    page.getByTestId('invoice-firm-logo').getByRole('img', { name: 'LVP Accounting & Taxes' }),
+  ).toBeVisible();
+});
+
 test('R10: the invoice page has no sideways scroll at phone width', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(portal('/lvp/invoices'));

@@ -8,6 +8,7 @@ const promotion = {
   startsOn: '2030-01-15',
   endsOn: '2030-01-31',
   eligibility: 'ALL_CLIENTS',
+  usageLimit: 4,
 } as const;
 
 const check = (result: PromotionCodeCheck['result'], extra: Partial<PromotionCodeCheck> = {}) =>
@@ -41,6 +42,12 @@ describe('promotion code guidance (R13)', () => {
     );
     expect(text).toContain('Remove one discount or ask the firm which one to use');
     expect(text).toContain('Automatic discount');
+  });
+
+  it('explains an exhausted code and how to proceed', () => {
+    expect(checkText(check('USAGE_LIMIT_REACHED'))).toBe(
+      '"Spring offer" has reached its usage limit. Ask the firm for another current code.',
+    );
   });
 
   it('helps with an unknown or inactive code', () => {

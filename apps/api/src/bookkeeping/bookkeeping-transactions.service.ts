@@ -17,8 +17,10 @@ import type {
   MatchBookkeepingTransferRequest,
   SplitBookkeepingTransactionRequest,
 } from '@firmivra/types';
-import { recordsRange } from '@firmivra/types';
+import { BOOKKEEPING_RECORDS_LIMIT, recordsRange } from '@firmivra/types';
 import type { z } from 'zod';
+import { todayIn } from '../advisory/advisory.common.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { type BookkeepingActor, findProfile } from './bookkeeping.mappers.js';
@@ -26,8 +28,11 @@ import { errors, inFirm, mapBookkeepingDbError } from './bookkeeping.shared.js';
 
 type Query = z.output<typeof ListBookkeepingTransactionsQuery>;
 type RecordsQuery = z.output<typeof BookkeepingRecordsQuery>;
-/** A range's refunds or settlements: a year at most, so a few hundred at most in practice. */
-const RECORDS_LIMIT = 500;
+/**
+ * A range's refunds or settlements: a year at most, so a few hundred at most in practice. One
+ * more is read so the list can say the range holds more (Review 3 follow-up, Dec 17).
+ */
+const RECORDS_LIMIT = BOOKKEEPING_RECORDS_LIMIT;
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const date = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
@@ -73,11 +78,28 @@ export class BookkeepingTransactionsService {
       const term = q.search?.trim();
       const where: Prisma.BookkeepingTransactionWhereInput = {
         ...base,
-        ...(q.status ? { status: q.status } : {}),
+        // Review 3 follow-up (Dec 17): a category takes the lines it is made of, split parts
+        // included, and leaves EXCLUDED lines out, as the report rows count them (N11 drill-down).
+        ...(q.status
+          ? { status: q.status }
+          : q.categoryId
+            ? { status: { not: 'EXCLUDED' as const } }
+            : {}),
         ...(q.kind ? { kind: q.kind } : {}),
         ...(q.direction ? { direction: q.direction } : {}),
         ...(q.accountId ? { accountId: q.accountId } : {}),
-        ...(q.categoryId ? { categoryId: q.categoryId } : {}),
+        ...(q.categoryId
+          ? {
+              AND: [
+                {
+                  OR: [
+                    { categoryId: q.categoryId },
+                    { splits: { some: { categoryId: q.categoryId } } },
+                  ],
+                },
+              ],
+            }
+          : {}),
         // Review 2 (T01a): by source, and by amount (both ends included).
         ...(q.source ? { source: q.source } : {}),
         ...(q.amountMin !== undefined || q.amountMax !== undefined
@@ -188,9 +210,10 @@ export class BookkeepingTransactionsService {
     id: string,
     q: RecordsQuery,
   ): Promise<BookkeepingRefundList> {
-    const range = recordsRange(q, new Date().toISOString().slice(0, 10));
-    const rows = await inFirm(this.database, businessId, async (tx) => {
+    const found = await inFirm(this.database, businessId, async (tx) => {
       const p = await findProfile(tx, businessId, actor, id);
+      // Review 3 follow-up (Dec 17): the range ends today on the firm's clock, not UTC's.
+      const range = recordsRange(q, todayIn(await firmTimeZone(tx, businessId)));
       return tx.bookkeepingRefund.findMany({
         where: {
           businessId,
@@ -212,9 +235,11 @@ export class BookkeepingTransactionsService {
           category: { select: { id: true, name: true } },
         },
         orderBy: [{ refundDate: 'desc' }, { id: 'desc' }],
-        take: RECORDS_LIMIT,
+        take: RECORDS_LIMIT + 1,
       });
     });
+    const more = found.length > RECORDS_LIMIT;
+    const rows = found.slice(0, RECORDS_LIMIT);
     await this.audit.log(
       'bookkeeping.refunds.listed',
       { type: 'bookkeeping_client', id },
@@ -235,6 +260,7 @@ export class BookkeepingTransactionsService {
         category: r.category ? { id: r.category.id, name: r.category.name } : null,
         transactionId: r.transactionId,
       })),
+      more,
     };
   }
 
@@ -245,9 +271,10 @@ export class BookkeepingTransactionsService {
     id: string,
     q: RecordsQuery,
   ): Promise<BookkeepingSettlementList> {
-    const range = recordsRange(q, new Date().toISOString().slice(0, 10));
-    const rows = await inFirm(this.database, businessId, async (tx) => {
+    const found = await inFirm(this.database, businessId, async (tx) => {
       const p = await findProfile(tx, businessId, actor, id);
+      // Review 3 follow-up (Dec 17): the range ends today on the firm's clock, not UTC's.
+      const range = recordsRange(q, todayIn(await firmTimeZone(tx, businessId)));
       return tx.bookkeepingSettlement.findMany({
         where: {
           businessId,
@@ -271,9 +298,11 @@ export class BookkeepingTransactionsService {
           note: true,
         },
         orderBy: [{ payoutDate: 'desc' }, { id: 'desc' }],
-        take: RECORDS_LIMIT,
+        take: RECORDS_LIMIT + 1,
       });
     });
+    const more = found.length > RECORDS_LIMIT;
+    const rows = found.slice(0, RECORDS_LIMIT);
     await this.audit.log(
       'bookkeeping.settlements.listed',
       { type: 'bookkeeping_client', id },
@@ -296,6 +325,7 @@ export class BookkeepingTransactionsService {
         depositTransactionId: r.depositTransactionId,
         note: r.note,
       })),
+      more,
     };
   }
 

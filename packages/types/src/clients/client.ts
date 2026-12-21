@@ -37,6 +37,7 @@ import {
   UpdateClientRequest,
   UpdateMyProfileRequest,
 } from './schemas.js';
+import { RevealedTaxId, RevealTaxIdRequest } from './tax-ids.js';
 
 const BASE = '/business/clients';
 /** A client's path. Exported for the engagements and tax-returns clients. */
@@ -152,6 +153,16 @@ export function createClientsClient(request: ApiRequest) {
       request(ClientProfile, `${clientPath(id)}/profile`, {
         method: 'PUT',
         body: parseInput(UpdateClientProfileRequest, body),
+      }),
+    /**
+     * Tax Returns F31/F32: one view of the full SSN or EIN (Owner, Admin, Tax Preparer; each view
+     * audited). 403 TAX_ID_FULL_VIEW_DENIED for any other role, 404 when none is on file, 503
+     * ENCRYPTION_UNAVAILABLE when it can't be read now. Never cache the answer.
+     */
+    revealTaxId: async (id: string, body: RevealTaxIdRequest): Promise<RevealedTaxId> =>
+      request(RevealedTaxId, `${clientPath(id)}/tax-ids/reveal`, {
+        method: 'POST',
+        body: parseInput(RevealTaxIdRequest, body),
       }),
     /** Newest year first. */
     taxYears: async (id: string): Promise<ClientTaxYear[]> =>

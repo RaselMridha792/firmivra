@@ -23,6 +23,7 @@ import { addDays, zonedDate } from '../../src/appointments/calendar.js';
 import { AutomationEngine } from '../../src/automations/engine.service.js';
 import { AutomationIntegrationEventsService } from '../../src/automations/integration-events.service.js';
 import {
+  loadCandidates,
   loadProviderEventCandidates,
   providerEventFilterOf,
 } from '../../src/automations/matching.js';
@@ -103,6 +104,92 @@ const liveRule = async (module: string, event: string) => {
 };
 const runsOf = async (ruleId: string) =>
   AutomationRunPage.parse(ok(await call('get', `/runs?ruleId=${ruleId}&pageSize=100`, ownerA)));
+
+describe('R01 candidate scan paging', () => {
+  it('reads every on-date client after the first 2,000', async () => {
+    const label = `R01 page ${run} ${randomUUID().slice(0, 6)}`;
+    const inserted = await inFirm('a', (tx) =>
+      tx.client.createMany({
+        data: Array.from({ length: 2_001 }, (_, i) => ({
+          businessId: firms.a,
+          displayName: `${label} ${i}`,
+        })),
+      }),
+    );
+    expect(inserted.count).toBe(2_001);
+    const now = new Date();
+    const today = zonedDate('America/New_York', now.getTime());
+    const candidates = await inFirm('a', (tx) =>
+      loadCandidates(
+        tx,
+        'client.on_date',
+        { timing: 'IMMEDIATE', offsetValue: null, offsetUnit: null },
+        {
+          businessId: firms.a,
+          now,
+          today,
+          since: new Date(0),
+          onDate: today,
+          timezone: 'America/New_York',
+        },
+      ),
+    );
+    expect(candidates.filter((candidate) => candidate.label.startsWith(label))).toHaveLength(2_001);
+  });
+
+  it('caps the audit scan at the newest 2,000 events', async () => {
+    const total = 2_001;
+    const since = new Date(Date.now() + 60_000);
+    const now = new Date(since.getTime() + total + 10_000);
+    const inserted = await inFirm('a', (tx) =>
+      tx.auditLog.createMany({
+        data: Array.from({ length: total }, (_, i) => ({
+          businessId: firms.a,
+          action: 'client.updated',
+          entityType: 'client',
+          entityId: clients.c1,
+          metadata: { fields: ['displayName'] },
+          createdAt: new Date(since.getTime() + i),
+        })),
+      }),
+    );
+    expect(inserted.count).toBe(total);
+    const newestIds = await inFirm('a', async (tx) =>
+      (
+        await tx.auditLog.findMany({
+          where: {
+            businessId: firms.a,
+            action: 'client.updated',
+            entityType: 'client',
+            entityId: clients.c1,
+            createdAt: { gte: since, lte: now },
+          },
+          select: { id: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 2_000,
+        })
+      ).map((row) => row.id),
+    );
+    expect(newestIds).toHaveLength(2_000);
+    const candidates = await inFirm('a', (tx) =>
+      loadCandidates(
+        tx,
+        'client.profile_changed',
+        { timing: 'IMMEDIATE', offsetValue: null, offsetUnit: null },
+        {
+          businessId: firms.a,
+          now,
+          today: zonedDate('America/New_York', now.getTime()),
+          since,
+          timezone: 'America/New_York',
+        },
+      ),
+    );
+    expect(new Set(candidates.map((candidate) => candidate.occurrence))).toEqual(
+      new Set(newestIds),
+    );
+  });
+});
 
 /** The source module's own audit row, as its service writes it (only the fields the event reads). */
 const auditRow = (

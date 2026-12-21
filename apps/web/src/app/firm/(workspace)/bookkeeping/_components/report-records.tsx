@@ -1,6 +1,10 @@
 'use client';
 
-import type { BookkeepingRefundRow, BookkeepingSettlementRow } from '@firmivra/types';
+import {
+  BOOKKEEPING_RECORDS_LIMIT,
+  type BookkeepingRefundRow,
+  type BookkeepingSettlementRow,
+} from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../../../../lib/api';
@@ -25,7 +29,10 @@ export function ReportRecords({
   period: { start: string; end: string };
 }) {
   const range = { from: period.start, to: period.end };
-  const records = useQuery<{ items: (BookkeepingRefundRow | BookkeepingSettlementRow)[] }>({
+  const records = useQuery<{
+    items: (BookkeepingRefundRow | BookkeepingSettlementRow)[];
+    more: boolean;
+  }>({
     queryKey: [...BK_KEY, 'report-records', kind, bookkeepingClientId, range.from, range.to],
     queryFn: () =>
       kind === 'REFUND'
@@ -46,10 +53,21 @@ export function ReportRecords({
         <p className="text-sm text-muted">Loading the records…</p>
       ) : records.data.items.length === 0 ? (
         <p className="text-sm text-muted">No records in these days.</p>
-      ) : kind === 'REFUND' ? (
-        <RefundTable rows={records.data.items as BookkeepingRefundRow[]} />
       ) : (
-        <SettlementTable rows={records.data.items as BookkeepingSettlementRow[]} />
+        <>
+          {/* Review 3 follow-up (Dec 17): the list stops at the limit, and says so. */}
+          {records.data.more ? (
+            <p role="status" className="mb-1 text-sm text-warning" data-testid="records-limited">
+              Showing the first {BOOKKEEPING_RECORDS_LIMIT} records, newest first. Choose fewer days
+              to see the rest.
+            </p>
+          ) : null}
+          {kind === 'REFUND' ? (
+            <RefundTable rows={records.data.items as BookkeepingRefundRow[]} />
+          ) : (
+            <SettlementTable rows={records.data.items as BookkeepingSettlementRow[]} />
+          )}
+        </>
       )}
     </section>
   );

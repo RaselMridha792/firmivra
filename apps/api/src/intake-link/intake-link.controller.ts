@@ -27,7 +27,7 @@ import {
   OpenIntakeLinkRequest,
   type SavedIntakeStep,
   SaveIntakeStepRequest,
-  SubmitIntakeRequest,
+  PortalSubmitIntakeRequest,
 } from '@firmivra/types';
 import { AgreementsModule } from '../agreements/agreements.controller.js';
 import { Public } from '../auth/decorators.js';
@@ -115,14 +115,18 @@ export class IntakeLinkController {
     return this.links.saveStep(slug, req, step, body.answers);
   }
 
-  /** `submit(body)` */
+  /**
+   * `submit(body)`: a lead's link always signs (400 without one); a client's form (R2-19b/21) is
+   * signed only when it has an agreement to sign, as in the portal.
+   */
   @Post('submit')
   @Public()
   @HttpCode(200)
   @Throttle(INTAKE_LINK_THROTTLE.submit)
   submit(
     @Param('firmSlug') slug: string,
-    @Body(new ZodValidationPipe(SubmitIntakeRequest)) body: z.output<typeof SubmitIntakeRequest>,
+    @Body(new ZodValidationPipe(PortalSubmitIntakeRequest))
+    body: z.output<typeof PortalSubmitIntakeRequest>,
     @Req() req: Request,
   ): Promise<LinkIntake> {
     const context = requestContext.getStore();

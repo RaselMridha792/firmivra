@@ -1,4 +1,4 @@
-import { addDays, zonedDate, zonedInstant } from '../appointments/calendar.js';
+import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 
 /**
  * Automations Review 3 R20: a delay in business days. The firm's time zone, the firm's opening
@@ -64,7 +64,7 @@ function nextBusinessDay(cal: BusinessCalendar, date: string): string {
  */
 export function businessDaysLater(from: Date, days: number, cal: BusinessCalendar): Date {
   let date = zonedDate(cal.timezone, from.getTime());
-  const local = Math.round((from.getTime() - zonedInstant(cal.timezone, date, 0)) / 60_000);
+  const local = (wallTime(cal.timezone, from.getTime()) - Date.parse(`${date}T00:00:00Z`)) / 60_000;
   const today = cal.hours.get(weekdayOf(date));
   let at: number;
   if (today && isBusinessDay(cal, date) && local < today.close) {

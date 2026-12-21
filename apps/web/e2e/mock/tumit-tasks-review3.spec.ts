@@ -4,6 +4,14 @@ import { expect, type Page, test } from '@playwright/test';
 // in the page, so these tests move between pages by their links. Synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/tasks`;
+
+function dueDateAfter(days: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate(),
+  ).padStart(2, '0')}`;
+}
 /** The mock's first task: Prepare business plan draft (a reminder, a required step open). */
 const FIRST = '0199c0f0-0a10-7000-8000-000000000001';
 /** Collect 2025 financial statements: its engagement has no workspace page. */
@@ -31,7 +39,7 @@ async function openCreate(page: Page, title: string) {
   await chooseType(page, 'Tax Preparation');
   await chooseClient(page, 'Jamie Sample');
   await page.getByLabel('Assigned to').selectOption({ index: 1 });
-  await page.locator('#tf-due').fill('2027-03-02');
+  await page.locator('#tf-due').fill(dueDateAfter(30));
 }
 
 const actions = (page: Page) => page.getByRole('group', { name: 'Task actions' });
@@ -196,7 +204,7 @@ test('R02: a task made on an older tax return opens that exact return, from the 
   await page.getByLabel('Task Name *').fill(title);
   await chooseType(page, 'Tax Preparation');
   await page.getByLabel('Assigned to').selectOption({ index: 1 });
-  await page.locator('#tf-due').fill('2027-03-02');
+  await page.locator('#tf-due').fill(dueDateAfter(30));
   await page.getByTestId('task-save').click();
   await expect(page).toHaveURL(new RegExp(`/tax-returns/${returnId}([?]|$)`), {
     timeout: 60_000,
@@ -290,6 +298,32 @@ test('R03, R04: Convert shows what carries over and what cannot; Completed lists
   await page.getByLabel('Occurrence status').selectOption({ label: 'Completed' });
   await expect(rows.getByRole('link', { name: `Open task ${title}` })).toBeVisible();
   await expect(rows).toContainText('Completed');
+});
+
+test('R03: Convert explains why a tax return stays on the first task', async ({ page }) => {
+  const returnId = '0199c1a0-0d00-7000-8000-000000000023';
+  const title = 'Prepare the quarterly estimate (sample)';
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`http://app.localhost:${port}/tax-returns/${returnId}`);
+  const upcoming = page.getByTestId('upcoming-tasks');
+  await upcoming.getByRole('link', { name: 'Create Task' }).click({ timeout: 60_000 });
+  await page.getByLabel('Task Name *').fill(title);
+  await chooseType(page, 'Tax Preparation');
+  await page.getByLabel('Assigned to').selectOption({ index: 1 });
+  await page.locator('#tf-due').fill(dueDateAfter(30));
+  await page.getByTestId('task-save').click();
+  await expect(page).toHaveURL(new RegExp(`/tax-returns/${returnId}([?]|$)`), {
+    timeout: 60_000,
+  });
+  await upcoming.getByRole('link', { name: title }).first().click({ timeout: 60_000 });
+  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}([?]|$)/, { timeout: 60_000 });
+
+  await actions(page).getByRole('button', { name: 'Convert to Recurring' }).click();
+  const notCarried = page.getByTestId('convert-not-carried');
+  await expect(notCarried).toContainText(/Related To: Tax return \d{4}: The tax return\./);
+  await expect(notCarried).toContainText(
+    'The tax return. It is for one period, so it stays on this first task only.',
+  );
 });
 
 test('R06: Duplicate starts with reminders and client visibility off; staff opt in with a preview', async ({

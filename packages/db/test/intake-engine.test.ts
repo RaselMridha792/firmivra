@@ -29,6 +29,11 @@ const published = () => ({
 const firmA = () => db.forBusiness(ids.firmA);
 const A = () => ({ businessId: ids.firmA });
 
+/**
+ * The client's portal login, the uploader the API writes (a client file with none comes through
+ * a secure link, R2-19b/21).
+ */
+const portalLogin = randomUUID();
 /** A file for the client, by default a client upload into the ACTIVE tax engagement. */
 type Upload = Partial<Record<'engagementId' | 'intakeId' | 'intakeSlot', string>> & {
   direction?: 'FIRM_TO_CLIENT';
@@ -46,6 +51,7 @@ const upload = (data: Upload = {}) =>
       sizeBytes: 1024,
       sha256: sha('file'),
       s3Key: `tenant/${ids.firmA}/documents/${randomUUID()}`,
+      uploadedByUserId: portalLogin,
       ...data,
     },
   });

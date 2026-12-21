@@ -63,6 +63,7 @@ import {
 } from './settings-model';
 import { type PanelId, SettingsPanel } from './settings-panel';
 import { FullPreview } from './settings-preview';
+import { INTAKE_NEEDS, useIntakeGrants } from '../../_components/form-manage';
 import {
   ClientPreviewFrame,
   RecentChanges,
@@ -88,7 +89,6 @@ const MESSAGES = {
   TEST_REMINDER_FAILED:
     'The test email could not be sent right now. Nothing was changed. Try again in a few minutes.',
 };
-const STAFF_ONLY = 'Only an owner or admin can change these settings.';
 const FIX = 'Some details need fixing. Check the highlighted fields.';
 
 interface Edits {
@@ -228,9 +228,11 @@ const quickAction =
  * its place while it loads, when the firm is new and when the API can't be reached.
  */
 export function SettingsScreen() {
-  const { firm, role } = useFirm();
+  const { firm } = useFirm();
   const { me } = useMe();
-  const manager = role === 'OWNER' || role === 'ADMIN';
+  // R2-24c: Manage on Intake Forms changes the tab's settings (the API checks the same).
+  const grants = useIntakeGrants();
+  const manager = grants.manage;
   const settings = useApiQuery(SETTINGS_KEY, () => api.intakeForms.settings());
   const changes = useApiQuery(CHANGES_KEY, () => api.intakeForms.settingsChanges());
   const team = useApiQuery(['team'], () => api.team.list());
@@ -303,7 +305,7 @@ export function SettingsScreen() {
     setNotice(null);
     setConflict(false);
     if (!saved || !draft) return;
-    if (!manager) return setNotice({ message: STAFF_ONLY, tone: 'error' });
+    if (!manager) return setNotice({ message: INTAKE_NEEDS.settings, tone: 'error' });
     const current = edits ?? { draft, base: draft, version: saved.version };
     const body: UpdateIntakeSettingsRequest = {
       version: current.version,
@@ -423,7 +425,7 @@ export function SettingsScreen() {
               ) : null}
               <Button
                 disabled={!saved || busy || !manager}
-                title={manager ? undefined : STAFF_ONLY}
+                title={manager ? undefined : INTAKE_NEEDS.settings}
                 onClick={() => save()}
               >
                 <FloppyDisk aria-hidden weight="fill" className="size-5" />
@@ -436,7 +438,7 @@ export function SettingsScreen() {
               <Button
                 variant="outline"
                 disabled={!saved || busy || !manager}
-                title={manager ? undefined : STAFF_ONLY}
+                title={manager ? undefined : INTAKE_NEEDS.settings}
                 onClick={() => setConfirmReset(true)}
               >
                 <ArrowCounterClockwise aria-hidden weight="bold" className="size-5" />
@@ -451,7 +453,9 @@ export function SettingsScreen() {
         </p>
       </div>
 
-      {!manager ? <p className="text-sm text-muted">{STAFF_ONLY}</p> : null}
+      {grants.loaded && !manager ? (
+        <p className="text-sm text-muted">{INTAKE_NEEDS.settings}</p>
+      ) : null}
       {conflict ? (
         <div
           role="alert"
@@ -539,7 +543,7 @@ export function SettingsScreen() {
                 <Button
                   className="w-full"
                   disabled={!saved || busy || !manager}
-                  title={manager ? undefined : STAFF_ONLY}
+                  title={manager ? undefined : INTAKE_NEEDS.settings}
                   onClick={() => save()}
                 >
                   <FloppyDisk aria-hidden weight="fill" className="size-5" />
@@ -551,7 +555,7 @@ export function SettingsScreen() {
               <button
                 type="button"
                 disabled={testReminder.isPending || !manager}
-                title={manager ? undefined : STAFF_ONLY}
+                title={manager ? undefined : INTAKE_NEEDS.settings}
                 onClick={sendTestReminder}
                 className={quickAction}
                 aria-label="Test Reminder Email"

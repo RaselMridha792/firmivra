@@ -9,7 +9,7 @@ import {
   SaveLeadSequenceRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
-import { mockLeadSequenceRuns } from './leads-pipeline';
+import { mockLeadSequenceNames, mockLeadSequenceRuns } from './leads-pipeline';
 
 const fail = (status: number, code: string, message: string) =>
   new ApiRequestError(status, code, message);
@@ -51,6 +51,13 @@ export function createLeadSequencesMock(
     },
   ];
   const runs = mockLeadSequenceRuns();
+  // Add New Lead (R2 19) saves a sequence through the leads mock, which knows templates by name.
+  const names = mockLeadSequenceNames();
+  const keepNames = () => {
+    names.clear();
+    for (const t of templates) names.set(t.id, t.name);
+  };
+  keepNames();
   const managers = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'Only an Owner or Admin can do this');
   };
@@ -74,6 +81,7 @@ export function createLeadSequencesMock(
       steps: input.steps.map((s) => ({ ...s, note: s.note ?? null })),
     };
     templates = current ? templates.map((x) => (x.id === t.id ? t : x)) : [...templates, t];
+    keepNames();
     return structuredClone(t);
   };
   return {
@@ -99,6 +107,7 @@ export function createLeadSequencesMock(
       const current = templates.find((t) => t.id === templateId);
       if (!current) throw fail(404, 'NOT_FOUND', 'Not found');
       templates = templates.filter((t) => t.id !== templateId);
+      keepNames();
       return structuredClone(current);
     },
     apply: async (leadId, body) => {

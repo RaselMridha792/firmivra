@@ -14,6 +14,8 @@ import {
 } from '../db-enums.js';
 import { UPLOAD_FILE_FACTS, uploadNameFitsType } from '../documents/schemas.js';
 import { EMAIL_HTML_MAX } from './email.js';
+import { ApplyLeadSequenceRequest } from './sequence-apply.js';
+import { ConversionReceiptItem } from './conversion.js';
 
 // Leads workspace (R43 contract, for Arfan's screens): the Leads page (KPIs, filters, bulk
 // actions, the table), Add New Lead, the Lead Profile with its tabs, follow-ups and the
@@ -295,6 +297,11 @@ export const CreateLeadRequest = z.strictObject({
   nextAction: NextActionInput.optional(),
   /** L8 "+ Add Follow-Up": more steps, each its own action, date and time, and notes. */
   followUps: z.array(NextActionInput).max(10).optional(),
+  /**
+   * R2 19: a follow-up sequence as previewed and edited in the dialog, saved with the lead in the
+   * same transaction (nothing is sent). A step with no owner goes to the lead's owner.
+   */
+  sequence: ApplyLeadSequenceRequest.optional(),
   /** Create even though a lead with this email or phone exists (the screen asked first). */
   allowDuplicate: z.boolean().optional(),
 });
@@ -743,6 +750,8 @@ export const ConvertLeadToClientResult = z.object({
     documents: z.number().int(),
     intakeForms: z.number().int(),
   }),
+  /** Red-N2: what came of each kind of history (older conversions have none). */
+  receipt: z.array(ConversionReceiptItem).optional(),
 });
 export type ConvertLeadToClientResult = z.infer<typeof ConvertLeadToClientResult>;
 

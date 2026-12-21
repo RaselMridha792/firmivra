@@ -2,8 +2,6 @@ import { Inject, Injectable } from '@nestjs/common';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
 import type {
   AddBookkeepingClientRequest,
-  IntegrationNextStep,
-  IntegrationReadiness,
   BookkeepingActivity,
   BookkeepingActivityList,
   BookkeepingAlerts,
@@ -28,7 +26,6 @@ import type {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
-import { readinessOf } from '../integrations/catalog.js';
 import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { DATABASE } from '../database/database.module.js';
 import {
@@ -78,6 +75,7 @@ import {
 } from './bookkeeping.shared.js';
 import { BookkeepingStatusService, readSettings } from './bookkeeping-status.service.js';
 import { effectivePortalDefaults } from './portal-defaults.js';
+import { providerNotReady, providerSetupOf } from './provider-setup.js';
 
 type ClientsQuery = z.output<typeof BookkeepingClientsQuery>;
 /** What the list's rows depend on: its tab and filters, not its order or page. */
@@ -154,28 +152,14 @@ export class BookkeepingClientsService {
     private readonly providers: ProviderRegistry,
   ) {}
 
-  /**
-   * Bookkeeping Review 3 (I01): the setup in Firmivra of each provider these connections use, as
-   * Integrations shows it. A provider outside the catalog has no entry.
-   */
+  /** Bookkeeping Review 3 (I01): each provider's setup in Firmivra, as Integrations shows it. */
   private providerSetup(providers: Iterable<string>) {
-    const out: Record<string, { readiness: IntegrationReadiness; nextStep: IntegrationNextStep }> =
-      {};
-    for (const key of new Set(providers)) {
-      const p = this.providers.get(key);
-      if (!p) continue;
-      out[key] =
-        p.readiness && p.nextStep
-          ? { readiness: p.readiness, nextStep: p.nextStep }
-          : readinessOf(p, !p.comingSoon);
-    }
-    return out;
+    return providerSetupOf(this.providers, providers);
   }
 
   /** The provider's name when it is in the catalog but not set up in Firmivra yet; else null. */
   private notReady(key: string): string | null {
-    const setup = this.providerSetup([key])[key];
-    return setup && setup.readiness !== 'READY' ? (this.providers.get(key)?.name ?? key) : null;
+    return providerNotReady(this.providers, key);
   }
 
   // ---------- Settings ----------

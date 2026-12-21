@@ -28,6 +28,8 @@ import {
   type ListClientsQuery,
   type ClientSort,
   type ListClientsResponse,
+  type RevealedTaxId,
+  type TaxIdField,
   type UpdateClientProfileRequest,
   type UpdateClientRequest,
 } from '@firmivra/types';
@@ -45,7 +47,9 @@ import {
   changedFields,
   type DateOfBirthView,
   readDateOfBirth,
+  readTaxId,
   secretColumns,
+  taxIdViewDenied,
 } from './client-secrets.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
@@ -79,6 +83,11 @@ interface SummaryCounts {
 export interface ClientsActor {
   userId: string;
   role: 'OWNER' | 'ADMIN' | 'STAFF';
+  /**
+   * Tax Returns F31/F32: their role may see a full SSN or EIN (TAX_ID_FULL_VIEW_ROLES). Set by
+   * the clients routes; left out, the full number is not offered.
+   */
+  taxIdFullView?: boolean;
 }
 
 const notFound = () => new NotFoundException({ code: 'NOT_FOUND', message: 'Not found' });
@@ -241,8 +250,11 @@ function toListItem(row: ListRow): ClientListItem {
   };
 }
 
-/** `dob`: decrypted by the caller (firm staff see it in full), or flagged unavailable. */
-function toRecord(row: RecordRow, dob: DateOfBirthView): ClientRecord {
+/**
+ * `dob`: decrypted by the caller (firm staff see it in full), or flagged unavailable.
+ * `taxIdFullView`: the viewer may ask for the full SSN or EIN (never part of the record itself).
+ */
+function toRecord(row: RecordRow, dob: DateOfBirthView, taxIdFullView: boolean): ClientRecord {
   const p = row.profile;
   const cf = row.complianceFacts;
   const primary = row.accounts.find((a) => a.portalRole === 'PRIMARY');
@@ -296,6 +308,7 @@ function toRecord(row: RecordRow, dob: DateOfBirthView): ClientRecord {
       status: a.status,
     })),
     updatedAt: row.updatedAt.toISOString(),
+    taxIdFullViewAllowed: taxIdFullView,
   };
 }
 
@@ -530,13 +543,23 @@ export class ClientsService {
    */
   private async record(
     businessId: string,
+    actor: ClientsActor,
     row: RecordRow,
     written?: { dateOfBirth?: string | null },
   ): Promise<ClientRecord> {
+    const full = actor.taxIdFullView === true;
     if (written?.dateOfBirth !== undefined) {
-      return toRecord(row, { dateOfBirth: written.dateOfBirth, dateOfBirthUnavailable: false });
+      return toRecord(
+        row,
+        { dateOfBirth: written.dateOfBirth, dateOfBirthUnavailable: false },
+        full,
+      );
     }
-    return toRecord(row, await readDateOfBirth(this.fe, businessId, row.id, row.profile?.dobEnc));
+    return toRecord(
+      row,
+      await readDateOfBirth(this.fe, businessId, row.id, row.profile?.dobEnc),
+      full,
+    );
   }
 
   /** Which clients the actor may reach. */
@@ -1342,7 +1365,7 @@ export class ClientsService {
   async get(businessId: string, actor: ClientsActor, id: string): Promise<ClientRecord> {
     const row = await this.inFirm(businessId, (tx) => this.find(tx, businessId, actor, id));
     await this.audit.log('client.viewed', { type: 'client', id });
-    return this.record(businessId, row);
+    return this.record(businessId, actor, row);
   }
 
   async create(businessId: string, actor: ClientsActor, body: CreateBody): Promise<ClientRecord> {
@@ -1407,7 +1430,7 @@ export class ClientsService {
         ...(anyway ? { createdAnyway: anyway } : {}),
       },
     );
-    const record = await this.record(businessId, created.row, {
+    const record = await this.record(businessId, actor, created.row, {
       dateOfBirth: body.profile?.dateOfBirth ?? null,
     });
     const warnings = body.profile?.address ? addressWarnings(record.profile, 'profile.') : null;
@@ -1487,7 +1510,7 @@ export class ClientsService {
         ...(row.anyway ? { savedAnyway: row.anyway } : {}),
       },
     );
-    return this.record(businessId, row.row, {});
+    return this.record(businessId, actor, row.row, {});
   }
 
   /**
@@ -1592,11 +1615,45 @@ export class ClientsService {
     if (fields.length > 0) {
       await this.audit.log('client.profile_updated', { type: 'client', id }, { fields });
     }
-    const profile = (await this.record(businessId, updated.row, { dateOfBirth: body.dateOfBirth }))
-      .profile;
+    const profile = (
+      await this.record(businessId, actor, updated.row, { dateOfBirth: body.dateOfBirth })
+    ).profile;
     // P4-6: the address just saved, checked as the forms check it; a warning never blocks.
     const warnings = body.address ? addressWarnings(profile, '') : null;
     return warnings ? { ...profile, warnings } : profile;
+  }
+
+  /**
+   * Tax Returns F31/F32: one view of the client's full SSN or EIN, for the Owner, an Admin or a
+   * Tax Preparer (TAX_ID_FULL_VIEW_ROLES) who can read the client. A client out of reach is 404
+   * as on a read; another role 403 TAX_ID_FULL_VIEW_DENIED; none on file 404; a value that can't
+   * be decrypted now 503. Each view is audited with the field only, never the number, and the
+   * number goes back only after its audit row is written.
+   */
+  async revealTaxId(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    field: TaxIdField,
+  ): Promise<RevealedTaxId> {
+    const row = await this.inFirm(businessId, (tx) =>
+      tx.client.findFirst({
+        where: { AND: [{ businessId, id }, this.reach(actor)] },
+        select: { id: true, profile: { select: { ssnEnc: true, einEnc: true } } },
+      }),
+    );
+    if (!row) throw notFound();
+    if (actor.taxIdFullView !== true) throw taxIdViewDenied();
+    const sealed = field === 'ssn' ? row.profile?.ssnEnc : row.profile?.einEnc;
+    if (!sealed) {
+      throw new NotFoundException({
+        code: 'NOT_FOUND',
+        message: `No ${field === 'ssn' ? 'SSN' : 'EIN'} is on file for this client.`,
+      });
+    }
+    const value = await readTaxId(this.fe, businessId, row.id, field, sealed);
+    await this.audit.log('client.tax_id_viewed', { type: 'client', id: row.id }, { field });
+    return { field, value };
   }
 
   /** Owner and Admin (the route says so). Hidden from the default list; never deleted. */
@@ -1643,14 +1700,14 @@ export class ClientsService {
     // Nothing changed: the answer is still a read of the client's record (its date of birth).
     if (!changed) {
       await this.audit.log('client.viewed', { type: 'client', id });
-      return this.record(businessId, row);
+      return this.record(businessId, actor, row);
     }
     await this.audit.log(
       archive ? 'client.archived' : 'client.restored',
       { type: 'client', id },
       details,
     );
-    return this.record(businessId, row, {});
+    return this.record(businessId, actor, row, {});
   }
 
   /** A change in the firm's scope; a unique email collision becomes 409 DUPLICATE_EMAIL. */

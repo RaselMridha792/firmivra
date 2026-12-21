@@ -33,12 +33,21 @@ export function pdfLogo(bytes: Uint8Array | null | undefined): PdfLogo | null {
  * main one. The PDF draws the first it can (PNG or JPEG), so a WebP light logo never hides a PNG
  * main logo (the lead's Dec 13 review).
  */
-export async function pdfLogoKeys(tx: TxClient, businessId: string): Promise<string[]> {
-  const settings = await tx.businessSettings.findUnique({
-    where: { businessId },
-    select: { logoKey: true, logoLightKey: true },
-  });
-  return [...new Set([settings?.logoLightKey, settings?.logoKey])].filter(
+export async function pdfLogoKeys(
+  tx: TxClient,
+  businessId: string,
+  entityId: string | null = null,
+): Promise<string[]> {
+  const identity = entityId
+    ? await tx.businessEntity.findUnique({
+        where: { businessId_id: { businessId, id: entityId } },
+        select: { logoKey: true, logoLightKey: true },
+      })
+    : await tx.businessSettings.findUnique({
+        where: { businessId },
+        select: { logoKey: true, logoLightKey: true },
+      });
+  return [...new Set([identity?.logoLightKey, identity?.logoKey])].filter(
     (k): k is string => typeof k === 'string' && k.length > 0,
   );
 }

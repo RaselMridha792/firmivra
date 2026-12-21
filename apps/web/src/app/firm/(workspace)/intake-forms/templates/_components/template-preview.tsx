@@ -37,7 +37,8 @@ export function TemplatePreview({
 }: {
   template: IntakeFormListItem;
   onClose: () => void;
-  onEdit: () => void;
+  /** Absent without Edit on Intake Forms (R2-24c). */
+  onEdit?: () => void;
   onUse: () => void;
 }) {
   const form = useApiQuery([...LIBRARY_KEY, 'form', template.id], () =>
@@ -56,9 +57,11 @@ export function TemplatePreview({
           <Button variant="secondary" onClick={onClose}>
             Close
           </Button>
-          <Button variant="secondary" onClick={onEdit}>
-            Edit
-          </Button>
+          {onEdit ? (
+            <Button variant="secondary" onClick={onEdit}>
+              Edit
+            </Button>
+          ) : null}
           <Button onClick={onUse}>Use Template</Button>
         </>
       }

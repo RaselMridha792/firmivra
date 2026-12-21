@@ -15,6 +15,7 @@ import { Button, Input, Modal, Select } from '@firmivra/ui';
 import Link from 'next/link';
 import { useState } from 'react';
 import { type FieldPath, useForm } from 'react-hook-form';
+import { TaxIdReveal } from '../../../../../../components/tax-id-reveal';
 import { api } from '../../../../../../lib/api';
 import { ENTITY_TYPES, joinOther, splitOther } from '../../../../../../lib/entity-types';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -426,6 +427,18 @@ export function EditClient({
                   disabled={!['', 'HAS_EIN'].includes(form.watch('einStatus') ?? '')}
                   {...field('ein')}
                 />
+                {/* Tax Returns F31/F32: the number on file, Show for the roles that may. */}
+                {client.profile.einLast4 && client.taxIdFullViewAllowed ? (
+                  <div className="text-sm text-muted sm:col-span-2">
+                    EIN on file:{' '}
+                    <TaxIdReveal
+                      field="ein"
+                      masked={`••-•••${client.profile.einLast4}`}
+                      allowed
+                      reveal={() => api.clients.revealTaxId(client.id, { field: 'ein' })}
+                    />
+                  </div>
+                ) : null}
               </>
             ) : null}
             <Input label="First name" {...field('firstName')} />
@@ -441,6 +454,17 @@ export function EditClient({
                   autoComplete="off"
                   {...field('ssn')}
                 />
+                {client.profile.ssnLast4 && client.taxIdFullViewAllowed ? (
+                  <div className="text-sm text-muted sm:col-span-2">
+                    SSN on file:{' '}
+                    <TaxIdReveal
+                      field="ssn"
+                      masked={`•••-••-${client.profile.ssnLast4}`}
+                      allowed
+                      reveal={() => api.clients.revealTaxId(client.id, { field: 'ssn' })}
+                    />
+                  </div>
+                ) : null}
               </>
             )}
           </fieldset>

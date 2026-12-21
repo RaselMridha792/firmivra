@@ -76,6 +76,7 @@ const select = {
   discountType: true,
   discountPercent: true,
   discountCents: true,
+  discountReason: true,
   taxRate: { select: { rateBps: true } },
   invoices: {
     select: { id: true, number: true, recurringPeriodOn: true, status: true, totalCents: true },
@@ -189,6 +190,8 @@ export class RecurringSchedulesService {
       timezone: timeZone,
       upcoming: billingStop ? upcoming.filter((on) => on < billingStop.stopsOn) : upcoming,
       billingStop,
+      discountCents: r.discountCents,
+      discountReason: r.discountReason,
       lines: r.lines.map((l) => ({
         description: l.description,
         quantity: Number(l.quantity),

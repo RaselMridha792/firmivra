@@ -2,7 +2,8 @@
 // (an invoice's firm-only history) and Download PDF (what the client is billed, behind a
 // short-lived link). Owner and Admin write; Staff read their clients' only; another firm none.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import { inflateSync } from 'node:zlib';
+import { PDFArray, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import { Invoice, InvoiceHistory, InvoiceHistoryItem, InvoicePdfLink } from '@firmivra/types';
 import { pdfTotals } from '../../src/payments/invoices/invoice-pdf.js';
 import { codeOf, expectOk, nyDay, startInvoiceApp } from './invoice-setup.js';
@@ -109,6 +110,7 @@ describe('Download PDF (IP-F09)', () => {
             { description: 'Fake advice', unitAmountCents: 5_000 },
           ],
           discountCents: 1_500,
+          discountReason: 'Fake early payment courtesy applied to this invoice',
           taxRateId: rate.id,
           dueOn: nyDay(30),
         }),
@@ -129,7 +131,27 @@ describe('Download PDF (IP-F09)', () => {
       expectOk(await t.firm('get', `/${taxed.id}/pdf`, t.people.ownerA)).body,
     );
     const [taxedKey] = taxedLink.url.replace(/^memory:/, '').split('?name=');
-    expect((await PDFDocument.load(t.files.objects.get(taxedKey!)!)).getPageCount()).toBe(1);
+    const taxedPdf = await PDFDocument.load(t.files.objects.get(taxedKey!)!);
+    expect(taxedPdf.getPageCount()).toBe(1);
+    const contents = taxedPdf.getPages().flatMap((page) => {
+      const refs = page.node.Contents();
+      const streams = refs instanceof PDFArray ? refs.asArray() : [refs];
+      return streams.map((ref) => {
+        const stream = taxedPdf.context.lookup(ref!) as PDFRawStream;
+        return stream.dict.get(PDFName.of('Filter'))
+          ? inflateSync(stream.contents).toString('latin1')
+          : Buffer.from(stream.contents).toString('latin1');
+      });
+    });
+    const decoded = contents.join('\n');
+    const rendered = [...decoded.matchAll(/<([0-9A-F]+)> Tj/g)]
+      .map((match) => Buffer.from(match[1]!, 'hex').toString('latin1'))
+      .join(' ');
+    expect(rendered).toContain(
+      'Discount reason Fake early payment courtesy applied to this invoice',
+    );
+    expect(rendered.indexOf('Discount reason')).toBeGreaterThan(rendered.indexOf('Discount'));
+    expect(rendered.indexOf('Discount reason')).toBeLessThan(rendered.indexOf('Tax (8.25%)'));
     const other = await t.draft(t.ids.two, { status: 'OPEN' });
     await refused(t.firm('get', `/${other.id}/pdf`, t.people.staffA), 404, 'NOT_FOUND');
   });

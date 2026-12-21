@@ -585,6 +585,35 @@ describe('R12 conflicting rules', () => {
     }
   });
 
+  it('R12 does not let a higher-priority action block a rival when its own condition skips it', async () => {
+    const conditionalWinner = await createRule(
+      clientCreated([
+        {
+          ...setStatus('ON_HOLD'),
+          onlyIf: [{ field: 'clientType', operator: 'IS', value: 'BUSINESS' }],
+        },
+      ]),
+      { name: mark('R12 conditional winner'), priority: 'HIGH' },
+    );
+    const fallback = await createRule(clientCreated([setStatus('IN_PROGRESS')]), {
+      name: mark('R12 fallback'),
+      priority: 'LOW',
+    });
+    for (const r of [conditionalWinner, fallback]) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 condition does not match');
+      // The higher rule's action is skipped for an Individual client; its rival can still act.
+      expect(await engine.scanRule(firms.a, conditionalWinner.id)).toMatchObject({ started: 1 });
+      expect(await engine.scanRule(firms.a, fallback.id)).toMatchObject({ started: 1, skipped: 0 });
+      const status = await inFirm('a', (tx) =>
+        tx.client.findUniqueOrThrow({ where: { id }, select: { status: true } }),
+      );
+      expect(status.status).toBe('IN_PROGRESS');
+    } finally {
+      for (const r of [conditionalWinner, fallback]) await pause(r.id);
+    }
+  });
+
   it('R12 Skip both: neither of two conflicting rules acts, and each says why; the same status from both is no conflict', async () => {
     ok(await call('put', '/settings', ownerA, { conflictPolicy: 'SKIP_BOTH' }));
     const progress = await createRule(clientCreated([setStatus('IN_PROGRESS')]), {

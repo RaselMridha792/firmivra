@@ -48,6 +48,9 @@ describe('seed', () => {
     // a missing row means no plan limits until stage B or the demo seed adds one. The seed also
     // gives the mapped CEO no individual permission override, so that table stays empty too.
     const knownEmpty = [
+      // Business entities are optional: an existing firm keeps its firm-level invoice identity
+      // until a manager creates a separate one.
+      'business_entities',
       // Q35 Website Management: no embed origin until Super Admin authorizes one.
       'platform_embed_origins',
       // SA-SYS-F8 (Nov 29): no platform restriction or firm lock until someone sets one.
