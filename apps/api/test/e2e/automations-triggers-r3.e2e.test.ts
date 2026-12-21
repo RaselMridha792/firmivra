@@ -655,13 +655,16 @@ describe('Automations Review 3 R03: firm custom fields and incoming provider eve
     });
     expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
     expect(cleared.body.customFields).toEqual({});
-    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 1 });
+    await engine.scanRule(firms.a, ruleId);
+    // Count one run per persisted field change; repeated scans do not duplicate an occurrence.
+    expect((await runsOf(ruleId)).total).toBe(2);
     expect(
       await profileUpdate(firms.a, ownerA.email, clients.c1, {
         customFields: { [fieldKey]: null },
       }),
     ).toMatchObject({ status: 200 });
-    expect(await engine.scanRule(firms.a, ruleId)).toMatchObject({ started: 0 });
+    await engine.scanRule(firms.a, ruleId);
+    expect((await runsOf(ruleId)).total).toBe(2);
 
     const wrongType = await profileUpdate(firms.a, ownerA.email, clients.c1, {
       customFields: { [fieldKey]: 12 },
@@ -756,16 +759,16 @@ describe('Automations Review 3 R03: firm custom fields and incoming provider eve
     const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
     const event = catalog.events.find((entry) => entry.code === 'integration.provider_event');
     expect(event).toBeUndefined();
-    expect(
-      await call('post', '/rules', ownerA, {
-        name: mark('Unsupported provider event'),
-        category: 'INTEGRATIONS',
-        definition: {
-          trigger: { module: 'INTEGRATIONS', event: 'integration.provider_event' },
-          actions: [note()],
-        },
-      }),
-    ).toMatchObject({ status: 400, body: { code: 'INVALID_DEFINITION' } });
+    const unsupported = await call('post', '/rules', ownerA, {
+      name: mark('Unsupported provider event'),
+      category: 'INTEGRATIONS',
+      definition: {
+        trigger: { module: 'INTEGRATIONS', event: 'integration.provider_event' },
+        actions: [note()],
+      },
+    });
+    expect(unsupported.status, JSON.stringify(unsupported.body)).toBe(400);
+    expect(unsupported.body).toMatchObject({ error: { code: 'INVALID_DEFINITION' } });
 
     await expect(
       integrationEvents.record({ ...input, connectionId: connectionB.id }),
@@ -773,7 +776,12 @@ describe('Automations Review 3 R03: firm custom fields and incoming provider eve
     await expect(integrationEvents.record({ ...input, clientId: clients.cB })).rejects.toThrow();
     const disconnected = await inFirm('a', (tx) =>
       tx.integrationConnection.create({
-        data: { businessId: firms.a, provider: 'xero', status: 'DISCONNECTED' },
+        data: {
+          businessId: firms.a,
+          provider: 'xero',
+          status: 'DISCONNECTED',
+          disconnectedAt: new Date(),
+        },
         select: { id: true },
       }),
     );
@@ -908,12 +916,12 @@ describe('Automations Review 3 R03: firm custom fields and incoming provider eve
         })
       ).status,
     ).toBe(201);
-    expect(
-      await call('post', '/custom-fields', ownerA, {
-        key: `capOver${run}`,
-        label: `Cap over ${run}`,
-        valueType: 'TEXT',
-      }),
-    ).toMatchObject({ status: 409, body: { code: 'CUSTOM_FIELD_LIMIT' } });
+    const overLimit = await call('post', '/custom-fields', ownerA, {
+      key: `capOver${run}`,
+      label: `Cap over ${run}`,
+      valueType: 'TEXT',
+    });
+    expect(overLimit.status, JSON.stringify(overLimit.body)).toBe(409);
+    expect(overLimit.body).toMatchObject({ error: { code: 'CUSTOM_FIELD_LIMIT' } });
   });
 });
