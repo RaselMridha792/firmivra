@@ -13,6 +13,7 @@ import type {
   UpdateBookkeepingCloseItemRequest,
   UpdateBookkeepingPeriodRequest,
   UpdateBookkeepingReconciliationRequest,
+  SetBookkeepingReviewRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -27,6 +28,7 @@ import {
   lockProfileOf,
   memberRefOf,
   periodSelect,
+  isManager,
   reachEngagement,
   reconSelect,
   reportMemberIds,
@@ -60,6 +62,13 @@ import {
   closeChecklistOf,
   readSettings,
 } from './bookkeeping-status.service.js';
+import {
+  checkReviewer,
+  checkSubmit,
+  chooseRouting,
+  reviewerReach,
+  routingOnCreate,
+} from './review-routing.js';
 
 const detailSelect = {
   ...periodSelect,
@@ -154,6 +163,7 @@ export class BookkeepingPeriodsService {
       ...items.map((i) => i.completedByUserId),
       ...recons.map((r) => r.approvedBy),
       ...recons.map((r) => r.discrepancyNoteBy),
+      ...recons.map((r) => r.reviewerUserId),
       ...reportMemberIds(reports),
     ]);
     const reconciled = new Set(recons.map((r) => r.account.id));
@@ -552,7 +562,11 @@ export class BookkeepingPeriodsService {
     });
     return toReconciliation(
       row,
-      await memberNames(tx, businessId, [row.approvedBy, row.discrepancyNoteBy]),
+      await memberNames(tx, businessId, [
+        row.approvedBy,
+        row.discrepancyNoteBy,
+        row.reviewerUserId,
+      ]),
     );
   }
 
@@ -571,7 +585,7 @@ export class BookkeepingPeriodsService {
       const names = await memberNames(
         tx,
         businessId,
-        rows.flatMap((r) => [r.approvedBy, r.discrepancyNoteBy]),
+        rows.flatMap((r) => [r.approvedBy, r.discrepancyNoteBy, r.reviewerUserId]),
       );
       return rows.map((r) => toReconciliation(r, names));
     });
@@ -589,7 +603,13 @@ export class BookkeepingPeriodsService {
     id: string,
   ): Promise<BookkeepingReconciliation> {
     const row = await inFirm(this.database, businessId, async (tx) => {
-      await this.findRecon(tx, businessId, actor, id);
+      // Review 3 (Flow-N4): its assigned reviewer reaches it too.
+      await this.findRecon(
+        tx,
+        businessId,
+        await this.reconReviewerOf(tx, businessId, actor, id),
+        id,
+      );
       return this.toRecon(tx, businessId, id);
     });
     await this.audit.log('bookkeeping.reconciliation.viewed', {
@@ -657,6 +677,8 @@ export class BookkeepingPeriodsService {
             toleranceCents: 0,
             exceptionsCount: body.exceptionsCount ?? 0,
             statementDocumentId: body.statementDocumentId ?? null,
+            // Review 3 (Flow-N4): the client's reviewer, or no review without one.
+            ...routingOnCreate(profile.reviewerUserId),
           },
           select: { id: true },
         });
@@ -709,11 +731,15 @@ export class BookkeepingPeriodsService {
     ) => Promise<Prisma.BookkeepingReconciliationUncheckedUpdateInput>,
     summary?: (periodLabel: string) => string,
     metadata: Record<string, string | number | boolean> = {},
+    asReviewer = false,
   ): Promise<BookkeepingReconciliation> {
+    let reach = actor;
     await inFirm(this.database, businessId, async (tx) => {
-      const found = await this.findRecon(tx, businessId, actor, id);
-      const profile = await lockProfileOf(tx, businessId, actor, found.period.engagementId);
-      const r = await this.findRecon(tx, businessId, actor, id);
+      // Review 3 (Flow-N4): an assigned Staff reviewer reaches the reconciliation they review.
+      if (asReviewer) reach = await this.reconReviewerOf(tx, businessId, actor, id);
+      const found = await this.findRecon(tx, businessId, reach, id);
+      const profile = await lockProfileOf(tx, businessId, reach, found.period.engagementId);
+      const r = await this.findRecon(tx, businessId, reach, id);
       if (r.period.status === 'CLOSED') throw errors.periodLocked();
       const data = await change(tx, r, r.period.engagementId);
       try {
@@ -741,7 +767,49 @@ export class BookkeepingPeriodsService {
         { clientId: profile.engagement.clientId, ...metadata },
       );
     });
-    return this.getReconciliation(businessId, actor, id);
+    return this.getReconciliation(businessId, reach, id);
+  }
+
+  /** The reach of a member acting as the reconciliation's assigned reviewer (else their own). */
+  private async reconReviewerOf(
+    tx: TxClient,
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+  ): Promise<BookkeepingActor> {
+    const mine = await tx.bookkeepingReconciliation.count({
+      where: {
+        businessId,
+        id,
+        reviewRouting: 'ASSIGNED',
+        reviewerUserId: actor.userId.toLowerCase(),
+      },
+    });
+    return mine > 0 ? reviewerReach(actor) : actor;
+  }
+
+  /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
+  setReconciliationReview(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    body: z.output<typeof SetBookkeepingReviewRequest>,
+  ) {
+    return this.reconAct(
+      businessId,
+      actor,
+      id,
+      'review_routed',
+      async (tx, r) => {
+        if (r.status !== 'IN_PROGRESS' && r.status !== 'REOPENED') {
+          throw errors.reconState('The reviewer is chosen before it goes for review');
+        }
+        // Whoever marks it ready prepares it, so a Staff member never routes it to themselves.
+        return chooseRouting(tx, businessId, actor, body, isManager(actor) ? null : actor.userId);
+      },
+      (l) => `Reviewer for the ${l} reconciliation set`,
+      { routing: body.reviewRouting },
+    );
   }
 
   saveReconciliation(
@@ -825,11 +893,19 @@ export class BookkeepingPeriodsService {
       actor,
       id,
       'ready',
-      async (_tx, r) => {
+      async (tx, r, engagementId) => {
         if (r.status !== 'IN_PROGRESS' && r.status !== 'REOPENED') {
           throw errors.reconState('The reconciliation is not in progress');
         }
-        return { status: 'READY_FOR_REVIEW', readyForReviewAt: new Date() };
+        // Review 3 (Flow-N4): whoever marks it ready is its preparer.
+        await checkSubmit(tx, businessId, r, actor.userId);
+        if (r.reviewRouting !== 'NONE')
+          return { status: 'READY_FOR_REVIEW', readyForReviewAt: new Date() };
+        // No review step: ready is approved, on the same checks as an approval.
+        return {
+          ...(await this.approvalOf(tx, businessId, engagementId, r, actor)),
+          readyForReviewAt: new Date(),
+        };
       },
       (l) => `Reconciliation for ${l} ready for review`,
     );
@@ -842,29 +918,43 @@ export class BookkeepingPeriodsService {
       id,
       'approved',
       async (tx, r, engagementId) => {
+        checkReviewer(actor, r);
         if (r.status !== 'READY_FOR_REVIEW') {
           throw errors.reconState('The reconciliation is not waiting for review');
         }
-        // Review 2 (R01c, Octavia): the statement for this account and period comes first; a zero
-        // difference is a separate gate below.
-        if (!r.statementDocumentId) throw errors.reconStatement();
-        // BK-R01: the ledger may have changed since the last save; approve on today's figures.
-        const figures: Partial<LedgerFigures> = (await hasLedger(
-          tx,
-          businessId,
-          engagementId,
-          r.account.id,
-        ))
-          ? await ledgerFigures(tx, businessId, engagementId, r)
-          : {};
-        if ((figures.differenceCents ?? r.differenceCents) !== 0) throw errors.reconDifference();
-        if ((figures.exceptionsCount ?? r.exceptionsCount) > 0) {
-          throw errors.reconState('Resolve the open exceptions first');
-        }
-        return { ...figures, status: 'APPROVED', approvedAt: new Date(), approvedBy: actor.userId };
+        return this.approvalOf(tx, businessId, engagementId, r, actor);
       },
       (l) => `Reconciliation for ${l} approved`,
+      {},
+      true,
     );
+  }
+
+  /** An approval's checks and its change (approve, or ready with no review step). */
+  private async approvalOf(
+    tx: TxClient,
+    businessId: string,
+    engagementId: string,
+    r: Awaited<ReturnType<BookkeepingPeriodsService['findRecon']>>,
+    actor: BookkeepingActor,
+  ): Promise<Prisma.BookkeepingReconciliationUncheckedUpdateInput> {
+    // Review 2 (R01c, Octavia): the statement for this account and period comes first; a zero
+    // difference is a separate gate below.
+    if (!r.statementDocumentId) throw errors.reconStatement();
+    // BK-R01: the ledger may have changed since the last save; approve on today's figures.
+    const figures: Partial<LedgerFigures> = (await hasLedger(
+      tx,
+      businessId,
+      engagementId,
+      r.account.id,
+    ))
+      ? await ledgerFigures(tx, businessId, engagementId, r)
+      : {};
+    if ((figures.differenceCents ?? r.differenceCents) !== 0) throw errors.reconDifference();
+    if ((figures.exceptionsCount ?? r.exceptionsCount) > 0) {
+      throw errors.reconState('Resolve the open exceptions first');
+    }
+    return { ...figures, status: 'APPROVED', approvedAt: new Date(), approvedBy: actor.userId };
   }
 
   reopenReconciliation(businessId: string, actor: BookkeepingActor, id: string, reason: string) {
@@ -874,6 +964,7 @@ export class BookkeepingPeriodsService {
       id,
       'reopened',
       async (_tx, r) => {
+        checkReviewer(actor, r);
         if (r.status !== 'APPROVED' && r.status !== 'READY_FOR_REVIEW') {
           throw errors.reconState(
             'Only a reconciliation waiting for review or approved can be reopened',
@@ -890,6 +981,8 @@ export class BookkeepingPeriodsService {
         };
       },
       (l) => `Reconciliation for ${l} reopened`,
+      {},
+      true,
     );
   }
 

@@ -6,6 +6,8 @@ import type {
   BookkeepingReportRow,
   BookkeepingReportsQuery,
   DeliverBookkeepingReportRequest,
+  SetBookkeepingReviewRequest,
+  BookkeepingReviewerList,
   UpdateBookkeepingReportRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
@@ -18,6 +20,7 @@ import {
   findProfile,
   lockProfile,
   lockProfileOf,
+  isManager,
   reachEngagement,
   reportMemberIds,
   reportSelect,
@@ -35,6 +38,14 @@ import {
   toDay,
 } from './bookkeeping.shared.js';
 import { BookkeepingStatusService, readSettings } from './bookkeeping-status.service.js';
+import {
+  checkReviewer,
+  checkSubmit,
+  chooseRouting,
+  reviewerReach,
+  reviewersOf,
+  routingOnCreate,
+} from './review-routing.js';
 
 type ReportsQuery = z.output<typeof BookkeepingReportsQuery>;
 
@@ -64,11 +75,16 @@ export class BookkeepingReportsService {
   ): Prisma.BookkeepingReportWhereInput {
     const and: Prisma.BookkeepingReportWhereInput[] = [
       { businessId },
-      {
-        engagement: {
-          AND: [reachEngagement(actor), { bookkeepingProfile: { is: { archivedAt: null } } }],
-        },
-      },
+      // Review 3 (Flow-N4): Staff also see the reports they are the assigned reviewer of.
+      isManager(actor)
+        ? {}
+        : {
+            OR: [
+              { engagement: reachEngagement(actor) },
+              { reviewRouting: 'ASSIGNED', reviewerUserId: actor.userId.toLowerCase() },
+            ],
+          },
+      { engagement: { bookkeepingProfile: { is: { archivedAt: null } } } },
     ];
     if (engagementId) and.push({ engagementId });
     if (q.status) and.push({ status: q.status });
@@ -203,6 +219,19 @@ export class BookkeepingReportsService {
     return row;
   }
 
+  /** The reach of a member acting as the report's assigned reviewer (else their own). */
+  private async reviewerOf(tx: TxClient, businessId: string, actor: BookkeepingActor, id: string) {
+    const mine = await tx.bookkeepingReport.count({
+      where: {
+        businessId,
+        id,
+        reviewRouting: 'ASSIGNED',
+        reviewerUserId: actor.userId.toLowerCase(),
+      },
+    });
+    return mine > 0 ? reviewerReach(actor) : actor;
+  }
+
   private async view(tx: TxClient, businessId: string, id: string): Promise<BookkeepingReportRow> {
     const row = await tx.bookkeepingReport.findFirstOrThrow({
       where: { businessId, id },
@@ -221,7 +250,7 @@ export class BookkeepingReportsService {
     id: string,
   ): Promise<BookkeepingReportRow> {
     const row = await inFirm(this.database, businessId, async (tx) => {
-      await this.find(tx, businessId, actor, id);
+      await this.find(tx, businessId, await this.reviewerOf(tx, businessId, actor, id), id);
       return this.view(tx, businessId, id);
     });
     await this.audit.log('bookkeeping.report.viewed', { type: 'bookkeeping_report', id });
@@ -255,6 +284,8 @@ export class BookkeepingReportsService {
             periodLabel: body.periodLabel,
             basis: body.basis ?? null,
             dueOn: body.dueOn ? toDay(body.dueOn) : null,
+            // Review 3 (Flow-N4): the client's reviewer, or no review without one.
+            ...routingOnCreate(p.reviewerUserId),
           },
           select: { id: true },
         });
@@ -295,11 +326,14 @@ export class BookkeepingReportsService {
       engagementId: string,
     ) => Promise<Prisma.BookkeepingReportUncheckedUpdateInput>,
     summary?: (name: string, periodLabel: string) => string,
+    asReviewer = false,
   ): Promise<BookkeepingReportRow> {
     return inFirm(this.database, businessId, async (tx) => {
-      const found = await this.find(tx, businessId, actor, id);
-      const profile = await lockProfileOf(tx, businessId, actor, found.engagementId);
-      const r = await this.find(tx, businessId, actor, id);
+      // Review 3 (Flow-N4): an assigned Staff reviewer reaches the report they review.
+      const reach = asReviewer ? await this.reviewerOf(tx, businessId, actor, id) : actor;
+      const found = await this.find(tx, businessId, reach, id);
+      const profile = await lockProfileOf(tx, businessId, reach, found.engagementId);
+      const r = await this.find(tx, businessId, reach, id);
       if (r.status === 'DELIVERED') throw errors.reportState('A delivered report is frozen');
       const data = await change(tx, r, r.engagementId);
       try {
@@ -366,12 +400,52 @@ export class BookkeepingReportsService {
       actor,
       id,
       'submitted',
-      async (_tx, r) => {
+      async (tx, r) => {
         if (r.status !== 'IN_PROGRESS')
           throw errors.reportState('Only a report in progress can be sent for review');
-        return { status: 'IN_REVIEW' };
+        // Review 3 (Flow-N4): the preparer is whoever started it (else the sender).
+        await checkSubmit(tx, businessId, r, r.generatedByUserId ?? actor.userId);
+        if (r.reviewRouting !== 'NONE') return { status: 'IN_REVIEW' };
+        // No review step: sent for review is approved, with the same gate as an approval.
+        await this.gate(tx, businessId, r.periodId, false);
+        await tx.bookkeepingReport.update({
+          where: { businessId_id: { businessId, id } },
+          data: { status: 'IN_REVIEW' },
+        });
+        return { status: 'APPROVED', reviewedAt: new Date(), reviewedByUserId: actor.userId };
       },
       (n, l) => `${n} for ${l} sent for review`,
+    );
+  }
+
+  /** Review 3 (Flow-N4): the members Choose Reviewer offers (names only, no client data). */
+  async reviewers(businessId: string): Promise<BookkeepingReviewerList> {
+    return { items: await inFirm(this.database, businessId, (tx) => reviewersOf(tx, businessId)) };
+  }
+
+  /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
+  setReview(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    body: z.output<typeof SetBookkeepingReviewRequest>,
+  ) {
+    return this.act(
+      businessId,
+      actor,
+      id,
+      'review_routed',
+      async (tx, r) => {
+        if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
+          throw errors.reportState('The reviewer is chosen before the report goes for review');
+        return chooseRouting(tx, businessId, actor, body, r.generatedByUserId);
+      },
+      (n, l) =>
+        body.reviewRouting === 'NONE'
+          ? `${n} for ${l} set to go without review`
+          : body.reviewRouting === 'SELF'
+            ? `${n} for ${l} set for self-review`
+            : `${n} for ${l} reviewer chosen`,
     );
   }
 
@@ -387,12 +461,14 @@ export class BookkeepingReportsService {
       id,
       'sent_back',
       async (_tx, r) => {
+        checkReviewer(actor, r);
         if (r.status !== 'IN_REVIEW' && r.status !== 'APPROVED') {
           throw errors.reportState('Only a report in review or approved can be sent back');
         }
         return { status: 'IN_PROGRESS', ...(note !== undefined ? { reviewNote: note } : {}) };
       },
       (n, l) => `${n} for ${l} sent back for changes`,
+      true,
     );
   }
 
@@ -428,12 +504,14 @@ export class BookkeepingReportsService {
       id,
       'approved',
       async (tx, r) => {
+        checkReviewer(actor, r);
         if (r.status !== 'IN_REVIEW')
           throw errors.reportState('The report is not waiting for review');
         await this.gate(tx, businessId, r.periodId, false);
         return { status: 'APPROVED', reviewedAt: new Date(), reviewedByUserId: actor.userId };
       },
       (n, l) => `${n} for ${l} approved`,
+      true,
     );
   }
 

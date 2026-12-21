@@ -10,6 +10,7 @@ import {
   PencilSimple,
   Play,
   UploadSimple,
+  UserCheck,
 } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
@@ -18,6 +19,7 @@ import { type Notice, useAct } from './use-act';
 import { ReportFiguresDialog } from './report-figures-dialog';
 import { ReportDraftDialog, canOpenDraft } from './report-draft-dialog';
 import { BK_KEY, dayText, quiet } from './bookkeeping-shared';
+import { ReviewerDialog, reviewText } from './review-routing-dialog';
 
 /**
  * BK-RPT, Mark Report Complete from the client list: one of the client's approved reports, then
@@ -212,7 +214,11 @@ function NoteDialog({
   );
 }
 
-/** The moves of one report: start, send for review, send back, approve, deliver. */
+/**
+ * The moves of one report: start, choose the reviewer, send for review, send back, approve,
+ * deliver. Approve and Send Back are for an Owner or Admin and the assigned reviewer (the API
+ * decides; Review 3, Flow-N4).
+ */
 export function ReportMenu({
   row,
   engagementId,
@@ -225,7 +231,8 @@ export function ReportMenu({
   canManage?: boolean;
 }) {
   const act = useAct(onNotice);
-  const [dialog, setDialog] = useState<'back' | 'deliver' | 'figures' | 'draft'>();
+  const [dialog, setDialog] = useState<'back' | 'deliver' | 'figures' | 'draft' | 'reviewer'>();
+  const beforeReview = row.status === 'NOT_STARTED' || row.status === 'IN_PROGRESS';
   const draft = canOpenDraft(row);
   // BK-RPT: every report shows its figures and versions.
   const items: ActionMenuItem[] = [
@@ -241,11 +248,21 @@ export function ReportMenu({
       icon: Play,
       onSelect: () => void act(() => api.bookkeeping.startReport(row.id), 'Report started.'),
     });
+  if (beforeReview)
+    items.push({
+      label: 'Choose Reviewer',
+      icon: UserCheck,
+      onSelect: () => setDialog('reviewer'),
+    });
   if (row.status === 'IN_PROGRESS')
     items.push({
       label: 'Send for Review',
       icon: PaperPlaneTilt,
-      onSelect: () => void act(() => api.bookkeeping.submitReport(row.id), 'Sent for review.'),
+      onSelect: () =>
+        void act(
+          () => api.bookkeeping.submitReport(row.id),
+          (r) => (r.status === 'APPROVED' ? 'Approved: no review step.' : 'Sent for review.'),
+        ),
     });
   if (canManage && (row.status === 'IN_REVIEW' || row.status === 'APPROVED'))
     items.push({ label: 'Send Back', icon: ArrowUUpLeft, onSelect: () => setDialog('back') });
@@ -263,6 +280,14 @@ export function ReportMenu({
     });
   return (
     <>
+      {row.status !== 'DELIVERED' ? (
+        <span
+          className="mr-2 hidden whitespace-nowrap text-xs text-muted md:inline"
+          data-testid="report-reviewer"
+        >
+          {reviewText(row)}
+        </span>
+      ) : null}
       {row.status === 'DELIVERED' && row.deliveredAt ? (
         <span className="mr-2 text-xs text-muted">
           Delivered {dayText(row.deliveredAt.slice(0, 10))}
@@ -293,6 +318,16 @@ export function ReportMenu({
               () => api.bookkeeping.sendReportBack(row.id, note ? { note } : {}),
               'Sent back.',
             ))
+          }
+        />
+      ) : null}
+      {dialog === 'reviewer' ? (
+        <ReviewerDialog
+          row={row}
+          subtitle={`${row.name} · ${row.periodLabel}`}
+          onClose={() => setDialog(undefined)}
+          onSave={(body) =>
+            act(() => api.bookkeeping.setReportReview(row.id, body), 'Reviewer saved.')
           }
         />
       ) : null}
