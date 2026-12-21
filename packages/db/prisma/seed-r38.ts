@@ -1,6 +1,7 @@
 // Synthetic LVP rows for the R38 work modules (Tasks, Compliance & Deadlines, Automations,
 // Bookkeeping, Tax Planning). Called once from seed.ts inside LVP's business scope; every row has
 // a fixed id or a natural key, so running the seed again changes nothing.
+import { createHash } from 'node:crypto';
 import type { TxClient } from '../src/client.js';
 
 export interface WorkSeedContext {
@@ -109,6 +110,9 @@ export const SEED_C1_IDS = {
   txRefund: id(210),
   refund: id(211),
   settlement: id(212),
+  /** Flow-N11: a bank statement of the bookkeeping client, attached to the September P&L. */
+  evidenceDocument: id(224),
+  reportEvidence: id(225),
   reportVersion: id(213),
   terms: id(214),
 } as const;
@@ -1073,6 +1077,36 @@ async function seedBookkeepingLedger(tx: TxClient, c: WorkSeedContext) {
       depositTransactionId: ids.txPayout,
       status: 'MATCHED',
       matchedByUserId: c.staffId,
+    },
+  });
+  // Flow-N11: the in-progress P&L carries the client's September statement as evidence.
+  await tx.document.create({
+    data: {
+      ...base,
+      id: ids.evidenceDocument,
+      clientId: c.clientId,
+      direction: 'CLIENT_TO_FIRM',
+      fileName: 'September 2026 bank statement (sample).pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 64_200,
+      sha256: createHash('sha256').update('sample September statement').digest('hex'),
+      s3Key: `tenant/${businessId}/documents/${ids.evidenceDocument}`,
+      uploadedByUserId: c.staffId,
+    },
+  });
+  // New documents start unscanned; mark it clean once.
+  await tx.document.update({
+    where: { id: ids.evidenceDocument },
+    data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+  });
+  await tx.bookkeepingReportEvidence.create({
+    data: {
+      ...base,
+      id: ids.reportEvidence,
+      reportId: SEED_R38_IDS.bkReport1,
+      documentId: ids.evidenceDocument,
+      note: 'Shows the Stripe payout of September 5',
+      createdByUserId: c.staffId,
     },
   });
   await tx.bookkeepingReportVersion.create({
