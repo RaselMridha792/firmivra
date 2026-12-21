@@ -53,13 +53,13 @@ CREATE TABLE "automation_integration_events" (
     CONSTRAINT "automation_integration_events_pkey" PRIMARY KEY ("id")
 );
 
-CREATE UNIQUE INDEX "automation_integration_events_business_id_connection_id_provider_event_hash_key"
+CREATE UNIQUE INDEX "automation_integration_events_business_id_connection_id_pro_key"
   ON "automation_integration_events"("business_id", "connection_id", "provider_event_hash");
 CREATE INDEX "automation_integration_events_business_id_received_at_id_idx"
   ON "automation_integration_events"("business_id", "received_at", "id");
-CREATE INDEX "automation_integration_events_business_id_event_type_received_at_idx"
+CREATE INDEX "automation_integration_events_business_id_event_type_receiv_idx"
   ON "automation_integration_events"("business_id", "event_type", "received_at");
-CREATE INDEX "automation_integration_events_business_id_client_id_received_at_idx"
+CREATE INDEX "automation_integration_events_business_id_client_id_receive_idx"
   ON "automation_integration_events"("business_id", "client_id", "received_at");
 ALTER TABLE "automation_integration_events"
   ADD CONSTRAINT "automation_integration_events_business_id_fkey"
