@@ -97,6 +97,22 @@ test('R25: the logs download as CSV and as PDF, for the runs as filtered', async
   await expect(page.getByText(/automation-logs\.pdf: \d+ runs? exported\./)).toBeVisible();
 });
 
+test('R33: view-only Manager permissions keep logs readable and hide both exports', async ({
+  page,
+}) => {
+  // Keep the shared Owner fixtures, but resolve this screen's grant grid as a Manager.
+  await page.addInitScript(() =>
+    window.sessionStorage.setItem('fv-mock-permission-role', 'MANAGER'),
+  );
+  await page.goto(`${base}/logs`);
+  await expect(page.getByTestId('logs-page')).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Automation Logs & Rule Activity' }),
+  ).toBeVisible();
+  await expect(page.getByTestId('export-logs')).toHaveCount(0);
+  await expect(page.getByTestId('export-logs-pdf')).toHaveCount(0);
+});
+
 test('R26: log retention takes 90 to 3,650 days, as the database does', async ({ page }) => {
   await page.goto(`${base}/logs`);
   await page.getByRole('button', { name: 'View Automation Settings' }).click();

@@ -1,4 +1,4 @@
-import { ApiRequestError } from '@firmivra/types';
+import { ApiRequestError, MembershipRole } from '@firmivra/types';
 
 /**
  * Mock mode: build a screen before its API is on main. In apps/web/.env.local set
@@ -80,6 +80,22 @@ const role = (tabRole() ?? process.env.NEXT_PUBLIC_API_MOCK_ROLE) as MockRole | 
  * NEXT_PUBLIC_API_MOCK_ROLE, if it's a firm role; else OWNER.
  */
 export const MOCK_ROLE: MockRole = role && ROLES.includes(role) ? role : 'OWNER';
+
+/**
+ * A mock permission grid can use another firm role without changing role-specific data mocks.
+ * This lets UI tests exercise view-only grants while keeping their API fixtures in place.
+ */
+export function mockPermissionRole(): MembershipRole | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const value = window.sessionStorage.getItem('fv-mock-permission-role');
+    if (!value) return undefined;
+    const parsed = MembershipRole.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * sessionStorage key a mock spec sets to take module views away from the signed-in member
