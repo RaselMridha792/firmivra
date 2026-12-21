@@ -6,6 +6,7 @@
 // Synthetic data only.
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
+import { PDFDocument } from 'pdf-lib';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -3555,10 +3556,16 @@ describe('report figures and versions (BK-RPT part 1)', () => {
       expect(sheet).toContain(text);
     expect(sheet).toContain('<v>1200</v>'); // $1,200.00, not 120000 cents
     expect(sheet).toContain('<v>900</v>');
+    // A P&L fills amounts only: no empty Debit, Credit or Count column.
+    for (const empty of ['Debit', 'Credit', 'Count']) expect(sheet).not.toContain(empty);
     const pdf = await download(`/reports/${r.id}/versions/1/pdf`, people.ownerA);
     expect(pdf.status).toBe(200);
     expect(pdf.headers['content-type']).toContain('application/pdf');
     expect(pdf.body.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    // The PDF statement names the client and the report.
+    const statement = await PDFDocument.load(pdf.body);
+    expect(statement.getTitle()).toMatch(/ - Profit & Loss$/);
+    expect(statement.getPageCount()).toBe(1);
     expectError(
       await call('get', `/reports/${r.id}/versions/9/xlsx`, people.ownerA),
       404,

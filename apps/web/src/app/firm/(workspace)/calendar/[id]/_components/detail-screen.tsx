@@ -36,6 +36,7 @@ import { type ReactNode, useState } from 'react';
 import { OriginLink, useOriginNavigate } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
+import { useMyGrants } from '../../../../../../lib/my-grants';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { SendIntakeDialog } from './send-intake-dialog';
 import {
@@ -161,10 +162,23 @@ export type Ask = 'cancel' | 'complete' | 'noShow';
  * notes and client instructions, related items, reminders and the notices sent, and the history.
  * Actions: Edit, Confirm, Send Reminder, Join Meeting, Add Note, and Mark Completed, No-Show or
  * Cancel (R12's calls), each asking first.
+ *
+ * Appointments Review 4 (P10): each action shows only to a member whose grants allow the call it
+ * makes, as the API checks it (Access APPOINTMENTS: PATCH needs EDIT, POST needs CREATE; Send
+ * Message needs MESSAGES CREATE, Send Intake Form INTAKE_FORMS CREATE). Read Only views the
+ * appointment and is offered none of them.
  */
 export function DetailScreen({ id }: { id: string }) {
   const record = useApiQuery([...SCHEDULING, 'record', id], () => api.scheduling.record(id));
   const r = record.data;
+  const can = useMyGrants();
+  // The same cached query as useMyGrants: whether the member's grants have loaded yet.
+  const grantsLoaded = useApiQuery(['dashboard', 'permissions'], () =>
+    api.dashboard.permissions(),
+  ).isSuccess;
+  const mayEdit = can('APPOINTMENTS', 'EDIT');
+  const mayAct = can('APPOINTMENTS', 'CREATE');
+  const mayMessage = can('MESSAGES', 'CREATE');
   const [ask, setAsk] = useState<Ask | null>(null);
   const [message, setMessage] = useState('');
   const confirm = useApiMutation(() => api.scheduling.confirm(id), { invalidate: SCHEDULING });
@@ -178,7 +192,12 @@ export function DetailScreen({ id }: { id: string }) {
   const requiredFormId = typeConfig.data?.requiredIntakeFormId ?? null;
   const [sendingIntake, setSendingIntake] = useState(false);
   const canSendIntake =
-    !!r && !!open && r.contact.kind === 'CLIENT' && !!r.contact.id && !r.related.intakeForm;
+    can('INTAKE_FORMS', 'CREATE') &&
+    !!r &&
+    !!open &&
+    r.contact.kind === 'CLIENT' &&
+    !!r.contact.id &&
+    !r.related.intakeForm;
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -203,38 +222,44 @@ export function DetailScreen({ id }: { id: string }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2" data-testid="detail-actions">
-          <Link
-            href={`/calendar/${id}/edit`}
-            aria-disabled={!open}
-            className={`inline-flex min-h-11 items-center rounded-control border px-4 text-sm font-semibold ${open ? 'border-action text-action hover:bg-folder-surface' : 'pointer-events-none border-border text-muted'}`}
-          >
-            Edit
-          </Link>
-          <Button
-            variant="secondary"
-            disabled={r?.status !== 'PENDING' || confirm.isPending}
-            onClick={() =>
-              confirm.mutate(undefined, {
-                onSuccess: () => setMessage('The appointment is confirmed.'),
-              })
-            }
-          >
-            Confirm
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={!open || remind.isPending}
-            onClick={() =>
-              remind.mutate(undefined, {
-                onSuccess: (s) =>
-                  setMessage(s.sent ? 'A reminder was sent.' : 'No reminder could be sent.'),
-              })
-            }
-          >
-            <Bell aria-hidden weight="fill" className="size-4" />
-            Send Reminder
-          </Button>
-          {r && !r.internal && r.contact.kind === 'CLIENT' && r.contact.id ? (
+          {mayEdit ? (
+            <Link
+              href={`/calendar/${id}/edit`}
+              aria-disabled={!open}
+              className={`inline-flex min-h-11 items-center rounded-control border px-4 text-sm font-semibold ${open ? 'border-action text-action hover:bg-folder-surface' : 'pointer-events-none border-border text-muted'}`}
+            >
+              Edit
+            </Link>
+          ) : null}
+          {mayAct ? (
+            <>
+              <Button
+                variant="secondary"
+                disabled={r?.status !== 'PENDING' || confirm.isPending}
+                onClick={() =>
+                  confirm.mutate(undefined, {
+                    onSuccess: () => setMessage('The appointment is confirmed.'),
+                  })
+                }
+              >
+                Confirm
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={!open || remind.isPending}
+                onClick={() =>
+                  remind.mutate(undefined, {
+                    onSuccess: (s) =>
+                      setMessage(s.sent ? 'A reminder was sent.' : 'No reminder could be sent.'),
+                  })
+                }
+              >
+                <Bell aria-hidden weight="fill" className="size-4" />
+                Send Reminder
+              </Button>
+            </>
+          ) : null}
+          {mayMessage && r && !r.internal && r.contact.kind === 'CLIENT' && r.contact.id ? (
             // MSG-F21: New Message with this client chosen and this appointment in Related To;
             // Back returns here (SH1).
             <OriginLink
@@ -255,6 +280,11 @@ export function DetailScreen({ id }: { id: string }) {
               <VideoCamera aria-hidden weight="fill" className="size-4" />
               Join Meeting
             </a>
+          ) : null}
+          {grantsLoaded && !mayEdit && !mayAct ? (
+            <p data-testid="detail-view-only" className="self-center text-sm text-muted">
+              You can view this appointment. Changing it needs permission to edit appointments.
+            </p>
           ) : null}
         </div>
       </header>
@@ -319,7 +349,7 @@ export function DetailScreen({ id }: { id: string }) {
                     ['Confirmation message', r.confirmationMessage ?? 'The standard wording'],
                   ]}
                 />
-                <NoteForm id={id} onDone={setMessage} />
+                {mayAct ? <NoteForm id={id} onDone={setMessage} /> : null}
               </>
             )}
           </Card>
@@ -427,27 +457,29 @@ export function DetailScreen({ id }: { id: string }) {
               </>
             )}
           </Card>
-          <Card title="Close This Appointment" icon={Info} testId="detail-close">
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" disabled={!open} onClick={() => setAsk('complete')}>
-                Mark Completed
-              </Button>
-              <Button variant="secondary" disabled={!open} onClick={() => setAsk('noShow')}>
-                Mark No-Show
-              </Button>
-              <button
-                type="button"
-                disabled={!open}
-                onClick={() => setAsk('cancel')}
-                className="inline-flex min-h-11 items-center rounded-control border border-danger bg-surface px-4 text-sm font-semibold text-danger hover:bg-danger-soft disabled:cursor-not-allowed disabled:border-border disabled:text-muted disabled:hover:bg-surface"
-              >
-                Cancel Appointment
-              </button>
-            </div>
-            <p className="text-xs text-muted">
-              The client is told when an appointment is canceled.
-            </p>
-          </Card>
+          {mayAct ? (
+            <Card title="Close This Appointment" icon={Info} testId="detail-close">
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" disabled={!open} onClick={() => setAsk('complete')}>
+                  Mark Completed
+                </Button>
+                <Button variant="secondary" disabled={!open} onClick={() => setAsk('noShow')}>
+                  Mark No-Show
+                </Button>
+                <button
+                  type="button"
+                  disabled={!open}
+                  onClick={() => setAsk('cancel')}
+                  className="inline-flex min-h-11 items-center rounded-control border border-danger bg-surface px-4 text-sm font-semibold text-danger hover:bg-danger-soft disabled:cursor-not-allowed disabled:border-border disabled:text-muted disabled:hover:bg-surface"
+                >
+                  Cancel Appointment
+                </button>
+              </div>
+              <p className="text-xs text-muted">
+                The client is told when an appointment is canceled.
+              </p>
+            </Card>
+          ) : null}
         </aside>
       </div>
 
