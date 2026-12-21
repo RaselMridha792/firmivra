@@ -1017,6 +1017,7 @@ model Business {
   serviceCategories    ServiceCategory[]
   servicePackages      ServicePackage[]
   promotions           Promotion[]
+  packageOrders        PackageOrder[]
   messageSettings      MessageSettings?
   outboundMessages     OutboundMessage[]
   portalVisibility     PortalModuleVisibility[]
@@ -3277,6 +3278,7 @@ model Client {
   recurringInvoices              RecurringInvoice[]
   paymentMethods                 ClientPaymentMethod[]
   promotionRedemptions           PromotionRedemption[]
+  packageOrders                  PackageOrder[]
   outboundRecipients             OutboundMessageRecipient[]
   portalVisibility               PortalModuleVisibility[]
   portalTabTargets               PortalTabTarget[]
@@ -3454,9 +3456,10 @@ model BusinessEntity {
   logoKey      String?   @map("logo_key")
   logoLightKey String?   @map("logo_light_key")
 
-  business Business  @relation(fields: [businessId], references: [id], onDelete: Restrict)
-  services Service[]
-  invoices Invoice[]
+  business      Business       @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  services      Service[]
+  invoices      Invoice[]
+  packageOrders PackageOrder[]
 
   @@unique([businessId, id])
   @@index([businessId, archivedAt])
@@ -4898,6 +4901,7 @@ model Invoice {
   payments             Payment[]
   offlinePayments      OfflinePayment[]
   promotionRedemptions PromotionRedemption[]
+  packageOrder         PackageOrder?
 
   @@unique([businessId, number])
   @@unique([businessId, id])
@@ -6814,6 +6818,7 @@ model ServicePackage {
   items            ServicePackageItem[]
   addOns           ServicePackageAddOn[]
   promotionTargets PromotionTarget[]
+  orders           PackageOrder[]
 
   @@unique([businessId, name])
   @@unique([businessId, id])
@@ -6886,6 +6891,13 @@ enum PromotionStatus {
   INACTIVE
 }
 
+/// The lifecycle of a client package order. Test orders complete without an invoice or charge.
+enum PackageOrderStatus {
+  AWAITING_PAYMENT
+  PAID
+  CANCELLED
+}
+
 /// A date-limited or rule-based discount (Discounts and Promotions). Changing or ending one never
 /// rewrites a completed invoice: the discount an invoice got is on the invoice and in its
 /// redemption. By default a promotion does not stack with another on the same invoice.
@@ -6912,9 +6924,10 @@ model Promotion {
   createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  business    Business              @relation(fields: [businessId], references: [id])
-  targets     PromotionTarget[]
-  redemptions PromotionRedemption[]
+  business      Business              @relation(fields: [businessId], references: [id])
+  targets       PromotionTarget[]
+  redemptions   PromotionRedemption[]
+  packageOrders PackageOrder[]
 
   @@unique([businessId, id])
   @@index([businessId, status])
@@ -6960,6 +6973,51 @@ model PromotionRedemption {
   @@index([businessId, invoiceId])
   @@index([businessId, clientId])
   @@map("promotion_redemptions")
+}
+
+/// A client purchase of one package. Prices and optional add-ons are snapshots so later catalog
+/// changes cannot change the order. Test orders complete locally without an invoice, charge, client
+/// notice or effect on real promotion usage.
+model PackageOrder {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  businessId     String             @map("business_id") @db.Uuid
+  clientId       String             @map("client_id") @db.Uuid
+  packageId      String             @map("package_id") @db.Uuid
+  promotionId    String?            @map("promotion_id") @db.Uuid
+  invoiceId      String?            @map("invoice_id") @db.Uuid
+  entityId       String?            @map("entity_id") @db.Uuid
+  /// The selected add-ons with the names and prices the client accepted.
+  addOns         Json               @default("[]") @map("add_ons")
+  subtotalCents  Int                @map("subtotal_cents")
+  discountCents  Int                @default(0) @map("discount_cents")
+  discountReason String?            @map("discount_reason")
+  taxCents       Int                @default(0) @map("tax_cents")
+  totalCents     Int                @map("total_cents")
+  status         PackageOrderStatus @default(AWAITING_PAYMENT)
+  isTest         Boolean            @default(false) @map("is_test")
+  idempotencyKey String             @map("idempotency_key") @db.Uuid
+  /// The client or staff actor. It is not a foreign key because either kind of account can place it.
+  placedByUserId String?            @map("placed_by_user_id") @db.Uuid
+  paidAt         DateTime?          @map("paid_at") @db.Timestamptz(3)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  client         Client          @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+  package        ServicePackage  @relation(fields: [businessId, packageId], references: [businessId, id], onDelete: Restrict)
+  promotion      Promotion?      @relation(fields: [businessId, promotionId], references: [businessId, id], onDelete: Restrict)
+  invoice        Invoice?        @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
+  businessEntity BusinessEntity? @relation(fields: [businessId, entityId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, idempotencyKey])
+  @@unique([businessId, invoiceId])
+  @@index([businessId, clientId])
+  @@index([businessId, packageId])
+  @@index([businessId, promotionId])
+  @@index([businessId, entityId])
+  @@index([businessId, isTest, createdAt])
+  @@map("package_orders")
 }
 
 /// Where a message goes: the client portal, email or a text message.
