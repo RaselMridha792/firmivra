@@ -1182,6 +1182,10 @@ export type PromotionEligibility = z.infer<typeof PromotionEligibility>;
 export const PromotionStatus = z.enum(['DRAFT', 'ACTIVE', 'INACTIVE']);
 export type PromotionStatus = z.infer<typeof PromotionStatus>;
 
+/** The lifecycle of a client package order. Test orders complete without an invoice or charge. */
+export const PackageOrderStatus = z.enum(['AWAITING_PAYMENT', 'PAID', 'CANCELLED']);
+export type PackageOrderStatus = z.infer<typeof PackageOrderStatus>;
+
 /** Where a message goes: the client portal, email or a text message. */
 export const MessageChannel = z.enum(['PORTAL', 'EMAIL', 'SMS']);
 export type MessageChannel = z.infer<typeof MessageChannel>;

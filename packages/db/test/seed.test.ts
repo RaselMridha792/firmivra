@@ -51,6 +51,8 @@ describe('seed', () => {
       // Business entities are optional: an existing firm keeps its firm-level invoice identity
       // until a manager creates a separate one.
       'business_entities',
+      // Orders exist only after a client or staff member runs checkout; none is seeded.
+      'package_orders',
       // Q35 Website Management: no embed origin until Super Admin authorizes one.
       'platform_embed_origins',
       // SA-SYS-F8 (Nov 29): no platform restriction or firm lock until someone sets one.
