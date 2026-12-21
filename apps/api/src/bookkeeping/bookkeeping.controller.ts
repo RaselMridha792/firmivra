@@ -67,6 +67,7 @@ import {
   type BookkeepingReportPreview,
   type BookkeepingReportVersionList,
   type BookkeepingReportVersionRow,
+  type BookkeepingStatementRead,
   AttachBookkeepingReceiptRequest,
   type BookkeepingTransactionRow,
   type BookkeepingTransferCandidates,
@@ -104,6 +105,7 @@ import { BookkeepingPeriodsService } from './bookkeeping-periods.service.js';
 import { BookkeepingReportsService } from './bookkeeping-reports.service.js';
 import { BookkeepingTransactionsService } from './bookkeeping-transactions.service.js';
 import { BookkeepingReportVersionsService } from './bookkeeping-report-versions.service.js';
+import { BookkeepingStatementReadService } from './bookkeeping-statement-read.service.js';
 
 const pipe = <S extends z.ZodType>(schema: S) => new ZodValidationPipe(schema);
 const clientId = pipe(BookkeepingClientId);
@@ -145,6 +147,7 @@ export class BookkeepingController {
     private readonly periods: BookkeepingPeriodsService,
     private readonly reports: BookkeepingReportsService,
     private readonly versions: BookkeepingReportVersionsService,
+    private readonly statements: BookkeepingStatementReadService,
   ) {}
 
   // ---------- Overview, settings ----------
@@ -752,6 +755,21 @@ export class BookkeepingController {
     @Param('id', reconciliationId) id: string,
   ): Promise<BookkeepingReconciliationItems> {
     return this.periods.reconciliationItems(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /**
+   * Flow-N12: read the attached statement PDF and propose its dates, balances and lines against
+   * the ledger. Nothing is saved; staff confirm with the save and lines routes.
+   */
+  @Post('reconciliations/:id/statement/read')
+  @HttpCode(200)
+  readStatement(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reconciliationId) id: string,
+    @Body(pipe(NoBody)) _body: z.output<typeof NoBody>,
+  ): Promise<BookkeepingStatementRead> {
+    return this.statements.read(tenant.businessId, actorOf(auth, tenant), id);
   }
 
   /** BK-R01: mark lines cleared, or not. */

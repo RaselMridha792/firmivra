@@ -73,10 +73,6 @@ test('requires a nonblank name and a channel; All Channels allows individual des
 test('makes the draft, previews templates and carries it to Audience and back', async ({
   page,
 }) => {
-  test.fixme(
-    true,
-    'CI quarantine Dec 16: “Draft saved” never shows on Linux CI; passes locally. Owner fixes it (team issue).',
-  );
   test.skip(unavailable || empty, 'This interaction uses the populated contract mock.');
   // R56: Next and Save as Draft make the broadcast through the contract; the steps carry ?id=.
   await page.getByLabel('Broadcast Name', { exact: true }).fill('October product update');
@@ -92,8 +88,9 @@ test('makes the draft, previews templates and carries it to Audience and back', 
   await expect(page.getByRole('dialog')).toContainText('Welcome to Firmivra');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Save as Draft' }).click();
-  await expect(page.getByText('Draft saved.', { exact: true })).toBeVisible();
+  // The URL gains ?id= and the screen mounts again: the message must still be there after it.
   await expect(page).toHaveURL(/\/communications\/broadcasts\/new\?id=/);
+  await expect(page.getByText('Draft saved.', { exact: true })).toBeVisible();
   const id = new URL(page.url()).searchParams.get('id') ?? '';
   await page.reload();
   await expect(page.getByLabel('Broadcast Name', { exact: true })).toHaveValue(

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { poolSecrets } from '../auth/sealed.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
+import { NotificationsModule } from '../notifications/notifications.controller.js';
 import { CustomIntegrationService } from './custom-integration.service.js';
 import { IntegrationsCallbackController } from './integrations-callback.controller.js';
 import {
@@ -9,6 +10,7 @@ import {
   IntegrationsController,
 } from './integrations.controller.js';
 import { IntegrationsReadService } from './integrations-read.service.js';
+import { IntegrationRequestNoticeJob } from './integration-request-notice.job.js';
 import { IntegrationSyncJob } from './integration-sync.job.js';
 import { IntegrationsService, IntegrationStateTokens } from './integrations.service.js';
 import { INTEGRATION_ADAPTERS } from './provider-adapter.js';
@@ -24,9 +26,11 @@ import { createSecretStore, SECRET_STORE } from './secret-store.js';
  * under INTEGRATION_ADAPTERS (none yet for outside providers: they answer 409 COMING_SOON).
  * Exports ProviderRegistry and IntegrationsReadService for the modules that read provider
  * readiness (Communications senders, Automations checks), and IntegrationsService for Payroll's
- * Sync Completed Payroll (Payroll Review 3 Flow-N7).
+ * Sync Completed Payroll (Payroll Review 3 Flow-N7). The notice job tells a requester when Super
+ * Admin marks their request Available or Declined (Integrations Review 3, R07).
  */
 @Module({
+  imports: [NotificationsModule],
   controllers: [
     IntegrationsController,
     IntegrationRequestsController,
@@ -39,6 +43,8 @@ import { createSecretStore, SECRET_STORE } from './secret-store.js';
     CustomIntegrationService,
     // Payroll Review 3 Flow-N7: connections on automatic sync are synced when their time comes.
     IntegrationSyncJob,
+    // Integrations Review 3 (R07, O13): the requester's one notice for Available or Declined.
+    IntegrationRequestNoticeJob,
     // Provider adapters (none yet for outside providers); tests and later modules supply them.
     { provide: INTEGRATION_ADAPTERS, useValue: [] },
     { provide: SECRET_STORE, useFactory: () => createSecretStore() },

@@ -291,9 +291,11 @@ export function UploadInput({
         {field.examples && field.examples.length > 0 && (
           <div className="flex gap-3 rounded-control bg-folder-surface p-3 text-sm">
             <FileText aria-hidden="true" className="size-8 shrink-0 text-heading" />
-            <div className="min-w-0 flex-1">
+            {/* Two columns only when this box has room for them, not by screen width: beside
+                the upload box at 768 px it is ~145 px wide (R60 layout check, Dec 16 quarantine). */}
+            <div className="@container min-w-0 flex-1">
               <p className="mb-1 font-semibold text-heading">Examples of {fill(field.label)}:</p>
-              <ul className="list-outside list-disc gap-x-6 pl-4 sm:columns-2 [&>li]:break-inside-avoid">
+              <ul className="list-outside list-disc gap-x-6 pl-4 @xs:columns-2 [&>li]:break-inside-avoid">
                 {field.examples.map((example) => (
                   <li key={example}>{fill(example)}</li>
                 ))}

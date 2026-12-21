@@ -840,6 +840,20 @@ export class IntegrationsReadService {
         where: { businessId },
         orderBy: { createdAt: 'desc' },
         take: 200,
+        // Integrations Review 3 (B02): the Super Admin's internal note never leaves the database
+        // on the firm's side, so it can never reach the firm's screens.
+        select: {
+          id: true,
+          providerName: true,
+          websiteUrl: true,
+          category: true,
+          connectTo: true,
+          businessReason: true,
+          status: true,
+          requestedByUserId: true,
+          statusChangedAt: true,
+          createdAt: true,
+        },
       });
       const names = await memberNames(
         tx,

@@ -42,6 +42,7 @@ const people = {
   staffA: person('staff-a'),
   staffA2: person('staff-a2'),
   staffA3: person('staff-a3'),
+  staffTwin: person('staff-twin'),
   clientA: person('client-a'),
   ownerB: person('owner-b'),
   ownerC: person('owner-c'),
@@ -51,6 +52,8 @@ const firms = {} as Record<'a' | 'b' | 'c', string>;
 /** c1 is staffA's, c2 is staffA2's, c3 is nobody's; cB is firm B's; cC is firm C's. */
 const clients = {} as Record<'c1' | 'c2' | 'c3' | 'cB' | 'cC', string>;
 const engagements = {} as Record<'e1' | 'e2', string>;
+/** Two firm-A services. Their names are unique per firm, so a same-name swap cannot exist. */
+const services = {} as Record<'bookkeeping' | 'second', string>;
 /** Documents of firm A: c1's file, c1's internal file, c2's file. */
 const docs = {} as Record<'c1' | 'c1Internal' | 'c2', string>;
 let docB = '';
@@ -139,7 +142,7 @@ beforeAll(async () => {
           cognitoSub: p.id,
           pool: key === 'clientA' ? 'CLIENT' : 'STAFF',
           email: p.email,
-          name: `Fake R55t ${key}`,
+          name: key === 'staffTwin' ? 'Fake R55t staffA' : `Fake R55t ${key}`,
         },
       });
     }
@@ -159,6 +162,7 @@ beforeAll(async () => {
     ['a', people.staffA.id, 'STAFF'],
     ['a', people.staffA2.id, 'STAFF'],
     ['a', people.staffA3.id, 'STAFF'],
+    ['a', people.staffTwin.id, 'STAFF'],
     ['b', people.ownerB.id, 'OWNER'],
     ['c', people.ownerC.id, 'OWNER'],
   ] as const;
@@ -220,6 +224,13 @@ beforeAll(async () => {
 
   await inFirm('a', async (tx) => {
     const svc = await service(tx, firms.a);
+    services.bookkeeping = svc;
+    services.second = (
+      await tx.service.create({
+        data: { businessId: firms.a, kind: 'OTHER', name: `Other service ${run}` },
+        select: { id: true },
+      })
+    ).id;
     const c1 = await client(tx, 'a', svc, 'c1', people.staffA.id);
     const c2 = await client(tx, 'a', svc, 'c2', people.staffA2.id);
     const c3 = await client(tx, 'a', svc, 'c3');
@@ -2542,6 +2553,80 @@ describe('Tasks Review 3', () => {
     expect((await audit(dependencyTask.id))?.metadata).toMatchObject({
       fields: ['dependsOnTaskId'],
       changes: { dependsOnTaskId: { from: title, to: title } },
+    });
+  });
+
+  it('R05: same-name assignee swaps and task type/service ID changes are audited', async () => {
+    const assigned = await create({
+      clientId: clients.c1,
+      title: mark('R05 same-name assignee'),
+      assignedUserId: people.staffA.id,
+    });
+    await inFirm('a', (tx) =>
+      tx.client.update({
+        where: { id: clients.c1 },
+        data: { assignedUserId: people.staffTwin.id },
+      }),
+    );
+    await patch(assigned.id, { assignedUserId: people.staffTwin.id });
+    await inFirm('a', (tx) =>
+      tx.client.update({
+        where: { id: clients.c1 },
+        data: { assignedUserId: people.staffA.id },
+      }),
+    );
+
+    const collaborators = await create({
+      clientId: clients.c3,
+      title: mark('R05 same-name collaborators'),
+      additionalAssigneeIds: [people.staffA.id],
+    });
+    await patch(collaborators.id, { additionalAssigneeIds: [people.staffTwin.id] });
+
+    // Task type and service names are unique inside a firm, so same-name swaps cannot exist
+    // there; these cover the audited type and service ID changes.
+    const firstType = TaskType.parse(
+      ok(await call('post', '/task-types', people.ownerA, { name: mark('R05 type one') }), 201),
+    );
+    const secondType = TaskType.parse(
+      ok(await call('post', '/task-types', people.ownerA, { name: mark('R05 type two') }), 201),
+    );
+    const typed = await create({
+      clientId: clients.c1,
+      title: mark('R05 type id'),
+      typeId: firstType.id,
+    });
+    await patch(typed.id, { typeId: secondType.id });
+
+    const serviceTask = await create({
+      clientId: clients.c1,
+      title: mark('R05 service id'),
+      serviceId: services.bookkeeping,
+    });
+    await patch(serviceTask.id, { serviceId: services.second });
+
+    const audit = (id: string) =>
+      inFirm('a', (tx) =>
+        tx.auditLog.findFirst({
+          where: { entityId: id, action: 'task.updated' },
+          select: { metadata: true },
+        }),
+      );
+    expect((await audit(assigned.id))?.metadata).toMatchObject({
+      fields: ['assignedUserId'],
+      changes: { assignedUserId: { from: 'Fake R55t staffA', to: 'Fake R55t staffA' } },
+    });
+    expect((await audit(collaborators.id))?.metadata).toMatchObject({
+      fields: ['additionalAssigneeIds'],
+      changes: { additionalAssigneeIds: { from: 'Fake R55t staffA', to: 'Fake R55t staffA' } },
+    });
+    expect((await audit(typed.id))?.metadata).toMatchObject({
+      fields: ['typeId'],
+      changes: { typeId: { from: firstType.name, to: secondType.name } },
+    });
+    expect((await audit(serviceTask.id))?.metadata).toMatchObject({
+      fields: ['serviceId'],
+      changes: { serviceId: { from: 'Bookkeeping', to: `Other service ${run}` } },
     });
   });
 
