@@ -3506,6 +3506,10 @@ model Service {
   /// ADDITIVE: the line items add up to the price; INFORMATIONAL: they only describe what the base price covers.
   lineItemMode           ServiceLineItemMode @default(INFORMATIONAL) @map("line_item_mode")
   updatedByUserId        String?             @map("updated_by_user_id") @db.Uuid
+  /// Appointments Review 4 (R10): staff turned this service's client agreement off, so its intakes
+  /// submit without signing (portal, secure link, Begin Online), even with the firm's Require
+  /// Signature on. false (the default) keeps the firm's signing rules. The submit trigger reads it.
+  agreementOff           Boolean             @default(false) @map("agreement_off")
 
   business         Business               @relation(fields: [businessId], references: [id])
   businessEntity   BusinessEntity?        @relation(fields: [businessId, entityId], references: [businessId, id], onDelete: Restrict)

@@ -1,6 +1,8 @@
 // R55 (Intake 1, r55_db_batch section 8): a submit needs no signature when the firm's Require
 // Signature switch is off and none was given. With the switch on (or no settings row), or with a
 // signature given, the check is as in r0_intake_agreements. Runs as the app role under RLS.
+// Appointments Review 4 (R10, appointments_r10_service_agreement_off): a service with its client
+// agreement off (services.agreement_off) needs no signature either, whatever the firm's switch says.
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createDatabase, createPrismaClient, runInScope, type TxClient } from '../src/client.js';
@@ -16,7 +18,7 @@ const NEEDS = /needs the signature/;
 const ACKS = [{ key: 'read', label: 'I read it', text: 'Synthetic.', required: true }];
 
 type Firm = { id: string; formId: string; versionId: string; bodySha256: string };
-const firms: { sw: Firm; none: Firm } = {} as never;
+const firms: { sw: Firm; none: Firm; off: Firm } = {} as never;
 
 /** A firm with a service, a published form and a firm-wide agreement; made as the owner role. */
 async function makeFirm(tag: string): Promise<Firm> {
@@ -94,6 +96,17 @@ async function newDraft(firm: Firm) {
   return { lead, intake, submission };
 }
 
+/** Turns the client agreement of the firm's one service off or on (as the app role). */
+const setServiceOff = async (firm: Firm, agreementOff: boolean) => {
+  const form = await db.forBusiness(firm.id).intakeForm.findUniqueOrThrow({
+    where: { id: firm.formId },
+  });
+  return db.forBusiness(firm.id).service.update({
+    where: { id: form.serviceId },
+    data: { agreementOff },
+  });
+};
+
 const setSwitch = (firm: Firm, requireSignature: boolean) =>
   db.forBusiness(firm.id).intakeSettings.upsert({
     where: { businessId: firm.id },
@@ -146,6 +159,7 @@ const submit = (
 beforeAll(async () => {
   firms.sw = await makeFirm('sw');
   firms.none = await makeFirm('none');
+  firms.off = await makeFirm('off');
 });
 
 afterAll(async () => {
@@ -212,5 +226,89 @@ describe('Require Signature on, or no settings row', () => {
     await expect(inFirm(firms.none, (tx) => submit(tx, d.submission.id, null))).rejects.toThrow(
       NEEDS,
     );
+  });
+});
+
+describe('A service with its client agreement off (Appointments Review 4 R10)', () => {
+  it('is on (signing needed) for a new service', async () => {
+    const form = await db.forBusiness(firms.off.id).intakeForm.findUniqueOrThrow({
+      where: { id: firms.off.formId },
+    });
+    const service = await db.forBusiness(firms.off.id).service.findUniqueOrThrow({
+      where: { id: form.serviceId },
+    });
+    expect(service.agreementOff).toBe(false);
+  });
+
+  it('lets a submit through with no signature, even with Require Signature on', async () => {
+    await setSwitch(firms.off, true);
+    await setServiceOff(firms.off, true);
+    const d = await newDraft(firms.off);
+    const submitted = await inFirm(firms.off, (tx) => submit(tx, d.submission.id, null));
+    expect(submitted.submittedAt).not.toBeNull();
+    expect(submitted).toMatchObject({ signerName: null, signerIp: null, signerUserAgent: null });
+  });
+
+  it('lets it through with no settings row too (Require Signature on by default)', async () => {
+    const firm = await makeFirm('off-none');
+    await setServiceOff(firm, true);
+    const d = await newDraft(firm);
+    const submitted = await inFirm(firm, (tx) => submit(tx, d.submission.id, null));
+    expect(submitted.submittedAt).not.toBeNull();
+  });
+
+  it('still refuses a signature that is given and does not match', async () => {
+    await setSwitch(firms.off, true);
+    await setServiceOff(firms.off, true);
+    for (const change of [{ name: 'Someone Else' }, { at: new Date('2000-01-01') }]) {
+      const d = await newDraft(firms.off);
+      await expect(
+        inFirm(firms.off, async (tx) => {
+          const sig = await signIn(firms.off, tx, d);
+          return submit(tx, d.submission.id, {
+            name: sig.printedName,
+            at: sig.signedAt,
+            ip: sig.ip,
+            ua: sig.userAgent,
+            ...change,
+          });
+        }),
+      ).rejects.toThrow(NEEDS);
+    }
+  });
+
+  it('still accepts a correct signature that is given', async () => {
+    await setSwitch(firms.off, true);
+    await setServiceOff(firms.off, true);
+    const d = await newDraft(firms.off);
+    const submitted = await inFirm(firms.off, async (tx) => {
+      const sig = await signIn(firms.off, tx, d);
+      return submit(tx, d.submission.id, {
+        name: sig.printedName,
+        at: sig.signedAt,
+        ip: sig.ip,
+        ua: sig.userAgent,
+      });
+    });
+    expect(submitted.signerName).toBe('Lena Lead');
+  });
+
+  it('refuses a submit without a signature again once the service is back on', async () => {
+    await setSwitch(firms.off, true);
+    await setServiceOff(firms.off, false);
+    const d = await newDraft(firms.off);
+    await expect(inFirm(firms.off, (tx) => submit(tx, d.submission.id, null))).rejects.toThrow(
+      NEEDS,
+    );
+  });
+
+  it("another firm cannot turn a firm's service off", async () => {
+    const form = await db.forBusiness(firms.off.id).intakeForm.findUniqueOrThrow({
+      where: { id: firms.off.formId },
+    });
+    const updated = await db
+      .forBusiness(firms.sw.id)
+      .service.updateMany({ where: { id: form.serviceId }, data: { agreementOff: true } });
+    expect(updated.count).toBe(0);
   });
 });
