@@ -103,9 +103,11 @@ export function businessDaysShifted(from: Date, days: number, cal: BusinessCalen
   const h = cal.hours.get(weekdayOf(date));
   let remaining = Math.abs(Math.floor(days));
   if (!h || !isBusinessDay(cal, date) || local < h.open) {
+    // Before opening, or on a closed day, the anchor is the previous business day's close.
+    // Reaching it crosses no business day, so the full count still applies: one business day
+    // before Monday 8:59 is Thursday 17:00, right next to Friday 9:00 from Monday 9:00.
     date = previousBusinessDay(cal, date);
     local = cal.hours.get(weekdayOf(date))!.close;
-    remaining -= 1;
   }
   while (remaining-- > 0) date = previousBusinessDay(cal, date);
   const target = cal.hours.get(weekdayOf(date))!;

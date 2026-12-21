@@ -94,6 +94,15 @@ describe('business days (Automations Review 3 R20)', () => {
     expect(businessDaysShifted(at('2026-12-14T14:00:00Z'), -1, cal()).toISOString()).toBe(
       '2026-12-11T14:00:00.000Z',
     );
+    // Before opening the anchor is the previous close, and reaching it costs no business day:
+    // one day before Monday 8:59 is Thursday 17:00, right next to Friday 9:00 from Monday 9:00.
+    expect(businessDaysShifted(at('2026-12-14T13:59:00Z'), -1, cal()).toISOString()).toBe(
+      '2026-12-10T22:00:00.000Z',
+    );
+    // A weekend anchors the same way: one day before Saturday noon is Thursday 17:00.
+    expect(businessDaysShifted(at('2026-12-12T17:00:00Z'), -1, cal()).toISOString()).toBe(
+      '2026-12-10T22:00:00.000Z',
+    );
     expect(businessDateShifted(at('2027-01-06T00:00:00Z'), -2, cal()).toISOString()).toBe(
       '2027-01-04T14:00:00.000Z',
     );
