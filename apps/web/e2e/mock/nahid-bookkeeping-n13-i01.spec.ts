@@ -13,6 +13,8 @@ const GREEN = '0199c0f0-b100-7000-8000-000000000001';
 const TURNER = '0199c0f0-b100-7000-8000-000000000002';
 const DAVIS = '0199c0f0-b100-7000-8000-000000000003';
 const DAVIS_CLIENT = '0199c0f0-b050-7000-8000-000000000003';
+/** Davis's bookkeeping service (its engagement), as the documents mock's requests name it. */
+const DAVIS_SERVICE = '0199c0f0-b400-7000-8000-000000000003';
 /** The clients mock's first client (its record page has the summary cards). */
 const FIRST_CLIENT = '0199b6a1-0000-7000-8000-000000000001';
 
@@ -35,11 +37,17 @@ test('N13: the workspace lists what is outstanding and opens the same open reque
 
   await page.getByTestId('outstanding-requests-link').click();
   await expect(page).toHaveURL(
-    new RegExp(`/clients/${DAVIS_CLIENT}/documents\\?requests=open#document-requests$`),
+    new RegExp(
+      `/clients/${DAVIS_CLIENT}/documents\\?requests=open&serviceId=${DAVIS_SERVICE}#document-requests$`,
+    ),
   );
   const count = page.getByTestId('missing-documents-count');
   await expect(count).toContainText('3', { timeout: 60_000 });
   await expect(count).toHaveAttribute('aria-pressed', 'true');
+  // Review 3 follow-up (Dec 17): the link narrows to the service it counted for.
+  await expect(page.getByTestId('requests-open-only')).toContainText(
+    'Showing 3 open requests (requested or sent back) for Bookkeeping',
+  );
 
   // The count opens the open requests again after Show all.
   const requests = page.getByTestId('document-requests');

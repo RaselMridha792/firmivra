@@ -24,6 +24,12 @@ const people = {
   ownerA: person('owner-a'),
   adminA: person('admin-a'),
   staffA: person('staff-a'),
+  managerA: person('manager-a'),
+  bookkeeperA: person('bookkeeper-a'),
+  taxPreparerA: person('tax-preparer-a'),
+  clientSupportA: person('client-support-a'),
+  businessConsultantA: person('business-consultant-a'),
+  readOnlyA: person('read-only-a'),
   clientA: person('client-a'),
   ownerB: person('owner-b'),
 };
@@ -93,6 +99,7 @@ async function all(query: string, limit = 50): Promise<{ items: AuditEntry[]; to
   do {
     const c: string = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
     const page = await read(`${query}${sep}limit=${limit}${c}`);
+    if (page.total === undefined) throw new Error('Expected current API to return a total');
     if (total === -1) total = page.total;
     // Every page counts the whole read.
     expect(page.total).toBe(total);
@@ -188,6 +195,12 @@ beforeAll(async () => {
     [firms.a.id, people.ownerA.id, 'OWNER'],
     [firms.a.id, people.adminA.id, 'ADMIN'],
     [firms.a.id, people.staffA.id, 'STAFF'],
+    [firms.a.id, people.managerA.id, 'MANAGER'],
+    [firms.a.id, people.bookkeeperA.id, 'BOOKKEEPER'],
+    [firms.a.id, people.taxPreparerA.id, 'TAX_PREPARER'],
+    [firms.a.id, people.clientSupportA.id, 'CLIENT_SUPPORT'],
+    [firms.a.id, people.businessConsultantA.id, 'BUSINESS_CONSULTANT'],
+    [firms.a.id, people.readOnlyA.id, 'READ_ONLY'],
     [firms.b.id, people.ownerB.id, 'OWNER'],
   ] as const;
   for (const [businessId, userId, role] of members) {
@@ -518,6 +531,32 @@ describe('AL-R01: signer attribution', () => {
     expect(res.text).not.toContain(SIGNER_EMAIL);
     expect(res.text).not.toMatch(/,System,SYSTEM,esign\.signer_/);
   });
+
+  it('makes a formula-like signer name inert in the CSV', async () => {
+    const formulaName = '=HYPERLINK("https://example.invalid","Open")';
+    const prisma = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+    try {
+      await runInScope(prisma, { kind: 'business', businessId: firms.a.id }, (tx) =>
+        tx.esignRecipient.updateMany({
+          where: { businessId: firms.a.id, id: ids.recipient },
+          data: { name: formulaName },
+        }),
+      );
+      const res = await exportCsv('?action=esign.&entityType=esign_recipient');
+      expect(res.status).toBe(200);
+      const records = csvRecords(res.text);
+      const actor = records[0]!.indexOf('Actor');
+      expect(records.slice(1).map((row) => row[actor])).toContain(`'${formulaName}`);
+    } finally {
+      await runInScope(prisma, { kind: 'business', businessId: firms.a.id }, (tx) =>
+        tx.esignRecipient.updateMany({
+          where: { businessId: firms.a.id, id: ids.recipient },
+          data: { name: 'Fake R3 Signer' },
+        }),
+      );
+      await prisma.$disconnect();
+    }
+  });
 });
 
 describe('AL-R02: record names and links', () => {
@@ -647,7 +686,17 @@ describe('AL-R06: permissions on list, filters and export', () => {
       expect((await call('?action=alpage.', who)).status).toBe(200);
       expect((await exportCsv('?action=alpage.', who)).status).toBe(200);
     }
-    for (const who of [people.staffA, people.clientA]) {
+    const deniedReaders = [
+      people.staffA,
+      people.clientA,
+      people.managerA,
+      people.bookkeeperA,
+      people.taxPreparerA,
+      people.clientSupportA,
+      people.businessConsultantA,
+      people.readOnlyA,
+    ];
+    for (const who of deniedReaders) {
       const list = await call(`?clientId=${ids.clientX}&action=altask.`, who);
       expect([list.status, codeOf(list)]).toEqual([403, 'FORBIDDEN']);
       const csv = await exportCsv(`?clientId=${ids.clientX}`, who);
@@ -683,7 +732,9 @@ describe('AL-R07: event and outcome coverage', () => {
     for (const kind of ['STAFF', 'CLIENT', 'SIGNER', 'VISITOR', 'SYSTEM']) {
       expect(kinds.has(kind), kind).toBe(true);
     }
-    const denied = items.find((e) => e.action === 'access.denied')!;
+    const denied = items.find(
+      (e) => e.action === 'access.denied' && e.actor?.userId === people.staffA.id,
+    )!;
     expect(denied).toMatchObject({
       outcome: 'DENIED',
       actor: { kind: 'STAFF', userId: people.staffA.id },

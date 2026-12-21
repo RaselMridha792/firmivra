@@ -1,5 +1,6 @@
-import { HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { ForbiddenException, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { Prisma } from '@firmivra/db';
+import type { TaxIdField } from '@firmivra/types';
 import {
   type FieldContext,
   type FieldEncryption,
@@ -117,6 +118,46 @@ export async function readDateOfBirth(
     if (!(error instanceof FieldEncryptionError)) throw error;
     log.warn(`Date of birth not readable for client ${clientId}: ${error.code}`);
     return { dateOfBirth: null, dateOfBirthUnavailable: true };
+  }
+}
+
+/**
+ * Tax Returns F31/F32: a member whose role is not in TAX_ID_FULL_VIEW_ROLES asked for a full SSN
+ * or EIN. The refusal is audited as `access.denied` (ApiExceptionFilter, M02b).
+ */
+export const taxIdViewDenied = () =>
+  new ForbiddenException({
+    code: 'TAX_ID_FULL_VIEW_DENIED',
+    message: 'Only the Owner, an Admin or a Tax Preparer can see the full number.',
+  });
+
+/**
+ * One full SSN or EIN, for a member whose role may see it (the caller checked). Sealed in the
+ * client's context (client_profiles, the client, the field): the profile's own number, and a
+ * business return's copy of the business EIN (the database copied it from the profile). A value
+ * that can't be decrypted now (no firm key, KMS down or refusing, a damaged value) is 503
+ * ENCRYPTION_UNAVAILABLE, never an AWS detail; the warning names the client and the error code,
+ * never a value. Any other error is a bug and is rethrown (a 500).
+ */
+export async function readTaxId(
+  fe: FieldEncryption,
+  businessId: string,
+  clientId: string,
+  field: TaxIdField,
+  sealed: Uint8Array,
+): Promise<string> {
+  try {
+    return await fe.decrypt(context(businessId, clientId, field), sealed);
+  } catch (error) {
+    if (!(error instanceof FieldEncryptionError)) throw error;
+    log.warn(`Tax id not readable for client ${clientId}: ${error.code}`);
+    throw new HttpException(
+      {
+        code: 'ENCRYPTION_UNAVAILABLE',
+        message: "The full number can't be shown right now. Try again later.",
+      },
+      HttpStatus.SERVICE_UNAVAILABLE,
+    );
   }
 }
 

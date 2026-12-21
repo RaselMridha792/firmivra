@@ -17,17 +17,16 @@ import {
   dashboardCardProblem,
   OrderDashboardCardsRequest,
   parseInput,
-  PermissionCapability,
+  type PermissionCapability,
   PermissionModule,
   PreviewDashboardCardRequest,
   RemoveDashboardCardRequest,
   rangeOf,
   revenueRangeOf,
-  roleCan,
   shapeOf,
   UpdateDashboardCardRequest,
 } from '@firmivra/types';
-import { MOCK_ROLE, mockDelay, mockNoEdit, mockNoView, mockPermissionRole } from '../lib/mock';
+import { mockDelay, mockGrantsOf, mockNoView } from '../lib/mock';
 
 const ME = { userId: '0199b6a0-0000-7000-8000-0000000000f0', name: 'Mock User' };
 
@@ -271,22 +270,13 @@ export function createDashboardMock(): DashboardClient {
     services: servicesOf(),
   });
   return {
-    // V5: the role's grid, less the modules taken away (a custom role or the member's own change).
+    // V5: the role's grid, less the modules taken away (a custom role or the member's own change);
+    // R2-24c: a module's own grants when a spec gives them (MOCK_GRANTS_KEY).
     permissions: async () => {
       await mockDelay();
-      const permissionRole = mockPermissionRole() ?? MOCK_ROLE;
-      const no = mockNoView();
-      const noEdit = mockNoEdit();
       return {
         grants: Object.fromEntries(
-          PermissionModule.options.map((m) => [
-            m,
-            no.has(m)
-              ? []
-              : PermissionCapability.options.filter(
-                  (c) => roleCan(permissionRole, m, c) && !(c === 'EDIT' && noEdit.has(m)),
-                ),
-          ]),
+          PermissionModule.options.map((m) => [m, mockGrantsOf(m)]),
         ) as Record<PermissionModule, PermissionCapability[]>,
       };
     },

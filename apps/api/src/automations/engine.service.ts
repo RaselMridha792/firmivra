@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { HttpException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import { wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
+import { canonicalJson } from '../esign/core/evidence.js';
 import {
   type BusinessCalendar,
   businessCalendarLookbackStart,
@@ -40,7 +41,13 @@ import {
 import { mayAct } from './automations.common.js';
 import { AutomationsReadService } from './automations-read.service.js';
 import { fill, matches, viewOf } from './logic.js';
-import { type Candidate, loadCandidates, loadRecordContext, missedSince } from './matching.js';
+import {
+  type Candidate,
+  type Timing,
+  loadCandidates,
+  loadRecordContext,
+  missedSince,
+} from './matching.js';
 
 type Action = {
   id: string;
@@ -66,12 +73,50 @@ const addDays = (d: string, n: number) =>
 
 /** Automations Review 3 R11: due longer ago than three 5-minute scans is a missed run. */
 const MISSED_AFTER_MS = 15 * 60_000;
+type MissedPolicy = 'RUN_ONCE' | 'SKIP' | 'REPLAY_WINDOW';
+type EngineSkipReason = { kind: 'DUPLICATE_WINDOW' } | { kind: 'MISSED_RUN'; due: number };
+
+/** The same duplicate-window and missed-run gate applies to this rule and to a conflict winner. */
+function engineSkipReason(input: {
+  event: string;
+  timing: Timing;
+  candidate: Candidate;
+  versionCreatedAt: Date;
+  now: Date;
+  timezone: string;
+  calendar?: BusinessCalendar;
+  hasRecentRun: boolean;
+  missedPolicy: MissedPolicy;
+  missedRunWindowDays: number;
+}): EngineSkipReason | null {
+  if (input.hasRecentRun) return { kind: 'DUPLICATE_WINDOW' };
+  const due = missedSince(
+    input.event,
+    input.timing,
+    input.candidate,
+    input.timezone,
+    input.calendar,
+  );
+  if (
+    input.missedPolicy !== 'RUN_ONCE' &&
+    due !== null &&
+    due >= input.versionCreatedAt.getTime() &&
+    due < input.now.getTime() - MISSED_AFTER_MS &&
+    (input.missedPolicy === 'SKIP' || due < input.now.getTime() - input.missedRunWindowDays * DAY)
+  )
+    return { kind: 'MISSED_RUN', due };
+  return null;
+}
+
 /** Automations Review 3 R12: the actions that set one client field, and that field in words. */
 const FIELD_ACTIONS = {
   UPDATE_CLIENT_STATUS: 'status',
   ASSIGN_CLIENT: 'assigned staff',
   UPDATE_CLIENT_PRIORITY: 'priority',
 } as const;
+/** Config equality for conflict checks must ignore object key insertion order. */
+export const sameActionConfig = (left: unknown, right: unknown): boolean =>
+  canonicalJson(left) === canonicalJson(right);
 const RANK: Record<string, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
 /** Higher priority first, then the older rule, then by id: the same order from every rule's scan. */
 const byPrecedence = (
@@ -249,6 +294,35 @@ export class AutomationEngine {
           ...(calendar ? { calendar } : {}),
           ...(view.trigger.source ? { source: view.trigger.source } : {}),
           ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
+          stopAuditPageIfHandled: async (page) => {
+            const pageKeys = [
+              ...new Set(
+                page
+                  .filter((c) =>
+                    matches(
+                      c.fields,
+                      v.matchMode,
+                      view.conditions.map((condition) => ({
+                        ...condition,
+                        value: condition.value ?? undefined,
+                      })),
+                      ctx.today,
+                    ),
+                  )
+                  .map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`),
+              ),
+            ];
+            if (pageKeys.length === 0) return false;
+            const existingKeys = new Set(
+              (
+                await tx.automationRun.findMany({
+                  where: { businessId, ruleId, dryRun: false, sourceEventKey: { in: pageKeys } },
+                  select: { sourceEventKey: true },
+                })
+              ).map((run) => run.sourceEventKey),
+            );
+            return pageKeys.every((key) => existingKeys.has(key));
+          },
         },
       );
       const hit = found.filter((c) =>
@@ -266,7 +340,7 @@ export class AutomationEngine {
       const existing = new Set(
         (
           await tx.automationRun.findMany({
-            where: { businessId, ruleId, sourceEventKey: { in: keys } },
+            where: { businessId, ruleId, dryRun: false, sourceEventKey: { in: keys } },
             select: { sourceEventKey: true },
           })
         ).map((e) => e.sourceEventKey),
@@ -313,7 +387,44 @@ export class AutomationEngine {
       const timing = { timing: v.timing, offsetValue: v.offsetValue, offsetUnit: v.offsetUnit };
       // Automations Review 3 R12: other live rules on the same event and timing that set the same
       // client field to something else (Conflicting rules, in Automation Settings).
-      const rivals = await this.rivalsOf(tx, businessId, rule.id, v, view.actions);
+      const rivals = await this.rivalsOf(tx, businessId, rule.id, v, view.actions, {
+        policy: missed.policy,
+        days: missed.days,
+      });
+      const rivalIds = [...new Set(rivals.map((r) => r.id))];
+      const rivalKeys = [
+        ...new Set(fresh.map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`)),
+      ];
+      const rivalOccurrenceRuns = rivalIds.length
+        ? new Map(
+            (
+              await tx.automationRun.findMany({
+                where: {
+                  businessId,
+                  ruleId: { in: rivalIds },
+                  dryRun: false,
+                  sourceEventKey: { in: rivalKeys },
+                },
+                select: { ruleId: true, sourceEventKey: true, status: true, errorCode: true },
+              })
+            ).map((run) => [`${run.ruleId}:${run.sourceEventKey}`, run]),
+          )
+        : new Map();
+      const maxRivalWindow = Math.max(0, ...rivals.map((r) => r.preventDuplicatesDays));
+      const recentRivalRuns =
+        rivalIds.length && maxRivalWindow > 0
+          ? await tx.automationRun.findMany({
+              where: {
+                businessId,
+                ruleId: { in: rivalIds },
+                dryRun: false,
+                status: { not: 'SKIPPED' },
+                recordId: { in: [...new Set(fresh.map((c) => c.recordId))] },
+                createdAt: { gte: new Date(now.getTime() - maxRivalWindow * DAY) },
+              },
+              select: { ruleId: true, recordId: true, createdAt: true },
+            })
+          : [];
       const when = (at: number) =>
         new Intl.DateTimeFormat('en-US', {
           timeZone: ctx.timezone,
@@ -322,7 +433,19 @@ export class AutomationEngine {
         }).format(new Date(at));
       const ids: string[] = [];
       for (const c of fresh) {
-        if (recent.has(c.recordId)) {
+        const skip = engineSkipReason({
+          event: v.triggerEvent,
+          timing,
+          candidate: c,
+          versionCreatedAt: v.createdAt,
+          now,
+          timezone: ctx.timezone,
+          calendar,
+          hasRecentRun: recent.has(c.recordId),
+          missedPolicy: missed.policy,
+          missedRunWindowDays: missed.days,
+        });
+        if (skip?.kind === 'DUPLICATE_WINDOW') {
           result.duplicates += 1;
           // Automations Review Two R01: a skip is shown, never silent: a Skipped run for this
           // occurrence (its key keeps it to one), saying why.
@@ -332,14 +455,7 @@ export class AutomationEngine {
         // Missed: it came due while this version was live, and more than three scans ago (the
         // first moment a running scheduler would have found it, never a record that only now
         // became due: missedSince).
-        const due = missedSince(v.triggerEvent, timing, c, ctx.timezone, calendar);
-        if (
-          missed.policy !== 'RUN_ONCE' &&
-          due !== null &&
-          due >= v.createdAt.getTime() &&
-          due < now.getTime() - MISSED_AFTER_MS &&
-          (missed.policy === 'SKIP' || due < now.getTime() - missed.days * DAY)
-        ) {
+        if (skip?.kind === 'MISSED_RUN') {
           result.skipped += 1;
           await this.skipWith(
             tx,
@@ -350,19 +466,79 @@ export class AutomationEngine {
             now,
             'MISSED_RUN',
             missed.policy === 'SKIP'
-              ? `This came due on ${when(due)} while automations were not running, and Missed runs is set to Skip.`
-              : `This came due on ${when(due)}, more than ${missed.days} day${missed.days === 1 ? '' : 's'} before automations ran again, outside the Missed runs replay window.`,
+              ? `This came due on ${when(skip.due)} while automations were not running, and Missed runs is set to Skip.`
+              : `This came due on ${when(skip.due)}, more than ${missed.days} day${missed.days === 1 ? '' : 's'} before automations ran again, outside the Missed runs replay window.`,
           );
           continue;
         }
-        const clash = rivals.filter((r) =>
+        const applicableActions = view.actions.filter((action) =>
           matches(
             c.fields,
-            r.matchMode,
-            r.conditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
+            'ALL',
+            (action.onlyIf ?? []).map((condition) => ({
+              ...condition,
+              value: condition.value ?? undefined,
+            })),
             ctx.today,
           ),
         );
+        const clash = rivals.filter((r) => {
+          const matchesRule =
+            matches(
+              c.fields,
+              r.matchMode,
+              r.conditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
+              ctx.today,
+            ) &&
+            matches(
+              c.fields,
+              'ALL',
+              r.actionConditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
+              ctx.today,
+            ) &&
+            applicableActions.some(
+              (action) => action.type === r.type && !sameActionConfig(action.config, r.config),
+            );
+          if (!matchesRule) return false;
+
+          const sourceEventKey = `${v.triggerEvent}:${c.recordId}:${c.occurrence}`;
+          const previous = rivalOccurrenceRuns.get(`${r.id}:${sourceEventKey}`);
+          const previousDidNotRun =
+            previous?.status === 'SKIPPED' &&
+            ['DUPLICATE_WINDOW', 'MISSED_RUN', 'RULE_CONFLICT'].includes(previous.errorCode ?? '');
+          // A prior RULE_CONFLICT skip still proves a clash under Skip both: its rival must also
+          // skip. Under precedence policies, only a rule that actually ran wins over its rival.
+          if (previous) {
+            if (
+              ctx.settings.conflictPolicy === 'SKIP_BOTH' &&
+              previous.status === 'SKIPPED' &&
+              previous.errorCode === 'RULE_CONFLICT'
+            )
+              return true;
+            return !previousDidNotRun;
+          }
+
+          const hasRecentRun = recentRivalRuns.some(
+            (run) =>
+              run.ruleId === r.id &&
+              run.recordId === c.recordId &&
+              run.createdAt.getTime() >= now.getTime() - r.preventDuplicatesDays * DAY,
+          );
+          return (
+            engineSkipReason({
+              event: v.triggerEvent,
+              timing,
+              candidate: c,
+              versionCreatedAt: r.versionCreatedAt,
+              now,
+              timezone: ctx.timezone,
+              calendar,
+              hasRecentRun,
+              missedPolicy: r.missedPolicy,
+              missedRunWindowDays: r.missedRunWindowDays,
+            }) === null
+          );
+        });
         if (clash.length > 0) {
           const self = {
             id: rule.id,
@@ -434,6 +610,7 @@ export class AutomationEngine {
       offsetUnit: string | null;
     },
     actions: Action[],
+    missedDefaults: { policy: MissedPolicy; days: number },
   ) {
     const mine = actions.filter((a) => a.type in FIELD_ACTIONS);
     if (mine.length === 0) return [];
@@ -457,23 +634,31 @@ export class AutomationEngine {
       )
         return [];
       const view = viewOf(ov);
-      const hit = view.actions.find((a) =>
-        mine.some(
-          (m) => m.type === a.type && JSON.stringify(m.config) !== JSON.stringify(a.config),
-        ),
-      );
-      if (!hit) return [];
-      return [
-        {
-          id: o.id,
-          name: o.name,
-          priority: o.priority,
-          createdAt: o.createdAt,
-          field: FIELD_ACTIONS[hit.type as keyof typeof FIELD_ACTIONS],
-          matchMode: ov.matchMode,
-          conditions: view.conditions,
-        },
-      ];
+      return view.actions.flatMap((action) => {
+        if (
+          !(action.type in FIELD_ACTIONS) ||
+          !mine.some((m) => m.type === action.type && !sameActionConfig(m.config, action.config))
+        )
+          return [];
+        return [
+          {
+            id: o.id,
+            name: o.name,
+            priority: o.priority,
+            createdAt: o.createdAt,
+            type: action.type,
+            config: action.config,
+            actionConditions: action.onlyIf ?? [],
+            field: FIELD_ACTIONS[action.type as keyof typeof FIELD_ACTIONS],
+            matchMode: ov.matchMode,
+            conditions: view.conditions,
+            versionCreatedAt: ov.createdAt,
+            preventDuplicatesDays: view.settings.preventDuplicatesDays,
+            missedPolicy: view.settings.missedRunPolicy ?? missedDefaults.policy,
+            missedRunWindowDays: view.settings.missedRunWindowDays ?? missedDefaults.days,
+          },
+        ];
+      });
     });
   }
 

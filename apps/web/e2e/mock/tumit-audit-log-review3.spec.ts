@@ -31,6 +31,7 @@ test('AL-R01: a verified signer by name, an Unverified visitor before verifying'
   );
   // System stays for automated events only: none of these is System.
   await expect(rows.filter({ hasText: 'esign.' }).filter({ hasText: 'System' })).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('audit-log-desktop.png'), fullPage: true });
 });
 
 test('AL-R02: a rule links to its setup page; no link where the API gives none', async ({
@@ -137,6 +138,7 @@ test('AL-R04: a reload or a shared link names the client from the log, never ope
 test('AL-R04: the client search waits for a pause in typing', async ({ page }) => {
   await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-calls', ''));
   await page.goto(app('/audit-log'));
+  await expect(page.getByTestId('audit-client-search')).toHaveAttribute('role', 'combobox');
   await page.getByTestId('audit-client-search').pressSequentially('Jamie Sample', { delay: 40 });
   await expect(
     page.getByRole('listbox', { name: 'Matching clients' }).getByText('Jamie Sample'),
@@ -146,6 +148,49 @@ test('AL-R04: the client search waits for a pause in typing', async ({ page }) =
     (window.sessionStorage.getItem('fv-mock-calls') ?? '').split(','),
   );
   expect(made.filter((c) => c === 'clients.list')).toHaveLength(1);
+});
+
+test('rollout compatibility: infer missing outcomes and hide a missing total', async ({ page }) => {
+  await page.goto(app('/audit-log?action=access.'));
+  const rows = rowsOf(page);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Denied');
+  await expect(page.getByTestId('audit-total')).toHaveCount(0);
+  await rows.first().getByText('Details', { exact: true }).click();
+  await expect(rows.first().getByTestId('audit-outcome')).toHaveText('Denied');
+});
+
+test('export cap: show how many filtered entries remain after the 10,000-row download', async ({
+  page,
+}) => {
+  await page.goto(app('/audit-log?action=mock.exportcap.'));
+  await expect(page.getByTestId('audit-total')).toHaveText('12,345 matching entries');
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByTestId('audit-export').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('audit-log.csv');
+  await expect(page.getByTestId('audit-export-result')).toHaveText(
+    'Downloaded 10,000 of 12,345 entries.',
+  );
+});
+
+test('page restore: Back returns to page two when more than one page exists', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(app('/audit-log?action=mock.history.'));
+  const entries = page.getByTestId('audit-mobile-entry');
+  await expect(entries).toHaveCount(50);
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(entries).toHaveCount(5);
+  await entries.first().getByTestId('audit-record-link').first().click();
+  await expect(page).toHaveURL(/\/compliance\/recurring\/new\?tab=rules&rule=/);
+  await page.goBack();
+  await expect(page).toHaveURL(/action=mock\.history\./);
+  await expect(entries).toHaveCount(5);
+  await expect(entries.first()).toContainText('mock.history.page_viewed');
+  await page.screenshot({
+    path: test.info().outputPath('audit-log-mobile-page-two.png'),
+    fullPage: true,
+  });
 });
 
 test('AL-R05: filters first, More filters, active filters, total, export label, details in place', async ({

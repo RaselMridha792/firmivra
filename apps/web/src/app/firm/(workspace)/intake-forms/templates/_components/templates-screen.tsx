@@ -51,7 +51,7 @@ import {
 } from './template-dialogs';
 import { INTAKE_KEY, LIBRARY_KEY, LoadFailed, Quiet, TAB_CATEGORIES } from './template-look';
 import { TemplatePreview } from './template-preview';
-import { useManager } from '../../_components/form-manage';
+import { useIntakeGrants, useManager } from '../../_components/form-manage';
 import { RecentlyUsed, TemplateCategories, TemplatesProTip } from './template-side';
 
 type Sort = NonNullable<IntakeFormsQuery['sort']>;
@@ -136,6 +136,8 @@ export function TemplatesScreen() {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [draft, setDraft] = useState<Filters>(NO_FILTERS);
   const manager = useManager();
+  // R2-24c: each action by its own Intake Forms permission, as the API checks it.
+  const may = useIntakeGrants();
   const [preview, setPreview] = useState<IntakeFormListItem | null>(null);
   const [archiving, setArchiving] = useState<IntakeFormListItem | null>(null);
   const [linking, setLinking] = useState<IntakeFormListItem | null>(null);
@@ -250,12 +252,14 @@ export function TemplatesScreen() {
 
   const actions: TemplateActions = {
     onPreview: setPreview,
-    onEdit: (template) => router.push(`/intake-forms/builder/${template.id}`),
+    onEdit: may.edit
+      ? (template) => router.push(`/intake-forms/builder/${template.id}`)
+      : undefined,
     onUse: (template) =>
       router.push(`/intake-forms/send?formId=${encodeURIComponent(template.id)}`),
-    onDuplicate: duplicateTemplate,
-    onArchive: setArchiving,
-    onRestore: restoreTemplate,
+    onDuplicate: may.create ? duplicateTemplate : undefined,
+    onArchive: may.remove ? setArchiving : undefined,
+    onRestore: may.remove ? restoreTemplate : undefined,
     onLink: setLinking,
     busy: duplicate.isPending || archive.isPending || restore.isPending,
   };
@@ -311,14 +315,18 @@ export function TemplatesScreen() {
                 History
               </Link>
             ) : null}
-            <Button variant="outline" onClick={() => setImporting(true)}>
-              <UploadSimple aria-hidden weight="fill" className="size-5" />
-              Import Template
-            </Button>
-            <Button disabled={create.isPending} onClick={createTemplate}>
-              <Plus aria-hidden weight="bold" className="size-5" />
-              Create Template
-            </Button>
+            {may.create ? (
+              <>
+                <Button variant="outline" onClick={() => setImporting(true)}>
+                  <UploadSimple aria-hidden weight="fill" className="size-5" />
+                  Import Template
+                </Button>
+                <Button disabled={create.isPending} onClick={createTemplate}>
+                  <Plus aria-hidden weight="bold" className="size-5" />
+                  Create Template
+                </Button>
+              </>
+            ) : null}
           </>
         }
       />
@@ -446,7 +454,9 @@ export function TemplatesScreen() {
                 <Quiet>
                   {narrowed
                     ? 'No templates match this search or category.'
-                    : 'No templates yet. Create Template starts a new one.'}
+                    : may.create
+                      ? 'No templates yet. Create Template starts a new one.'
+                      : 'No templates yet.'}
                 </Quiet>
               </Card>
             ) : (
@@ -494,18 +504,22 @@ export function TemplatesScreen() {
           Quick Actions
         </h2>
         <div className="mt-1 grid grid-cols-1 divide-y divide-folder-border sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-4 xl:divide-x">
-          <QuickAction
-            icon={PlusCircle}
-            label="Create Template"
-            disabled={create.isPending}
-            onClick={createTemplate}
-          />
+          {may.create ? (
+            <QuickAction
+              icon={PlusCircle}
+              label="Create Template"
+              disabled={create.isPending}
+              onClick={createTemplate}
+            />
+          ) : null}
           <QuickAction icon={Eye} label="Preview Template" onClick={() => setChoosing('preview')} />
-          <QuickAction
-            icon={Copy}
-            label="Duplicate Template"
-            onClick={() => setChoosing('duplicate')}
-          />
+          {may.create ? (
+            <QuickAction
+              icon={Copy}
+              label="Duplicate Template"
+              onClick={() => setChoosing('duplicate')}
+            />
+          ) : null}
           <QuickAction icon={GearSix} label="Template Settings" href="/intake-forms/settings" />
         </div>
       </section>
@@ -514,7 +528,7 @@ export function TemplatesScreen() {
         <TemplatePreview
           template={preview}
           onClose={() => setPreview(null)}
-          onEdit={() => actions.onEdit(preview)}
+          onEdit={actions.onEdit ? () => actions.onEdit?.(preview) : undefined}
           onUse={() => actions.onUse(preview)}
         />
       ) : null}

@@ -73,6 +73,7 @@ type DetailShape = Prisma.ServiceGetPayload<{ include: typeof detailInclude }>;
 
 const row = (s: RowShape) => ({
   id: s.id,
+  entityId: s.entityId,
   name: s.name,
   shortDescription: s.description,
   icon: s.iconKey,
@@ -253,6 +254,7 @@ export class CatalogServicesService {
   async create(businessId: string, userId: string, body: CreateBody): Promise<CatalogService> {
     const id = await this.write(businessId, async (tx) => {
       await this.checkName(tx, businessId, body.name, undefined, body.allowDuplicateName);
+      if (body.entityId) await this.checkEntity(tx, businessId, body.entityId);
       // A draft may have no category yet (S2); activating needs one.
       if (body.categoryId) await this.checkCategory(tx, businessId, body.categoryId);
       if (body.activate) this.checkComplete(completeness(body));
@@ -301,6 +303,9 @@ export class CatalogServicesService {
       if (changes.name !== undefined && changes.name !== cur.name) {
         await this.checkName(tx, businessId, changes.name, id, allowDuplicateName);
       }
+      if (changes.entityId && changes.entityId !== cur.entityId) {
+        await this.checkEntity(tx, businessId, changes.entityId);
+      }
       if (changes.categoryId && changes.categoryId !== cur.categoryId) {
         await this.checkCategory(tx, businessId, changes.categoryId);
       }
@@ -320,6 +325,7 @@ export class CatalogServicesService {
       if (cur.status === 'ACTIVE' && !cur.archivedAt) this.checkComplete(complete(merged));
       const before = {
         name: cur.name,
+        entityId: cur.entityId,
         pricingType: cur.pricingType,
         basePriceCents: cur.basePriceCents,
         billingFrequency: cur.billingFrequency,
@@ -332,6 +338,7 @@ export class CatalogServicesService {
       await this.saveChildren(tx, businessId, id, changes);
       return diff(before, {
         name: merged.name,
+        entityId: data.entityId !== undefined ? data.entityId : cur.entityId,
         pricingType: merged.pricingType,
         basePriceCents: merged.basePriceCents,
         billingFrequency: merged.billingFrequency,
@@ -645,6 +652,14 @@ export class CatalogServicesService {
     if (c.archivedAt) throw errors.categoryInactive();
   }
 
+  private async checkEntity(tx: TxClient, businessId: string, entityId: string): Promise<void> {
+    const entity = await tx.businessEntity.findFirst({
+      where: { businessId, id: entityId, archivedAt: null },
+      select: { id: true },
+    });
+    if (!entity) throw errors.invalid('entityId', 'Choose an active entity from this firm');
+  }
+
   private checkComplete(missing: string | null): void {
     if (missing) throw errors.activationIncomplete(missing);
   }
@@ -776,6 +791,7 @@ function columns(b: Partial<CreateBody>) {
   const custom = b.pricingType === 'CUSTOM_QUOTE';
   return {
     name: b.name,
+    entityId: b.entityId,
     categoryId: b.categoryId,
     description: b.shortDescription,
     iconKey: b.icon,

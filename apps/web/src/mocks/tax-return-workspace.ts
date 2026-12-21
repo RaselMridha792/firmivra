@@ -45,6 +45,7 @@ import {
   type TaxReturnWorkspaceClient,
   type TaxValidationIssue,
   TAX_RETURN_IN_PROGRESS_STATUSES,
+  canSeeFullTaxId,
 } from '@firmivra/types';
 import { mockFirmDocument } from './documents';
 import { esignStore } from './esign';
@@ -845,6 +846,8 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       canMoveTo: canMoveTo(r.workflowStatus),
       // TX-F18: the reviewer, or an Owner or Admin as the override.
       canFinalize: role !== 'STAFF' || r.reviewer?.userId === me.userId,
+      // Tax Returns F31/F32, as the API: Owner and Admin may see the business EIN in full.
+      taxIdFullViewAllowed: canSeeFullTaxId(role),
       blockers: blockersOf(r, rows),
       // As the API: copied from the client at creation, correctable until the first filing.
       businessIdentity:
@@ -1212,6 +1215,21 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
     get: async (id) => {
       await mockDelay();
       return toDetail(find(id));
+    },
+    // Tax Returns F31/F32: one view of the return's own EIN. Synthetic: zeros, then the last 4.
+    revealBusinessEin: async (id) => {
+      await mockDelay();
+      const r = find(id);
+      if (!canSeeFullTaxId(role)) {
+        throw fail(
+          403,
+          'TAX_ID_FULL_VIEW_DENIED',
+          'Only the Owner, an Admin or a Tax Preparer can see the full number.',
+        );
+      }
+      const last4 = toDetail(r).businessIdentity?.einLast4;
+      if (!last4) throw fail(404, 'NOT_FOUND', 'No business EIN is on file for this return.');
+      return { field: 'ein', value: `98765${last4}` };
     },
     correctBusinessIdentity: async (id, body) => {
       await mockDelay();

@@ -115,6 +115,15 @@ describe('business days (Automations Review 3 R20)', () => {
       ),
     ).toBe(false);
   });
+
+  it('reads wall-clock minutes correctly when daylight saving changes during the firm day', () => {
+    const sundayHours = new Map(STANDARD_HOURS).set(0, { open: 60, close: 300 });
+    const sunday = cal({ hours: sundayHours });
+    // 3:30 AM after spring-forward is 210 wall minutes after midnight (but only 150 real minutes).
+    expect(later('2026-03-08T07:30:00Z', 0, sunday)).toBe('2026-03-08T07:30:00.000Z');
+    // 2:30 AM after fall-back is 150 wall minutes after midnight (but 210 real minutes).
+    expect(later('2026-11-01T07:30:00Z', 0, sunday)).toBe('2026-11-01T07:30:00.000Z');
+  });
 });
 
 describe('a delay in words (Automations Review 3 R21)', () => {

@@ -97,12 +97,11 @@ test('R25: the logs download as CSV and as PDF, for the runs as filtered', async
   await expect(page.getByText(/automation-logs\.pdf: \d+ runs? exported\./)).toBeVisible();
 });
 
-test('R33: view-only Manager permissions keep logs readable and hide both exports', async ({
+test('R33: a view-only Automations grant keeps logs readable and hides both exports', async ({
   page,
 }) => {
-  // Keep the shared Owner fixtures, but resolve this screen's grant grid as a Manager.
   await page.addInitScript(() =>
-    window.sessionStorage.setItem('fv-mock-permission-role', 'MANAGER'),
+    window.sessionStorage.setItem('fv-mock-grants', JSON.stringify({ AUTOMATIONS: ['VIEW'] })),
   );
   await page.goto(`${base}/logs`);
   await expect(page.getByTestId('logs-page')).toBeVisible();
@@ -202,8 +201,54 @@ test('R29: the trigger picker searches every module, grouped, with an example an
     'Connect it in Integrations',
   );
   await expect(results).toHaveCount(0);
+  await find.fill('connection established');
+  await results.getByRole('button', { name: /Connection established/ }).click();
+  await expect(page.getByLabel('Trigger Event *')).toHaveValue('integration.connected');
+  await expect(page.getByTestId('trigger-needs-connection')).toHaveCount(0);
   await find.fill('no such trigger here');
   await expect(results).toContainText('No trigger matches');
+});
+
+test('R29: only a connected accounting provider satisfies integration trigger requirements', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('firmivra-mock:automation-connected-providers'))
+      sessionStorage.setItem('firmivra-mock:automation-connected-providers', 'mail-only');
+  });
+  await page.goto(`${base}/new`);
+  const find = page.getByLabel('Find a trigger');
+  const syncFailed = page.getByTestId('trigger-results').getByRole('button', {
+    name: /Integration Sync Failed/,
+  });
+  await find.fill('sync');
+  await syncFailed.click();
+  await expect(page.getByTestId('trigger-needs-connection')).toContainText(
+    'Connect it in Integrations',
+  );
+
+  await page.evaluate(() =>
+    sessionStorage.setItem('firmivra-mock:automation-connected-providers', 'accounting'),
+  );
+  await page.reload();
+  await page.getByLabel('Find a trigger').fill('sync');
+  await page
+    .getByTestId('trigger-results')
+    .getByRole('button', { name: /Integration Sync Failed/ })
+    .click();
+  await expect(page.getByTestId('trigger-needs-connection')).toHaveCount(0);
+});
+
+test('R28: the explanation dialog finds clients beyond its initial list', async ({ page }) => {
+  await page.goto(base);
+  await expect(page.getByTestId('rule-link').first()).toBeVisible();
+  await page.getByTestId('explain-rule').first().click();
+  const dialog = page.getByTestId('explain-dialog');
+  const client = dialog.getByRole('combobox', { name: 'Client' });
+  await client.fill('Northwind');
+  await expect(dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' })).toBeVisible();
+  await dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' }).click();
+  await expect(dialog.getByTestId('explain-answer')).toBeVisible();
 });
 
 test('R30: a run shows its status and counts first; the logs keep their filters for Back', async ({
@@ -236,6 +281,8 @@ test('R31: a template preview says what copies and what must be chosen, before U
   page,
 }) => {
   await page.goto(`${base}/templates`);
+  await page.getByRole('searchbox', { name: 'Search automation templates' }).fill('Estimated Tax');
+  await expect(page.getByTestId('template-table')).toContainText('Estimated Tax Payment Workflow');
   await page.getByRole('button', { name: 'Use template Estimated Tax Payment Workflow' }).click();
   const preview = page.getByTestId('template-preview');
   await expect(preview.getByTestId('template-copies')).toContainText('Trigger and timing');
@@ -253,6 +300,10 @@ test('R31: a template preview says what copies and what must be chosen, before U
   await page.getByLabel('Template file').fill(JSON.stringify(file));
   await page.getByRole('button', { name: 'Import', exact: true }).click();
   await expect(page.getByText('Copy without a template imported.')).toBeVisible();
+  await page
+    .getByRole('searchbox', { name: 'Search automation templates' })
+    .fill('Copy without a template');
+  await expect(page.getByTestId('template-table')).toContainText('Copy without a template');
   await page.getByRole('button', { name: 'Use template Copy without a template' }).click();
   await expect(page.getByTestId('template-flagged')).toContainText(
     '1 choice is needed before this rule can be activated',
@@ -276,8 +327,14 @@ test('R03: "On a date you choose" asks for its day, and the rule keeps it', asyn
   await expect(
     page.getByText('once for each client that matches the conditions').first(),
   ).toBeVisible();
+  await page.getByLabel('Rule Name *').fill('Chosen date follow-up');
+  await page.getByRole('button', { name: 'Add Action' }).click();
   await day.fill('2026-12-31');
   await expect(day).toHaveValue('2026-12-31');
+  await page.getByTestId('test-only').click();
+  await expect(page.getByTestId('activate-review')).toContainText(
+    'On a date you choose: 2026-12-31',
+  );
 });
 
 test('R20: a trigger offset can use the firm calendar business days', async ({ page }) => {
@@ -299,9 +356,14 @@ test('R03: a custom event is confirmed for a client by its name, with no other r
   const dialog = page.getByTestId('confirm-event');
   await dialog.getByLabel('Outcome *').selectOption({ label: 'Custom event confirmed' });
   // The client is the record: no Record list, and the reference is the event's name.
-  await expect(dialog.getByLabel('Client *')).toBeVisible();
+  await expect(dialog.getByLabel('Client')).toBeVisible();
   await expect(dialog.getByLabel('Record *')).toHaveCount(0);
   await expect(dialog.getByLabel('Event name *')).toBeVisible();
   await expect(dialog).toContainText('The name rules look for');
   await expect(dialog).toContainText('each one is confirmed once');
+  const client = dialog.getByRole('combobox', { name: 'Client' });
+  await client.fill('Northwind');
+  await expect(dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' })).toBeVisible();
+  await dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' }).click();
+  await expect(client).toHaveValue('Northwind Bakery LLC (fake)');
 });

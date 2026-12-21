@@ -655,4 +655,7 @@ test('Review 3 (R01, R02, R04, R06, R09): Appointments Review 3 fixes in schedul
   await page.getByRole('button', { name: 'Send Reminder' }).click();
   const reminders = page.getByTestId('detail-reminders');
   await expect(reminders).toContainText('Sent:');
+  // R06: the delivery history names each notice in plain words, never a raw code.
+  await expect(reminders).toContainText(/Reminder · /);
+  await expect(reminders).not.toContainText(/No_show|[A-Z]{2,}_[A-Z]/);
 });

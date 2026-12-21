@@ -16,6 +16,7 @@ import type { Response } from 'express';
 import {
   ConfirmLogoUploadRequest,
   CreateLogoUploadRequest,
+  BusinessEntityId,
   type FirmSettings,
   LogoVariant,
   type UploadTicket,
@@ -45,6 +46,7 @@ import { SettingsService } from './settings.service.js';
 
 /** `?variant=` of the logo routes: dark when left out. */
 const variantPipe = new ZodValidationPipe(LogoVariant.default('dark'));
+const entityIdPipe = new ZodValidationPipe(BusinessEntityId);
 
 /** The firm's logo: Owner and Admin, also while the firm is Pending Setup. */
 @Controller('business/logo')
@@ -106,6 +108,35 @@ export class PortalLogoController {
   ): Promise<StreamableFile> {
     const firm = await this.portal.activeFirm(firmSlug);
     const { bytes, contentType, version } = await this.logo.stored(firm.id, variant);
+    res.setHeader('ETag', `"${version}"`);
+    return new StreamableFile(bytes, { type: contentType, length: bytes.byteLength });
+  }
+}
+
+/** A legal entity's invoice logo, addressed through its owning firm's public slug. */
+@Controller('portal/:firmSlug/entities/:entityId/logo')
+export class PortalBusinessEntityLogoController {
+  constructor(
+    private readonly portal: PortalInfoService,
+    private readonly logo: LogoService,
+  ) {}
+
+  @Get()
+  @Public()
+  @Header('Cross-Origin-Resource-Policy', 'cross-origin')
+  @Header('Cache-Control', 'public, max-age=3600')
+  async get(
+    @Param('firmSlug') firmSlug: string,
+    @Param('entityId', entityIdPipe) entityId: string,
+    @Query('variant', variantPipe) variant: LogoVariant,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const firm = await this.portal.activeFirm(firmSlug);
+    const { bytes, contentType, version } = await this.logo.storedEntity(
+      firm.id,
+      entityId,
+      variant,
+    );
     res.setHeader('ETag', `"${version}"`);
     return new StreamableFile(bytes, { type: contentType, length: bytes.byteLength });
   }

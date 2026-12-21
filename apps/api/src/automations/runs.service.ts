@@ -179,6 +179,13 @@ export class RunsService {
     );
   }
 
+  private assignedClientScope(ctx: AutoCtx): Prisma.AutomationRunWhereInput {
+    // The run history is view-only for Manager and Tax Preparer, who may read the whole firm.
+    // Keep the legacy assigned-client boundary only for an actual Staff membership.
+    if (ctx.tenant.kind !== 'staff' || ctx.tenant.role !== 'STAFF') return {};
+    return { OR: [{ clientId: null }, { client: { assignedUserId: ctx.actor.userId } }] };
+  }
+
   private where(
     ctx: AutoCtx,
     q: Omit<Out<typeof RunsQuery>, 'page' | 'pageSize'>,
@@ -192,10 +199,7 @@ export class RunsService {
       ...(q.ruleId ? { ruleId: q.ruleId } : {}),
       ...(q.module ? { sourceModule: q.module } : {}),
       ...(q.clientId ? { clientId: q.clientId } : {}),
-      // The legacy Staff role sees the runs of its own clients and those with none.
-      ...(ctx.actor.role === 'STAFF'
-        ? { OR: [{ clientId: null }, { client: { assignedUserId: ctx.actor.userId } }] }
-        : {}),
+      ...this.assignedClientScope(ctx),
       ...(q.from || q.to
         ? {
             createdAt: {
@@ -275,9 +279,7 @@ export class RunsService {
       where: {
         businessId: ctx.businessId,
         id,
-        ...(ctx.actor.role === 'STAFF'
-          ? { OR: [{ clientId: null }, { client: { assignedUserId: ctx.actor.userId } }] }
-          : {}),
+        ...this.assignedClientScope(ctx),
       },
       include: {
         ...runInclude,

@@ -90,6 +90,7 @@ export async function syncDraftRecurrence(
     maxOccurrences: endOn === null ? (input.maxOccurrences ?? null) : null,
     paymentTerms: row.paymentTerms,
     discountCents: row.discountCents,
+    discountReason: row.discountReason,
     notesToClient: row.notesToClient,
     // IP-F03: the same tax rate, staff and template as the invoice it starts from.
     taxRateId: row.taxRateId,
@@ -144,6 +145,9 @@ export async function syncDraftRecurrence(
       intervalUnit: rule.intervalUnit,
       endOn,
       maxOccurrences: data.maxOccurrences,
+      discountReasonChanged: current
+        ? current.discountReason !== data.discountReason
+        : data.discountReason !== null,
     },
   );
 }

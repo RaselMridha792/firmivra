@@ -163,14 +163,14 @@ export function createLeadsMock(options: { role?: MockFirmRole } = {}): LeadsCli
     },
     async get(leadId) {
       await pause();
-      return find(leadId);
+      return structuredClone(find(leadId));
     },
     async startReview(leadId) {
       await pause();
       const lead = find(leadId);
       if (lead.status !== 'SUBMITTED') throw fail(409, 'INVALID_STATUS', 'Not a new lead');
       Object.assign(lead, { status: 'IN_REVIEW' }, reviewer());
-      return lead;
+      return structuredClone(lead);
     },
     async convert(leadId, body = {}) {
       const b = parseInput(ConvertLeadRequest, body);
@@ -196,7 +196,12 @@ export function createLeadsMock(options: { role?: MockFirmRole } = {}): LeadsCli
         client: { id: clientId, displayName: `${lead.firstName} ${lead.lastName}` },
         engagementId,
       });
-      return { lead, clientId, engagementId, inviteSent: b.sendPortalInvite && !b.clientId };
+      return {
+        lead: structuredClone(lead),
+        clientId,
+        engagementId,
+        inviteSent: b.sendPortalInvite && !b.clientId,
+      };
     },
     async decline(leadId, body) {
       const b = parseInput(DeclineLeadRequest, body);
@@ -204,7 +209,7 @@ export function createLeadsMock(options: { role?: MockFirmRole } = {}): LeadsCli
       const lead = find(leadId);
       if (!open(lead)) throw fail(409, 'INVALID_STATUS', 'This lead was already handled');
       Object.assign(lead, reviewer(), { status: 'DECLINED', declineReason: b.reason });
-      return lead;
+      return structuredClone(lead);
     },
     async downloadUpload(leadId, uploadId) {
       await pause();

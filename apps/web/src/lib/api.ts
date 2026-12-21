@@ -91,6 +91,7 @@ import {
   createSchedulingClient,
   createAppointmentResourcesClient,
   createServicesPricingClient,
+  createBusinessEntitiesClient,
   createSettingsClient,
   createSettingsOverviewClient,
   createLocationsClient,
@@ -178,6 +179,7 @@ import { createLeadsMock } from '../mocks/leads';
 import { createLeadPipelineMock } from '../mocks/leads-pipeline';
 import { createIntakeFormsMock, createIntakesMock } from '../mocks/intake-forms';
 import { createServicesPricingMock } from '../mocks/services-pricing';
+import { createBusinessEntitiesMock } from '../mocks/business-entities';
 import { createDashboardMock } from '../mocks/dashboard';
 import { createEngagementsMock, myServicesMock } from '../mocks/engagements';
 import { createMeMock } from '../mocks/me';
@@ -443,6 +445,11 @@ export const api = {
           createServicesPricingMock({ role: MOCK_ROLE, empty: mockedEmpty('servicesPricing') }),
         )
       : createServicesPricingClient(request),
+  /** Legal entities for catalog services and invoice identity; payment accounts stay firm-wide. */
+  businessEntities:
+    dev && mocked('businessEntities')
+      ? createBusinessEntitiesMock()
+      : createBusinessEntitiesClient(request),
   /** The firm dashboard's numbers (R30). */
   dashboard:
     dev && mocked('dashboard')

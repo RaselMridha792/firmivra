@@ -19,6 +19,9 @@ import {
   createRequest,
   MAX_MEETING_METHODS,
   meetingMethodProblems,
+  MySlotList,
+  SAME_DAY_RESCHEDULE_MESSAGE,
+  SetAppointmentNoticeSettingsRequest,
   SetWorkingHoursRequest,
   SlotsQuery,
   TypeMeetingMethods,
@@ -225,6 +228,20 @@ describe('appointment schemas (R12 contract follow-ups)', () => {
     expect(AppointmentErrorCode.options).toEqual(
       expect.arrayContaining(['CLIENT_ARCHIVED', 'CUTOFF_NOT_SUPPORTED', 'BLOCK_LIMIT']),
     );
+  });
+
+  it('R13: Block same-day rescheduling is a firm setting; the free starts name the blocked day', () => {
+    expect(AppointmentErrorCode.options).toContain('SAME_DAY_RESCHEDULE_BLOCKED');
+    expect(SAME_DAY_RESCHEDULE_MESSAGE).toBe(
+      "Your firm doesn't allow moving an appointment to another time on the same day. Choose another day.",
+    );
+    const setting = (body: unknown) => SetAppointmentNoticeSettingsRequest.safeParse(body).success;
+    expect(setting({ blockSameDayReschedule: true })).toBe(true);
+    expect(setting({ blockSameDayReschedule: 'on' })).toBe(false);
+    const list = { timezone: 'America/New_York', slots: [] };
+    expect(MySlotList.parse(list)).toEqual(list);
+    expect(MySlotList.parse({ ...list, blockedDay: '2026-07-14' }).blockedDay).toBe('2026-07-14');
+    expect(MySlotList.safeParse({ ...list, blockedDay: '07/14/2026' }).success).toBe(false);
   });
 
   it('takes a block of at most 366 days', () => {

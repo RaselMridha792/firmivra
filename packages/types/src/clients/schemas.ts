@@ -509,6 +509,11 @@ export const ClientRecord = ClientListItem.extend({
     }),
   ),
   updatedAt: DateTime,
+  /**
+   * Tax Returns F31/F32: the signed-in member may see the full SSN or EIN, one view at a time
+   * (POST .../tax-ids/reveal; TAX_ID_FULL_VIEW_ROLES). Absent (an older API) reads as false.
+   */
+  taxIdFullViewAllowed: z.boolean().optional(),
 });
 export type ClientRecord = z.infer<typeof ClientRecord>;
 

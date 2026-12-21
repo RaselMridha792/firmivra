@@ -197,6 +197,8 @@ export const AutomationCatalog = z.object({
   actions: z.array(AutomationActionTypeInfo),
   /** Approved merge fields a template or message may use. */
   variables: z.array(z.object({ key: z.string(), label: z.string() })),
+  /** Providers with a working firm connection, so integration triggers can be explained accurately. */
+  connectedProviders: z.array(z.string()).default([]),
 });
 export type AutomationCatalog = z.infer<typeof AutomationCatalog>;
 

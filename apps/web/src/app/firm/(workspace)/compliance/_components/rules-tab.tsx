@@ -82,7 +82,6 @@ const summaryOf = (r: ComplianceApplicabilityRule) =>
     .filter(Boolean)
     .join(' · ');
 
-/** The "Applicability Rules" tab: who gets or is suggested each deadline, and the open suggestions. */
 /**
  * Audit Log Review 3, AL-R02: `?rule=<id>` (the audit log's link to an applicability rule) shows
  * that rule first. The API answers only for the firm's own rule; a rule that is gone says so.
@@ -122,6 +121,7 @@ function LinkedRule({ id }: { id: string }) {
   );
 }
 
+/** The "Applicability Rules" tab: who gets or is suggested each deadline, and the open suggestions. */
 export function RulesTab() {
   const linked = useSearchParams().get('rule');
   const [page, setPage] = useState(1);

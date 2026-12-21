@@ -34,6 +34,7 @@ import {
   parseInput,
   RescheduleAppointmentRequest,
   RescheduleMyAppointmentRequest,
+  SAME_DAY_RESCHEDULE_MESSAGE,
   SetMeetingLinkRequest,
   SetWorkingHoursRequest,
   type Slot,
@@ -972,6 +973,15 @@ export function createAppointmentsMock(options: { role?: MockFirmRole } = {}): A
  */
 export function createMyAppointmentsMock(): MyAppointmentsClient {
   const clientBy = { kind: 'CLIENT' as const, name: client.displayName };
+  /**
+   * Appointments Review 4 R13, as the API: the firm blocks moving an appointment to another time
+   * on the same day (mock switch: sessionStorage `firmivra-mock:same-day-block` = 'on').
+   */
+  const sameDayBlocked = () =>
+    typeof window !== 'undefined' &&
+    sessionStorage.getItem('firmivra-mock:same-day-block') === 'on';
+  /** The firm's calendar date of an instant ('YYYY-MM-DD'). */
+  const dateOf = (iso: string) => new Date(localDay(Date.parse(iso))).toISOString().slice(0, 10);
   const bookable = (typeId: string) => {
     const t = db().types.find((x) => x.id === typeId && x.clientBookable && !x.archivedAt);
     if (!t) throw errors.notFound();
@@ -1070,15 +1080,21 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       const q = parseInput(MySlotsQuery, query);
       const t = bookable(q.typeId);
       const [from, to] = dayRange(q.from, q.to);
+      // R13: no other time on the moving appointment's own day.
+      const blockedDay =
+        q.excludeAppointmentId && sameDayBlocked()
+          ? dateOf(mine(q.excludeAppointmentId).startsAt)
+          : undefined;
       const starts = new Map<string, string>();
       for (const m of members()) {
         for (const slot of freeStarts(db(), m, t.durationMinutes, from, to, q.excludeAppointmentId))
           starts.set(slot.startsAt, slot.endsAt);
       }
       const slots = [...starts]
+        .filter(([startsAt]) => !blockedDay || dateOf(startsAt) !== blockedDay)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([startsAt, endsAt]) => ({ startsAt, endsAt }));
-      return copy({ timezone: TIMEZONE, slots });
+      return copy({ timezone: TIMEZONE, slots, ...(blockedDay ? { blockedDay } : {}) });
     },
     book: async (body) => {
       await mockDelay();
@@ -1121,6 +1137,13 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       changeable(a);
       const minutes = (Date.parse(a.endsAt) - Date.parse(a.startsAt)) / MINUTE;
       const startsAt = new Date(input.startsAt).toISOString();
+      if (
+        sameDayBlocked() &&
+        startsAt !== new Date(a.startsAt).toISOString() &&
+        dateOf(startsAt) === dateOf(a.startsAt)
+      ) {
+        throw fail(409, 'SAME_DAY_RESCHEDULE_BLOCKED', SAME_DAY_RESCHEDULE_MESSAGE);
+      }
       const range = { startsAt, endsAt: plus(startsAt, minutes) };
       // Keep the same staff member when free; otherwise pick again.
       const sameFree = freeStarts(

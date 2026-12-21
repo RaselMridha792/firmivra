@@ -50,7 +50,11 @@ export const isOpen = (row: Pick<FirmDocumentRequest, 'status'>) =>
 export function RequestList({ clientId }: { clientId: string }) {
   // Bookkeeping Review 3 (missing documents): its Missing Documents tag opens these requests
   // already narrowed to the open ones (?requests=open), scrolled into view; Show all widens it.
-  const [openOnly, setOpenOnly] = useState(useSearchParams().get('requests') === 'open');
+  const params = useSearchParams();
+  const [openOnly, setOpenOnly] = useState(params.get('requests') === 'open');
+  // Review 3 follow-up (Dec 17): a service's "N requested" link (?serviceId=) opens only that
+  // service's open requests, the ones it counted. Show all widens both.
+  const [serviceOnly, setServiceOnly] = useState(params.get('serviceId'));
   useEffect(() => {
     if (window.location.hash === '#document-requests')
       document.getElementById('document-requests')?.scrollIntoView({ block: 'start' });
@@ -62,7 +66,7 @@ export function RequestList({ clientId }: { clientId: string }) {
   const [viewing, setViewing] = useState<FirmDocumentRequest>();
   // Payroll Review 3 F02: a file's "For request" link (?request={id}) opens that exact request:
   // its section scrolls into view and its details open, once the list has loaded.
-  const asked = useSearchParams().get('request');
+  const asked = params.get('request');
   const [askedClosed, setAskedClosed] = useState(false);
   const askedRow = asked && !askedClosed ? requests.data?.find((r) => r.id === asked) : undefined;
   const shown = viewing ?? askedRow;
@@ -153,6 +157,12 @@ export function RequestList({ clientId }: { clientId: string }) {
     },
     { id: 'actions', label: 'Actions', cell: actions },
   ];
+  const narrowOf = (all: FirmDocumentRequest[]) =>
+    all.filter((r) => isOpen(r) && (!serviceOnly || r.service.id === serviceOnly));
+  const narrowed = requests.data ? narrowOf(requests.data) : [];
+  const serviceTitle = serviceOnly
+    ? requests.data?.find((r) => r.service.id === serviceOnly)?.service.title
+    : undefined;
   return (
     <section id="document-requests" className="min-w-0 space-y-4" data-testid="document-requests">
       {/* A section of the tab, under its title; Request a document is the tab's primary (P4-7). */}
@@ -165,7 +175,10 @@ export function RequestList({ clientId }: { clientId: string }) {
             type="button"
             data-testid="missing-documents-count"
             aria-pressed={openOnly}
-            onClick={() => setOpenOnly(true)}
+            onClick={() => {
+              setOpenOnly(true);
+              setServiceOnly(null);
+            }}
             className="inline-flex min-h-9 items-center gap-2 rounded-control border border-divider bg-surface px-3 text-sm font-medium text-heading hover:bg-canvas"
           >
             Missing Documents
@@ -183,18 +196,24 @@ export function RequestList({ clientId }: { clientId: string }) {
       {openOnly && requests.data ? (
         <p className="flex flex-wrap items-center gap-2 text-sm" data-testid="requests-open-only">
           <span className="text-muted">
-            {requests.data.filter(isOpen).length
-              ? `Showing ${requests.data.filter(isOpen).length} open ${requests.data.filter(isOpen).length === 1 ? 'request' : 'requests'} (requested or sent back), the ones Bookkeeping counts as missing.`
+            {narrowed.length
+              ? `Showing ${narrowed.length} open ${narrowed.length === 1 ? 'request' : 'requests'} (requested or sent back)${serviceTitle ? ` for ${serviceTitle}` : ''}, the ones Bookkeeping counts as missing.`
               : 'No open requests: nothing is waiting on the client right now.'}
           </span>
-          <Button variant="ghost" onClick={() => setOpenOnly(false)}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setOpenOnly(false);
+              setServiceOnly(null);
+            }}
+          >
             Show all requests
           </Button>
         </p>
       ) : null}
       <PageState query={requests} empty="No document requests yet.">
         {(all) => {
-          const rows = openOnly ? all.filter(isOpen) : all;
+          const rows = openOnly ? narrowOf(all) : all;
           return (
             <>
               <div className="space-y-4 md:hidden" data-testid="requests-mobile-cards">

@@ -1,4 +1,10 @@
-import { ApiRequestError, MembershipRole } from '@firmivra/types';
+import {
+  ApiRequestError,
+  type MembershipRole,
+  PermissionCapability,
+  type PermissionModule,
+  roleCan,
+} from '@firmivra/types';
 
 /**
  * Mock mode: build a screen before its API is on main. In apps/web/.env.local set
@@ -82,22 +88,6 @@ const role = (tabRole() ?? process.env.NEXT_PUBLIC_API_MOCK_ROLE) as MockRole | 
 export const MOCK_ROLE: MockRole = role && ROLES.includes(role) ? role : 'OWNER';
 
 /**
- * A mock permission grid can use another firm role without changing role-specific data mocks.
- * This lets UI tests exercise view-only grants while keeping their API fixtures in place.
- */
-export function mockPermissionRole(): MembershipRole | undefined {
-  if (typeof window === 'undefined') return undefined;
-  try {
-    const value = window.sessionStorage.getItem('fv-mock-permission-role');
-    if (!value) return undefined;
-    const parsed = MembershipRole.safeParse(value);
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * sessionStorage key a mock spec sets to take module views away from the signed-in member
  * ("INVOICES_PAYMENTS,TASKS"), as a custom role or a member's own change does (Dashboard Review
  * Two V5): the dashboard mock then leaves out those numbers, as the API does.
@@ -130,6 +120,41 @@ export function mockNoEdit(): ReadonlySet<string> {
   } catch {
     return new Set();
   }
+}
+
+/**
+ * sessionStorage key a mock spec sets to give the signed-in member exactly these capabilities in
+ * these modules ('{"INTAKE_FORMS":["VIEW","CREATE"]}'), as their own change in Staff Management
+ * does (Intake Forms Review 3, R2-24c).
+ */
+export const MOCK_GRANTS_KEY = 'fv-mock-grants';
+
+function ownGrants(): Record<string, unknown> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.sessionStorage.getItem(MOCK_GRANTS_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * What a mock member may do in a module, as the API resolves it: their own change
+ * (MOCK_GRANTS_KEY), else their role's grid less the views and edits taken away.
+ */
+export function mockGrantsOf(
+  module: PermissionModule,
+  role: MembershipRole = MOCK_ROLE,
+): PermissionCapability[] {
+  const own = ownGrants()[module];
+  if (Array.isArray(own)) return PermissionCapability.options.filter((c) => own.includes(c));
+  if (mockNoView().has(module)) return [];
+  const noEdit = mockNoEdit().has(module);
+  return PermissionCapability.options.filter(
+    (c) => roleCan(role, module, c) && !(c === 'EDIT' && noEdit),
+  );
 }
 
 /** Waits like a real request, so loading states show in mock mode too. */

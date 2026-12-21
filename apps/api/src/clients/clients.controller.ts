@@ -3,6 +3,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Header,
   HttpCode,
   Module,
   Param,
@@ -15,6 +16,7 @@ import type { z } from 'zod';
 import {
   BulkClientsRequest,
   type BulkClientsResponse,
+  canSeeFullTaxId,
   type ClientExportLink,
   ClientId,
   type ClientOverviewSummary,
@@ -25,6 +27,8 @@ import {
   ExportClientsRequest,
   ListClientsQuery,
   type ListClientsResponse,
+  type RevealedTaxId,
+  RevealTaxIdRequest,
   UpdateClientProfileRequest,
   UpdateClientRequest,
 } from '@firmivra/types';
@@ -60,7 +64,12 @@ const idPipe = new ZodValidationPipe(ClientId);
 /** The signed-in member as the clients service needs them. Firm roles only (see @Roles). */
 function actorOf(auth: AuthContext, tenant: TenantContext): ClientsActor {
   if (tenant.kind !== 'staff') throw new Error('clients routes are for firm members');
-  return { userId: auth.userId, role: legacyFirmRole(tenant.role) };
+  return {
+    userId: auth.userId,
+    role: legacyFirmRole(tenant.role),
+    // Tax Returns F31/F32: by the member's own role, never their data scope.
+    taxIdFullView: canSeeFullTaxId(tenant.role),
+  };
 }
 
 /**
@@ -191,6 +200,25 @@ export class ClientsController {
     body: z.output<typeof UpdateClientProfileRequest>,
   ): Promise<ClientProfile> {
     return this.clients.updateProfile(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  /**
+   * Tax Returns F31/F32: one view of the full SSN or EIN (Owner, Admin, Tax Preparer; others 403
+   * TAX_ID_FULL_VIEW_DENIED). A read, so the grid's VIEW lets each role reach its own answer;
+   * each view is audited. Never cached.
+   */
+  @Post(':id/tax-ids/reveal')
+  @HttpCode(200)
+  @Roles(...FIRM_STAFF)
+  @Access('CLIENTS', 'VIEW')
+  @Header('Cache-Control', 'no-store')
+  revealTaxId(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(RevealTaxIdRequest)) body: z.output<typeof RevealTaxIdRequest>,
+  ): Promise<RevealedTaxId> {
+    return this.clients.revealTaxId(tenant.businessId, actorOf(auth, tenant), id, body.field);
   }
 
   @Post(':id/archive')
