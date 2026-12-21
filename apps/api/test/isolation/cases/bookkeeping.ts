@@ -475,6 +475,8 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { transactionIds: 'bookkeepingReconLine' },
     body: { cleared: true },
   },
+  // Flow-N12: read the attached statement and propose its figures (nothing is saved).
+  [`POST ${BASE}/reconciliations/:id/statement/read`]: { params: recon, body: {} },
   [`POST ${BASE}/reconciliations/:id/ready`]: { params: recon },
   [`POST ${BASE}/reconciliations/:id/approve`]: {
     params: { id: 'bookkeepingReconciliationReady' },
