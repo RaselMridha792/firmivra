@@ -23,12 +23,20 @@ export interface IntegrationAudit {
   metadata?: Record<string, unknown>;
   category?: 'INTEGRATION' | 'SECURITY';
   severity?: 'INFO' | 'LOW' | 'MEDIUM' | 'HIGH';
+  /**
+   * The firm the row is about, and the person (Integrations Review 3: a firm's integration
+   * request, and its requester).
+   */
+  subject?: { businessId?: string; userId?: string };
 }
 
-/** One platform audit row with B4's event fields, inside the caller's admin transaction. */
-export async function auditIn(tx: TxClient, a: IntegrationAudit): Promise<void> {
+/**
+ * One platform audit row with B4's event fields, inside the caller's admin transaction; returns
+ * its id.
+ */
+export async function auditIn(tx: TxClient, a: IntegrationAudit): Promise<string> {
   const store = requestContext.getStore();
-  await tx.auditLog.create({
+  const row = await tx.auditLog.create({
     data: {
       businessId: null,
       actorUserId: store?.auth?.userId ?? null,
@@ -45,8 +53,12 @@ export async function auditIn(tx: TxClient, a: IntegrationAudit): Promise<void> 
       actorType: 'PLATFORM',
       actorRole: 'Super Admin',
       targetLabel: a.label.slice(0, 200),
+      subjectBusinessId: a.subject?.businessId ?? null,
+      subjectUserId: a.subject?.userId ?? null,
     },
+    select: { id: true },
   });
+  return row.id;
 }
 
 export interface IntegrationLogEntry {

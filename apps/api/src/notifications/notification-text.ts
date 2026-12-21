@@ -354,6 +354,19 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Recurring task not created',
     body: `${text(p, 'title') ?? 'A recurring task'}: a task could not be created after several tries. Open the series to see why.`,
   }),
+  // Integrations Review 3 (R07): the tool the member asked for and its new status, in plain words.
+  'integration-request.decided': (p) => {
+    const tool = text(p, 'title') ?? 'the tool you asked for';
+    return text(p, 'status') === 'DECLINED'
+      ? {
+          title: 'Integration request declined',
+          body: `Firmivra declined your integration request for ${tool}.`,
+        }
+      : {
+          title: 'Integration available',
+          body: `Your integration request for ${tool} is now Available.`,
+        };
+  },
   // Tax Planning Review 2 (Project Deadlines): the deadline's name and when it is due.
   'project-deadline.reminder': (p) => {
     const title = text(p, 'title') ?? 'A project deadline';

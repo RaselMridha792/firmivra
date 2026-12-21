@@ -1,21 +1,14 @@
-import type { IntegrationRequestRow } from '@firmivra/types';
+import { INTEGRATION_REQUEST_STATUS_LABELS, integrationRequestReference } from '@firmivra/types';
 
 // I-UA03 (Integrations Review Two): a firm's integration request has a reference it can quote, a
-// date and a status, here and on the Requests list (I-UA02).
+// date and a status, here and on the Requests list (I-UA02). The labels and the reference are the
+// contract's (packages/types), so the Super Admin's Integration Requests show the same words and
+// find the same request by its reference (Integrations Review 3, B02).
 
-export const REQUEST_STATUS_LABELS: Record<IntegrationRequestRow['status'], string> = {
-  NEW: 'New',
-  REVIEWING: 'In review',
-  PLANNED: 'Planned',
-  IN_DEVELOPMENT: 'In development',
-  AVAILABLE: 'Available',
-  DECLINED: 'Declined',
-};
+export const REQUEST_STATUS_LABELS = INTEGRATION_REQUEST_STATUS_LABELS;
 
 /** The reference a firm quotes for a request: "IR-" and the first eight characters of its id. */
-export function requestReference(id: string): string {
-  return `IR-${id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
-}
+export const requestReference = integrationRequestReference;
 
 const day = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium' });
 
