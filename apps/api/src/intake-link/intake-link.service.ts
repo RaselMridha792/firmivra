@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   GoneException,
   HttpException,
@@ -17,6 +18,7 @@ import {
   IntakeFormKey,
   type IntakeSignatureInput,
   type IntakeUpload,
+  type LegalAcceptanceInput,
   LinkIntake,
   type SavedIntakeStep,
 } from '@firmivra/types';
@@ -79,6 +81,12 @@ const changed = () =>
   });
 /** How often a submit starts again when a save landed while it checked the form. */
 const SUBMIT_ATTEMPTS = 3;
+/** Appointments Review 4 (R10): a client accepted the Terms and Privacy at sign-up. */
+const clientLegalRefused = () =>
+  new BadRequestException({
+    code: 'VALIDATION_FAILED',
+    message: "A client's form takes no Terms and Privacy acceptance",
+  });
 /** R2-19b/21: a client's form is never signed through the link (400 with a signature, 409 when it needs one). */
 const signInToSign = (status: HttpStatus.BAD_REQUEST | HttpStatus.CONFLICT) =>
   new HttpException(
@@ -88,6 +96,8 @@ const signInToSign = (status: HttpStatus.BAD_REQUEST | HttpStatus.CONFLICT) =>
 /** The signer a client link's submit passes: it never signs, so this is never asked to. */
 const NO_LINK_SIGNING: IntakeSigner = {
   sign: () => Promise.reject(signInToSign(HttpStatus.CONFLICT)),
+  // A client accepted the Terms and Privacy at sign-up (only a lead's submit asks this).
+  acceptLegal: () => Promise.reject(clientLegalRefused()),
 };
 const answersOf = (v: unknown) => (v ?? {}) as Record<string, unknown>;
 const iso = (d: Date) => d.toISOString();
@@ -465,6 +475,7 @@ export class IntakeLinkService {
     body: {
       answers?: IntakeAnswersInput;
       signature?: z.output<typeof IntakeSignatureInput>;
+      acceptLegal?: LegalAcceptanceInput | null;
       consent?: true;
     },
     signer: IntakeSigner,
@@ -484,6 +495,7 @@ export class IntakeLinkService {
       throw signatureInvalid();
     }
     if (first.login && body.signature) throw signInToSign(HttpStatus.BAD_REQUEST);
+    if (first.login && body.acceptLegal) throw clientLegalRefused();
     if (
       first.login &&
       (await this.inFirm(firm.id, (tx) => this.signsInPortal(tx, firm.id, first)))
@@ -555,7 +567,11 @@ export class IntakeLinkService {
   private async submitOnce(
     firm: Firm,
     claim: LinkClaim,
-    body: { signature?: z.output<typeof IntakeSignatureInput>; consent?: true },
+    body: {
+      signature?: z.output<typeof IntakeSignatureInput>;
+      acceptLegal?: LegalAcceptanceInput | null;
+      consent?: true;
+    },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
   ): Promise<LinkIntake> {
@@ -594,6 +610,16 @@ export class IntakeLinkService {
         throw signatureMissing();
       }
       if (signature) await requireFirmWideAgreement(tx, businessId);
+      // Appointments Review 4 (R10): unsigned, the lead's Terms and Privacy acceptance is kept on
+      // its own (R14's acceptLegal: 400 without it, 409 TERMS_OUTDATED for older versions), with
+      // the IP and browser, before any file or version changes.
+      if (!signature) {
+        await signer.acceptLegal(tx, {
+          businessId,
+          submissionId: draft.id,
+          accepted: body.acceptLegal,
+        });
+      }
       // Files in slots the answers hide leave the form (a link file never moves): deleted while
       // the intake is still open, their objects after commit.
       const hiddenIds = hidden.map((f) => f.id);

@@ -3,6 +3,7 @@ import {
   INTAKE_SIGNING_ERRORS,
   IntakeSignatureInput,
   IntakeSigningErrorCode,
+  LegalAcceptanceInput,
 } from '../agreements/schemas.js';
 import { CalendarDate } from '../clients/schemas.js';
 import { IntakeStatus, type ScanStatus } from '../db-enums.js';
@@ -121,6 +122,21 @@ export const PortalSubmitIntakeRequest = SubmitIntakeRequest.extend({
   signature: IntakeSignatureInput.optional(),
 });
 export type PortalSubmitIntakeRequest = z.input<typeof PortalSubmitIntakeRequest>;
+
+/**
+ * A secure link's submit (POST /portal/{slug}/intake-link/submit): as PortalSubmitIntakeRequest,
+ * with `acceptLegal` for a lead's unsigned submit (Appointments Review 4, R10: the service's client
+ * agreement is off), only without `signature`: the lead's Terms and Privacy tick, required when
+ * the block's `legal` is set (400 VALIDATION_FAILED if missing, 409 TERMS_OUTDATED for older
+ * versions), refused when it is not, and refused on a client's link (clients accept at sign-up).
+ */
+export const LinkSubmitIntakeRequest = PortalSubmitIntakeRequest.extend({
+  acceptLegal: LegalAcceptanceInput.nullable().optional(),
+}).refine((v) => !(v.signature && v.acceptLegal), {
+  path: ['acceptLegal'],
+  message: 'Send the Terms and Privacy acceptance with the signature',
+});
+export type LinkSubmitIntakeRequest = z.input<typeof LinkSubmitIntakeRequest>;
 
 /**
  * A file in an upload slot. CHECKING: the malware scan is running. READY: stored and clean.

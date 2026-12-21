@@ -306,6 +306,18 @@ export type AgreementOutdatedDetails = IntakeAgreementBlock;
 
 // ---------- Signing (sent with R11's submit) ----------
 /**
+ * Begin Online's and a lead's link's Terms and Privacy tick: the versions of the block's `legal`
+ * the lead accepted. Inside `signature` on a signed submit; on its own (`acceptLegal` next to the
+ * answers) when nothing is signed because staff turned the service's client agreement off
+ * (Appointments Review 4, R10).
+ */
+export const LegalAcceptanceInput = z.strictObject({
+  termsVersion: VersionNumber,
+  privacyVersion: VersionNumber,
+});
+export type LegalAcceptanceInput = z.infer<typeof LegalAcceptanceInput>;
+
+/**
  * `signature` in the Begin Online and portal intake submit bodies. `agreements` is exactly the
  * set shown (each with the version and bodySha256 the block gave); a newer version answers 409
  * AGREEMENT_OUTDATED with the current block in `details`. `acknowledgments` lists only the
@@ -334,10 +346,7 @@ export const IntakeSignatureInput = z
     acknowledgments: z
       .array(z.strictObject({ agreementId: z.uuid(), key: AcknowledgmentKey }))
       .max(80),
-    acceptLegal: z
-      .strictObject({ termsVersion: VersionNumber, privacyVersion: VersionNumber })
-      .nullable()
-      .optional(),
+    acceptLegal: LegalAcceptanceInput.nullable().optional(),
     signer: SignatureCaptureInput,
     /** Title or position, for business services (intake_signatures allows 100 characters). */
     title: text(100, 'one', 'Enter your title').nullable().optional(),

@@ -169,6 +169,24 @@ describe('api.beginOnline(firmSlug)', () => {
     ]);
   });
 
+  it('an unsigned submit carries the Terms and Privacy acceptance; with a signature it is refused (R10)', async () => {
+    const { fn, calls } = fakeFetch(200, { received: true, form: 'ANNUAL_TAX', submittedAt: at });
+    const acceptLegal = { termsVersion: 2, privacyVersion: 1 };
+    await begin(fn).submit('ANNUAL_TAX', { answers: {}, acceptLegal });
+    expect(calls.map((c) => c.body)).toEqual([{ answers: {}, acceptLegal }]);
+    for (const body of [
+      { answers: {}, signature, acceptLegal },
+      { answers: {}, acceptLegal: { termsVersion: 0, privacyVersion: 1 } },
+      { answers: {}, acceptLegal: { termsVersion: 1 } },
+    ]) {
+      await expect(begin(fn).submit('ANNUAL_TAX', body as never)).rejects.toMatchObject({
+        status: 400,
+        code: 'VALIDATION_FAILED',
+      });
+    }
+    expect(calls).toHaveLength(1);
+  });
+
   it('refuses a draft with a full SSN or EIN, at the top level or in a group row', () => {
     const masked = { ...draft, answers: { ...draft.answers, ssn: { last4: '3456' } } };
     expect(BeginDraft.safeParse(masked).success).toBe(true);

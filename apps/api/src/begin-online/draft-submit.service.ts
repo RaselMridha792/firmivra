@@ -6,6 +6,7 @@ import {
   type BeginSubmitted,
   type IntakeAnswersInput,
   type IntakeSignatureInput,
+  type LegalAcceptanceInput,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -70,7 +71,11 @@ export class DraftSubmitService {
     slug: string,
     path: string,
     req: Request,
-    body: { answers?: IntakeAnswersInput; signature?: z.output<typeof IntakeSignatureInput> },
+    body: {
+      answers?: IntakeAnswersInput;
+      signature?: z.output<typeof IntakeSignatureInput>;
+      acceptLegal?: LegalAcceptanceInput | null;
+    },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
   ): Promise<BeginSubmitted> {
@@ -129,6 +134,16 @@ export class DraftSubmitService {
         }
         // Nothing to sign: 409 NO_INTAKE_AGREEMENT before any file or version changes.
         if (signature) await requireFirmWideAgreement(tx, businessId);
+        // Appointments Review 4 (R10): unsigned, the lead's Terms and Privacy acceptance is kept on
+        // its own (R14's acceptLegal: 400 without it, 409 TERMS_OUTDATED for older versions), with
+        // the IP and browser, before any file or version changes.
+        if (!signature) {
+          await signer.acceptLegal(tx, {
+            businessId,
+            submissionId: current.id,
+            accepted: body.acceptLegal,
+          });
+        }
         // The agreements signed are those of the draft's own service, as the review step's block
         // shows them (GET .../draft/agreements): a shared form's service may not be the kind's
         // Begin Online one (INTAKE-ACCESS-02). An archived service takes no submit.

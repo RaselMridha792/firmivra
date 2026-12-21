@@ -13,6 +13,7 @@ import {
   INTAKE_SIGNING_ERRORS,
   IntakeSignatureInput,
   IntakeSigningErrorCode,
+  LegalAcceptanceInput,
 } from '../agreements/schemas.js';
 import {
   INTAKE_NUMBERS_UNAVAILABLE,
@@ -348,11 +349,19 @@ export type BeginReceived = z.infer<typeof BeginReceived>;
  * The body of POST .../{path}/draft/submit: SubmitIntakeRequest (the review step's answers and the
  * signature), except that `signature` is left out when the draft's agreement block
  * (`api.beginOnline(slug).agreements(form)`) says `signatureRequired: false`: Appointments Review 4
- * (R10), staff turned the service's client agreement off, so nothing is signed (no agreement and
- * no Terms and Privacy acceptance). Any other submit without one: 400 VALIDATION_FAILED.
+ * (R10), staff turned the service's client agreement off, so no agreement is signed. Any other
+ * submit without one: 400 VALIDATION_FAILED.
+ * `acceptLegal` (only without `signature`; a signed submit sends it inside the signature): the
+ * lead's Terms and Privacy tick on such a submit, required when the block's `legal` is set
+ * (400 VALIDATION_FAILED if missing, 409 TERMS_OUTDATED for older versions), refused when it is
+ * not. The API keeps it with the IP and browser (intake_legal_acceptances).
  */
 export const BeginSubmitRequest = SubmitIntakeRequest.extend({
   signature: IntakeSignatureInput.optional(),
+  acceptLegal: LegalAcceptanceInput.nullable().optional(),
+}).refine((v) => !(v.signature && v.acceptLegal), {
+  path: ['acceptLegal'],
+  message: 'Send the Terms and Privacy acceptance with the signature',
 });
 export type BeginSubmitRequest = z.input<typeof BeginSubmitRequest>;
 

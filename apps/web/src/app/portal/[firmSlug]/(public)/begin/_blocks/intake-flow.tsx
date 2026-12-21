@@ -11,6 +11,7 @@ import {
   type IntakeSignatureInput,
   type IntakeStep,
   type IntakeUpload,
+  type LegalAcceptanceInput,
   ShareCampaign,
   shownIntakeKeys,
   StartBeginDraftRequest,
@@ -44,6 +45,8 @@ import {
   type AgreementState,
   agreementSignature,
   emptyAgreement,
+  LegalAcceptanceField,
+  legalAcceptance,
 } from './intake-agreement';
 import { type Fill, InfoNote } from './intake-fields';
 import { IntakeReview, SubmitBand, UploadedFiles } from './intake-review';
@@ -796,14 +799,23 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     client.agreements(form),
   );
   // Appointments Review 4 (R10): the firm turned this service's agreement off, so the review step
-  // shows no agreement or signature and the form is sent without one.
+  // shows no agreement or signature and the form is sent without one; the Terms and Privacy
+  // acceptance stays when the firm asks for it, sent on its own (`acceptLegal`).
   const unsigned = agreements.data?.signatureRequired === false;
-  const submit = useApiMutation((signature: IntakeSignatureInput | undefined) =>
-    client.submit(form, {
-      // The added review step has no answers: the form's last step was saved by Continue.
-      answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
-      ...(signature ? { signature } : {}),
-    }),
+  const submit = useApiMutation(
+    ({
+      signature,
+      acceptLegal,
+    }: {
+      signature: IntakeSignatureInput | undefined;
+      acceptLegal?: LegalAcceptanceInput | undefined;
+    }) =>
+      client.submit(form, {
+        // The added review step has no answers: the form's last step was saved by Continue.
+        answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
+        ...(signature ? { signature } : {}),
+        ...(acceptLegal ? { acceptLegal } : {}),
+      }),
   );
   const resumeLink = useApiMutation(() => client.emailResumeLink({ email: draft.contact.email }));
 
@@ -901,9 +913,12 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
         return;
       }
     }
-    let signed: { signature: IntakeSignatureInput | undefined } | { error: string };
+    let signed:
+      | { signature: IntakeSignatureInput | undefined; acceptLegal?: LegalAcceptanceInput }
+      | { error: string };
     if (unsigned) {
-      signed = { signature: undefined };
+      const legal = legalAcceptance(agreements.data, agreement);
+      signed = 'error' in legal ? legal : { signature: undefined, acceptLegal: legal.acceptLegal };
     } else if (agreements.data) {
       signed = agreementSignature(agreements.data, agreement);
     } else if (agreements.isError || agreements.data === null) {
@@ -931,7 +946,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     }
     setAgreementError('');
     try {
-      const done = await submit.mutateAsync(signed.signature);
+      const done = await submit.mutateAsync(signed);
       void queryClient.invalidateQueries({ queryKey: myAppointmentsKey(firmSlug) });
       void queryClient.invalidateQueries({ queryKey: ['appointments'] });
       router.push(`/${firmSlug}/begin/done?form=${BEGIN_ONLINE_SERVICES[done.form].path}`);
@@ -969,7 +984,10 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const aside = step.review === true && look.review?.aside === true;
   const agreementRight = step.review === true && look.review?.agreementRight === true;
   const stepNumber = definition.steps.indexOf(step) + 1;
-  const nextWords = typeof words.next === 'string' ? words.next : words.next(stepNumber);
+  const wordsNext = typeof words.next === 'string' ? words.next : words.next(stepNumber);
+  // Appointments Review 4 (R10): nothing is signed, so "Continue to Review & Sign (Service
+  // Agreement)" reads "Continue to Review".
+  const nextWords = unsigned ? wordsNext.replace(/ & Sign\b.*$/, '') : wordsNext;
   // The note the mockup sets beside Continue ("Important: ..."), when this step shows it.
   const note = step.sections
     .flatMap((s) => s.fields)
@@ -1138,10 +1156,24 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 title={fill(step.title)}
                 subtitle={
                   unsigned
-                    ? 'Please review your answers and submit your intake form.'
+                    ? agreements.data?.legal
+                      ? 'Please review your answers, accept the Terms of Service and Privacy Policy, and submit your intake form.'
+                      : 'Please review your answers and submit your intake form.'
                     : 'Please read the agreement below, certify, sign, and submit your intake form.'
                 }
               />
+            )}
+            {step.review && unsigned && agreements.data?.legal && (
+              <div className="mt-3">
+                <LegalAcceptanceField
+                  firmSlug={firmSlug}
+                  checked={agreement.acceptLegal}
+                  onChange={(acceptLegal) => {
+                    setAgreement((a) => ({ ...a, acceptLegal }));
+                    setAgreementError('');
+                  }}
+                />
+              </div>
             )}
             {step.review && !unsigned && (
               <AgreementPanel

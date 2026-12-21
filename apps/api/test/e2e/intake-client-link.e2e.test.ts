@@ -119,6 +119,7 @@ const CLIENTS = [
   // Appointments Review 4 (R10): the service's client agreement turned off.
   'off',
   'offportal',
+  'offlegal',
 ] as const;
 type ClientKey = (typeof CLIENTS)[number];
 const logins = Object.fromEntries(CLIENTS.map((k) => [k, person(`login-${k}`)])) as Record<
@@ -187,8 +188,11 @@ async function firmCall(
   return body ? req.send(body) : req;
 }
 
-/** A browser on one firm's link page: its own IP, its cookie jar and the portal's origin. */
-function visitor(slug: string) {
+/**
+ * A browser on one firm's link page: its own IP, its cookie jar and the portal's origin (and its
+ * User-Agent when given).
+ */
+function visitor(slug: string, userAgent?: string) {
   const ip = viewer();
   const jar = new Map<string, string>();
   const keep = (res: Response) => {
@@ -206,10 +210,12 @@ function visitor(slug: string) {
       [method](`/api/v1/portal/${slug}/intake-link${path}`)
       .set('x-forwarded-for', `${ip}, 10.0.0.5`)
       .set('cookie', [...jar].map(([k, v]) => `${k}=${v}`).join('; '));
+    if (userAgent) req = req.set('user-agent', userAgent);
     if (method !== 'get') req = req.set('origin', portalOrigin);
     return (body ? req.send(body) : req).then(keep);
   };
   return {
+    ip,
     get: (path = '') => send('get', path),
     post: (path: string, body: object) => send('post', path, body),
     put: (path: string, body: object) => send('put', path, body),
@@ -298,8 +304,12 @@ async function sendTo(key: ClientKey, channel: 'EMAIL' | 'PORTAL' = 'EMAIL') {
 }
 
 /** Opens a link in a new browser: the form it shows. */
-async function open(token: string, slug = firms.a.slug): Promise<{ v: Visitor; res: Response }> {
-  const v = visitor(slug);
+async function open(
+  token: string,
+  slug = firms.a.slug,
+  userAgent?: string,
+): Promise<{ v: Visitor; res: Response }> {
+  const v = visitor(slug, userAgent);
   return { v, res: await v.post('/open', { token }) };
 }
 
@@ -1005,8 +1015,8 @@ describe("Appointments Review 4 (R10): the service's client agreement turned off
   it('the portal: with the agreement on, 400 SIGNATURE_REQUIRED as before; turned off, the block asks for none and the submit needs none', async () => {
     await requireSignature(true);
     try {
-      const id = await sendTo('offportal');
-      const { v } = await open(tokenOf(lastMail('offportal'))!);
+      const id = await sendTo('offlegal');
+      const { v } = await open(tokenOf(lastMail('offlegal'))!);
       await fill(v);
       const portal = async (method: 'get' | 'post', path: string, body?: object) => {
         // The token first: a request started before another one finishes loses its server.
@@ -1086,6 +1096,126 @@ describe("Appointments Review 4 (R10): the service's client agreement turned off
       expect(done.status).toBe('SUBMITTED');
       expect(await signatures(shown.id)).toBe(0);
       expect(await submitted(shown.id)).toMatchObject({ signerName: null, signedAt: null });
+    } finally {
+      await setOff(false);
+    }
+  });
+  it("a lead's link, turned off, still keeps the lead's Terms and Privacy acceptance when the firm has published them", async () => {
+    // Terms and Privacy version 1 for firm A (insert-only: they stay; nothing after this reads
+    // them). A client's form is not affected: the client accepted them at sign-up.
+    await inFirmA((tx) =>
+      tx.firmLegalDocument.createMany({
+        data: (['TERMS', 'PRIVACY'] as const).map((kind) => ({
+          businessId: firms.a.id,
+          kind,
+          version: 1,
+          body: 'Synthetic. Not legal text.',
+          publishedByUserId: staff.ownerA.id,
+        })),
+      }),
+    );
+    const email = `r3cl-lead-legal-${run}@lead.test`;
+    const leadId = await inFirmA(
+      async (tx) =>
+        (
+          await tx.lead.create({
+            data: {
+              businessId: firms.a.id,
+              serviceId: ids.service!,
+              status: 'CONTACTED',
+              submittedAt: new Date(),
+              firstName: 'Lia',
+              lastName: 'Lead (fake)',
+              email,
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+    ok(
+      await firmCall('post', '/intakes/send', {
+        idempotencyKey: randomUUID(),
+        recipient: { kind: 'LEAD', id: leadId },
+        formId: ids.template,
+        channel: 'EMAIL',
+        subject: 'Your tax planning form',
+        message: 'Please fill this in.',
+      }),
+    );
+    const mail = outbox.filter((m) => m.template === 'intake.lead-link' && m.to === email).at(-1);
+    const token = /#token=([A-Za-z0-9_-]{43})$/.exec((mail?.data as { link: string }).link)?.[1];
+    const { v, res } = await open(token!, firms.a.slug, 'R10 synthetic browser');
+    const shown = LinkIntake.parse(ok(res));
+    await fill(v);
+    const acceptances = () =>
+      inFirmA((tx) =>
+        tx.intakeLegalAcceptance.findMany({
+          where: { submission: { intakeId: shown.id } },
+          include: { legalDocument: { select: { kind: true, version: true } } },
+          orderBy: { legalDocument: { kind: 'asc' } },
+        }),
+      );
+    await setOff(true);
+    try {
+      expect(IntakeAgreementBlock.parse(ok(await v.get('/agreements')))).toMatchObject({
+        signatureRequired: false,
+        legal: { terms: { version: 1 }, privacy: { version: 1 } },
+      });
+      expectError(await v.post('/submit', { consent: true }), 400, 'VALIDATION_FAILED');
+      expectError(
+        await v.post('/submit', {
+          consent: true,
+          acceptLegal: { termsVersion: 2, privacyVersion: 1 },
+        }),
+        409,
+        'TERMS_OUTDATED',
+      );
+      expect(await acceptances()).toEqual([]);
+      expect((await linkOf(shown.id)).status).not.toBe('SUBMITTED');
+      const done = LinkIntake.parse(
+        ok(
+          await v.post('/submit', {
+            consent: true,
+            acceptLegal: { termsVersion: 1, privacyVersion: 1 },
+          }),
+        ),
+      );
+      expect(done).toMatchObject({ status: 'SUBMITTED', signature: null });
+      expect(await signatures(shown.id)).toBe(0);
+      const version = await submitted(shown.id);
+      const rows = await acceptances();
+      // LegalDocumentKind's order: TERMS, then PRIVACY.
+      expect(rows.map((r) => r.legalDocument)).toEqual([
+        { kind: 'TERMS', version: 1 },
+        { kind: 'PRIVACY', version: 1 },
+      ]);
+      for (const row of rows) {
+        expect(row).toMatchObject({ ip: v.ip, userAgent: 'R10 synthetic browser' });
+        expect(row.acceptedAt.getTime()).toBe(version.submittedAt!.getTime());
+      }
+    } finally {
+      await setOff(false);
+    }
+  });
+
+  it("a client's link takes no Terms and Privacy acceptance (400): the client accepted them at sign-up", async () => {
+    await setOff(true);
+    try {
+      const id = await sendTo('offportal');
+      const { v } = await open(tokenOf(lastMail('offportal'))!);
+      await fill(v);
+      expectError(
+        await v.post('/submit', {
+          consent: true,
+          acceptLegal: { termsVersion: 1, privacyVersion: 1 },
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+      expect(LinkIntake.parse(ok(await v.post('/submit', { consent: true })))).toMatchObject({
+        id,
+        status: 'SUBMITTED',
+      });
     } finally {
       await setOff(false);
     }

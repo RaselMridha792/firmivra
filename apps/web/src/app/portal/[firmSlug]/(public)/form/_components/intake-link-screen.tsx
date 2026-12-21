@@ -135,21 +135,30 @@ function LinkForm({ firmSlug }: { firmSlug: string }) {
       get: () => client.get(),
       saveStep: (step, body) => client.saveStep(step, body),
       // A lead's link signs unless its block says signatureRequired: false (Appointments Review
-      // 4, R10: the firm turned the service's agreement off); the review step then sends none. A
-      // client's never does: a form that needs a signature is signed and submitted in the portal.
-      submit: ({ signature, ...rest }) =>
+      // 4, R10: the firm turned the service's agreement off); the review step then sends none,
+      // only the Terms and Privacy acceptance when the firm asks. A client's never does: a form
+      // that needs a signature is signed and submitted in the portal (Terms accepted at sign-up).
+      submit: ({ signature, acceptLegal, ...rest }) =>
         isClient
           ? signInToSign
             ? Promise.reject(new Error(INTAKE_LINK_ERRORS.SIGN_IN_TO_SIGN))
             : client.submit(rest)
-          : client.submit(signature ? { ...rest, signature } : rest),
+          : client.submit({
+              ...rest,
+              ...(signature ? { signature } : {}),
+              ...(acceptLegal ? { acceptLegal } : {}),
+            }),
       agreementsKey: [...linkKey(firmSlug), 'agreements'],
-      // A client's review step shows no signature: the portal asks for it.
+      // A client's review step shows no signature (the portal asks for it) and no Terms and
+      // Privacy acceptance (accepted at sign-up).
       agreements: () =>
         isClient
-          ? client
-              .agreements()
-              .then((block) => ({ ...block, agreements: [], signatureRequired: false }))
+          ? client.agreements().then((block) => ({
+              ...block,
+              agreements: [],
+              signatureRequired: false,
+              legal: null,
+            }))
           : client.agreements(),
       // Leads item n: files in the form's upload fields, through this link's cookie.
       createUpload: (body) => client.createUpload(body),
