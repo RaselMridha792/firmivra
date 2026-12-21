@@ -52,7 +52,9 @@ export function workspaceHref(w: ClientServiceWorkspace): string {
     case 'PAYROLL':
       return w.id ? `/payroll/clients/${w.id}` : '/payroll';
     case 'TAX_PLANNING':
-      return w.id ? `/tax-planning/plans/${w.id}` : '/tax-planning';
+      // C20 (Tax Planning Review 3 R06): the plan opens where the module opens it (the editor);
+      // /tax-planning/plans/{id} alone had no page, so Open Tax Planning said "Page not found".
+      return w.id ? `/tax-planning/plans/${w.id}/edit` : '/tax-planning';
     case 'BUSINESS_ADVISORY':
       return w.id ? `/business-advisory/clients/${w.id}` : '/business-advisory';
   }

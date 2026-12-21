@@ -956,6 +956,10 @@ export function createClientsMock(
       const row = find(parseInput(ClientId, id));
       const n = Number(row.id.slice(-12));
       const role = options.role ?? 'OWNER';
+      // C20 (Tax Planning Review 3 R06): Open Tax Planning opens the client's plan record, as the
+      // API's workspace id does (imported here, not at the top, to keep the mocks cycle-free).
+      const { mockCurrentPlanId } = await import('./tax-planning');
+      const planId = mockCurrentPlanId();
       const MODULE: Partial<Record<ServiceRef['kind'], ClientServiceWorkspace['module']>> = {
         ANNUAL_TAX: 'TAX_RETURNS',
         QUARTERLY_TAX: 'TAX_RETURNS',
@@ -987,7 +991,10 @@ export function createClientsMock(
           status,
           since: row.createdAt,
           assignedTo: row.assignedTo,
-          workspace: area && roleCan(role, area, 'VIEW') ? { module: area, id: null } : null,
+          workspace:
+            area && roleCan(role, area, 'VIEW')
+              ? { module: area, id: area === 'TAX_PLANNING' ? planId : null }
+              : null,
         };
       };
       const items = (work()[n]?.services ?? []).map((s, i) =>
