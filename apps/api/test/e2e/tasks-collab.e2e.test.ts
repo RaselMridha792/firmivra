@@ -33,6 +33,7 @@ const people = {
   owner: person('owner'),
   admin1: person('admin1'),
   admin2: person('admin2'),
+  manager: person('manager'),
   staff1: person('staff1'),
   staff2: person('staff2'),
   outsider: person('outsider'),
@@ -40,7 +41,7 @@ const people = {
 };
 type Who = { id: string; email: string };
 const firms = { a: '', b: '' };
-const clients = { mine: '', staff1: '' };
+const clients = { mine: '', staff1: '', manager: '' };
 
 let app: INestApplication;
 const tokens = new Map<string, string>();
@@ -97,9 +98,14 @@ const ok = (res: Response, status = 200) => {
 };
 
 /** A task on the Owner's client, made by `who` with these assignees. */
-async function task(who: Who, assignedUserId: string | null, additional: string[] = []) {
+async function task(
+  who: Who,
+  assignedUserId: string | null,
+  additional: string[] = [],
+  clientId = clients.mine,
+) {
   const res = await call('post', '/tasks', who, {
-    clientId: clients.mine,
+    clientId,
     title: `Fake Q36 task ${randomUUID().slice(0, 6)}`,
     ...(assignedUserId ? { assignedUserId } : {}),
     ...(additional.length ? { additionalAssigneeIds: additional } : {}),
@@ -143,6 +149,7 @@ beforeAll(async () => {
     ['a', people.owner.id, 'OWNER'],
     ['a', people.admin1.id, 'ADMIN'],
     ['a', people.admin2.id, 'ADMIN'],
+    ['a', people.manager.id, 'MANAGER'],
     ['a', people.staff1.id, 'STAFF'],
     ['a', people.staff2.id, 'STAFF'],
     ['b', people.ownerB.id, 'OWNER'],
@@ -167,6 +174,16 @@ beforeAll(async () => {
           businessId: firms.a,
           displayName: 'Q36 Staff Client (fake)',
           assignedUserId: people.staff1.id,
+        },
+        select: { id: true },
+      })
+    ).id;
+    clients.manager = (
+      await tx.client.create({
+        data: {
+          businessId: firms.a,
+          displayName: 'Q36 Manager Client (fake)',
+          assignedUserId: people.manager.id,
         },
         select: { id: true },
       })
@@ -276,6 +293,32 @@ describe('T-C01 acknowledgment', () => {
       mine: 'NONE',
       items: [expect.objectContaining({ required: false })],
     });
+  });
+
+  it('Staff to Staff requires acknowledgment; Manager to Staff does not', async () => {
+    // Staff can work on this client; Staff2 is the same-level additional assignee.
+    const peerTask = await task(
+      people.staff1,
+      people.staff1.id,
+      [people.staff2.id],
+      clients.staff1,
+    );
+    const peerAcks = await acks(peerTask, people.owner);
+    expect(peerAcks.items.find((item) => item.assignee.userId === people.staff2.id)).toEqual(
+      expect.objectContaining({ required: true, acknowledgedAt: null }),
+    );
+
+    const managerTask = await task(
+      people.manager,
+      people.manager.id,
+      [people.staff1.id],
+      clients.manager,
+    );
+    expect(
+      (await acks(managerTask, people.owner)).items.find(
+        (item) => item.assignee.userId === people.staff1.id,
+      ),
+    ).toEqual(expect.objectContaining({ required: false, dueAt: null }));
   });
 
   it('reassigning gives the new assignee a row and removes the old one', async () => {

@@ -134,6 +134,7 @@ const occurrences = (id: string, q = '') =>
 /** A job run as of noon UTC that day: the same calendar date in any US time zone. */
 const runJob = (date: string, businessIds = [firms.a]) =>
   job.run({ now: new Date(`${date}T16:00:00Z`), businessIds });
+const runJobAt = (instant: string) => job.run({ now: new Date(instant), businessIds: [firms.a] });
 const tasksOf = (seriesId: string) =>
   inFirm('a', async (tx) => {
     const occ = await tx.taskOccurrence.findMany({
@@ -720,6 +721,27 @@ describe('recurring series: preview and create', () => {
 });
 
 describe('the generation job', () => {
+  it('uses the firm date at 23:59 and 00:01 in America/New_York, exactly once', async () => {
+    const s = await mkSeries({
+      title: mark('Midnight boundary'),
+      recurrence: { unit: 'DAY', startOn: '2030-01-15' },
+    });
+
+    // Jan 15 23:59 EST and Jan 16 00:01 EST. Repeated runs are idempotent.
+    await runJobAt('2030-01-16T04:59:00.000Z');
+    await runJobAt('2030-01-16T04:59:00.000Z');
+    expect((await tasksOf(s.id)).map((task) => task.dueOn?.toISOString().slice(0, 10))).toEqual([
+      '2030-01-15',
+    ]);
+
+    await runJobAt('2030-01-16T05:01:00.000Z');
+    await runJobAt('2030-01-16T05:01:00.000Z');
+    expect((await tasksOf(s.id)).map((task) => task.dueOn?.toISOString().slice(0, 10))).toEqual([
+      '2030-01-15',
+      '2030-01-16',
+    ]);
+  });
+
   it('makes one task per due occurrence, a snapshot, and never twice', async () => {
     const s = await mkSeries({
       title: mark('Daily'),
@@ -1070,6 +1092,45 @@ describe('editing and controlling a series', () => {
       403,
       'FORBIDDEN',
     );
+  });
+
+  it('editing This occurrence changes only that task, not its series or other tasks', async () => {
+    const s = await mkSeries({
+      title: mark('Occurrence only'),
+      recurrence: { unit: 'DAY', startOn: '2030-12-01' },
+    });
+    for (const date of ['2030-12-01', '2030-12-02', '2030-12-03']) await runJob(date);
+    const before = await tasksOf(s.id);
+    expect(before).toHaveLength(3);
+
+    const target = before[1]!;
+    const detail = TaskDetail.parse(ok(await call('get', `/tasks/${target.id}`, people.ownerA)));
+    const changedTitle = mark('This occurrence only');
+    const changed = TaskDetail.parse(
+      ok(
+        await call('patch', `/tasks/${target.id}`, people.ownerA, {
+          version: detail.version,
+          title: changedTitle,
+        }),
+      ),
+    );
+    expect(changed.title).toBe(changedTitle);
+
+    expect((await tasksOf(s.id)).map((task) => task.title)).toEqual([
+      s.title,
+      changedTitle,
+      s.title,
+    ]);
+    const unchangedSeries = series(await call('get', `/task-series/${s.id}`, people.ownerA));
+    expect(unchangedSeries).toMatchObject({ title: s.title, version: s.version });
+
+    await runJob('2030-12-04');
+    expect((await tasksOf(s.id)).map((task) => task.title)).toEqual([
+      s.title,
+      changedTitle,
+      s.title,
+      s.title,
+    ]);
   });
 
   it('a new recurrence replaces the occurrences not made, and keeps the made ones', async () => {
