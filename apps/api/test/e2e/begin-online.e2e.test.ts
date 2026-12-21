@@ -18,6 +18,7 @@ import {
   BeginReceived,
   BeginSubmitted,
   INTAKE_FORMS,
+  IntakeAgreementBlock,
   IntakeUpload,
   INTAKE_LIMITS,
   IntakeUploadList,
@@ -1529,5 +1530,49 @@ describe('Begin Online submit', () => {
     }
     await start(v);
     expect((await v.get(D)).status).toBe(200);
+  });
+
+  it("Appointments Review 4 (R10): with the service's agreement turned off, it submits without a signature", async () => {
+    // Firm B has nothing to sign (no agreement, Terms or Privacy): with the agreement on, a submit
+    // without a signature is refused before anything is saved, as before.
+    const setOff = (agreementOff: boolean) =>
+      asOwner(firms.b.id, (tx) =>
+        tx.service.update({ where: { id: services.b }, data: { agreementOff } }),
+      );
+    const v = visitor(firms.b.slug);
+    const { leadId } = await filled(v, firms.b);
+    await addFile(leadId, 'governmentId', firms.b);
+    for (const step of ['documents', 'review']) {
+      expect((await v.put(`${D}/steps/${step}`, { answers: stepAnswers(step) })).status).toBe(200);
+    }
+    const on = await v.post(`${D}/submit`, { answers: stepAnswers('review') });
+    expect([on.status, codeOf(on)], JSON.stringify(on.body)).toEqual([400, 'VALIDATION_FAILED']);
+    expect(
+      IntakeAgreementBlock.parse((await v.get(`${D}/agreements`)).body).signatureRequired,
+    ).toBeUndefined();
+
+    await setOff(true);
+    try {
+      const block = await v.get(`${D}/agreements`);
+      expect(block.status, JSON.stringify(block.body)).toBe(200);
+      expect(IntakeAgreementBlock.parse(block.body)).toMatchObject({ signatureRequired: false });
+      const res = await v.post(`${D}/submit`, { answers: stepAnswers('review') });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(BeginSubmitted.parse(res.body)).toMatchObject({ received: true, form: 'ANNUAL_TAX' });
+      const lead = await asOwner(firms.b.id, (tx) =>
+        tx.lead.findUniqueOrThrow({
+          where: { id: leadId },
+          include: { intakes: { include: { submissions: true, signatures: true } } },
+        }),
+      );
+      expect(lead.status).toBe('SUBMITTED');
+      expect(lead.intakes[0]?.status).toBe('SUBMITTED');
+      expect(lead.intakes[0]?.signatures).toEqual([]);
+      const version = lead.intakes[0]!.submissions[0]!;
+      expect(version.submittedAt).not.toBeNull();
+      expect(version).toMatchObject({ signerName: null, signedAt: null });
+    } finally {
+      await setOff(false);
+    }
   });
 });

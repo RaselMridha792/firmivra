@@ -18,12 +18,15 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
+  AppointmentRecord,
   AssignedFormRecord,
   INTAKE_FORMS,
+  IntakeAgreementBlock,
   type IntakeFormDefinition,
   IntakeUpload,
   intakeStepFields,
   LinkIntake,
+  MyIntake,
   SendIntakeFormResult,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
@@ -113,6 +116,9 @@ const CLIENTS = [
   'remind',
   'failsend',
   'sign',
+  // Appointments Review 4 (R10): the service's client agreement turned off.
+  'off',
+  'offportal',
 ] as const;
 type ClientKey = (typeof CLIENTS)[number];
 const logins = Object.fromEntries(CLIENTS.map((k) => [k, person(`login-${k}`)])) as Record<
@@ -889,6 +895,197 @@ describe('signing stays where it is recorded (R2-19b/21)', () => {
           data: { requireSignature: false },
         }),
       );
+    }
+  });
+});
+
+describe("Appointments Review 4 (R10): the service's client agreement turned off", () => {
+  const setOff = (agreementOff: boolean) =>
+    inFirmA((tx) => tx.service.update({ where: { id: ids.service! }, data: { agreementOff } }));
+  const requireSignature = (on: boolean) =>
+    inFirmA((tx) =>
+      tx.intakeSettings.update({
+        where: { businessId: firms.a.id },
+        data: { requireSignature: on },
+      }),
+    );
+  const signatures = (intakeId: string) =>
+    inFirmA((tx) => tx.intakeSignature.count({ where: { intakeId } }));
+  const submitted = (intakeId: string) =>
+    inFirmA((tx) =>
+      tx.intakeSubmission.findFirstOrThrow({
+        where: { intakeId },
+        orderBy: { version: 'desc' },
+        select: { submittedAt: true, signerName: true, signedAt: true },
+      }),
+    );
+  /** Saves every step and one file through the link. */
+  const fill = async (v: Visitor) => {
+    for (const step of FORM.steps) {
+      ok(await v.put(`/steps/${step.key}`, { answers: stepAnswers(step.key) }));
+    }
+    await upload(v);
+  };
+
+  it("a client's link submits without signing, even with Require Signature on; the linked appointment shows the form", async () => {
+    await requireSignature(true);
+    await setOff(true);
+    try {
+      // An appointment of the client the form is sent for (a random day in 2031, 15:00 to 16:00).
+      const day = 1 + Math.floor(Math.random() * 300);
+      const appointmentId = await inFirmA(
+        async (tx) =>
+          (
+            await tx.appointment.create({
+              data: {
+                businessId: firms.a.id,
+                clientId: ids.offClient!,
+                staffUserId: staff.ownerA.id,
+                startsAt: new Date(Date.UTC(2031, 0, day, 15)),
+                endsAt: new Date(Date.UTC(2031, 0, day, 16)),
+                locationKind: 'VIDEO',
+              },
+              select: { id: true },
+            })
+          ).id,
+      );
+      const sent = SendIntakeFormResult.parse(
+        ok(
+          await firmCall('post', '/intakes/send', {
+            idempotencyKey: randomUUID(),
+            recipient: { kind: 'CLIENT', id: ids.offClient },
+            formId: ids.template,
+            channel: 'EMAIL',
+            subject: 'Your tax planning form',
+            message: 'Please fill this in.',
+            appointmentId,
+          }),
+        ),
+      );
+      const id = sent.form.id;
+      const { v, res } = await open(tokenOf(lastMail('off'))!);
+      // Nothing to sign, so the link itself submits it (no "sign in to sign").
+      expect(LinkIntake.parse(ok(res))).toMatchObject({
+        id,
+        recipient: 'CLIENT',
+        signInToSign: false,
+      });
+      expect(IntakeAgreementBlock.parse(ok(await v.get('/agreements')))).toMatchObject({
+        signatureRequired: false,
+      });
+      await fill(v);
+      const done = LinkIntake.parse(ok(await v.post('/submit', { consent: true })));
+      expect(done).toMatchObject({ status: 'SUBMITTED', signature: null });
+      expect(await signatures(id)).toBe(0);
+      const version = await submitted(id);
+      expect(version.submittedAt).not.toBeNull();
+      expect(version).toMatchObject({ signerName: null, signedAt: null });
+      expect(
+        await inFirmA((tx) =>
+          tx.intake.findUniqueOrThrow({
+            where: { id },
+            select: { status: true, appointmentId: true },
+          }),
+        ),
+      ).toEqual({ status: 'SUBMITTED', appointmentId });
+
+      // The appointment it was sent for shows the form, and its completion follows the form.
+      const related = async () =>
+        AppointmentRecord.parse(ok(await firmCall('get', `/appointments/${appointmentId}/record`)))
+          .related.intakeForm;
+      expect(await related()).toMatchObject({ id, completed: false });
+      ok(await firmCall('post', `/intakes/${id}/complete`, {}));
+      expect(await related()).toMatchObject({ id, completed: true });
+    } finally {
+      await setOff(false);
+      await requireSignature(false);
+    }
+  });
+
+  it('the portal: with the agreement on, 400 SIGNATURE_REQUIRED as before; turned off, the block asks for none and the submit needs none', async () => {
+    await requireSignature(true);
+    try {
+      const id = await sendTo('offportal');
+      const { v } = await open(tokenOf(lastMail('offportal'))!);
+      await fill(v);
+      const portal = async (method: 'get' | 'post', path: string, body?: object) => {
+        const req = request(app.getHttpServer())
+          [method](`/api/v1/portal/${firms.a.slug}/me/intakes/${id}${path}`)
+          .set('x-forwarded-for', `${viewer()}, 10.0.0.5`)
+          .set('authorization', `Bearer ${await tokenFor(logins.offportal.email)}`);
+        return body ? req.send(body) : req;
+      };
+      expect(IntakeAgreementBlock.parse(ok(await portal('get', '/agreements')))).toMatchObject({
+        signatureRequired: true,
+      });
+      expectError(await portal('post', '/submit', { consent: true }), 400, 'SIGNATURE_REQUIRED');
+
+      await setOff(true);
+      expect(IntakeAgreementBlock.parse(ok(await portal('get', '/agreements')))).toMatchObject({
+        signatureRequired: false,
+      });
+      const done = MyIntake.parse(ok(await portal('post', '/submit', { consent: true })));
+      expect(done).toMatchObject({ status: 'SUBMITTED', signature: null });
+      expect(await signatures(id)).toBe(0);
+      expect(await submitted(id)).toMatchObject({ signerName: null });
+    } finally {
+      await setOff(false);
+      await requireSignature(false);
+    }
+  });
+
+  it("a lead's link: with the agreement on, 400 VALIDATION_FAILED as before; turned off, it submits without a signature", async () => {
+    const email = `r3cl-lead-off-${run}@lead.test`;
+    const leadId = await inFirmA(
+      async (tx) =>
+        (
+          await tx.lead.create({
+            data: {
+              businessId: firms.a.id,
+              serviceId: ids.service!,
+              status: 'CONTACTED',
+              submittedAt: new Date(),
+              firstName: 'Lou',
+              lastName: 'Lead (fake)',
+              email,
+            },
+            select: { id: true },
+          })
+        ).id,
+    );
+    ok(
+      await firmCall('post', '/intakes/send', {
+        idempotencyKey: randomUUID(),
+        recipient: { kind: 'LEAD', id: leadId },
+        formId: ids.template,
+        channel: 'EMAIL',
+        subject: 'Your tax planning form',
+        message: 'Please fill this in.',
+      }),
+    );
+    const mail = outbox.filter((m) => m.template === 'intake.lead-link' && m.to === email).at(-1);
+    const token = /#token=([A-Za-z0-9_-]{43})$/.exec((mail?.data as { link: string }).link)?.[1];
+    const { v, res } = await open(token!);
+    const shown = LinkIntake.parse(ok(res));
+    expect(shown).toMatchObject({ recipient: 'LEAD' });
+    await fill(v);
+    // On: a lead's link always signs (refused before anything is saved).
+    expectError(await v.post('/submit', { consent: true }), 400, 'VALIDATION_FAILED');
+    expect(IntakeAgreementBlock.parse(ok(await v.get('/agreements'))).signatureRequired).toBe(
+      undefined,
+    );
+
+    await setOff(true);
+    try {
+      expect(IntakeAgreementBlock.parse(ok(await v.get('/agreements')))).toMatchObject({
+        signatureRequired: false,
+      });
+      const done = LinkIntake.parse(ok(await v.post('/submit', { consent: true })));
+      expect(done.status).toBe('SUBMITTED');
+      expect(await signatures(shown.id)).toBe(0);
+      expect(await submitted(shown.id)).toMatchObject({ signerName: null, signedAt: null });
+    } finally {
+      await setOff(false);
     }
   });
 });

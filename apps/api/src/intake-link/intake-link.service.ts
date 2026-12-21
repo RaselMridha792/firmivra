@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ConflictException,
   GoneException,
   HttpException,
@@ -36,6 +35,8 @@ import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-stor
 import {
   portalSignatureRequired,
   requireFirmWideAgreement,
+  serviceAgreementOff,
+  signatureInvalid,
   signatureMissing,
 } from '../intake/intake-agreement.js';
 import { intakeFileSizeMb } from '../intake/intake-file-size.js';
@@ -78,13 +79,6 @@ const changed = () =>
   });
 /** How often a submit starts again when a save landed while it checked the form. */
 const SUBMIT_ATTEMPTS = 3;
-/** A lead's link submit without a signature: refused before anything is saved, as the request. */
-const signatureInvalid = () =>
-  new BadRequestException({
-    code: 'VALIDATION_FAILED',
-    message: 'The request is not valid',
-    details: [{ path: 'signature', message: 'Sign the agreement to submit this form.' }],
-  });
 /** R2-19b/21: a client's form is never signed through the link (400 with a signature, 409 when it needs one). */
 const signInToSign = (status: HttpStatus.BAD_REQUEST | HttpStatus.CONFLICT) =>
   new HttpException(
@@ -299,7 +293,13 @@ export class IntakeLinkService {
   private signsInPortal(tx: TxClient, businessId: string, row: LinkRow): Promise<boolean> {
     if (row.leadId) return Promise.resolve(false);
     return currentAgreements(tx, row.form.serviceId).then((current) =>
-      portalSignatureRequired(tx, businessId, current.ready, row.form.definition),
+      portalSignatureRequired(
+        tx,
+        businessId,
+        current.ready,
+        row.form.definition,
+        row.form.serviceId,
+      ),
     );
   }
 
@@ -453,7 +453,9 @@ export class IntakeLinkService {
    * the version locked, the intake SUBMITTED. 409 NO_INTAKE_AGREEMENT while the firm has no
    * firm-wide agreement; a save that lands meanwhile starts it again (409 INTAKE_CHANGED after
    * SUBMIT_ATTEMPTS). After commit: the firm's bell and the I7 notice, as for a client. A lead's
-   * submit without a signature is 400 VALIDATION_FAILED before anything is saved. A client's
+   * submit without a signature is 400 VALIDATION_FAILED before anything is saved, unless the
+   * service's agreement is turned off (Appointments Review 4, R10: then it is sent unsigned, with
+   * no agreement and no Terms and Privacy acceptance). A client's
    * (R2-19b/21) is never signed: with a signature 400 SIGN_IN_TO_SIGN, for a form that needs one
    * 409 SIGN_IN_TO_SIGN (the page sends the client to the portal to sign).
    */
@@ -472,8 +474,15 @@ export class IntakeLinkService {
     const first = await this.current(firm, claim);
     requireOpen(first.status);
     // Checked before anything is saved. A lead's link always signs (the request needs a
-    // signature); a client's never does (R2-19b/21): a form that needs one is signed in the portal.
-    if (!first.login && !body.signature) throw signatureInvalid();
+    // signature) unless the service's agreement is turned off (Appointments Review 4, R10); a
+    // client's never does (R2-19b/21): a form that needs one is signed in the portal.
+    if (
+      !first.login &&
+      !body.signature &&
+      !(await this.inFirm(firm.id, (tx) => serviceAgreementOff(tx, first.form.serviceId)))
+    ) {
+      throw signatureInvalid();
+    }
     if (first.login && body.signature) throw signInToSign(HttpStatus.BAD_REQUEST);
     if (
       first.login &&
@@ -578,9 +587,13 @@ export class IntakeLinkService {
         throw changed();
       }
       // A lead's link is always signed: its Terms and Privacy acceptance is part of the signature.
+      // Appointments Review 4 (R10): not when the service's agreement is turned off; a signature
+      // sent anyway is still checked in full.
       const signature = body.signature;
-      if (!signature) throw signatureMissing();
-      await requireFirmWideAgreement(tx, businessId);
+      if (!signature && !(await serviceAgreementOff(tx, row.form.serviceId))) {
+        throw signatureMissing();
+      }
+      if (signature) await requireFirmWideAgreement(tx, businessId);
       // Files in slots the answers hide leave the form (a link file never moves): deleted while
       // the intake is still open, their objects after commit.
       const hiddenIds = hidden.map((f) => f.id);
@@ -606,14 +619,21 @@ export class IntakeLinkService {
       const tickets = await ticketKeys(tx, businessId, row.leadId!, since, { intakeId: id });
       const unconfirmed = tickets.filter((k) => !kept.has(k));
       const ids = { businessId, intakeId: id, submissionId: draft.id };
-      await lockVersion(tx, ids, answers, null, () =>
-        signer.sign(tx, {
-          ...ids,
-          serviceId: row.form.serviceId,
-          signer: { kind: 'lead', leadId: row.leadId!, email: row.lead!.email },
-          signature,
-          ...source,
-        }),
+      await lockVersion(
+        tx,
+        ids,
+        answers,
+        null,
+        signature
+          ? () =>
+              signer.sign(tx, {
+                ...ids,
+                serviceId: row.form.serviceId,
+                signer: { kind: 'lead', leadId: row.leadId!, email: row.lead!.email },
+                signature,
+                ...source,
+              })
+          : null,
       );
       await this.audit.logIn(
         tx,

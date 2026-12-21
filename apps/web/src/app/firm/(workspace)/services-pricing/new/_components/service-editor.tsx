@@ -29,6 +29,7 @@ import { api } from '../../../../../../lib/api';
 import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { activationGap, CATALOG_ERRORS, recurringPrice } from '../../_components/catalog-shared';
 import { InvoiceEntitySelect } from '../../_components/invoice-entity-select';
+import { ServiceAgreementSection } from '../../_components/service-agreement';
 import { ServiceReadiness } from '../../_components/service-readiness';
 import { lineCents, serviceTotalCents } from '../../_components/service-total';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
@@ -47,6 +48,8 @@ const defaults: Values = {
   activate: false,
   taxable: false,
   requireClientApproval: false,
+  // Appointments Review 4 (R10): clients sign the agreements that apply, unless turned off.
+  agreementOff: false,
   fullDescription: '',
   included: [],
   notIncluded: [],
@@ -123,6 +126,7 @@ export function ServiceEditor({
         icon: initial.icon,
         taxable: initial.taxable,
         requireClientApproval: initial.requireClientApproval,
+        agreementOff: initial.agreementOff,
         fullDescription: initial.fullDescription ?? '',
         included: initial.included,
         notIncluded: initial.notIncluded,
@@ -518,6 +522,13 @@ export function ServiceEditor({
                 Total Price: <strong data-testid="service-total">{currency}</strong>
               </p>
             </div>
+          </Panel>
+          <Panel title="Client Agreement" marker={5}>
+            <ServiceAgreementSection
+              serviceId={initial?.id ?? null}
+              off={!!value.agreementOff}
+              onChange={(next) => put('agreementOff', next)}
+            />
           </Panel>
         </div>
         <aside className="min-w-0 space-y-3">

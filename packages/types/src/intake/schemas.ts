@@ -113,7 +113,9 @@ export type SubmitIntakeRequest = z.input<typeof SubmitIntakeRequest>;
  * except that `signature` is left out when the form's agreement block says
  * `signatureRequired: false` (Intake Forms Review 3, R3/Appt-R10: no agreement to sign). A submit
  * that needs one and has none answers 400 SIGNATURE_REQUIRED. Begin Online and a lead's link
- * always sign (their Terms and Privacy acceptance is part of the signature).
+ * always sign (their Terms and Privacy acceptance is part of the signature), unless staff turned
+ * the service's client agreement off (Appointments Review 4, R10: their block then says
+ * `signatureRequired: false` too).
  */
 export const PortalSubmitIntakeRequest = SubmitIntakeRequest.extend({
   signature: IntakeSignatureInput.optional(),

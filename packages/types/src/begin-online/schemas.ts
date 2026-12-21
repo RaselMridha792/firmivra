@@ -9,13 +9,18 @@ import {
   IntakeFormKey,
   intakeStepFields,
 } from '../intake/definition.js';
-import { INTAKE_SIGNING_ERRORS, IntakeSigningErrorCode } from '../agreements/schemas.js';
+import {
+  INTAKE_SIGNING_ERRORS,
+  IntakeSignatureInput,
+  IntakeSigningErrorCode,
+} from '../agreements/schemas.js';
 import {
   INTAKE_NUMBERS_UNAVAILABLE,
   INTAKE_TOO_MANY_NUMBERS,
   IntakeFileSizeMb,
   IntakeUpload,
   refuseFullNumbers,
+  SubmitIntakeRequest,
 } from '../intake/schemas.js';
 
 // Begin Online (R11): the public intake on a firm's portal site (portal.firmivra.com/{firmSlug}/
@@ -340,7 +345,19 @@ export const BeginReceived = z.object({ received: z.literal(true) });
 export type BeginReceived = z.infer<typeof BeginReceived>;
 
 /**
- * POST .../{path}/draft/submit (the body is SubmitIntakeRequest: the review step's answers and
+ * The body of POST .../{path}/draft/submit: SubmitIntakeRequest (the review step's answers and the
+ * signature), except that `signature` is left out when the draft's agreement block
+ * (`api.beginOnline(slug).agreements(form)`) says `signatureRequired: false`: Appointments Review 4
+ * (R10), staff turned the service's client agreement off, so nothing is signed (no agreement and
+ * no Terms and Privacy acceptance). Any other submit without one: 400 VALIDATION_FAILED.
+ */
+export const BeginSubmitRequest = SubmitIntakeRequest.extend({
+  signature: IntakeSignatureInput.optional(),
+});
+export type BeginSubmitRequest = z.input<typeof BeginSubmitRequest>;
+
+/**
+ * POST .../{path}/draft/submit (the body is BeginSubmitRequest: the review step's answers and
  * the signature). The answers are locked, the files of slots that are not shown upload fields are
  * deleted, the lead goes to the firm's review queue and the visitor gets a confirmation email
  * that names the form, never the answers. Then this draft's calls answer 409 DRAFT_SUBMITTED.

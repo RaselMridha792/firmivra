@@ -795,11 +795,14 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const agreements = useApiQuery(['begin-online', firmSlug, form, 'draft-agreements'], () =>
     client.agreements(form),
   );
-  const submit = useApiMutation((signature: IntakeSignatureInput) =>
+  // Appointments Review 4 (R10): the firm turned this service's agreement off, so the review step
+  // shows no agreement or signature and the form is sent without one.
+  const unsigned = agreements.data?.signatureRequired === false;
+  const submit = useApiMutation((signature: IntakeSignatureInput | undefined) =>
     client.submit(form, {
       // The added review step has no answers: the form's last step was saved by Continue.
       answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
-      signature,
+      ...(signature ? { signature } : {}),
     }),
   );
   const resumeLink = useApiMutation(() => client.emailResumeLink({ email: draft.contact.email }));
@@ -898,8 +901,10 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
         return;
       }
     }
-    let signed: { signature: IntakeSignatureInput } | { error: string };
-    if (agreements.data) {
+    let signed: { signature: IntakeSignatureInput | undefined } | { error: string };
+    if (unsigned) {
+      signed = { signature: undefined };
+    } else if (agreements.data) {
       signed = agreementSignature(agreements.data, agreement);
     } else if (agreements.isError || agreements.data === null) {
       signed = {
@@ -1131,10 +1136,14 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
             {aside && (
               <SubmitBand
                 title={fill(step.title)}
-                subtitle="Please read the agreement below, certify, sign, and submit your intake form."
+                subtitle={
+                  unsigned
+                    ? 'Please review your answers and submit your intake form.'
+                    : 'Please read the agreement below, certify, sign, and submit your intake form.'
+                }
               />
             )}
-            {step.review && (
+            {step.review && !unsigned && (
               <AgreementPanel
                 firmSlug={firmSlug}
                 block={agreements.data}

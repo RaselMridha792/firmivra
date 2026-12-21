@@ -134,16 +134,15 @@ function LinkForm({ firmSlug }: { firmSlug: string }) {
       key: linkKey(firmSlug),
       get: () => client.get(),
       saveStep: (step, body) => client.saveStep(step, body),
-      // A lead's link always signs (its block never says signatureRequired: false). A client's
-      // never does: a form that needs a signature is signed and submitted in the portal.
+      // A lead's link signs unless its block says signatureRequired: false (Appointments Review
+      // 4, R10: the firm turned the service's agreement off); the review step then sends none. A
+      // client's never does: a form that needs a signature is signed and submitted in the portal.
       submit: ({ signature, ...rest }) =>
         isClient
           ? signInToSign
             ? Promise.reject(new Error(INTAKE_LINK_ERRORS.SIGN_IN_TO_SIGN))
             : client.submit(rest)
-          : signature
-            ? client.submit({ ...rest, signature })
-            : Promise.reject(new Error('Sign the agreement to submit this form.')),
+          : client.submit(signature ? { ...rest, signature } : rest),
       agreementsKey: [...linkKey(firmSlug), 'agreements'],
       // A client's review step shows no signature: the portal asks for it.
       agreements: () =>
