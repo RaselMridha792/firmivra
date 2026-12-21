@@ -493,6 +493,22 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
     });
     return p && { clientId: p.advisoryClient.clientId, values: { title: short(p.name) } };
   },
+  // Integrations Review 3 (R07): a request Firmivra marked Available or Declined. It reaches only
+  // its requester (while an ACTIVE member) and names the tool and the status, never the Super
+  // Admin's internal note. Any other status has no notice.
+  integration_request: async (tx, businessId, id) => {
+    const r = await tx.integrationRequest.findFirst({
+      where: { businessId, id, status: { in: ['AVAILABLE', 'DECLINED'] } },
+      select: { providerName: true, status: true, requestedByUserId: true },
+    });
+    return (
+      r && {
+        clientId: null,
+        values: { title: short(r.providerName), status: r.status },
+        personUserId: r.requestedByUserId,
+      }
+    );
+  },
   // The person's own account: reaches only them, and only if they have a place in this firm.
   user: (_tx, _businessId, id) =>
     Promise.resolve({ clientId: null, values: {}, personUserId: id.toLowerCase() }),

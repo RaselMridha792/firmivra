@@ -46,10 +46,12 @@ import {
 import { Roles } from '../auth/decorators.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { AdminPrisma } from '../firm-applications/admin-prisma.js';
+import { AdminIntegrationRequestsController } from './admin-integration-requests.controller.js';
 import { AdminIntegrationsOpsController } from './admin-integrations-ops.controller.js';
 import { ApiAccessService } from './api-access.service.js';
 import { IntegrationCatalogService } from './catalog.service.js';
 import { IntegrationInsightsService } from './integration-insights.service.js';
+import { AdminIntegrationRequestsService } from './integration-requests.service.js';
 import { IntegrationRunWorker } from './integration-run-worker.js';
 import { createPlatformSecretStore, PLATFORM_SECRETS } from './platform-secrets.js';
 import { PlatformIntegrationsService } from './platform-integrations.service.js';
@@ -269,9 +271,15 @@ export class AdminIntegrationsController {
 }
 
 @Module({
-  controllers: [AdminIntegrationsController, AdminIntegrationsOpsController],
+  controllers: [
+    // Integrations Review 3 (R07, B02, O13): firms' integration requests.
+    AdminIntegrationRequestsController,
+    AdminIntegrationsController,
+    AdminIntegrationsOpsController,
+  ],
   providers: [
     AdminPrisma,
+    AdminIntegrationRequestsService,
     PlatformIntegrationsService,
     IntegrationCatalogService,
     ApiAccessService,

@@ -457,7 +457,15 @@ export const AdminIntegrationAuditEntry = z.object({
   label: z.string(),
   category: z.enum(['INTEGRATION', 'SECURITY']),
   target: z.object({
-    type: z.enum(['PLATFORM_INTEGRATION', 'CATALOG_ITEM', 'API_KEY', 'WEBHOOK', 'LOG_EXPORT']),
+    type: z.enum([
+      'PLATFORM_INTEGRATION',
+      'CATALOG_ITEM',
+      'API_KEY',
+      'WEBHOOK',
+      'LOG_EXPORT',
+      // Integrations Review 3 (O13): a firm's integration request, its review and its notice.
+      'INTEGRATION_REQUEST',
+    ]),
     id: z.string(),
     name: z.string(),
   }),

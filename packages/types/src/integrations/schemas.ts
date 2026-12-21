@@ -637,6 +637,28 @@ export type IntegrationRequestRow = z.infer<typeof IntegrationRequestRow>;
 export const IntegrationRequestList = z.object({ items: z.array(IntegrationRequestRow) });
 export type IntegrationRequestList = z.infer<typeof IntegrationRequestList>;
 
+/**
+ * I-UA03 (Integrations Review Two), and the Super Admin's review (Integrations Review 3, B02): what
+ * each status is called, on the firm's My requests and in the Super Admin console alike.
+ */
+export const INTEGRATION_REQUEST_STATUS_LABELS: Readonly<Record<IntegrationRequestStatus, string>> =
+  {
+    NEW: 'New',
+    REVIEWING: 'In review',
+    PLANNED: 'Planned',
+    IN_DEVELOPMENT: 'In development',
+    AVAILABLE: 'Available',
+    DECLINED: 'Declined',
+  };
+
+/**
+ * The reference a firm quotes for a request: "IR-" and the first eight characters of its id
+ * (IR-01A1E79C). Integrations Review 3 (B02): the Super Admin finds the same request by it.
+ */
+export function integrationRequestReference(id: string): string {
+  return `IR-${id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+}
+
 // ---------- Custom API & Webhooks ----------
 
 export const CustomIntegrationAuth = z.enum(['NONE', 'API_KEY', 'BEARER_TOKEN', 'HMAC_SIGNATURE']);

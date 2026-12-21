@@ -82,6 +82,11 @@ export const NotificationTargetKind = z.enum([
   'esign_request',
   /** Client Portal Review 3 R15: a client record itself, firm site only (the client's page). */
   'client',
+  /**
+   * Integrations Review 3 (R07): a firm's integration request, firm site only (My requests). Its
+   * id is the request's (IntegrationRequestRow.id).
+   */
+  'integration_request',
 ]);
 export type NotificationTargetKind = z.infer<typeof NotificationTargetKind>;
 
@@ -300,6 +305,17 @@ export const NOTIFICATION_EVENTS = {
    *  held in the bell with the request name, client and timestamp. Never on a partial signature.
    */
   'esign.completed': { category: 'SERVICES', kind: 'esign_request', to: 'staff' },
+  // ----- Integrations -----
+  /**
+   * Integrations Review 3 (R07, O13): Firmivra marked the member's own integration request
+   * Available or Declined. Only its requester, while an ACTIVE member; one bell item per decision,
+   * no email. New, In review, Planned and In development send nothing (My requests shows them).
+   */
+  'integration-request.decided': {
+    category: 'SERVICES',
+    kind: 'integration_request',
+    to: 'staff',
+  },
 } as const satisfies Record<
   string,
   {
