@@ -312,21 +312,21 @@ describe('action timing (Automations Review 3 R20, R21)', () => {
     const rule = await createRule(actions, trigger);
     await activate(rule.id);
     const clientId = await newClient('Past holiday');
-    const confirmation = AutomationEventConfirmation.parse(
-      ok(
-        await call('post', '/confirmations', {
-          event: 'client.custom_event',
-          recordId: clientId,
-          occurrence: mark('Past holiday'),
-          reference: 'Past holiday',
-        }),
-        201,
-      ),
-    );
+    const occurrence = mark('Past holiday');
     await inFirm(async (tx) => {
-      await tx.automationEventConfirmation.update({
-        where: { businessId_id: { businessId: firm, id: confirmation.id } },
-        data: { confirmedAt: anchor },
+      await tx.automationEventConfirmation.create({
+        data: {
+          businessId: firm,
+          sourceModule: 'CLIENTS',
+          eventCode: 'client.custom_event',
+          recordKind: 'client',
+          recordId: clientId,
+          occurrenceKey: `client.custom_event:${clientId}:${occurrence}`,
+          clientId,
+          confirmedByUserId: owner.id,
+          confirmedAt: anchor,
+          reference: 'Past holiday',
+        },
       });
       await tx.automationRuleVersion.updateMany({
         where: { businessId: firm, ruleId: rule.id },
