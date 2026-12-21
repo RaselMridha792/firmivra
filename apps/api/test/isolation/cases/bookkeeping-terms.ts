@@ -65,6 +65,8 @@ export const cases: CaseModule['cases'] = {
   },
 
   [`GET ${BASE}/clients/:id/terms`]: { params: { id: 'bookkeepingClient' } },
+  // Flow-N5/N6: the client's signed service agreement and its delivery, read only.
+  [`GET ${BASE}/clients/:id/agreement`]: { params: { id: 'bookkeepingClient' } },
   [`GET ${BASE}/clients/:id/terms/history`]: { params: { id: 'bookkeepingClient' } },
   [`GET ${BASE}/clients/:id/terms/payment-schedule`]: { params: { id: 'bookkeepingClient' } },
   [`POST ${BASE}/clients/:id/terms`]: {
