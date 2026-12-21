@@ -324,6 +324,7 @@ export function ReportMenu({
       {dialog === 'reviewer' ? (
         <ReviewerDialog
           row={row}
+          clientId={row.bookkeepingClientId}
           subtitle={`${row.name} · ${row.periodLabel}`}
           onClose={() => setDialog(undefined)}
           onSave={(body) =>

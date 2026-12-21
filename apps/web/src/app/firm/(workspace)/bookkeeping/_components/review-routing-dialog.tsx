@@ -39,11 +39,14 @@ const NONE = '__none';
  */
 export function ReviewerDialog({
   row,
+  clientId,
   subtitle,
   onSave,
   onClose,
 }: {
   row: Routed;
+  /** The bookkeeping client: only members who can open its work are offered. */
+  clientId: string | undefined;
   subtitle: string;
   onSave: (body: {
     reviewRouting: ReviewRouting;
@@ -53,8 +56,11 @@ export function ReviewerDialog({
 }) {
   const { role } = useFirm();
   const manager = role === 'OWNER' || role === 'ADMIN';
-  // The members who may review (Read Only and Client Support never do), as the API checks.
-  const team = useApiQuery([...BK_KEY, 'reviewers'], () => api.bookkeeping.reviewers());
+  // The members who may review (Read Only and Client Support never do) and can open this
+  // client's work (Owners, Admins and its assigned member), as the API checks.
+  const team = useApiQuery([...BK_KEY, 'reviewers', clientId ?? ''], () =>
+    api.bookkeeping.reviewers(clientId),
+  );
   const initial =
     row.reviewRouting === 'ASSIGNED'
       ? (row.reviewer?.userId ?? '')

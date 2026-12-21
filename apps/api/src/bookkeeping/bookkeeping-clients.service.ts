@@ -637,7 +637,8 @@ export class BookkeepingClientsService {
       });
       if (!client) throw errors.notFound();
       if (body.assignedUserId) await checkAssignee(tx, businessId, body.assignedUserId, client);
-      if (body.reviewerUserId) await this.checkReviewer(tx, businessId, body.reviewerUserId);
+      if (body.reviewerUserId)
+        await this.checkReviewer(tx, businessId, body.reviewerUserId, client.assignedUserId);
       let engagement = await tx.engagement.findFirst({
         where: {
           businessId,
@@ -737,11 +738,17 @@ export class BookkeepingClientsService {
   }
 
   /**
-   * A reviewer is an active member of this firm whose role may review (FOR SHARE keeps them so
-   * until the change commits): the same rule as Choose Reviewer (review-routing.ts).
+   * A reviewer is an active member of this firm whose role may review and who can open this
+   * client's work (FOR SHARE keeps them so until the change commits): the same rule as Choose
+   * Reviewer (review-routing.ts).
    */
-  private checkReviewer(tx: TxClient, businessId: string, userId: string) {
-    return checkReviewerMember(tx, businessId, userId);
+  private checkReviewer(
+    tx: TxClient,
+    businessId: string,
+    userId: string,
+    clientAssigneeUserId: string | null,
+  ) {
+    return checkReviewerMember(tx, businessId, userId, clientAssigneeUserId);
   }
 
   // ---------- Workspace ----------
@@ -970,7 +977,14 @@ export class BookkeepingClientsService {
         recompute = true;
       }
       if (body.reviewerUserId !== undefined) {
-        if (body.reviewerUserId) await this.checkReviewer(tx, businessId, body.reviewerUserId);
+        if (body.reviewerUserId) {
+          await this.checkReviewer(
+            tx,
+            businessId,
+            body.reviewerUserId,
+            await this.clientAssignee(tx, businessId, p.engagement.clientId),
+          );
+        }
         data.reviewerUserId = body.reviewerUserId;
       }
       if (body.portalDefaults !== undefined) {

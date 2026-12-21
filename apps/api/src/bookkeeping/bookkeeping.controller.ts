@@ -34,6 +34,7 @@ import {
   type BookkeepingOverview,
   BookkeepingOverviewQuery,
   BookkeepingPauseRequest,
+  BookkeepingReviewersQuery,
   type BookkeepingPeriod,
   BookkeepingPeriodId,
   type BookkeepingPeriodList,
@@ -825,10 +826,16 @@ export class BookkeepingController {
 
   // ---------- Reports ----------
 
-  /** Review 3 (Flow-N4): the members Choose Reviewer offers; any member reads it. */
+  /**
+   * Review 3 (Flow-N4): the members Choose Reviewer offers; any member reads it. With `clientId`,
+   * only those who can open that client's work.
+   */
   @Get('reviewers')
-  reviewers(@CurrentTenant() tenant: TenantContext): Promise<BookkeepingReviewerList> {
-    return this.reports.reviewers(tenant.businessId);
+  reviewers(
+    @CurrentTenant() tenant: TenantContext,
+    @Query(pipe(BookkeepingReviewersQuery)) q: z.output<typeof BookkeepingReviewersQuery>,
+  ): Promise<BookkeepingReviewerList> {
+    return this.reports.reviewers(tenant.businessId, q.clientId);
   }
 
   @Get('reports')

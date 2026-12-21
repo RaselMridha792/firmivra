@@ -88,6 +88,8 @@ const clients = {
   pnl: '',
   setup: '',
   routing: '',
+  // Review 3 (Flow-N4): a client assigned to the Bookkeeper, who reviews its work.
+  routingBookkeeper: '',
 };
 
 let app: INestApplication;
@@ -380,6 +382,9 @@ beforeAll(async () => {
     ] as const) {
       clients[key] = await mk(`Fake ${key} client`, { assignedUserId: people.staffA.id });
     }
+    clients.routingBookkeeper = await mk('Fake routing bookkeeper client', {
+      assignedUserId: people.bookkeeperA.id,
+    });
   });
   await runInScope(owner, { kind: 'business', businessId: ids.firmB }, async (tx) => {
     clients.foreign = (
@@ -4594,6 +4599,7 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
   let bk = '';
   let statement = '';
   beforeAll(async () => {
+    // The client is assigned to staffA: its reviewers are Owners, Admins and staffA.
     bk = await bkFor(clients.routing);
     const ws = exact(
       BookkeepingClientWorkspace,
@@ -4603,8 +4609,13 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
   });
   const review = (kind: 'reports' | 'reconciliations', id: string, who: Who, body: object) =>
     call('put', `/${kind}/${id}/review`, who, body);
+  const reviewerIds = async (query = '') =>
+    exact(
+      BookkeepingReviewerList,
+      await call('get', `/reviewers${query}`, people.staffA),
+    ).items.map((m) => m.userId);
 
-  it('a report: the assigned reviewer approves or sends back, even off their clients; Staff never skip review', async () => {
+  it('a report: the assigned reviewer approves or sends back; a reviewer can always open the work; Staff never skip review', async () => {
     const r = await mkReport(bk);
     // No reviewer on the client: not chosen, and an Owner or Admin approves as before.
     expect(r).toMatchObject({ reviewRouting: null, reviewer: null });
@@ -4642,6 +4653,25 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
       409,
       'NOT_A_MEMBER',
     );
+    // Rasel's review of #1955: staff2A is not on this client and could not open the work, so
+    // they are not offered and never chosen.
+    expectError(
+      await review('reports', r.id, people.staffA, {
+        reviewRouting: 'ASSIGNED',
+        reviewerUserId: people.staff2A.id,
+      }),
+      409,
+      'CLIENT_NOT_ASSIGNED',
+    );
+    expect(await reviewerIds()).toContain(people.staff2A.id);
+    const forClient = await reviewerIds(`?clientId=${bk}`);
+    expect(forClient).toEqual(
+      expect.arrayContaining([people.ownerA.id, people.adminA.id, people.staffA.id]),
+    );
+    expect(forClient).not.toContain(people.staff2A.id);
+    expect(forClient).not.toContain(people.bookkeeperA.id);
+    expect(forClient).not.toContain(people.readOnlyA.id);
+
     await call('post', `/reports/${r.id}/start`, people.staffA, {});
     // The preparer never reviews their own report.
     expectError(
@@ -4652,28 +4682,17 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
       409,
       'REVIEWER_IS_PREPARER',
     );
-    // staff2A is not assigned this client: as its reviewer they still reach it.
-    expectError(await call('get', `/reports/${r.id}`, people.staff2A), 404, 'NOT_FOUND');
     const routed = exact(
       BookkeepingReportRow,
       await review('reports', r.id, people.staffA, {
         reviewRouting: 'ASSIGNED',
-        reviewerUserId: people.staff2A.id.toUpperCase(),
+        reviewerUserId: people.adminA.id.toUpperCase(),
       }),
     );
     expect(routed).toMatchObject({
       reviewRouting: 'ASSIGNED',
-      reviewer: { userId: people.staff2A.id },
+      reviewer: { userId: people.adminA.id },
     });
-    expect(
-      exact(BookkeepingReportRow, await call('get', `/reports/${r.id}`, people.staff2A)).id,
-    ).toBe(r.id);
-    expect(
-      exact(
-        BookkeepingReportPage,
-        await call('get', '/reports?pageSize=100', people.staff2A),
-      ).items.map((i) => i.id),
-    ).toContain(r.id);
     await call('post', `/reports/${r.id}/submit-review`, people.staffA, {});
     expectError(
       await review('reports', r.id, people.ownerA, { reviewRouting: 'SELF', reviewerUserId: null }),
@@ -4685,32 +4704,74 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
       403,
       'FORBIDDEN',
     );
-    const back = exact(
-      BookkeepingReportRow,
-      await call('post', `/reports/${r.id}/send-back`, people.staff2A, { note: 'Fake fix note' }),
-    );
-    expect(back.status).toBe('IN_PROGRESS');
+    expect(
+      exact(
+        BookkeepingReportRow,
+        await call('post', `/reports/${r.id}/send-back`, people.adminA, { note: 'Fake fix note' }),
+      ).status,
+    ).toBe('IN_PROGRESS');
     await call('post', `/reports/${r.id}/submit-review`, people.staffA, {});
-    const approved = exact(
-      BookkeepingReportRow,
-      await call('post', `/reports/${r.id}/approve`, people.staff2A, {}),
-    );
-    expect(approved).toMatchObject({
-      status: 'APPROVED',
-      reviewedBy: { userId: people.staff2A.id },
-    });
-    // Another member with no part in it still cannot approve or send back.
-    expectError(
-      await call('post', `/reports/${r.id}/send-back`, people.staffA, {}),
-      403,
-      'FORBIDDEN',
-    );
+    expect(
+      exact(
+        BookkeepingReportRow,
+        await call('post', `/reports/${r.id}/approve`, people.adminA, {}),
+      ),
+    ).toMatchObject({ status: 'APPROVED', reviewedBy: { userId: people.adminA.id } });
     expect(await auditActions(r.id)).toEqual(
       expect.arrayContaining(['bookkeeping.report.review_routed', 'bookkeeping.report.approved']),
     );
   });
 
-  it('a report with no review is approved when sent; self-review is for an Owner or Admin', async () => {
+  it('a Staff reviewer opens, approves or sends back the work of their own client that someone else prepared', async () => {
+    const r = await mkReport(bk);
+    await call('post', `/reports/${r.id}/start`, people.adminA, {});
+    expect(
+      exact(
+        BookkeepingReportRow,
+        await review('reports', r.id, people.ownerA, {
+          reviewRouting: 'ASSIGNED',
+          reviewerUserId: people.staffA.id,
+        }),
+      ),
+    ).toMatchObject({ reviewRouting: 'ASSIGNED', reviewer: { userId: people.staffA.id } });
+    await call('post', `/reports/${r.id}/submit-review`, people.adminA, {});
+    // The reviewer sees what they approve: the report, its preview and its versions.
+    expect(
+      exact(BookkeepingReportRow, await call('get', `/reports/${r.id}`, people.staffA)).id,
+    ).toBe(r.id);
+    exact(BookkeepingReportPreview, await call('get', `/reports/${r.id}/preview`, people.staffA));
+    exact(
+      BookkeepingReportVersionList,
+      await call('get', `/reports/${r.id}/versions`, people.staffA),
+    );
+    expect(
+      exact(
+        BookkeepingReportPage,
+        await call('get', '/reports?pageSize=100', people.staffA),
+      ).items.map((i) => i.id),
+    ).toContain(r.id);
+    // Off this client, staff2A has no part in it: not found, as before Flow-N4.
+    expectError(
+      await call('post', `/reports/${r.id}/approve`, people.staff2A, {}),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      exact(
+        BookkeepingReportRow,
+        await call('post', `/reports/${r.id}/send-back`, people.staffA, { note: 'Fake fix note' }),
+      ).status,
+    ).toBe('IN_PROGRESS');
+    await call('post', `/reports/${r.id}/submit-review`, people.adminA, {});
+    expect(
+      exact(
+        BookkeepingReportRow,
+        await call('post', `/reports/${r.id}/approve`, people.staffA, {}),
+      ),
+    ).toMatchObject({ status: 'APPROVED', reviewedBy: { userId: people.staffA.id } });
+  });
+
+  it('no review and self-review are for an Owner or Admin only: Staff work is never approved without someone else looking', async () => {
     const none = await mkReport(bk);
     const set = exact(
       BookkeepingReportRow,
@@ -4721,12 +4782,41 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
     );
     expect(set).toMatchObject({ reviewRouting: 'NONE', reviewer: null });
     await call('post', `/reports/${none.id}/start`, people.adminA, {});
+    // Sent by a Staff member: refused, even when an Admin prepared it.
+    expectError(
+      await call('post', `/reports/${none.id}/submit-review`, people.staffA, {}),
+      409,
+      'REVIEWER_IS_PREPARER',
+    );
     expect(
       exact(
         BookkeepingReportRow,
         await call('post', `/reports/${none.id}/submit-review`, people.adminA, {}),
       ),
     ).toMatchObject({ status: 'APPROVED', reviewedBy: { userId: people.adminA.id } });
+    // Going without review is audited as an approval too.
+    expect(await auditActions(none.id)).toEqual(
+      expect.arrayContaining(['bookkeeping.report.submitted', 'bookkeeping.report.approved']),
+    );
+
+    // Rasel's review of #1955: an Owner sets "No review" and a Staff member prepares and sends it.
+    const staffNone = await mkReport(bk);
+    await review('reports', staffNone.id, people.ownerA, {
+      reviewRouting: 'NONE',
+      reviewerUserId: null,
+    });
+    await call('post', `/reports/${staffNone.id}/start`, people.staffA, {});
+    expectError(
+      await call('post', `/reports/${staffNone.id}/submit-review`, people.staffA, {}),
+      409,
+      'REVIEWER_IS_PREPARER',
+    );
+    // Prepared by a Staff member and sent by an Owner: still Staff work, still refused.
+    expectError(
+      await call('post', `/reports/${staffNone.id}/submit-review`, people.ownerA, {}),
+      409,
+      'REVIEWER_IS_PREPARER',
+    );
 
     // Self-review on work a Staff member prepared is refused when it goes for review.
     const self = await mkReport(bk);
@@ -4755,6 +4845,12 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
   });
 
   it("a new report or reconciliation takes the client's reviewer", async () => {
+    // The client's reviewer follows the same rule: someone who can open its work.
+    expectError(
+      await call('patch', `/clients/${bk}`, people.ownerA, { reviewerUserId: people.staff2A.id }),
+      409,
+      'CLIENT_NOT_ASSIGNED',
+    );
     await call('patch', `/clients/${bk}`, people.ownerA, { reviewerUserId: people.adminA.id });
     try {
       expect(await mkReport(bk)).toMatchObject({
@@ -4785,7 +4881,7 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
     }
   });
 
-  it('a reconciliation: the assigned reviewer approves or reopens it; no review approves on ready', async () => {
+  it('a reconciliation: the assigned reviewer opens, approves or reopens it; no review is for an Owner or Admin', async () => {
     const period = (await mkPeriod(bk)).id;
     await call('post', `/periods/${period}/start`, people.staffA, {});
     const mk = async () =>
@@ -4821,43 +4917,53 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
       409,
       'REVIEWER_IS_PREPARER',
     );
-    expectError(await call('get', `/reconciliations/${r.id}`, people.staff2A), 404, 'NOT_FOUND');
+    expectError(
+      await review('reconciliations', r.id, people.ownerA, {
+        reviewRouting: 'ASSIGNED',
+        reviewerUserId: people.staff2A.id,
+      }),
+      409,
+      'CLIENT_NOT_ASSIGNED',
+    );
+    // staffA reviews what an Admin marks ready on staffA's own client.
     expect(
       exact(
         BookkeepingReconciliation,
-        await review('reconciliations', r.id, people.staffA, {
+        await review('reconciliations', r.id, people.ownerA, {
           reviewRouting: 'ASSIGNED',
-          reviewerUserId: people.staff2A.id,
+          reviewerUserId: people.staffA.id,
         }),
       ),
-    ).toMatchObject({ reviewRouting: 'ASSIGNED', reviewer: { userId: people.staff2A.id } });
+    ).toMatchObject({ reviewRouting: 'ASSIGNED', reviewer: { userId: people.staffA.id } });
+    await call('post', `/reconciliations/${r.id}/ready`, people.adminA, {});
+    // The reviewer sees what they approve: the reconciliation, its lines and its period.
+    exact(
+      BookkeepingReconciliationItems,
+      await call('get', `/reconciliations/${r.id}/items`, people.staffA),
+    );
     expect(
-      exact(
-        BookkeepingReconciliation,
-        await call('get', `/reconciliations/${r.id}`, people.staff2A),
-      ).id,
-    ).toBe(r.id);
-    await call('post', `/reconciliations/${r.id}/ready`, people.staffA, {});
+      exact(BookkeepingPeriod, await call('get', `/periods/${period}`, people.staffA)).id,
+    ).toBe(period);
     expectError(
-      await call('post', `/reconciliations/${r.id}/approve`, people.staffA, {}),
-      403,
-      'FORBIDDEN',
+      await call('post', `/reconciliations/${r.id}/approve`, people.staff2A, {}),
+      404,
+      'NOT_FOUND',
     );
     expect(
       exact(
         BookkeepingReconciliation,
-        await call('post', `/reconciliations/${r.id}/reopen`, people.staff2A, {
+        await call('post', `/reconciliations/${r.id}/reopen`, people.staffA, {
           reason: 'Fake check again',
         }),
       ).status,
     ).toBe('REOPENED');
-    await call('post', `/reconciliations/${r.id}/ready`, people.staffA, {});
+    await call('post', `/reconciliations/${r.id}/ready`, people.adminA, {});
     expect(
       exact(
         BookkeepingReconciliation,
-        await call('post', `/reconciliations/${r.id}/approve`, people.staff2A, {}),
+        await call('post', `/reconciliations/${r.id}/approve`, people.staffA, {}),
       ),
-    ).toMatchObject({ status: 'APPROVED', approvedBy: { userId: people.staff2A.id } });
+    ).toMatchObject({ status: 'APPROVED', approvedBy: { userId: people.staffA.id } });
     expect(await auditActions(r.id)).toEqual(
       expect.arrayContaining([
         'bookkeeping.reconciliation.review_routed',
@@ -4865,18 +4971,31 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
       ]),
     );
 
-    // An Owner sets it to go without review: ready approves it.
+    // Rasel's review of #1955: an Owner sets it to go without review and a Staff member marks
+    // it ready: refused, so Staff work is never approved without someone else looking.
     const none = await mk();
     await review('reconciliations', none.id, people.ownerA, {
       reviewRouting: 'NONE',
       reviewerUserId: null,
     });
+    expectError(
+      await call('post', `/reconciliations/${none.id}/ready`, people.staffA, {}),
+      409,
+      'REVIEWER_IS_PREPARER',
+    );
+    // An Admin marks it ready: approved, and audited as an approval.
     expect(
       exact(
         BookkeepingReconciliation,
-        await call('post', `/reconciliations/${none.id}/ready`, people.staffA, {}),
+        await call('post', `/reconciliations/${none.id}/ready`, people.adminA, {}),
       ),
-    ).toMatchObject({ status: 'APPROVED', approvedBy: { userId: people.staffA.id } });
+    ).toMatchObject({ status: 'APPROVED', approvedBy: { userId: people.adminA.id } });
+    expect(await auditActions(none.id)).toEqual(
+      expect.arrayContaining([
+        'bookkeeping.reconciliation.ready',
+        'bookkeeping.reconciliation.approved',
+      ]),
+    );
 
     // Assigned to the member who then marks it ready: refused.
     const own = await mk();
@@ -4891,9 +5010,8 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
     );
   });
 
-  it('a Bookkeeper may review and approve; Read Only never reviews, on the client or the report (Rasel, #1951)', async () => {
-    const list = exact(BookkeepingReviewerList, await call('get', '/reviewers', people.staffA));
-    const listed = list.items.map((m) => m.userId);
+  it('a Bookkeeper may review and approve on their own client; Read Only never reviews (Rasel, #1951)', async () => {
+    const listed = await reviewerIds();
     expect(listed).toEqual(
       expect.arrayContaining([people.ownerA.id, people.staffA.id, people.bookkeeperA.id]),
     );
@@ -4914,35 +5032,42 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
       409,
       'NOT_A_MEMBER',
     );
-    // A client whose reviewer is a Bookkeeper: its new reports go to them, and choosing them
-    // again is fine.
-    await call('patch', `/clients/${bk}`, people.ownerA, { reviewerUserId: people.bookkeeperA.id });
-    try {
-      const routed = await mkReport(bk);
-      expect(routed).toMatchObject({
-        reviewRouting: 'ASSIGNED',
-        reviewer: { userId: people.bookkeeperA.id },
-      });
-      expect(
-        exact(
-          BookkeepingReportRow,
-          await review('reports', routed.id, people.staffA, {
-            reviewRouting: 'ASSIGNED',
-            reviewerUserId: people.bookkeeperA.id,
-          }),
-        ).reviewer?.userId,
-      ).toBe(people.bookkeeperA.id);
-      await call('post', `/reports/${routed.id}/start`, people.staffA, {});
-      await call('post', `/reports/${routed.id}/submit-review`, people.staffA, {});
-      expect(
-        exact(
-          BookkeepingReportRow,
-          await call('post', `/reports/${routed.id}/approve`, people.bookkeeperA, {}),
-        ),
-      ).toMatchObject({ status: 'APPROVED', reviewedBy: { userId: people.bookkeeperA.id } });
-    } finally {
-      await call('patch', `/clients/${bk}`, people.ownerA, { reviewerUserId: null });
-    }
+    // Not on this client: the Bookkeeper could not open the work.
+    expectError(
+      await call('patch', `/clients/${bk}`, people.ownerA, {
+        reviewerUserId: people.bookkeeperA.id,
+      }),
+      409,
+      'CLIENT_NOT_ASSIGNED',
+    );
+    // On a client assigned to the Bookkeeper: its new reports go to them, and they approve
+    // what an Owner prepared.
+    const own = await bkFor(clients.routingBookkeeper);
+    expect(await reviewerIds(`?clientId=${own}`)).toContain(people.bookkeeperA.id);
+    await call('patch', `/clients/${own}`, people.ownerA, {
+      reviewerUserId: people.bookkeeperA.id,
+    });
+    const routed = exact(
+      BookkeepingReportRow,
+      await call('post', `/clients/${own}/reports`, people.ownerA, {
+        reportType: 'PROFIT_LOSS',
+        periodLabel: 'Fake bookkeeper review period',
+        dueOn: day(7),
+      }),
+      201,
+    );
+    expect(routed).toMatchObject({
+      reviewRouting: 'ASSIGNED',
+      reviewer: { userId: people.bookkeeperA.id },
+    });
+    await call('post', `/reports/${routed.id}/start`, people.ownerA, {});
+    await call('post', `/reports/${routed.id}/submit-review`, people.ownerA, {});
+    expect(
+      exact(
+        BookkeepingReportRow,
+        await call('post', `/reports/${routed.id}/approve`, people.bookkeeperA, {}),
+      ),
+    ).toMatchObject({ status: 'APPROVED', reviewedBy: { userId: people.bookkeeperA.id } });
   });
 
   it("firm B never routes firm A's work", async () => {
@@ -4950,6 +5075,11 @@ describe('who reviews a report or reconciliation (Review 3, Flow-N4)', () => {
     const body = { reviewRouting: 'ASSIGNED', reviewerUserId: people.ownerB.id };
     expectError(
       await call('put', `/reports/${r.id}/review`, people.ownerB, body, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/reviewers?clientId=${bk}`, people.ownerB, undefined, ids.firmB),
       404,
       'NOT_FOUND',
     );

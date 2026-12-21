@@ -430,6 +430,7 @@ export function ReconciliationScreen({ id }: { id: string }) {
       {dialog === 'reviewer' ? (
         <ReviewerDialog
           row={r}
+          clientId={p?.bookkeepingClientId}
           subtitle={`${r.account.name}${p ? ` · ${p.label}` : ''}`}
           onClose={() => setDialog(undefined)}
           onSave={(body) =>

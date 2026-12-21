@@ -20,7 +20,6 @@ import {
   findProfile,
   lockProfile,
   lockProfileOf,
-  isManager,
   reachEngagement,
   reportMemberIds,
   reportSelect,
@@ -42,7 +41,6 @@ import {
   checkReviewer,
   checkSubmit,
   chooseRouting,
-  reviewerReach,
   reviewersOf,
   routingOnCreate,
 } from './review-routing.js';
@@ -75,16 +73,11 @@ export class BookkeepingReportsService {
   ): Prisma.BookkeepingReportWhereInput {
     const and: Prisma.BookkeepingReportWhereInput[] = [
       { businessId },
-      // Review 3 (Flow-N4): Staff also see the reports they are the assigned reviewer of.
-      isManager(actor)
-        ? {}
-        : {
-            OR: [
-              { engagement: reachEngagement(actor) },
-              { reviewRouting: 'ASSIGNED', reviewerUserId: actor.userId.toLowerCase() },
-            ],
-          },
-      { engagement: { bookkeepingProfile: { is: { archivedAt: null } } } },
+      {
+        engagement: {
+          AND: [reachEngagement(actor), { bookkeepingProfile: { is: { archivedAt: null } } }],
+        },
+      },
     ];
     if (engagementId) and.push({ engagementId });
     if (q.status) and.push({ status: q.status });
@@ -219,19 +212,6 @@ export class BookkeepingReportsService {
     return row;
   }
 
-  /** The reach of a member acting as the report's assigned reviewer (else their own). */
-  private async reviewerOf(tx: TxClient, businessId: string, actor: BookkeepingActor, id: string) {
-    const mine = await tx.bookkeepingReport.count({
-      where: {
-        businessId,
-        id,
-        reviewRouting: 'ASSIGNED',
-        reviewerUserId: actor.userId.toLowerCase(),
-      },
-    });
-    return mine > 0 ? reviewerReach(actor) : actor;
-  }
-
   private async view(tx: TxClient, businessId: string, id: string): Promise<BookkeepingReportRow> {
     const row = await tx.bookkeepingReport.findFirstOrThrow({
       where: { businessId, id },
@@ -250,7 +230,7 @@ export class BookkeepingReportsService {
     id: string,
   ): Promise<BookkeepingReportRow> {
     const row = await inFirm(this.database, businessId, async (tx) => {
-      await this.find(tx, businessId, await this.reviewerOf(tx, businessId, actor, id), id);
+      await this.find(tx, businessId, actor, id);
       return this.view(tx, businessId, id);
     });
     await this.audit.log('bookkeeping.report.viewed', { type: 'bookkeeping_report', id });
@@ -326,14 +306,11 @@ export class BookkeepingReportsService {
       engagementId: string,
     ) => Promise<Prisma.BookkeepingReportUncheckedUpdateInput>,
     summary?: (name: string, periodLabel: string) => string,
-    asReviewer = false,
   ): Promise<BookkeepingReportRow> {
     return inFirm(this.database, businessId, async (tx) => {
-      // Review 3 (Flow-N4): an assigned Staff reviewer reaches the report they review.
-      const reach = asReviewer ? await this.reviewerOf(tx, businessId, actor, id) : actor;
-      const found = await this.find(tx, businessId, reach, id);
-      const profile = await lockProfileOf(tx, businessId, reach, found.engagementId);
-      const r = await this.find(tx, businessId, reach, id);
+      const found = await this.find(tx, businessId, actor, id);
+      const profile = await lockProfileOf(tx, businessId, actor, found.engagementId);
+      const r = await this.find(tx, businessId, actor, id);
       if (r.status === 'DELIVERED') throw errors.reportState('A delivered report is frozen');
       const data = await change(tx, r, r.engagementId);
       try {
@@ -361,6 +338,15 @@ export class BookkeepingReportsService {
         { type: 'bookkeeping_report', id },
         { clientId: profile.engagement.clientId },
       );
+      // Review 3 (Flow-N4): sent with no review step, it is approved too, so audit that as well.
+      if (action !== 'approved' && data.status === 'APPROVED') {
+        await this.audit.logIn(
+          tx,
+          'bookkeeping.report.approved',
+          { type: 'bookkeeping_report', id },
+          { clientId: profile.engagement.clientId, reviewRouting: 'NONE' },
+        );
+      }
       return this.view(tx, businessId, id);
     });
   }
@@ -400,11 +386,19 @@ export class BookkeepingReportsService {
       actor,
       id,
       'submitted',
-      async (tx, r) => {
+      async (tx, r, engagementId) => {
         if (r.status !== 'IN_PROGRESS')
           throw errors.reportState('Only a report in progress can be sent for review');
-        // Review 3 (Flow-N4): the preparer is whoever started it (else the sender).
-        await checkSubmit(tx, businessId, r, r.generatedByUserId ?? actor.userId);
+        // Review 3 (Flow-N4): the preparer is whoever started it (else the sender); with self-review
+        // or no review, both must be an Owner or Admin.
+        await checkSubmit(
+          tx,
+          businessId,
+          r,
+          engagementId,
+          r.generatedByUserId ?? actor.userId,
+          actor.userId,
+        );
         if (r.reviewRouting !== 'NONE') return { status: 'IN_REVIEW' };
         // No review step: sent for review is approved, with the same gate as an approval.
         await this.gate(tx, businessId, r.periodId, false);
@@ -418,9 +412,21 @@ export class BookkeepingReportsService {
     );
   }
 
-  /** Review 3 (Flow-N4): the members Choose Reviewer offers (names only, no client data). */
-  async reviewers(businessId: string): Promise<BookkeepingReviewerList> {
-    return { items: await inFirm(this.database, businessId, (tx) => reviewersOf(tx, businessId)) };
+  /**
+   * Review 3 (Flow-N4): the members Choose Reviewer offers (names only, no client data). For one
+   * bookkeeping client, only those who can open its work (404 for a client of no profile here).
+   */
+  async reviewers(businessId: string, clientId?: string): Promise<BookkeepingReviewerList> {
+    const items = await inFirm(this.database, businessId, async (tx) => {
+      if (!clientId) return reviewersOf(tx, businessId);
+      const profile = await tx.bookkeepingProfile.findFirst({
+        where: { businessId, id: clientId },
+        select: { engagement: { select: { client: { select: { assignedUserId: true } } } } },
+      });
+      if (!profile) throw errors.notFound();
+      return reviewersOf(tx, businessId, profile.engagement.client.assignedUserId);
+    });
+    return { items };
   }
 
   /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
@@ -435,10 +441,10 @@ export class BookkeepingReportsService {
       actor,
       id,
       'review_routed',
-      async (tx, r) => {
+      async (tx, r, engagementId) => {
         if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
           throw errors.reportState('The reviewer is chosen before the report goes for review');
-        return chooseRouting(tx, businessId, actor, body, r.generatedByUserId);
+        return chooseRouting(tx, businessId, actor, body, r.generatedByUserId, engagementId);
       },
       (n, l) =>
         body.reviewRouting === 'NONE'
@@ -468,7 +474,6 @@ export class BookkeepingReportsService {
         return { status: 'IN_PROGRESS', ...(note !== undefined ? { reviewNote: note } : {}) };
       },
       (n, l) => `${n} for ${l} sent back for changes`,
-      true,
     );
   }
 
@@ -511,7 +516,6 @@ export class BookkeepingReportsService {
         return { status: 'APPROVED', reviewedAt: new Date(), reviewedByUserId: actor.userId };
       },
       (n, l) => `${n} for ${l} approved`,
-      true,
     );
   }
 

@@ -439,9 +439,17 @@ export function createBookkeepingClient(request: ApiRequest) {
       ),
     markReconciliationReady: async (id: string): Promise<BookkeepingReconciliation> =>
       request(BookkeepingReconciliation, `${recon(id)}/ready`, post({})),
-    /** Review 3 (Flow-N4): the members Choose Reviewer offers. */
-    reviewers: async (): Promise<BookkeepingReviewerList> =>
-      request(BookkeepingReviewerList, `${BASE}/reviewers`),
+    /**
+     * Review 3 (Flow-N4): the members Choose Reviewer offers; for one bookkeeping client, only
+     * those who can open its work.
+     */
+    reviewers: async (clientId?: string): Promise<BookkeepingReviewerList> =>
+      request(
+        BookkeepingReviewerList,
+        clientId
+          ? `${BASE}/reviewers?clientId=${encodeURIComponent(clientId)}`
+          : `${BASE}/reviewers`,
+      ),
     /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
     setReconciliationReview: async (
       id: string,
