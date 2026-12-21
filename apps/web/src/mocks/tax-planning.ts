@@ -373,6 +373,18 @@ export function mockPlanRef(
     : null;
 }
 
+/**
+ * C20 (Tax Planning Review 3 R06): the newest live plan's id, for the clients mock's Open Tax
+ * Planning link, so the Services tab opens a real plan record as the API's workspace id does.
+ */
+export function mockCurrentPlanId(): string | null {
+  return (
+    [...livePlans]
+      .filter((p) => !p.archived)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.id ?? null
+  );
+}
+
 export function createTaxPlanningMock({
   role = 'OWNER',
   empty = false,
@@ -1005,10 +1017,14 @@ export function createTaxPlanningMock({
     void [_f, _e, _g, _o, _n, _c, _i, _s, _d, _ov, _sd, _di, _ce, _ch, _co, _cs, _ca, _et, _wf];
     return row;
   };
-  const clientRow = (c: (typeof refs)[number]): PlanningClientRow => {
-    const p = plans
+  const clientRow = (c: (typeof refs)[number], term?: string): PlanningClientRow => {
+    const list = plans
       .filter((x) => x.client.id === c.ref.id && !x.archived)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    // C22 (Review 3 R05): a search that names a plan makes the matching plan the row's plan (an
+    // exact name first), as the API does, so opening the row opens that exact plan.
+    const named = term ? list.filter((x) => x.name.toLowerCase().includes(term)) : [];
+    const p = named.find((x) => x.name.toLowerCase() === term) ?? named[0] ?? list[0];
     return {
       client: c.ref,
       entityLabel: c.label,
@@ -1021,6 +1037,17 @@ export function createTaxPlanningMock({
       assignedTo: p?.assignedTo ?? null,
       openOpportunities: opps.filter((o) => o.client.id === c.ref.id && OPEN.includes(o.status))
         .length,
+      // C22 (Review 3 R05): the client's own plans, newest year first, with year, status and version.
+      plans: [...list]
+        .sort((a, b) => b.planYear - a.planYear || b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 20)
+        .map((x) => ({
+          id: x.id,
+          name: x.name,
+          planYear: x.planYear,
+          status: x.status,
+          version: x.version,
+        })),
     };
   };
   const page = <T>(items: T[], p: number, size: number) => ({
@@ -1054,7 +1081,7 @@ export function createTaxPlanningMock({
   return {
     overview: () =>
       run(() => {
-        const rows = refs.map(clientRow);
+        const rows = refs.map((c) => clientRow(c));
         const live = plans.filter((p) => !p.archived);
         const inProgress = live.reduce(
           (n, p) =>
@@ -1160,9 +1187,9 @@ export function createTaxPlanningMock({
     clients: (q = {}) =>
       run(() => {
         const query = parseInput(PlanningClientsQuery, q);
-        const term = query.search?.toLowerCase();
+        const term = query.search?.trim().toLowerCase();
         let rows = refs
-          .map(clientRow)
+          .map((c) => clientRow(c, term))
           .filter(
             (r) =>
               (!term || `${r.client.name} ${r.planName ?? ''}`.toLowerCase().includes(term)) &&

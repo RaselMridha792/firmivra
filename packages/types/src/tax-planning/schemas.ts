@@ -94,11 +94,27 @@ export const PlanningKpi = z.object({
 });
 export type PlanningKpi = z.infer<typeof PlanningKpi>;
 
+/** C22 (Review 3 R05): one of the client's own plans, so a row can open the exact one. */
+export const PlanningClientPlan = z.object({
+  id: TaxPlanId,
+  name: z.string(),
+  planYear: PlanYear,
+  status: TaxPlanStatus,
+  /** The newest kept version (0 before any is kept). */
+  version: z.number().int(),
+});
+export type PlanningClientPlan = z.infer<typeof PlanningClientPlan>;
+
 /** A client in planning: the Recent Planning Clients rows and the Clients tab. */
 export const PlanningClientRow = z.object({
   client: ClientRef,
   /** "Individual", "Small Business", "Corporate"...: the client's entity type as the screen shows it. */
   entityLabel: z.string().nullable(),
+  /**
+   * C22 (Review 3 R05): the plan the row stands for. Searching by a plan's name makes the
+   * matching plan the row's plan, so opening the row opens that exact plan, never the client's
+   * default one.
+   */
   planId: z.uuid().nullable(),
   planName: z.string().nullable(),
   planYear: z.number().int().nullable(),
@@ -108,6 +124,11 @@ export const PlanningClientRow = z.object({
   potentialSavingsCents: z.number().int().nullable(),
   assignedTo: MemberRef.nullable(),
   openOpportunities: z.number().int(),
+  /**
+   * C22 (Review 3 R05): every plan of the client, newest year first (the 20 newest), each with
+   * its year, status and version, so the Clients tab lists them and opens any one exactly.
+   */
+  plans: z.array(PlanningClientPlan).max(20).optional(),
 });
 export type PlanningClientRow = z.infer<typeof PlanningClientRow>;
 

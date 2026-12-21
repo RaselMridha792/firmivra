@@ -205,17 +205,42 @@ export function PlanningClients() {
     {
       id: 'plan',
       label: 'Plan',
-      cell: (r) =>
-        r.planId ? (
-          <Link
-            href={`/tax-planning/plans/${r.planId}/edit`}
-            className="font-medium text-link hover:underline"
-          >
-            {r.planName}
-          </Link>
-        ) : (
-          '—'
-        ),
+      // C22 (Review 3 R05): the row's plan is the one a search matched (the exact plan opens),
+      // and every plan of the client is listed with its year, status and version.
+      cell: (r) => {
+        if (!r.planId) return '—';
+        const all = r.plans ?? [];
+        return (
+          <span className="flex min-w-0 flex-col gap-1">
+            <Link
+              href={`/tax-planning/plans/${r.planId}/edit`}
+              className="font-medium text-link hover:underline"
+            >
+              {r.planName}
+            </Link>
+            {all.length > 1 ? (
+              <details data-testid="all-plans">
+                <summary className="cursor-pointer text-xs font-medium text-link select-none">
+                  All plans ({all.length})
+                </summary>
+                <ul className="mt-1 flex flex-col gap-0.5 text-xs text-muted">
+                  {all.map((p) => (
+                    <li key={p.id} className="wrap-anywhere">
+                      <Link
+                        href={`/tax-planning/plans/${p.id}/edit`}
+                        className="font-medium text-link hover:underline"
+                      >
+                        {p.name}
+                      </Link>{' '}
+                      · {p.planYear} · {PLAN_STATUS[p.status] ?? p.status} · v{p.version}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </span>
+        );
+      },
     },
     { id: 'year', label: 'Year', cell: (r) => r.planYear ?? '—' },
     { id: 'status', label: 'Status', cell: (r) => <PlanPill status={r.status} /> },

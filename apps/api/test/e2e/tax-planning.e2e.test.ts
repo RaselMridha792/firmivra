@@ -2693,6 +2693,58 @@ describe('the overview, Clients tab, calendar and resources', () => {
       'NOT_FOUND',
     );
   });
+
+  it('C22 (Review 3 R05): a search by a plan name stands the matching plan on the row, and each row lists the client’s plans', async () => {
+    // Two plans for one client: the original edited last, so it is the client's default plan,
+    // and a QA copy of it found only by its own name.
+    const original = await createPlan({ clientId: clients.c4, name: mark('Harbor Base') });
+    const copyName = `${original.name} (Copy for QA)`;
+    const copy = TaxPlanDetail.parse(
+      ok(await call('post', `/plans/${original.id}/duplicate`, ownerA, { name: copyName }), 201),
+    );
+    ok(await changePlan(original.id, { notes: 'Edited after the copy (fake)' }));
+    const rowsFor = async (search: string) =>
+      PlanningClientPage.parse(
+        ok(await call('get', `/clients?search=${encodeURIComponent(search)}`, ownerA)),
+      ).items;
+
+    // The client's name alone keeps the default plan (the one worked on last).
+    const byClient = (await rowsFor('Nora Nobody')).find((r) => r.client.id === clients.c4);
+    expect([byClient?.planId, byClient?.planName]).toEqual([original.id, original.name]);
+
+    // The observed failure: the exact copy name returned the original plan's row. The matching
+    // plan must stand on the row, so opening it opens the copy, not the client's default plan.
+    const byCopy = (await rowsFor(copyName)).find((r) => r.client.id === clients.c4);
+    expect([byCopy?.planId, byCopy?.planName, byCopy?.status]).toEqual([
+      copy.id,
+      copyName,
+      'DRAFT',
+    ]);
+
+    // An exact name wins over a plan whose name merely contains the search.
+    const byOriginal = (await rowsFor(original.name)).find((r) => r.client.id === clients.c4);
+    expect(byOriginal?.planId).toBe(original.id);
+
+    // Each row lists the client's own plans, each with its year, status and version.
+    const listed = byCopy?.plans ?? [];
+    expect(listed.map((p) => p.id)).toEqual(expect.arrayContaining([original.id, copy.id]));
+    expect(listed.find((p) => p.id === copy.id)).toMatchObject({
+      name: copyName,
+      planYear: 2026,
+      status: 'DRAFT',
+      version: 0,
+    });
+    expect(listed.find((p) => p.id === original.id)).toMatchObject({
+      name: original.name,
+      planYear: 2026,
+    });
+
+    // Staff reach stays: Staff see none of this client's plans (not assigned to them).
+    const staffRows = PlanningClientPage.parse(
+      ok(await call('get', `/clients?search=${encodeURIComponent(copyName)}`, staffA)),
+    );
+    expect(staffRows.items).toEqual([]);
+  });
 });
 
 describe('the approved workflow (Review 2)', () => {
