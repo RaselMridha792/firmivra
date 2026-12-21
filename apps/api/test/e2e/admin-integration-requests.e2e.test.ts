@@ -101,7 +101,19 @@ const change = async (id: string, body: object) =>
   AdminIntegrationRequestDetail.parse(ok(await admin('patch', `/${id}`, body)));
 const listOf = async (query: string) =>
   ListAdminIntegrationRequestsResponse.parse(ok(await admin('get', `?${query}`)));
-const notices = (id: string) => app.get(IntegrationRequestNoticeJob).run({ requestIds: [id] });
+/**
+ * One run of the notice job for this request. It skips while another test file's run holds its
+ * lock (one database, e.g. the retention proof), so try again.
+ */
+async function notices(id: string) {
+  const job = app.get(IntegrationRequestNoticeJob);
+  let result = await job.run({ requestIds: [id] });
+  for (let i = 0; result.skipped && i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    result = await job.run({ requestIds: [id] });
+  }
+  return result;
+}
 
 /** The bell items about a request, for one person (the requester or anyone else). */
 const bellItems = (at: 'a' | 'b', requestId: string, userId?: string) =>
