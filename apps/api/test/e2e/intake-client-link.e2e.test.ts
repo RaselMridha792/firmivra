@@ -1009,10 +1009,12 @@ describe("Appointments Review 4 (R10): the service's client agreement turned off
       const { v } = await open(tokenOf(lastMail('offportal'))!);
       await fill(v);
       const portal = async (method: 'get' | 'post', path: string, body?: object) => {
+        // The token first: a request started before another one finishes loses its server.
+        const bearer = await tokenFor(logins.offportal.email);
         const req = request(app.getHttpServer())
           [method](`/api/v1/portal/${firms.a.slug}/me/intakes/${id}${path}`)
           .set('x-forwarded-for', `${viewer()}, 10.0.0.5`)
-          .set('authorization', `Bearer ${await tokenFor(logins.offportal.email)}`);
+          .set('authorization', `Bearer ${bearer}`);
         return body ? req.send(body) : req;
       };
       expect(IntakeAgreementBlock.parse(ok(await portal('get', '/agreements')))).toMatchObject({
