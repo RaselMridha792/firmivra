@@ -117,7 +117,9 @@ export function DocumentRequests({
   const items = (requests.data ?? []).filter(
     (r) => !r.packet && (r.status !== 'CANCELLED' || r.id === focusId),
   );
-  const sent = packets.data ?? [];
+  // R01: a packet the firm cancelled is left out too: View Items' "Canceled or expired" lists it
+  // and opens its own page (a link naming it goes there as well).
+  const sent = (packets.data ?? []).filter((p) => p.view !== 'CANCELLED');
   const work = tasks.data ?? [];
   if (items.length === 0 && sent.length === 0 && work.length === 0) return null;
   return (
