@@ -194,6 +194,7 @@ function publicDetails(p: PackageShape): PublicPackageDetails {
     bookingTypeId: p.appointmentType && bookable(p.appointmentType) ? p.appointmentType.id : null,
     addOns: p.allowClientAddOns
       ? p.addOns.map((a) => ({
+          id: a.id,
           name: a.name,
           description: a.description,
           priceCents: a.priceCents,

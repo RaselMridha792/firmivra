@@ -189,7 +189,15 @@ describe('a package’s public page (SP-1)', () => {
       savingsCents: 10_000,
       included: [{ name: `Personal return ${run}` }, { name: `Tax planning ${run}` }],
       notIncluded: [{ name: `Audit defense ${run}` }],
-      addOns: [{ name: 'Rush filing', description: null, priceCents: 7_500 }],
+      // The id is what checkout sends back to choose the add-on.
+      addOns: [
+        {
+          id: expect.any(String) as string,
+          name: 'Rush filing',
+          description: null,
+          priceCents: 7_500,
+        },
+      ],
       bookingTypeId: null,
     });
     const raw = JSON.stringify(res.body);
