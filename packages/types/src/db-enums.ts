@@ -2500,3 +2500,19 @@ export type LeadStepMode = z.infer<typeof LeadStepMode>;
 /** Leads R2 19: who owns a step once applied: the lead's owner, or the member who applied it. */
 export const LeadStepOwner = z.enum(['LEAD_OWNER', 'APPLIER']);
 export type LeadStepOwner = z.infer<typeof LeadStepOwner>;
+
+/** R3-R05: opt-outs are announcement preferences only, never essential notices. */
+export const OptOutChannel = z.enum(['EMAIL', 'SMS', 'PORTAL']);
+export type OptOutChannel = z.infer<typeof OptOutChannel>;
+
+export const OptOutCategory = z.enum(['ANNOUNCEMENT', 'CAMPAIGN']);
+export type OptOutCategory = z.infer<typeof OptOutCategory>;
+
+export const OptOutSource = z.enum(['SIGNUP', 'SETTINGS', 'LINK']);
+export type OptOutSource = z.infer<typeof OptOutSource>;
+
+export const TemplateWorkflowModule = z.enum(['TAX', 'BOOKKEEPING']);
+export type TemplateWorkflowModule = z.infer<typeof TemplateWorkflowModule>;
+
+export const ServiceTemplateKind = z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']);
+export type ServiceTemplateKind = z.infer<typeof ServiceTemplateKind>;
