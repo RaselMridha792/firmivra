@@ -1,6 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 
-// Create Staff step 4 (Additional Details) and Submit & Send Invitation, in mock mode
+// Create Staff step 4 (Additional Details), Save Staff Record and Send Invitation, in mock mode
 // (playwright.mock.config.ts), signed in as the Owner. The mock keeps drafts in the page's
 // memory, so the test walks from step 1. Synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
@@ -34,7 +34,7 @@ test('fills the details, queues a document and submits the account', async ({ pa
   await page.getByLabel('Work Schedule').selectOption({ label: 'Full-Time' });
   await page.getByLabel('Primary Team').selectOption({ label: 'Individual Tax' });
   await page.getByLabel('Maximum Active Clients (Optional)').fill('lots');
-  await page.getByRole('button', { name: 'Submit & Send Invitation' }).click();
+  await page.getByRole('button', { name: 'Send Invitation', exact: true }).click();
   await expect(page.getByText('Use a whole number from 1 to 10,000.')).toBeVisible();
   await page.getByLabel('Maximum Active Clients (Optional)').fill('50');
 
@@ -55,16 +55,17 @@ test('fills the details, queues a document and submits the account', async ({ pa
     .getByLabel('Document type of Jasmine_Roberts_W4.pdf')
     .selectOption({ label: 'W-4 Form' });
 
-  await page.getByRole('button', { name: 'Submit & Send Invitation' }).click();
+  // Staff Review 3, R01: the recipient is confirmed before anything is sent.
+  await page.getByRole('button', { name: 'Send Invitation', exact: true }).click();
+  await expect(page.getByTestId('invite-recipient')).toContainText('jasmine.roberts@example.test');
+  await page.getByRole('button', { name: 'Confirm & Send Invitation' }).click();
   // The Success page may compile on first use in dev, so the wait is longer.
   await expect(page).toHaveURL(/\/team\/[0-9a-f-]{36}\/created$/, { timeout: 30_000 });
 });
 
-// SM17 (Staff Management Review 2, decision 2a): pay is never saved in a draft (the API refuses
-// it: staff-write e2e), but what was typed stays on the page in this tab through Back and Next.
-test('the draft keeps the details; pay stays on the page in this tab, never in the draft', async ({
-  page,
-}) => {
+// Staff Review 3, R07: pay is kept with the draft (sealed by the API, for its creator only), so
+// it is back with the other details after Back and Next.
+test('the draft keeps the details and the pay through Back and Next', async ({ page }) => {
   await toStep4(page, 'jasmine.r2@example.test');
   await page.getByLabel('Employee ID (Optional)').fill('EMP777');
   await page.getByLabel('Pay Rate / Salary').fill('40000');
