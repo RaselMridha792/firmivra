@@ -39,6 +39,7 @@ import {
   ViewFullPage,
   type PreviewData,
 } from './package-parts';
+import { TestCheckoutPanel } from './test-checkout';
 
 const yes = (v: boolean) => (v ? 'Yes' : 'No');
 
@@ -353,6 +354,7 @@ export function PackageDetailScreen({ id }: { id: string }) {
               }
             />
           </div>
+          <TestCheckoutPanel pkg={p} />
           <Panel title="Package Settings" testId="detail-settings">
             {p ? (
               <dl className="grid grid-cols-[1fr_auto] gap-y-2 text-sm">
