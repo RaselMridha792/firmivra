@@ -30,6 +30,107 @@ export interface WorkflowFacts {
   approvedVersion: number | null;
   delivered: boolean;
   openClientRequests: number;
+  /** R10: what the status claims that the record does not hold (null: they agree). */
+  conflict?: StatusConflict | null;
+}
+
+/** R10: what the record holds of a plan's steps, to set against its status. */
+export interface StatusEvidence {
+  status: string;
+  /** The newest finalized version, the newest sent for review, the newest the client approved. */
+  finalizedVersion: number | null;
+  sentVersion: number | null;
+  approvedVersion: number | null;
+  /** A staff sign-off of the newest finalized version is recorded. */
+  signedOff: boolean;
+  /** The plan's history has a status change after the newest version was sent. */
+  movedSinceSent: boolean;
+}
+
+export interface StatusConflict {
+  /** The status is ahead of the record, or the record (a send) is ahead of the status. */
+  kind: 'MISSING_EVIDENCE' | 'SENT_NOT_MOVED';
+  /** What disagrees, and the step that puts it right (the plan's next action). */
+  message: string;
+  fix: string;
+}
+
+const STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Draft',
+  SCHEDULED: 'Scheduled',
+  IN_PROGRESS: 'In Progress',
+  UNDER_REVIEW: 'Under Review',
+  FINALIZED: 'Finalized',
+  AWAITING_CLIENT: 'Awaiting Client Review',
+  READY_FOR_REVIEW: 'Needs Review',
+  CLIENT_APPROVED: 'Client Approved',
+  IMPLEMENTED: 'Implemented',
+  CLOSED: 'Closed',
+};
+
+/** The steps a status stands on: each must be in the record. */
+const NEEDS: Record<string, ('finalized' | 'sent' | 'approved')[]> = {
+  FINALIZED: ['finalized'],
+  AWAITING_CLIENT: ['finalized', 'sent'],
+  READY_FOR_REVIEW: ['finalized', 'sent'],
+  CLIENT_APPROVED: ['finalized', 'sent', 'approved'],
+  IMPLEMENTED: ['finalized', 'sent', 'approved'],
+};
+/** The statuses a send for the client's review moves on from. */
+const BEFORE_SEND: readonly string[] = [
+  'DRAFT',
+  'SCHEDULED',
+  'IN_PROGRESS',
+  'UNDER_REVIEW',
+  'FINALIZED',
+];
+
+const listed = (words: string[]) =>
+  words.length < 2
+    ? (words[0] ?? '')
+    : `${words.slice(0, -1).join(', ')} or ${words[words.length - 1]}`;
+
+/**
+ * Tax Planning Review 3 R10: a plan's status set against its record. An older plan can say
+ * Implemented with no finalized version, sign-off, send or approval behind it, or stay In Progress
+ * after it was sent. Either way the status is not taken at its word: the conflict is named, with
+ * the way to put it right, the same in the list and in the plan.
+ */
+export function statusConflictOf(e: StatusEvidence): StatusConflict | null {
+  const label = STATUS_LABEL[e.status] ?? e.status;
+  const needs = NEEDS[e.status];
+  if (needs) {
+    const has = {
+      finalized: e.finalizedVersion !== null,
+      sent: e.sentVersion !== null,
+      approved: e.approvedVersion !== null,
+    };
+    if (needs.some((n) => !has[n])) {
+      const missing = [
+        ...(has.finalized ? [] : ['finalized version']),
+        // A sign-off is of a finalized version: named with the rest, never a conflict alone.
+        ...(needs.includes('sent') && !e.signedOff ? ['staff sign-off'] : []),
+        ...(needs.includes('sent') && !has.sent ? ['send to the client'] : []),
+        ...(needs.includes('approved') && !has.approved ? ['client approval'] : []),
+      ];
+      return {
+        kind: 'MISSING_EVIDENCE',
+        message: `This plan shows ${label}, but it has no recorded ${listed(missing)}.`,
+        fix: `${
+          e.status === 'READY_FOR_REVIEW'
+            ? 'Use Start Revision'
+            : 'Use Revise Plan (with the reason)'
+        } to take it back to In Progress, then record each step.`,
+      };
+    }
+  }
+  if (BEFORE_SEND.includes(e.status) && e.sentVersion !== null && !e.movedSinceSent)
+    return {
+      kind: 'SENT_NOT_MOVED',
+      message: `Version ${e.sentVersion} was sent to the client for review, but this plan still shows ${label}.`,
+      fix: 'If nothing changed since it was sent, use Mark as Awaiting Client Review; otherwise finalize the plan and send it again.',
+    };
+  return null;
 }
 
 export interface WorkflowView {
@@ -119,6 +220,25 @@ export function readinessOf(f: WorkflowFacts): PlanReadinessItem[] {
 }
 
 export function workflowOf(f: WorkflowFacts): WorkflowView {
+  const view = statusWorkflowOf(f);
+  if (!f.conflict) return view;
+  // R10: the conflict comes first. A status without its record offers only the way back to work
+  // (never Deliver, Mark Implemented or an approval of nothing); a send the status missed adds
+  // the step that records it.
+  const back: PlanAction[] = ['REVISE', 'START_REVISION', 'CLOSE', 'DUPLICATE'];
+  return {
+    ...view,
+    nextAction: f.conflict.fix,
+    ownerIs: 'ASSIGNEE',
+    waitingOnClient: false,
+    actions:
+      f.conflict.kind === 'MISSING_EVIDENCE'
+        ? view.actions.filter((a) => back.includes(a))
+        : [...(f.canEdit ? (['CONFIRM_SENT'] as const) : []), ...view.actions],
+  };
+}
+
+function statusWorkflowOf(f: WorkflowFacts): WorkflowView {
   const readiness = readinessOf(f);
   const firstMissing = readiness.find((r) => !r.done && r.key !== 'sent' && r.key !== 'approved');
   const edit = f.canEdit;
