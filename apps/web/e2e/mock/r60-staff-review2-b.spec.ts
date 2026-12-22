@@ -14,14 +14,21 @@ test('SM15: department and team counts name both the active and the assigned sta
     page.getByTestId(testId).filter({ hasText: new RegExp(`^${name}$`) });
   const row = (testId: string, name: string) =>
     page.getByRole('row').filter({ has: named(testId, name) });
-  // Tax: two active, one locked and one invited; the deactivated never count.
-  await expect(row('department-row', 'Tax')).toContainText('2 active · 4 assigned', {
-    timeout: 60_000,
-  });
+  // Tax: two active, one locked and one invited. Staff Review 3 R09: the total names everyone
+  // assigned, so Marketing's one inactive member counts there, never as active.
+  await expect(row('department-row', 'Tax')).toContainText(
+    '2 active · 4 total assigned (1 invited, 1 locked)',
+    { timeout: 60_000 },
+  );
   await expect(page.getByRole('columnheader', { name: 'Staff', exact: true })).toBeVisible();
-  await expect(row('department-row', 'Marketing')).toContainText('0 active · 0 assigned');
+  await expect(row('department-row', 'Marketing')).toContainText(
+    '0 active · 1 total assigned (1 inactive)',
+  );
   await named('department-row', 'Tax').click();
-  await expect(page.getByTestId('department-details')).toContainText('2 active · 4 assigned');
+  await expect(page.getByTestId('department-active')).toHaveText('2');
+  await expect(page.getByTestId('department-assigned')).toHaveText(
+    '4 total assigned (1 invited, 1 locked)',
+  );
 
   await page.getByRole('link', { name: 'Teams', exact: true }).click();
   await expect(
@@ -29,7 +36,7 @@ test('SM15: department and team counts name both the active and the assigned sta
       .getByRole('row')
       .filter({ has: page.getByTestId('team-row') })
       .first(),
-  ).toContainText(/\d+ active · \d+ assigned/);
+  ).toContainText(/\d+ active · \d+ total assigned/);
 });
 
 test('SM08: assigning a client past someone’s maximum warns, and still assigns', async ({

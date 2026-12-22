@@ -18,7 +18,7 @@ import {
 } from '../../_components/groups-shared';
 import { NOT_LOADED, QuietCard } from '../../_components/quiet-card';
 import { RowMenu } from '../../_components/row-menu';
-import { staffCountText } from '../../_components/staff-counts';
+import { staffCountText, totalAssignedText } from '../../_components/staff-counts';
 
 /**
  * The chosen department: Department Details (head with Change, counts, created, description) and
@@ -110,9 +110,18 @@ export function DepartmentDetails({
             <dt className={term}>Total Teams</dt>
             <dd className="min-w-0 flex-1">{d.teamCount}</dd>
           </div>
+          {/* Staff Review 3 R09: two numbers, each with its own name. */}
           <div className={fact}>
-            <dt className={term}>Staff</dt>
-            <dd className="min-w-0 flex-1">{staffCountText(d.staffCount, d.assignedCount)}</dd>
+            <dt className={term}>Active Staff</dt>
+            <dd className="min-w-0 flex-1" data-testid="department-active">
+              {d.assigned.active}
+            </dd>
+          </div>
+          <div className={fact}>
+            <dt className={term}>Total Assigned</dt>
+            <dd className="min-w-0 flex-1" data-testid="department-assigned">
+              {totalAssignedText(d.assigned)}
+            </dd>
           </div>
           <div className={fact}>
             <dt className={term}>Created</dt>
@@ -172,7 +181,7 @@ export function DepartmentDetails({
                   <td className="px-2 py-1">
                     <span className="inline-flex items-center gap-1.5 text-text">
                       <UsersThree aria-hidden weight="fill" className="size-4 text-heading" />
-                      {staffCountText(t.memberCount, t.assignedCount)}
+                      {staffCountText(t.assigned)}
                     </span>
                   </td>
                   <td className="px-2 py-1 text-right">
