@@ -1649,9 +1649,19 @@ export function createTaxPlanningMock({
           );
         const sent = p._versions.find((v) => v.event === 'SENT');
         if (!sent) throw fail(400, 'VALIDATION_FAILED', 'Choose a version that was sent.');
+        // R11: only the version sent last is approved, never one a revision replaced.
+        const newest = Math.max(
+          ...p._versions.filter((v) => v.event === 'SENT').map((v) => v.version),
+        );
+        if ((input.version ?? newest) !== newest)
+          throw fail(
+            409,
+            'INVALID_STATUS',
+            `Version ${input.version} was replaced by version ${newest}: record the approval of version ${newest}, the one sent last`,
+          );
         flowOf(p.id).approvals.unshift({
           id: id('d710'),
-          version: input.version ?? sent.version,
+          version: newest,
           method: 'MANUAL',
           approvedOn: input.approvedOn,
           note: input.note,
@@ -1683,7 +1693,12 @@ export function createTaxPlanningMock({
           closedAt: null,
           createdAt: nowIso(),
         });
-        if (!firm && ['AWAITING_CLIENT', 'CLIENT_APPROVED'].includes(p.status)) {
+        // R12: the missing information reaches a plan still being worked on too.
+        const moves =
+          input.kind === 'INFORMATION'
+            ? !['READY_FOR_REVIEW', 'IMPLEMENTED', 'CLOSED'].includes(p.status)
+            : ['AWAITING_CLIENT', 'CLIENT_APPROVED'].includes(p.status);
+        if (!firm && moves) {
           planEvent(p, 'CLIENT_REQUEST', p.status, 'READY_FOR_REVIEW', null);
           p.status = 'READY_FOR_REVIEW';
         } else planEvent(p, firm ? 'INFO_REQUESTED' : 'CLIENT_REQUEST', p.status, p.status, null);
