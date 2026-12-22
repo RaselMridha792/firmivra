@@ -39,6 +39,7 @@ import {
   TIME_ZONES,
   levelForRole,
 } from '../../new/_components/wizard-parts';
+import { invitationLabel } from '../../_components/send-invitation';
 import { ActionModal, type StaffAction } from './staff-actions';
 import { MEMBER_ERRORS, STATUS_LOOKS, canManage, dateTime } from './staff-parts';
 import { useFirmTimeZone } from './firm-time';
@@ -395,7 +396,7 @@ function EditForm({
   const offices = [...new Set([...(o?.offices ?? []), ...(form.office ? [form.office] : [])])];
   const fieldGrid = 'grid gap-4 md:grid-cols-2';
   const hint = 'text-xs text-muted';
-  const status = m ? STATUS_LOOKS[m.status].label : 'Not loaded';
+  const status = m ? invitationLabel(m, STATUS_LOOKS[m.status].label) : 'Not loaded';
 
   return (
     <form

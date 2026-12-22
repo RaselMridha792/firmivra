@@ -17,16 +17,17 @@ import {
   Warning,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
+import { useState } from 'react';
 import { useFirm } from '../../../../../../../components/firm-context';
 import { api } from '../../../../../../../lib/api';
-import { errorMessage } from '../../../../../../../lib/errors';
-import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
+import { useApiQuery } from '../../../../../../../lib/query';
 import { NOT_LOADED } from '../../../_components/quiet-card';
 import {
-  ACCESS_LEVELS,
-  EMPLOYMENT_TYPES,
-  STAFF_ERRORS,
-} from '../../../new/_components/wizard-parts';
+  invitationLabel,
+  inviteActionLabel,
+  SendInvitationModal,
+} from '../../../_components/send-invitation';
+import { ACCESS_LEVELS, EMPLOYMENT_TYPES } from '../../../new/_components/wizard-parts';
 
 const STATUS: Record<
   TeamMemberStatus,
@@ -68,13 +69,17 @@ const CONFETTI = [
 export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFailed: number }) {
   const { firm } = useFirm();
   const member = useApiQuery(['staff', 'detail', id], () => api.staff.get(id));
-  const resend = useApiMutation(() => api.staff.resendInvite(id), { invalidate: ['staff'] });
+  // R01: Send Invitation asks who it goes to; saving the record alone sent nothing.
+  const [inviting, setInviting] = useState(false);
+  const [sentNote, setSentNote] = useState('');
   const m = member.data;
   const invited = m?.status === 'INVITED';
   const subtitle = m
     ? m.invite?.sentAt
       ? `${m.name} has been added to your team and will receive a welcome email with login instructions shortly.`
-      : `${m.name} has been added to your team. No welcome email was sent yet; use Resend Invitation when you are ready.`
+      : m.status === 'INVITED'
+        ? `${m.name}’s staff record was saved. No welcome email was sent yet and they cannot sign in; use Send Invitation when you are ready.`
+        : `${m.name} has been added to your team.`
     : member.isError
       ? 'The account was created. Its details could not be loaded right now.'
       : 'Loading the new account…';
@@ -115,7 +120,9 @@ export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFa
           </span>
         </div>
         <h1 data-testid="page-title" className="text-3xl font-bold text-heading">
-          Staff Account Created Successfully!
+          {m && m.status === 'INVITED' && !m.invite?.sentAt
+            ? 'Staff Record Saved'
+            : 'Staff Account Created Successfully!'}
         </h1>
         <p className="max-w-2xl text-lg text-link" data-testid="created-summary-line">
           {subtitle}
@@ -144,8 +151,15 @@ export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFa
             <div className="min-w-0">
               <p className="flex flex-wrap items-center gap-3">
                 <span className="text-2xl font-bold text-heading">{m.name}</span>
-                <Badge tone={STATUS[m.status].tone} icon={CheckCircle}>
-                  {STATUS[m.status].label}
+                <Badge
+                  tone={
+                    m.status === 'INVITED' && !m.invite?.sentAt ? 'neutral' : STATUS[m.status].tone
+                  }
+                  icon={CheckCircle}
+                >
+                  <span data-testid="created-state">
+                    {invitationLabel(m, STATUS[m.status].label)}
+                  </span>
                 </Badge>
               </p>
               <p className="mt-1 text-link">
@@ -170,12 +184,15 @@ export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFa
 
       <div className="mx-auto grid w-full max-w-4xl gap-4 md:grid-cols-3">
         <Button
-          disabled={!invited || resend.isPending}
-          onClick={() => resend.mutate(undefined)}
+          disabled={!invited}
+          onClick={() => {
+            setSentNote('');
+            setInviting(true);
+          }}
           className="min-h-12"
         >
           <EnvelopeSimple aria-hidden weight="fill" className="size-5" />
-          Resend Invitation
+          {m ? inviteActionLabel(m) : 'Send Invitation'}
         </Button>
         <Link
           href={`/team/${id}`}
@@ -192,19 +209,24 @@ export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFa
           Add Another Staff Member
         </Link>
       </div>
-      {resend.isSuccess ? (
+      {sentNote ? (
         <p role="status" className="text-center text-sm text-success" data-testid="resent">
-          A fresh invitation was sent; the earlier link no longer works.
+          {sentNote} Any earlier link no longer works.
         </p>
       ) : null}
-      {resend.error ? (
-        <p role="alert" className="text-center text-sm text-danger">
-          {errorMessage(resend.error, STAFF_ERRORS)}
-        </p>
+      {inviting && m ? (
+        <SendInvitationModal
+          member={m}
+          onClose={() => setInviting(false)}
+          onDone={(text) => {
+            setInviting(false);
+            setSentNote(text);
+          }}
+        />
       ) : null}
       {m && !invited ? (
         <p className="text-center text-xs text-muted">
-          Resend Invitation is for accounts that have not been activated yet.
+          Send Invitation is for accounts that have not been activated yet.
         </p>
       ) : null}
 
@@ -220,10 +242,15 @@ export function CreatedScreen({ id, documentsFailed }: { id: string; documentsFa
         </h2>
         <ol className="grid gap-4 md:grid-cols-[1fr_auto_1fr_auto_1fr] md:items-start">
           {[
-            [
-              'Welcome Email Sent',
-              'A welcome email (and text, if selected) has been sent with login instructions.',
-            ],
+            m && m.status === 'INVITED' && !m.invite?.sentAt
+              ? [
+                  'Send the Invitation',
+                  'Nothing was emailed yet. Send Invitation emails the login instructions when you are ready.',
+                ]
+              : [
+                  'Welcome Email Sent',
+                  'A welcome email (and text, if selected) has been sent with login instructions.',
+                ],
             [
               'Account Activation',
               'The staff member will set their password and complete 2FA (if required).',

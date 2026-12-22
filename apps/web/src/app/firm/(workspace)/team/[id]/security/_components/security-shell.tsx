@@ -5,6 +5,7 @@ import { ArrowLeft, GearSix, Info, LockSimple } from '@phosphor-icons/react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { NOT_LOADED } from '../../../_components/quiet-card';
+import { invitationLabel } from '../../../_components/send-invitation';
 import { STATUS_LOOKS, longDate } from '../../_components/staff-parts';
 import { BigAvatar } from '../../_components/staff-side';
 import { useMember } from '../../_components/use-member';
@@ -122,7 +123,7 @@ export function SecurityShell({
                   </p>
                   <span className="flex w-fit flex-wrap gap-1.5">
                     <Badge tone={STATUS_LOOKS[m.status].tone} dot>
-                      {STATUS_LOOKS[m.status].label}
+                      {invitationLabel(m, STATUS_LOOKS[m.status].label)}
                     </Badge>
                     {/* SM14: the firm's Original Owner, apart from delegated Owners. */}
                     {m.authority.originalOwner ? (
