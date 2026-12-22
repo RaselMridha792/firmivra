@@ -321,6 +321,9 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/plans/:id/restore`]: { params: { id: 'taxPlan' } },
   [`GET ${BASE}/plans/:id/versions`]: { params: { id: 'taxPlan' } },
   [`GET ${BASE}/plans/:id/versions/:version`]: { params: { id: 'taxPlan' } },
+  // Review 3 (R01): the plan's PDF, as it is now and of a kept version.
+  [`GET ${BASE}/plans/:id/pdf`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/versions/:version/pdf`]: { params: { id: 'taxPlan' } },
 
   [`GET ${BASE}/strategies/:id`]: { params: { id: 'taxStrategy' } },
   [`PATCH ${BASE}/strategies/:id`]: {

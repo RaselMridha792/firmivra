@@ -1860,7 +1860,7 @@ function StepReview({
           <h3 className="mb-1 text-sm font-semibold text-heading">Plan PDF</h3>
           <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-note">
             {keptNow
-              ? `Version ${plan.version}, as it was finalized.`
+              ? `Version ${plan.version}, as it was kept.`
               : 'The plan as it is now, marked Draft until it is finalized.'}{' '}
             Client-facing content only. Nothing is sent to the client.
           </p>
