@@ -38,6 +38,8 @@ test('R09: a closed plan is locked in every step, custom figures too, until Reop
   await custom.getByRole('combobox').selectOption('Client estimate');
   await page.getByRole('button', { name: 'Save as Draft' }).click();
   await expect(page.getByText('Figures saved.')).toBeVisible();
+  // The saved plan is loaded again (its new etag) before the next change.
+  await expect(page.getByRole('button', { name: 'Save as Draft' })).toBeEnabled();
 
   // Close it.
   await page.getByTestId('workflow-actions').getByRole('button', { name: 'Close Plan' }).click();

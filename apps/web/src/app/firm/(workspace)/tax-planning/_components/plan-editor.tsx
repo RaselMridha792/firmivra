@@ -300,19 +300,6 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
   );
 }
 
-/**
- * Tax Planning Review 3 R09: a step's fields, every one disabled together while the plan cannot
- * be changed (closed, archived, or its content frozen from Finalized on), so nothing reads as
- * editable that the server would refuse. Links stay: the plan is still read and its steps opened.
- */
-function Locked({ when, children }: { when: boolean; children: ReactNode }) {
-  return (
-    <fieldset disabled={when} className="contents" data-testid="step-fields">
-      {children}
-    </fieldset>
-  );
-}
-
 type StepProps = {
   plan: TaxPlanDetail;
   onNotice: (t: string, tone: 'success' | 'error') => void;
@@ -484,263 +471,257 @@ function StepOne({
   return (
     <>
       <div className="flex justify-end">{actions}</div>
-      <Locked when={!editable}>
-        <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
-          <div className="flex min-w-0 flex-col gap-4">
-            <section
-              className={`${card} flex flex-col gap-3`}
-              aria-label="Client and plan details"
-              data-testid="step-client"
-            >
-              <h2 className="font-display text-xl font-bold text-heading">
-                Client &amp; Plan Details
-              </h2>
-              <p className="-mt-2 text-sm text-muted">
-                Select the client and basic information for this planning plan.
-              </p>
-              <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-                <Select
-                  label="Client *"
-                  value={clientId}
-                  error={shown('client')}
-                  disabled={!!plan}
-                  onChange={(e) => {
-                    setClientId(e.target.value);
-                    const c = clients.data?.items.find((x) => x.client.id === e.target.value);
-                    if (c && !name) setName(`${year} Tax Strategy Plan - ${c.client.name}`);
-                    if (c?.entityLabel) setEntity(c.entityLabel);
-                  }}
-                  options={[
-                    {
-                      value: '',
-                      label: clients.isError ? 'Clients are not available' : 'Choose a client…',
-                    },
-                    ...(clients.data?.items ?? []).map((c) => ({
-                      value: c.client.id,
-                      label: c.client.name,
-                    })),
-                  ]}
-                />
-                {client ? (
-                  <div
-                    className="flex items-center gap-3 rounded-lg border border-divider p-2 text-sm"
-                    data-testid="client-card"
-                  >
-                    <Avatar name={client.name} size="lg" />
-                    <span>
-                      <span className="block font-semibold text-heading">{client.name}</span>
-                      <span className="block text-xs text-muted">
-                        {client.accountType === 'BUSINESS' ? 'Business' : 'Individual'} ·{' '}
-                        {client.email}
-                      </span>
-                      <span className="block text-xs text-muted">{client.phone}</span>
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Select
-                  label="Planning Year *"
-                  value={planYear}
-                  error={shown('year')}
-                  onChange={(e) => setPlanYear(e.target.value)}
-                  options={[year - 1, year, year + 1].map((y) => ({
-                    value: String(y),
-                    label: String(y),
-                  }))}
-                />
-                <Select
-                  label="Filing Status *"
-                  value={filing}
-                  error={shown('filing')}
-                  onChange={(e) => setFiling(e.target.value as never)}
-                  options={[
-                    { value: '', label: 'Choose a filing status…' },
-                    ...Object.entries(FILING).map(([value, label]) => ({ value, label })),
-                  ]}
-                />
-                <EntityField value={entity} onChange={setEntity} error={shown('entity')} />
-              </div>
-              <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-                <Input
-                  label="Plan Name *"
-                  value={name}
-                  error={shown('name')}
-                  onChange={(e) => setName(e.target.value)}
-                />
-                <fieldset className="flex flex-col">
-                  <legend className="mb-1 text-sm font-medium text-heading">Plan Type</legend>
-                  {[
-                    ['COMPREHENSIVE', 'Comprehensive Plan'],
-                    ['FOCUSED', 'Focused Plan'],
-                  ].map(([v, l]) => (
-                    <label key={v} className="flex min-h-8 items-center gap-2 text-sm">
-                      <input
-                        type="radio"
-                        name="plan-type"
-                        checked={type === v}
-                        onChange={() => setType(v as never)}
-                      />{' '}
-                      {l}
-                    </label>
-                  ))}
-                </fieldset>
-              </div>
-            </section>
-            <section
-              className={`${card} flex flex-col gap-2`}
-              aria-label="Planning goals"
-              data-testid="step-goals-box"
-            >
-              <h2 className="font-display text-xl font-bold text-heading">
-                Planning Goals <span className="text-danger">*</span>
-              </h2>
-              <p className="-mt-1 text-sm text-muted">
-                Select the client&apos;s goals for this planning plan: at least one.
-              </p>
-              {shown('goals') ? (
-                <p role="alert" className="text-sm text-danger">
-                  {shown('goals')}
-                </p>
-              ) : null}
-              <div className="grid gap-x-4 sm:grid-cols-2">
-                {Object.entries(GOALS).map(([g, label]) => (
-                  <Checkbox
-                    key={g}
-                    label={label}
-                    checked={goals.includes(g)}
-                    onChange={(e) =>
-                      setGoals(e.target.checked ? [...goals, g] : goals.filter((x) => x !== g))
-                    }
-                  />
-                ))}
-              </div>
-              {goals.includes('OTHER') ? (
-                <Input
-                  label="Other goal *"
-                  value={other}
-                  error={shown('other')}
-                  onChange={(e) => setOther(e.target.value)}
-                />
-              ) : null}
-            </section>
-            <section className={card} aria-label="Plan notes">
-              <h2 className="mb-2 font-display text-xl font-bold text-heading">Plan Notes</h2>
-              <Textarea
-                label="Internal notes (staff only)"
-                rows={4}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Enter notes here..."
+      {/* Review 3 R09: every field is disabled together while the plan cannot be changed (closed,
+          archived, or frozen from Finalized on), so nothing reads as editable that a save refuses. */}
+      <fieldset disabled={!editable} className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-4">
+          <section
+            className={`${card} flex flex-col gap-3`}
+            aria-label="Client and plan details"
+            data-testid="step-client"
+          >
+            <h2 className="font-display text-xl font-bold text-heading">
+              Client &amp; Plan Details
+            </h2>
+            <p className="-mt-2 text-sm text-muted">
+              Select the client and basic information for this planning plan.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+              <Select
+                label="Client *"
+                value={clientId}
+                error={shown('client')}
+                disabled={!!plan}
+                onChange={(e) => {
+                  setClientId(e.target.value);
+                  const c = clients.data?.items.find((x) => x.client.id === e.target.value);
+                  if (c && !name) setName(`${year} Tax Strategy Plan - ${c.client.name}`);
+                  if (c?.entityLabel) setEntity(c.entityLabel);
+                }}
+                options={[
+                  {
+                    value: '',
+                    label: clients.isError ? 'Clients are not available' : 'Choose a client…',
+                  },
+                  ...(clients.data?.items ?? []).map((c) => ({
+                    value: c.client.id,
+                    label: c.client.name,
+                  })),
+                ]}
               />
-            </section>
-          </div>
-          <div className="flex min-w-0 flex-col gap-4">
-            <section
-              className={`${card} flex flex-col gap-2`}
-              aria-label="Planning strategies"
-              data-testid="step-strategies-box"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-xl font-bold text-heading">
-                    Planning Strategies
-                  </h2>
-                  <p className="text-sm text-muted">
-                    Select the strategies to include in this plan.
-                  </p>
+              {client ? (
+                <div
+                  className="flex items-center gap-3 rounded-lg border border-divider p-2 text-sm"
+                  data-testid="client-card"
+                >
+                  <Avatar name={client.name} size="lg" />
+                  <span>
+                    <span className="block font-semibold text-heading">{client.name}</span>
+                    <span className="block text-xs text-muted">
+                      {client.accountType === 'BUSINESS' ? 'Business' : 'Individual'} ·{' '}
+                      {client.email}
+                    </span>
+                    <span className="block text-xs text-muted">{client.phone}</span>
+                  </span>
                 </div>
-                <Link href="/tax-planning/strategies" className={linkBtn}>
-                  View All Strategies <ArrowRight aria-hidden weight="bold" className="size-3" />
-                </Link>
-              </div>
-              {plan ? (
-                <ul>
-                  {plan.strategies.map((s) => (
-                    <li
-                      key={s.id}
-                      className="grid grid-cols-[1fr_auto_auto] items-center gap-3 border-t border-divider py-1.5 text-sm first:border-t-0"
-                    >
-                      <span className="font-medium text-heading">{s.name}</span>
-                      <span className="text-muted">
-                        {s.estimate.cents === null ? 'N/A' : money(s.estimate.cents)}
-                      </span>
-                      <PriorityPill priority={s.priority} />
-                    </li>
-                  ))}
-                  {plan.strategies.length === 0 ? (
-                    <li className={quiet}>
-                      No strategies yet. Add them in Goals &amp; Strategies.
-                    </li>
-                  ) : null}
-                </ul>
-              ) : (
-                <ul className="max-h-72 overflow-auto">
-                  {lib.map((s) => (
-                    <li
-                      key={s.id}
-                      className="grid grid-cols-[auto_1fr_auto_auto] items-center gap-3 border-t border-divider py-1.5 text-sm first:border-t-0"
-                    >
-                      <input
-                        type="checkbox"
-                        aria-label={s.name}
-                        className="size-4"
-                        checked={picked.includes(s.id)}
-                        onChange={(e) =>
-                          setPicked(
-                            e.target.checked ? [...picked, s.id] : picked.filter((x) => x !== s.id),
-                          )
-                        }
-                      />
-                      <span className="font-medium text-heading">{s.name}</span>
-                      <span className="text-muted">{CATEGORY_LABEL[s.category]}</span>
-                      <PriorityPill priority={s.defaultPriority} />
-                    </li>
-                  ))}
-                  {library.isPending ? <li className={quiet}>Loading…</li> : null}
-                </ul>
-              )}
-              <p className="text-xs text-muted">
-                {plan
-                  ? 'Estimates come from the client’s figures.'
-                  : 'Estimates appear once the plan is saved and its figures are entered.'}
+              ) : null}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Select
+                label="Planning Year *"
+                value={planYear}
+                error={shown('year')}
+                onChange={(e) => setPlanYear(e.target.value)}
+                options={[year - 1, year, year + 1].map((y) => ({
+                  value: String(y),
+                  label: String(y),
+                }))}
+              />
+              <Select
+                label="Filing Status *"
+                value={filing}
+                error={shown('filing')}
+                onChange={(e) => setFiling(e.target.value as never)}
+                options={[
+                  { value: '', label: 'Choose a filing status…' },
+                  ...Object.entries(FILING).map(([value, label]) => ({ value, label })),
+                ]}
+              />
+              <EntityField value={entity} onChange={setEntity} error={shown('entity')} />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+              <Input
+                label="Plan Name *"
+                value={name}
+                error={shown('name')}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <fieldset className="flex flex-col">
+                <legend className="mb-1 text-sm font-medium text-heading">Plan Type</legend>
+                {[
+                  ['COMPREHENSIVE', 'Comprehensive Plan'],
+                  ['FOCUSED', 'Focused Plan'],
+                ].map(([v, l]) => (
+                  <label key={v} className="flex min-h-8 items-center gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="plan-type"
+                      checked={type === v}
+                      onChange={() => setType(v as never)}
+                    />{' '}
+                    {l}
+                  </label>
+                ))}
+              </fieldset>
+            </div>
+          </section>
+          <section
+            className={`${card} flex flex-col gap-2`}
+            aria-label="Planning goals"
+            data-testid="step-goals-box"
+          >
+            <h2 className="font-display text-xl font-bold text-heading">
+              Planning Goals <span className="text-danger">*</span>
+            </h2>
+            <p className="-mt-1 text-sm text-muted">
+              Select the client&apos;s goals for this planning plan: at least one.
+            </p>
+            {shown('goals') ? (
+              <p role="alert" className="text-sm text-danger">
+                {shown('goals')}
               </p>
-            </section>
-            <section
-              className={`${card} flex flex-col gap-3`}
-              aria-label="Assign and schedule"
-              data-testid="step-assign"
-            >
-              <h2 className="font-display text-xl font-bold text-heading">Assign &amp; Schedule</h2>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Select
-                  label="Assigned To *"
-                  value={assigned}
-                  error={shown('assigned')}
-                  onChange={(e) => setAssigned(e.target.value)}
-                  options={[
-                    { value: '', label: 'Select team member' },
-                    ...(team.data ?? []).map((m) => ({ value: m.user.id, label: m.user.name })),
-                  ]}
+            ) : null}
+            <div className="grid gap-x-4 sm:grid-cols-2">
+              {Object.entries(GOALS).map(([g, label]) => (
+                <Checkbox
+                  key={g}
+                  label={label}
+                  checked={goals.includes(g)}
+                  onChange={(e) =>
+                    setGoals(e.target.checked ? [...goals, g] : goals.filter((x) => x !== g))
+                  }
                 />
-                <Input
-                  label="Target Completion Date *"
-                  type="date"
-                  value={target}
-                  error={shown('target')}
-                  onChange={(e) => setTarget(e.target.value)}
-                />
-                <Input
-                  label="Next Client Discussion Date"
-                  type="date"
-                  value={discuss}
-                  onChange={(e) => setDiscuss(e.target.value)}
-                />
-              </div>
-            </section>
-          </div>
+              ))}
+            </div>
+            {goals.includes('OTHER') ? (
+              <Input
+                label="Other goal *"
+                value={other}
+                error={shown('other')}
+                onChange={(e) => setOther(e.target.value)}
+              />
+            ) : null}
+          </section>
+          <section className={card} aria-label="Plan notes">
+            <h2 className="mb-2 font-display text-xl font-bold text-heading">Plan Notes</h2>
+            <Textarea
+              label="Internal notes (staff only)"
+              rows={4}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Enter notes here..."
+            />
+          </section>
         </div>
-      </Locked>
+        <div className="flex min-w-0 flex-col gap-4">
+          <section
+            className={`${card} flex flex-col gap-2`}
+            aria-label="Planning strategies"
+            data-testid="step-strategies-box"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-xl font-bold text-heading">Planning Strategies</h2>
+                <p className="text-sm text-muted">Select the strategies to include in this plan.</p>
+              </div>
+              <Link href="/tax-planning/strategies" className={linkBtn}>
+                View All Strategies <ArrowRight aria-hidden weight="bold" className="size-3" />
+              </Link>
+            </div>
+            {plan ? (
+              <ul>
+                {plan.strategies.map((s) => (
+                  <li
+                    key={s.id}
+                    className="grid grid-cols-[1fr_auto_auto] items-center gap-3 border-t border-divider py-1.5 text-sm first:border-t-0"
+                  >
+                    <span className="font-medium text-heading">{s.name}</span>
+                    <span className="text-muted">
+                      {s.estimate.cents === null ? 'N/A' : money(s.estimate.cents)}
+                    </span>
+                    <PriorityPill priority={s.priority} />
+                  </li>
+                ))}
+                {plan.strategies.length === 0 ? (
+                  <li className={quiet}>No strategies yet. Add them in Goals &amp; Strategies.</li>
+                ) : null}
+              </ul>
+            ) : (
+              <ul className="max-h-72 overflow-auto">
+                {lib.map((s) => (
+                  <li
+                    key={s.id}
+                    className="grid grid-cols-[auto_1fr_auto_auto] items-center gap-3 border-t border-divider py-1.5 text-sm first:border-t-0"
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={s.name}
+                      className="size-4"
+                      checked={picked.includes(s.id)}
+                      onChange={(e) =>
+                        setPicked(
+                          e.target.checked ? [...picked, s.id] : picked.filter((x) => x !== s.id),
+                        )
+                      }
+                    />
+                    <span className="font-medium text-heading">{s.name}</span>
+                    <span className="text-muted">{CATEGORY_LABEL[s.category]}</span>
+                    <PriorityPill priority={s.defaultPriority} />
+                  </li>
+                ))}
+                {library.isPending ? <li className={quiet}>Loading…</li> : null}
+              </ul>
+            )}
+            <p className="text-xs text-muted">
+              {plan
+                ? 'Estimates come from the client’s figures.'
+                : 'Estimates appear once the plan is saved and its figures are entered.'}
+            </p>
+          </section>
+          <section
+            className={`${card} flex flex-col gap-3`}
+            aria-label="Assign and schedule"
+            data-testid="step-assign"
+          >
+            <h2 className="font-display text-xl font-bold text-heading">Assign &amp; Schedule</h2>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Select
+                label="Assigned To *"
+                value={assigned}
+                error={shown('assigned')}
+                onChange={(e) => setAssigned(e.target.value)}
+                options={[
+                  { value: '', label: 'Select team member' },
+                  ...(team.data ?? []).map((m) => ({ value: m.user.id, label: m.user.name })),
+                ]}
+              />
+              <Input
+                label="Target Completion Date *"
+                type="date"
+                value={target}
+                error={shown('target')}
+                onChange={(e) => setTarget(e.target.value)}
+              />
+              <Input
+                label="Next Client Discussion Date"
+                type="date"
+                value={discuss}
+                onChange={(e) => setDiscuss(e.target.value)}
+              />
+            </div>
+          </section>
+        </div>
+      </fieldset>
       <p className="text-xs text-muted">
         <span className="text-danger">*</span> Required. Notes and planning strategies are optional.
       </p>
@@ -1020,93 +1001,90 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
               : 'These figures are read-only.'}
           </p>
         ) : null}
-        <Locked when={!plan.canEdit}>
-          {/* Tax Planning 390 px: `relative`, so the grid's hidden labels stay inside its scroll. */}
-          {groups.map((g) => (
-            <div key={g} className="relative overflow-x-auto">
-              <h3 className="mb-1 text-sm font-semibold text-action">{g}</h3>
-              <div className="grid min-w-[44rem] grid-cols-[1.4fr_1fr_1fr_1.2fr_1fr] gap-x-3 gap-y-2">
-                <span className="text-xs font-semibold text-muted">Figure</span>
-                <span className="text-xs font-semibold text-muted">{year - 1} (prior year, $)</span>
-                <span className="text-xs font-semibold text-muted">{year} (projected, $)</span>
-                <span className="text-xs font-semibold text-muted">Source</span>
-                <span className="text-xs font-semibold text-muted">As of</span>
-                {rows
-                  .filter((r) => r.group === g)
-                  .map((r) => (
-                    <div key={r.key} className="contents" data-testid={`figure-${r.key}`}>
-                      <span className="self-center text-sm text-heading">{r.label}</span>
-                      <Input
-                        label={`${r.label} ${year - 1}`}
-                        hideLabel
-                        value={vals[`${r.key}|HISTORICAL`] ?? ''}
-                        onChange={(e) =>
-                          setVals({ ...vals, [`${r.key}|HISTORICAL`]: e.target.value })
-                        }
-                      />
-                      <Input
-                        label={`${r.label} ${year}`}
-                        hideLabel
-                        value={vals[`${r.key}|PROJECTED`] ?? ''}
-                        onChange={(e) =>
-                          setVals({ ...vals, [`${r.key}|PROJECTED`]: e.target.value })
-                        }
-                      />
-                      <Select
-                        label={`${r.label} source`}
-                        hideLabel
-                        value={meta[r.key]?.source ?? ''}
-                        onChange={(e) =>
-                          setMeta({
-                            ...meta,
-                            [r.key]: { source: e.target.value, asOf: meta[r.key]?.asOf ?? '' },
-                          })
-                        }
-                        options={[
-                          { value: '', label: 'Choose a source…' },
-                          ...[
-                            ...FIGURE_SOURCES,
-                            ...(meta[r.key]?.source &&
-                            !(FIGURE_SOURCES as readonly string[]).includes(meta[r.key]!.source)
-                              ? [meta[r.key]!.source]
-                              : []),
-                          ].map((v) => ({ value: v, label: v })),
-                        ]}
-                      />
-                      <Input
-                        label={`${r.label} as of`}
-                        hideLabel
-                        type="date"
-                        value={meta[r.key]?.asOf ?? ''}
-                        onChange={(e) =>
-                          setMeta({
-                            ...meta,
-                            [r.key]: { source: meta[r.key]?.source ?? '', asOf: e.target.value },
-                          })
-                        }
-                      />
-                    </div>
-                  ))}
-              </div>
+        {/* Tax Planning 390 px: `relative`, so the grid's hidden labels stay inside its scroll.
+            Review 3 R09: a fieldset, so every figure (a custom item too) is disabled with the plan. */}
+        {groups.map((g) => (
+          <fieldset key={g} disabled={!plan.canEdit} className="relative min-w-0 overflow-x-auto">
+            <h3 className="mb-1 text-sm font-semibold text-action">{g}</h3>
+            <div className="grid min-w-[44rem] grid-cols-[1.4fr_1fr_1fr_1.2fr_1fr] gap-x-3 gap-y-2">
+              <span className="text-xs font-semibold text-muted">Figure</span>
+              <span className="text-xs font-semibold text-muted">{year - 1} (prior year, $)</span>
+              <span className="text-xs font-semibold text-muted">{year} (projected, $)</span>
+              <span className="text-xs font-semibold text-muted">Source</span>
+              <span className="text-xs font-semibold text-muted">As of</span>
+              {rows
+                .filter((r) => r.group === g)
+                .map((r) => (
+                  <div key={r.key} className="contents" data-testid={`figure-${r.key}`}>
+                    <span className="self-center text-sm text-heading">{r.label}</span>
+                    <Input
+                      label={`${r.label} ${year - 1}`}
+                      hideLabel
+                      value={vals[`${r.key}|HISTORICAL`] ?? ''}
+                      onChange={(e) =>
+                        setVals({ ...vals, [`${r.key}|HISTORICAL`]: e.target.value })
+                      }
+                    />
+                    <Input
+                      label={`${r.label} ${year}`}
+                      hideLabel
+                      value={vals[`${r.key}|PROJECTED`] ?? ''}
+                      onChange={(e) => setVals({ ...vals, [`${r.key}|PROJECTED`]: e.target.value })}
+                    />
+                    <Select
+                      label={`${r.label} source`}
+                      hideLabel
+                      value={meta[r.key]?.source ?? ''}
+                      onChange={(e) =>
+                        setMeta({
+                          ...meta,
+                          [r.key]: { source: e.target.value, asOf: meta[r.key]?.asOf ?? '' },
+                        })
+                      }
+                      options={[
+                        { value: '', label: 'Choose a source…' },
+                        ...[
+                          ...FIGURE_SOURCES,
+                          ...(meta[r.key]?.source &&
+                          !(FIGURE_SOURCES as readonly string[]).includes(meta[r.key]!.source)
+                            ? [meta[r.key]!.source]
+                            : []),
+                        ].map((v) => ({ value: v, label: v })),
+                      ]}
+                    />
+                    <Input
+                      label={`${r.label} as of`}
+                      hideLabel
+                      type="date"
+                      value={meta[r.key]?.asOf ?? ''}
+                      onChange={(e) =>
+                        setMeta({
+                          ...meta,
+                          [r.key]: { source: meta[r.key]?.source ?? '', asOf: e.target.value },
+                        })
+                      }
+                    />
+                  </div>
+                ))}
             </div>
-          ))}
-          {plan.canEdit ? (
-            <div className="flex flex-wrap items-end gap-2" data-testid="add-figure">
-              <div className="w-72 max-w-full">
-                <Input
-                  label="Additional item"
-                  value={newName}
-                  maxLength={60}
-                  placeholder="Home office costs"
-                  onChange={(e) => setNewName(e.target.value)}
-                />
-              </div>
-              <button type="button" className={subtle} onClick={addItem}>
-                <Plus aria-hidden weight="bold" className="size-4" /> Add Item
-              </button>
+          </fieldset>
+        ))}
+        {plan.canEdit ? (
+          <div className="flex flex-wrap items-end gap-2" data-testid="add-figure">
+            <div className="w-72 max-w-full">
+              <Input
+                label="Additional item"
+                value={newName}
+                maxLength={60}
+                placeholder="Home office costs"
+                onChange={(e) => setNewName(e.target.value)}
+              />
             </div>
-          ) : null}
-        </Locked>
+            <button type="button" className={subtle} onClick={addItem}>
+              <Plus aria-hidden weight="bold" className="size-4" /> Add Item
+            </button>
+          </div>
+        ) : null}
       </section>
       <footer className="flex flex-wrap justify-between gap-3">
         <span className="flex gap-2">
