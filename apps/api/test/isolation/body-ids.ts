@@ -76,6 +76,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     why: "the list's filter (Clients export, E2 additions): another firm's member, service or tag matches no client of this firm, so nothing of theirs is read (R60)",
   })),
   {
+    field: 'serviceIds',
+    routes: /^POST \/api\/v1\/business\/clients\/export$/,
+    why: "the list's filter (Clients Review 3 R07, several services): another firm's service matches no client of this firm, so nothing of theirs is read (clients-work.e2e) (R60)",
+  },
+  {
     field: 'tagId',
     routes: /^POST \/api\/v1\/business\/clients\/bulk$/,
     why: "a record of the other bulk action (TAG): the route's one case carries ASSIGN; clients-work.e2e refuses another firm's tag (404) and changes nothing (R60)",
