@@ -19,10 +19,10 @@ import { ActionModal, type StaffAction } from '../[id]/_components/staff-actions
 import { MEMBER_ERRORS, canManage } from '../[id]/_components/staff-parts';
 import { NOT_LOADED } from './quiet-card';
 import { RowMenu, type RowMenuItem } from './row-menu';
-import { inviteActionLabel, SendInvitationModal } from './send-invitation';
 import { LastLogin, RoleChip, StatusChip } from './staff-list-parts';
 import { StaffDrafts } from './staff-drafts';
 import { DIRECTORY_ID } from './staff-links';
+import { inviteActionLabel, SendInvitationModal } from './send-invitation';
 
 const PAGE_SIZES = [10, 25, 50, 100];
 
