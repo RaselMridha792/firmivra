@@ -986,6 +986,8 @@ export function createClientsMock(
           title,
           status,
           since: row.createdAt,
+          periodStart: null,
+          periodEnd: null,
           assignedTo: row.assignedTo,
           workspace: area && roleCan(role, area, 'VIEW') ? { module: area, id: null } : null,
         };

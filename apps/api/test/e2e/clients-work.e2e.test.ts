@@ -1057,6 +1057,24 @@ describe('POST /business/clients/export (E2 additions)', () => {
       }),
     );
     expect(audit?.metadata).toEqual({ rows: 1, filters: ['search', 'status'] });
+    // Clients Review 3 R15: Export Selected records how many clients were chosen (never their ids).
+    ClientExportLink.parse(
+      (
+        await call('post', '/export', people.ownerA, 'a', {
+          status: 'all',
+          clientIds: [formula.id, formula.id],
+        })
+      ).body,
+    );
+    const [selected] = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a.id, action: 'clients.exported' },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+        select: { metadata: true },
+      }),
+    );
+    expect(selected?.metadata).toEqual({ rows: 1, filters: ['clientIds', 'status'], selected: 1 });
   });
 });
 
