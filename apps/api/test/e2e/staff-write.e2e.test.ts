@@ -607,6 +607,63 @@ describe('Edit Staff', () => {
     );
   });
 
+  it('Review 3 R08: the start, hire and end dates clear together and stay cleared', async () => {
+    const get = async () =>
+      StaffDetail.parse(ok(await call('get', `/staff/${member.staffA}`, ownerA)));
+    const before = await get();
+    const dated = StaffDetail.parse(
+      ok(
+        await call('patch', `/staff/${member.staffA}`, ownerA, {
+          version: before.version,
+          details: { workStartDate: '2026-11-16', hireDate: '2026-11-01', endDate: '2026-12-31' },
+        }),
+      ),
+    );
+    expect(dated.profile).toMatchObject({
+      workStartDate: '2026-11-16',
+      hireDate: '2026-11-01',
+      endDate: '2026-12-31',
+    });
+    const cleared = StaffDetail.parse(
+      ok(
+        await call('patch', `/staff/${member.staffA}`, ownerA, {
+          version: dated.version,
+          details: { workStartDate: null, hireDate: null, endDate: null },
+        }),
+      ),
+    );
+    expect(cleared.profile).toMatchObject({ workStartDate: null, hireDate: null, endDate: null });
+    // A fresh read, and a later save of something else, keep them empty.
+    expect((await get()).profile).toMatchObject({
+      workStartDate: null,
+      hireDate: null,
+      endDate: null,
+    });
+    const later = StaffDetail.parse(
+      ok(
+        await call('patch', `/staff/${member.staffA}`, ownerA, {
+          version: cleared.version,
+          details: { office: `East ${run}` },
+        }),
+      ),
+    );
+    expect(later.profile).toMatchObject({ workStartDate: null, hireDate: null, endDate: null });
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a, entityId: member.staffA, action: 'staff.updated' },
+        orderBy: { createdAt: 'desc' },
+        take: 2,
+      }),
+    );
+    // The clearing save is audited by field name, never a date.
+    expect(audit[1]?.metadata).toMatchObject({
+      cleared: ['details.hireDate', 'details.workStartDate', 'details.endDate'],
+    });
+    expect(JSON.stringify(audit[1]?.metadata)).not.toContain('2026-12-31');
+    // A save that removes no date says nothing about one.
+    expect(audit[0]?.metadata).not.toHaveProperty('cleared');
+  });
+
   it('SM06 and SM25: keeps the work schedule and both teams, and refuses a loop of supervisors', async () => {
     const detail = async (id: string) =>
       StaffDetail.parse(ok(await call('get', `/staff/${id}`, ownerA)));
