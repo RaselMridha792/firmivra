@@ -101,6 +101,24 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** Review 3 R12: what the firm asked of client X on the sent plan, for the portal's answer. */
+  taxPlanFirmRequest: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const row = await tx.taxPlanRequest.create({
+        data: {
+          businessId,
+          clientId: await get('client'),
+          planId: await get('taxPlanSent'),
+          direction: 'FIRM_TO_CLIENT',
+          kind: 'INFORMATION',
+          body: `Fake information request ${tag()}`,
+          requestedByUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
   // Review 2 workflow: a client's question on the plan.
   taxPlanRequest: {
     async create({ tx, businessId, get }) {
@@ -202,6 +220,10 @@ export const cases: CaseModule['cases'] = {
   'POST /api/v1/portal/:firmSlug/me/tax-plans/:id/approve': {
     params: { id: 'taxPlanSent' },
     body: { version: 1 },
+  },
+  'POST /api/v1/portal/:firmSlug/me/tax-plans/:id/requests/:requestId/answer': {
+    params: { id: 'taxPlanSent', requestId: 'taxPlanFirmRequest' },
+    body: { response: 'Fake answer' },
   },
 
   [`POST ${BASE}/plans`]: {

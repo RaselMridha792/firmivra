@@ -35,6 +35,8 @@ import {
   TaxScenario,
   TaxScenarioPage,
   MyTaxPlan,
+  MyTaxPlanFirmRequest,
+  MyTaxPlanFirmRequestList,
   MyTaxPlanList,
   type NotificationEvent,
 } from '@firmivra/types';
@@ -3194,5 +3196,354 @@ describe("the client's plans in the portal (P4-8)", () => {
       409,
       'INVALID_STATUS',
     );
+  });
+
+  // ---------- Review 3 R11 and R12 ----------
+
+  const firmRequests = async (who: { email: string }) =>
+    MyTaxPlanFirmRequestList.parse(ok(await portal('get', '/firm-requests', who))).items;
+  const ask = async (pid: string, kind: 'INFORMATION' | 'DOCUMENT', body: string) => {
+    const detail = await step(pid, 'requests', { direction: 'FIRM_TO_CLIENT', kind, body });
+    const made = detail.workflow.requests.find((r) => r.body === body);
+    return made?.id ?? '';
+  };
+
+  it('R12: the client answers what the firm asked, on a plan not sent yet: Needs Review, then In Progress', async () => {
+    const p = await createPlan({
+      clientId: clients.c3,
+      name: mark('Asked before sending'),
+      assignedUserId: adminA.id,
+    });
+    ok(
+      await call('post', `/plans/${p.id}/strategies`, ownerA, {
+        kind: 'CUSTOM',
+        name: mark('Asked strategy'),
+        category: 'DEDUCTIONS',
+      }),
+      201,
+    );
+    expect((await plan(p.id)).status).toBe('IN_PROGRESS');
+    const question = `What did you pay for child care in 2026 (fake ${run})?`;
+    const requestId = await ask(p.id, 'INFORMATION', question);
+    // The firm's message says where to answer it.
+    expect(
+      await inFirm('a', (tx) =>
+        tx.message.count({
+          where: {
+            businessId: firms.a,
+            AND: [
+              { body: { contains: question } },
+              { body: { contains: `/${slugOf('a')}/tax-plans` } },
+            ],
+          },
+        }),
+      ),
+    ).toBe(1);
+
+    // The client sees what was asked, never the name or the content of a plan not sent.
+    const mine = (await firmRequests(login)).find((r) => r.id === requestId);
+    expect(mine).toMatchObject({
+      onPlanId: p.id,
+      planId: null,
+      planName: null,
+      planYear: p.planYear,
+      kind: 'INFORMATION',
+      body: question,
+      status: 'OPEN',
+      response: null,
+      canAnswer: true,
+    });
+    expectError(await portal('get', `/${p.id}`, login), 404, 'NOT_FOUND');
+    // Another client, and another firm, never see it or answer it.
+    expect((await firmRequests(other)).map((r) => r.id)).not.toContain(requestId);
+    const answerPath = `/${p.id}/requests/${requestId}/answer`;
+    expectError(
+      await portal('post', answerPath, other, { response: 'Fake answer' }),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      (await portal('post', answerPath, login, { response: 'Fake answer' }, 'b')).status,
+    ).toBeGreaterThanOrEqual(400);
+    expectError(
+      await portal('post', answerPath, login, { response: ' ' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // A document that is not the client's own is refused like an unknown one.
+    expectError(
+      await portal('post', answerPath, login, { response: 'Fake', documentId: docs.c1 }),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await portal('post', `/${p.id}/requests/${randomUUID()}/answer`, login, { response: 'Fake' }),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await plan(p.id)).status).toBe('IN_PROGRESS');
+
+    const answered = MyTaxPlanFirmRequest.parse(
+      ok(await portal('post', answerPath, login, { response: ' $4,200 for the year (fake). ' })),
+    );
+    expect(answered).toMatchObject({
+      id: requestId,
+      status: 'ANSWERED',
+      response: '$4,200 for the year (fake).',
+      canAnswer: false,
+    });
+    expect(answered.answeredAt).not.toBeNull();
+
+    // The firm: Needs Review, the answer with the request, the client's information, the bell.
+    const staff = await plan(p.id);
+    expect(staff.status).toBe('READY_FOR_REVIEW');
+    expect(staff.workflow.requests.find((r) => r.id === requestId)).toMatchObject({
+      direction: 'FIRM_TO_CLIENT',
+      status: 'ANSWERED',
+      response: '$4,200 for the year (fake).',
+    });
+    expect(staff.workflow.requests.find((r) => r.direction === 'CLIENT_TO_FIRM')).toMatchObject({
+      kind: 'INFORMATION',
+      status: 'OPEN',
+      body: '$4,200 for the year (fake).',
+    });
+    expect(staff.workflow.actions[0]).toBe('START_REVISION');
+    const audit = (await auditRows(p.id)).find((a) => a.action === 'tax_plan.information_provided');
+    expect(audit).toBeDefined();
+    // Ids only: never what the client wrote.
+    expect(JSON.stringify(audit)).not.toContain('4,200');
+    expect(await bells(p.id, 'tax-plan.client-request')).toEqual([{ recipientUserId: adminA.id }]);
+    const history = TaxPlanEventList.parse(ok(await call('get', `/plans/${p.id}/events`, ownerA)));
+    expect(history.items[0]).toMatchObject({
+      kind: 'CLIENT_REQUEST',
+      fromStatus: 'IN_PROGRESS',
+      toStatus: 'READY_FOR_REVIEW',
+    });
+
+    // Answered once.
+    expectError(
+      await portal('post', answerPath, login, { response: 'Again' }),
+      409,
+      'INVALID_STATUS',
+    );
+    // The content is frozen until the plan is opened for work: then it is In Progress.
+    expectError(await changePlan(p.id, { name: mark('Too early') }), 409, 'INVALID_STATUS');
+    const opened = TaxPlanDetail.parse(
+      ok(
+        await call(
+          'post',
+          `/plans/${p.id}/status`,
+          ownerA,
+          await withEtag(p.id, { status: 'IN_PROGRESS' }),
+        ),
+      ),
+    );
+    expect(opened.status).toBe('IN_PROGRESS');
+    expect(opened.canEdit).toBe(true);
+  });
+
+  it("R12: a sent plan shows the firm's request with it, and takes the client's own document", async () => {
+    const p = await sentPlan();
+    const requestId = await ask(p.id, 'DOCUMENT', `Your 2026 W-2 (fake ${run}).`);
+    const documentId = await inFirm('a', async (tx) => {
+      const service = await tx.service.findFirstOrThrow({
+        where: { businessId: firms.a },
+        select: { id: true },
+      });
+      const engagement = await tx.engagement.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c3,
+          serviceId: service.id,
+          title: 'Tax Planning (fake)',
+        },
+        select: { id: true },
+      });
+      const doc = await tx.document.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c3,
+          engagementId: engagement.id,
+          direction: 'CLIENT_TO_FIRM',
+          fileName: 'Fake W-2.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 1234,
+          sha256: 'd'.repeat(64),
+          s3Key: `tenant/${firms.a}/documents/${randomUUID()}`,
+          uploadedByUserId: login.id,
+        },
+        select: { id: true },
+      });
+      return doc.id;
+    });
+    const view = MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login)));
+    expect(view.firmRequests).toEqual([
+      expect.objectContaining({
+        id: requestId,
+        planId: p.id,
+        planName: p.name,
+        kind: 'DOCUMENT',
+        status: 'OPEN',
+        canAnswer: true,
+      }),
+    ]);
+    const answered = MyTaxPlanFirmRequest.parse(
+      ok(
+        await portal('post', `/${p.id}/requests/${requestId}/answer`, login, {
+          response: 'Attached (fake).',
+          documentId,
+        }),
+      ),
+    );
+    expect(answered).toMatchObject({ status: 'ANSWERED', documentId, planId: p.id });
+    const staff = await plan(p.id);
+    expect(staff.status).toBe('READY_FOR_REVIEW');
+    expect(staff.workflow.requests.find((r) => r.id === requestId)).toMatchObject({
+      status: 'ANSWERED',
+      documentId,
+    });
+    expect(MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login))).state).toBe(
+      'REQUEST_WITH_FIRM',
+    );
+
+    // A closed plan takes no answer.
+    const closedRequest = await ask(p.id, 'INFORMATION', `One more thing (fake ${run}).`);
+    await call('post', `/plans/${p.id}/status`, ownerA, await withEtag(p.id, { status: 'CLOSED' }));
+    expectError(
+      await portal('post', `/${p.id}/requests/${closedRequest}/answer`, login, {
+        response: 'Late',
+      }),
+      409,
+      'INVALID_STATUS',
+    );
+    expect((await firmRequests(login)).find((r) => r.id === closedRequest)).toMatchObject({
+      canAnswer: false,
+    });
+  });
+
+  it('R11: a revision the client was not sent is never approved, by the client or on record', async () => {
+    const p = await sentPlan();
+    // The client asks for a change; the firm opens the plan for work (Start Revision).
+    ok(
+      await portal('post', `/${p.id}/requests`, login, {
+        kind: 'REVISION',
+        body: 'Please add the HSA (fake).',
+      }),
+    );
+    ok(
+      await call(
+        'post',
+        `/plans/${p.id}/status`,
+        ownerA,
+        await withEtag(p.id, { status: 'IN_PROGRESS' }),
+      ),
+    );
+    // Mid-revision the firm asks for information; the client's answer makes it Needs Review again.
+    const requestId = await ask(p.id, 'INFORMATION', `Your HSA contribution (fake ${run})?`);
+    ok(
+      await portal('post', `/${p.id}/requests/${requestId}/answer`, login, {
+        response: '$3,000 (fake).',
+      }),
+    );
+    expect((await plan(p.id)).status).toBe('READY_FOR_REVIEW');
+
+    // The version sent before the revision is no longer up for approval.
+    const view = MyTaxPlan.parse(ok(await portal('get', `/${p.id}`, login)));
+    expect(view.can.approve).toBe(false);
+    expectError(
+      await portal('post', `/${p.id}/approve`, login, { version: p.version }),
+      409,
+      'INVALID_STATUS',
+    );
+    const early = await call(
+      'post',
+      `/plans/${p.id}/approvals`,
+      ownerA,
+      await withEtag(p.id, { approvedOn: day(-1), note: 'By phone (fake).' }),
+    );
+    expectError(early, 409, 'INVALID_STATUS');
+    expect(JSON.stringify(early.body)).toContain('opened for revision');
+    const still = await plan(p.id);
+    expect(still.status).toBe('READY_FOR_REVIEW');
+    expect(still.workflow.approvals).toEqual([]);
+    expectError(
+      await call(
+        'post',
+        `/plans/${p.id}/status`,
+        ownerA,
+        await withEtag(p.id, { status: 'IMPLEMENTED' }),
+      ),
+      409,
+      'INVALID_STATUS',
+    );
+    expectError(
+      await call('post', `/plans/${p.id}/send`, ownerA, {
+        channel: 'PORTAL_MESSAGE',
+        purpose: 'DELIVERY',
+      }),
+      409,
+      'INVALID_STATUS',
+    );
+
+    // The revision is finalized, signed off and sent: a new version, Awaiting Client Review.
+    ok(
+      await call(
+        'post',
+        `/plans/${p.id}/status`,
+        ownerA,
+        await withEtag(p.id, { status: 'IN_PROGRESS' }),
+      ),
+    );
+    ok(
+      await call('post', `/plans/${p.id}/strategies`, ownerA, {
+        kind: 'CUSTOM',
+        name: mark('HSA strategy'),
+        category: 'DEDUCTIONS',
+      }),
+      201,
+    );
+    const finalized = await step(p.id, 'finalize', await withEtag(p.id));
+    await step(
+      p.id,
+      'staff-approvals',
+      await withEtag(p.id, { version: finalized.workflow.finalizedVersion }),
+    );
+    const resent = await step(p.id, 'send', { channel: 'EMAIL' });
+    const revised = resent.workflow.sentVersion ?? 0;
+    expect(resent.status).toBe('AWAITING_CLIENT');
+    expect(revised).toBeGreaterThan(p.version);
+
+    // An approval of the version it replaced does not advance the plan.
+    const old = await call(
+      'post',
+      `/plans/${p.id}/approvals`,
+      ownerA,
+      await withEtag(p.id, { version: p.version, approvedOn: day(-1), note: 'By phone (fake).' }),
+    );
+    expectError(old, 409, 'INVALID_STATUS');
+    expect(JSON.stringify(old.body)).toContain(`replaced by version ${revised}`);
+    expect((await plan(p.id)).status).toBe('AWAITING_CLIENT');
+    expectError(
+      await portal('post', `/${p.id}/approve`, login, { version: p.version }),
+      409,
+      'INVALID_STATUS',
+    );
+
+    // The version sent last is approved, with its date and how it was given.
+    const approved = await step(
+      p.id,
+      'approvals',
+      await withEtag(p.id, { approvedOn: day(-1), note: 'Email: confirmed by the client (fake).' }),
+    );
+    expect(approved.status).toBe('CLIENT_APPROVED');
+    expect(approved.workflow.approvedVersion).toBe(revised);
+    expect(approved.workflow.approvals).toEqual([
+      expect.objectContaining({
+        version: revised,
+        method: 'MANUAL',
+        approvedOn: day(-1),
+        note: 'Email: confirmed by the client (fake).',
+      }),
+    ]);
   });
 });
