@@ -114,7 +114,6 @@ export const cases: CaseModule['cases'] = {
   },
   [`PUT ${B}/esign/:id`]: {
     params: { id: 't75EsignLink' },
-    bodyIds: { templateId: 'tpl' },
     body: { fieldMapping: [] },
   },
   [`DELETE ${B}/esign/:id`]: { params: { id: 't75EsignLinkDelete' } },
@@ -143,7 +142,6 @@ export const cases: CaseModule['cases'] = {
   },
   [`PUT ${B}/workflows/:id`]: {
     params: { id: 't75WorkflowLink' },
-    bodyIds: { templateId: 'tpl' },
     body: { workflowKey: 'Fake renamed workflow' },
   },
   [`DELETE ${B}/workflows/:id`]: { params: { id: 't75WorkflowLinkDelete' } },
@@ -153,9 +151,13 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { serviceId: 'service', templateId: 'tpl' },
     body: { kind: 'INTAKE' },
   },
+  [`POST ${B}/packages`]: {
+    params: {},
+    bodyIds: { packageId: 'catalogPackage', templateId: 'tpl' },
+    body: { kind: 'AGREEMENT' },
+  },
   [`PUT ${B}/services/:id`]: {
     params: { id: 't75ServiceLink' },
-    bodyIds: { templateId: 'tpl' },
     body: { kind: 'AGREEMENT' },
   },
   [`DELETE ${B}/services/:id`]: { params: { id: 't75ServiceLinkDelete' } },

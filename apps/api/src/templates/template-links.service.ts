@@ -11,6 +11,7 @@ import type {
   CreateDraftApprovalBody,
   CreateEsignLinkBody,
   CreateOptOutBody,
+  CreatePackageLinkBody,
   CreateServiceLinkBody,
   CreateWorkflowLinkBody,
   LinkKind,
@@ -23,6 +24,7 @@ type CreateBody =
   | z.output<typeof CreateOptOutBody>
   | z.output<typeof CreateWorkflowLinkBody>
   | z.output<typeof CreateServiceLinkBody>
+  | z.output<typeof CreatePackageLinkBody>
   | z.output<typeof CreateDraftApprovalBody>;
 
 const TABLE = {
@@ -164,10 +166,11 @@ export class TemplateLinksService {
         });
       }
       if (kind === 'services') {
-        const b = body as z.output<typeof CreateServiceLinkBody>;
+        const b = body as
+          z.output<typeof CreateServiceLinkBody> | z.output<typeof CreatePackageLinkBody>;
         await this.exists(tx, businessId, 'messageTemplate', b.templateId);
-        if (b.serviceId) await this.exists(tx, businessId, 'service', b.serviceId);
-        if (b.packageId) await this.exists(tx, businessId, 'servicePackage', b.packageId);
+        if ('serviceId' in b) await this.exists(tx, businessId, 'service', b.serviceId);
+        if ('packageId' in b) await this.exists(tx, businessId, 'servicePackage', b.packageId);
         return tx.serviceTemplateLink.create({
           data: { businessId, ...b },
           select: { id: true },
@@ -209,7 +212,6 @@ export class TemplateLinksService {
         }) => Promise<{ id: string }>;
       };
       if (!(await repo.findFirst({ where: { id, businessId } }))) throw notFound();
-      if (body.templateId) await this.exists(tx, businessId, 'messageTemplate', body.templateId);
       return repo.update({ where: { id }, data: body });
     });
     await this.audit.log(`${ACTION[kind]}.updated`, { type: ACTION[kind], id: row.id }, {});

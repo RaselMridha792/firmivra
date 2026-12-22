@@ -311,21 +311,20 @@ describe('Templates Review 3 DB items', () => {
       templateId: ids.tpla,
     });
     expect(svc.status).toBe(201);
-    const pkg = await call('post', '/services', people.ownerA, {
+    const pkg = await call('post', '/packages', people.ownerA, {
       packageId: ids.pkga,
       kind: 'AGREEMENT',
       templateId: ids.tpla,
     });
-    expect(pkg.status).toBe(201);
+    expect(pkg.status, JSON.stringify(pkg.body)).toBe(201);
     expectError(
-      await call('post', '/services', people.ownerA, {
-        serviceId: ids.servicea,
-        packageId: ids.pkga,
-        kind: 'INTAKE',
+      await call('post', '/packages', people.ownerA, {
+        packageId: ids.pkgb,
+        kind: 'AGREEMENT',
         templateId: ids.tpla,
       }),
-      400,
-      'VALIDATION_FAILED',
+      404,
+      'NOT_FOUND',
     );
   });
 

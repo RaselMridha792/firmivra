@@ -12,7 +12,8 @@ const clean = <S extends z.ZodType>(schema: S): S =>
 
 const id = z.uuid();
 const name = z.string().trim().min(1).max(120);
-const criteria = z.record(z.string(), z.unknown());
+const criteriaValue = z.union([z.string(), z.number(), z.boolean(), z.null(), z.array(z.string())]);
+const criteria = z.record(z.string(), criteriaValue);
 
 export const LinkKind = z.enum([
   'esign',
@@ -49,16 +50,18 @@ export const CreateWorkflowLinkBody = clean(
   z.object({ templateId: id, module: z.enum(['TAX', 'BOOKKEEPING']), workflowKey: name }),
 );
 export const CreateServiceLinkBody = clean(
-  z
-    .object({
-      serviceId: id.optional(),
-      packageId: id.optional(),
-      kind: z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']),
-      templateId: id,
-    })
-    .refine((v) => (v.serviceId === undefined) !== (v.packageId === undefined), {
-      message: 'Set either serviceId or packageId, never both',
-    }),
+  z.object({
+    serviceId: id,
+    kind: z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']),
+    templateId: id,
+  }),
+);
+export const CreatePackageLinkBody = clean(
+  z.object({
+    packageId: id,
+    kind: z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']),
+    templateId: id,
+  }),
 );
 export const CreateDraftApprovalBody = clean(z.object({ reportId: id }));
 
@@ -70,7 +73,6 @@ export const UpdateLinkBody = clean(
       fieldMapping: fieldMapping.optional(),
       workflowKey: name.optional(),
       kind: z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']).optional(),
-      templateId: id.optional(),
     })
     .refine((v) => Object.keys(v).length > 0, { message: 'Nothing to update' }),
 );

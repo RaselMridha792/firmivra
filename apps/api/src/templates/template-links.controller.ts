@@ -18,6 +18,7 @@ import {
   CreateDraftApprovalBody,
   CreateEsignLinkBody,
   CreateOptOutBody,
+  CreatePackageLinkBody,
   CreateServiceLinkBody,
   CreateWorkflowLinkBody,
   UpdateLinkBody,
@@ -168,6 +169,15 @@ export class TemplateLinksController {
     @CurrentAuth() a: AuthContext,
     @CurrentTenant() t: TenantContext,
     @Body(new ZodValidationPipe(CreateServiceLinkBody)) body: Out<typeof CreateServiceLinkBody>,
+  ): Promise<{ id: string }> {
+    return this.links.create(t.businessId, actorOf(a, t), 'services', body);
+  }
+  @Post('packages')
+  @Roles(...FIRM_MANAGERS)
+  createPackage(
+    @CurrentAuth() a: AuthContext,
+    @CurrentTenant() t: TenantContext,
+    @Body(new ZodValidationPipe(CreatePackageLinkBody)) body: Out<typeof CreatePackageLinkBody>,
   ): Promise<{ id: string }> {
     return this.links.create(t.businessId, actorOf(a, t), 'services', body);
   }
