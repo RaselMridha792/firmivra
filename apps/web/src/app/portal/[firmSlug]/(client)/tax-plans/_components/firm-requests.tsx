@@ -43,7 +43,7 @@ export function FirmRequests({
             className="flex flex-wrap items-start gap-x-4 gap-y-2 border-t border-divider py-3 first:border-t-0"
             data-testid="firm-request"
           >
-            <div className="min-w-0 flex-1">
+            <div className="w-full min-w-0 sm:w-auto sm:flex-1">
               <p className="text-sm font-semibold text-heading">
                 {KIND[r.kind]} · Asked {dayText(r.createdAt)}
                 {showPlan ? (
