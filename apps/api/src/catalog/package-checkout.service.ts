@@ -573,15 +573,26 @@ export class PackageCheckoutService {
       priceCents: baseCents,
     };
     const now = new Date();
-    const live = manual
-      ? []
-      : (
-          await tx.promotion.findMany({
-            where: { businessId, status: 'ACTIVE', promoCode: null },
-            include: promotionInclude,
-          })
-        ).map(rulesOf);
-    const automatic = automaticFor(live, item, now);
+    const codeless = () =>
+      tx.promotion.findMany({
+        where: { businessId, status: 'ACTIVE', promoCode: null },
+        include: promotionInclude,
+        orderBy: { id: 'asc' },
+      });
+    let live = manual ? [] : await codeless();
+    if (lock && live.some((p) => p.usageLimit !== null)) {
+      // Limited ones are held (in id order) and counted again, as the code's promotion is.
+      for (const p of live.filter((x) => x.usageLimit !== null)) {
+        await lockRow(tx, 'promotions', businessId, p.id);
+      }
+      live = await codeless();
+    }
+    // A promotion with no use left applies to no one.
+    const automatic = automaticFor(
+      live.filter((p) => p.usageLimit === null || p._count.redemptions < p.usageLimit).map(rulesOf),
+      item,
+      now,
+    );
     let promo: PackageCheckoutQuote['promo'] = null;
     let coded: (PromotionRules & { promoCode: string }) | null = null;
     if (choice.promoCode) {
