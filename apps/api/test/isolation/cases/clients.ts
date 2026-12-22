@@ -178,6 +178,11 @@ export const cases: CaseModule['cases'] = {
   },
   'POST /api/v1/business/clients/:id/archive': { params: { id: 'client' } },
   'POST /api/v1/business/clients/:id/restore': { params: { id: 'client' } },
+  // Clients Review 3 R17: one client's stage.
+  'POST /api/v1/business/clients/:id/status': {
+    params: { id: 'client' },
+    body: { status: 'ACTIVE' },
+  },
   'PUT /api/v1/business/clients/:id/profile': {
     params: { id: 'client' },
     body: { preferredName: 'Fake' },

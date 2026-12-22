@@ -32,6 +32,7 @@ import {
   UpdateClientLinkRequest,
   canSeeFullTaxId,
   RevealTaxIdRequest,
+  SetClientStatusRequest,
 } from '@firmivra/types';
 import { mockedEmpty } from '../lib/mock';
 import { serviceEntriesOf, timelineOf } from './client-timeline';
@@ -767,7 +768,13 @@ export function createClientsMock(
     },
     get: async (id) => {
       await pause();
-      return { ...structuredClone(find(parseInput(ClientId, id))), taxIdFullViewAllowed: fullView };
+      const row = find(parseInput(ClientId, id));
+      // Clients Review 3 R17: the stage, as the list shows it.
+      return {
+        ...structuredClone(row),
+        taxIdFullViewAllowed: fullView,
+        status: workOf(row.id).status,
+      };
     },
     // Tax Returns F31/F32: one view of the full number. Synthetic: zeros, then the last 4.
     revealTaxId: async (id, body) => {
@@ -1085,6 +1092,18 @@ export function createClientsMock(
       const cid = parseInput(ClientId, id);
       if (staffOnly) throw forbidden();
       return save({ ...find(cid), archivedAt: null, updatedAt: now() });
+    },
+    // Clients Review 3 R17, as the API: Owner and Admin; an archived client is 409.
+    setStatus: async (id, body) => {
+      await pause();
+      const cid = parseInput(ClientId, id);
+      const { status } = parseInput(SetClientStatusRequest, body);
+      if (staffOnly) throw forbidden();
+      const row = find(cid);
+      notArchived(row);
+      const n = Number(row.id.slice(-12));
+      work()[n] = { ...(work()[n] ?? noWork()), status };
+      return { ...structuredClone(row), taxIdFullViewAllowed: fullView, status };
     },
     updateProfile: async (id, body) => {
       await pause();

@@ -15,6 +15,7 @@ import {
   BulkClientsResponse,
   ClientExportLink,
   ClientOverviewSummary,
+  ClientRecord,
   ClientsSummary,
   ClientTimelinePage,
   ListClientsResponse,
@@ -1158,6 +1159,88 @@ describe('Bulk Add Tag, Change Status and Export Selected (E2 additions)', () =>
       clientIds: [ids.w1, ids.b1],
     });
     expect(refused.status).toBe(404);
+  });
+});
+
+describe("POST /business/clients/{id}/status: one client's stage (Clients Review 3 R17)", () => {
+  it('sets, marks inactive and reactivates one client, audited as bulk; Archive stays separate', async () => {
+    const id = (
+      await inFirm('a', (tx) =>
+        tx.client.create({
+          data: { businessId: firms.a.id, displayName: 'Status one (fake)', status: 'NEW' },
+        }),
+      )
+    ).id;
+    const entries = () =>
+      inFirm('a', (tx) =>
+        tx.auditLog.findMany({
+          where: { businessId: firms.a.id, action: 'client.updated', entityId: id },
+          orderBy: { createdAt: 'asc' },
+          select: { metadata: true },
+        }),
+      );
+    // The record carries the stage for the header.
+    const read = await call('get', `/${id}`, people.ownerA);
+    expect(ClientRecord.parse(read.body).status).toBe('NEW');
+
+    const inactive = await call('post', `/${id}/status`, people.adminA, 'a', {
+      status: 'INACTIVE',
+    });
+    expect(inactive.status, JSON.stringify(inactive.body)).toBe(200);
+    const record = ClientRecord.parse(inactive.body);
+    expect(record.status).toBe('INACTIVE');
+    // Inactive is not archived.
+    expect(record.archivedAt).toBeNull();
+    expect((await entries()).map((e) => e.metadata)).toEqual([
+      { fields: ['status'], from: 'NEW', to: 'INACTIVE' },
+    ]);
+
+    // The same stage again changes nothing and writes no entry.
+    const again = await call('post', `/${id}/status`, people.ownerA, 'a', {
+      status: 'INACTIVE',
+    });
+    expect(again.status).toBe(200);
+    expect(await entries()).toHaveLength(1);
+
+    const reactivated = await call('post', `/${id}/status`, people.ownerA, 'a', {
+      status: 'ACTIVE',
+    });
+    expect(ClientRecord.parse(reactivated.body).status).toBe('ACTIVE');
+    expect((await entries()).map((e) => e.metadata)).toEqual([
+      { fields: ['status'], from: 'NEW', to: 'INACTIVE' },
+      { fields: ['status'], from: 'INACTIVE', to: 'ACTIVE' },
+    ]);
+
+    // Archive is its own action: an archived client's stage can't be set.
+    expect((await call('post', `/${id}/archive`, people.ownerA)).status).toBe(200);
+    const archived = await call('post', `/${id}/status`, people.ownerA, 'a', {
+      status: 'ON_HOLD',
+    });
+    expect(archived.status).toBe(409);
+    expect(codeOf(archived.body)).toBe('CLIENT_ARCHIVED');
+    const row = await inFirm('a', (tx) =>
+      tx.client.findUniqueOrThrow({ where: { id }, select: { status: true } }),
+    );
+    expect(row.status).toBe('ACTIVE');
+  });
+
+  it("is Owner and Admin only, refuses a bad stage and another firm's client", async () => {
+    const staff = await call('post', `/${ids.w1}/status`, people.staffA, 'a', {
+      status: 'ACTIVE',
+    });
+    expect(staff.status).toBe(403);
+    const bad = await call('post', `/${ids.w1}/status`, people.ownerA, 'a', {
+      status: 'ARCHIVED',
+    });
+    expect(bad.status).toBe(400);
+    const other = await call('post', `/${ids.b1}/status`, people.ownerA, 'a', {
+      status: 'ACTIVE',
+    });
+    expect(other.status).toBe(404);
+    const before = await inFirm('b', (tx) =>
+      tx.client.findUniqueOrThrow({ where: { id: ids.b1 }, select: { status: true } }),
+    );
+    expect(before.status).toBe('ACTIVE');
   });
 });
 

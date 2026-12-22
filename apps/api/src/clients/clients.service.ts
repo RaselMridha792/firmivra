@@ -165,6 +165,8 @@ const listSelect = {
 
 const recordSelect = {
   ...listSelect,
+  // Clients Review 3 R17: the stage, in the profile header.
+  status: true,
   updatedAt: true,
   profile: true,
   complianceFacts: true,
@@ -297,6 +299,7 @@ function toRecord(row: RecordRow, dob: DateOfBirthView, taxIdFullView: boolean):
     })),
     updatedAt: row.updatedAt.toISOString(),
     taxIdFullViewAllowed: taxIdFullView,
+    status: row.status,
   };
 }
 
@@ -1586,6 +1589,46 @@ export class ClientsService {
 
   async restore(businessId: string, actor: ClientsActor, id: string): Promise<ClientRecord> {
     return this.setArchived(businessId, actor, id, false);
+  }
+
+  /**
+   * Clients Review 3 R17: Set status, Mark Inactive or Reactivate for one client (Owner and Admin,
+   * the route says so). Audited as bulk Change Status is: `client.updated` with the field, from
+   * and to, so the Status Changed trigger sees it. The same stage again writes nothing (the answer
+   * is then a read, as a repeated archive is). An archived client is 409 CLIENT_ARCHIVED: Archive
+   * stays its own action. The services' plan status is never touched.
+   */
+  async setStatus(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    to: BulkStage,
+  ): Promise<ClientRecord> {
+    const { row, changed } = await this.inFirm(businessId, async (tx) => {
+      const current = await this.findForChange(tx, businessId, actor, id);
+      if (current.archivedAt) throw archived();
+      const was = await tx.client.findUniqueOrThrow({
+        where: { businessId_id: { businessId, id: current.id } },
+        select: { status: true },
+      });
+      if (was.status === to) {
+        return { row: await this.find(tx, businessId, actor, id), changed: false };
+      }
+      await tx.client.update({
+        where: { businessId_id: { businessId, id: current.id } },
+        data: { status: to, updatedByUserId: actor.userId },
+      });
+      await this.audit.logIn(
+        tx,
+        'client.updated',
+        { type: 'client', id },
+        { fields: ['status'], from: was.status, to },
+        { businessId },
+      );
+      return { row: await this.find(tx, businessId, actor, id), changed: true };
+    });
+    if (!changed) await this.audit.log('client.viewed', { type: 'client', id });
+    return this.record(businessId, actor, row);
   }
 
   private async setArchived(
