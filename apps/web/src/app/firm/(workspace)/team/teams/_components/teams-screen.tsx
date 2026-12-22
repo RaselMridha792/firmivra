@@ -23,7 +23,8 @@ import { NOT_LOADED, QuietCard } from '../../_components/quiet-card';
 import { RowMenu } from '../../_components/row-menu';
 import { MembersModal, MoveModal } from './team-dialogs';
 import { TeamDetails } from './team-details';
-import { STAFF_COUNT_RULE, staffCountText } from '../../_components/staff-counts';
+import { STAFF_COUNT_RULE } from '../../_components/staff-counts';
+import { StaffCountsCell } from '../../_components/staff-counts-cell';
 
 const PAGE_SIZE = 10;
 
@@ -197,7 +198,7 @@ export function TeamsScreen({ departmentId, teamId }: { departmentId?: string; t
                 cell: (t) => (
                   <span className="inline-flex items-center gap-1.5">
                     <UsersThree aria-hidden weight="fill" className="size-4 text-heading" />
-                    {staffCountText(t.assigned)}
+                    <StaffCountsCell counts={t.assigned} wrap />
                   </span>
                 ),
               },

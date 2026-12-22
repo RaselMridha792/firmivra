@@ -18,7 +18,8 @@ import {
 } from '../../_components/groups-shared';
 import { NOT_LOADED, QuietCard } from '../../_components/quiet-card';
 import { RowMenu } from '../../_components/row-menu';
-import { staffCountText, totalAssignedText } from '../../_components/staff-counts';
+import { totalAssignedText } from '../../_components/staff-counts';
+import { StaffCountsCell } from '../../_components/staff-counts-cell';
 
 /**
  * The chosen department: Department Details (head with Change, counts, created, description) and
@@ -181,7 +182,7 @@ export function DepartmentDetails({
                   <td className="px-2 py-1">
                     <span className="inline-flex items-center gap-1.5 text-text">
                       <UsersThree aria-hidden weight="fill" className="size-4 text-heading" />
-                      {staffCountText(t.assigned)}
+                      <StaffCountsCell counts={t.assigned} wrap />
                     </span>
                   </td>
                   <td className="px-2 py-1 text-right">

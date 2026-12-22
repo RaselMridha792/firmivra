@@ -233,7 +233,9 @@ function OptionalDate({
           className="inline-flex min-h-8 w-fit items-center text-sm font-semibold text-action hover:underline"
         >
           {/* Named by its text ("Clear Hire Date"); the field keeps the label to itself. */}
-          Clear <span className="sr-only">{name} </span>Date
+          <span>
+            Clear <span className="sr-only">{name} </span>Date
+          </span>
         </button>
       ) : null}
     </div>

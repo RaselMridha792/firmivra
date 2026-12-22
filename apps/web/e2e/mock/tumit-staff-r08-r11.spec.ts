@@ -79,11 +79,14 @@ test('R09: the department list, its details and the directory count staff by one
   const named = (name: string) =>
     page.getByTestId('department-row').filter({ hasText: new RegExp(`^${name}$`) });
   const row = (name: string) => page.getByRole('row').filter({ has: named(name) });
-  await expect(row('Tax')).toContainText('2 active · 4 total assigned (1 invited, 1 locked)', {
-    timeout: 60_000,
-  });
+  const counts = (name: string) => row(name).getByTestId('staff-counts');
+  await expect(counts('Tax').getByText('2 active')).toBeVisible({ timeout: 60_000 });
+  await expect(counts('Tax').getByText('4 total assigned')).toBeVisible();
+  await expect(counts('Tax').getByText('1 invited, 1 locked')).toBeVisible();
   // The reviewer's case: an inactive account still holds Marketing, and the list says so.
-  await expect(row('Marketing')).toContainText('0 active · 1 total assigned (1 inactive)');
+  await expect(counts('Marketing').getByText('0 active')).toBeVisible();
+  await expect(counts('Marketing').getByText('1 total assigned')).toBeVisible();
+  await expect(counts('Marketing').getByText('1 inactive')).toBeVisible();
   await expect(page.getByTestId('staff-count-rule')).toContainText(
     'Total assigned counts everyone who holds the assignment',
   );
@@ -113,7 +116,7 @@ test('R09: the department list, its details and the directory count staff by one
       .getByRole('row')
       .filter({ has: page.getByTestId('team-row') })
       .first(),
-  ).toContainText(/\d+ active · \d+ total assigned/);
+  ).toContainText(/\d+ active\s*\d+ total assigned/);
   await expect(page.getByTestId('staff-count-rule')).toBeVisible();
 
   // The Staff Directory, filtered to the department, shows the same two numbers and the person.

@@ -16,14 +16,14 @@ test('SM15: department and team counts name both the active and the assigned sta
     page.getByRole('row').filter({ has: named(testId, name) });
   // Tax: two active, one locked and one invited. Staff Review 3 R09: the total names everyone
   // assigned, so Marketing's one inactive member counts there, never as active.
-  await expect(row('department-row', 'Tax')).toContainText(
-    '2 active · 4 total assigned (1 invited, 1 locked)',
-    { timeout: 60_000 },
-  );
+  const counts = (name: string) => row('department-row', name).getByTestId('staff-counts');
+  await expect(counts('Tax').getByText('2 active')).toBeVisible({ timeout: 60_000 });
+  await expect(counts('Tax').getByText('4 total assigned')).toBeVisible();
+  await expect(counts('Tax').getByText('1 invited, 1 locked')).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Staff', exact: true })).toBeVisible();
-  await expect(row('department-row', 'Marketing')).toContainText(
-    '0 active · 1 total assigned (1 inactive)',
-  );
+  await expect(counts('Marketing').getByText('0 active')).toBeVisible();
+  await expect(counts('Marketing').getByText('1 total assigned')).toBeVisible();
+  await expect(counts('Marketing').getByText('1 inactive')).toBeVisible();
   await named('department-row', 'Tax').click();
   await expect(page.getByTestId('department-active')).toHaveText('2');
   await expect(page.getByTestId('department-assigned')).toHaveText(
@@ -36,7 +36,7 @@ test('SM15: department and team counts name both the active and the assigned sta
       .getByRole('row')
       .filter({ has: page.getByTestId('team-row') })
       .first(),
-  ).toContainText(/\d+ active · \d+ total assigned/);
+  ).toContainText(/\d+ active\s*\d+ total assigned/);
 });
 
 test('SM08: assigning a client past someone’s maximum warns, and still assigns', async ({
