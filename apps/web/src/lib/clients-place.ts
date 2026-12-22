@@ -6,6 +6,8 @@
 export interface ClientsPlace {
   search: string;
   serviceId: string;
+  /** Clients Review 3 R07: More Filters' several services, `id,id` (never with serviceId). */
+  serviceIds: string;
   clientStatus: string;
   assignedUserId: string;
   from: string;
@@ -69,11 +71,24 @@ export function clientsPlaceFrom(params: Record<string, Param>): ClientsPlace {
   const page = Number(one(params['page']));
   const limit = Number(one(params['limit']));
   const serviceId = pick('service', (v) => UUID.test(v));
+  // R07: two to ten services, each once; a single service is `service`.
+  const serviceIds = serviceId
+    ? ''
+    : pick('services', (v) => {
+        const ids = v.split(',');
+        return (
+          ids.length >= 2 &&
+          ids.length <= 10 &&
+          new Set(ids).size === ids.length &&
+          ids.every((id) => UUID.test(id))
+        );
+      });
   // The engagement filters go with a service only.
   const withService = (key: string, ok: (v: string) => boolean) => (serviceId ? pick(key, ok) : '');
   return {
     search: one(params['search']).slice(0, 100),
     serviceId,
+    serviceIds,
     clientStatus: pick('stage', (v) => STAGES.includes(v)),
     assignedUserId: pick('staff', (v) => UUID.test(v)),
     from: pick('from', (v) => DAY.test(v)),
@@ -116,6 +131,7 @@ export function clientsPlaceQuery(place: ClientsPlace): string {
   const set = (key: string, value: string) => value && q.set(key, value);
   set('search', place.search);
   set('service', place.serviceId);
+  set('services', place.serviceIds);
   set('stage', place.clientStatus);
   set('staff', place.assignedUserId);
   set('from', place.from);

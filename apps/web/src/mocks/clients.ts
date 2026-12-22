@@ -32,6 +32,7 @@ import {
   UpdateClientLinkRequest,
   canSeeFullTaxId,
   RevealTaxIdRequest,
+  serviceIdsOf,
 } from '@firmivra/types';
 import { mockedEmpty } from '../lib/mock';
 import { serviceEntriesOf, timelineOf } from './client-timeline';
@@ -616,6 +617,12 @@ export function createClientsMock(
         )
         .filter((r) => !q.clientStatus || workOf(r.id).status === q.clientStatus)
         .filter((r) => !q.serviceId || workOf(r.id).services.some((x) => x.id === q.serviceId))
+        // Clients Review 3 R07: any of several services (More Filters).
+        .filter(
+          (r) =>
+            !q.serviceIds ||
+            workOf(r.id).services.some((x) => serviceIdsOf(q.serviceIds).includes(x.id)),
+        )
         // The Pending Documents and Balances Due cards' clients, as the API (E1).
         .filter((r) => q.owes !== 'DOCUMENTS' || workOf(r.id).missingDocuments > 0)
         .filter((r) => q.owes !== 'BALANCE' || workOf(r.id).balanceDueCents > 0)
@@ -736,11 +743,17 @@ export function createClientsMock(
       if (req.action === 'TAG' && !tag) throw fail(404, 'NOT_FOUND', 'Not found');
       const skipped: { clientId: string; code: string }[] = [];
       let updated = 0;
+      // Clients Review 3 R18: one already so is unchanged, as the API counts it.
+      let unchanged = 0;
       for (const id of ids) {
         const row = rows.find((r) => r.id === id && visible(r))!;
         if (req.action === 'ASSIGN') {
           if (row.archivedAt) {
             skipped.push({ clientId: id, code: 'CLIENT_ARCHIVED' });
+            continue;
+          }
+          if ((row.assignedTo?.userId ?? null) === req.assignedUserId) {
+            unchanged += 1;
             continue;
           }
           save({ ...row, assignedTo: assignee(req.assignedUserId), updatedAt: now() });
@@ -751,19 +764,28 @@ export function createClientsMock(
           }
           if (req.action === 'TAG' && tag) {
             const had = tags.get(row.id) ?? [];
-            if (!had.includes(tag.name)) tags.set(row.id, [...had, tag.name]);
+            if (had.includes(tag.name)) {
+              unchanged += 1;
+              continue;
+            }
+            tags.set(row.id, [...had, tag.name]);
           } else if (req.action === 'STAGE') {
             const n = Number(row.id.slice(-12));
+            if (workOf(row.id).status === req.status) {
+              unchanged += 1;
+              continue;
+            }
             work()[n] = { ...(work()[n] ?? noWork()), status: req.status };
           }
-        } else if (req.action === 'ARCHIVE') {
-          if (!row.archivedAt) save({ ...row, archivedAt: now(), updatedAt: now() });
+        } else if (!!row.archivedAt === (req.action === 'ARCHIVE')) {
+          unchanged += 1;
+          continue;
         } else {
-          save({ ...row, archivedAt: null, updatedAt: now() });
+          save({ ...row, archivedAt: req.action === 'ARCHIVE' ? now() : null, updatedAt: now() });
         }
         updated += 1;
       }
-      return { updated, skipped };
+      return { updated, unchanged, skipped };
     },
     get: async (id) => {
       await pause();

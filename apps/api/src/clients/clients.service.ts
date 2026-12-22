@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
 import {
   clearedFieldIssues,
+  serviceIdsOf,
   zipStateCheck,
   type BulkClientsRequest,
   type BulkClientsResponse,
@@ -305,6 +306,30 @@ function toRecord(row: RecordRow, dob: DateOfBirthView, taxIdFullView: boolean):
  * ACTIVE engagement. Interested, proposed, completed and declined ones are not enrolments.
  */
 const ENROLLED_WORKSTREAMS = ['ACCEPTED', 'IN_PROGRESS', 'AWAITING_CLIENT', 'ON_HOLD'] as const;
+
+/**
+ * Clients enrolled in any of these services, as the service tabs count one (Clients Review 3 R07:
+ * More Filters takes several).
+ */
+const enrolledIn = (serviceIds: string[]): Prisma.ClientWhereInput => ({
+  OR: [
+    {
+      // N8-23: as the tab's count, a requested (pending) service is not enrolled.
+      engagements: { some: { serviceId: { in: serviceIds }, status: 'ACTIVE' } },
+    },
+    // Octavia's E3: an advisory enrollment is a workstream, not an engagement.
+    {
+      advisoryRecords: {
+        some: {
+          archivedAt: null,
+          workstreams: {
+            some: { serviceId: { in: serviceIds }, status: { in: [...ENROLLED_WORKSTREAMS] } },
+          },
+        },
+      },
+    },
+  ],
+});
 /** N8-12: an intake form sent and not finished (the client's or the firm's turn). */
 const OPEN_INTAKES = [
   'SENT',
@@ -602,29 +627,8 @@ export class ClientsService {
                 },
               },
             }
-          : q.serviceId
-            ? {
-                OR: [
-                  {
-                    // N8-23: as the tab's count, a requested (pending) service is not enrolled.
-                    engagements: { some: { serviceId: q.serviceId, status: 'ACTIVE' } },
-                  },
-                  // Octavia's E3: an advisory enrollment is a workstream, not an engagement.
-                  {
-                    advisoryRecords: {
-                      some: {
-                        archivedAt: null,
-                        workstreams: {
-                          some: {
-                            serviceId: q.serviceId,
-                            status: { in: [...ENROLLED_WORKSTREAMS] },
-                          },
-                        },
-                      },
-                    },
-                  },
-                ],
-              }
+          : q.serviceId || q.serviceIds
+            ? enrolledIn(q.serviceId ? [q.serviceId] : serviceIdsOf(q.serviceIds))
             : {},
       active ? { id: { in: active } } : {},
       owing ? { id: { in: owing } } : {},
@@ -1250,20 +1254,40 @@ export class ClientsService {
       });
       if (!tag) throw notFound();
     }
+    // R18: who is already so. An archived client still goes to ASSIGN, TAG and STAGE, which skip
+    // it with CLIENT_ARCHIVED.
+    const before = new Map(
+      (
+        await this.database.forBusiness(businessId).client.findMany({
+          where: { businessId, id: { in: ids } },
+          select: { id: true, assignedUserId: true, archivedAt: true },
+        })
+      ).map((c) => [c.id, c]),
+    );
     let updated = 0;
+    let unchanged = 0;
     const skipped: BulkClientsResponse['skipped'] = [];
     for (const id of ids) {
       try {
+        const was = before.get(id);
+        let changed = true;
         if (body.action === 'ASSIGN') {
-          await this.update(businessId, actor, id, { assignedUserId: body.assignedUserId });
+          if (was && !was.archivedAt && was.assignedUserId === body.assignedUserId) {
+            changed = false;
+          } else {
+            await this.update(businessId, actor, id, { assignedUserId: body.assignedUserId });
+          }
         } else if (body.action === 'TAG') {
-          await this.addTag(businessId, actor, id, body.tagId);
+          changed = await this.addTag(businessId, actor, id, body.tagId);
         } else if (body.action === 'STAGE') {
-          await this.setStage(businessId, actor, id, body.status);
+          changed = await this.setStage(businessId, actor, id, body.status);
+        } else if (was && !!was.archivedAt === (body.action === 'ARCHIVE')) {
+          changed = false;
         } else {
           await this.setArchived(businessId, actor, id, body.action === 'ARCHIVE');
         }
-        updated += 1;
+        if (changed) updated += 1;
+        else unchanged += 1;
       } catch (e) {
         if (!(e instanceof NotFoundException) && !(e instanceof ConflictException)) throw e;
         const code = (e.getResponse() as { code?: string }).code ?? 'CONFLICT';
@@ -1273,9 +1297,9 @@ export class ClientsService {
     await this.audit.log(
       'clients.bulk_changed',
       { type: 'client' },
-      { action: body.action, updated, skipped: skipped.length },
+      { action: body.action, updated, unchanged, skipped: skipped.length },
     );
-    return { updated, skipped };
+    return { updated, unchanged, skipped };
   }
 
   /**
@@ -1283,7 +1307,12 @@ export class ClientsService {
    * it is), audited as the client's tags set, as the client's own Tags card does. An archived
    * client is skipped (CLIENT_ARCHIVED).
    */
-  private async addTag(businessId: string, actor: ClientsActor, id: string, tagId: string) {
+  private async addTag(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    tagId: string,
+  ): Promise<boolean> {
     const added = await this.inFirm(businessId, async (tx) => {
       const current = await this.findForChange(tx, businessId, actor, id);
       if (current.archivedAt) throw archived();
@@ -1300,6 +1329,7 @@ export class ClientsService {
         { added, removed: 0, bulk: true, addedTagIds: [tagId], removedTagIds: [] },
       );
     }
+    return added > 0;
   }
 
   /**
@@ -1312,15 +1342,15 @@ export class ClientsService {
     actor: ClientsActor,
     id: string,
     to: BulkStage,
-  ): Promise<void> {
-    await this.inFirm(businessId, async (tx) => {
+  ): Promise<boolean> {
+    return this.inFirm(businessId, async (tx) => {
       const current = await this.findForChange(tx, businessId, actor, id);
       if (current.archivedAt) throw archived();
       const was = await tx.client.findUniqueOrThrow({
         where: { businessId_id: { businessId, id: current.id } },
         select: { status: true },
       });
-      if (was.status === to) return;
+      if (was.status === to) return false;
       await tx.client.update({
         where: { businessId_id: { businessId, id: current.id } },
         data: { status: to, updatedByUserId: actor.userId },
@@ -1332,6 +1362,7 @@ export class ClientsService {
         { fields: ['status'], from: was.status, to, bulk: true },
         { businessId },
       );
+      return true;
     });
   }
 
