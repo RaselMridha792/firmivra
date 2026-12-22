@@ -1,7 +1,7 @@
 // Tax Planning (R55): plans with their strategies, documents and versions, the strategy library,
 // opportunities, the screening run, the calculator and its scenarios, and the resources. A write
 // case runs in a fresh world, so one record serves them all.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { CaseModule } from '../world.js';
 
 const BASE = '/api/v1/business/tax-planning';
@@ -119,6 +119,29 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** A file client X uploaded themselves, which they may give with their answer (R12). */
+  taxPlanClientUpload: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      const clientId = await get('client');
+      const file = randomUUID();
+      const row = await tx.document.create({
+        data: {
+          businessId,
+          clientId,
+          engagementId: await get('engagement'),
+          direction: 'CLIENT_TO_FIRM',
+          fileName: 'fake.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          sha256: createHash('sha256').update(file).digest('hex'),
+          s3Key: `tenant/${businessId}/iso/${file}/fake.pdf`,
+          uploadedByUserId: await get('clientUser'),
+        },
+      });
+      return row.id;
+    },
+  },
   // Review 2 workflow: a client's question on the plan.
   taxPlanRequest: {
     async create({ tx, businessId, get }) {
@@ -223,7 +246,8 @@ export const cases: CaseModule['cases'] = {
   },
   'POST /api/v1/portal/:firmSlug/me/tax-plans/:id/requests/:requestId/answer': {
     params: { id: 'taxPlanSent', requestId: 'taxPlanFirmRequest' },
-    body: { response: 'Fake answer' },
+    bodyIds: { documentId: 'taxPlanClientUpload' },
+    body: { response: 'Fake answer', documentId: PLACEHOLDER },
   },
 
   [`POST ${BASE}/plans`]: {
