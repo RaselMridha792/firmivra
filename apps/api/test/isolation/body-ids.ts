@@ -34,6 +34,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     why: "the firm's own HR or payroll number (free text), not a record (R55)",
   })),
   {
+    field: 'compensation.payrollId',
+    routes: /^(POST|PUT) \/api\/v1\/business\/staff-drafts(\/:id)?$/,
+    why: 'the payroll number typed in a Create Staff draft (free text), not a record (Staff Review 3 R07)',
+  },
+  {
     field: 'payrollId',
     routes: /^PUT \/api\/v1\/business\/staff\/:id\/compensation$/,
     why: "the payroll system's number for the member (free text), not a record (R55)",
