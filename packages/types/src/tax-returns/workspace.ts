@@ -901,7 +901,14 @@ export const TaxReturnDocument = z.object({
   id: z.uuid(),
   kind: TaxReturnDocumentKind,
   jurisdiction: z.string().nullable(),
-  document: DocumentRef.extend({ scanStatus: z.enum(['PENDING', 'CLEAN', 'INFECTED', 'FAILED']) }),
+  document: DocumentRef.extend({
+    scanStatus: z.enum(['PENDING', 'CLEAN', 'INFECTED', 'FAILED']),
+    /**
+     * Client Portal Review 3 R09: a staff-only file, which can't be released to the client as the
+     * return's copy (share it in the client's Documents first). Missing reads as not internal.
+     */
+    internal: z.boolean().optional(),
+  }),
   addedBy: MemberRef.nullable(),
   createdAt: DateTime,
 });
