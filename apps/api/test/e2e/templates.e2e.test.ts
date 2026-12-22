@@ -14,6 +14,10 @@ import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { z } from 'zod';
+
+// Force log mode for test sends so they don't need real SES/SNS credentials (CI default is SES).
+process.env.EMAIL_MODE = 'log';
+process.env.SMS_MODE = 'log';
 import {
   BulkTemplatesResult,
   EmailImage,
@@ -259,8 +263,6 @@ beforeAll(async () => {
     NODE_ENV: 'test',
     AUTH_MODE: 'local',
     LOG_LEVEL: 'silent',
-    EMAIL_MODE: 'log',
-    SMS_MODE: 'log',
     DATABASE_URL_APP: fx.appUrl,
   });
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
