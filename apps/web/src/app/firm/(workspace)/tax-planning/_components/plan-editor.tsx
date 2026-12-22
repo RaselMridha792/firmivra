@@ -18,6 +18,7 @@ import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
+import { PlanPdfButtons, usePlanPdf } from './plan-pdf';
 import { PlanWorkflow } from './plan-workflow';
 import { Disclaimer } from './tp-shell';
 import {
@@ -1751,6 +1752,10 @@ function StepReview({
   };
   const chosen = plan.strategies.filter((s) => s.selected);
   const [viewing, setViewing] = useState<number>();
+  // Review 3 (R01): the plan's PDF, as it is now and of each kept version.
+  const pdf = usePlanPdf(plan.id, onNotice);
+  // While the content is frozen the plan is its newest kept version; else it is a draft.
+  const keptNow = FROZEN_STATUSES.includes(plan.status) && (versions.data?.length ?? 0) > 0;
   const history = useApiQuery([...TP_KEY, 'plan-events', plan.id, plan.etag], () =>
     api.taxPlanning.planEvents(plan.id),
   );
@@ -1847,8 +1852,24 @@ function StepReview({
           <dt className="text-muted">Version</dt>
           <dd className="text-heading">{plan.version}</dd>
         </dl>
-        <div>
-          <h3 className="mb-1 text-sm font-semibold text-heading">Versions</h3>
+        {/*
+          Review 3 (R01): the plan as a PDF, as the client would read it (no staff notes, figures
+          or files). Making one never sends it.
+        */}
+        <div data-testid="plan-pdf">
+          <h3 className="mb-1 text-sm font-semibold text-heading">Plan PDF</h3>
+          <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-note">
+            {keptNow
+              ? `Version ${plan.version}, as it was finalized.`
+              : 'The plan as it is now, marked Draft until it is finalized.'}{' '}
+            Client-facing content only. Nothing is sent to the client.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <PlanPdfButtons pdf={pdf} />
+          </div>
+        </div>
+        <div data-testid="plan-versions">
+          <h3 className="mb-1 text-sm font-semibold text-heading">Version History</h3>
           {versions.data?.length === 0 ? (
             <p className={quiet}>No version has been kept yet. Finalizing keeps one.</p>
           ) : null}
@@ -1856,12 +1877,13 @@ function StepReview({
             {(versions.data ?? []).map((v) => (
               <li
                 key={`${v.version}${v.event}${v.createdAt}`}
-                className="flex justify-between gap-2 border-t border-divider py-1 text-sm first:border-t-0"
+                className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-t border-divider py-1 text-sm first:border-t-0"
+                data-testid="version-row"
               >
                 <span className="text-heading">
                   Version {v.version} · {v.event.toLowerCase()}
                 </span>
-                <span className="flex items-center gap-3 text-muted">
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
                   {v.createdBy?.name} · {dateTimeText(v.createdAt)}
                   <button
                     type="button"
@@ -1871,6 +1893,7 @@ function StepReview({
                   >
                     View
                   </button>
+                  <PlanPdfButtons pdf={pdf} version={v.version} compact />
                 </span>
               </li>
             ))}
@@ -1942,11 +1965,28 @@ function StepReview({
           history={versions.data ?? []}
           approvals={plan.workflow.approvals}
           onClose={() => setViewing(undefined)}
+          onPreviewPdf={() => {
+            // One dialog at a time: the preview takes the version view's place.
+            setViewing(undefined);
+            pdf.preview(viewing);
+          }}
+          onDownloadPdf={() => pdf.download(viewing)}
+          pdfBusy={pdf.busy !== undefined}
         />
       ) : null}
+      {pdf.dialog}
     </>
   );
 }
+
+/** C27: the statuses in which the plan's content is frozen, so the plan is its newest version. */
+const FROZEN_STATUSES: readonly string[] = [
+  'FINALIZED',
+  'AWAITING_CLIENT',
+  'READY_FOR_REVIEW',
+  'CLIENT_APPROVED',
+  'IMPLEMENTED',
+];
 
 const EVENT_LABEL: Record<string, string> = {
   STATUS: 'Status changed',
@@ -2177,6 +2217,9 @@ function VersionView({
   history,
   approvals,
   onClose,
+  onPreviewPdf,
+  onDownloadPdf,
+  pdfBusy,
 }: {
   planId: string;
   version: number;
@@ -2189,6 +2232,10 @@ function VersionView({
   /** C25 (Review 2): the client's approvals, each of one exact version. */
   approvals: TaxPlanDetail['workflow']['approvals'];
   onClose: () => void;
+  /** Review 3 (R01): this version's PDF, drawn as the version was kept. */
+  onPreviewPdf: () => void;
+  onDownloadPdf: () => void;
+  pdfBusy: boolean;
 }) {
   const v = useApiQuery([...TP_KEY, 'version', planId, version], () =>
     api.taxPlanning.version(planId, version),
@@ -2201,9 +2248,26 @@ function VersionView({
       subtitle={d ? `${d.planName}: ${d.event.toLowerCase()}, read-only` : undefined}
       onClose={onClose}
       footer={
-        <Button variant="secondary" onClick={onClose}>
-          Close
-        </Button>
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={pdfBusy}
+            onClick={onPreviewPdf}
+            data-testid="version-view-pdf-preview"
+          >
+            Preview PDF
+          </Button>
+          <Button
+            disabled={pdfBusy}
+            onClick={onDownloadPdf}
+            data-testid="version-view-pdf-download"
+          >
+            Download PDF
+          </Button>
+        </>
       }
     >
       {v.isError ? <p className={quiet}>This version could not be loaded.</p> : null}
