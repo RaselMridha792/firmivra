@@ -59,6 +59,7 @@ import {
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
 import { usePortal } from '../../../../layout';
+import { AGREEMENT_NOT_LOADED, agreementMessage } from './agreement-message';
 
 /** The portal's query for one assigned intake. */
 export const assignedKey = (slug: string, id: string) => ['portal', slug, 'intakes', id] as const;
@@ -147,9 +148,6 @@ function mySource(
  * signs the firm's agreement and submits. The same form blocks as Begin Online draw it. A
  * submitted form, or one this login may only read, shows the answers without editing.
  */
-/** Submit found no agreement loaded; cleared once it loads. */
-const AGREEMENT_NOT_LOADED = "The agreement couldn't be loaded. Please try again.";
-
 export function AssignedIntake({ slug, id }: { slug: string; id: string }) {
   const queryClient = useQueryClient();
   const source = useMemo(
@@ -366,10 +364,7 @@ function IntakeFlow({
   const [consentError, setConsentError] = useState('');
   // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement to sign is sent without one.
   const unsigned = agreements.data?.signatureRequired === false;
-  // Intake guide A (#74): "couldn't be loaded" is about the load, so it goes once the agreement
-  // arrives (a retry, or the refetch Submit started) instead of staying over the loaded agreement.
-  const agreementMessage =
-    agreementError === AGREEMENT_NOT_LOADED && agreements.data ? '' : agreementError;
+  const agreementShown = agreementMessage(agreementError, agreements.data !== undefined);
   const submit = useApiMutation((signature: IntakeSignatureInput | undefined) =>
     source.submit({
       // The added review step has no answers: its form's last step was saved by Continue.
@@ -640,13 +635,13 @@ function IntakeFlow({
                   // A change answers the message about the agreement (#74).
                   setAgreementError('');
                 }}
-                error={agreementMessage}
+                error={agreementShown}
                 title={look.agreementTitle}
               />
             )}
-            {unsigned && agreementMessage ? (
+            {unsigned && agreementShown ? (
               <p role="alert" className="text-sm text-danger">
-                {agreementMessage}
+                {agreementShown}
               </p>
             ) : null}
             {intake.consentRequired ? (

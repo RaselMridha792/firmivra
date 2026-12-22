@@ -139,6 +139,27 @@ export function mockForm(form: IntakeFormKey): IntakeFormDefinition {
   const builder =
     typeof window !== 'undefined' &&
     sessionStorage.getItem('firmivra-mock:builder-section') === form;
+  // #74 review (Dec 17): sessionStorage 'firmivra-mock:builder-steps' set to a form's key gives it
+  // one step per section, as a firm's own form from the builder can have (up to 10 steps), so the
+  // stepper is seen with many steps.
+  const manySteps =
+    typeof window !== 'undefined' && sessionStorage.getItem('firmivra-mock:builder-steps') === form;
+  if (manySteps) {
+    const review = definition.steps.filter((s) => s.review);
+    const sections = definition.steps.filter((s) => !s.review).flatMap((s) => s.sections);
+    return {
+      ...definition,
+      steps: [
+        ...sections.slice(0, 10).map((section, i) => ({
+          key: `builder${String(i + 1)}`,
+          title: section.title || `Part ${String(i + 1)}`,
+          review: false,
+          sections: i === 9 ? sections.slice(9) : [section],
+        })),
+        ...review,
+      ],
+    };
+  }
   const [first, ...rest] = definition.steps;
   if (!builder || !first) return definition;
   return {

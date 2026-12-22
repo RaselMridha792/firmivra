@@ -82,6 +82,11 @@ class MemoryStorage implements DocumentStorage {
 }
 const storage = new MemoryStorage();
 const outbox: NotifyMessage[] = [];
+/**
+ * Addresses whose messages the fake skips: it resolves with no result, as NotifyService does for
+ * someone who switched that category off (#74 review: a skipped office email).
+ */
+const skipTo = new Set<string>();
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -254,6 +259,7 @@ beforeAll(async () => {
     .overrideProvider(NOTIFY_SERVICE)
     .useValue({
       send: (message: NotifyMessage) => {
+        if (skipTo.has(message.to)) return Promise.resolve(undefined);
         outbox.push(message);
         // A send that went out has a result (#74: History counts only those).
         return Promise.resolve({ providerMessageId: null });
@@ -1529,5 +1535,41 @@ describe('Begin Online submit', () => {
     }
     await start(v);
     expect((await v.get(D)).status).toBe(200);
+  });
+
+  // #74 review (Dec 17): an owner who switched Intake emails off gets none (NotifyService resolves
+  // with no result, as the fake does here), and the history counts it as skipped ("Office email
+  // not sent: it was skipped").
+  it('counts the office email as skipped when the owner switched Intake emails off', async () => {
+    skipTo.add(team.owner.email);
+    try {
+      const v = visitor(firms.a.slug);
+      const { leadId, email } = await filled(v);
+      await addFile(leadId, 'governmentId');
+      const personal = { ...stepAnswers('personal'), ssn: { last4: '3456' } };
+      expect((await v.put(`${D}/steps/personal`, { answers: personal })).status).toBe(200);
+      expect(
+        (await v.put(`${D}/steps/documents`, { answers: stepAnswers('documents') })).status,
+      ).toBe(200);
+      const sentBefore = outbox.length;
+      const res = await v.post(`${D}/submit`, { ...signature, answers: stepAnswers('review') });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      // The visitor's confirmation still goes; the owner's office email does not.
+      expect(outbox.slice(sentBefore).map((m) => [m.template, m.to])).toEqual([
+        ['lead.confirmation', email],
+      ]);
+      const notified = await asOwner(firms.a.id, async (tx) => {
+        const submitted = await tx.auditLog.findFirstOrThrow({
+          where: { entityId: leadId, action: 'begin_online.submitted' },
+        });
+        const { intakeId } = submitted.metadata as { intakeId: string };
+        return tx.auditLog.findFirstOrThrow({
+          where: { entityType: 'intake', entityId: intakeId, action: 'intake.office_notified' },
+        });
+      });
+      expect(notified.metadata).toEqual({ sent: 0, skipped: 1, failed: 0, replyToClient: true });
+    } finally {
+      skipTo.delete(team.owner.email);
+    }
   });
 });

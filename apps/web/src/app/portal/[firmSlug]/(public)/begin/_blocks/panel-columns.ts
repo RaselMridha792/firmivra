@@ -39,6 +39,22 @@ export interface KeepPlace {
  * `slack` rows, so they don't jump about while a client types or opens a question.
  */
 export function panelColumns(rows: readonly number[], keep: KeepPlace = {}): Column[] {
+  // #1919 review (Dec 17): a resize asks again with the same rows most of the time, so the answer
+  // is kept (up to 2^14 splits each time otherwise).
+  const key = JSON.stringify([rows, keep.previous ?? null, keep.pinned ?? null, keep.slack ?? 0]);
+  const kept = answers.get(key);
+  if (kept) return [...kept];
+  const answer = searchColumns(rows, keep);
+  if (answers.size >= MOST_KEPT) answers.delete(answers.keys().next().value!);
+  answers.set(key, answer);
+  return [...answer];
+}
+
+/** The last answers of panelColumns, oldest first. */
+const answers = new Map<string, Column[]>();
+const MOST_KEPT = 64;
+
+function searchColumns(rows: readonly number[], keep: KeepPlace): Column[] {
   const n = rows.length;
   const { previous, pinned, slack = 0 } = keep;
   const known = previous?.length === n ? previous : undefined;

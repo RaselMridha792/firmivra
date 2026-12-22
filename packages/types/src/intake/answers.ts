@@ -15,7 +15,7 @@ import {
 } from './definition.js';
 import { ScanStatus } from '../db-enums.js';
 import { INTAKE_FORMS } from './forms/index.js';
-import { UsState } from './options.js';
+import { US_STATES, UsState } from './options.js';
 
 // Answers: one flat map from field key to a typed value, checked against the definition by
 // `checkIntakeAnswers` (the API runs it on every save and on submit; a screen can run it first to
@@ -822,14 +822,16 @@ function rowsForStates(
   const kept: Record<string, unknown>[] = [];
   for (const state of intakeRowsFromStates(f, earlier)) {
     const mine = rows.filter((r) => r[key] === state);
+    // The state's name, as the form shows it (#74 review, Dec 17), never its code.
+    const name = US_STATES[state as keyof typeof US_STATES] ?? state;
     if (mine.length !== 1) {
       problems.push({
         path,
         label: f.label,
         message:
           mine.length === 0
-            ? `Open this step again to enter ${state}'s ${f.itemLabel.toLowerCase()} row`
-            : `${state} is listed twice`,
+            ? `Open this step again to enter ${name}'s ${f.itemLabel.toLowerCase()} row`
+            : `${name} is listed twice`,
       });
       continue;
     }
