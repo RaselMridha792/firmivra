@@ -823,6 +823,16 @@ export const PlanVersionDetail = PlanVersionRow.extend({
 });
 export type PlanVersionDetail = z.infer<typeof PlanVersionDetail>;
 
+/**
+ * Review 3 (R01): a plan's PDF, shown (`preview`, the default) or saved as a file (`download`).
+ * Either way it is made for the staff member who asked: nothing is sent to the client.
+ */
+export const PlanPdfQuery = z.strictObject({
+  mode: z.enum(['preview', 'download']).default('preview'),
+});
+export type PlanPdfQuery = z.input<typeof PlanPdfQuery>;
+export type PlanPdfMode = z.output<typeof PlanPdfQuery>['mode'];
+
 // ---------- Strategy library ----------
 
 export const PlanningStrategy = z.object({

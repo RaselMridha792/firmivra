@@ -17,6 +17,7 @@ import {
   TaxOpportunitiesQuery,
   UpdatePlanStrategyRequest,
   UpdateTaxPlanRequest,
+  createBinaryDownload,
   createRequest,
   createTaxPlanningClient,
 } from '../../src/index.js';
@@ -311,7 +312,10 @@ describe('library, lists, calculator and calendar', () => {
 describe('createTaxPlanningClient', () => {
   it('calls the routes in the contract and never sends a business id', async () => {
     const f = fakeFetch({ items: [], total: 0, page: 1, pageSize: 25 });
-    const client = createTaxPlanningClient(createRequest({ fetch: f.fn, baseUrl: '/api/v1' }));
+    const client = createTaxPlanningClient(
+      createRequest({ fetch: f.fn, baseUrl: '/api/v1' }),
+      createBinaryDownload({ fetch: f.fn, baseUrl: '/api/v1' }),
+    );
     await client.opportunities({ group: 'open', category: 'RETIREMENT' });
     const url = f.calls[0]?.url ?? '';
     expect(url.startsWith('/api/v1/business/tax-planning/opportunities?')).toBe(true);
@@ -320,11 +324,52 @@ describe('createTaxPlanningClient', () => {
     expect(JSON.stringify(f.calls)).not.toMatch(/businessId|x-business-id/i);
   });
 
+  it('reads a plan PDF as bytes, with the name the API gave it (Review 3 R01)', async () => {
+    const calls: string[] = [];
+    const fn = (async (url: string) => {
+      calls.push(url);
+      return new Response(new Uint8Array([37, 80, 68, 70]), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': 'inline; filename="Fake-Plan-2026-v2.pdf"',
+        },
+      });
+    }) as unknown as typeof fetch;
+    const client = createTaxPlanningClient(
+      createRequest({ fetch: fn, baseUrl: '/api/v1' }),
+      createBinaryDownload({ fetch: fn, baseUrl: '/api/v1' }),
+    );
+    const kept = await client.planPdf(id, 2);
+    expect(kept.name).toBe('Fake-Plan-2026-v2.pdf');
+    expect(kept.type).toBe('application/pdf');
+    expect([...kept.bytes]).toEqual([37, 80, 68, 70]);
+    await client.planPdf(id, undefined, 'download');
+    expect(calls).toEqual([
+      `/api/v1/business/tax-planning/plans/${id}/versions/2/pdf?mode=preview`,
+      `/api/v1/business/tax-planning/plans/${id}/pdf?mode=download`,
+    ]);
+  });
+
+  it('a refused plan PDF is an ApiRequestError, not a file', async () => {
+    const f = fakeFetch({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    const client = createTaxPlanningClient(
+      createRequest({ fetch: f.fn, baseUrl: '/api/v1' }),
+      createBinaryDownload({ fetch: f.fn, baseUrl: '/api/v1' }),
+    );
+    await expect(client.planPdf(id, 1)).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+  });
+
   it('refuses bad input before sending anything', async () => {
     const f = fakeFetch({});
-    const client = createTaxPlanningClient(createRequest({ fetch: f.fn, baseUrl: '/api/v1' }));
+    const client = createTaxPlanningClient(
+      createRequest({ fetch: f.fn, baseUrl: '/api/v1' }),
+      createBinaryDownload({ fetch: f.fn, baseUrl: '/api/v1' }),
+    );
     await expect(client.plan('nope')).rejects.toMatchObject({ status: 400 });
     await expect(client.version(id, 0)).rejects.toMatchObject({ status: 400 });
+    await expect(client.planPdf(id, 0)).rejects.toMatchObject({ status: 400 });
+    await expect(client.planPdf(id, 1, 'send' as never)).rejects.toMatchObject({ status: 400 });
     await expect(
       client.opportunityAction(id, { action: 'DISMISS' } as never),
     ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });

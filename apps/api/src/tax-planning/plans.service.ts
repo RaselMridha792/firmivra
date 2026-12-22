@@ -193,10 +193,17 @@ const money = (cents: number) =>
   }).format(cents / 100);
 
 /** What a version keeps: the plan as it was, in the shape of PlanVersionDetail. */
-type Snapshot = Omit<
+export type Snapshot = Omit<
   PlanVersionDetail,
   'version' | 'event' | 'taxYear' | 'sourceDataAsOf' | 'createdBy' | 'createdAt'
->;
+> & {
+  /**
+   * Review 3 (R01): the client's name and the note written for the client, as they were, for the
+   * version's PDF. A version kept before R01 has neither.
+   */
+  clientName?: string | null;
+  clientNotes?: string | null;
+};
 
 /** The plans: list, create, change, figures, strategies, documents, status, versions and delivery. */
 @Injectable()
@@ -1023,7 +1030,8 @@ export class TaxPlansService {
 
   // ---------- Versions, finalize and send ----------
 
-  private async snapshotOf(
+  /** The plan as it is now, in the shape a version keeps (also what a draft's PDF is drawn from). */
+  async snapshotOf(
     ctx: TaxCtx,
     plan: PlanShape,
   ): Promise<{ snapshot: Snapshot; asOf: Date | null }> {
@@ -1058,6 +1066,8 @@ export class TaxPlansService {
       asOf,
       snapshot: {
         planName: plan.name,
+        clientName: plan.client.displayName,
+        clientNotes: plan.clientNotes,
         strategies,
         inputs: rows.map((r) => ({
           key: r.key,
