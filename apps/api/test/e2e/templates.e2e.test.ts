@@ -259,6 +259,8 @@ beforeAll(async () => {
     NODE_ENV: 'test',
     AUTH_MODE: 'local',
     LOG_LEVEL: 'silent',
+    EMAIL_MODE: 'log',
+    SMS_MODE: 'log',
     DATABASE_URL_APP: fx.appUrl,
   });
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
