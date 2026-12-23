@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import type { Database, TxClient } from '@firmivra/db';
@@ -19,6 +20,7 @@ import {
   ConversionReceiptItem,
   type DownloadLink,
   type LeadConversionReceipt,
+  type LeadSource,
 } from '@firmivra/types';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -31,12 +33,12 @@ import {
   isClientClash,
 } from './lead-carry-history.js';
 import { lockClientEmails } from '../client-auth/client-records.js';
+import {
+  type InvitationActor,
+  PortalInvitationsService,
+} from '../client-invitations/portal-invitations.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
-import { ENV } from '../config/config.module.js';
-import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
-import { NotifyDeliveryError } from '../notify/notify.service.js';
-import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { storageUnavailable } from '../storage/document-records.js';
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
 import { conflict, handled, LeadsService, notFound, OPEN } from './leads.service.js';
@@ -48,6 +50,7 @@ import {
   type PipelineActor,
   reach,
   requireActiveMember,
+  SOURCE_LABELS,
   visibleLead,
 } from './pipeline.shared.js';
 
@@ -88,11 +91,10 @@ export class LeadConvertService {
 
   constructor(
     @Inject(DATABASE) private readonly database: Database,
-    @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(DOCUMENT_STORAGE) private readonly storage: DocumentStorage,
-    @Inject(ENV) private readonly env: Env,
     private readonly audit: AuditService,
     private readonly leads: LeadsService,
+    private readonly invitations: PortalInvitationsService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -176,20 +178,11 @@ export class LeadConvertService {
         });
         // Leads Review Two 17: the lead's campaign goes with it to the client.
         const campaign = await carryLeadCampaigns(tx, businessId, id, clientId);
-        const firm = await tx.business.findUniqueOrThrow({
-          where: { id: businessId },
-          select: { slug: true },
-        });
         return {
           clientId,
           engagementId: engagement.id,
           carried,
           campaign,
-          invite: {
-            name: `${lead.firstName} ${lead.lastName}`,
-            email: lead.email,
-            slug: firm.slug,
-          },
           detail: await this.leads.detail(tx, businessId, id),
         };
       }),
@@ -221,7 +214,7 @@ export class LeadConvertService {
     // Only a new client is invited: an existing one already has (or was offered) a login.
     const inviteSent =
       body.sendPortalInvite && !body.clientId
-        ? await this.invite(businessId, result.invite)
+        ? await this.invite(businessId, actor, result.clientId)
         : false;
     return {
       lead: result.detail,
@@ -593,7 +586,6 @@ export class LeadConvertService {
           campaign,
           addedTagIds,
           newClient: !body.clientId,
-          invite: { name: body.fullName, email, slug: await this.slugOf(tx, businessId) },
         };
       }),
     );
@@ -640,7 +632,7 @@ export class LeadConvertService {
     );
     const inviteSent =
       body.sendPortalInvite && result.newClient
-        ? await this.invite(businessId, result.invite)
+        ? await this.invite(businessId, actor, out.clientId)
         : false;
     return { ...out, inviteSent };
   }
@@ -656,14 +648,6 @@ export class LeadConvertService {
       if (isClientClash(e)) throw appointmentClash();
       throw e;
     }
-  }
-
-  private async slugOf(tx: TxClient, businessId: string): Promise<string> {
-    const firm = await tx.business.findUniqueOrThrow({
-      where: { id: businessId },
-      select: { slug: true },
-    });
-    return firm.slug;
   }
 
   /** The client from the Convert form's own fields (the member may have changed the lead's). */
@@ -710,6 +694,15 @@ export class LeadConvertService {
         lastName: space > 0 ? body.fullName.slice(space + 1) : null,
         businessName: body.businessName ?? null,
         addressLine1: contact ? (body.address ?? null) : null,
+        // Leads Review 3 (Original 17/26): the lead's source and campaign, where the client page
+        // shows where a client came from ("Referral: Back Taxes Campaign").
+        referralSource:
+          body.carryOver.attribution && lead.source
+            ? [SOURCE_LABELS[lead.source as LeadSource] ?? null, lead.sourceDetail?.trim()]
+                .filter(Boolean)
+                .join(': ')
+                .slice(0, 200)
+            : null,
       },
     });
     return client.id;
@@ -896,24 +889,24 @@ export class LeadConvertService {
     return uploads.length;
   }
 
-  /** The portal invitation; a failed email never undoes the conversion. */
+  /**
+   * The portal invitation, sent as Clients > Portal Access sends it (Leads Review 3, Original 17):
+   * a seven-day link with its own record, so the client's Portal Access card and Sign-ups >
+   * Invitations show it. A failed email, or a client that cannot be invited (no email, a login
+   * already waiting), never undoes the conversion.
+   */
   private async invite(
     businessId: string,
-    to: { name: string; email: string; slug: string },
+    actor: InvitationActor,
+    clientId: string,
   ): Promise<boolean> {
     try {
-      await this.notify.send({
-        template: 'client.portal-invite',
-        to: to.email,
-        businessId,
-        data: {
-          name: to.name,
-          signUpLink: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${to.slug}/sign-up`,
-        },
-      });
-      return true;
+      const view = await this.invitations.send(businessId, actor, clientId);
+      return view.invitation?.delivered === true;
     } catch (error) {
-      if (!(error instanceof NotifyDeliveryError)) throw error;
+      if (!(error instanceof ConflictException) && !(error instanceof NotFoundException)) {
+        throw error;
+      }
       this.logger.warn(`Lead conversion in ${businessId}: the portal invitation was not sent`);
       return false;
     }

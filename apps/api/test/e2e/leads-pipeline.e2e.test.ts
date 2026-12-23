@@ -23,6 +23,8 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { loadNotifyConfig } from '../../src/notify/config.js';
+import { NOTIFY_CONFIG } from '../../src/notify/notify.module.js';
 import { NotifyDeliveryError } from '../../src/notify/notify.service.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 
@@ -156,6 +158,15 @@ beforeAll(async () => {
     DATABASE_URL_APP: fx.appUrl,
   });
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
+    // Texts leave only through the registered number (Original 9/14); the provider is faked below.
+    .overrideProvider(NOTIFY_CONFIG)
+    .useValue(
+      loadNotifyConfig({
+        ...process.env,
+        SMS_MODE: 'sns',
+        SMS_ORIGINATION_NUMBER: '+15555550100',
+      }),
+    )
     .overrideProvider(NOTIFY_SERVICE)
     .useValue({
       send: (message: NotifyMessage) => {
