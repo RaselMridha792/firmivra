@@ -101,6 +101,10 @@ function profileData(
     (data as Record<string, unknown>)[key] =
       DATE_KEYS.has(key) && typeof value === 'string' ? toDay(value) : value;
   }
+  // Staff Review 3 R06: until the screens send the switch itself, it follows the saved maximum, as
+  // the warning always has: a number turns it on, clearing the number turns it off (the database
+  // refuses a switch that is on without a maximum).
+  if (details?.maxWorkload !== undefined) data.workloadLimitEnabled = details.maxWorkload !== null;
   return data;
 }
 

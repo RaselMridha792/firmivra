@@ -197,6 +197,11 @@ export const StaffProfileDetails = z.object({
   backupTeam: NamedRef.nullable(),
   primarySpecialty: z.string().nullable(),
   maxWorkload: z.number().int().nullable(),
+  /**
+   * Staff Review 3 R06: the workload limit's switch. On: a warning when an assignment goes over
+   * maxWorkload, never a block. Off: no warning. Optional until the screens send it.
+   */
+  workloadLimitEnabled: z.boolean().optional(),
   acceptsNewClients: z.boolean(),
 });
 export type StaffProfileDetails = z.infer<typeof StaffProfileDetails>;

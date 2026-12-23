@@ -378,6 +378,7 @@ export class StaffReadService {
           backupTeam: team('BACKUP'),
           primarySpecialty: p?.primarySpecialty ?? null,
           maxWorkload: p?.maxWorkload ?? null,
+          workloadLimitEnabled: p?.workloadLimitEnabled ?? false,
           acceptsNewClients: p?.acceptsNewClients ?? true,
         },
         mfa: mfaOf(m.status),
