@@ -3904,6 +3904,9 @@ model Document {
   /// Firm Sign's filed copy (the final PDF or the certificate) of this completed request: the one
   /// kind of document that starts CLEAN (the scan exception), set on insert only.
   esignRequestId   String?           @map("esign_request_id") @db.Uuid
+  /// Client Portal Review 3 R09: the client's own return this general upload is for (the client
+  /// picked it in Tax Returns). Only that same client's return (the composite key).
+  taxReturnId      String?           @map("tax_return_id") @db.Uuid
   createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -3919,7 +3922,9 @@ model Document {
   reports                      EngagementReport[]
   messageAttachments           MessageAttachment[]
   invoiceAttachments           InvoiceAttachment[]
-  taxReturns                   TaxReturn[]
+  taxReturns                   TaxReturn[]                   @relation("TaxReturnPdf")
+  /// R09: the return this upload is for.
+  taxReturn                    TaxReturn?                    @relation("DocumentTaxReturn", fields: [businessId, clientId, taxReturnId], references: [businessId, clientId, id], onDelete: Restrict)
   taskAttachments              TaskAttachment[]
   complianceDeadlineDocuments  ComplianceDeadlineDocument[]
   automationEventConfirmations AutomationEventConfirmation[]
@@ -3997,6 +4002,7 @@ model Document {
   @@index([businessId, categoryId])
   @@index([businessId, clientId, sha256])
   @@index([businessId, expiresOn])
+  @@index([businessId, taxReturnId])
   @@map("documents")
 }
 
@@ -5372,9 +5378,11 @@ model TaxReturn {
   /// Review 3 Missing 05: the intake forms linked to this return.
   intakes          Intake[]
 
-  client     Client      @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
-  engagement Engagement? @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
-  document   Document?   @relation(fields: [businessId, documentId], references: [businessId, id], onDelete: Restrict)
+  client        Client      @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+  engagement    Engagement? @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
+  document      Document?   @relation("TaxReturnPdf", fields: [businessId, documentId], references: [businessId, id], onDelete: Restrict)
+  /// R09: client uploads made for this return.
+  clientUploads Document[]  @relation("DocumentTaxReturn")
 
   // R37: target of the amendment and child-table keys; the list's filters and sorts.
   @@unique([businessId, clientId, id])
