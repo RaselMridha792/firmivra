@@ -57,6 +57,7 @@ const VIEW: Record<
   SUBMITTED: ['Submitted', 'info'],
   COMPLETED: ['Completed', 'success'],
   EXPIRED: ['Expired', 'neutral'],
+  CANCELLED: ['Cancelled', 'neutral'],
 };
 const ITEM: Record<
   MyRequestPacketItem['status'],
@@ -240,11 +241,13 @@ export function PacketScreen() {
                 <span className="block h-2 rounded-full bg-action" style={{ width: `${pct}%` }} />
               </span>
               <p className="text-xs text-muted">
-                {p.submittedAt
-                  ? `Submitted ${stamp.format(new Date(p.submittedAt))}.`
-                  : p.view === 'EXPIRED'
-                    ? 'This request has expired. Message your firm if you still need to send documents.'
-                    : 'Your request has not been submitted yet.'}
+                {p.view === 'CANCELLED'
+                  ? 'Your firm cancelled this request. It takes no more files; the files you sent are below.'
+                  : p.submittedAt
+                    ? `Submitted ${stamp.format(new Date(p.submittedAt))}.`
+                    : p.view === 'EXPIRED'
+                      ? 'This request has expired. Message your firm if you still need to send documents.'
+                      : 'Your request has not been submitted yet.'}
               </p>
             </div>
           </>
@@ -417,15 +420,17 @@ export function PacketScreen() {
               <dd className="text-right font-semibold text-heading">
                 {!p
                   ? '—'
-                  : p.status === 'COMPLETED'
-                    ? 'Completed'
-                    : p.status === 'SUBMITTED'
-                      ? 'Submitted for review'
-                      : p.view === 'READY'
-                        ? 'Ready to submit'
-                        : p.view === 'EXPIRED'
-                          ? 'Expired'
-                          : 'Awaiting your documents'}
+                  : p.status === 'CANCELLED'
+                    ? 'Cancelled'
+                    : p.status === 'COMPLETED'
+                      ? 'Completed'
+                      : p.status === 'SUBMITTED'
+                        ? 'Submitted for review'
+                        : p.view === 'READY'
+                          ? 'Ready to submit'
+                          : p.view === 'EXPIRED'
+                            ? 'Expired'
+                            : 'Awaiting your documents'}
               </dd>
             </dl>
           </Card>
@@ -515,13 +520,15 @@ export function PacketScreen() {
             )
           ) : (
             <p className="text-muted">
-              {p?.status === 'SUBMITTED'
-                ? 'Submitted. Your firm is reviewing your documents.'
-                : p?.status === 'COMPLETED'
-                  ? 'This request is complete.'
-                  : p?.view === 'EXPIRED'
-                    ? 'This request has expired.'
-                    : ' '}
+              {p?.status === 'CANCELLED'
+                ? 'Your firm cancelled this request.'
+                : p?.status === 'SUBMITTED'
+                  ? 'Submitted. Your firm is reviewing your documents.'
+                  : p?.status === 'COMPLETED'
+                    ? 'This request is complete.'
+                    : p?.view === 'EXPIRED'
+                      ? 'This request has expired.'
+                      : ' '}
             </p>
           )}
           {submit.isError ? (

@@ -68,13 +68,16 @@ test('R02: an unknown request says it is not in the list any more', async ({ pag
 });
 
 test('R02: Business Show all is kept in the address, so Back returns to it', async ({ page }) => {
+  // The mock's switch for more firm-shared files than Business's first five (mocks/documents.ts).
+  await page.addInitScript(() =>
+    sessionStorage.setItem('firmivra-mock:portal-documents', 'shared'),
+  );
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(portal('/lvp/business'));
   const more = page.getByRole('button', { name: /^Show all \d+ documents$/ });
   await expect(page.getByRole('heading', { name: /Business Documents/ }).first()).toBeVisible({
     timeout: 60_000,
   });
-  if (!(await more.count())) test.skip(true, 'The mock has too few business files.');
   await more.click();
   await expect(page).toHaveURL(/[?&]ball=1/);
   await page.reload();

@@ -153,7 +153,7 @@ async function seedPacket(
     clientId?: string;
     engagementId?: string;
     items: { title: string; required?: boolean }[];
-    then?: 'DRAFT' | 'OPEN' | 'CANCELLED' | 'COMPLETED';
+    then?: 'DRAFT' | 'DRAFT_CANCELLED' | 'OPEN' | 'CANCELLED' | 'COMPLETED';
     dueOn?: string;
     expiresAt?: Date | null;
   },
@@ -189,6 +189,11 @@ async function seedPacket(
       ids[`${key}.${item.title}`] = r.id;
     }
     if (opts.then === 'DRAFT') return;
+    if (opts.then === 'DRAFT_CANCELLED') {
+      // Cancelled before it was ever sent: the client never had it.
+      await tx.documentRequestPacket.update({ where: { id: p.id }, data: { status: 'CANCELLED' } });
+      return;
+    }
     await tx.documentRequestPacket.update({
       where: { id: p.id },
       data: {
@@ -201,6 +206,13 @@ async function seedPacket(
     });
     if (opts.then === 'CANCELLED' || opts.then === 'COMPLETED') {
       await tx.documentRequestPacket.update({ where: { id: p.id }, data: { status: opts.then } });
+    }
+    if (opts.then === 'CANCELLED') {
+      // As the firm's Cancel does: the items still asked for are cancelled with it.
+      await tx.documentRequest.updateMany({
+        where: { packetId: p.id, status: { in: ['REQUESTED', 'REJECTED'] } },
+        data: { status: 'CANCELLED', resolvedAt: new Date() },
+      });
     }
   });
 }
@@ -277,6 +289,7 @@ beforeAll(async () => {
   });
   await seedPacket('draft', { items: [{ title: 'Draft item' }], then: 'DRAFT' });
   await seedPacket('cancelled', { items: [{ title: 'Gone' }], then: 'CANCELLED' });
+  await seedPacket('unsent', { items: [{ title: 'Never sent' }], then: 'DRAFT_CANCELLED' });
   await seedPacket('done', { items: [{ title: 'Old item', required: false }], then: 'COMPLETED' });
   await seedPacket('late', {
     items: [{ title: 'Late item' }],
@@ -313,9 +326,9 @@ afterAll(async () => {
 });
 
 describe('who sees which packets', () => {
-  it('lists the sent ones, open first; never a draft, a cancelled one or another client’s', async () => {
+  it('lists the sent ones, open first; never a draft or another client’s', async () => {
     const mine = await packets(people.primary);
-    expect(mine.map((p) => p.id)).toEqual([ids.late, ids.tax, ids.done]);
+    expect(mine.map((p) => p.id)).toEqual([ids.late, ids.tax, ids.done, ids.cancelled]);
     const tax = mine.find((p) => p.id === ids.tax)!;
     expect(tax).toMatchObject({
       reference: expect.stringMatching(/^DR-\d{4}$/),
@@ -331,16 +344,43 @@ describe('who sees which packets', () => {
       'NOT_FOUND',
     );
     expectError(
-      await portal('get', `/request-packets/${ids.cancelled}`, people.primary),
-      404,
-      'NOT_FOUND',
-    );
-    expectError(
       await portal('get', `/request-packets/${ids.theirs}`, people.primary),
       404,
       'NOT_FOUND',
     );
     expect((await packets(people.other)).map((p) => p.id)).toEqual([ids.theirs]);
+  });
+
+  it('Client Portal Review 3 R01: lists a sent packet the firm cancelled, never one cancelled unsent', async () => {
+    const row = (await packets(people.primary)).find((p) => p.id === ids.cancelled);
+    expect(row).toMatchObject({ status: 'CANCELLED', view: 'CANCELLED', overdue: false });
+    const opened = await packet(ids.cancelled!);
+    expect(opened).toMatchObject({ status: 'CANCELLED', view: 'CANCELLED', canSubmit: false });
+    // Its cancelled item is not asked for any more.
+    expect(opened.items).toEqual([]);
+    expectError(
+      await portal('post', `/request-packets/${ids.cancelled}/submit`, people.primary, {}),
+      409,
+      'PACKET_CLOSED',
+    );
+    expectError(
+      await portal('get', `/request-packets/${ids.unsent}`, people.primary),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await packets(people.primary)).some((p) => p.id === ids.unsent)).toBe(false);
+    // Only the household: an AUTHORIZED login and another client never get it.
+    expect((await packets(people.authorized)).some((p) => p.id === ids.cancelled)).toBe(false);
+    expectError(
+      await portal('get', `/request-packets/${ids.cancelled}`, people.authorized),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await portal('get', `/request-packets/${ids.cancelled}`, people.other),
+      404,
+      'NOT_FOUND',
+    );
   });
 
   it('shows an AUTHORIZED login the open ones only', async () => {

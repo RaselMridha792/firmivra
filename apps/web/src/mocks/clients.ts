@@ -1187,6 +1187,14 @@ export function createMyProfileMock(
   const primary = portalRole === 'PRIMARY';
   const nameOnly = portalRole === 'AUTHORIZED';
   const c = clientFixtures()[0]!;
+  // R15 (as the API, my-profile.service.ts phoneProved): Verified only for the exact number the
+  // sign-up text code went to (the primary login proved the fixture's number). Another number is
+  // not verified, and going back to the proved one is verified again.
+  const provedPhone = primary ? c.phone : null;
+  const digits = (phone: string | null) =>
+    (phone ?? '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+  const phoneProved = (phone: string | null) =>
+    primary && digits(phone) !== '' && digits(phone) === digits(provedPhone);
   let me: MyProfile = MyProfile.parse({
     portalRole,
     fullName: c.displayName,
@@ -1196,7 +1204,7 @@ export function createMyProfileMock(
     // R15: the sign-in email was proved at sign-up; the primary login's number was proved by text.
     emailVerified: true,
     phone: nameOnly ? null : c.phone,
-    phoneVerified: primary && c.phone !== null,
+    phoneVerified: phoneProved(c.phone),
     address: nameOnly ? emptyAddress : c.profile.address,
     preferredContactMethod: nameOnly ? null : c.profile.preferredContactMethod,
     referralSource: nameOnly ? null : c.profile.referralSource,
@@ -1216,12 +1224,12 @@ export function createMyProfileMock(
       const { address, ...data } = parseInput(UpdateMyProfileRequest, body);
       if (!primary) throw forbidden();
       const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
-      // As the API: a new number is not verified until a text code proves it.
-      const phoneMoved = data.phone !== undefined && (data.phone || null) !== me.phone;
+      // As the API: only the number a text code proved is verified.
+      const phone = data.phone === undefined ? me.phone : data.phone || null;
       me = {
         ...me,
         ...defined,
-        ...(phoneMoved ? { phoneVerified: false } : {}),
+        phoneVerified: phoneProved(phone),
         address: {
           ...me.address,
           ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),
