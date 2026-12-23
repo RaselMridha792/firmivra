@@ -56,6 +56,7 @@ import { describeConnection } from '../../../../../lib/connection-state';
 import { AddClientNoteButton } from './client-note-dialog';
 import { TransactionsTab } from './transactions-tab';
 import { softwareSteps } from './software-steps';
+import { ServiceAgreementCard } from './service-agreement-card';
 import { isOpen } from '../../clients/[id]/documents/_components/request-list';
 
 const TABS = [
@@ -600,6 +601,9 @@ export function ClientWorkspace({ id }: { id: string }) {
                 <AddClientNoteButton w={w} className={`${outlined} mt-3 min-h-9`} />
               </section>
             </div>
+
+            {/* Review 3 (Flow-N5/N6): the agreement from Services & Pricing and its delivery. */}
+            <ServiceAgreementCard w={w} />
 
             {/* BK-A01: this client's bookkeeping activity, newest first. */}
             <section className={card} aria-label="Client activity" data-testid="client-activity">

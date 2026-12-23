@@ -26,6 +26,12 @@ export const ClientService = z.object({
   /** An advisory workstream reads as ACTIVE while enrolled (accepted, in progress, on hold). */
   status: EngagementStatus,
   since: z.iso.datetime({ offset: true }),
+  /**
+   * Clients Review 3 R06: the service's own start and end dates (calendar days, as chosen on
+   * Enroll / End), shown instead of `since` when set. Null for an advisory enrollment.
+   */
+  periodStart: z.iso.date().nullable(),
+  periodEnd: z.iso.date().nullable(),
   assignedTo: MemberRef.nullable(),
   /** Null when the member's grid has no VIEW in that module, or the service has none. */
   workspace: ClientServiceWorkspace.nullable(),

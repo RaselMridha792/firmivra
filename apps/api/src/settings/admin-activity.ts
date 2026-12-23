@@ -40,7 +40,9 @@ const LABELS: Record<string, [string, AdminActivityTone]> = {
   'branding.asset_uploaded': ['Branding image updated', 'info'],
   'branding.asset_removed': ['Branding image removed', 'info'],
   'branding.reset': ['Branding reset to defaults', 'info'],
-  'membership.invited': ['New staff user invited', 'user'],
+  // Review 3, R01: a record can be saved without its invitation; the email has its own entry.
+  'membership.invited': ['Staff invitation prepared', 'user'],
+  'membership.invite_emailed': ['Staff invitation sent', 'user'],
   'membership.activated': ['Staff user joined', 'user'],
   'staff.created': ['New staff user added', 'user'],
   'staff.joined': ['Staff user joined', 'user'],

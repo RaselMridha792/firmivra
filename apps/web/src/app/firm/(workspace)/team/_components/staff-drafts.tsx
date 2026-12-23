@@ -1,6 +1,6 @@
 'use client';
 
-import type { StaffDraft } from '@firmivra/types';
+import { STAFF_DRAFT_SECTION_LABELS, type StaffDraft } from '@firmivra/types';
 import { Button, Modal, Table, type Column } from '@firmivra/ui';
 import Link from 'next/link';
 import { useState } from 'react';
@@ -63,6 +63,19 @@ export function StaffDrafts({ search }: { search: string }) {
       label: 'Saved at',
       className: 'whitespace-nowrap',
       cell: (d) => `Step ${d.step} of 4: ${STEPS[d.step - 1]?.label ?? ''}`,
+    },
+    {
+      // Staff Review 3, R04: which sections and how many files the draft holds.
+      id: 'holds',
+      label: 'Saved in draft',
+      cell: (d) => (
+        <span data-testid="draft-holds" className="block min-w-48 text-sm text-text">
+          {d.saved.sections.length
+            ? d.saved.sections.map((s) => STAFF_DRAFT_SECTION_LABELS[s]).join(', ')
+            : 'No sections yet'}
+          {` · ${d.saved.files} file${d.saved.files === 1 ? '' : 's'}`}
+        </span>
+      ),
     },
     {
       id: 'saved',

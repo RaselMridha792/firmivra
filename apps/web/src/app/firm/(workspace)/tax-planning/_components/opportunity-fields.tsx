@@ -15,7 +15,8 @@ export interface OpportunityDraft {
   basis: string;
   data: { label: string; value: string }[];
   actions: string;
-  eligibility: { text: string; met: boolean }[];
+  /** R13 (Review 3): each check keeps the reason given for it. */
+  eligibility: { text: string; met: boolean; reason: string }[];
   documents: string;
 }
 
@@ -37,7 +38,7 @@ export const draftOf = (o: TaxOpportunityDetail): OpportunityDraft => ({
     value: d.amountCents !== null ? toDollars(d.amountCents) : (d.text ?? ''),
   })),
   actions: o.recommendedActions.join('\n'),
-  eligibility: o.eligibility.map((e) => ({ text: e.text, met: e.met })),
+  eligibility: o.eligibility.map((e) => ({ text: e.text, met: e.met, reason: e.reason ?? '' })),
   documents: o.documentsNeeded.map((d) => d.label).join('\n'),
 });
 
@@ -62,7 +63,7 @@ export const fieldsOf = (d: OpportunityDraft, withData: boolean) => ({
   recommendedActions: lines(d.actions),
   eligibility: d.eligibility
     .filter((e) => e.text.trim())
-    .map((e) => ({ text: e.text.trim(), met: e.met })),
+    .map((e) => ({ text: e.text.trim(), met: e.met, reason: e.reason.trim() || null })),
   documentsNeeded: lines(d.documents),
   ...(withData
     ? { clientDataUsed: d.data.filter((x) => x.label.trim() && x.value.trim()).map(point) }
@@ -148,6 +149,7 @@ export function OpportunityFields({
             <Input
               label={`Check ${i + 1}`}
               value={e.text}
+              maxLength={300}
               onChange={(ev) =>
                 set({
                   eligibility: draft.eligibility.map((x, j) =>
@@ -175,13 +177,31 @@ export function OpportunityFields({
             >
               <Trash aria-hidden weight="bold" className="size-4" />
             </button>
+            {/* R13 (Review 3): why the check is met or not for this client, kept with it. */}
+            <div className="col-span-3">
+              <Input
+                label={`Reason ${i + 1}`}
+                value={e.reason}
+                maxLength={300}
+                placeholder="Why it is met or not for this client"
+                onChange={(ev) =>
+                  set({
+                    eligibility: draft.eligibility.map((x, j) =>
+                      j === i ? { ...x, reason: ev.target.value } : x,
+                    ),
+                  })
+                }
+              />
+            </div>
           </div>
         ))}
         <button
           type="button"
           className={`${subtle} w-fit`}
           disabled={draft.eligibility.length >= 20}
-          onClick={() => set({ eligibility: [...draft.eligibility, { text: '', met: false }] })}
+          onClick={() =>
+            set({ eligibility: [...draft.eligibility, { text: '', met: false, reason: '' }] })
+          }
         >
           <Plus aria-hidden weight="bold" className="size-4" /> Add Check
         </button>

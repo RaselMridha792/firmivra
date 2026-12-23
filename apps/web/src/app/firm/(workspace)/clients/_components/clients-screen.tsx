@@ -32,7 +32,13 @@ import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { TEAM } from '../../../setup/_components/shared';
 import { BulkRequestDocumentDialog, BulkSendIntakeDialog, bulkMessageHref } from './bulk-outreach';
-import { AddClientDialog, BulkDialog, type BulkKind, ExportDialog } from './clients-dialogs';
+import {
+  AddClientDialog,
+  type BulkClient,
+  BulkDialog,
+  type BulkKind,
+  ExportDialog,
+} from './clients-dialogs';
 import { ClientsFilterRow } from './clients-filters';
 import { ClientsKpis } from './clients-kpis';
 import { ClientCards, ClientsTable, type RowAction } from './clients-table';
@@ -66,6 +72,7 @@ function listQuery(filters: ClientFilters, search: string, manager: boolean) {
     status: filters.records,
     ...(search ? { search } : {}),
     ...(filters.serviceId ? { serviceId: filters.serviceId } : {}),
+    ...(!filters.serviceId && filters.serviceIds ? { serviceIds: filters.serviceIds } : {}),
     ...(filters.clientStatus ? { clientStatus: filters.clientStatus } : {}),
     ...(manager && filters.assignedUserId ? { assignedUserId: filters.assignedUserId } : {}),
     ...(range?.from ? { lastActivityFrom: range.from } : {}),
@@ -111,7 +118,7 @@ const SORTS: { value: ClientSort; label: string }[] = [
 
 type Pending = {
   kind: BulkKind;
-  clients: { id: string; displayName: string; assignedUserId?: string | null }[];
+  clients: BulkClient[];
   /** Mark Inactive: Change Status with Inactive chosen. */
   status?: 'INACTIVE';
 } | null;
@@ -261,6 +268,9 @@ export function ClientsScreen({
         id: r.id,
         displayName: r.displayName,
         assignedUserId: r.assignedTo?.userId ?? null,
+        // R18: the dialog's preview of what will change.
+        archived: !!r.archivedAt,
+        status: r.status,
       }));
   const openBulk = (kind: BulkKind, status?: 'INACTIVE') =>
     setPending({ kind, clients: chosen(selected), ...(status ? { status } : {}) });
@@ -272,6 +282,8 @@ export function ClientsScreen({
           id: client.id,
           displayName: client.displayName,
           assignedUserId: client.assignedTo?.userId ?? null,
+          archived: !!client.archivedAt,
+          status: client.status,
         },
       ],
     });

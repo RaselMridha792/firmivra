@@ -60,6 +60,7 @@ import {
   CreateStaffResponse,
   LockStaffRequest,
   SaveStaffDraftRequest,
+  SendStaffInvitationRequest,
   SetStaffNoteRequest,
   SetStaffOverridesRequest,
   SetStaffPermissionsRequest,
@@ -202,6 +203,13 @@ export function createStaffClient(request: ApiRequest, baseUrl = '') {
     /** A fresh activation link; the old one stops working. Never a second account. */
     resendInvite: async (id: string): Promise<StaffActionResult> =>
       request(StaffActionResult, `${one(id)}/invite/resend`, post()),
+    /** Review 3, R01: Send Invitation, to the recipient the sender confirmed. */
+    sendInvite: async (id: string, body: SendStaffInvitationRequest): Promise<StaffActionResult> =>
+      request(
+        StaffActionResult,
+        `${one(id)}/invite/send`,
+        post(parseInput(SendStaffInvitationRequest, body)),
+      ),
     revokeInvite: async (id: string): Promise<StaffActionResult> =>
       request(StaffActionResult, `${one(id)}/invite/revoke`, post()),
 

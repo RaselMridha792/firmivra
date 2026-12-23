@@ -16,6 +16,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createElement, useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { RowMenu, type RowMenuItem } from '../../team/_components/row-menu';
@@ -70,10 +71,15 @@ export function AppointmentsSide({
   const [asking, setAsking] = useState(false);
   const [message, setMessage] = useState('');
   const items = agenda.data?.items ?? [];
+  // Appointments Review 4 (P10): only what the member's grants allow (the API checks each call:
+  // PATCH needs APPOINTMENTS EDIT, POST needs CREATE); Read Only gets View Details only.
+  const can = useMyGrants();
 
   const menu = (a: AgendaEntry): RowMenuItem[] => [
     { label: 'View Details', onSelect: () => router.push(`/calendar/${a.id}`) },
-    { label: 'Edit', onSelect: () => router.push(`/calendar/${a.id}/edit`) },
+    ...(can('APPOINTMENTS', 'EDIT')
+      ? [{ label: 'Edit', onSelect: () => router.push(`/calendar/${a.id}/edit`) }]
+      : []),
     ...(!a.restricted && a.videoUrl
       ? [
           {
@@ -84,13 +90,27 @@ export function AppointmentsSide({
       : []),
   ];
 
-  const quick: [string, Icon, string | (() => void)][] = [
-    ['Schedule New Appointment', CalendarPlus, '/calendar/new'],
-    ['Send Appointment Reminders', EnvelopeSimple, () => setAsking(true)],
-    ['View Appointment Reports', ChartLine, '/reports'],
-    ['Sync Calendar (Google, Outlook, etc.)', ArrowsClockwise, '/integrations'],
-    ['Manage Appointment Types', CalendarCheck, '/calendar/types'],
-  ];
+  const quick = (
+    [
+      ['Schedule New Appointment', CalendarPlus, '/calendar/new', can('APPOINTMENTS', 'CREATE')],
+      [
+        'Send Appointment Reminders',
+        EnvelopeSimple,
+        () => setAsking(true),
+        can('APPOINTMENTS', 'CREATE'),
+      ],
+      ['View Appointment Reports', ChartLine, '/reports', can('REPORTS', 'VIEW')],
+      [
+        'Sync Calendar (Google, Outlook, etc.)',
+        ArrowsClockwise,
+        '/integrations',
+        can('INTEGRATIONS', 'VIEW'),
+      ],
+      ['Manage Appointment Types', CalendarCheck, '/calendar/types', true],
+    ] as [string, Icon, string | (() => void), boolean][]
+  )
+    .filter(([, , , allowed]) => allowed)
+    .map(([label, icon, to]): [string, Icon, string | (() => void)] => [label, icon, to]);
 
   return (
     <aside className="grid min-w-0 grid-cols-1 items-start gap-4 md:grid-cols-2 min-[1280px]:grid-cols-1">

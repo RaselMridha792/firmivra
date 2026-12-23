@@ -21,6 +21,7 @@ import {
 import Link from 'next/link';
 import { type ReactNode, createElement } from 'react';
 import { api } from '../../../../../lib/api';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiQuery } from '../../../../../lib/query';
 
 /** Query keys of the Appointments workspace (R42 scheduling contract). */
@@ -271,6 +272,7 @@ export function AppointmentsToolbar({
   current: AppointmentsView;
   children?: ReactNode;
 }) {
+  const can = useMyGrants();
   return (
     <div
       data-testid="appointments-toolbar"
@@ -278,7 +280,8 @@ export function AppointmentsToolbar({
     >
       <ViewSwitch current={current} />
       <div className="flex flex-wrap items-center gap-3">{children}</div>
-      <NewAppointmentLink />
+      {/* Appointments Review 4 (P10): only a member who may book (POST needs CREATE). */}
+      {can('APPOINTMENTS', 'CREATE') ? <NewAppointmentLink /> : null}
     </div>
   );
 }

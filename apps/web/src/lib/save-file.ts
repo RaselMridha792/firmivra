@@ -1,4 +1,4 @@
-import { ApiRequestError, type ApiFile } from '@firmivra/types';
+import { ApiRequestError, type ApiBinaryFile, type ApiFile } from '@firmivra/types';
 import { errorMessage } from './errors';
 
 /**
@@ -9,6 +9,18 @@ import { errorMessage } from './errors';
 export function saveFile(file: ApiFile): void {
   const mark = /csv/i.test(file.type) && !file.text.startsWith('﻿') ? '﻿' : '';
   const url = URL.createObjectURL(new Blob([`${mark}${file.text}`], { type: file.type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/** Saves a file the API sent as bytes (a PDF) on the viewer's computer, under the API's name. */
+export function saveBytes(file: ApiBinaryFile): void {
+  const url = URL.createObjectURL(new Blob([new Uint8Array(file.bytes)], { type: file.type }));
   const link = document.createElement('a');
   link.href = url;
   link.download = file.name;

@@ -2,7 +2,7 @@
 
 import { Button, Card, Checkbox, Input, Radio } from '@firmivra/ui';
 import { ArrowRight, ChevronDown, Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { IntakeStep } from '@firmivra/types';
 import type { FormLook } from './intake-layout';
 
@@ -62,6 +62,9 @@ export function SectionPanel({
   return (
     <Card
       data-intake-panel
+      // #1919 review (Dec 17): a bar or a heading says so itself, so the scale's line under a
+      // card's title never depends on parts of class names.
+      data-intake-panel-kind={bar ? 'bar' : plain ? 'heading' : 'card'}
       aria-labelledby={titleId}
       className={`min-w-0 border-folder-border! p-3! ${plain ? 'shadow-none!' : 'shadow-md! transition-shadow focus-within:shadow-lg! sm:p-4!'} ${aside ? 'grid items-start gap-x-3 lg:grid-cols-2' : ''} ${bar ? 'bg-accent-soft! sm:flex sm:items-center sm:gap-4' : ''} ${tint ? 'bg-accent-soft!' : ''} ${plain ? 'border-0! bg-transparent! px-0!' : ''} ${tone === 'danger' ? 'border-danger! bg-danger-soft!' : tone === 'warm' ? 'border-accent! bg-accent-soft!' : ''} ${className}`}
     >
@@ -333,18 +336,41 @@ export function IntakeStepper({
   boxed?: boolean | undefined;
 }) {
   const tipId = useId();
+  // #1919 review (Dec 17): a tip also opens on a tap (touch has no hover), for a step not reached
+  // yet too, and Esc closes the one open (WCAG 1.4.13).
+  const [tapped, setTapped] = useState<number | null>(null);
+  const [closed, setClosed] = useState(false);
+  // Esc closes the tip wherever focus is (a tap on a title leaves it on the page).
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setTapped(null);
+      setClosed(true);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, []);
+  // #74 review (Dec 17): a firm's own form can have up to 10 steps and a review step. Then the
+  // bar is compact: numbers only, the current step's title under its number and each other
+  // step's title in its tip, so the bar never grows wider than the form (at 1165 px it ran under
+  // the Help rail and covered Continue).
+  const compact = steps.length > 6;
   return (
     <ol
       aria-label="Intake progress"
+      onPointerOver={() => setClosed(false)}
+      onFocus={() => setClosed(false)}
       className={`mt-4 mb-6 flex ${boxed ? 'rounded-card border border-folder-border bg-surface px-2 py-3 shadow-sm' : ''}`}
     >
       {steps.map(({ id, label, skipped, hint }, index) => {
         // A step's description is a tip on its title (on hover, and while its number has focus),
         // not a block of text under it: with many steps it ran 6 to 10 lines (PM's call, Dec 16).
-        const tip = hint && !skipped ? `${tipId}-${String(id)}` : undefined;
+        const showTitle = !compact || current === id;
+        const tip = (hint || !showTitle) && !skipped ? `${tipId}-${String(id)}` : undefined;
         const canOpen = id <= current && !skipped;
         // A tip opens toward the middle of the bar, so it never runs off the page.
         const side = index < steps.length / 2 ? 'left-0' : 'right-0';
+        const toggleTip = () => setTapped((open) => (open === id ? null : id));
         return (
           <li
             key={id}
@@ -359,11 +385,15 @@ export function IntakeStepper({
             )}
             <Button
               variant="ghost"
-              disabled={!canOpen}
-              onClick={() => onEdit(id)}
+              // A step not reached yet stays focusable, so its tip can be read by keyboard.
+              aria-disabled={canOpen ? undefined : true}
+              onClick={() => {
+                if (canOpen) onEdit(id);
+                else if (tip) toggleTip();
+              }}
               aria-label={skipped ? `${label} (not needed)` : `Go to ${label}`}
               aria-describedby={tip}
-              className={`relative min-h-9 w-9 rounded-full! p-0! text-lg! font-bold! ${current === id ? 'bg-action! text-on-action!' : boxed ? 'bg-muted! text-on-action!' : 'bg-folder-surface! text-firm-primary!'} ${skipped ? 'opacity-50' : ''}`}
+              className={`relative min-h-9 w-9 rounded-full! p-0! text-lg! font-bold! ${current === id ? 'bg-action! text-on-action!' : boxed ? 'bg-muted! text-on-action!' : 'bg-folder-surface! text-firm-primary!'} ${skipped ? 'opacity-50' : ''} ${canOpen ? '' : 'cursor-default'}`}
             >
               <span aria-hidden="true">{index + 1}</span>
             </Button>
@@ -371,18 +401,24 @@ export function IntakeStepper({
               {/* The number is the keyboard's way to the step; the title is the mouse's. */}
               <span
                 data-testid="step-title"
-                onClick={canOpen ? () => onEdit(id) : undefined}
-                className={`${canOpen ? 'cursor-pointer transition-colors group-hover/title:text-action' : 'cursor-default'} ${skipped ? 'font-normal text-muted line-through' : ''}`}
+                onClick={canOpen ? () => onEdit(id) : tip ? toggleTip : undefined}
+                className={`${showTitle ? '' : 'sr-only'} ${canOpen ? 'cursor-pointer transition-colors group-hover/title:text-action' : 'cursor-default'} ${skipped ? 'font-normal text-muted line-through' : ''}`}
               >
                 {label}
               </span>
               {tip && (
+                // Padding, not a margin, joins title and tip, so the mouse can move onto the tip.
                 <span
                   id={tip}
                   role="tooltip"
-                  className={`pointer-events-none absolute top-full z-30 mt-1 hidden w-56 max-w-[calc(100vw-2rem)] rounded-xl border border-divider bg-surface p-3 text-left text-sm font-normal text-text shadow-lg group-hover/title:block group-focus-within/step:block ${side}`}
+                  className={`absolute top-full z-30 w-56 max-w-[calc(100vw-2rem)] pt-1 text-left text-sm font-normal text-text ${tapped === id ? 'block' : closed ? 'hidden' : `hidden ${showTitle ? 'group-hover/title:block' : 'group-hover/step:block'} group-focus-within/step:block`} ${side}`}
                 >
-                  {hint}
+                  <span className="block rounded-xl border border-divider bg-surface p-3 shadow-lg">
+                    {showTitle ? null : (
+                      <span className="block font-semibold text-heading">{label}</span>
+                    )}
+                    {hint}
+                  </span>
                 </span>
               )}
             </span>

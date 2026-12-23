@@ -58,6 +58,7 @@ import {
   type BookkeepingReconciliation,
   type BookkeepingReportRow,
   type BookkeepingSettings,
+  type BookkeepingStatementRead,
   type BookkeepingStatus,
   type MemberRef,
 } from '@firmivra/types';
@@ -2478,6 +2479,102 @@ export function createBookkeepingMock({
         applyFigures(p, r);
         r.updatedAt = nowIso();
         return r;
+      }),
+    // Flow-N12: the Statement Check. The mock reads no PDF: an account with ledger lines gets a
+    // statement made of them (the last one left off it, and a supplies line the ledger lacks), so
+    // the screen shows matched, missing and ledger-only lines; an account without lines (Green
+    // Leaf's card) gets a scan. Nothing is saved, as in the API.
+    readStatement: (rid) =>
+      run((): BookkeepingStatementRead => {
+        const { p, r } = reconAt(rid);
+        if (!r.statementDocumentId)
+          throw fail(409, 'RECON_STATE', 'Attach the statement first, then read it.');
+        const { all, scope } = reconLines(p, r);
+        const type = accountType(p, r);
+        const base: BookkeepingStatementRead = {
+          reconciliationId: r.id,
+          documentId: r.statementDocumentId,
+          fileName: 'Synthetic statement.pdf',
+          outcome: 'READ',
+          pages: 1,
+          statementStart: null,
+          statementEnd: null,
+          beginningBalance: null,
+          endingBalance: null,
+          lines: [],
+          linesTruncated: false,
+          linesCheck: null,
+          fromLedger: all.length > 0,
+          ledgerOnly: [],
+        };
+        if (!all.length) return { ...base, outcome: 'SCANNED' };
+        const printed = (date: string, what: string, cents: number) =>
+          `${date.slice(5, 7)}/${date.slice(8, 10)} ${what} ${(Math.abs(cents) / 100).toFixed(2)}`;
+        const within = scope.filter(
+          (t) => t.transactionDate >= r.statementStart && t.transactionDate <= r.statementEnd,
+        );
+        // The statement's own dates; an account whose lines fall outside them shows them all.
+        const sorted = [...(within.length >= 2 ? within : scope)].sort((a, b) =>
+          a.transactionDate < b.transactionDate
+            ? -1
+            : a.transactionDate > b.transactionDate
+              ? 1
+              : 0,
+        );
+        const onStatement = sorted.slice(0, -1);
+        const lines: BookkeepingStatementRead['lines'] = onStatement.map((t) => {
+          const effectCents = effect(type, t.direction, t.amountCents);
+          const description = t.payee ?? t.description;
+          return {
+            date: t.transactionDate,
+            description,
+            effectCents,
+            signKnown: true,
+            source: { page: 1, text: printed(t.transactionDate, description, effectCents) },
+            transactionId: t.id,
+            cleared: clearedIn.get(t.id) === r.id,
+          };
+        });
+        lines.push({
+          date: r.statementEnd,
+          description: 'Fake Office Supplies',
+          effectCents: -15_433,
+          signKnown: true,
+          source: { page: 1, text: printed(r.statementEnd, 'Fake Office Supplies', -15_433) },
+          transactionId: null,
+          cleared: false,
+        });
+        const begin = 1_000_000;
+        const total = lines.reduce((sum, l) => sum + l.effectCents, 0);
+        const source = (text: string) => ({ page: 1, text });
+        const us = (d: string) => `${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}`;
+        const period = `Statement Period: ${us(r.statementStart)} - ${us(r.statementEnd)}`;
+        return {
+          ...base,
+          statementStart: {
+            value: r.statementStart,
+            source: source(period),
+          },
+          statementEnd: {
+            value: r.statementEnd,
+            source: source(period),
+          },
+          beginningBalance: { cents: begin, source: source('Beginning Balance $10,000.00') },
+          endingBalance: {
+            cents: begin + total,
+            source: source(
+              `Ending Balance $${((begin + total) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+            ),
+          },
+          lines,
+          linesCheck: { linesTotalCents: total, expectedCents: total, addsUp: true },
+          ledgerOnly: sorted.slice(-1).map((t) => ({
+            transactionId: t.id,
+            date: t.transactionDate,
+            description: t.payee ?? t.description,
+            effectCents: effect(type, t.direction, t.amountCents),
+          })),
+        };
       }),
     createReconciliation: (pid, body) =>
       run(() => {

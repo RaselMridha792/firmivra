@@ -270,6 +270,7 @@ function PermissionsForm({
             nextLabel="Next: Access & Security"
             pending={draft.pending}
             saved={draft.saved}
+            holds={draft.holds}
             error={draft.error}
             onBack={() => go('account', false)}
             onSave={() =>

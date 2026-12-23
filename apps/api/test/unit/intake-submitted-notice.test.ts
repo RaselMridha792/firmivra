@@ -146,10 +146,10 @@ describe('officeNoticeLabel (History, SH-06.3)', () => {
     expect(officeNoticeLabel({ sent: 1, skipped: 0, failed: 0 })).toBe('Office notified by email');
     expect(officeNoticeLabel({ sent: 2, failed: 0 })).toBe('Office notified by email (2)');
     expect(officeNoticeLabel({ sent: 0, skipped: 1, failed: 0 })).toBe(
-      'Office email not sent: the recipients turned this email off',
+      'Office email not sent: it was skipped',
     );
     expect(officeNoticeLabel({ sent: 1, skipped: 1, failed: 1 })).toBe(
-      'Office email sent to 1, not sent to 1, turned off by 1',
+      'Office email sent to 1, not sent to 1, skipped for 1',
     );
     expect(officeNoticeLabel({ sent: 0, skipped: 1, failed: 1 })).toBe(
       'Office email could not be sent',
