@@ -199,6 +199,10 @@ describe('GET /portal/{firmSlug}/info', () => {
             { weekday: 2, opensAt: '13:00', closesAt: '17:00' },
           ],
         },
+        // Prelaunch-N1: always both set (the placeholders until a Super Admin saves real ones).
+        // The exact values are admin-settings.e2e's to assert: that file owns the `general` row,
+        // so this one never reads it mid-save.
+        platformContact: { phone: expect.any(String), email: expect.any(String) },
         timezone: 'America/Chicago',
       });
       // Nothing beyond the contract, such as the documents' ids.
