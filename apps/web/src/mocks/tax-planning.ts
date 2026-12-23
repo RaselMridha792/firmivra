@@ -334,6 +334,17 @@ const compute = (
     'Uses the standard deduction unless itemized deductions are higher.',
     'Self-employment tax and phase-outs are not included.',
   ];
+  // R13: any year can be typed; a year without tables says so, as the API does.
+  const thisYear = new Date().getUTCFullYear();
+  if (req.taxYear < thisYear - 1 || req.taxYear > thisYear)
+    return {
+      baselineTaxCents: null,
+      modeledTaxCents: null,
+      differenceCents: null,
+      unavailableReason: `Tax tables for ${req.taxYear} are not loaded.`,
+      assumptions,
+      disclaimer: TAX_PLANNING_DISCLAIMER,
+    };
   if (gross <= 0)
     return {
       baselineTaxCents: null,
@@ -651,11 +662,17 @@ export function createTaxPlanningMock({
         `Discuss ${lib.name.toLowerCase()} with the client`,
         'Add it to the plan if it fits',
       ],
-      eligibility: lib.eligibility.map((t, k) => ({ text: t, met: k === 0 || i % 4 !== 0 })),
+      // R13: each check keeps the reason given for it.
+      eligibility: lib.eligibility.map((t, k) => ({
+        text: t,
+        met: k === 0 || i % 4 !== 0,
+        reason: k === 0 ? `Screened from the ${YEAR} plan figures.` : null,
+      })),
       documentsNeeded: [
         { index: 0, label: 'Prior-year tax return', received: i % 2 === 0 },
         { index: 1, label: 'Year-to-date income statement', received: false },
       ],
+      strategy: { id: lib.id, name: lib.name },
       plan: null,
       discussionOn: status === 'DISCUSSION_SCHEDULED' ? day(5) : null,
       reviewed: status !== 'NEW',
@@ -2119,6 +2136,7 @@ export function createTaxPlanningMock({
               recommendedActions: _ra,
               eligibility: _el,
               documentsNeeded: _dn,
+              strategy: _st,
               plan: _p,
               discussionOn: _do,
               reviewed: _rv,
@@ -2231,7 +2249,10 @@ export function createTaxPlanningMock({
           amountCents: d.amountCents ?? null,
           text: d.text ?? null,
         }));
-        o.eligibility = input.eligibility;
+        o.eligibility = input.eligibility.map((e) => ({ ...e, reason: e.reason ?? null }));
+        // R13: the library strategy it was made from, or none for a custom one.
+        const from = library.find((l) => l.id === input.strategyId);
+        o.strategy = from ? { id: from.id, name: from.name } : null;
         opps.unshift(o);
         return strip(o);
       }),
@@ -2260,7 +2281,8 @@ export function createTaxPlanningMock({
             text: d.text ?? null,
           }));
         if (input.recommendedActions !== undefined) o.recommendedActions = input.recommendedActions;
-        if (input.eligibility !== undefined) o.eligibility = input.eligibility;
+        if (input.eligibility !== undefined)
+          o.eligibility = input.eligibility.map((e) => ({ ...e, reason: e.reason ?? null }));
         if (input.documentsNeeded !== undefined) {
           const had = new Map(o.documentsNeeded.map((d) => [d.label, d.received]));
           o.documentsNeeded = input.documentsNeeded.map((label, index) => ({

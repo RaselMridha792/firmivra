@@ -15,7 +15,9 @@ import {
   SendPlanRequest,
   TAX_PLANNING_DISCLAIMER,
   TaxOpportunitiesQuery,
+  TaxOpportunityDetail,
   UpdatePlanStrategyRequest,
+  UpdateTaxOpportunityRequest,
   UpdateTaxPlanRequest,
   createBinaryDownload,
   createRequest,
@@ -202,6 +204,48 @@ describe('opportunities', () => {
       CreateTaxOpportunityRequest.safeParse({ clientId: id, name: 'x', category: 'DEDUCTIONS' })
         .success,
     ).toBe(false);
+  });
+
+  it('R13: an eligibility check keeps its reason, and the detail names the template strategy', () => {
+    const base = { clientId: id, name: 'Home office', category: 'DEDUCTIONS', taxYear: 2026 };
+    const parsed = CreateTaxOpportunityRequest.parse({
+      ...base,
+      strategyId: other,
+      eligibility: [
+        { text: 'Has a home office', met: true, reason: '  Seen on the lease (fake).  ' },
+        { text: 'Used regularly', met: false },
+        { text: 'Exclusive use', met: false, reason: null },
+      ],
+    });
+    expect(parsed.strategyId).toBe(other);
+    expect(parsed.eligibility.map((e) => e.reason)).toEqual([
+      'Seen on the lease (fake).',
+      undefined,
+      null,
+    ]);
+    for (const eligibility of [
+      [{ text: 'Has a home office', met: true, reason: 'x'.repeat(301) }],
+      [{ text: 'Has a home office', met: true, why: 'unknown key' }],
+      [{ text: 'Has a home office', reason: 'no met' }],
+    ]) {
+      expect(CreateTaxOpportunityRequest.safeParse({ ...base, eligibility }).success).toBe(false);
+      expect(UpdateTaxOpportunityRequest.safeParse({ eligibility }).success).toBe(false);
+    }
+    expect(
+      UpdateTaxOpportunityRequest.safeParse({
+        eligibility: [{ text: 'Has a home office', met: true, reason: 'Lease (fake).' }],
+      }).success,
+    ).toBe(true);
+    const shape = TaxOpportunityDetail.shape;
+    expect(shape.strategy.safeParse({ id: other, name: 'Home office deduction' }).success).toBe(
+      true,
+    );
+    expect(shape.strategy.safeParse(null).success).toBe(true);
+    expect(shape.strategy.safeParse({ id: other }).success).toBe(false);
+    expect(shape.eligibility.safeParse([{ text: 'a', met: true, reason: null }]).success).toBe(
+      true,
+    );
+    expect(shape.eligibility.safeParse([{ text: 'a', met: true }]).success).toBe(false);
   });
 
   it('actions are explicit; not applicable and dismiss need a reason', () => {

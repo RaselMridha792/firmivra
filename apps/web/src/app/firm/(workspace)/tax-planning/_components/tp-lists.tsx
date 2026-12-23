@@ -44,6 +44,7 @@ import {
   emptyDraft,
   fieldsOf,
 } from './opportunity-fields';
+import { draftFromStrategy } from './opportunity-template';
 import { downloadResource, printResource } from './resource-files';
 import { Disclaimer, TpShell } from './tp-shell';
 import {
@@ -785,12 +786,27 @@ function AddOpportunity({
   const clients = useApiQuery([...TP_KEY, 'pick-clients'], () =>
     api.taxPlanning.clients({ pageSize: 100 }),
   );
+  // R13 (Review 3): an opportunity can start from a library strategy, its template, and stays
+  // linked to it.
+  const library = useApiQuery([...TP_KEY, 'library-pick'], () =>
+    api.taxPlanning.strategies({ pageSize: 100 }),
+  );
+  const templates = (library.data?.items ?? []).filter((s) => s.active && !s.archived);
   const [clientId, setClientId] = useState('');
+  const [strategyId, setStrategyId] = useState('');
   const [name, setName] = useState('');
   const [category, setCategory] = useState('DEDUCTIONS');
   const [savings, setSavings] = useState('');
   // C10 (Review 2): the reasoning is entered with the opportunity, not left blank.
   const [draft, setDraft] = useState<OpportunityDraft>(emptyDraft);
+  const applyTemplate = (id: string) => {
+    setStrategyId(id);
+    const s = templates.find((t) => t.id === id);
+    if (!s) return;
+    setName(s.name);
+    setCategory(s.category);
+    setDraft((d) => draftFromStrategy(s, d));
+  };
   return (
     <Modal
       open
@@ -808,6 +824,7 @@ function AddOpportunity({
               try {
                 await api.taxPlanning.createOpportunity({
                   clientId,
+                  ...(strategyId ? { strategyId } : {}),
                   name: name.trim(),
                   category: category as never,
                   taxYear: new Date().getFullYear(),
@@ -837,6 +854,16 @@ function AddOpportunity({
               value: c.client.id,
               label: c.client.name,
             })),
+          ]}
+        />
+        <Select
+          label="Strategy template"
+          value={strategyId}
+          hint="Starts the name, category, checks, actions and documents from a library strategy, and keeps the link."
+          onChange={(e) => applyTemplate(e.target.value)}
+          options={[
+            { value: '', label: 'No template (custom opportunity)' },
+            ...templates.map((s) => ({ value: s.id, label: s.name })),
           ]}
         />
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} />

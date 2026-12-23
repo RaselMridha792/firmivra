@@ -1726,6 +1726,118 @@ describe('opportunity reasoning (Review 2 C10)', () => {
   });
 });
 
+describe('opportunity templates and eligibility reasons (Review 3 R13)', () => {
+  it('links an opportunity to the library strategy it was made from and keeps each check’s reason', async () => {
+    const lib = await createLibrary({
+      name: mark('Template strategy'),
+      category: 'DEDUCTIONS',
+      requiredInputs: [],
+      eligibility: ['Has self-employment income (fake)'],
+    });
+    const made = await newOpp({
+      clientId: clients.c2,
+      strategyId: lib.id,
+      name: lib.name,
+      category: 'DEDUCTIONS',
+      eligibility: [
+        {
+          text: 'Has self-employment income (fake)',
+          met: true,
+          reason: 'Schedule C on the prior return (fake).',
+        },
+        { text: 'Keeps a mileage log (fake)', met: false },
+      ],
+    });
+    expect(made.strategy).toEqual({ id: lib.id, name: lib.name });
+    expect(made.strategyId).toBe(lib.id);
+    expect(made.eligibility).toEqual([
+      {
+        text: 'Has self-employment income (fake)',
+        met: true,
+        reason: 'Schedule C on the prior return (fake).',
+      },
+      { text: 'Keeps a mileage log (fake)', met: false, reason: null },
+    ]);
+    // Kept as saved, and read back the same by another member who reaches the client.
+    expect((await opp(made.id, adminA)).eligibility).toEqual(made.eligibility);
+
+    // A reason is edited, added and cleared with the check; the audit names the field only.
+    const edited = TaxOpportunityDetail.parse(
+      ok(
+        await call('patch', `/opportunities/${made.id}`, ownerA, {
+          eligibility: [
+            { text: 'Has self-employment income (fake)', met: true, reason: null },
+            {
+              text: 'Keeps a mileage log (fake)',
+              met: true,
+              reason: 'Log received on the call (fake).',
+            },
+          ],
+          etag: made.etag,
+        }),
+      ),
+    );
+    expect(edited.eligibility).toEqual([
+      { text: 'Has self-employment income (fake)', met: true, reason: null },
+      { text: 'Keeps a mileage log (fake)', met: true, reason: 'Log received on the call (fake).' },
+    ]);
+    expect((await opp(made.id)).eligibility).toEqual(edited.eligibility);
+    const audit = await auditRows(made.id);
+    expect(audit.find((r) => r.action === 'tax_opportunity.updated')?.metadata).toMatchObject({
+      fields: ['eligibility'],
+    });
+    expect(JSON.stringify(audit)).not.toMatch(/Schedule C|Log received/);
+
+    // The link follows the library's name; one open opportunity per client, strategy and year.
+    ok(await call('patch', `/strategies/${lib.id}`, ownerA, { name: `${lib.name} renamed` }));
+    expect((await opp(made.id)).strategy).toEqual({ id: lib.id, name: `${lib.name} renamed` });
+    expectError(
+      await call('post', '/opportunities', ownerA, {
+        clientId: clients.c2,
+        strategyId: lib.id,
+        name: mark('Again'),
+        category: 'DEDUCTIONS',
+        taxYear: 2026,
+      }),
+      409,
+      'DUPLICATE_OPPORTUNITY',
+    );
+    // A custom opportunity has no template.
+    expect((await newOpp({ clientId: clients.c2, name: mark('Custom') })).strategy).toBeNull();
+
+    // A reason has its limit; another firm neither uses this library nor reads the opportunity.
+    expectError(
+      await call('patch', `/opportunities/${made.id}`, ownerA, {
+        eligibility: [{ text: 'Too long (fake)', met: true, reason: 'x'.repeat(301) }],
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call(
+        'post',
+        '/opportunities',
+        ownerB,
+        {
+          clientId: clients.cB,
+          strategyId: lib.id,
+          name: mark('Other firm'),
+          category: 'DEDUCTIONS',
+          taxYear: 2026,
+        },
+        'b',
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/opportunities/${made.id}`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
+});
+
 describe('plan lifecycle (Review 2 C08, C11, C27)', () => {
   const setStatus = async (pid: string, status: string) =>
     call('post', `/plans/${pid}/status`, ownerA, await withEtag(pid, { status }));
@@ -2108,9 +2220,17 @@ describe('screening', () => {
     expect(detail.impact.effectiveRateBeforeBp).toBeGreaterThan(
       detail.impact.effectiveRateAfterBp ?? 0,
     );
+    // R13 (Review 3): the check keeps why it is met (what was read, never an amount), and the
+    // opportunity stays linked to the library strategy the rule fired for.
     expect(detail.eligibility).toEqual([
-      { text: expect.stringMatching(/below the annual limit/), met: true },
+      {
+        text: expect.stringMatching(/below the annual limit/),
+        met: true,
+        reason: expect.stringMatching(/^Screened on \d{4}-\d{2}-\d{2}: .* under the 2025 limit\.$/),
+      },
     ]);
+    expect(detail.eligibility[0]?.reason).not.toMatch(/\$|\d{3,},|10000|13500/);
+    expect(detail.strategy).toEqual({ id: found[0]?.strategyId, name: expect.any(String) });
 
     // Same figures: nothing new. A changed figure refreshes an opportunity nobody has touched.
     expect(
