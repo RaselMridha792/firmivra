@@ -371,3 +371,43 @@ function statusWorkflowOf(f: WorkflowFacts): WorkflowView {
       };
   }
 }
+
+/** A question, a revision request or a meeting request moves a plan waiting on the client. */
+const WAITING_ON_CLIENT: readonly string[] = ['AWAITING_CLIENT', 'CLIENT_APPROVED'];
+/** The client's missing information also reaches a plan still being worked on or reviewed. */
+const TAKES_INFORMATION: readonly string[] = [
+  'DRAFT',
+  'SCHEDULED',
+  'IN_PROGRESS',
+  'UNDER_REVIEW',
+  'FINALIZED',
+  ...WAITING_ON_CLIENT,
+];
+
+/**
+ * Review 3 R12: whether what the client sent moves the plan to Needs Review. A question, a
+ * revision request or a meeting request moves a plan waiting on the client (or approved by them);
+ * the information the firm was missing moves any plan not yet implemented, since the work goes on
+ * from it. Implemented and Closed stay as they are, and Needs Review is already there.
+ */
+export function clientRequestMoves(status: string, kind: string): boolean {
+  return (kind === 'INFORMATION' ? TAKES_INFORMATION : WAITING_ON_CLIENT).includes(status);
+}
+
+/**
+ * Review 3 R11: the version an approval may be recorded for, or null. It is the newest version
+ * sent for the client's review, while the plan is Awaiting Client Review or Needs Review, and only
+ * while the plan was not opened for work after that send: a revision the client has not been sent
+ * is never approved through the version it replaces.
+ */
+export function approvableVersion(f: {
+  status: string;
+  sent: { version: number; at: Date } | null;
+  /** The last time the plan went back to work (Revise, Reopen, Start Revision), if ever. */
+  reopenedAt: Date | null;
+}): number | null {
+  if (f.status !== 'AWAITING_CLIENT' && f.status !== 'READY_FOR_REVIEW') return null;
+  if (!f.sent) return null;
+  if (f.reopenedAt && f.reopenedAt > f.sent.at) return null;
+  return f.sent.version;
+}
