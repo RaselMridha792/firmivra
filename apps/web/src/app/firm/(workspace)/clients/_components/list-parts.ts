@@ -35,6 +35,8 @@ export interface ClientFilters {
   /** As typed; the query waits until typing pauses. */
   search: string;
   serviceId: string;
+  /** Clients Review 3 R07: More Filters' several services, `id,id`; '' for none or one. */
+  serviceIds: string;
   clientStatus: ClientStatus | '';
   assignedUserId: string;
   /** Last activity, calendar days YYYY-MM-DD or ''. */
@@ -76,6 +78,7 @@ export function last30(now = new Date()): string {
 export const NO_FILTERS: ClientFilters = {
   search: '',
   serviceId: '',
+  serviceIds: '',
   clientStatus: '',
   assignedUserId: '',
   from: '',
@@ -106,7 +109,9 @@ export function tabFor(filters: ClientFilters): string {
   // A dashboard card's engagement status is narrower than any tab.
   if (filters.engagementStatus || filters.completedFrom || filters.completedTo) return '';
   // The Archived and Added Last 30 Days views (Octavia's E2 additions), on their own.
-  const plain = !filters.serviceId && !filters.clientStatus;
+  const plain = !filters.serviceId && !filters.serviceIds && !filters.clientStatus;
+  // R07: no tab shows several services.
+  if (filters.serviceIds) return '';
   if (filters.records === 'archived') return plain && !filters.addedFrom ? 'archived' : '';
   if (filters.addedFrom) return plain && filters.addedFrom === last30() ? 'recent' : '';
   if (filters.serviceId) return filters.clientStatus ? '' : `service:${filters.serviceId}`;
@@ -130,6 +135,7 @@ export function filtersForTab(
 ): Pick<
   ClientFilters,
   | 'serviceId'
+  | 'serviceIds'
   | 'clientStatus'
   | 'engagementStatus'
   | 'completedFrom'
@@ -138,7 +144,13 @@ export function filtersForTab(
   | 'addedFrom'
 > {
   const engagement = { engagementStatus: '', completedFrom: '', completedTo: '' } as const;
-  const base = { serviceId: '', clientStatus: '', ...engagement, addedFrom: '' } as const;
+  const base = {
+    serviceId: '',
+    serviceIds: '',
+    clientStatus: '',
+    ...engagement,
+    addedFrom: '',
+  } as const;
   const records = was?.records === 'archived' ? 'active' : (was?.records ?? 'active');
   if (id === 'archived') return { ...base, records: 'archived' };
   if (id === 'recent') return { ...base, records: 'active', addedFrom: last30() };
@@ -197,14 +209,20 @@ const SKIP_REASONS: Record<string, string> = {
   CLIENT_ARCHIVED: 'archived; restore it first',
 };
 
-/** "2 clients updated. 1 skipped: Pat Archived (archived; restore it first)." */
+/**
+ * "2 clients updated. 1 already so. 1 skipped: Pat Archived (archived; restore it first)."
+ * Clients Review 3 R18: one already so is not counted as updated.
+ */
 export function bulkSummary(
   result: BulkClientsResponse,
   verb: string,
   names: ReadonlyMap<string, string>,
 ) {
   const noun = (n: number) => (n === 1 ? 'client' : 'clients');
-  const done = `${result.updated} ${noun(result.updated)} ${verb}.`;
+  const done = [
+    `${result.updated} ${noun(result.updated)} ${verb}.`,
+    ...(result.unchanged ? [`${result.unchanged} already so.`] : []),
+  ].join(' ');
   if (!result.skipped.length) return done;
   const skipped = result.skipped
     .map(
