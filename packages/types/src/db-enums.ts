@@ -1745,6 +1745,9 @@ export const PermissionCapability = z.enum([
 ]);
 export type PermissionCapability = z.infer<typeof PermissionCapability>;
 
+export const AutomationCustomFieldType = z.enum(['TEXT', 'NUMBER', 'DATE', 'BOOLEAN']);
+export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType>;
+
 /** R1 (Nov 14, Tax Planning Review 2 approved workflow): how the client's approval came. PORTAL is kept for the portal's own approval (not built yet); MANUAL is documented by staff. */
 export const TaxPlanApprovalMethod = z.enum(['PORTAL', 'MANUAL']);
 export type TaxPlanApprovalMethod = z.infer<typeof TaxPlanApprovalMethod>;

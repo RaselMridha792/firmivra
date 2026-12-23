@@ -1033,6 +1033,8 @@ model Business {
   complianceSettings           ComplianceSettings[]
   automationSettings           AutomationSettings[]
   automationEventConfirmations AutomationEventConfirmation[]
+  automationCustomFields       AutomationCustomField[]
+  automationIntegrationEvents  AutomationIntegrationEvent[]
   bookkeepingSettings          BookkeepingSettings[]
   intakeSettings               IntakeSettings?
   intakeTemplates              IntakeTemplate[]
@@ -3292,6 +3294,7 @@ model Client {
   complianceApplicabilityRecords ComplianceApplicabilityRecord[]
   automationRuns                 AutomationRun[]
   automationEventConfirmations   AutomationEventConfirmation[]
+  automationIntegrationEvents    AutomationIntegrationEvent[]
   taxPlans                       TaxPlan[]
   taxSavingsScenarios            TaxSavingsScenario[]
   taxOpportunities               TaxOpportunity[]
@@ -7887,10 +7890,11 @@ model IntegrationConnection {
   createdAt         DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  mappings       IntegrationFieldMapping[]
-  syncRuns       IntegrationSyncRun[]
-  communications Communication[]
-  payrollClients PayrollClient[]
+  mappings         IntegrationFieldMapping[]
+  syncRuns         IntegrationSyncRun[]
+  automationEvents AutomationIntegrationEvent[]
+  communications   Communication[]
+  payrollClients   PayrollClient[]
 
   @@unique([businessId, id])
   @@unique([businessId, provider, environment])
@@ -11226,6 +11230,58 @@ model AutomationEventConfirmation {
   @@unique([businessId, occurrenceKey])
   @@index([businessId, recordKind, recordId])
   @@map("automation_event_confirmations")
+}
+
+enum AutomationCustomFieldType {
+  TEXT
+  NUMBER
+  DATE
+  BOOLEAN
+}
+
+/// A firm's definition for a value kept in ClientProfile.customFields. The key is stable and the
+/// label is editable display text; values themselves stay on the client profile.
+model AutomationCustomField {
+  id         String                    @id @default(uuid(7)) @db.Uuid
+  businessId String                    @map("business_id") @db.Uuid
+  key        String
+  label      String
+  labelKey   String                    @map("label_key")
+  valueType  AutomationCustomFieldType @map("value_type")
+  archivedAt DateTime?                 @map("archived_at") @db.Timestamptz(3)
+  createdAt  DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@unique([businessId, id])
+  @@unique([businessId, key])
+  @@unique([businessId, labelKey])
+  @@index([businessId, archivedAt, label])
+  @@map("automation_custom_fields")
+}
+
+/// A normalized provider event. Provider payloads, secrets and client values are deliberately
+/// omitted; adapters keep only the event code, a hashed idempotency key and the client occurrence.
+model AutomationIntegrationEvent {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  connectionId      String   @map("connection_id") @db.Uuid
+  clientId          String   @map("client_id") @db.Uuid
+  eventType         String   @map("event_type")
+  providerEventHash String   @map("provider_event_hash") @db.Char(64)
+  occurredAt        DateTime @map("occurred_at") @db.Timestamptz(3)
+  receivedAt        DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  business   Business              @relation(fields: [businessId], references: [id])
+  connection IntegrationConnection @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  client     Client                @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, connectionId, providerEventHash])
+  @@index([businessId, receivedAt, id])
+  @@index([businessId, eventType, receivedAt])
+  @@index([businessId, clientId, receivedAt])
+  @@map("automation_integration_events")
 }
 
 /// A firm's Bookkeeping settings (the Bookkeeping Settings button): the defaults new bookkeeping
