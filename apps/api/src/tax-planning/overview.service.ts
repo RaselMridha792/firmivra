@@ -101,6 +101,8 @@ export class TaxOverviewService {
     ctx: TaxCtx,
     clients: ClientLite[],
     plans: Map<string, PlanShape | null>,
+    /** C22 (Review 3 R05): every plan of each client, for the row's own plan list. */
+    allPlans?: Map<string, PlanShape[]>,
   ): Promise<PlanningClientRow[]> {
     const { tx, businessId } = ctx;
     const ids = clients.map((c) => c.id);
@@ -143,6 +145,25 @@ export class TaxOverviewService {
           : null,
         assignedTo: assignee(plan?.assignedMember ?? null) ?? assignee(c.assignedMember),
         openOpportunities: open.get(c.id) ?? 0,
+        // C22 (Review 3 R05): the client's own plans, newest year first, with year, status and
+        // version, so the screen lists them and opens any one exactly.
+        ...(allPlans
+          ? {
+              plans: [...(allPlans.get(c.id) ?? [])]
+                .sort(
+                  (a, b) =>
+                    b.planYear - a.planYear || b.updatedAt.getTime() - a.updatedAt.getTime(),
+                )
+                .slice(0, 20)
+                .map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  planYear: p.planYear,
+                  status: p.status,
+                  version: p.taxPlanVersions[0]?.version ?? 0,
+                })),
+            }
+          : {}),
       };
     });
   }
@@ -231,6 +252,7 @@ export class TaxOverviewService {
           .map((id) => recentClients.find((c) => c.id === id))
           .filter((c): c is ClientLite => !!c),
         new Map(recentIds.map((id) => [id, this.current(byClient.get(id) ?? [])])),
+        byClient,
       );
 
       // Top planning opportunities: open ones grouped by library strategy.
@@ -353,8 +375,23 @@ export class TaxOverviewService {
       });
       const byClient = new Map<string, PlanShape[]>();
       for (const p of plans) byClient.set(p.clientId, [...(byClient.get(p.clientId) ?? []), p]);
-      const current = new Map(clients.map((c) => [c.id, this.current(byClient.get(c.id) ?? [])]));
-      let rows = await this.rows(ctx, clients, current);
+      // C22 (Review 3 R05): a search that names a plan makes the matching plan the row's plan
+      // (an exact name first), so opening the row opens that plan, not the client's default one.
+      const term = q.search?.trim().toLowerCase();
+      const matched = (list: PlanShape[]): PlanShape | null => {
+        if (!term) return null;
+        const named = list.filter((p) => p.name.toLowerCase().includes(term));
+        if (named.length === 0) return null;
+        const exact = named.filter((p) => p.name.toLowerCase() === term);
+        return this.current(exact.length > 0 ? exact : named);
+      };
+      const current = new Map(
+        clients.map((c) => {
+          const list = byClient.get(c.id) ?? [];
+          return [c.id, matched(list) ?? this.current(list)];
+        }),
+      );
+      let rows = await this.rows(ctx, clients, current, byClient);
       if (q.status) rows = rows.filter((r) => r.status === q.status);
       if (q.hasPlan !== undefined) rows = rows.filter((r) => (r.planId !== null) === q.hasPlan);
       if (q.planYear) rows = rows.filter((r) => r.planYear === q.planYear);

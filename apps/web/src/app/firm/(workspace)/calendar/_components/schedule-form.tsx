@@ -59,6 +59,7 @@ import { METHOD_LABELS, NOT_LOADED, SCHEDULING, STATUS_LOOKS } from './appointme
 import { TONE_DOTS, TONE_NAMES, colourTone } from './colour';
 import { remindersFromType } from './reminder-defaults';
 import { addedType } from './new-type';
+import { pickPrefill } from './prefill-type';
 import { AttendeePicker } from './attendee-picker';
 import { conflictOf, equipmentChoices, equipmentClashes } from './equipment';
 import { StaffDayPanel } from './staff-day-panel';
@@ -853,29 +854,17 @@ interface Prefill {
   kind?: ServiceKind | undefined;
 }
 
-/** Advisory A-04/A-10: a type named for a kind of service, when none is linked to one. */
-const KIND_NAMES: Partial<Record<ServiceKind, RegExp>> = {
-  BUSINESS_DEVELOPMENT: /advisory|business development/i,
-};
-
 /**
  * The blank form on the workspace's client and service; the first type of that service. Without
- * one (Advisory A-04/A-10): the first type of a service of the same kind, else one named for that
- * kind; with no service chosen, the type's own service (else the first of that kind).
+ * one (Advisory A-04/A-10; Tax Planning Review 3 R07): the first type of a service of the same
+ * kind, else one named for that kind; with no service chosen, the type's own service (else the
+ * first of that kind). The choice itself is pickPrefill (prefill-type.ts).
  */
 function prefilled(o: SchedulingOptions, base: Form, p: Prefill): Form {
-  const chosen = p.serviceId && o.services.some((x) => x.id === p.serviceId) ? p.serviceId : '';
-  const kindOf = (id: string | null) => o.services.find((x) => x.id === id)?.kind;
-  const named = p.kind ? KIND_NAMES[p.kind] : undefined;
-  const type =
-    (chosen ? o.types.find((t) => t.serviceId === chosen) : undefined) ??
-    (p.kind ? o.types.find((t) => t.serviceId && kindOf(t.serviceId) === p.kind) : undefined) ??
-    (named ? o.types.find((t) => named.test(t.name)) : undefined);
-  const serviceId =
-    chosen ||
-    (type?.serviceId && kindOf(type.serviceId) ? type.serviceId : '') ||
-    (p.kind ? (o.services.find((x) => x.kind === p.kind)?.id ?? '') : '');
-  if (!p.contact) return { ...base, serviceId, typeId: type?.id ?? base.typeId };
+  const picked = pickPrefill(o, p);
+  const serviceId = picked.serviceId;
+  const typeId = picked.typeId ?? base.typeId;
+  if (!p.contact) return { ...base, serviceId, typeId };
   return {
     ...base,
     contact: p.contact,
@@ -885,7 +874,7 @@ function prefilled(o: SchedulingOptions, base: Form, p: Prefill): Form {
     clientType: p.contact.clientType ?? 'INDIVIDUAL',
     businessName: p.contact.businessName ?? '',
     serviceId,
-    typeId: type?.id ?? base.typeId,
+    typeId,
   };
 }
 

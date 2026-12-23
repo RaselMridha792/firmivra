@@ -599,7 +599,12 @@ export const api = {
    */
   taskWork:
     dev && mocked('taskWork')
-      ? announcingTasksMock(createTaskWorkMock({ role: MOCK_ROLE, empty: mockedEmpty('taskWork') }))
+      ? failable(
+          'taskWork',
+          announcingTasksMock(
+            createTaskWorkMock({ role: MOCK_ROLE, empty: mockedEmpty('taskWork') }),
+          ),
+        )
       : createTaskWorkClient(request),
   /**
    * Templates (R55): the library, categories, merge fields, branding, import and the starter

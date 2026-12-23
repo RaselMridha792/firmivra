@@ -2034,12 +2034,15 @@ function PlanTasks({
   onNotice: (t: string, tone: 'success' | 'error') => void;
   onSaved: () => Promise<unknown>;
 }) {
-  const team = useApiQuery([...TP_KEY, 'team'], () => api.team.list());
+  // C15 (Review 3 R08): the same owner list Central Tasks offers (active members who may be
+  // assigned a task), never the whole team directory with former and invited members.
+  const team = useApiQuery([...TP_KEY, 'task-assignees'], () => api.taskWork.assignees());
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState('');
   const [owner, setOwner] = useState('');
   const [due, setDue] = useState('');
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
   const from = `/tax-planning/plans/${plan.id}/edit/implementation`;
   return (
     <section
@@ -2096,16 +2099,26 @@ function PlanTasks({
           open
           title="Add Implementation Task"
           subtitle={`${plan.name} · ${plan.client.name}`}
-          onClose={() => setAdding(false)}
+          onClose={() => {
+            setAdding(false);
+            setProblem(undefined);
+          }}
           footer={
             <>
-              <Button variant="secondary" onClick={() => setAdding(false)}>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setAdding(false);
+                  setProblem(undefined);
+                }}
+              >
                 Cancel
               </Button>
               <Button
                 disabled={busy || !title.trim()}
                 onClick={async () => {
                   setBusy(true);
+                  setProblem(undefined);
                   try {
                     await api.taskWork.create({
                       clientId: plan.client.id,
@@ -2121,7 +2134,9 @@ function PlanTasks({
                     setDue('');
                     await onSaved();
                   } catch (e) {
-                    onNotice(planError(e), 'error');
+                    // R08 (C15): the dialog says what went wrong and what to do; a toast behind
+                    // the dialog read as a silent failure.
+                    setProblem(planError(e));
                   }
                   setBusy(false);
                 }}
@@ -2144,7 +2159,7 @@ function PlanTasks({
               onChange={(e) => setOwner(e.target.value)}
               options={[
                 { value: '', label: 'Unassigned' },
-                ...(team.data ?? []).map((m) => ({ value: m.user.id, label: m.user.name })),
+                ...(team.data?.items ?? []).map((m) => ({ value: m.userId, label: m.name })),
               ]}
             />
             <Input
@@ -2153,6 +2168,11 @@ function PlanTasks({
               value={due}
               onChange={(e) => setDue(e.target.value)}
             />
+            {problem ? (
+              <p role="alert" data-testid="plan-task-error" className="text-sm text-danger">
+                {problem} The task was not added.
+              </p>
+            ) : null}
           </div>
         </Modal>
       ) : null}
