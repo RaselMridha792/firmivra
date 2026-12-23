@@ -60,6 +60,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockPlanPdf, mockPlanPdfName } from './plan-pdf';
 
 /**
  * Mock data for `api.taxPlanning` (R55 contract, Tax Planning & Strategy). Synthetic clients only,
@@ -1933,6 +1934,47 @@ export function createTaxPlanningMock({
         const x = findPlan(pid)._versions.find((r) => r.version === v);
         if (!x) throw fail(404, 'NOT_FOUND', 'That version was not found.');
         return x;
+      }),
+    // Review 3 (R01): the plan's PDF. A kept version as it was kept; without one, the newest
+    // kept version while the content is frozen, else the plan as it is now, marked Draft.
+    planPdf: (pid, v) =>
+      run(() => {
+        const p = findPlan(pid);
+        const kept =
+          v !== undefined
+            ? p._versions.find((r) => r.version === v)
+            : CONTENT_FROZEN.includes(p.status)
+              ? p._versions[0]
+              : undefined;
+        if (v !== undefined && !kept) throw fail(404, 'NOT_FOUND', 'That version was not found.');
+        const strategies = kept
+          ? kept.strategies
+          : p.strategies.filter((s) => s.selected && s.status !== 'DECLINED');
+        const total = kept ? kept.projectedSavingsCents : p.projectedSavingsCents;
+        const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString('en-US')}`;
+        return {
+          name: mockPlanPdfName(
+            kept?.planName ?? p.name,
+            kept?.taxYear ?? p.planYear,
+            kept?.version ?? null,
+          ),
+          type: 'application/pdf',
+          bytes: mockPlanPdf(
+            [
+              kept?.planName ?? p.name,
+              `Prepared for ${p.client.name}`,
+              `Tax year ${kept?.taxYear ?? p.planYear} - ${kept ? `Version ${kept.version}` : 'Draft'}`,
+              '',
+              'Recommended strategies',
+              ...strategies.map(
+                (s) =>
+                  `${s.name}: ${s.estimate.cents === null ? 'Not estimated' : usd(s.estimate.cents)}`,
+              ),
+              ...(total === null ? [] : ['', `Projected savings (estimated): ${usd(total)}`]),
+            ],
+            !kept,
+          ),
+        };
       }),
 
     strategies: (q = {}) =>

@@ -219,6 +219,40 @@ export function createDownload(options: ApiClientOptions) {
 
 export type ApiDownload = ReturnType<typeof createDownload>;
 
+/** A file the API sends as bytes (a PDF): its name, its media type and its bytes. */
+export interface ApiBinaryFile {
+  name: string;
+  type: string;
+  bytes: Uint8Array;
+}
+
+/**
+ * Fetches a file's bytes (a PDF) with the same headers, cookie and errors as `request`, so the
+ * browser's session refresh applies and a refusal is an ApiRequestError the screen can show.
+ */
+export function createBinaryDownload(options: ApiClientOptions) {
+  const doFetch = options.fetch ?? fetch;
+
+  return async function binary(path: string, fallbackName: string): Promise<ApiBinaryFile> {
+    const headers: Record<string, string> = { accept: 'application/pdf, application/json' };
+    if (options.token) headers['authorization'] = `Bearer ${options.token}`;
+    if (options.businessId) headers['x-business-id'] = options.businessId;
+    const res = await doFetch(`${options.baseUrl}${path}`, {
+      method: 'GET',
+      headers,
+      credentials: 'include',
+    });
+    if (!res.ok) throw requestError(res, await res.json().catch(() => undefined));
+    return {
+      name: fileNameOf(res.headers.get('content-disposition')) ?? fallbackName,
+      type: res.headers.get('content-type') ?? 'application/octet-stream',
+      bytes: new Uint8Array(await res.arrayBuffer()),
+    };
+  };
+}
+
+export type ApiBinaryDownload = ReturnType<typeof createBinaryDownload>;
+
 /** The records of a CSV after its header line (a quoted cell may hold a line break). */
 export function csvRecordCount(csv: string): number {
   let rows = 0;
