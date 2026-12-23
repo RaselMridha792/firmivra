@@ -3,7 +3,11 @@ import { HttpException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import { wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 import { canonicalJson } from '../esign/core/evidence.js';
-import { type BusinessCalendar, businessDaysLater, hoursOf } from './business-days.js';
+import {
+  type BusinessCalendar,
+  businessCalendarLookbackStart,
+  businessDaysLater,
+} from './business-days.js';
 import { AuditService } from '../audit/audit.service.js';
 import { recordTemplateUse } from '../templates/template-use.js';
 import { legacyFirmRole, requestContext, type TenantContext } from '../common/request-context.js';
@@ -80,12 +84,19 @@ function engineSkipReason(input: {
   versionCreatedAt: Date;
   now: Date;
   timezone: string;
+  calendar?: BusinessCalendar;
   hasRecentRun: boolean;
   missedPolicy: MissedPolicy;
   missedRunWindowDays: number;
 }): EngineSkipReason | null {
   if (input.hasRecentRun) return { kind: 'DUPLICATE_WINDOW' };
-  const due = missedSince(input.event, input.timing, input.candidate, input.timezone);
+  const due = missedSince(
+    input.event,
+    input.timing,
+    input.candidate,
+    input.timezone,
+    input.calendar,
+  );
   if (
     input.missedPolicy !== 'RUN_ONCE' &&
     due !== null &&
@@ -261,6 +272,15 @@ export class AutomationEngine {
       const v = rule?.currentVersion;
       if (!rule || !v) return [];
       const view = viewOf(v);
+      const calendar =
+        v.offsetUnit === 'BUSINESS_DAY'
+          ? await this.read.businessCalendar(
+              tx,
+              businessId,
+              ctx.timezone,
+              businessCalendarLookbackStart(now, ctx.timezone),
+            )
+          : undefined;
       const found = await loadCandidates(
         tx,
         v.triggerEvent,
@@ -271,6 +291,7 @@ export class AutomationEngine {
           today: ctx.today,
           timezone: ctx.timezone,
           since: v.createdAt,
+          ...(calendar ? { calendar } : {}),
           ...(view.trigger.source ? { source: view.trigger.source } : {}),
           ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
           stopAuditPageIfHandled: async (page) => {
@@ -419,6 +440,7 @@ export class AutomationEngine {
           versionCreatedAt: v.createdAt,
           now,
           timezone: ctx.timezone,
+          calendar,
           hasRecentRun: recent.has(c.recordId),
           missedPolicy: missed.policy,
           missedRunWindowDays: missed.days,
@@ -510,6 +532,7 @@ export class AutomationEngine {
               versionCreatedAt: r.versionCreatedAt,
               now,
               timezone: ctx.timezone,
+              calendar,
               hasRecentRun,
               missedPolicy: r.missedPolicy,
               missedRunWindowDays: r.missedRunWindowDays,
@@ -942,24 +965,13 @@ export class AutomationEngine {
   private calendarOf(businessId: string): Promise<BusinessCalendar> {
     return this.inFirm(businessId, async (tx) => {
       const ctx = await this.system(tx, businessId);
-      const office = await tx.firmOffice.findFirst({
-        where: { businessId, archivedAt: null },
-        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-        select: { id: true },
-      });
-      const hours = office
-        ? await tx.firmOfficeHours.findMany({
-            where: { businessId, officeId: office.id },
-            select: { weekday: true, opensAt: true, closesAt: true },
-          })
-        : [];
-      const closed = await tx.blockedTime.findMany({
-        where: { businessId, userId: null, endsAt: { gte: new Date() } },
-        select: { startsAt: true, endsAt: true },
-        orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
-        take: 500,
-      });
-      return { timezone: ctx.timezone, hours: hoursOf(hours), closed };
+      const now = new Date();
+      return this.read.businessCalendar(
+        tx,
+        businessId,
+        ctx.timezone,
+        businessCalendarLookbackStart(now, ctx.timezone),
+      );
     });
   }
 
