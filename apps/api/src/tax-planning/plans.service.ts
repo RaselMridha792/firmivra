@@ -342,8 +342,10 @@ export class TaxPlansService {
           take: q.pageSize,
         }),
       ]);
+      // Review 3 R10: the list names the same status conflict the plan itself shows.
+      const conflicts = await this.read.statusConflicts(ctx, rows);
       return {
-        items: rows.map((r) => this.read.row(r)),
+        items: rows.map((r) => this.read.row(r, conflicts.get(r.id) ?? null)),
         total,
         page: q.page,
         pageSize: q.pageSize,
@@ -942,6 +944,8 @@ export class TaxPlansService {
       if (plan.status === 'CLOSED')
         throw tpErrors.invalidStatus('A closed plan changes only by Reopen, with its reason');
       if (body.status === plan.status) return this.read.detail(ctx, plan);
+      // Review 3 R10: a plan sent before, left in an earlier status, is recorded as sent.
+      if (body.status === 'AWAITING_CLIENT') return this.confirmSent(ctx, plan);
       // Review 2 workflow: implementation only after the client's recorded approval.
       if (body.status === 'IMPLEMENTED' && plan.status !== 'CLIENT_APPROVED')
         throw tpErrors.invalidStatus(
@@ -992,6 +996,49 @@ export class TaxPlansService {
       );
       return this.read.detailById(ctx, id);
     });
+  }
+
+  /**
+   * Review 3 R10: Awaiting Client Review follows a send. The status route sets it only for a plan
+   * whose record already has that send (an older plan the send left where it was), and only while
+   * the plan is still what was sent; anything else goes through Send to Client.
+   */
+  private async confirmSent(ctx: TaxCtx, plan: PlanShape): Promise<TaxPlanDetail> {
+    const { tx, businessId } = ctx;
+    const conflict = (await this.read.statusConflicts(ctx, [plan])).get(plan.id);
+    const sent =
+      conflict?.kind === 'SENT_NOT_MOVED'
+        ? await tx.taxPlanVersion.findFirst({
+            where: { businessId, planId: plan.id, event: 'SENT' },
+            orderBy: { version: 'desc' },
+            select: { version: true, snapshot: true },
+          })
+        : null;
+    if (!sent)
+      throw tpErrors.invalidStatus(
+        'A plan is Awaiting Client Review once it is sent: use Send to Client',
+      );
+    const now = await this.snapshotOf(ctx, plan);
+    if (planContent(sent.snapshot as unknown as Snapshot) !== planContent(now.snapshot))
+      throw tpErrors.invalidStatus(
+        `The plan changed after version ${sent.version} was sent: finalize it and send it again`,
+      );
+    // As a send does: updated_at stays, so the version sent still matches the plan.
+    await tx.$executeRaw`
+      UPDATE tax_plans SET status = 'AWAITING_CLIENT'
+      WHERE business_id = ${businessId}::uuid AND id = ${plan.id}::uuid`;
+    await this.planEvent(ctx, plan.id, 'STATUS', {
+      fromStatus: plan.status,
+      toStatus: 'AWAITING_CLIENT',
+      version: sent.version,
+    });
+    await this.audit.logIn(
+      tx,
+      'tax_plan.status_changed',
+      { type: 'tax_plan', id: plan.id },
+      { clientId: plan.clientId, from: plan.status, to: 'AWAITING_CLIENT', version: sent.version },
+    );
+    return this.read.detailById(ctx, plan.id);
   }
 
   archive(
@@ -1643,6 +1690,9 @@ export class TaxPlansService {
       if (!ctx.perms.edit) throw tpErrors.forbidden();
       const { tx } = ctx;
       const plan = await this.lockedPlan(ctx, id);
+      // Review 3 R09: a closed plan's requests are closed to changes too.
+      if (plan.status === 'CLOSED')
+        throw tpErrors.invalidStatus('A closed plan changes only by Reopen, with its reason');
       const row = await tx.taxPlanRequest.findFirst({
         where: { businessId, planId: id, id: requestId },
         select: { id: true, status: true, answeredAt: true },

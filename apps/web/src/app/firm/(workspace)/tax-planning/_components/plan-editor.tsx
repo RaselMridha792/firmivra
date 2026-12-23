@@ -110,7 +110,7 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
             </p>
           </div>
         </div>
-        {p ? <PlanPill status={p.status} /> : null}
+        {p ? <PlanPill status={p.status} conflict={p.statusConflict} /> : null}
         {p ? (
           <button
             type="button"
@@ -131,7 +131,11 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
         </p>
       ) : null}
       {p && p.status === 'CLOSED' && !p.archived ? (
-        <p role="status" className="rounded-lg bg-warning-soft p-3 text-sm text-warning">
+        <p
+          role="status"
+          data-testid="plan-closed"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+        >
           This plan is closed and read-only. Use Reopen Plan, with the reason, to change it.
         </p>
       ) : null}
@@ -467,7 +471,9 @@ function StepOne({
   return (
     <>
       <div className="flex justify-end">{actions}</div>
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
+      {/* Review 3 R09: every field is disabled together while the plan cannot be changed (closed,
+          archived, or frozen from Finalized on), so nothing reads as editable that a save refuses. */}
+      <fieldset disabled={!editable} className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-4">
           <section
             className={`${card} flex flex-col gap-3`}
@@ -715,7 +721,7 @@ function StepOne({
             </div>
           </section>
         </div>
-      </div>
+      </fieldset>
       <p className="text-xs text-muted">
         <span className="text-danger">*</span> Required. Notes and planning strategies are optional.
       </p>
@@ -988,9 +994,17 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
             Some of the client&apos;s figures are more than a year old. Update them.
           </p>
         ) : null}
-        {/* Tax Planning 390 px: `relative`, so the grid's hidden labels stay inside its scroll. */}
+        {!plan.canEdit ? (
+          <p className="text-sm text-muted" data-testid="figures-locked">
+            {plan.status === 'CLOSED'
+              ? 'These figures are read-only while the plan is closed.'
+              : 'These figures are read-only.'}
+          </p>
+        ) : null}
+        {/* Tax Planning 390 px: `relative`, so the grid's hidden labels stay inside its scroll.
+            Review 3 R09: a fieldset, so every figure (a custom item too) is disabled with the plan. */}
         {groups.map((g) => (
-          <div key={g} className="relative overflow-x-auto">
+          <fieldset key={g} disabled={!plan.canEdit} className="relative min-w-0 overflow-x-auto">
             <h3 className="mb-1 text-sm font-semibold text-action">{g}</h3>
             <div className="grid min-w-[44rem] grid-cols-[1.4fr_1fr_1fr_1.2fr_1fr] gap-x-3 gap-y-2">
               <span className="text-xs font-semibold text-muted">Figure</span>
@@ -1053,7 +1067,7 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
                   </div>
                 ))}
             </div>
-          </div>
+          </fieldset>
         ))}
         {plan.canEdit ? (
           <div className="flex flex-wrap items-end gap-2" data-testid="add-figure">
@@ -1221,7 +1235,7 @@ function StepStrategies({ plan, onNotice, onSaved, onNext, onBack }: StepProps) 
                 <button
                   type="button"
                   aria-label={`Move ${s.name} up`}
-                  disabled={i === 0}
+                  disabled={i === 0 || !plan.canEdit}
                   onClick={() => move(i, -1)}
                   className="flex size-8 items-center justify-center rounded text-muted hover:bg-canvas disabled:opacity-40"
                 >
@@ -1230,7 +1244,7 @@ function StepStrategies({ plan, onNotice, onSaved, onNext, onBack }: StepProps) 
                 <button
                   type="button"
                   aria-label={`Move ${s.name} down`}
-                  disabled={i === plan.strategies.length - 1}
+                  disabled={i === plan.strategies.length - 1 || !plan.canEdit}
                   onClick={() => move(i, 1)}
                   className="flex size-8 items-center justify-center rounded text-muted hover:bg-canvas disabled:opacity-40"
                 >
@@ -1660,10 +1674,11 @@ function StepImplementation({ plan, onNotice, onSaved, onNext, onBack }: StepPro
               <button
                 type="button"
                 aria-label={`Remove ${d.fileName}`}
+                disabled={!plan.canTrack}
                 onClick={() =>
                   void run(() => api.taxPlanning.detachDocument(plan.id, d.documentId), 'Removed.')
                 }
-                className="flex size-8 items-center justify-center rounded text-danger hover:bg-danger-soft"
+                className="flex size-8 items-center justify-center rounded text-danger hover:bg-danger-soft disabled:opacity-40"
               >
                 <Trash aria-hidden weight="bold" className="size-4" />
               </button>
@@ -1677,7 +1692,7 @@ function StepImplementation({ plan, onNotice, onSaved, onNext, onBack }: StepPro
               value={docId}
               onChange={(e) => setDocId(e.target.value)}
               // C14: "no documents" only once the list has loaded.
-              disabled={docs.isPending}
+              disabled={docs.isPending || !plan.canTrack}
               options={[
                 {
                   value: '',

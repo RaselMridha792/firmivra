@@ -28,6 +28,7 @@ const ACTION_LABEL: Record<PlanAction, string> = {
   RECORD_APPROVAL: 'Record Client Approval',
   MARK_IMPLEMENTED: 'Mark Implemented',
   DELIVER: 'Deliver to Client',
+  CONFIRM_SENT: 'Mark as Awaiting Client Review',
   REVISE: 'Revise Plan',
   CLOSE: 'Close Plan',
   REOPEN: 'Reopen Plan',
@@ -96,6 +97,11 @@ export function PlanWorkflow({
       'Revision started: the plan is In Progress.',
     ],
     FINALIZE: [() => api.taxPlanning.finalize(plan.id, { etag: plan.etag }), 'Plan finalized.'],
+    // Review 3 R10: a plan sent before, left in an earlier status, is recorded as sent.
+    CONFIRM_SENT: [
+      () => api.taxPlanning.setStatus(plan.id, { status: 'AWAITING_CLIENT', etag: plan.etag }),
+      'The plan is Awaiting Client Review.',
+    ],
   };
   if (w.finalizedVersion !== null)
     direct.STAFF_SIGN_OFF = [
@@ -120,6 +126,16 @@ export function PlanWorkflow({
       aria-label="Plan workflow"
       data-testid="plan-workflow"
     >
+      {/* Review 3 R10: the status and the plan's record disagree; the next action puts it right. */}
+      {w.conflict ? (
+        <p
+          role="alert"
+          data-testid="status-conflict"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+        >
+          <span className="font-semibold">Status needs attention.</span> {w.conflict}
+        </p>
+      ) : null}
       <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]">
         <dt className="text-muted">Next action</dt>
         <dd className="font-medium text-heading" data-testid="workflow-next">

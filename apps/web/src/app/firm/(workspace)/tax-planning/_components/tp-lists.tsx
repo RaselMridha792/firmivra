@@ -1947,7 +1947,11 @@ export function PlanningReports() {
       ),
     },
     { id: 'year', label: 'Year', cell: (r) => r.planYear },
-    { id: 'status', label: 'Status', cell: (r) => <PlanPill status={r.status} /> },
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (r) => <PlanPill status={r.status} conflict={r.statusConflict} />,
+    },
     { id: 'strat', label: 'Strategies', cell: (r) => r.strategyCount },
     {
       id: 'sav',

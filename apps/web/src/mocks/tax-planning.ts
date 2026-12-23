@@ -87,6 +87,7 @@ const uid = (block: string, n: number) =>
 /** A plan's workflow before strip() works it out (see workflowOf in the mock). */
 const EMPTY_WORKFLOW: TaxPlanDetail['workflow'] = {
   nextAction: '',
+  conflict: null,
   owner: null,
   waitingOnClient: false,
   actions: [],
@@ -101,6 +102,15 @@ const EMPTY_WORKFLOW: TaxPlanDetail['workflow'] = {
   approvals: [],
   delivered: null,
   requests: [],
+};
+/** A spec's switch for the older records (see where they are seeded). */
+const olderRecords = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem('firmivra-mock:tax-plan-older') === 'on';
+  } catch {
+    return false;
+  }
 };
 const ALEX: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000011', name: 'Alex Rivera' };
 
@@ -552,6 +562,7 @@ export function createTaxPlanningMock({
       projectedSavingsCents: null,
       strategyCount: 0,
       version: 1,
+      statusConflict: null,
       archived: false,
       updatedAt: at,
       filingStatus: c.ref.accountType === 'INDIVIDUAL' ? 'MARRIED_FILING_JOINTLY' : null,
@@ -717,6 +728,8 @@ export function createTaxPlanningMock({
     if ('planYear' in rest && 'strategies' in rest) {
       const d = rest as unknown as TaxPlanDetail;
       d.workflow = workflowOf(x as unknown as TaxPlanDetail & { _versions: PlanVersionDetail[] });
+      // Review 3 R10: the list's row names the same conflict as the plan.
+      d.statusConflict = d.workflow.conflict;
       // C27 as the API: content frozen from Finalized on; the implementation tracked until Closed.
       const may = role !== 'STAFF';
       d.canEdit = may && !CONTENT_FROZEN.includes(d.status) && d.status !== 'CLOSED';
@@ -788,6 +801,72 @@ export function createTaxPlanningMock({
     IMPLEMENTED: 'Deliver the approved plan to the client.',
     CLOSED: 'Closed: reopen it, with the reason, to change it.',
   };
+  /**
+   * Review 3 R10 as the API (workflow.ts): a status with no finalized version, send or approval
+   * behind it, or a send the status missed.
+   */
+  const STATUS_LABEL: Record<string, string> = {
+    IN_PROGRESS: 'In Progress',
+    FINALIZED: 'Finalized',
+    AWAITING_CLIENT: 'Awaiting Client Review',
+    READY_FOR_REVIEW: 'Needs Review',
+    CLIENT_APPROVED: 'Client Approved',
+    IMPLEMENTED: 'Implemented',
+  };
+  const STATUS_NEEDS: Record<string, ('finalized' | 'sent' | 'approved')[]> = {
+    FINALIZED: ['finalized'],
+    AWAITING_CLIENT: ['finalized', 'sent'],
+    CLIENT_APPROVED: ['finalized', 'sent', 'approved'],
+    IMPLEMENTED: ['finalized', 'sent', 'approved'],
+  };
+  /** The older records (fake) that were sent and left In Progress. */
+  const olderSent = new Set<string>();
+  const statusConflictOf = (
+    p: TaxPlanDetail,
+    e: {
+      finalizedVersion: number | null;
+      sent: number | null;
+      approved: number | null;
+      signedOff: boolean;
+    },
+  ): { kind: 'MISSING_EVIDENCE' | 'SENT_NOT_MOVED'; message: string; fix: string } | null => {
+    const label = STATUS_LABEL[p.status] ?? p.status;
+    const needs = STATUS_NEEDS[p.status];
+    const has = {
+      finalized: e.finalizedVersion !== null,
+      sent: e.sent !== null,
+      approved: e.approved !== null,
+    };
+    if (needs?.some((n) => !has[n])) {
+      const missing = [
+        ...(has.finalized ? [] : ['finalized version']),
+        ...(needs.includes('sent') && !e.signedOff ? ['staff sign-off'] : []),
+        ...(needs.includes('sent') && !has.sent ? ['send to the client'] : []),
+        ...(needs.includes('approved') && !has.approved ? ['client approval'] : []),
+      ];
+      const words =
+        missing.length < 2
+          ? (missing[0] ?? '')
+          : `${missing.slice(0, -1).join(', ')} or ${missing[missing.length - 1]}`;
+      return {
+        kind: 'MISSING_EVIDENCE',
+        message: `This plan shows ${label}, but it has no recorded ${words}.`,
+        fix: `${
+          p.status === 'READY_FOR_REVIEW'
+            ? 'Use Start Revision'
+            : 'Use Revise Plan (with the reason)'
+        } to take it back to In Progress, then record each step.`,
+      };
+    }
+    // The fake keeps no dated history: an older record's send is marked when it is seeded.
+    if (e.sent !== null && olderSent.has(p.id))
+      return {
+        kind: 'SENT_NOT_MOVED',
+        message: `Version ${e.sent} was sent to the client for review, but this plan still shows ${label}.`,
+        fix: 'If nothing changed since it was sent, use Mark as Awaiting Client Review; otherwise finalize the plan and send it again.',
+      };
+    return null;
+  };
   const workflowOf = (
     p: TaxPlanDetail & { _versions?: PlanVersionDetail[] },
   ): TaxPlanDetail['workflow'] => {
@@ -813,6 +892,19 @@ export function createTaxPlanningMock({
         edit && !(a === 'DELIVER' && f.delivered) && !(a === 'SEND_TO_CLIENT' && !staffApproved),
     );
     if (p.status === 'FINALIZED' && edit && !staffApproved) actions.unshift('STAFF_SIGN_OFF');
+    // Review 3 R10 as the API: the status set against the plan's record.
+    const clash = statusConflictOf(p, {
+      finalizedVersion,
+      sent,
+      approved,
+      signedOff: f.staffApprovals.some((a) => a.version === finalizedVersion),
+    });
+    const back: PlanAction[] = ['REVISE', 'START_REVISION', 'CLOSE', 'DUPLICATE'];
+    const fitting = !clash
+      ? actions
+      : clash.kind === 'MISSING_EVIDENCE'
+        ? actions.filter((a) => back.includes(a))
+        : [...(edit ? (['CONFIRM_SENT'] as const) : []), ...actions];
     const item = (key: string, label: string, done: boolean, fix: string) => ({
       key,
       label,
@@ -820,18 +912,21 @@ export function createTaxPlanningMock({
       fix: done ? null : fix,
     });
     return {
-      nextAction:
-        p.status === 'FINALIZED' && !staffApproved
+      nextAction: clash
+        ? clash.fix
+        : p.status === 'FINALIZED' && !staffApproved
           ? 'Record Staff Sign-off of this finalized version before sending it to the client.'
           : (NEXT[p.status] ?? ''),
-      owner:
-        p.status === 'UNDER_REVIEW'
+      conflict: clash?.message ?? null,
+      owner: clash
+        ? p.assignedTo
+        : p.status === 'UNDER_REVIEW'
           ? f.reviewer
           : ['AWAITING_CLIENT', 'CLOSED'].includes(p.status)
             ? null
             : p.assignedTo,
-      waitingOnClient: p.status === 'AWAITING_CLIENT',
-      actions,
+      waitingOnClient: !clash && p.status === 'AWAITING_CLIENT',
+      actions: fitting,
       readiness: [
         item(
           'assigned',
@@ -934,6 +1029,40 @@ export function createTaxPlanningMock({
         createdAt: nowIso(),
       });
   }
+  // Review 3 R10: two older records, for a spec that asks for them in its tab (sessionStorage
+  // 'firmivra-mock:tax-plan-older' = 'on', set before the page loads): one Implemented with nothing
+  // recorded behind it, and one sent for review that was left In Progress.
+  if (!empty && olderRecords()) {
+    const bare = newPlan(7, `${YEAR - 1} Older Plan`, 'IMPLEMENTED', [260_000]);
+    bare.version = 0;
+    const left = newPlan(8, `${YEAR - 1} Sent Plan`, 'IN_PROGRESS', [330_000]);
+    const kept = {
+      version: 1,
+      taxYear: left.planYear,
+      sourceDataAsOf: nowIso(),
+      createdBy: mockMe,
+      createdAt: nowIso(),
+      planName: left.name,
+      strategies: left.strategies.map((x) => ({
+        name: x.name,
+        category: x.category,
+        priority: x.priority,
+        estimate: x.estimate,
+        assumptions: x.assumptions,
+      })),
+      inputs: left.inputs,
+      projectedSavingsCents: left.projectedSavingsCents,
+      disclaimer: TAX_PLANNING_DISCLAIMER,
+    };
+    left.version = 2;
+    left._versions = [
+      { ...kept, version: 2, event: 'SENT' },
+      { ...kept, event: 'FINALIZED' },
+    ];
+    flowOf(left.id).staffApprovals.push({ version: 1, approvedBy: mockMe, approvedAt: nowIso() });
+    olderSent.add(left.id);
+    plans.push(bare, left);
+  }
   const findPlan = (pid: string) => {
     const p = plans.find((x) => x.id === pid);
     if (!p) throw fail(404, 'NOT_FOUND', 'That plan was not found.');
@@ -964,6 +1093,8 @@ export function createTaxPlanningMock({
   const editable = (p: TaxPlanDetail) => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
     if (p.archived) throw fail(409, 'PLAN_ARCHIVED', 'Restore the plan before changing it.');
+    // Review 3 R09 as the API: a closed plan takes no change until Reopen.
+    if (p.status === 'CLOSED') throw fail(409, 'INVALID_STATUS', 'A closed plan cannot be changed');
   };
   /** C27 as the API: from Finalized on, the content changes only through Revise. */
   const frozen = (p: TaxPlanDetail) => {
@@ -1470,6 +1601,19 @@ export function createTaxPlanningMock({
         const p = findPlan(pid);
         editable(p);
         conflict(p, input.etag);
+        // Review 3 R10 as the API: only a plan already sent, left behind, is recorded as sent.
+        if (input.status === 'AWAITING_CLIENT' && p.status !== 'AWAITING_CLIENT') {
+          if (!olderSent.has(p.id))
+            throw fail(
+              409,
+              'INVALID_STATUS',
+              'A plan is Awaiting Client Review once it is sent: use Send to Client',
+            );
+          olderSent.delete(p.id);
+          planEvent(p, 'STATUS', p.status, 'AWAITING_CLIENT', null);
+          p.status = 'AWAITING_CLIENT';
+          return strip(p);
+        }
         if (input.status === 'IMPLEMENTED' && p.status !== 'CLIENT_APPROVED')
           throw fail(
             409,
@@ -1607,6 +1751,7 @@ export function createTaxPlanningMock({
             'INVALID_STATUS',
             'Only a finalized, sent or implemented plan is revised.',
           );
+        olderSent.delete(p.id);
         planEvent(p, 'REVISE', p.status, 'IN_PROGRESS', input.reason);
         p.status = 'IN_PROGRESS';
         p.etag = `e${next++}`;
@@ -1723,6 +1868,12 @@ export function createTaxPlanningMock({
         const p = findPlan(pid);
         const r = flowOf(p.id).requests.find((x) => x.id === rid);
         if (!r) throw fail(404, 'NOT_FOUND', 'That request was not found.');
+        if (p.status === 'CLOSED')
+          throw fail(
+            409,
+            'INVALID_STATUS',
+            'A closed plan changes only by Reopen, with its reason',
+          );
         r.status = input.status;
         if (input.response !== undefined) r.response = input.response;
         if (!r.answeredAt) r.answeredAt = nowIso();

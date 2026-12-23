@@ -333,6 +333,8 @@ export const PlanAction = z.enum([
   'STAFF_SIGN_OFF',
   'MARK_IMPLEMENTED',
   'DELIVER',
+  // Review 3 R10: a plan sent before, left in an earlier status, is recorded as sent.
+  'CONFIRM_SENT',
   'REVISE',
   'CLOSE',
   'REOPEN',
@@ -399,6 +401,11 @@ export type PlanRequest = z.infer<typeof PlanRequest>;
 export const PlanWorkflow = z.object({
   /** What to do next, in words, and whose it is (null: the client's, or nobody's). */
   nextAction: z.string(),
+  /**
+   * Review 3 R10: the status and the plan's record disagree (a status with no finalized version,
+   * send or approval behind it, or a send the status missed), in words; null when they agree.
+   */
+  conflict: z.string().nullable(),
   owner: MemberRef.nullable(),
   /** The client is the one to act (Awaiting Client Review). */
   waitingOnClient: z.boolean(),
@@ -434,6 +441,8 @@ export const TaxPlanRow = z.object({
   projectedSavingsCents: z.number().int().nullable(),
   strategyCount: z.number().int(),
   version: z.number().int(),
+  /** Review 3 R10: the same conflict the plan itself shows (PlanWorkflow.conflict), or null. */
+  statusConflict: z.string().nullable(),
   archived: z.boolean(),
   updatedAt: DateTime,
 });
