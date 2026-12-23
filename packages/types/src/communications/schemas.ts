@@ -539,6 +539,13 @@ export const SendCheck = z.object({
     'ATTACHMENT_BLOCKED',
     'ANNOUNCEMENT_WINDOW_INVALID',
     'PORTAL_DISABLED',
+    /**
+     * Leads Review 3, Original 14: client email is off on this site (a test site holds campaign
+     * email for everyone but the firm's own team). BLOCK when nobody would get it, WARN when some
+     * recipients would be held; the message says where client email is turned on.
+     */
+    'CLIENT_EMAIL_OFF',
+    'CLIENT_EMAIL_HELD',
   ]),
   severity: z.enum(['BLOCK', 'WARN', 'OK']),
   message: z.string(),
