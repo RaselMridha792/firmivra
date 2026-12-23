@@ -280,6 +280,11 @@ export function ReturnDocumentsPanel({
   const [linking, setLinking] = useState(false);
   const all = (q.data ?? []).filter((d) => !kinds || kinds.includes(d.kind));
   const shown = limit ? all.slice(0, limit) : all;
+  // Client Portal Review 3 R09: the return's client copy, the one PDF the client sees in Tax
+  // Returns. Staff release a filed return's file as it, or stop showing it.
+  const copy = detail.document;
+  const setCopy = (documentId: string | null, done: string) =>
+    void act(() => api.taxReturns.update(detail.id, { documentId }), done);
   const download = async (id: string) => {
     // F18: through the return, so its preparer or reviewer gets it without the client.
     const link = await act(
@@ -306,6 +311,33 @@ export function ReturnDocumentsPanel({
         </span>
       }
     >
+      <div
+        className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
+        data-testid="return-client-copy"
+      >
+        {copy ? (
+          <>
+            <span className="min-w-0 break-words text-body">
+              The client sees <span className="font-semibold text-heading">{copy.fileName}</span> in
+              Tax Returns.
+            </span>
+            <button
+              type="button"
+              className={textButton}
+              onClick={() =>
+                setCopy(null, `${copy.fileName} no longer shows to the client in Tax Returns.`)
+              }
+            >
+              Stop Showing to Client
+            </button>
+          </>
+        ) : (
+          <span className={quiet}>
+            No client copy released yet. Release a filed return&apos;s file for the client to see it
+            in Tax Returns.
+          </span>
+        )}
+      </div>
       {q.isError ? (
         <p role="alert" className={quiet}>
           Documents are not available right now.
@@ -335,6 +367,31 @@ export function ReturnDocumentsPanel({
                 </Badge>
               ) : null}
               <span className="w-24 text-muted">{dayText(d.createdAt.slice(0, 10))}</span>
+              {d.kind === 'FILED_RETURN' && copy?.id === d.document.id ? (
+                <Badge tone="success">Client Copy</Badge>
+              ) : d.kind === 'FILED_RETURN' ? (
+                <span className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className={smallButton}
+                    aria-label={`Release ${d.document.fileName} to the client`}
+                    disabled={d.document.internal === true || d.document.scanStatus !== 'CLEAN'}
+                    onClick={() =>
+                      setCopy(
+                        d.document.id,
+                        `${d.document.fileName} is released: the client sees it in Tax Returns.`,
+                      )
+                    }
+                  >
+                    Release to Client
+                  </button>
+                  {d.document.internal ? (
+                    <span className="text-xs text-muted">
+                      Staff only: share it in the client&apos;s Documents first
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
               {d.kind !== 'FILED_RETURN' && d.kind !== 'ACKNOWLEDGMENT' ? (
                 <button
                   type="button"
