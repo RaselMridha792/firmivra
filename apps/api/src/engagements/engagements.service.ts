@@ -522,9 +522,14 @@ export class EngagementsService {
     body: { stop: boolean; stopsOn?: string | undefined },
   ): Promise<Engagement> {
     if (actor.role === 'STAFF') throw forbidden();
-    const today = new Date().toISOString().slice(0, 10);
     let stopsOn: string | null = null;
     const row = await this.inFirm(businessId, async (tx) => {
+      // Clients Review 3 R06: "today" is the firm's calendar day, not UTC's.
+      const settings = await tx.businessSettings.findUnique({
+        where: { businessId },
+        select: { timezone: true },
+      });
+      const today = dateIn(settings?.timezone ?? 'America/New_York', new Date());
       const current = await this.engagement(tx, businessId, actor, id, true, true);
       // F13: a service billed by a recurring invoice is billed again and again too.
       const schedule = billingScheduleOf(current);

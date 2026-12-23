@@ -151,6 +151,7 @@ describe('row-level security coverage', () => {
                    ('platform_firm_metrics_daily', 'DELETE'),
                    ('bookkeeping_transactions', 'DELETE'), ('bookkeeping_refunds', 'DELETE'),
                    ('bookkeeping_settlements', 'DELETE'), ('bookkeeping_report_versions', 'DELETE'),
+                   ('bookkeeping_report_adjustments', 'DELETE'),
                    ('bookkeeping_terms', 'DELETE'), ('bookkeeping_terms_events', 'UPDATE'),
                    ('bookkeeping_terms_events', 'DELETE'),
                    ('client_compliance_facts', 'DELETE'),

@@ -183,9 +183,19 @@ function Sections({
         id="defaults-restrictions"
         number={2}
         title="Access Restrictions"
-        subtitle="Where and on what new staff members may sign in."
+        subtitle="Automatic logout for new staff members. Location restrictions are not active yet."
         icon={ShieldCheck}
       >
+        {/* Staff Review 3 R10 (SM33): said before anything is chosen. Sign-in checks neither list,
+            so the page never offers them as a protection. */}
+        <div className="mb-4" data-testid="location-not-active">
+          <Callout icon={Info} tone="navy" surface="plain" size="compact">
+            Not active yet: IP address and country restrictions are not checked at sign-in, so they
+            do not protect an account today. A list you save here is only kept for when they are
+            switched on. What protects staff accounts now: two-factor sign-in, automatic logout and
+            the concurrent session limit.
+          </Callout>
+        </div>
         <div className="grid gap-4 md:grid-cols-2">
           <fieldset className="flex min-w-0 flex-col gap-1">
             <legend className="mb-1 text-sm font-medium text-text">Allow Access From</legend>
@@ -231,9 +241,8 @@ function Sections({
             ) : null}
             {/* SM33: the lists are kept, but sign-in does not check them yet (decision 9a). */}
             {form.accessLocation !== 'ANYWHERE' ? (
-              <p className="text-xs text-muted" data-testid="location-not-active">
-                Not active yet: sign-in does not check IP addresses or countries yet. What you enter
-                is saved for when it does.
+              <p className="text-xs text-muted" data-testid="location-saved-only">
+                Saved only: new staff members can still sign in from anywhere.
               </p>
             ) : null}
           </fieldset>
@@ -509,7 +518,10 @@ function Editor({
 function Frames({ line, loading }: { line: string; loading: boolean }) {
   const parts: [string, string][] = [
     ['Sign-in', 'How new staff members prove who they are.'],
-    ['Access Restrictions', 'Where and on what new staff members may sign in.'],
+    [
+      'Access Restrictions',
+      'Automatic logout for new staff members. Location restrictions are not active yet.',
+    ],
     ['Sessions & Devices', 'How many places a new staff member may be signed in at once.'],
     ['Security Notifications', 'What a new staff member is told about their own account.'],
   ];

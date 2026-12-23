@@ -70,6 +70,8 @@ export class ClientServicesService {
           title: true,
           status: true,
           createdAt: true,
+          periodStart: true,
+          periodEnd: true,
           assignedUserId: true,
           service: { select: { id: true, name: true, kind: true } },
         },
@@ -82,11 +84,13 @@ export class ClientServicesService {
           select: { id: true, engagementId: true },
         }),
         tx.bookkeepingProfile.findMany({
-          where: { businessId, engagementId: { in: ids } },
+          where: { businessId, engagementId: { in: ids }, archivedAt: null },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: { id: true, engagementId: true },
         }),
         tx.payrollClient.findMany({
           where: { businessId, engagementId: { in: ids }, archivedAt: null },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: { id: true, engagementId: true },
         }),
         tx.advisoryClient.findFirst({
@@ -115,10 +119,13 @@ export class ClientServicesService {
       const recordOf = (module: Module, engagementId: string | null): string | null => {
         if (module === 'TAX_RETURNS')
           return engagementId ? (first(returns, engagementId)?.id ?? null) : null;
+        // Clients Review 3 R05: Enroll on this tab makes only the engagement; the client's
+        // Bookkeeping or Payroll record may hang on another of their engagements (made by that
+        // module's own Add Client). Open the client's record either way, never the module's list.
         if (module === 'BOOKKEEPING')
-          return engagementId ? (first(books, engagementId)?.id ?? null) : null;
+          return engagementId ? (first(books, engagementId)?.id ?? books[0]?.id ?? null) : null;
         if (module === 'PAYROLL')
-          return engagementId ? (first(payroll, engagementId)?.id ?? null) : null;
+          return engagementId ? (first(payroll, engagementId)?.id ?? payroll[0]?.id ?? null) : null;
         if (module === 'BUSINESS_ADVISORY') return advisory?.id ?? null;
         if (module === 'TAX_PLANNING') return plan?.id ?? null;
         return null;
@@ -141,6 +148,8 @@ export class ClientServicesService {
           title: e.title,
           status: e.status,
           since: e.createdAt.toISOString(),
+          periodStart: e.periodStart?.toISOString().slice(0, 10) ?? null,
+          periodEnd: e.periodEnd?.toISOString().slice(0, 10) ?? null,
           assignedTo: memberRef(names, e.assignedUserId),
           workspace: await workspace(e.service.kind, e.id),
         });
@@ -156,6 +165,8 @@ export class ClientServicesService {
           title: w.service.name,
           status: 'ACTIVE',
           since: w.createdAt.toISOString(),
+          periodStart: null,
+          periodEnd: null,
           assignedTo: null,
           workspace: await workspace(w.service.kind, null),
         });

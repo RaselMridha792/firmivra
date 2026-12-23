@@ -36,6 +36,7 @@ import type {
   UpdateTeamBody,
 } from './departments-input.js';
 import { auditChanges } from '../audit/audit-changes.js';
+import { assignedCounts, NONE_ASSIGNED } from './assigned-counts.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -162,7 +163,7 @@ export class DepartmentsService {
     rows: Prisma.DepartmentGetPayload<object>[],
   ): Promise<Department[]> {
     const ids = rows.map((r) => r.id);
-    const [heads, teams, staff, assigned] = await Promise.all([
+    const [heads, teams, staff] = await Promise.all([
       this.heads(
         tx,
         businessId,
@@ -173,36 +174,31 @@ export class DepartmentsService {
         where: { businessId, departmentId: { in: ids }, status: { not: 'ARCHIVED' } },
         _count: { _all: true },
       }),
-      tx.memberDepartment.groupBy({
-        by: ['departmentId'],
-        where: { businessId, departmentId: { in: ids }, membership: { status: 'ACTIVE' } },
-        _count: { _all: true },
-      }),
-      // SM15: everyone assigned but the deactivated, the directory's set.
-      tx.memberDepartment.groupBy({
-        by: ['departmentId'],
-        where: {
-          businessId,
-          departmentId: { in: ids },
-          membership: { status: { not: 'DEACTIVATED' } },
-        },
-        _count: { _all: true },
+      // R09: everyone who holds the department, with their status: the directory's set.
+      tx.memberDepartment.findMany({
+        where: { businessId, departmentId: { in: ids } },
+        select: { departmentId: true, membership: { select: { status: true } } },
       }),
     ]);
     const tc = new Map(teams.map((t) => [t.departmentId, t._count._all]));
-    const sc = new Map(staff.map((s) => [s.departmentId, s._count._all]));
-    const ac = new Map(assigned.map((s) => [s.departmentId, s._count._all]));
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      description: r.description,
-      head: r.headMembershipId ? (heads.get(r.headMembershipId) ?? null) : null,
-      teamCount: tc.get(r.id) ?? 0,
-      staffCount: sc.get(r.id) ?? 0,
-      assignedCount: ac.get(r.id) ?? 0,
-      status: r.status,
-      createdAt: r.createdAt.toISOString(),
-    }));
+    const counts = assignedCounts(
+      staff.map((s) => ({ group: s.departmentId, status: s.membership.status })),
+    );
+    return rows.map((r) => {
+      const assigned = counts.get(r.id) ?? NONE_ASSIGNED;
+      return {
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        head: r.headMembershipId ? (heads.get(r.headMembershipId) ?? null) : null,
+        teamCount: tc.get(r.id) ?? 0,
+        staffCount: assigned.active,
+        assignedCount: assigned.total - assigned.inactive,
+        assigned,
+        status: r.status,
+        createdAt: r.createdAt.toISOString(),
+      };
+    });
   }
 
   private async teamRows(
@@ -212,44 +208,35 @@ export class DepartmentsService {
       include: { department: { select: { id: true; name: true } } };
     }>[],
   ): Promise<StaffTeam[]> {
-    const [leads, counts, assigned] = await Promise.all([
+    const [leads, members] = await Promise.all([
       this.heads(
         tx,
         businessId,
         rows.map((r) => r.leadMembershipId),
       ),
-      tx.teamMember.groupBy({
-        by: ['teamId'],
-        where: {
-          businessId,
-          teamId: { in: rows.map((r) => r.id) },
-          membership: { status: 'ACTIVE' },
-        },
-        _count: { _all: true },
-      }),
-      tx.teamMember.groupBy({
-        by: ['teamId'],
-        where: {
-          businessId,
-          teamId: { in: rows.map((r) => r.id) },
-          membership: { status: { not: 'DEACTIVATED' } },
-        },
-        _count: { _all: true },
+      tx.teamMember.findMany({
+        where: { businessId, teamId: { in: rows.map((r) => r.id) } },
+        select: { teamId: true, membership: { select: { status: true } } },
       }),
     ]);
-    const mc = new Map(counts.map((c) => [c.teamId, c._count._all]));
-    const ac = new Map(assigned.map((c) => [c.teamId, c._count._all]));
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      description: r.description,
-      department: { id: r.department.id, name: r.department.name },
-      lead: r.leadMembershipId ? (leads.get(r.leadMembershipId) ?? null) : null,
-      memberCount: mc.get(r.id) ?? 0,
-      assignedCount: ac.get(r.id) ?? 0,
-      status: r.status,
-      createdAt: r.createdAt.toISOString(),
-    }));
+    const counts = assignedCounts(
+      members.map((m) => ({ group: m.teamId, status: m.membership.status })),
+    );
+    return rows.map((r) => {
+      const assigned = counts.get(r.id) ?? NONE_ASSIGNED;
+      return {
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        department: { id: r.department.id, name: r.department.name },
+        lead: r.leadMembershipId ? (leads.get(r.leadMembershipId) ?? null) : null,
+        memberCount: assigned.active,
+        assignedCount: assigned.total - assigned.inactive,
+        assigned,
+        status: r.status,
+        createdAt: r.createdAt.toISOString(),
+      };
+    });
   }
 
   private async loadDepartment(tx: TxClient, businessId: string, id: string) {

@@ -26,7 +26,7 @@ export function createAuditLogClient(request: ApiRequest, download: ApiDownload)
     },
     /**
      * Export: GET /business/audit-log/export, a CSV of every entry matching the same filters
-     * (newest first, at most 10,000; paging is ignored). Owner and Admin; the export itself is
+     * (newest first, at most the shared audit export limit; paging is ignored). Owner and Admin; the export itself is
      * logged as `audit_log.exported` with the filter names and the count. A refusal (an ended
      * session, 403, 500) is an ApiRequestError, never a file.
      */

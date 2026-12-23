@@ -13,7 +13,13 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope, type TxClient } from '@firmivra/db';
 import { testDatabaseUrls } from '@firmivra/db/testing';
 import { z } from 'zod';
-import { DocumentRef, MyTaxReturn as MineShape, TaxReturn as ReturnShape } from '@firmivra/types';
+import {
+  DocumentRef,
+  MyTaxReturn as MineShape,
+  TaxReturn as ReturnShape,
+  TaxReturnDetail,
+  TaxReturnDocumentList,
+} from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -679,6 +685,45 @@ describe("portal: the client's own returns", () => {
       }),
     );
     expect((await seen()).get(pending.id)).toEqual({ id: ids.docPending, fileName: PDF });
+  });
+
+  it('Client Portal Review 3 R09: staff release a filed return file as the client copy, then stop showing it', async () => {
+    const r = await made(ids.one, { taxYear: 2013, filingType: 'INDIVIDUAL' });
+    for (const documentId of [ids.docClean, ids.docInternal]) {
+      ok(
+        await firm('post', `/tax-returns/${r.id}/documents`, people.ownerA, {
+          documentId,
+          kind: 'FILED_RETURN',
+        }),
+      );
+    }
+    // The return's documents say which file is staff only (it can't be the client copy).
+    const docs = TaxReturnDocumentList.parse(
+      ok(await firm('get', `/tax-returns/${r.id}/documents`, people.ownerA)).body,
+    ).items;
+    expect(docs.map((d) => [d.document.id, d.document.internal])).toEqual([
+      [ids.docClean, false],
+      [ids.docInternal, true],
+    ]);
+    const copyOf = async () => (await mine(people.clientA)).find((x) => x.id === r.id)?.document;
+    expect(await copyOf()).toBeNull();
+    // A staff-only file is never released; nothing changes.
+    refused(await patch(r.id, { documentId: ids.docInternal }), 409, 'INVALID_DOCUMENT');
+    expect(await copyOf()).toBeNull();
+    // Release to Client: the client sees it in Tax Returns, and the workspace names it.
+    expect((await changed(r.id, { documentId: ids.docClean })).document?.id).toBe(ids.docClean);
+    expect(await copyOf()).toEqual({ id: ids.docClean, fileName: PDF });
+    const detail = TaxReturnDetail.parse(
+      ok(await firm('get', `/tax-returns/${r.id}`, people.ownerA)).body,
+    );
+    expect(detail.document?.id).toBe(ids.docClean);
+    // Stop Showing to Client: gone from the portal, still linked to the return.
+    expect((await changed(r.id, { documentId: null })).document).toBeNull();
+    expect(await copyOf()).toBeNull();
+    const still = TaxReturnDocumentList.parse(
+      ok(await firm('get', `/tax-returns/${r.id}/documents`, people.ownerA)).body,
+    ).items;
+    expect(still.map((d) => d.document.id)).toEqual([ids.docClean, ids.docInternal]);
   });
 
   it('staff sessions, other firms and firm routes are refused', async () => {

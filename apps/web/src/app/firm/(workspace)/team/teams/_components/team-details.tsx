@@ -14,7 +14,7 @@ import {
 } from '../../_components/groups-shared';
 import { NOT_LOADED, QuietCard } from '../../_components/quiet-card';
 import { KIND_LABELS } from './team-dialogs';
-import { staffCountText } from '../../_components/staff-counts';
+import { totalAssignedText } from '../../_components/staff-counts';
 
 /**
  * The chosen team, drawn like the Departments tab's panel: Team Details (lead with Change,
@@ -102,8 +102,16 @@ export function TeamDetails({
             <dd className="min-w-0 flex-1">{t.department.name}</dd>
           </div>
           <div className={fact}>
-            <dt className={term}>Members</dt>
-            <dd className="min-w-0 flex-1">{staffCountText(t.memberCount, t.assignedCount)}</dd>
+            <dt className={term}>Active Members</dt>
+            <dd className="min-w-0 flex-1" data-testid="team-active">
+              {t.assigned.active}
+            </dd>
+          </div>
+          <div className={fact}>
+            <dt className={term}>Total Assigned</dt>
+            <dd className="min-w-0 flex-1" data-testid="team-assigned">
+              {totalAssignedText(t.assigned)}
+            </dd>
           </div>
           <div className={fact}>
             <dt className={term}>Created</dt>

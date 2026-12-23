@@ -107,11 +107,12 @@ const securityRows = (d: StaffSecurityDefaults): [string, ReactNode][] => [
   ['Sign-in methods', `${d.allowedAuthMethods.length} allowed`],
   [
     'Access from',
+    // Staff Review 3 R10: a saved list is not checked at sign-in, and the summary says so.
     d.accessLocation === 'ANYWHERE'
       ? 'Anywhere'
       : d.accessLocation === 'ALLOWED_IPS'
-        ? 'Specific IP addresses'
-        : 'Specific countries',
+        ? 'Anywhere (IP list saved, not active)'
+        : 'Anywhere (country list saved, not active)',
   ],
   ['Automatic logout', d.autoLogoutMinutes ? `After ${minutes(d.autoLogoutMinutes)}` : 'Off'],
   ['Concurrent sessions', d.maxConcurrentSessions],

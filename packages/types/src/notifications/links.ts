@@ -38,6 +38,8 @@ const FIRM: Record<NotificationTargetKind, ((clientId: string) => string) | stri
   esign_request: null,
   // Client Portal Review 3 R15: the client's own page.
   client: (c) => `/clients/${c}`,
+  // Integrations Review 3 (R07): the firm's My requests, where the request shows its status.
+  integration_request: '/integrations/requests',
 };
 
 /** Portal pages, by kind, after `/{firmSlug}`. */
@@ -73,6 +75,8 @@ const PORTAL: Record<NotificationTargetKind, string | null> = {
   esign_request: null,
   // R15: a client record is the firm's page.
   client: null,
+  // Integrations Review 3: a firm's request to Firmivra is the firm's business.
+  integration_request: null,
 };
 
 /**

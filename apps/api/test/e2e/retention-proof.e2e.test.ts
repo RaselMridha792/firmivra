@@ -46,6 +46,7 @@ import { EsignBulkJob } from '../../src/esign/bulk/bulk.job.js';
 import { EsignCompletionJob } from '../../src/esign/completion/completion.job.js';
 import { EsignLifecycleJob } from '../../src/esign/lifecycle/lifecycle.job.js';
 import { FirmKeyJob } from '../../src/firm-applications/firm-key-job.js';
+import { IntegrationRequestNoticeJob } from '../../src/integrations/integration-request-notice.job.js';
 import { IntegrationSyncJob } from '../../src/integrations/integration-sync.job.js';
 import {
   INTAKE_JOB_LOCK_KEYS,
@@ -645,6 +646,10 @@ function timedJobs(businessIds: string[]): [string, () => Promise<unknown>][] {
     ['firm keys', () => job(FirmKeyJob).sweep()],
     // Payroll Review 3 Flow-N7: it only queues due syncs; nothing is removed.
     ['integration auto-sync', () => job(IntegrationSyncJob).run({ now, businessIds, wait: true })],
+    // Integrations Review 3 (R07, O13): it only reads the Super Admin's decisions in the audit
+    // trail and sends the requester's notice; nothing is removed. Decisions it would still answer
+    // are at most 7 days old, so at LATER it finds none of another test file's.
+    ['integration request notices', () => job(IntegrationRequestNoticeJob).run({ now })],
     // Q35: platform CRM steps only (no firm data); none of another test file's journeys.
     ['CRM nurture sender', () => job(CrmNurtureSender).run({ now, journeyIds: [] })],
   ];
@@ -663,6 +668,7 @@ const JOB_FILES = [
   'esign/lifecycle/lifecycle.job.ts',
   'firm-applications/firm-key-job.ts',
   'intake-workspace/intake-schedule.jobs.ts',
+  'integrations/integration-request-notice.job.ts',
   'integrations/integration-sync.job.ts',
   'locations/location-actions.job.ts',
   'messages/outbound.job.ts',

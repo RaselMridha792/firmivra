@@ -1,8 +1,10 @@
 import {
+  AnswerMyTaxPlanRequest,
   ApiRequestError,
   ApproveMyTaxPlanRequest,
   CreateMyTaxPlanRequest,
   type MyTaxPlan,
+  type MyTaxPlanFirmRequest,
   type MyTaxPlansClient,
   parseInput,
   TaxPlanId,
@@ -12,7 +14,9 @@ import { mockDelay } from '../lib/mock';
 // P4-8: the signed-in client's tax plans in mock mode, as the API (my-tax-plans.service.ts) keeps
 // them: listed once sent, read-only at the version sent, Approve for exactly the version awaiting
 // review, and a question, revision or meeting request that moves a plan waiting on the client to
-// the firm (Needs Review). A closed plan takes no request; another plan id is 404. Synthetic data.
+// the firm (Needs Review). A closed plan takes no request; another plan id is 404. Review 3 R12:
+// what the firm asked of the client (on the plan under review, and on a plan not sent yet) and the
+// client's answer, which sends the plan to the firm too. Synthetic data.
 
 const copy = <T>(value: T): T => structuredClone(value);
 const notFound = () => new ApiRequestError(404, 'NOT_FOUND', 'Not found');
@@ -22,6 +26,13 @@ export const MY_TAX_PLAN_IDS = {
   review: '0199d500-0000-7000-8000-000000000001',
   approved: '0199d500-0000-7000-8000-000000000002',
   closed: '0199d500-0000-7000-8000-000000000003',
+  /** A plan the firm still prepares: never listed, only what the firm asked about it. */
+  unsent: '0199d500-0000-7000-8000-000000000004',
+} as const;
+
+export const MY_TAX_PLAN_REQUEST_IDS = {
+  information: '0199d501-0000-7000-8000-000000000001',
+  document: '0199d501-0000-7000-8000-000000000002',
 } as const;
 
 const DISCLAIMER =
@@ -35,6 +46,7 @@ function seed(): Plan[] {
   const base = {
     disclaimer: DISCLAIMER,
     requests: [],
+    firmRequests: [],
     approval: null,
     can: { approve: false, request: true },
   };
@@ -90,10 +102,48 @@ function seed(): Plan[] {
   ];
 }
 
+/** What the firm asked: one on the plan under review, one on a plan not sent yet. */
+function seedFirmRequests(): MyTaxPlanFirmRequest[] {
+  const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+  const open = {
+    status: 'OPEN',
+    response: null,
+    documentId: null,
+    answeredAt: null,
+    canAnswer: true,
+  } as const;
+  return [
+    {
+      ...open,
+      id: MY_TAX_PLAN_REQUEST_IDS.information,
+      onPlanId: MY_TAX_PLAN_IDS.review,
+      planId: MY_TAX_PLAN_IDS.review,
+      planName: '2026 Tax Strategy (sample)',
+      planYear: 2026,
+      kind: 'INFORMATION',
+      body: 'How much did you pay for child care this year? (sample)',
+      createdAt: day(1),
+    },
+    {
+      ...open,
+      id: MY_TAX_PLAN_REQUEST_IDS.document,
+      onPlanId: MY_TAX_PLAN_IDS.unsent,
+      planId: null,
+      planName: null,
+      planYear: 2027,
+      kind: 'DOCUMENT',
+      body: 'Please send your latest retirement account statement. (sample)',
+      createdAt: day(3),
+    },
+  ];
+}
+
 /** An in-memory `api.myTaxPlans(slug)`. */
 export function createMyTaxPlansMock(): MyTaxPlansClient {
   let plans: Plan[] | undefined;
+  let asked: MyTaxPlanFirmRequest[] | undefined;
   const all = () => (plans ??= seed());
+  const firmAsked = () => (asked ??= seedFirmRequests());
   const find = (id: string) => {
     const p = all().find((x) => x.id === parseInput(TaxPlanId, id));
     if (!p) throw notFound();
@@ -104,6 +154,9 @@ export function createMyTaxPlansMock(): MyTaxPlansClient {
     const open = p.state !== 'CLOSED';
     return copy({
       ...rest,
+      firmRequests: firmAsked()
+        .filter((r) => r.planId === p.id)
+        .map((r) => ({ ...r, canAnswer: r.status === 'OPEN' && open })),
       can: {
         approve: open && awaiting !== null && p.approval?.version !== awaiting,
         request: open,
@@ -140,6 +193,40 @@ export function createMyTaxPlansMock(): MyTaxPlansClient {
       // As the API: a plan waiting on the client (or approved by them) goes to the firm.
       if (p.state === 'AWAITING_REVIEW' || p.state === 'APPROVED') p.state = 'REQUEST_WITH_FIRM';
       return view(p);
+    },
+    firmRequests: async () => {
+      await mockDelay();
+      return copy(firmAsked());
+    },
+    answer: async (id, requestId, body) => {
+      await mockDelay();
+      const input = parseInput(AnswerMyTaxPlanRequest, body);
+      const r = firmAsked().find(
+        (x) => x.id === requestId && x.onPlanId === parseInput(TaxPlanId, id),
+      );
+      if (!r) throw notFound();
+      const p = all().find((x) => x.id === r.onPlanId);
+      if (p?.state === 'CLOSED')
+        throw invalid('This plan is closed: send the firm a message instead');
+      if (r.status !== 'OPEN') throw invalid('This request was already answered: reload the page');
+      r.status = 'ANSWERED';
+      r.response = input.response.trim();
+      r.documentId = input.documentId ?? null;
+      r.answeredAt = new Date().toISOString();
+      r.canAnswer = false;
+      if (p) {
+        // As the API: the answer is the client's own information on the plan, and the plan goes
+        // to the firm (Needs Review); the version sent stays up for approval.
+        p.requests.unshift({
+          id: crypto.randomUUID(),
+          kind: 'INFORMATION',
+          body: r.response,
+          status: 'OPEN',
+          createdAt: r.answeredAt,
+        });
+        if (p.state === 'AWAITING_REVIEW' || p.state === 'APPROVED') p.state = 'REQUEST_WITH_FIRM';
+      }
+      return copy(r);
     },
     approve: async (id, body) => {
       await mockDelay();

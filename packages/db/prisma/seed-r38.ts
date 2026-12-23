@@ -115,6 +115,8 @@ export const SEED_C1_IDS = {
   reportEvidence: id(225),
   reportVersion: id(213),
   terms: id(214),
+  /** Flow-N10: a draft adjustment on the September P&L (in progress). */
+  reportAdjustment: id(223),
 } as const;
 
 export async function seedWorkModules(tx: TxClient, c: WorkSeedContext): Promise<void> {
@@ -1118,6 +1120,19 @@ async function seedBookkeepingLedger(tx: TxClient, c: WorkSeedContext) {
       parameters: { period: '2026-09', basis: 'ACCRUAL', compare: 'PRIOR_MONTH' },
       summary: { incomeCents: 482_500, expensesCents: 20_749, netCents: 461_751 },
       generatedByUserId: c.staffId,
+    },
+  });
+  // Flow-N10: the in-progress P&L moves a misfiled charge in its draft; the ledger is unchanged.
+  await tx.bookkeepingReportAdjustment.create({
+    data: {
+      ...base,
+      id: ids.reportAdjustment,
+      reportId: SEED_R38_IDS.bkReport1,
+      debitCategoryId: ids.catSoftware,
+      creditCategoryId: ids.catSupplies,
+      amountCents: 4_999n,
+      reason: 'A software subscription was filed as office supplies',
+      createdByUserId: c.staffId,
     },
   });
   await tx.bookkeepingTerms.create({

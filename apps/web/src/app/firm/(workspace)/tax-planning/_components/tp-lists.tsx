@@ -44,6 +44,7 @@ import {
   emptyDraft,
   fieldsOf,
 } from './opportunity-fields';
+import { draftFromStrategy } from './opportunity-template';
 import { downloadResource, printResource } from './resource-files';
 import { Disclaimer, TpShell } from './tp-shell';
 import {
@@ -205,17 +206,42 @@ export function PlanningClients() {
     {
       id: 'plan',
       label: 'Plan',
-      cell: (r) =>
-        r.planId ? (
-          <Link
-            href={`/tax-planning/plans/${r.planId}/edit`}
-            className="font-medium text-link hover:underline"
-          >
-            {r.planName}
-          </Link>
-        ) : (
-          '—'
-        ),
+      // C22 (Review 3 R05): the row's plan is the one a search matched (the exact plan opens),
+      // and every plan of the client is listed with its year, status and version.
+      cell: (r) => {
+        if (!r.planId) return '—';
+        const all = r.plans ?? [];
+        return (
+          <span className="flex min-w-0 flex-col gap-1">
+            <Link
+              href={`/tax-planning/plans/${r.planId}/edit`}
+              className="font-medium text-link hover:underline"
+            >
+              {r.planName}
+            </Link>
+            {all.length > 1 ? (
+              <details data-testid="all-plans">
+                <summary className="cursor-pointer text-xs font-medium text-link select-none">
+                  All plans ({all.length})
+                </summary>
+                <ul className="mt-1 flex flex-col gap-0.5 text-xs text-muted">
+                  {all.map((p) => (
+                    <li key={p.id} className="wrap-anywhere">
+                      <Link
+                        href={`/tax-planning/plans/${p.id}/edit`}
+                        className="font-medium text-link hover:underline"
+                      >
+                        {p.name}
+                      </Link>{' '}
+                      · {p.planYear} · {PLAN_STATUS[p.status] ?? p.status} · v{p.version}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </span>
+        );
+      },
     },
     { id: 'year', label: 'Year', cell: (r) => r.planYear ?? '—' },
     { id: 'status', label: 'Status', cell: (r) => <PlanPill status={r.status} /> },
@@ -760,12 +786,27 @@ function AddOpportunity({
   const clients = useApiQuery([...TP_KEY, 'pick-clients'], () =>
     api.taxPlanning.clients({ pageSize: 100 }),
   );
+  // R13 (Review 3): an opportunity can start from a library strategy, its template, and stays
+  // linked to it.
+  const library = useApiQuery([...TP_KEY, 'library-pick'], () =>
+    api.taxPlanning.strategies({ pageSize: 100 }),
+  );
+  const templates = (library.data?.items ?? []).filter((s) => s.active && !s.archived);
   const [clientId, setClientId] = useState('');
+  const [strategyId, setStrategyId] = useState('');
   const [name, setName] = useState('');
   const [category, setCategory] = useState('DEDUCTIONS');
   const [savings, setSavings] = useState('');
   // C10 (Review 2): the reasoning is entered with the opportunity, not left blank.
   const [draft, setDraft] = useState<OpportunityDraft>(emptyDraft);
+  const applyTemplate = (id: string) => {
+    setStrategyId(id);
+    const s = templates.find((t) => t.id === id);
+    if (!s) return;
+    setName(s.name);
+    setCategory(s.category);
+    setDraft((d) => draftFromStrategy(s, d));
+  };
   return (
     <Modal
       open
@@ -783,6 +824,7 @@ function AddOpportunity({
               try {
                 await api.taxPlanning.createOpportunity({
                   clientId,
+                  ...(strategyId ? { strategyId } : {}),
                   name: name.trim(),
                   category: category as never,
                   taxYear: new Date().getFullYear(),
@@ -812,6 +854,16 @@ function AddOpportunity({
               value: c.client.id,
               label: c.client.name,
             })),
+          ]}
+        />
+        <Select
+          label="Strategy template"
+          value={strategyId}
+          hint="Starts the name, category, checks, actions and documents from a library strategy, and keeps the link."
+          onChange={(e) => applyTemplate(e.target.value)}
+          options={[
+            { value: '', label: 'No template (custom opportunity)' },
+            ...templates.map((s) => ({ value: s.id, label: s.name })),
           ]}
         />
         <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -1922,7 +1974,11 @@ export function PlanningReports() {
       ),
     },
     { id: 'year', label: 'Year', cell: (r) => r.planYear },
-    { id: 'status', label: 'Status', cell: (r) => <PlanPill status={r.status} /> },
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (r) => <PlanPill status={r.status} conflict={r.statusConflict} />,
+    },
     { id: 'strat', label: 'Strategies', cell: (r) => r.strategyCount },
     {
       id: 'sav',

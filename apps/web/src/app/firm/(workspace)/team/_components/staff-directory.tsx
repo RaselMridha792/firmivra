@@ -9,21 +9,32 @@ import {
 import { Avatar, Button, Modal, SearchField, Select, Table, type Column } from '@firmivra/ui';
 import { Plus } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { keepListScroll, useListReturn } from '../../../../../lib/list-return';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import {
+  LAST_STAFF_LIST,
+  STAFF_HOME,
+  STAFF_PAGE_SIZES,
+  type StaffView,
+  staffPlaceFrom,
+  staffPlaceHref,
+} from '../../../../../lib/staff-place';
 import { ActionModal, type StaffAction } from '../[id]/_components/staff-actions';
 import { MEMBER_ERRORS, canManage } from '../[id]/_components/staff-parts';
 import { NOT_LOADED } from './quiet-card';
 import { RowMenu, type RowMenuItem } from './row-menu';
+import { staffCountText } from './staff-counts';
 import { LastLogin, RoleChip, StatusChip } from './staff-list-parts';
 import { StaffDrafts } from './staff-drafts';
 import { DIRECTORY_ID } from './staff-links';
+import { inviteActionLabel, SendInvitationModal } from './send-invitation';
 
-const PAGE_SIZES = [10, 25, 50, 100];
+const PAGE_SIZES = STAFF_PAGE_SIZES;
 
 const STATUSES: { value: StaffStatusFilter; label: string }[] = [
   { value: 'all', label: 'All Statuses' },
@@ -34,7 +45,7 @@ const STATUSES: { value: StaffStatusFilter; label: string }[] = [
 ];
 /** Create Staff's saved drafts: not people yet, so their own list (Owner and Admin). */
 const DRAFTS = 'drafts';
-export type DirectoryStatus = StaffStatusFilter | typeof DRAFTS;
+export type DirectoryStatus = StaffView;
 
 type Dialog =
   | { kind: 'action'; action: StaffAction; member: StaffListItem }
@@ -53,24 +64,29 @@ const managesMember = (role: MembershipRole | undefined, m: StaffListItem) =>
 export function StaffDirectory({
   selected,
   onSelect,
-  initialView = 'all',
+  home = STAFF_HOME,
 }: {
   selected: string[];
   onSelect: (ids: string[]) => void;
-  /** The status a summary card opened the directory with (Octavia's SM9). */
-  initialView?: DirectoryStatus;
+  /** The page the directory is on: Staff Management, or the directory's own page. */
+  home?: string;
 }) {
   const router = useRouter();
   const { role } = useFirm();
   const admin = canManage(role);
-  const [search, setSearch] = useState('');
+  // R02: the list's place is its address, read as it is now (on the browser's Back, Next shows
+  // the page as first drawn, so not from the first render's props). A summary card's status
+  // (?status=active) is the same address.
+  const params = useSearchParams();
+  const [start] = useState(() => staffPlaceFrom(Object.fromEntries(params)));
+  const [search, setSearch] = useState(start.search);
   const term = useDeferredValue(search.trim());
-  const [departmentId, setDepartmentId] = useState('');
-  const [view, setView] = useState<DirectoryStatus>(initialView);
+  const [departmentId, setDepartmentId] = useState(start.departmentId);
+  const [view, setView] = useState<DirectoryStatus>(start.view);
   const drafts = view === DRAFTS;
   const status: StaffStatusFilter = drafts ? 'all' : view;
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZES[0] ?? 10);
+  const [page, setPage] = useState(start.page);
+  const [pageSize, setPageSize] = useState(start.pageSize);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   // Only the latest action's result shows: an older error never sits next to a newer success.
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
@@ -84,17 +100,24 @@ export function StaffDirectory({
   };
   const list = useApiQuery(['staff', 'list', query], () => api.staff.list(query));
   const options = useApiQuery(['staff', 'options'], () => api.staff.options());
-  const resend = useApiMutation((id: string) => api.staff.resendInvite(id), {
-    invalidate: ['staff'],
-  });
+  const [inviting, setInviting] = useState<StaffListItem | null>(null);
   const data = list.data;
   const rows = data?.items ?? [];
+  // Back, Cancel and the browser's Back from a person's pages open this list as it was left.
+  useListReturn(
+    LAST_STAFF_LIST,
+    staffPlaceHref(home, { search: term, departmentId, view, page, pageSize }),
+    drafts || !!data,
+  );
   const filtered = Boolean(term || departmentId || status !== 'all');
   // Drafts are Owner and Admin only, as the drafts API (Octavia's SM5: they could not be found).
   const views: { value: DirectoryStatus; label: string }[] = admin
     ? [...STATUSES, { value: DRAFTS, label: 'Drafts' }]
     : STATUSES;
-  const open = (href: string) => () => router.push(href);
+  const open = (href: string) => () => {
+    keepListScroll(LAST_STAFF_LIST);
+    router.push(href);
+  };
   const ask = (action: StaffAction, member: StaffListItem) => () => {
     setMessage(null);
     setDialog({ kind: 'action', action, member });
@@ -115,13 +138,11 @@ export function StaffDirectory({
     if (m.status === 'INVITED') {
       items.push(
         {
-          label: 'Resend Invitation',
+          // R01: the recipient is confirmed first; nothing is sent from the menu itself.
+          label: inviteActionLabel(m),
           onSelect: () => {
             setMessage(null);
-            resend.mutate(m.id, {
-              onSuccess: () => setMessage({ text: `A fresh invitation was emailed to ${m.name}.` }),
-              onError: (e) => setMessage({ text: errorMessage(e, MEMBER_ERRORS), error: true }),
-            });
+            setInviting(m);
           },
         },
         {
@@ -182,7 +203,11 @@ export function StaffDirectory({
         ),
     },
     { id: 'role', label: 'Role', cell: (m) => <RoleChip role={m.role} /> },
-    { id: 'status', label: 'Status', cell: (m) => <StatusChip status={m.status} /> },
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (m) => <StatusChip status={m.status} invite={m.invite} />,
+    },
     {
       id: 'login',
       label: 'Last Login',
@@ -252,6 +277,7 @@ export function StaffDirectory({
           ) : null}
         </div>
       </div>
+      {departmentId && !drafts ? <DepartmentCounts id={departmentId} /> : null}
       {message ? (
         <p
           role={message.error ? 'alert' : 'status'}
@@ -329,6 +355,16 @@ export function StaffDirectory({
           }}
         />
       ) : null}
+      {inviting ? (
+        <SendInvitationModal
+          member={inviting}
+          onClose={() => setInviting(null)}
+          onDone={(text) => {
+            setInviting(null);
+            setMessage({ text });
+          }}
+        />
+      ) : null}
       {dialog?.kind === 'revoke' ? (
         <RevokeInviteModal
           member={dialog.member}
@@ -386,5 +422,23 @@ function RevokeInviteModal({
         </div>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Staff Review 3 R09: with a department chosen, the directory names that department's two counts
+ * as Teams & Departments does. Every status together is its Total assigned; the Active filter is
+ * its Active count.
+ */
+function DepartmentCounts({ id }: { id: string }) {
+  // Under 'staff': a change of someone's status here refreshes the line.
+  const department = useApiQuery(['staff', 'department-counts', id], () => api.departments.get(id));
+  const d = department.data;
+  if (!d) return null;
+  return (
+    <p className="text-sm text-muted" data-testid="directory-department-counts">
+      {d.name}: {staffCountText(d.assigned)}. Inactive staff keep their department until someone
+      changes it.
+    </p>
   );
 }
