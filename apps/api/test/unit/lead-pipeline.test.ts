@@ -116,6 +116,15 @@ describe('activityLabel', () => {
     );
     expect(activityLabel(act('NOTE', { summary: 'private words' }), 'OTHER')).toBe('Note added');
   });
+
+  it('never repeats the kind when the summary already starts with it (Original 7)', () => {
+    expect(activityLabel(act('CALL', { summary: 'Call: Left a voicemail' }), 'OTHER')).toBe(
+      'Call: Left a voicemail',
+    );
+    expect(activityLabel(act('CALL', { summary: 'Left a voicemail' }), 'OTHER')).toBe(
+      'Call: Left a voicemail',
+    );
+  });
 });
 
 describe('statuses', () => {

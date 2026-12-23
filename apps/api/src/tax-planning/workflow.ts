@@ -45,6 +45,11 @@ export interface StatusEvidence {
   signedOff: boolean;
   /** The plan's history has a status change after the newest version was sent. */
   movedSinceSent: boolean;
+  /**
+   * The plan's last status change was the client's request or answer taking it to Needs Review
+   * (Review 3 R12): that move needs no send behind it.
+   */
+  clientRequested: boolean;
 }
 
 export interface StatusConflict {
@@ -98,7 +103,9 @@ const listed = (words: string[]) =>
  */
 export function statusConflictOf(e: StatusEvidence): StatusConflict | null {
   const label = STATUS_LABEL[e.status] ?? e.status;
-  const needs = NEEDS[e.status];
+  // R12: the client's answer or request is the record of a Needs Review plan, sent or not. Needs
+  // Review reached any other way still stands on a finalized and sent version.
+  const needs = e.status === 'READY_FOR_REVIEW' && e.clientRequested ? undefined : NEEDS[e.status];
   if (needs) {
     const has = {
       finalized: e.finalizedVersion !== null,

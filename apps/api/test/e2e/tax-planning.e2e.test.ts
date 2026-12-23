@@ -3480,6 +3480,15 @@ describe("the client's plans in the portal (P4-8)", () => {
       body: '$4,200 for the year (fake).',
     });
     expect(staff.workflow.actions[0]).toBe('START_REVISION');
+    // R10 with R12: the client's answer is the record of this status, so nothing needs attention
+    // on a plan never finalized or sent, in the plan and in the list, and its actions stay whole.
+    expect(staff.workflow.conflict).toBeNull();
+    expect(staff.workflow.nextAction).toContain("Answer the client's request");
+    expect(staff.workflow.actions).toContain('REQUEST_INFORMATION');
+    const row = TaxPlanPage.parse(
+      ok(await call('get', `/plans?pageSize=100&status=READY_FOR_REVIEW`, ownerA)),
+    ).items.find((r) => r.id === p.id);
+    expect(row).toMatchObject({ status: 'READY_FOR_REVIEW', statusConflict: null });
     const audit = (await auditRows(p.id)).find((a) => a.action === 'tax_plan.information_provided');
     expect(audit).toBeDefined();
     // Ids only: never what the client wrote.

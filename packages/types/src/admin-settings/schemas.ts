@@ -279,7 +279,11 @@ export const AdminSystemHealth = z.object({
   checkedAt: DateTime,
   services: z.array(
     z.object({
-      key: z.enum(['api', 'database', 'storage', 'email', 'sms', 'payments']),
+      /**
+       * `campaign_email` (Leads Review 3, Original 14): whether firms' email campaigns reach their
+       * clients (on) or are held for everyone but the firm's own team (a test site).
+       */
+      key: z.enum(['api', 'database', 'storage', 'email', 'sms', 'payments', 'campaign_email']),
       status: AdminServiceStatus,
       /** What was checked or why it is not ("SES", "EMAIL_MODE is log"); never a secret. */
       detail: z.string().nullable(),

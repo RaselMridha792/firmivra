@@ -347,7 +347,7 @@ describe('Leads R2 19: follow-up sequences', () => {
     expect(converted.sequences?.[0]?.stoppedAt).not.toBeNull();
     expect(converted.followUps.filter((f) => f.sequence === welcome.name)).toHaveLength(2);
     // The conversion's own invitation only: still no message from the sequence.
-    expect(outbox.map((m) => m.template)).toEqual(['client.portal-invite']);
+    expect(outbox.map((m) => m.template)).toEqual(['client.portal-invitation']);
   });
   it('Add New Lead (R2 19): the previewed and edited steps are saved with the lead in one request; nothing is sent', async () => {
     const steps = previewSequence(welcome, {

@@ -18,6 +18,7 @@ import { FileArrowUp, FileMagnifyingGlass, Warning } from '@phosphor-icons/react
 import Link from 'next/link';
 import { useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
+import { useMe } from '../../../../../components/signed-in';
 import { api } from '../../../../../lib/api';
 import { approveBlocked } from './recon-rules';
 import { errorMessage } from '../../../../../lib/errors';
@@ -40,6 +41,7 @@ import {
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { ReasonDialog, cents, dollars } from './recon-parts';
 import { LongText } from './long-text';
+import { ReviewerDialog, reviewText } from './review-routing-dialog';
 import { StatementReadPanel } from './statement-read-panel';
 
 const KIND: Record<BookkeepingReconciliationItem['kind'], string> = {
@@ -66,7 +68,7 @@ const signed = (c: number) => (c > 0 ? `+${money(c)}` : c < 0 ? `−${money(-c)}
  */
 export function ReconciliationScreen({ id }: { id: string }) {
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
-  const [dialog, setDialog] = useState<'reopen' | 'statement'>();
+  const [dialog, setDialog] = useState<'reopen' | 'statement' | 'reviewer'>();
   // Flow-N12: the Statement Check, open until closed (it reads the statement once per file).
   const [reading, setReading] = useState(false);
   // A line ticked shows ticked at once; it settles when the save comes back (or rolls back).
@@ -75,6 +77,7 @@ export function ReconciliationScreen({ id }: { id: string }) {
   const act = useAct(notice);
   const { role } = useFirm();
   const manager = role === 'OWNER' || role === 'ADMIN';
+  const { me } = useMe();
   const rq = useApiQuery([...BK_KEY, 'recon', id], () => api.bookkeeping.getReconciliation(id));
   const iq = useApiQuery([...BK_KEY, 'recon', id, 'items'], () =>
     api.bookkeeping.reconciliationItems(id),
@@ -101,6 +104,8 @@ export function ReconciliationScreen({ id }: { id: string }) {
   const items = iq.data;
   const locked = p?.status === 'CLOSED';
   const editable = (r.status === 'IN_PROGRESS' || r.status === 'REOPENED') && !locked;
+  // Review 3 (Flow-N4): an Owner or Admin, or the assigned reviewer, approves or reopens it.
+  const reviews = manager || (r.reviewRouting === 'ASSIGNED' && r.reviewer?.userId === me.user.id);
   // The lines' figures are worked out fresh; the saved ones stand in until they load.
   const f = items ?? r;
   const blocked = approveBlocked({ ...f, statementDocumentId: r.statementDocumentId });
@@ -215,6 +220,9 @@ export function ReconciliationScreen({ id }: { id: string }) {
             {p ? ` · ${p.label}` : ''}
             {r.status === 'REOPENED' && r.reopenReason ? ` · Reopened: ${r.reopenReason}` : ''}
           </p>
+          <p className="text-sm text-muted" data-testid="recon-reviewer">
+            {reviewText(r)}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Reconciliation actions">
           {p ? (
@@ -223,22 +231,31 @@ export function ReconciliationScreen({ id }: { id: string }) {
             </Link>
           ) : null}
           {editable ? (
+            <button type="button" className={subtle} onClick={() => setDialog('reviewer')}>
+              Choose Reviewer
+            </button>
+          ) : null}
+          {editable ? (
             <button
               type="button"
               className={primary}
               onClick={() =>
-                void act(() => api.bookkeeping.markReconciliationReady(r.id), 'Ready for review.')
+                void act(
+                  () => api.bookkeeping.markReconciliationReady(r.id),
+                  (x) =>
+                    x.status === 'APPROVED' ? 'Approved: no review step.' : 'Ready for review.',
+                )
               }
             >
               Ready for Review
             </button>
           ) : null}
-          {manager && !locked && (r.status === 'READY_FOR_REVIEW' || r.status === 'APPROVED') ? (
+          {reviews && !locked && (r.status === 'READY_FOR_REVIEW' || r.status === 'APPROVED') ? (
             <button type="button" className={subtle} onClick={() => setDialog('reopen')}>
               Reopen
             </button>
           ) : null}
-          {manager && r.status === 'READY_FOR_REVIEW' ? (
+          {reviews && r.status === 'READY_FOR_REVIEW' ? (
             <button
               type="button"
               className={primary}
@@ -426,6 +443,17 @@ export function ReconciliationScreen({ id }: { id: string }) {
               () => api.bookkeeping.reopenReconciliation(r.id, { reason }),
               'Reconciliation reopened.',
             ))
+          }
+        />
+      ) : null}
+      {dialog === 'reviewer' ? (
+        <ReviewerDialog
+          row={r}
+          clientId={p?.bookkeepingClientId}
+          subtitle={`${r.account.name}${p ? ` · ${p.label}` : ''}`}
+          onClose={() => setDialog(undefined)}
+          onSave={(body) =>
+            act(() => api.bookkeeping.setReconciliationReview(r.id, body), 'Reviewer saved.')
           }
         />
       ) : null}
