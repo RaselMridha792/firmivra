@@ -393,6 +393,10 @@ export const BookkeepingReportType = z.enum([
 ]);
 export type BookkeepingReportType = z.infer<typeof BookkeepingReportType>;
 
+/** Bookkeeping Review 3 (Flow-N4): who reviews a report or reconciliation. ASSIGNED: the chosen reviewer (never the preparer; Owner and Admin may also act). SELF: the preparer approves their own work (Owner and Admin only). NONE: no review step (Owner and Admin only). */
+export const ReviewRouting = z.enum(['ASSIGNED', 'SELF', 'NONE']);
+export type ReviewRouting = z.infer<typeof ReviewRouting>;
+
 /** The work and review of one report: not started, being prepared, in review, approved, delivered to the client (which freezes it). */
 export const ReportReviewStatus = z.enum([
   'NOT_STARTED',
@@ -1744,6 +1748,9 @@ export const PermissionCapability = z.enum([
   'EXPORT',
 ]);
 export type PermissionCapability = z.infer<typeof PermissionCapability>;
+
+export const AutomationCustomFieldType = z.enum(['TEXT', 'NUMBER', 'DATE', 'BOOLEAN']);
+export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType>;
 
 /** R1 (Nov 14, Tax Planning Review 2 approved workflow): how the client's approval came. PORTAL is kept for the portal's own approval (not built yet); MANUAL is documented by staff. */
 export const TaxPlanApprovalMethod = z.enum(['PORTAL', 'MANUAL']);

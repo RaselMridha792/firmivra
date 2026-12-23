@@ -15,6 +15,7 @@ const evidence = (over: Partial<StatusEvidence>): StatusEvidence => ({
   approvedVersion: null,
   signedOff: false,
   movedSinceSent: false,
+  clientRequested: false,
   ...over,
 });
 const whole = { finalizedVersion: 1, signedOff: true, sentVersion: 2, approvedVersion: 2 };
@@ -77,6 +78,39 @@ describe('statusConflictOf', () => {
     ).toBeNull();
     // Closed is not judged: it is read-only until Reopen.
     expect(statusConflictOf(evidence({ status: 'CLOSED' }))).toBeNull();
+  });
+
+  it("takes the client's request as the record of a Needs Review plan, sent or not (R12)", () => {
+    // The client answered the firm on a plan not finalized or sent yet: nothing is missing.
+    expect(
+      statusConflictOf(evidence({ status: 'READY_FOR_REVIEW', clientRequested: true })),
+    ).toBeNull();
+    expect(
+      statusConflictOf(
+        evidence({ status: 'READY_FOR_REVIEW', finalizedVersion: 1, clientRequested: true }),
+      ),
+    ).toBeNull();
+    // Needs Review reached any other way still stands on a finalized and sent version.
+    const c = statusConflictOf(evidence({ status: 'READY_FOR_REVIEW' }));
+    expect(c?.kind).toBe('MISSING_EVIDENCE');
+    expect(c?.message).toBe(
+      'This plan shows Needs Review, but it has no recorded finalized version, staff sign-off or send to the client.',
+    );
+    // The client's request stands for Needs Review only: no other status leans on it.
+    for (const status of ['AWAITING_CLIENT', 'CLIENT_APPROVED', 'IMPLEMENTED'])
+      expect(statusConflictOf(evidence({ status, clientRequested: true }))?.kind).toBe(
+        'MISSING_EVIDENCE',
+      );
+  });
+
+  it('leaves a Needs Review plan the client asked about its own actions (R12)', () => {
+    const conflict = statusConflictOf(
+      evidence({ status: 'READY_FOR_REVIEW', clientRequested: true }),
+    );
+    const view = workflowOf(facts({ status: 'READY_FOR_REVIEW', conflict }));
+    expect(view.actions[0]).toBe('START_REVISION');
+    expect(view.actions).toContain('REQUEST_INFORMATION');
+    expect(view.nextAction).toContain("Answer the client's request");
   });
 
   it('finds a plan that was sent and left in an earlier status', () => {

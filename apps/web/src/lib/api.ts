@@ -694,7 +694,7 @@ export const api = {
   /** Intake agreements (R14): the firm's versioned agreements and their PDF originals. */
   agreements:
     dev && mocked('agreements')
-      ? createAgreementsMock({ role: MOCK_ROLE })
+      ? createAgreementsMock({ role: MOCK_ROLE, empty: mockedEmpty('agreements') })
       : createAgreementsClient(request),
   /** Intake agreements (R14): what a Begin Online visitor signs before the form submits (public). */
   publicAgreements: (firmSlug: string) =>

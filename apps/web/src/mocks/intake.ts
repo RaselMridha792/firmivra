@@ -290,6 +290,34 @@ const postgresNameKey = (value: string) =>
     .toLowerCase();
 
 /**
+ * Begin Online's and a lead's Terms and Privacy acceptance against the block's `legal`, as the
+ * API: missing when it is set 400 VALIDATION_FAILED, other versions 409 TERMS_OUTDATED. Inside the
+ * signature, or on its own on an unsigned submit (Appointments Review 4, R10: the service's client
+ * agreement is off; there an acceptance the firm doesn't ask for is 400 too).
+ */
+export function checkMockLegal(
+  block: IntakeAgreementBlock,
+  acceptLegal: { termsVersion: number; privacyVersion: number } | null | undefined,
+  path: 'signature.acceptLegal' | 'acceptLegal',
+) {
+  const legal = block.legal;
+  const accepted = acceptLegal ?? null;
+  if (legal && !accepted) {
+    throw fail(400, 'VALIDATION_FAILED', `${path}: Accept the Terms and Privacy`);
+  }
+  if (!legal && accepted && path === 'acceptLegal') {
+    throw fail(400, 'VALIDATION_FAILED', `${path}: The firm asks for no Terms and Privacy`);
+  }
+  if (
+    accepted &&
+    (accepted.termsVersion !== legal?.terms.version ||
+      accepted.privacyVersion !== legal.privacy.version)
+  ) {
+    throw signingFail(409, 'TERMS_OUTDATED');
+  }
+}
+
+/**
  * A submit's signature checked against the current block, in the API's order: `acceptLegal` on a
  * portal submit (400 VALIDATION_FAILED), no published firm-wide agreement (409
  * NO_INTAKE_AGREEMENT), the agreements signed not exactly the block's at its versions and
@@ -318,20 +346,7 @@ export function checkMockSignature(
       return s?.version === a.version && s.bodySha256 === a.bodySha256;
     });
   if (!current) throw signingFail(409, 'AGREEMENT_OUTDATED');
-  if (where === 'begin') {
-    const legal = block.legal;
-    const accepted = signature.acceptLegal ?? null;
-    if (legal && !accepted) {
-      throw fail(400, 'VALIDATION_FAILED', 'signature.acceptLegal: Accept the Terms and Privacy');
-    }
-    if (
-      accepted &&
-      (accepted.termsVersion !== legal?.terms.version ||
-        accepted.privacyVersion !== legal.privacy.version)
-    ) {
-      throw signingFail(409, 'TERMS_OUTDATED');
-    }
-  }
+  if (where === 'begin') checkMockLegal(block, signature.acceptLegal, 'signature.acceptLegal');
   const ticked = new Set(signature.acknowledgments.map((a) => `${a.agreementId}:${a.key}`));
   for (const a of signature.acknowledgments) {
     const agreement = block.agreements.find((x) => x.agreementId === a.agreementId);

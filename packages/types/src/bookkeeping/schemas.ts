@@ -16,6 +16,7 @@ import {
   ReconciliationStatus,
   ReportCadence,
   ReportReviewStatus,
+  ReviewRouting,
   StatusSource,
   SyncOutcome,
   SyncTrigger,
@@ -51,6 +52,7 @@ export {
   ReconciliationStatus,
   ReportCadence,
   ReportReviewStatus,
+  ReviewRouting,
   StatusSource,
   SyncOutcome,
   SyncTrigger,
@@ -90,6 +92,8 @@ export const BookkeepingErrorCode = z.enum([
   'RECON_STATE',
   'RECON_DIFFERENCE',
   'REPORT_STATE',
+  // Review 3 (Flow-N4): the reviewer chosen is the work's preparer.
+  'REVIEWER_IS_PREPARER',
   'REPORT_NOT_PUBLISHED',
   'NOT_THIS_CLIENTS',
   // BK-T01 engines.
@@ -542,6 +546,9 @@ export const BookkeepingReportRow = z.object({
   deliveredBy: MemberRef.nullable(),
   /** The published engagement report the client sees. */
   engagementReportId: z.uuid().nullable(),
+  /** Review 3 (Flow-N4): who reviews it (see SetBookkeepingReviewRequest). */
+  reviewRouting: ReviewRouting.nullable().default(null),
+  reviewer: MemberRef.nullable().default(null),
 });
 export type BookkeepingReportRow = z.infer<typeof BookkeepingReportRow>;
 
@@ -893,6 +900,9 @@ export const BookkeepingReconciliation = z.object({
     .object({ text: z.string(), by: MemberRef.nullable(), at: DateTime })
     .nullable()
     .default(null),
+  /** Review 3 (Flow-N4): who reviews it (see SetBookkeepingReviewRequest). */
+  reviewRouting: ReviewRouting.nullable().default(null),
+  reviewer: MemberRef.nullable().default(null),
   updatedAt: DateTime,
 });
 export type BookkeepingReconciliation = z.infer<typeof BookkeepingReconciliation>;
@@ -1021,6 +1031,44 @@ export const UpdateBookkeepingReportRequest = z
   })
   .refine((b) => Object.values(b).some((v) => v !== undefined), 'Send at least one field');
 export type UpdateBookkeepingReportRequest = z.input<typeof UpdateBookkeepingReportRequest>;
+
+/**
+ * Review 3 (Flow-N4): who reviews a report or reconciliation, chosen before it is sent for review.
+ * PUT .../reports/{id}/review and .../reconciliations/{id}/review.
+ * - ASSIGNED: an active, joined member whose role may review (not Read Only or Client Support), who
+ *   is not the preparer and who can open the client's work: an Owner or Admin, or the member the
+ *   client is assigned to. That reviewer, or an Owner or Admin, approves or sends it back.
+ * - SELF: the preparer approves their own work. Owner and Admin only.
+ * - NONE: no review step: sending it for review approves it. Owner and Admin only (the preparer and
+ *   a report's sender alike), audited as approved too.
+ * 403 FORBIDDEN for SELF or NONE from Staff; 409 REVIEWER_IS_PREPARER (also when Staff work is
+ * sent with SELF or NONE); 409 NOT_A_MEMBER for a reviewer who is not an active member;
+ * 409 CLIENT_NOT_ASSIGNED for a reviewer who can't open the client's work (checked again when it
+ * is sent for review); 409 REPORT_STATE / RECON_STATE once it is in review or approved.
+ */
+export const SetBookkeepingReviewRequest = z
+  .strictObject({
+    reviewRouting: ReviewRouting,
+    reviewerUserId: z.uuid().nullable(),
+  })
+  .refine((b) => (b.reviewRouting === 'ASSIGNED') === (b.reviewerUserId !== null), {
+    message: 'Choose a reviewer for an assigned review, and none otherwise',
+    path: ['reviewerUserId'],
+  });
+export type SetBookkeepingReviewRequest = z.input<typeof SetBookkeepingReviewRequest>;
+
+/**
+ * GET /business/bookkeeping/reviewers: the members Choose Reviewer offers, by name. Active, joined
+ * members except Read Only and Client Support (view-only on Bookkeeping), the same rule the
+ * reviewer endpoints and the client's reviewer check (409 NOT_A_MEMBER otherwise). With
+ * `clientId` (a bookkeeping client), only those who can open that client's work: Owners, Admins
+ * and the member the client is assigned to. Any member reads it.
+ */
+export const BookkeepingReviewersQuery = z.object({ clientId: z.uuid().optional() });
+export type BookkeepingReviewersQuery = z.input<typeof BookkeepingReviewersQuery>;
+
+export const BookkeepingReviewerList = z.object({ items: z.array(MemberRef) });
+export type BookkeepingReviewerList = z.infer<typeof BookkeepingReviewerList>;
 
 /** Delivery links the published engagement report the client sees (`api.workspaces` reports). */
 export const DeliverBookkeepingReportRequest = z.strictObject({ engagementReportId: z.uuid() });

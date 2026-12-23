@@ -693,6 +693,82 @@ describe('services', () => {
     expect(JSON.stringify(audit[0]?.metadata)).not.toContain('Older');
   });
 
+  it('Appointments Review 4 R10: Owner and Admin turn a service’s client agreement off and on; staff only read it', async () => {
+    const cat = await mkCategory();
+    const s = await mkService(cat.id);
+    // Off by default: clients sign the agreements that apply.
+    expect(s.agreementOff).toBe(false);
+    const off = exact(
+      CatalogService,
+      await call('patch', `/services/${s.id}`, people.ownerA, {
+        version: s.version,
+        agreementOff: true,
+      }),
+    );
+    expect(off.agreementOff).toBe(true);
+    expect(
+      exact(CatalogService, await call('get', `/services/${s.id}`, people.staffA)).agreementOff,
+    ).toBe(true);
+    expect(
+      await asOwner(ids.firmA, (tx) =>
+        tx.service.findUniqueOrThrow({ where: { id: s.id }, select: { agreementOff: true } }),
+      ),
+    ).toEqual({ agreementOff: true });
+    // Staff may not change it (403); nothing changes.
+    expectError(
+      await call('patch', `/services/${s.id}`, people.staffA, {
+        version: off.version,
+        agreementOff: false,
+      }),
+      403,
+      'FORBIDDEN',
+    );
+    const on = exact(
+      CatalogService,
+      await call('patch', `/services/${s.id}`, people.adminA, {
+        version: off.version,
+        agreementOff: false,
+      }),
+    );
+    expect(on.agreementOff).toBe(false);
+    // Each change is audited with its old and new value.
+    const audit = await asOwner(ids.firmA, (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: s.id, action: 'catalog.service.updated' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    );
+    expect(audit).toHaveLength(2);
+    expect(audit[0]?.metadata).toMatchObject({
+      fields: ['agreementOff'],
+      from: { agreementOff: false },
+      to: { agreementOff: true },
+    });
+    expect(audit[1]?.metadata).toMatchObject({
+      fields: ['agreementOff'],
+      from: { agreementOff: true },
+      to: { agreementOff: false },
+    });
+    // A new service can start with it off; a copy keeps it.
+    const created = await mkService(cat.id, { agreementOff: true });
+    expect(created.agreementOff).toBe(true);
+    const copy = exact(
+      CatalogService,
+      await call('post', `/services/${created.id}/duplicate`, people.ownerA),
+      201,
+    );
+    expect(copy.agreementOff).toBe(true);
+    // Not a boolean: 400.
+    expectError(
+      await call('patch', `/services/${s.id}`, people.ownerA, {
+        version: on.version,
+        agreementOff: 'yes',
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
   it('lists with the Active and Inactive tabs, search, sort and pages', async () => {
     const cat = await mkCategory();
     const word = randomUUID().slice(0, 8);

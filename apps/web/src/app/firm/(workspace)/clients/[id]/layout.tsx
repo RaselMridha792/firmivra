@@ -128,7 +128,11 @@ export default function ClientLayout({ children }: { children: ReactNode }) {
                   </OriginLink>
                 )}
                 {client.archivedAt ? null : (
-                  <EditClient client={client} initiallyOpen={search.get('edit') === '1'} />
+                  <EditClient
+                    key={client.id}
+                    client={client}
+                    initiallyOpen={search.get('edit') === '1'}
+                  />
                 )}
                 <RequireRole roles={['OWNER', 'ADMIN']}>
                   <ArchiveAction client={client} />

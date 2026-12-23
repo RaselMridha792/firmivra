@@ -16,7 +16,7 @@ import {
   refuseFullNumbers,
   SavedIntakeStep,
   SaveIntakeStepRequest,
-  PortalSubmitIntakeRequest,
+  LinkSubmitIntakeRequest,
 } from './schemas.js';
 
 // A lead's secure intake link (Intake Forms Review Two, INTAKE-ACCESS-01; Leads R2 3). The firm
@@ -117,11 +117,15 @@ export function createIntakeLinkClient(request: ApiRequest, firmSlug: string) {
         method: 'PUT',
         body: parseInput(SaveIntakeStepRequest, body),
       }),
-    /** A lead's link always signs; a client's never does (`signInToSign`: sign in the portal). */
-    submit: async (body: PortalSubmitIntakeRequest): Promise<LinkIntake> =>
+    /**
+     * A lead's link signs, unless the block says `signatureRequired: false` (Appointments Review 4,
+     * R10: then `acceptLegal` instead, when the block's `legal` is set); a client's never does
+     * (`signInToSign`: sign in the portal).
+     */
+    submit: async (body: LinkSubmitIntakeRequest): Promise<LinkIntake> =>
       request(LinkIntake, `${base}/submit`, {
         method: 'POST',
-        body: parseInput(PortalSubmitIntakeRequest, body),
+        body: parseInput(LinkSubmitIntakeRequest, body),
       }),
     /** The firm's agreements for this form's service, with its Terms and Privacy to accept. */
     agreements: async (): Promise<IntakeAgreementBlock> =>

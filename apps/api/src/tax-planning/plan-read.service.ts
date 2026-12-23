@@ -165,6 +165,17 @@ export class TaxPlanReadService {
             },
             _max: { createdAt: true },
           });
+    // R12: a Needs Review plan's last status change, to tell the client's request from the rest.
+    const inReview = plans.filter((p) => p.status === 'READY_FOR_REVIEW').map((p) => p.id);
+    const lastMoves =
+      inReview.length === 0
+        ? []
+        : await tx.taxPlanEvent.findMany({
+            where: { businessId, planId: { in: inReview }, toStatus: { not: null } },
+            orderBy: [{ planId: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
+            distinct: ['planId'],
+            select: { planId: true, kind: true, toStatus: true },
+          });
     for (const plan of plans) {
       if (plan.status === 'CLOSED') continue;
       const finalizedVersion = newest(plan.id, 'FINALIZED')?.version ?? null;
@@ -177,6 +188,12 @@ export class TaxPlanReadService {
         approvedVersion: approvals.find((a) => a.planId === plan.id)?._max.version ?? null,
         signedOff: signOffs.some((s) => s.planId === plan.id && s.version === finalizedVersion),
         movedSinceSent: !!sent && !!moved && moved > sent.at,
+        clientRequested: lastMoves.some(
+          (m) =>
+            m.planId === plan.id &&
+            m.kind === 'CLIENT_REQUEST' &&
+            m.toStatus === 'READY_FOR_REVIEW',
+        ),
       });
       if (conflict) out.set(plan.id, conflict);
     }

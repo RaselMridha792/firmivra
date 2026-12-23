@@ -75,6 +75,23 @@ export const TEST_LEAD_SIGNING: IntakeSigner = {
     });
     return { name: sig.printedName, signedAt: sig.signedAt, ip: sig.ip, userAgent: sig.userAgent };
   },
+  /** Appointments Review 4 (R10): the firm's current Terms and Privacy, without R14's checks. */
+  async acceptLegal(tx, input) {
+    const latest = (kind: 'TERMS' | 'PRIVACY') =>
+      tx.firmLegalDocument.findFirst({
+        where: { businessId: input.businessId, kind },
+        orderBy: { version: 'desc' },
+      });
+    const docs = [await latest('TERMS'), await latest('PRIVACY')];
+    if (docs.some((d) => !d)) return;
+    await tx.intakeLegalAcceptance.createMany({
+      data: docs.map((d) => ({
+        businessId: input.businessId,
+        submissionId: input.submissionId,
+        legalDocumentId: d!.id,
+      })),
+    });
+  },
 };
 
 /** The firm's current firm-wide version: what a contract B signature names. */

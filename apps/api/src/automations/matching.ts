@@ -1,5 +1,6 @@
 import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 import type { TxClient } from '@firmivra/db';
+import type { AutomationCondition } from '@firmivra/types';
 import { liveClient } from '../tasks/task-common.js';
 import { AUDIT_EVENTS, clientTypes, loadAuditEvent, providerName } from './audit-events.js';
 import { CONFIRMABLE_EVENTS } from './catalog.js';
@@ -55,12 +56,52 @@ export interface Scope {
   calendar?: BusinessCalendar;
   /** Audit-backed scans may stop paging after a page of matching occurrences was handled. */
   stopAuditPageIfHandled?: (candidates: Candidate[]) => Promise<boolean>;
+  /** Positive provider conditions are pushed into the event query to keep scans selective. */
+  providerEventFilter?: ProviderEventFilter;
+  /** Stop after a fully handled provider-event page; the hard cap still bounds first scans. */
+  stopProviderPageIfHandled?: (candidates: Candidate[]) => Promise<boolean>;
+}
+
+export interface ProviderEventFilter {
+  connectionIds?: string[];
+  eventTypes?: string[];
 }
 
 const UNIT_MS = { MINUTE: 60_000, HOUR: 3_600_000, DAY: 86_400_000 } as const;
 const DAY = 86_400_000;
 const PAGE_SIZE = 500;
 const LIMIT = 2_000;
+const PROVIDER_EVENT_SCAN_CAP = 2_000;
+const PROVIDER_EVENT_PAGE_SIZE = 500;
+
+/** Push safe, positive equality conditions into the provider-event SQL query. */
+export function providerEventFilterOf(
+  conditions: readonly AutomationCondition[],
+  matchMode: 'ALL' | 'ANY',
+): ProviderEventFilter | undefined {
+  if (matchMode !== 'ALL') return undefined;
+  const connectionIds: string[] = [];
+  const eventTypes: string[] = [];
+  for (const condition of conditions) {
+    if (condition.operator !== 'IS' || typeof condition.value !== 'string') continue;
+    const target =
+      condition.field === 'integrationConnectionId'
+        ? connectionIds
+        : condition.field === 'providerEventType'
+          ? eventTypes
+          : null;
+    if (target && !target.includes(condition.value)) target.push(condition.value);
+  }
+  if (connectionIds.length === 0 && eventTypes.length === 0) return undefined;
+  // Under ALL, two different equality values for the same field can never match.
+  const impossible = (values: string[]) => values.length > 1;
+  return {
+    ...(connectionIds.length
+      ? { connectionIds: impossible(connectionIds) ? [] : connectionIds }
+      : {}),
+    ...(eventTypes.length ? { eventTypes: impossible(eventTypes) ? [] : eventTypes } : {}),
+  };
+}
 
 /** Has the timing's moment come for a record whose reference date is `at`? */
 export function timingHolds(
@@ -631,7 +672,6 @@ const LOADERS: Record<string, Loader> = {
       },
     }));
   },
-  // AU-F20: the firm's syncs with a provider that finished, one occurrence per sync run.
   'integration.sync_completed': (tx, s) => syncRuns(tx, s, ['SUCCEEDED', 'PARTIAL']),
   'integration.sync_failed': (tx, s) => syncRuns(tx, s, ['FAILED']),
   'integration.reauthorization_needed': (tx, s) => syncRuns(tx, s, ['FAILED'], REAUTHORIZE),
@@ -650,6 +690,104 @@ const LOADERS: Record<string, Loader> = {
     ]),
   ),
 };
+
+/**
+ * Bounded provider-event reader for future adapters. This event stays out of the live catalog and
+ * LOADERS until an inbound adapter records it; keeping this helper makes the SQL contract and cap
+ * testable without exposing an event that cannot currently occur.
+ */
+export async function loadProviderEventCandidates(tx: TxClient, s: Scope): Promise<Candidate[]> {
+  type ProviderEventRow = {
+    id: string;
+    connectionId: string;
+    eventType: string;
+    providerEventHash: string;
+    receivedAt: Date;
+    client: {
+      id: string;
+      displayName: string;
+      accountType: string;
+      status: string;
+      assignedUserId: string | null;
+      tags: { tagId: string }[];
+    };
+  };
+  const filter = s.providerEventFilter;
+  const where = {
+    businessId: s.businessId,
+    receivedAt: { gte: s.since, lte: s.now },
+    ...(s.recordId ? { clientId: s.recordId } : {}),
+    ...(filter?.connectionIds ? { connectionId: { in: filter.connectionIds } } : {}),
+    ...(filter?.eventTypes ? { eventType: { in: filter.eventTypes } } : {}),
+  };
+  const select = {
+    id: true,
+    connectionId: true,
+    eventType: true,
+    providerEventHash: true,
+    receivedAt: true,
+    client: {
+      select: {
+        id: true,
+        displayName: true,
+        accountType: true,
+        status: true,
+        assignedUserId: true,
+        tags: { select: { tagId: true } },
+      },
+    },
+  } as const;
+  const candidates = (rows: ProviderEventRow[]): Candidate[] =>
+    rows.map((r) => ({
+      recordKind: 'client',
+      recordId: r.client.id,
+      clientId: r.client.id,
+      label: r.client.displayName,
+      at: r.receivedAt,
+      changedAt: r.receivedAt,
+      occurrence: r.providerEventHash,
+      fields: {
+        clientType: r.client.accountType,
+        status: r.client.status,
+        tags: r.client.tags.map((t) => t.tagId),
+        assignedUserId: r.client.assignedUserId,
+        integrationConnectionId: r.connectionId,
+        providerEventType: r.eventType,
+      },
+    }));
+
+  let remaining = Math.min(
+    Math.max(0, s.limit ?? PROVIDER_EVENT_SCAN_CAP),
+    PROVIDER_EVENT_SCAN_CAP,
+  );
+  let cursor: { receivedAt: Date; id: string } | undefined;
+  const selected: ProviderEventRow[] = [];
+  while (remaining > 0) {
+    const take = Math.min(PROVIDER_EVENT_PAGE_SIZE, remaining);
+    const page = await tx.automationIntegrationEvent.findMany({
+      where: cursor
+        ? {
+            ...where,
+            OR: [
+              { receivedAt: { lt: cursor.receivedAt } },
+              { receivedAt: cursor.receivedAt, id: { lt: cursor.id } },
+            ],
+          }
+        : where,
+      select,
+      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+      take,
+    });
+    selected.push(...page);
+    if (s.stopProviderPageIfHandled && (await s.stopProviderPageIfHandled(candidates(page)))) break;
+    if (page.length < take) break;
+    const last = page.at(-1);
+    if (!last) break;
+    cursor = { receivedAt: last.receivedAt, id: last.id };
+    remaining -= page.length;
+  }
+  return candidates(selected.reverse());
+}
 
 /**
  * The occurrences members confirmed for a confirmable event. Each row is one occurrence, keyed as

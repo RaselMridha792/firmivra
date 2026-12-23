@@ -482,6 +482,17 @@ export const ClientProfileWarning = z.object({
 });
 export type ClientProfileWarning = z.infer<typeof ClientProfileWarning>;
 
+const ClientCustomFieldValue = z.union([
+  z.string().max(2000),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+]);
+const ClientCustomFields = z.record(
+  z.string().regex(/^[a-z][a-zA-Z0-9_]{0,39}$/),
+  ClientCustomFieldValue,
+);
+
 /** The profile as the firm sees it. */
 export const ClientProfile = z.object({
   firstName: z.string().nullable(),
@@ -507,6 +518,8 @@ export const ClientProfile = z.object({
    */
   einStatus: EinStatus.nullable(),
   address: Address,
+  /** Firm-defined scalar fields; the firm controls which keys are accepted. */
+  customFields: ClientCustomFields.default({}),
   preferredContactMethod: ContactMethod.nullable(),
   referralSource: z.string().nullable(),
   additionalInfo: z.string().nullable(),
@@ -628,13 +641,19 @@ const ProfileFields = z.strictObject({
     .nullable()
     .optional(),
 });
+const ProfileUpdateFields = ProfileFields.extend({
+  customFields: ClientCustomFields.refine(
+    (fields) => Object.keys(fields).length > 0,
+    'Add at least one custom field',
+  ).optional(),
+});
 
 /**
  * PUT /business/clients/{id}/profile (firm). Send only the fields to change; `null` or `''`
  * clears one. `ssn`, `ein` (9 digits, dashes allowed) and `dateOfBirth` are stored encrypted and
  * come back only as ssnLast4, einLast4 and dateOfBirth.
  */
-export const UpdateClientProfileRequest = ProfileFields.refine(
+export const UpdateClientProfileRequest = ProfileUpdateFields.refine(
   (body) => Object.values(body).some((v) => v !== undefined),
   'Change at least one field',
 ).refine(einWithStatus, EIN_STATUS_ISSUE);
