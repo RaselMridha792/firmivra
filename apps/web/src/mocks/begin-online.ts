@@ -7,6 +7,7 @@ import {
   type BeginDraft,
   type BeginOnlineClient,
   beginOnlinePrefill,
+  BeginSubmitRequest,
   ConfirmUploadRequest,
   CreateIntakeUploadRequest,
   EmailResumeLinkRequest,
@@ -23,13 +24,13 @@ import {
   StartBeginDraftRequest,
   StartShareDraftRequest,
   IntakeShareToken,
-  SubmitIntakeRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { publicAgreementsMock } from './agreements';
 import {
   answersOrFail,
   checkFixture,
+  checkMockLegal,
   checkMockSignature,
   createMockSlotUploads,
   fileView,
@@ -77,6 +78,10 @@ import { mockBusiness } from './me';
  *     the form's contact fields with `beginOnlinePrefill`, as the API does.
  *   - A save (or a submit's answers) with a new SSN or EIN ending in 0503 (MOCK_KEY_DOWN_LAST4
  *     in ./intake) answers 503 ENCRYPTION_UNAVAILABLE and saves nothing.
+ *   - Appointments Review 4 (R10): starting with an email that contains "agreementoff" (e.g.
+ *     `agreementoff@lvp.test`) makes the draft's service one whose agreement is off: its block
+ *     says `signatureRequired: false`, and its submit takes no signature, only `acceptLegal`
+ *     (missing 400 VALIDATION_FAILED, other versions 409 TERMS_OUTDATED).
  *   - Submit needs `signature` (400 VALIDATION_FAILED without it) and checks the whole form: 400
  *     VALIDATION_FAILED names the first problem. Then the signature is checked against the
  *     form's block as the API does (`checkMockSignature` in ./intake): an agreement left out or
@@ -135,6 +140,13 @@ export interface MockBeginDraft {
   updatedAt: string;
   submitted: boolean;
 }
+
+/**
+ * Appointments Review 4 (R10): a draft started with "agreementoff" in its email is for a service
+ * whose client agreement staff turned off: its block says `signatureRequired: false` and its submit
+ * is sent unsigned, with the Terms and Privacy acceptance on its own.
+ */
+const agreementOff = (d: MockBeginDraft) => d.contact.email.toLowerCase().includes('agreementoff');
 
 /** The visitor's own activity renews a draft: 30 days from now, never past 90 days from start. */
 const renew = (d: MockBeginDraft) => {
@@ -339,8 +351,10 @@ export function createBeginOnlineMock(
       await mockDelay();
       const key = parseInput(IntakeFormKey, form);
       firm();
-      mine(key);
-      return publicAgreementsMock(firmSlug).block({ form: key });
+      const d = mine(key);
+      const block = await publicAgreementsMock(firmSlug).block({ form: key });
+      // Appointments Review 4 (R10): nothing to sign for a service whose agreement is off.
+      return agreementOff(d) ? { ...block, signatureRequired: false } : block;
     },
     shareForm: async (token) => {
       await mockDelay();
@@ -465,9 +479,14 @@ export function createBeginOnlineMock(
     submit: async (form, body) => {
       await mockDelay();
       const key = parseInput(IntakeFormKey, form);
-      const { answers, signature } = parseInput(SubmitIntakeRequest, body);
+      const { answers, signature, acceptLegal } = parseInput(BeginSubmitRequest, body);
       firm();
       const d = mine(key);
+      // As the API: unsigned only for a service whose agreement is off (Appointments Review 4,
+      // R10), refused before anything is saved otherwise.
+      if (!signature && !agreementOff(d)) {
+        throw fail(400, 'VALIDATION_FAILED', 'signature: Sign the agreement to submit this form.');
+      }
       const definition = mockForm(key);
       if (answers) saveStep(d, definition.steps.at(-1)!.key, answers);
       const kept = keptFiles(definition, d.answers, d.files);
@@ -475,7 +494,9 @@ export function createBeginOnlineMock(
         mode: 'submit',
         uploads: slotCounts(kept),
       });
-      checkMockSignature(mockSubmitBlock(firmSlug, key, 'begin', clean), signature, 'begin');
+      const block = mockSubmitBlock(firmSlug, key, 'begin', clean);
+      if (signature) checkMockSignature(block, signature, 'begin');
+      else checkMockLegal(block, acceptLegal, 'acceptLegal');
       // As the API, in one transaction: the files of hidden slots are deleted and the answers of
       // hidden fields dropped, then the lead leaves DRAFT.
       d.files = kept;

@@ -157,6 +157,12 @@ export const CatalogService = CatalogServiceRow.extend({
   billingFrequency: BillingFrequency.nullable(),
   taxable: z.boolean(),
   requireClientApproval: z.boolean(),
+  /**
+   * Appointments Review 4 (R10): the service's client agreement is turned off, so its intakes
+   * submit without signing (portal, secure link and Begin Online), even with the firm's Require
+   * Signature on. false: clients sign the agreements that apply (Settings > Legal).
+   */
+  agreementOff: z.boolean(),
   included: z.array(z.string()),
   notIncluded: z.array(z.string()),
   lineItems: z.array(ServiceLineItem),
@@ -212,6 +218,8 @@ const serviceFields = {
   billingFrequency: BillingFrequency.nullable().optional(),
   taxable: z.boolean().optional(),
   requireClientApproval: z.boolean().optional(),
+  /** Appointments Review 4 (R10): see CatalogService.agreementOff. Left out on create: false. */
+  agreementOff: z.boolean().optional(),
   fullDescription: clearable(text(1000, 'many')),
   included: z.array(text(200)).max(30).optional(),
   notIncluded: z.array(text(200)).max(30).optional(),

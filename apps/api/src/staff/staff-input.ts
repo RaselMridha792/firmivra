@@ -9,6 +9,7 @@ import {
   ApplyStaffSecurityDefaultsRequest,
   SaveStaffSecurityDefaultsRequest,
   SaveStaffWorkScheduleRequest,
+  SendStaffInvitationRequest,
   SetStaffNoteRequest,
   SetStaffOverridesRequest,
   SetStaffPermissionsRequest,
@@ -58,6 +59,8 @@ export const LockStaffBody = clean(LockStaffRequest);
 export const StaffActionBody = clean(StaffSecurityActionRequest);
 export const SetStaffNoteBody = clean(SetStaffNoteRequest);
 export const StaffCompensationBody = clean(StaffCompensationInput);
+/** Review 3, R01: Send Invitation with the confirmed recipient. */
+export const SendStaffInvitationBody = clean(SendStaffInvitationRequest);
 export const SaveStaffDraftBody = clean(SaveStaffDraftRequest);
 export const SetStaffPermissionsBody = clean(SetStaffPermissionsRequest);
 export const SetStaffOverridesBody = clean(SetStaffOverridesRequest);

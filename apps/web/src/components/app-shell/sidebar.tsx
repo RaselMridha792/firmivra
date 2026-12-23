@@ -152,12 +152,15 @@ export function Sidebar({
           aria-expanded={!slim}
           aria-controls="main-menu"
           data-testid="sidebar-toggle"
-          className="absolute -right-3 top-24 z-10 flex size-6 items-center justify-center rounded-full border border-divider bg-surface text-heading shadow-sm hover:bg-canvas"
+          // Clients Review 3 R25: higher up, beside the logo; larger and in the action colour so
+          // it stands out on the menu and the page alike; a clear focus ring. The submenu
+          // chevrons are unchanged.
+          className="absolute -right-4 top-16 z-10 flex size-8 items-center justify-center rounded-full border-2 border-surface bg-action text-on-action shadow-md hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
         >
           {slim ? (
-            <ChevronsRight aria-hidden className="size-4" />
+            <ChevronsRight aria-hidden className="size-5" />
           ) : (
-            <ChevronsLeft aria-hidden className="size-4" />
+            <ChevronsLeft aria-hidden className="size-5" />
           )}
         </button>
       ) : null}

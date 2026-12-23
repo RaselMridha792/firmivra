@@ -338,6 +338,28 @@ describe('View Items keeps done items under their status (Client Portal Review 3
     expect(matchesFilter(items[0]!, 'canceled', TODAY)).toBe(true);
   });
 
+  it('a sent packet the firm cancelled shows under Canceled or expired, opening its page', () => {
+    const cancelled = {
+      ...sources,
+      packets: [
+        {
+          id: id(10),
+          reference: 'DR-0031',
+          title: 'Fake prior-year documents',
+          status: 'CANCELLED',
+          view: 'CANCELLED',
+        } as MyRequestPacketRow,
+      ],
+    };
+    const items = resolvedItems(cancelled).filter((i) => i.key === `packet:${id(10)}`);
+    expect(items.map((i) => [i.resolved, i.href, i.action])).toEqual([
+      ['canceled', `/test-firm-b/requests/${id(10)}`, 'View'],
+    ]);
+    expect(matchesFilter(items[0]!, 'canceled', TODAY)).toBe(true);
+    // Never on Home's Needs Your Attention.
+    expect(attentionItems(cancelled, TODAY).some((i) => i.key === `packet:${id(10)}`)).toBe(false);
+  });
+
   it('filters by action status: All, Needs action, or one status', () => {
     const all = [...attentionItems(sources, TODAY), ...resolvedItems(sources)];
     const count = (f: Parameters<typeof matchesFilter>[1]) =>

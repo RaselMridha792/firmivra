@@ -1,4 +1,5 @@
 import { FIRM_ROLE_LABELS, type MembershipRole, type StaffListItem } from '@firmivra/types';
+import { invitationLabel } from './send-invitation';
 import { useFirmTimeZone } from '../[id]/_components/firm-time';
 
 /** The design's role chips: one tint per role (Administrator amber, Staff blue, Manager purple). */
@@ -36,12 +37,25 @@ export function RoleChip({ role }: { role: MembershipRole }) {
   );
 }
 
-export function StatusChip({ status }: { status: StaffListItem['status'] }) {
-  const look = STATUS_CHIPS[status];
+/**
+ * Staff Review 3, R01: someone not yet joined reads "Invitation not sent" (grey, nothing went
+ * out) or "Invitation sent" (amber), never one "Invited" for both.
+ */
+export function StatusChip({
+  status,
+  invite,
+}: {
+  status: StaffListItem['status'];
+  invite?: StaffListItem['invite'];
+}) {
+  const notSent = status === 'INVITED' && !invite?.sentAt;
+  const look = notSent
+    ? { ...STATUS_CHIPS.INVITED, chip: 'bg-disabled text-text', dot: 'bg-muted' }
+    : STATUS_CHIPS[status];
   return (
     <span data-testid="staff-status" className={`${chip} gap-2 ${look.chip}`}>
       <span aria-hidden className={`size-2.5 rounded-full ${look.dot}`} />
-      {look.label}
+      {invitationLabel({ status, invite }, look.label)}
     </span>
   );
 }
@@ -60,7 +74,8 @@ export function LastLogin({ member, now }: { member: StaffListItem; now: number 
   const timeZone = useFirmTimeZone();
   if (member.status === 'INVITED') {
     const invite = member.invite;
-    if (invite && Date.parse(invite.expiresAt) < now)
+    // R01: a link nobody was emailed has not expired for anyone; it was never sent.
+    if (invite?.sentAt && Date.parse(invite.expiresAt) < now)
       return <span className="whitespace-nowrap text-danger">Invite expired</span>;
     return (
       <span className="whitespace-nowrap">

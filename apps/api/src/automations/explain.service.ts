@@ -7,6 +7,7 @@ import { AutomationsReadService } from './automations-read.service.js';
 import { eventOf } from './catalog.js';
 import { appliesTo, conditionHolds, defOf, matches, triggerSummary, viewOf } from './logic.js';
 import { loadCandidates } from './matching.js';
+import { businessCalendarLookbackStart } from './business-days.js';
 
 /** A record id (a tag, a person, an appointment type) as a condition value. */
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -36,6 +37,16 @@ export class AutomationExplainService {
       const view = v ? viewOf(v) : null;
       const trigger = view ? triggerSummary(view.trigger) : 'No trigger chosen yet';
       const since = v?.createdAt ?? null;
+      const now = new Date();
+      const calendar =
+        view?.trigger.offsetUnit === 'BUSINESS_DAY'
+          ? await this.read.businessCalendar(
+              tx,
+              businessId,
+              ctx.timezone,
+              businessCalendarLookbackStart(now, ctx.timezone),
+            )
+          : undefined;
       const when = (d: Date) =>
         new Intl.DateTimeFormat('en-US', {
           timeZone: ctx.timezone,
@@ -162,10 +173,11 @@ export class AutomationExplainService {
           },
           {
             businessId,
-            now: new Date(),
+            now,
             today: ctx.today,
             timezone: ctx.timezone,
             since: v.createdAt,
+            ...(calendar ? { calendar } : {}),
             ...(q.recordId
               ? { recordId: q.recordId }
               : clientEvent && q.clientId

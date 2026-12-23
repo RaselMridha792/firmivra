@@ -10,7 +10,7 @@ import { errorCode } from '../../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
 import { ButtonLink } from '../../../_components/button-link';
-import { FirmContactLinks } from '../../../_components/firm-contact';
+import { FirmContactLinks, PlatformContactLinks } from '../../../_components/firm-contact';
 import { type Benefit, SignUpFrame, StepHeading } from '../../../sign-up/_components/sign-up-frame';
 
 const BENEFITS: Benefit[] = [
@@ -190,7 +190,22 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
       <div className="rounded-card border border-border bg-surface p-4">
         <p className="mb-2 font-semibold text-heading">Questions? Contact {business.name}</p>
         <FirmContactLinks />
+        <PlatformSupport />
       </div>
+    </>
+  );
+}
+
+/**
+ * Prelaunch-N1: Firmivra's own support contact under the firm's, on the published and the
+ * unavailable package page alike. The phone and email come from the API; a Super Admin edits
+ * them in System Settings > General.
+ */
+function PlatformSupport() {
+  return (
+    <>
+      <p className="mt-4 mb-2 font-semibold text-heading">Firmivra support</p>
+      <PlatformContactLinks />
     </>
   );
 }
@@ -225,6 +240,7 @@ function Refused({ pkg, failed }: { pkg: PublicPackage | undefined; failed: bool
       <div className="rounded-card border border-border bg-surface p-4">
         <p className="mb-2 font-semibold text-heading">Contact {business.name}</p>
         <FirmContactLinks />
+        <PlatformSupport />
       </div>
       <ButtonLink variant="outline" href={`/${business.slug}`}>
         Return to Homepage

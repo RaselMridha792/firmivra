@@ -37,6 +37,7 @@ import { useDeferredValue, useEffect, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useFirmZone, zonedTime } from '../../../../../lib/firm-zone';
 import { errorMessage } from '../../../../../lib/errors';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { SettingsDialog } from './automation-dialogs';
 import {
@@ -108,6 +109,8 @@ export function LogsScreen({
   runId?: string | undefined;
   filters?: LogFilters;
 }) {
+  const can = useMyGrants();
+  const canExport = can('AUTOMATIONS', 'EXPORT');
   const zone = useFirmZone();
   // Automations Review 3 R30: the filters and page start from the URL and are kept there, so Back
   // from a run's record returns to the same list.
@@ -275,24 +278,28 @@ export function LogsScreen({
           <button type="button" className={outlined} onClick={() => setDialog('settings')}>
             <Gear aria-hidden weight="fill" className="size-4" /> View Automation Settings
           </button>
-          <button
-            type="button"
-            className="inline-flex min-h-11 items-center gap-2 rounded-control bg-action px-5 text-sm font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
-            disabled={exportLogs.isPending}
-            data-testid="export-logs"
-            onClick={() => startExport('CSV')}
-          >
-            <DownloadSimple aria-hidden weight="bold" className="size-4" /> Export CSV
-          </button>
-          <button
-            type="button"
-            className={outlined}
-            disabled={exportLogs.isPending}
-            data-testid="export-logs-pdf"
-            onClick={() => startExport('PDF')}
-          >
-            <FilePdf aria-hidden weight="bold" className="size-4" /> Export PDF
-          </button>
+          {canExport ? (
+            <>
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center gap-2 rounded-control bg-action px-5 text-sm font-medium text-on-action hover:bg-action-hover disabled:opacity-50"
+                disabled={exportLogs.isPending}
+                data-testid="export-logs"
+                onClick={() => startExport('CSV')}
+              >
+                <DownloadSimple aria-hidden weight="bold" className="size-4" /> Export CSV
+              </button>
+              <button
+                type="button"
+                className={outlined}
+                disabled={exportLogs.isPending}
+                data-testid="export-logs-pdf"
+                onClick={() => startExport('PDF')}
+              >
+                <FilePdf aria-hidden weight="bold" className="size-4" /> Export PDF
+              </button>
+            </>
+          ) : null}
         </div>
       </header>
       {message ? (

@@ -29,6 +29,11 @@ import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { NOT_LOADED } from '../../_components/quiet-card';
 import { RowMenu } from '../../_components/row-menu';
+import {
+  invitationLabel,
+  inviteActionLabel,
+  SendInvitationModal,
+} from '../../_components/send-invitation';
 import { CAPABILITY_ORDER } from '../../roles/_components/role-parts';
 import { mayDo, type StaffAction } from './staff-actions';
 import { MEMBER_ERRORS, STATUS_LOOKS, longDate } from './staff-parts';
@@ -118,7 +123,7 @@ export function ProfileCard({
           <p className="text-lg font-bold break-words text-heading">{member.name}</p>
           <span className="flex w-fit flex-wrap gap-1.5">
             <Badge tone={status.tone} dot>
-              {status.label}
+              {invitationLabel(member, status.label)}
             </Badge>
             {/* SM14: the firm's Original Owner, apart from delegated Owners. */}
             {member.authority.originalOwner ? (
@@ -186,9 +191,8 @@ export function QuickActions({
   onAction: (action: StaffAction) => void;
   message: { text: string; error?: boolean } | null;
 }) {
-  const resend = useApiMutation((id: string) => api.staff.resendInvite(id), {
-    invalidate: ['staff'],
-  });
+  // R01: Send Invitation asks who it goes to before anything is emailed.
+  const [inviting, setInviting] = useState(false);
   const [sent, setSent] = useState('');
   return (
     <SideCard title="Quick Actions" icon={Lightning} testId="quick-actions">
@@ -203,14 +207,12 @@ export function QuickActions({
             <button
               key={tile.action}
               type="button"
-              disabled={!on || resend.isPending}
+              disabled={!on}
               onClick={() => {
                 if (!member) return;
                 if (tile.action === 'resend') {
                   setSent('');
-                  resend.mutate(member.id, {
-                    onSuccess: () => setSent(`A fresh invitation was emailed to ${member.name}.`),
-                  });
+                  setInviting(true);
                 } else onAction(tile.action);
               }}
               className="flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-lg border border-divider bg-surface p-2 text-center text-xs font-medium text-text hover:bg-canvas disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-surface"
@@ -220,16 +222,24 @@ export function QuickActions({
                 weight: 'fill',
                 className: `size-6 ${tile.danger ? 'text-danger' : 'text-heading'}`,
               })}
-              {tile.label}
+              {tile.action === 'resend' && member
+                ? inviteActionLabel(member, tile.label)
+                : tile.label}
             </button>
           );
         })}
       </div>
-      {resend.error ? (
-        <p role="alert" className="text-sm text-danger">
-          {errorMessage(resend.error, MEMBER_ERRORS)}
-        </p>
-      ) : sent || message ? (
+      {inviting && member ? (
+        <SendInvitationModal
+          member={member}
+          onClose={() => setInviting(false)}
+          onDone={(text) => {
+            setInviting(false);
+            setSent(text);
+          }}
+        />
+      ) : null}
+      {sent || message ? (
         <p
           role={message?.error ? 'alert' : 'status'}
           data-testid="action-result"

@@ -87,6 +87,7 @@ import {
   createSupportMessagesClient,
   createFirmivraRequestsClient,
   createPublicAgreementsClient,
+  createBinaryDownload,
   createDownload,
   createRequest,
   createRolesClient,
@@ -253,6 +254,8 @@ const options = { baseUrl: '/api/v1', fetch: announcingFetch(sessionFetch) };
 const request = createRequest(options);
 /** Exports (CSV) through the same session refresh, so an expired access cookie never shows raw JSON. */
 const download = createDownload(options);
+/** Files read as bytes (a plan's PDF), through the same session refresh. */
+const binary = createBinaryDownload(options);
 /** False in production builds, where the compiler then drops every mock from the bundle. */
 const dev = process.env.NODE_ENV !== 'production';
 
@@ -616,7 +619,12 @@ export const api = {
    */
   taskWork:
     dev && mocked('taskWork')
-      ? announcingTasksMock(createTaskWorkMock({ role: MOCK_ROLE, empty: mockedEmpty('taskWork') }))
+      ? failable(
+          'taskWork',
+          announcingTasksMock(
+            createTaskWorkMock({ role: MOCK_ROLE, empty: mockedEmpty('taskWork') }),
+          ),
+        )
       : createTaskWorkClient(request),
   /**
    * Templates (R55): the library, categories, merge fields, branding, import and the starter
@@ -677,7 +685,7 @@ export const api = {
   taxPlanning:
     dev && mocked('taxPlanning')
       ? createTaxPlanningMock({ role: MOCK_ROLE, empty: mockedEmpty('taxPlanning') })
-      : createTaxPlanningClient(request),
+      : createTaxPlanningClient(request, binary),
   /** Tax Planning Review 2: the member's own Project Deadlines and the ones shared with them. */
   projectDeadlines:
     dev && mocked('projectDeadlines')
@@ -703,7 +711,7 @@ export const api = {
   /** Intake agreements (R14): the firm's versioned agreements and their PDF originals. */
   agreements:
     dev && mocked('agreements')
-      ? createAgreementsMock({ role: MOCK_ROLE })
+      ? createAgreementsMock({ role: MOCK_ROLE, empty: mockedEmpty('agreements') })
       : createAgreementsClient(request),
   /** Intake agreements (R14): what a Begin Online visitor signs before the form submits (public). */
   publicAgreements: (firmSlug: string) =>

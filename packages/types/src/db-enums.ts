@@ -276,7 +276,7 @@ export type AutomationStatus = z.infer<typeof AutomationStatus>;
 export const AutomationTiming = z.enum(['IMMEDIATE', 'BEFORE', 'AFTER', 'SCHEDULED']);
 export type AutomationTiming = z.infer<typeof AutomationTiming>;
 
-export const OffsetUnit = z.enum(['MINUTE', 'HOUR', 'DAY']);
+export const OffsetUnit = z.enum(['MINUTE', 'HOUR', 'DAY', 'BUSINESS_DAY']);
 export type OffsetUnit = z.infer<typeof OffsetUnit>;
 
 export const MatchMode = z.enum(['ALL', 'ANY']);
@@ -1744,6 +1744,9 @@ export const PermissionCapability = z.enum([
   'EXPORT',
 ]);
 export type PermissionCapability = z.infer<typeof PermissionCapability>;
+
+export const AutomationCustomFieldType = z.enum(['TEXT', 'NUMBER', 'DATE', 'BOOLEAN']);
+export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType>;
 
 /** R1 (Nov 14, Tax Planning Review 2 approved workflow): how the client's approval came. PORTAL is kept for the portal's own approval (not built yet); MANUAL is documented by staff. */
 export const TaxPlanApprovalMethod = z.enum(['PORTAL', 'MANUAL']);

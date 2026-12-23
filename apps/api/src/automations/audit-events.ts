@@ -517,6 +517,14 @@ export const AUDIT_EVENTS: Record<string, AuditEvent> = {
       Array.isArray(meta['fields']) &&
       (meta['fields'] as unknown[]).some((f) => f !== 'assignedUserId' && f !== 'status'),
   },
+  'client.custom_field_changed': {
+    actions: ['client.custom_field_changed'],
+    entity: 'client',
+    when: (meta) => typeof meta['fieldKey'] === 'string',
+    fieldsOf: (meta) => ({
+      customFieldKey: typeof meta['fieldKey'] === 'string' ? meta['fieldKey'] : null,
+    }),
+  },
   'client.archived': { actions: ['client.archived'], entity: 'client' },
   'client.reactivated': { actions: ['client.restored'], entity: 'client' },
   // Automations Review 3 R16 (onboarding): a portal sign-up approved, by the firm or by its

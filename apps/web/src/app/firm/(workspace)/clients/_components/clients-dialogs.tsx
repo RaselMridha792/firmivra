@@ -3,6 +3,7 @@
 import {
   type BulkClientsRequest,
   type ClientAccountType,
+  type ClientExportLink,
   type ClientStatus,
   type CreateClientRequest,
   type ExportClientsRequest,
@@ -406,6 +407,46 @@ const TITLES: Record<BulkKind, { title: string; button: string; verb: string }> 
 /** The value of the "nobody" choice, which sends `assignedUserId: null`. */
 const NOBODY = 'none';
 
+/** A chosen client, with what the preview needs (Clients Review 3 R18). */
+export interface BulkClient {
+  id: string;
+  displayName: string;
+  assignedUserId?: string | null;
+  archived?: boolean;
+  status?: ClientStatus;
+}
+type Outcome = 'change' | 'same' | 'skip' | 'unknown';
+const OUTCOME_NOTE: Record<Outcome, string> = {
+  change: '',
+  same: 'already so',
+  skip: 'archived, skipped',
+  unknown: '',
+};
+
+/**
+ * R18: what the request will do to each client, as the API decides it: an archived client is
+ * skipped by Assign, Add Tag and Change Status; one already so is left unchanged. Add Tag can't
+ * tell from the list who has the tag, so the result counts those.
+ */
+export function bulkOutcome(
+  kind: BulkKind,
+  c: BulkClient,
+  choice: { assignee: string | null | undefined; status: ClientStatus | '' },
+): Outcome {
+  if (kind === 'ARCHIVE') return c.archived ? 'same' : 'change';
+  if (kind === 'RESTORE') return c.archived === false ? 'same' : 'change';
+  if (c.archived) return 'skip';
+  if (kind === 'ASSIGN') {
+    if (choice.assignee === undefined) return 'unknown';
+    return (c.assignedUserId ?? null) === choice.assignee ? 'same' : 'change';
+  }
+  if (kind === 'STAGE') {
+    if (!choice.status || !c.status) return 'unknown';
+    return c.status === choice.status ? 'same' : 'change';
+  }
+  return 'unknown';
+}
+
 /**
  * Bulk Actions and the row menu (Owner and Admin): assign, archive or restore the chosen clients,
  * and (Octavia's E2 additions) add a tag or change their status, Inactive included
@@ -422,7 +463,7 @@ export function BulkDialog({
   onDone,
 }: {
   kind: BulkKind;
-  clients: { id: string; displayName: string; assignedUserId?: string | null }[];
+  clients: BulkClient[];
   members: Assignee[];
   /** Mark Inactive: Change Status with Inactive chosen. */
   initialStatus?: ClientStatus | '';
@@ -441,6 +482,20 @@ export function BulkDialog({
   const clientIds = clients.map((c) => c.id);
   const names = new Map(clients.map((c) => [c.id, c.displayName]));
   const count = `${clients.length} selected ${clients.length === 1 ? 'client' : 'clients'}`;
+  const outcomes = clients.map((c) =>
+    bulkOutcome(kind, c, {
+      assignee: assignee === NOBODY ? null : assignee || undefined,
+      status,
+    }),
+  );
+  const tally = (o: Outcome) => outcomes.filter((x) => x === o).length;
+  const preview = [
+    tally('change') ? `${tally('change')} will change` : '',
+    tally('same') ? `${tally('same')} already so` : '',
+    tally('skip') ? `${tally('skip')} archived, skipped` : '',
+  ].filter(Boolean);
+  // Nothing to send when every client is already so or skipped.
+  const nothing = outcomes.every((o) => o === 'same' || o === 'skip');
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -528,12 +583,21 @@ export function BulkDialog({
               : 'Restored clients come back to the list as they were.'}
           </p>
         )}
+        {preview.length ? (
+          <p className="text-sm font-medium text-text" data-testid="bulk-preview">
+            {preview.join(' · ')}
+          </p>
+        ) : null}
         <ul className="max-h-40 overflow-y-auto text-sm text-muted">
-          {clients.map((c) => (
-            <li key={c.id} className="truncate">
-              {c.displayName}
-            </li>
-          ))}
+          {clients.map((c, i) => {
+            const note = OUTCOME_NOTE[outcomes[i] ?? 'unknown'];
+            return (
+              <li key={c.id} className="truncate">
+                {c.displayName}
+                {note ? <span className="text-xs"> ({note})</span> : null}
+              </li>
+            );
+          })}
         </ul>
         {bulk.error ? (
           <p role="alert" className="text-sm text-danger">
@@ -548,6 +612,7 @@ export function BulkDialog({
             type="submit"
             disabled={
               bulk.isPending ||
+              nothing ||
               (kind === 'ASSIGN' && !assignee) ||
               (kind === 'TAG' && !tagId) ||
               (kind === 'STAGE' && !status)
@@ -586,8 +651,14 @@ export function ExportDialog({
   onDone: (text: string) => void;
 }) {
   const exporting = useApiMutation((body: ExportClientsRequest) => api.clients.exportList(body));
+  // Clients Review 3 R15: a new tab opened after the wait is stopped by the popup blocker, and
+  // nothing said so. The file is offered here as a download link instead, and the list says
+  // "Exported" only once it is taken.
+  const [link, setLink] = useState<ClientExportLink | null>(null);
   const count = Math.min(total, 5000);
   const noun = count === 1 ? 'client' : 'clients';
+  const done = (l: ClientExportLink) =>
+    onDone(`Exported ${l.rowCount} ${l.rowCount === 1 ? 'client' : 'clients'}.`);
   return (
     <Modal
       open
@@ -599,21 +670,24 @@ export function ExportDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={count === 0 || exporting.isPending}
-            onClick={() =>
-              exporting.mutate(query, {
-                onSuccess: (link) => {
-                  window.open(link.url, '_blank', 'noopener');
-                  onDone(
-                    `Exported ${link.rowCount} ${link.rowCount === 1 ? 'client' : 'clients'}.`,
-                  );
-                },
-              })
-            }
-          >
-            {exporting.isPending ? 'Exporting…' : `Export ${count} ${noun}`}
-          </Button>
+          {link ? (
+            <a
+              href={link.url}
+              download={link.fileName}
+              onClick={() => done(link)}
+              // The kit's primary Button, as a link: the download starts from the click itself.
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-medium text-on-action transition-colors hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            >
+              Download CSV
+            </a>
+          ) : (
+            <Button
+              disabled={count === 0 || exporting.isPending}
+              onClick={() => exporting.mutate(query, { onSuccess: setLink })}
+            >
+              {exporting.isPending ? 'Exporting…' : `Export ${count} ${noun}`}
+            </Button>
+          )}
         </div>
       }
     >
@@ -632,6 +706,12 @@ export function ExportDialog({
         {exporting.error ? (
           <p role="alert" className="text-danger">
             {errorMessage(exporting.error, CLIENT_ERRORS)}
+          </p>
+        ) : null}
+        {link ? (
+          <p role="status" className="font-medium text-heading" data-testid="export-ready">
+            {link.rowCount} {link.rowCount === 1 ? 'client' : 'clients'} in {link.fileName}.
+            Download it within five minutes.
           </p>
         ) : null}
       </div>

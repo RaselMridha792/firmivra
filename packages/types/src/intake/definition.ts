@@ -47,8 +47,11 @@ export const INTAKE_LIMITS = {
   maxCents: 99_999_999_999,
   /** The most answers in one form. */
   maxAnswers: 500,
-  /** The most rows a group (dependents, assets...) can hold. */
-  maxRows: 50,
+  /**
+   * The most rows a group (dependents, assets...) can hold: 51, so a state group has one row for
+   * every US_STATES code (the 50 states and DC; #74 review, Dec 17).
+   */
+  maxRows: 51,
   /** The most keys in one group row: its `id` and up to 30 fields. */
   maxRowKeys: 31,
   /** The most rows and columns a grid can have. */

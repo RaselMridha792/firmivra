@@ -377,6 +377,9 @@ function TYPES() {
     ['Client Workshop', 120, '#7c3aed'],
     // Advisory A-04/A-10: the firm's advisory meeting type, on its Business Advisory service.
     ['Business Advisory Meeting', 60, '#0d9488', uuid('0e20', 6)],
+    // Tax Planning Review 3 R07 (C02, C12): the planning type exists but, as on dev, is not
+    // linked to the Tax Planning service; Schedule a Planning Consultation must still pick it.
+    ['Tax Planning Consultation', 60, '#0ea5e9'],
   ].map(([name, durationMinutes, color, serviceId], i) => ({
     id: uuid('0e10', i + 1),
     name: String(name),
@@ -406,16 +409,25 @@ function INTAKE_FORMS() {
 }
 
 function SERVICES() {
-  return (
-    [
-      ['Tax Preparation', 'ANNUAL_TAX'],
-      ['Bookkeeping', 'BOOKKEEPING'],
-      ['Payroll Setup', 'PAYROLL'],
-      ['Business Tax', 'ANNUAL_TAX'],
-      ['Business Formation', 'OTHER'],
-      ['Business Advisory', 'BUSINESS_DEVELOPMENT'],
-    ] as const
-  ).map(([name, kind], i) => ({ id: uuid('0e20', i + 1), name, kind }));
+  return [
+    ...(
+      [
+        ['Tax Preparation', 'ANNUAL_TAX'],
+        ['Bookkeeping', 'BOOKKEEPING'],
+        ['Payroll Setup', 'PAYROLL'],
+        ['Business Tax', 'ANNUAL_TAX'],
+        ['Business Formation', 'OTHER'],
+        ['Business Advisory', 'BUSINESS_DEVELOPMENT'],
+      ] as const
+    ).map(([name, kind], i) => ({ id: uuid('0e20', i + 1), name, kind })),
+    // Tax Planning Review 3 R07 (C02): the tax-planning mock's planningServiceId, so Schedule a
+    // Planning Consultation finds its Related Service here, as the API's options do.
+    {
+      id: '0199c0f0-d950-7000-8000-000000000001',
+      name: 'Tax Planning',
+      kind: 'TAX_PLANNING' as const,
+    },
+  ];
 }
 
 let stores: Map<string, Store> | undefined;

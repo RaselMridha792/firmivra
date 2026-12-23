@@ -1,4 +1,4 @@
-import { portalSignatureRequired } from '../intake/intake-agreement.js';
+import { portalSignatureRequired, serviceAgreementOff } from '../intake/intake-agreement.js';
 import {
   BadRequestException,
   ConflictException,
@@ -74,7 +74,7 @@ const agreementSelect = {
   sortOrder: true,
   createdAt: true,
   archivedAt: true,
-  service: { select: { id: true, name: true } },
+  service: { select: { id: true, name: true, agreementOff: true } },
   _count: { select: { versions: true } },
   versions: { orderBy: { version: 'desc' }, take: 1, select: versionSummarySelect },
 } as const;
@@ -99,7 +99,7 @@ type AgreementRow = {
   sortOrder: number;
   createdAt: Date;
   archivedAt: Date | null;
-  service: { id: string; name: string } | null;
+  service: { id: string; name: string; agreementOff: boolean } | null;
   _count: { versions: number };
   versions: VersionSummaryRow[];
 };
@@ -190,7 +190,8 @@ export class AgreementsService {
       const services = await tx.service.findMany({
         where: { archivedAt: null },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, name: true, kind: true },
+        // Appointments Review 4 (R10): whether each service's intakes are signed.
+        select: { id: true, name: true, kind: true, agreementOff: true },
       });
       return { items: rows.map((r) => agreementOf(r, names)), services };
     });
@@ -412,7 +413,7 @@ export class AgreementsService {
   ): Promise<IntakeAgreementBlock> {
     const firm = await this.portal.activeFirm(firmSlug);
     const [block, terms, privacy] = await Promise.all([
-      this.inFirm(firm.id, async (tx) => currentAgreements(tx, await serviceOf(tx))),
+      this.inFirm(firm.id, async (tx) => offBlock(tx, await serviceOf(tx))),
       this.portal.currentVersion(firm.id, 'TERMS'),
       this.portal.currentVersion(firm.id, 'PRIVACY'),
     ]);
@@ -449,11 +450,13 @@ export class AgreementsService {
       if (!intake) throw notFound();
       const current = await currentAgreements(tx, intake.form.serviceId);
       // Intake Forms Review 3 (R3/Appt-R10): whether the review step asks for a signature.
+      // Appointments Review 4 (R10): false too when the service's agreement is turned off.
       const signatureRequired = await portalSignatureRequired(
         tx,
         businessId,
         current.ready,
         intake.form.definition,
+        intake.form.serviceId,
       );
       return { ...current, signatureRequired };
     });
@@ -475,7 +478,7 @@ export class AgreementsService {
           select: { form: { select: { serviceId: true } } },
         });
         if (!intake) throw notFound();
-        return currentAgreements(tx, intake.form.serviceId);
+        return offBlock(tx, intake.form.serviceId);
       }),
       this.portal.currentVersion(businessId, 'TERMS'),
       this.portal.currentVersion(businessId, 'PRIVACY'),
@@ -520,6 +523,19 @@ export async function beginOnlineService(tx: TxClient, form: IntakeFormKey) {
   });
   if (!service) throw notFound();
   return service;
+}
+
+/**
+ * Begin Online's and a lead's link's block: the service's current agreements, and
+ * `signatureRequired: false` when staff turned the service's agreement off (Appointments Review 4,
+ * R10), so the review step shows no agreement or signature and the submit sends none. Otherwise
+ * `signatureRequired` is left out (those submits always sign), as before.
+ */
+async function offBlock(tx: TxClient, serviceId: string) {
+  const current = await currentAgreements(tx, serviceId);
+  return (await serviceAgreementOff(tx, serviceId))
+    ? { ...current, signatureRequired: false }
+    : current;
 }
 
 /**

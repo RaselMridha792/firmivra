@@ -43,6 +43,14 @@ export interface SignIntakeInput {
   signature: z.output<typeof IntakeSignatureInput>;
 }
 
+/** A lead's unsigned submit (Appointments Review 4, R10): the Terms and Privacy versions ticked. */
+export interface AcceptLegalInput {
+  businessId: string;
+  /** The draft version being submitted. */
+  submissionId: string;
+  accepted: { termsVersion: number; privacyVersion: number } | null | undefined;
+}
+
 /**
  * What the caller copies onto the submission in the same transaction, next to submitted_at:
  * the database refuses a submit whose signer_name, signed_at, signer_ip and signer_user_agent
@@ -347,6 +355,44 @@ export class IntakeSignaturesService {
       ip: options.showNetwork ? row.ip : null,
       userAgent: options.showNetwork ? row.userAgent : null,
     };
+  }
+
+  /**
+   * Appointments Review 4 (R10): a lead's submit that is not signed (staff turned the service's
+   * client agreement off) still keeps the lead's acceptance of the firm's Terms and Privacy, as
+   * `sign()` keeps it on the signature: required when the firm has published both (400
+   * VALIDATION_FAILED without it, 409 TERMS_OUTDATED for older versions), refused when it has not.
+   * Writes one insert-only intake_legal_acceptances row for each, with the request's IP and
+   * browser, in the submit's transaction while the version is a draft; the database refuses the
+   * submit without them.
+   */
+  async acceptLegal(tx: TxClient, input: AcceptLegalInput): Promise<void> {
+    const { businessId, submissionId } = input;
+    const accepted = input.accepted ?? null;
+    const legal = await this.legalVersions(tx, businessId);
+    if (!legal) {
+      if (accepted) throw invalid('The firm asks for no Terms and Privacy acceptance');
+      return;
+    }
+    if (!accepted) throw invalid('Accept the Terms and Privacy Policy');
+    if (
+      accepted.termsVersion !== legal.terms.version ||
+      accepted.privacyVersion !== legal.privacy.version
+    ) {
+      throw signingError('TERMS_OUTDATED');
+    }
+    const store = requestContext.getStore();
+    const ip = canonicalIp(store?.ip);
+    const userAgent = storedUserAgent(store?.userAgent);
+    await tx.intakeLegalAcceptance.createMany({
+      data: [legal.terms, legal.privacy].map((d) => ({
+        businessId,
+        submissionId,
+        legalDocumentId: d.id,
+        ip,
+        userAgent,
+      })),
+    });
   }
 
   /** The firm's current Terms and Privacy with their ids, or null unless both are published. */

@@ -1,5 +1,6 @@
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import {
+  AutomationCustomFieldDefinition,
   ActivateAutomationRuleRequest,
   AutomationCatalog,
   AutomationExplainQuery,
@@ -24,6 +25,7 @@ import {
   AutomationTemplatePage,
   AutomationTemplatesQuery,
   AutomationVersionDetail,
+  CreateAutomationCustomFieldRequest,
   CreateAutomationRuleRequest,
   CreateAutomationTemplateRequest,
   ExportAutomationLogsRequest,
@@ -68,6 +70,17 @@ export function createAutomationsClient(request: ApiRequest) {
     overview: async (): Promise<AutomationOverview> =>
       request(AutomationOverview, `${BASE}/overview`),
     catalog: async (): Promise<AutomationCatalog> => request(AutomationCatalog, `${BASE}/catalog`),
+    /** Client profile fields: read with Clients view; create with Clients edit. */
+    customFields: async (): Promise<AutomationCustomFieldDefinition[]> =>
+      request(AutomationCustomFieldDefinition.array(), `${BASE}/custom-fields`),
+    createCustomField: async (
+      body: CreateAutomationCustomFieldRequest,
+    ): Promise<AutomationCustomFieldDefinition> =>
+      request(
+        AutomationCustomFieldDefinition,
+        `${BASE}/custom-fields`,
+        post(parseInput(CreateAutomationCustomFieldRequest, body)),
+      ),
 
     // ----- Rules -----
     rules: async (query: AutomationRulesQuery = {}): Promise<AutomationRulePage> =>

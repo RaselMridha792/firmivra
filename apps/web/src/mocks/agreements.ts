@@ -54,7 +54,8 @@ const uuid = (group: string, n: number) =>
   `0199b6a5-${group}-7000-8000-${String(n).padStart(12, '0')}`;
 /** The sample service with its own extra agreement. */
 export const SAMPLE_SERVICE_ID = '0199b6a3-0000-7000-8000-000000000001';
-const SAMPLE_SERVICE = { id: SAMPLE_SERVICE_ID, name: 'Bookkeeping' };
+// Appointments Review 4 (R10): signing is on for it (its agreement is not turned off).
+const SAMPLE_SERVICE = { id: SAMPLE_SERVICE_ID, name: 'Bookkeeping', agreementOff: false };
 const hex = (n: number) => n.toString(16).padStart(64, '0');
 
 const firmWideText = `# Client Intake Agreement (sample)
@@ -204,12 +205,13 @@ const link = () => ({
 /**
  * An in-memory `api.agreements`. `role: 'STAFF'` gets 403 FORBIDDEN on every call, as in the API.
  * `pdfRequired: true` refuses a version without a PDF (AGREEMENT_PDF_REQUIRED on; off by default,
- * as in the API).
+ * as in the API). `empty: true` starts with no agreement at all (Appointments Review 4, R10: the
+ * service editor's warning that nothing is published to sign).
  */
 export function createAgreementsMock(
-  options: { role?: MockFirmRole; pdfRequired?: boolean } = {},
+  options: { role?: MockFirmRole; pdfRequired?: boolean; empty?: boolean } = {},
 ): AgreementsClient {
-  let series = seed();
+  let series = options.empty ? [] : seed();
   let next = 100;
   const files = new Map<string, AgreementFile & { readyAt: number; finalScan: string }>(
     seededFiles(series).map((f) => [f.fileId, { ...f, readyAt: 0, finalScan: 'CLEAN' }]),
