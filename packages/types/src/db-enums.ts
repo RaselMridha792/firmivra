@@ -51,7 +51,7 @@ export const SignupMatchStatus = z.enum([
 ]);
 export type SignupMatchStatus = z.infer<typeof SignupMatchStatus>;
 
-export const SignupCandidateResolution = z.enum(['OPEN', 'NOT_A_MATCH', 'VERIFIED']);
+export const SignupCandidateResolution = z.enum(['OPEN', 'NOT_A_MATCH', 'VERIFIED', 'OVERRIDDEN']);
 export type SignupCandidateResolution = z.infer<typeof SignupCandidateResolution>;
 
 /** Which contact on the firm's own client record was called: never the value, never a sign-up's. */
@@ -77,6 +77,7 @@ export const SignupOperationKind = z.enum([
   'INVITE_DELIVERY',
   'RECOVERY_DELIVERY',
   'POLICY_CHANGE',
+  'OVERRIDE_MATCH',
 ]);
 export type SignupOperationKind = z.infer<typeof SignupOperationKind>;
 
