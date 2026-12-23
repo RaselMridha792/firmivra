@@ -4,6 +4,7 @@ import {
   ApiRequestError,
   type PackageCheckoutQuote,
   type PackageOrder,
+  packageOrderStatusLabel,
   type PublicPackageDetails,
 } from '@firmivra/types';
 import { Button, Card, Checkbox, Input, Skeleton } from '@firmivra/ui';
@@ -34,9 +35,12 @@ const newKey = () => crypto.randomUUID();
  * /{firm}/packages/{packageId}/checkout (Services & Pricing Review 3 R3/R10, R13). The client
  * chooses the add-ons the firm offers and may enter one promo code; the totals (base, add-ons,
  * discounts, tax, total) always come from the API. A code that does not apply is explained beside
- * its field, and the code and the add-ons stay as entered. A $0 total needs no card: Place Order
- * completes it. Anything else makes an invoice the client pays with Pay Now. One key per choice,
- * so a second click never makes a second order.
+ * its field (a code for new clients entered by an existing client too), and the code and the
+ * add-ons stay as entered. Tax is on the taxable part only, which is named when it is not the
+ * whole subtotal. A $0 total needs no card: Place Order completes it, and the order reads
+ * "Confirmed — no payment due" (never an invoice, never "Canceled"). Anything else makes an
+ * invoice the client pays with Pay Now. One key per choice, so a second click never makes a
+ * second order.
  */
 export function PackageCheckoutScreen({ packageId }: { packageId: string }) {
   const { business } = usePortal();
@@ -268,6 +272,8 @@ function Checkout({ packageId, details }: { packageId: string; details: PublicPa
 
 function Totals({ quote: q }: { quote: PackageCheckoutQuote }) {
   const row = 'flex flex-wrap justify-between gap-2';
+  // Only some of the order is taxed (a package with taxable and non-taxable services).
+  const partly = q.taxRateBps > 0 && q.taxableCents > 0 && q.taxableCents < q.subtotalCents;
   return (
     <dl className="grid gap-2 rounded-card border border-border p-4" data-testid="checkout-totals">
       <div className={row} data-testid="total-base">
@@ -291,7 +297,14 @@ function Totals({ quote: q }: { quote: PackageCheckoutQuote }) {
         </div>
       ))}
       <div className={row} data-testid="total-tax">
-        <dt className="text-text">Tax{q.taxRateBps ? ` (${q.taxRateBps / 100}%)` : ''}</dt>
+        <dt className="text-text">
+          Tax{q.taxRateBps ? ` (${q.taxRateBps / 100}%)` : ''}
+          {partly ? (
+            <span className="block text-sm text-muted" data-testid="total-taxable">
+              On the taxable services only: {money(q.taxableCents)} of this order before discounts.
+            </span>
+          ) : null}
+        </dt>
         <dd className="text-heading">{money(q.taxCents)}</dd>
       </div>
       <div
@@ -314,8 +327,16 @@ function Placed({ order }: { order: PackageOrder }) {
       <div role="status" className="grid gap-2">
         <h1 className="flex items-center gap-2 font-display text-3xl font-bold text-heading">
           <CircleCheck aria-hidden className="size-7 text-success" />
-          {paid ? 'Order Complete' : 'Order Placed'}
+          {paid ? 'Order Confirmed' : 'Order Placed'}
         </h1>
+        {paid ? (
+          <p
+            className="w-fit rounded-lg bg-success-soft px-3 py-1 text-sm font-semibold text-success"
+            data-testid="order-status"
+          >
+            {packageOrderStatusLabel(order)}
+          </p>
+        ) : null}
         <p className="text-text">
           {paid
             ? `Your order for ${order.packageName} is complete. The total was ${money(order.totalCents)}, so there was nothing to pay and no card was needed.`

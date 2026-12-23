@@ -77,6 +77,7 @@ export function createPackageTestCheckoutMock(
       discounts,
       discountCents,
       taxRateBps: 0,
+      taxableCents: 0,
       taxCents: 0,
       totalCents: subtotalCents - discountCents,
       promo,

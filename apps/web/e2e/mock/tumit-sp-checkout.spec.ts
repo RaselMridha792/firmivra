@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 
 // Issue #67, Services & Pricing Review 3: package checkout (R9, R3/R10, R13). The client's
-// checkout in the portal: the totals (base, add-ons, discounts, tax, total), a $0 order with no
-// card and no second order, and every promo code state explained with the entered data kept. The
+// checkout in the portal: the totals (base, add-ons, discounts, tax on the taxable part, total), a
+// $0 order with no card and no second order that reads "Confirmed — no payment due", and every
+// promo code state explained (a code for new clients too) with the entered data kept. The
 // firm's Test Checkout on a package: labeled, no charge, counted apart. The portal's checkout API
 // is served by route with the API's contract; the firm side runs on the catalog mock. Synthetic
 // data only.
@@ -33,9 +34,18 @@ const CODES: Record<
   OTHER10: { result: 'WRONG_PACKAGE' },
   MAXED10: { result: 'USAGE_LIMIT_REACHED' },
   STACK10: { result: 'DOES_NOT_STACK' },
+  // The lead's rule, Dec 23: the API decides who is new; the client reads why the code is refused.
+  WELCOME10: { result: 'NEW_CLIENTS_ONLY' },
+  LOYAL10: { result: 'EXISTING_CLIENTS_ONLY' },
 };
 
 type Choice = { addOnIds?: string[]; promoCode?: string | null; idempotencyKey?: string };
+
+/** The part of the package's price that is taxed (all of it unless a test sets a mixed package). */
+let taxableBase = BASE;
+test.beforeEach(() => {
+  taxableBase = BASE;
+});
 
 function quoteFor(body: Choice) {
   const addOns = ADD_ONS.filter((a) => body.addOnIds?.includes(a.id)).map(
@@ -46,7 +56,11 @@ function quoteFor(body: Choice) {
   const known = code ? CODES[code] : undefined;
   const result = code ? (known?.result ?? 'UNKNOWN_CODE') : null;
   const off = result === 'APPLIES' ? Math.round((BASE * (known?.percent ?? 0)) / 100) : 0;
-  const taxCents = Math.round(((subtotalCents - off) * 800) / 10_000);
+  // As the API: add-ons taxed with an all-taxable package, and the discount's share comes off.
+  const taxableCents = taxableBase + (taxableBase === BASE ? subtotalCents - BASE : 0);
+  const taxCents = Math.round(
+    (taxableCents * (subtotalCents - off) * 800) / (subtotalCents * 10_000),
+  );
   return {
     packageId: PACKAGE,
     packageName: 'Small Business Tax Bundle (fake)',
@@ -56,6 +70,7 @@ function quoteFor(body: Choice) {
     discounts: off ? [{ kind: 'PROMOTION', name: `Promo code ${code}`, code, cents: off }] : [],
     discountCents: off,
     taxRateBps: 800,
+    taxableCents,
     taxCents,
     totalCents: subtotalCents - off + taxCents,
     promo: code
@@ -131,8 +146,9 @@ async function serveCheckout(page: Page) {
         totalCents: q.totalCents,
         status: paid ? 'PAID' : 'AWAITING_PAYMENT',
         isTest: false,
-        invoiceId: INVOICE,
-        invoiceNumber: 'INV-2026-0042',
+        // A $0 order's invoice is the firm's own record: the client's order never names it.
+        invoiceId: paid ? null : INVOICE,
+        invoiceNumber: paid ? null : 'INV-2026-0042',
         createdAt: '2026-12-22T10:00:00.000Z',
         paidAt: paid ? '2026-12-22T10:00:00.000Z' : null,
       });
@@ -168,6 +184,8 @@ test('R3/R10: the package page offers Buy, and checkout shows base, add-ons, dis
   await expect(total(page, 'subtotal')).toContainText('$1,200.00');
   await expect(total(page, 'tax')).toContainText('Tax (8%)');
   await expect(total(page, 'tax')).toContainText('$96.00');
+  // Everything is taxed: no note about a taxable part.
+  await expect(page.getByTestId('total-taxable')).toHaveCount(0);
   await expect(total(page, 'total')).toContainText('$1,296.00');
 
   await page.getByLabel('Rush filing').check();
@@ -223,9 +241,14 @@ test('R3/R10: a $0 order needs no card and a second click makes no second order'
   // Two clicks in a row: the button is busy after the first, and the key is the same anyway.
   await place.dblclick();
   const done = page.getByTestId('checkout-placed');
-  await expect(done.getByRole('heading', { name: 'Order Complete' })).toBeVisible();
+  await expect(done.getByRole('heading', { name: 'Order Confirmed' })).toBeVisible();
+  // The lead's wording (Dec 23): never "Canceled", never an invoice to open.
+  await expect(done.getByTestId('order-status')).toHaveText('Confirmed — no payment due');
   await expect(done).toContainText('there was nothing to pay and no card was needed');
+  await expect(done).not.toContainText(/cancel/i);
+  await expect(done).not.toContainText('INV-');
   await expect(done.getByRole('link', { name: 'Pay the Invoice' })).toHaveCount(0);
+  await expect(done.getByRole('link', { name: 'Go to My Services' })).toBeVisible();
   expect(new Set(placed.map((p) => p.idempotencyKey)).size).toBe(1);
   expect(orders.size).toBe(1);
 });
@@ -246,6 +269,16 @@ test('R13: each promo state is named with what to do, and the code and add-ons a
     ['OTHER10', 'WRONG_PACKAGE', '"OTHER10" is for other packages. Choose an eligible package'],
     ['MAXED10', 'USAGE_LIMIT_REACHED', '"MAXED10" has reached its usage limit. Ask the firm'],
     ['STACK10', 'DOES_NOT_STACK', '"STACK10" cannot combine with "another discount"'],
+    [
+      'WELCOME10',
+      'NEW_CLIENTS_ONLY',
+      '"WELCOME10" is for new clients. Remove the code to continue',
+    ],
+    [
+      'LOYAL10',
+      'EXISTING_CLIENTS_ONLY',
+      '"LOYAL10" is for existing clients. Remove the code to continue',
+    ],
   ];
   for (const [typed, result, words] of states) {
     await code.fill(typed);
@@ -267,7 +300,7 @@ test('R13: each promo state is named with what to do, and the code and add-ons a
     page.getByText('Remove this code or enter another one to place the order.'),
   ).toBeVisible();
   await expect(code).toBeFocused();
-  await expect(code).toHaveValue('STACK10');
+  await expect(code).toHaveValue('LOYAL10');
   expect(placed).toHaveLength(0);
 
   // An empty code asks for one; Remove Code clears the state and the order goes through.
@@ -281,6 +314,72 @@ test('R13: each promo state is named with what to do, and the code and add-ons a
   await expect(page.getByTestId('checkout-placed')).toBeVisible();
   expect(placed).toHaveLength(1);
   expect(placed[0]).toMatchObject({ addOnIds: [RUSH], promoCode: null });
+});
+
+test('tax is on the taxable services only, and the order says which part was taxed', async ({
+  page,
+}) => {
+  await serveCheckout(page);
+  // $900.00 of the $1,200.00 package is its taxable services' share.
+  taxableBase = 90_000;
+  await page.goto(portal(`/lvp/packages/${PACKAGE}/checkout`));
+  await expect(total(page, 'subtotal')).toContainText('$1,200.00', { timeout: 60_000 });
+  await expect(total(page, 'tax')).toContainText('Tax (8%)');
+  await expect(page.getByTestId('total-taxable')).toHaveText(
+    'On the taxable services only: $900.00 of this order before discounts.',
+  );
+  // 8% of $900.00, not of $1,200.00.
+  await expect(total(page, 'tax')).toContainText('$72.00');
+  await expect(total(page, 'total')).toContainText('$1,272.00');
+  // A discount takes its share of the taxable part: 10% off leaves $810.00 taxed.
+  await page.getByLabel('Promo code (optional)').fill('SAVE10');
+  await page.getByTestId('checkout-apply-code').click();
+  await expect(total(page, 'discount')).toContainText('−$120.00');
+  await expect(total(page, 'tax')).toContainText('$64.80');
+  await expect(total(page, 'total')).toContainText('$1,144.80');
+});
+
+test('a code for new clients is refused to an existing client, at the quote and at the order', async ({
+  page,
+}) => {
+  await serveCheckout(page);
+  await page.goto(portal(`/lvp/packages/${PACKAGE}/checkout`));
+  const code = page.getByLabel('Promo code (optional)');
+  await code.fill('welcome10', { timeout: 60_000 });
+  await page.getByTestId('checkout-apply-code').click();
+  const state = page.getByTestId('checkout-promo-state');
+  await expect(state).toHaveAttribute('data-state', 'NEW_CLIENTS_ONLY');
+  await expect(state).toHaveAttribute('role', 'alert');
+  await expect(state).toContainText('"WELCOME10" is for new clients.');
+  await expect(total(page, 'discount')).toHaveCount(0);
+  await expect(total(page, 'total')).toContainText('$1,296.00');
+  // The server refuses the order too (a stale page, a second tab): its plain message is shown.
+  await page.unroute(`**/api/v1/portal/lvp/me/packages/${PACKAGE}/checkout/quote`);
+  await page.route(`**/api/v1/portal/lvp/me/packages/${PACKAGE}/checkout/quote`, (route) =>
+    route.fulfill({ json: quoteFor({ promoCode: 'SAVE10' }) }),
+  );
+  await page.unroute(`**/api/v1/portal/lvp/me/packages/${PACKAGE}/orders`);
+  await page.route(`**/api/v1/portal/lvp/me/packages/${PACKAGE}/orders`, (route) =>
+    route.fulfill({
+      status: 409,
+      json: {
+        error: {
+          code: 'PROMO_NOT_APPLICABLE',
+          message:
+            '"SAVE10" is for new clients. Remove the code to continue, or ask the firm for a code you can use.',
+        },
+      },
+    }),
+  );
+  await code.fill('SAVE10');
+  await page.getByTestId('checkout-apply-code').click();
+  await expect(state).toHaveAttribute('data-state', 'APPLIES');
+  await page.getByTestId('checkout-place').click();
+  await expect(page.getByTestId('checkout-error')).toHaveText(
+    '"SAVE10" is for new clients. Remove the code to continue, or ask the firm for a code you can use. Your add-ons and the code you typed are kept.',
+  );
+  await expect(code).toHaveValue('SAVE10');
+  await expect(page.getByTestId('checkout-placed')).toHaveCount(0);
 });
 
 test('R3/R10: a package the firm does not sell online has no checkout', async ({ page }) => {
