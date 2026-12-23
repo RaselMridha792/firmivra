@@ -25,7 +25,8 @@ import { BackToWorkflow } from '../../../settings/workflow/_components/back-to-w
 import { RowMenu } from '../../_components/row-menu';
 import { DepartmentMembersModal } from './department-members';
 import { DepartmentDetails } from './department-details';
-import { staffCountText } from '../../_components/staff-counts';
+import { STAFF_COUNT_RULE } from '../../_components/staff-counts';
+import { StaffCountsCell } from '../../_components/staff-counts-cell';
 
 const PAGE_SIZE = 10;
 
@@ -178,14 +179,15 @@ export function DepartmentsScreen({ fromWorkflow = false }: { fromWorkflow?: boo
               {
                 id: 'head',
                 label: 'Department Head',
-                className: 'max-w-48',
+                // Narrower than before (R09): the Staff column now holds two labelled counts.
+                className: 'max-w-40',
                 cell: (d) => <PersonCell person={d.head} />,
               },
               { id: 'teams', label: 'Teams', cell: (d) => d.teamCount },
               {
                 id: 'staff',
                 label: 'Staff',
-                cell: (d) => staffCountText(d.staffCount, d.assignedCount),
+                cell: (d) => <StaffCountsCell counts={d.assigned} />,
               },
               {
                 id: 'status',
@@ -252,6 +254,9 @@ export function DepartmentsScreen({ fromWorkflow = false }: { fromWorkflow?: boo
               />
             )}
           />
+          <p className="mt-3 text-xs text-muted" data-testid="staff-count-rule">
+            {STAFF_COUNT_RULE}
+          </p>
         </section>
 
         <aside className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-2 min-[1440px]:grid-cols-1">

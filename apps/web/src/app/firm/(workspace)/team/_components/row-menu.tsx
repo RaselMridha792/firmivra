@@ -114,6 +114,12 @@ export function RowMenu({
               role="menuitem"
               tabIndex={-1}
               onClick={() => {
+                // Staff Review 3 R11: the item leaves the page with the menu, so focus goes back to
+                // the menu's button first. A dialog the item opens then returns focus there when
+                // it closes (Escape, Cancel or Save), not to the top of the page.
+                rootRef.current
+                  ?.querySelector<HTMLElement>('button')
+                  ?.focus({ preventScroll: true });
                 setOpen(false);
                 item.onSelect();
               }}

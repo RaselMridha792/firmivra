@@ -20,7 +20,7 @@ import {
   User,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useFirm } from '../../../../../../components/firm-context';
 import { formatPhone } from '../../../clients/_components/client-parts';
@@ -177,6 +177,69 @@ function check(f: Form): Record<string, string> {
     if (field && !errors[field]) errors[field] = FIELD_ERRORS[field] ?? issue.message;
   }
   return errors;
+}
+
+const HALF_DATE = 'This date is not complete. Finish it, or clear it to remove the date.';
+
+/**
+ * Staff Review 3 R08: an optional date (Start, Hire, End) that can be removed on purpose. Clear
+ * Date empties the field whatever the browser's date control shows, a half-typed date included,
+ * and Save Changes then sends the date as removed (null), so it stays empty after a reload.
+ */
+function OptionalDate({
+  label,
+  name,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  /** Which date, for the Clear button's name: "Hire" reads "Clear Hire Date". */
+  name: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  // Some parts typed, others empty: the browser reports '' although the field shows a date.
+  const [half, setHalf] = useState(false);
+  const read = (input: HTMLInputElement) => setHalf(input.validity.badInput);
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <Input
+        id={id}
+        label={label}
+        type="date"
+        disabled={disabled}
+        value={value}
+        error={half ? HALF_DATE : undefined}
+        onChange={(e) => {
+          read(e.target);
+          onChange(e.target.value);
+        }}
+        onInput={(e) => read(e.currentTarget)}
+        onBlur={(e) => read(e.currentTarget)}
+      />
+      {(value || half) && !disabled ? (
+        <button
+          type="button"
+          onClick={() => {
+            const input = document.getElementById(id);
+            // The parts still shown go too: the state alone is already '' for a half-typed date.
+            if (input instanceof HTMLInputElement) input.value = '';
+            setHalf(false);
+            onChange('');
+          }}
+          className="inline-flex min-h-8 w-fit items-center text-sm font-semibold text-action hover:underline"
+        >
+          {/* Named by its text ("Clear Hire Date"); the field keeps the label to itself. */}
+          <span>
+            Clear <span className="sr-only">{name} </span>Date
+          </span>
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -343,6 +406,15 @@ function EditForm({
     const found = check(form);
     setErrors(found);
     if (Object.keys(found).length) return;
+    // R08: a half-typed date reads as empty to the browser; saving it would remove the date
+    // without anyone asking. The field says so; nothing is sent until it is finished or cleared.
+    const half = [
+      ...document.querySelectorAll<HTMLInputElement>('#edit-staff-form input[type="date"]'),
+    ].find((input) => input.validity.badInput);
+    if (half) {
+      half.focus();
+      return;
+    }
     const account = changed(toAccount(form), toAccount(initial));
     const details = changed(toDetails(form), toDetails(initial));
     const access =
@@ -653,12 +725,12 @@ function EditForm({
             value={form.employmentType}
             onChange={(e) => set('employmentType', e.target.value as StaffEmploymentType | '')}
           />
-          <Input
+          <OptionalDate
             label="Start Date"
-            type="date"
+            name="Start"
             disabled={locked}
             value={form.workStartDate}
-            onChange={(e) => set('workStartDate', e.target.value)}
+            onChange={(value) => set('workStartDate', value)}
           />
           <Select
             label="Work Location"
@@ -670,12 +742,12 @@ function EditForm({
             value={form.office}
             onChange={(e) => set('office', e.target.value)}
           />
-          <Input
+          <OptionalDate
             label="End Date (if applicable)"
-            type="date"
+            name="End"
             disabled={locked}
             value={form.endDate}
-            onChange={(e) => set('endDate', e.target.value)}
+            onChange={(value) => set('endDate', value)}
           />
           <Select
             label="Supervisor / Manager"
@@ -741,12 +813,12 @@ function EditForm({
             onChange={(e) => set('backupTeamId', e.target.value)}
           />
           {/* Create Staff step 4's Hire Date, kept apart from the Start Date above (SM11). */}
-          <Input
+          <OptionalDate
             label="Hire Date"
-            type="date"
+            name="Hire"
             disabled={locked}
             value={form.hireDate}
-            onChange={(e) => set('hireDate', e.target.value)}
+            onChange={(value) => set('hireDate', value)}
           />
         </div>
       </SectionCard>

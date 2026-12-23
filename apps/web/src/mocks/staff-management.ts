@@ -11,6 +11,7 @@ import {
   CreateStaffTeamRequest,
   DEFAULT_ROLE_PERMISSIONS,
   type Department,
+  type StaffAssignedCounts,
   DepartmentListQuery,
   type DepartmentsClient,
   FIRM_ROLE_LABELS,
@@ -294,6 +295,7 @@ function seed(empty: boolean): Store {
       teamCount: 0,
       staffCount: 0,
       assignedCount: 0,
+      assigned: assignedOf([]),
       status: name === 'Human Resources' ? 'INACTIVE' : 'ACTIVE',
       createdAt: '2024-01-12T14:00:00.000Z',
     });
@@ -501,6 +503,7 @@ function seed(empty: boolean): Store {
       lead: dept.head,
       memberCount: 0,
       assignedCount: 0,
+      assigned: assignedOf([]),
       status: 'ACTIVE',
       createdAt: '2024-01-12T14:00:00.000Z',
     });
@@ -583,6 +586,18 @@ function storeFor(options: Options): Store {
   return s;
 }
 
+/** Staff Review 3 R09, as the API: every status apart, and their total. */
+function assignedOf(statuses: string[]): StaffAssignedCounts {
+  const n = (status: string) => statuses.filter((x) => x === status).length;
+  return {
+    active: n('ACTIVE'),
+    invited: n('INVITED'),
+    locked: n('LOCKED'),
+    inactive: n('DEACTIVATED'),
+    total: statuses.length,
+  };
+}
+
 /** Counts that follow the rows: department staff and team counts, team member counts. */
 function recount(s: Store) {
   for (const d of s.departments) {
@@ -590,6 +605,7 @@ function recount(s: Store) {
     const inDept = s.members.filter((m) => m.detail.departments.some((x) => x.id === d.id));
     d.staffCount = inDept.filter((m) => m.detail.status === 'ACTIVE').length;
     d.assignedCount = inDept.filter((m) => m.detail.status !== 'DEACTIVATED').length;
+    d.assigned = assignedOf(inDept.map((m) => m.detail.status));
     d.teamCount = s.teams.filter((t) => t.department.id === d.id && t.status !== 'ARCHIVED').length;
   }
   for (const t of s.teams) {
@@ -597,6 +613,7 @@ function recount(s: Store) {
     const ms = s.members.filter((m) => ids.includes(m.detail.id));
     t.memberCount = ms.filter((m) => m.detail.status === 'ACTIVE').length;
     t.assignedCount = ms.filter((m) => m.detail.status !== 'DEACTIVATED').length;
+    t.assigned = assignedOf(ms.map((m) => m.detail.status));
   }
 }
 
@@ -2091,6 +2108,7 @@ export function createDepartmentsMock(options: Options = {}): DepartmentsClient 
         teamCount: 0,
         staffCount: 0,
         assignedCount: 0,
+        assigned: assignedOf([]),
         status: 'ACTIVE',
         createdAt: now(),
       };
@@ -2155,6 +2173,7 @@ export function createDepartmentsMock(options: Options = {}): DepartmentsClient 
         lead: headRef(input.leadMembershipId),
         memberCount: 0,
         assignedCount: 0,
+        assigned: assignedOf([]),
         status: 'ACTIVE',
         createdAt: now(),
       };

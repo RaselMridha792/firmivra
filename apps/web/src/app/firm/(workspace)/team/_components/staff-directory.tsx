@@ -19,6 +19,7 @@ import { ActionModal, type StaffAction } from '../[id]/_components/staff-actions
 import { MEMBER_ERRORS, canManage } from '../[id]/_components/staff-parts';
 import { NOT_LOADED } from './quiet-card';
 import { RowMenu, type RowMenuItem } from './row-menu';
+import { staffCountText } from './staff-counts';
 import { LastLogin, RoleChip, StatusChip } from './staff-list-parts';
 import { StaffDrafts } from './staff-drafts';
 import { DIRECTORY_ID } from './staff-links';
@@ -252,6 +253,7 @@ export function StaffDirectory({
           ) : null}
         </div>
       </div>
+      {departmentId && !drafts ? <DepartmentCounts id={departmentId} /> : null}
       {message ? (
         <p
           role={message.error ? 'alert' : 'status'}
@@ -386,5 +388,23 @@ function RevokeInviteModal({
         </div>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Staff Review 3 R09: with a department chosen, the directory names that department's two counts
+ * as Teams & Departments does. Every status together is its Total assigned; the Active filter is
+ * its Active count.
+ */
+function DepartmentCounts({ id }: { id: string }) {
+  // Under 'staff': a change of someone's status here refreshes the line.
+  const department = useApiQuery(['staff', 'department-counts', id], () => api.departments.get(id));
+  const d = department.data;
+  if (!d) return null;
+  return (
+    <p className="text-sm text-muted" data-testid="directory-department-counts">
+      {d.name}: {staffCountText(d.assigned)}. Inactive staff keep their department until someone
+      changes it.
+    </p>
   );
 }

@@ -15,9 +15,10 @@ import { NOT_LOADED } from '../../../_components/quiet-card';
 /** What each setting is called on this page, for the preview's "Changes". */
 export const FIELD_WORDS: Record<StaffSecurityDefaultField, string> = {
   allowedAuthMethods: 'sign-in methods',
-  accessLocation: 'where they may sign in from',
-  allowedIps: 'allowed IP addresses',
-  allowedCountries: 'allowed countries',
+  // Staff Review 3 R10: sign-in checks none of these three yet, and the preview says so.
+  accessLocation: 'allowed locations (saved only, not active)',
+  allowedIps: 'allowed IP addresses (saved only, not active)',
+  allowedCountries: 'allowed countries (saved only, not active)',
   restrictDevices: 'device restriction',
   autoLogoutMinutes: 'automatic logout',
   maxConcurrentSessions: 'concurrent sessions',
