@@ -3959,6 +3959,9 @@ model Document {
   // R1 (Oct 21): secure share links to this document.
   links DocumentLink[]
 
+  // Flow-N11: the bookkeeping reports it is evidence for.
+  bookkeepingReportEvidence BookkeepingReportEvidence[] @relation("BookkeepingReportEvidenceDocument")
+
   // R1 (Nov 14, Tax Planning Review 2 workflow): proof of a manual approval, and a request's answer.
   taxPlanApprovals TaxPlanApproval[] @relation("TaxPlanApprovalDocument")
   taxPlanRequests  TaxPlanRequest[]  @relation("TaxPlanRequestDocument")
@@ -11493,6 +11496,10 @@ model BookkeepingReport {
   periodId           String?               @map("period_id") @db.Uuid
   reportType         BookkeepingReportType @map("report_type")
   customName         String?               @map("custom_name")
+  /// Flow-N11 (approved by Rasel Dec 17 on team issue #65, option B): a Custom report's sections
+  /// and filters, as { sections: [...], filters: { accountIds, categoryIds } }. Only a CUSTOM
+  /// report has one; recalculating stores a new version.
+  customDefinition   Json?                 @map("custom_definition")
   /// "September 2026", "Q3 2026", "2026".
   periodLabel        String                @map("period_label")
   basis              AccountingBasis?
@@ -11520,6 +11527,8 @@ model BookkeepingReport {
   versions         BookkeepingReportVersion[]
   /// Flow-N10: the balanced changes to its draft figures.
   adjustments      BookkeepingReportAdjustment[]
+  /// Flow-N11: the client's documents attached as evidence.
+  evidence         BookkeepingReportEvidence[]
 
   @@unique([businessId, id])
   @@unique([engagementReportId])
@@ -15491,6 +15500,30 @@ model BookkeepingSettlementItem {
 /// One generated version of a bookkeeping report (the report's history): its parameters, a summary
 /// of its figures, the generated file, and whether and when it was sent. Numbered per report by the
 /// database; what was generated never changes.
+/// Bookkeeping Review 3, Flow-N11 (approved by Rasel Dec 17 on team issue #65, option B): one of
+/// the client's documents attached to a report as evidence, with an optional note. The document
+/// stays while it is attached (a delete is refused). Attached, noted or removed only while the
+/// report is IN_PROGRESS; in review, approved or delivered the evidence is fixed.
+model BookkeepingReportEvidence {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  /// The report's client (the database checks it is the report's).
+  engagementId    String   @map("engagement_id") @db.Uuid
+  reportId        String   @map("report_id") @db.Uuid
+  documentId      String   @map("document_id") @db.Uuid
+  /// What the document shows (at most 1,000 characters).
+  note            String?
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  report   BookkeepingReport @relation(fields: [businessId, reportId], references: [businessId, id], onDelete: Cascade)
+  document Document          @relation("BookkeepingReportEvidenceDocument", fields: [businessId, engagementId, documentId], references: [businessId, engagementId, id], onDelete: Restrict, map: "bookkeeping_report_evidence_document_fkey")
+
+  @@unique([businessId, id])
+  @@unique([businessId, reportId, documentId])
+  @@map("bookkeeping_report_evidence")
+}
+
 model BookkeepingReportVersion {
   id                String                    @id @default(uuid(7)) @db.Uuid
   businessId        String                    @map("business_id") @db.Uuid
