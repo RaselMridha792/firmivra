@@ -363,7 +363,8 @@ export function ImportScreen() {
               />
               <p className="text-xs text-muted">
                 Each invitation is a secure, time-limited link; no password is ever sent. Without
-                it, they are added as Invited and you can send the invitation later.
+                it, the records are saved as “Invitation not sent”: nobody is emailed and nobody can
+                sign in until you send each invitation from Staff Management.
               </p>
               {run.error ? (
                 <p role="alert" className="text-sm text-danger">
@@ -403,23 +404,64 @@ export function ImportScreen() {
                 <CheckCircle aria-hidden weight="fill" className="size-6 text-success" />
                 Import finished
               </p>
-              <div className="grid gap-3 sm:grid-cols-4">
+              {/* Staff Review 3, R04: the four outcomes apart; a skipped row is not a failure. */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="import-outcomes">
                 <Count label="Created" value={result.created} tone="text-success" />
                 <Count label="Updated" value={result.updated} tone="text-link" />
+                <Count label="Skipped" value={result.skipped} tone="text-heading" />
                 <Count label="Failed" value={result.failed} tone="text-danger" />
+              </div>
+              <p className="text-xs text-muted">
+                Skipped rows had problems in the preview and were never tried. Failed rows were
+                tried and could not be saved.
+              </p>
+              {/* R01: with invitations off, the new records read Invitation not sent. */}
+              <div className="grid grid-cols-2 gap-3" data-testid="import-invitations">
                 <Count
                   label="Invitations sent"
                   value={result.invitationsSent}
                   tone="text-heading"
                 />
+                <Count
+                  label="Invitation not sent"
+                  value={result.invitationsNotSent}
+                  tone="text-heading"
+                />
               </div>
+              {result.invitationsNotSent ? (
+                <Callout icon={Info} tone="navy" surface="plain" size="compact">
+                  {result.invitationsNotSent} new record
+                  {result.invitationsNotSent === 1 ? ' was' : 's were'} saved without an email.
+                  {result.invitationsNotSent === 1 ? ' It shows' : ' They show'} as “Invitation not
+                  sent” in Staff Management until you send each invitation.
+                </Callout>
+              ) : null}
+              {result.problems.length ? (
+                <Table
+                  rows={result.problems}
+                  rowKey={(p) => `${p.outcome}-${p.row}-${p.message}`}
+                  caption="Skipped and failed rows"
+                  dense
+                  pageSize={10}
+                  columns={[
+                    { id: 'row', label: 'Row', cell: (p) => p.row },
+                    {
+                      id: 'outcome',
+                      label: 'Outcome',
+                      cell: (p) => (p.outcome === 'SKIPPED' ? 'Skipped' : 'Failed'),
+                    },
+                    { id: 'message', label: 'Problem', cell: (p) => p.message },
+                  ]}
+                />
+              ) : null}
               {result.errorFileUrl ? (
                 <a
                   href={result.errorFileUrl}
+                  download="staff-import-problem-rows.csv"
                   className="inline-flex min-h-11 w-fit items-center gap-2 rounded-control border border-danger px-5 text-sm font-semibold text-danger"
                 >
                   <DownloadSimple aria-hidden weight="bold" className="size-4" />
-                  Download Error File
+                  Download Problem Rows
                 </a>
               ) : null}
               <div className="flex flex-wrap gap-3">

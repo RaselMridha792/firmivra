@@ -23,6 +23,7 @@ import { staffCountText } from './staff-counts';
 import { LastLogin, RoleChip, StatusChip } from './staff-list-parts';
 import { StaffDrafts } from './staff-drafts';
 import { DIRECTORY_ID } from './staff-links';
+import { inviteActionLabel, SendInvitationModal } from './send-invitation';
 
 const PAGE_SIZES = [10, 25, 50, 100];
 
@@ -85,9 +86,7 @@ export function StaffDirectory({
   };
   const list = useApiQuery(['staff', 'list', query], () => api.staff.list(query));
   const options = useApiQuery(['staff', 'options'], () => api.staff.options());
-  const resend = useApiMutation((id: string) => api.staff.resendInvite(id), {
-    invalidate: ['staff'],
-  });
+  const [inviting, setInviting] = useState<StaffListItem | null>(null);
   const data = list.data;
   const rows = data?.items ?? [];
   const filtered = Boolean(term || departmentId || status !== 'all');
@@ -116,13 +115,11 @@ export function StaffDirectory({
     if (m.status === 'INVITED') {
       items.push(
         {
-          label: 'Resend Invitation',
+          // R01: the recipient is confirmed first; nothing is sent from the menu itself.
+          label: inviteActionLabel(m),
           onSelect: () => {
             setMessage(null);
-            resend.mutate(m.id, {
-              onSuccess: () => setMessage({ text: `A fresh invitation was emailed to ${m.name}.` }),
-              onError: (e) => setMessage({ text: errorMessage(e, MEMBER_ERRORS), error: true }),
-            });
+            setInviting(m);
           },
         },
         {
@@ -183,7 +180,11 @@ export function StaffDirectory({
         ),
     },
     { id: 'role', label: 'Role', cell: (m) => <RoleChip role={m.role} /> },
-    { id: 'status', label: 'Status', cell: (m) => <StatusChip status={m.status} /> },
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (m) => <StatusChip status={m.status} invite={m.invite} />,
+    },
     {
       id: 'login',
       label: 'Last Login',
@@ -327,6 +328,16 @@ export function StaffDirectory({
           onClose={() => setDialog(null)}
           onDone={(text) => {
             setDialog(null);
+            setMessage({ text });
+          }}
+        />
+      ) : null}
+      {inviting ? (
+        <SendInvitationModal
+          member={inviting}
+          onClose={() => setInviting(null)}
+          onDone={(text) => {
+            setInviting(null);
             setMessage({ text });
           }}
         />

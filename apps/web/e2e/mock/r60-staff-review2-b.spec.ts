@@ -98,7 +98,7 @@ test('SM05: Apply to Existing Accounts previews who changes, keeps the exception
   await expect(rows).toContainText('Hana Kim');
 });
 
-test('SM17: pay is never saved in a draft, and stays on the page through Back and Next', async ({
+test('SM17, Review 3 R07: pay is kept with the draft, restricted, through Back and Next', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -115,7 +115,7 @@ test('SM17: pay is never saved in a draft, and stays on the page through Back an
   await page.getByRole('button', { name: 'Next: Access & Security' }).click({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Next: Additional Details' }).click({ timeout: 30_000 });
   await page.getByLabel('Pay Rate / Salary').fill('52.50', { timeout: 30_000 });
-  await expect(page.getByText('Never saved in a draft.')).toBeVisible();
+  await expect(page.getByText('Kept with your draft, restricted.')).toBeVisible();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page).toHaveURL(/\/team\/new\/security\?draft=/, { timeout: 30_000 });
   await page.getByRole('button', { name: 'Next: Additional Details' }).click();

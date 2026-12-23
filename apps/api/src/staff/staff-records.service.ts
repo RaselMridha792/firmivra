@@ -4,12 +4,15 @@ import {
   mayActOn,
   type OkResponse,
   type StaffCompensation,
+  StaffCompensationInput,
   type StaffDraft,
+  type StaffDraftSection,
   type StaffNote,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
+import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
 import { notFound } from '../workspaces/common.js';
 import type { SaveStaffDraftBody, StaffCompensationBody } from './staff-input.js';
 import { draftFilesOf, StaffDraftFilesService } from './staff-draft-files.service.js';
@@ -36,14 +39,60 @@ const draftSelect = {
   createdBy: { select: { user: { select: { name: true } } } },
 } satisfies Prisma.StaffDraftSelect;
 
-const toDraft = (d: Prisma.StaffDraftGetPayload<{ select: typeof draftSelect }>): StaffDraft => ({
-  id: d.id,
-  step: d.step,
-  data: (d.data ?? {}) as Record<string, unknown>,
-  createdBy: d.createdBy.user.name,
-  createdAt: d.createdAt.toISOString(),
-  updatedAt: d.updatedAt.toISOString(),
+type DraftPay = NonNullable<Out<typeof SaveStaffDraftBody>['compensation']>;
+
+/**
+ * Review 3, R07: where a draft's pay sits inside staff_drafts.data, sealed with the firm's own key
+ * and bound to this draft (FieldEncryption). It never leaves the API under this name: the form
+ * data answered to the screen has it taken out.
+ */
+const SEALED_PAY = 'sealedPay';
+const payContext = (businessId: string, draftId: string) => ({
+  businessId,
+  table: 'staff_drafts',
+  recordId: draftId,
+  field: 'compensation',
 });
+const sealedOf = (data: unknown): string | null => {
+  const value = (data as Record<string, unknown> | null)?.[SEALED_PAY];
+  return typeof value === 'string' && value ? value : null;
+};
+/** Pay with something in it; a form left empty keeps nothing. */
+const filledPay = (pay: DraftPay | null | undefined): DraftPay | null =>
+  pay && Object.values(pay).some((v) => v !== undefined && v !== null && v !== '') ? pay : null;
+
+const holds = (value: unknown): boolean =>
+  Array.isArray(value)
+    ? value.length > 0
+    : typeof value === 'object' && value !== null
+      ? Object.values(value).some((v) => v !== undefined && v !== null && v !== '')
+      : false;
+
+/** Review 3, R04: the sections a draft holds, in the order of the steps. */
+export function draftSections(data: unknown): StaffDraftSection[] {
+  const d = (data ?? {}) as Record<string, unknown>;
+  const sections: StaffDraftSection[] = [];
+  for (const key of ['account', 'permissions', 'access', 'details'] as const)
+    if (holds(d[key])) sections.push(key);
+  if (sealedOf(d)) sections.push('compensation');
+  return sections;
+}
+
+const toDraft = (
+  d: Prisma.StaffDraftGetPayload<{ select: typeof draftSelect }>,
+  files: number,
+): StaffDraft => {
+  const { [SEALED_PAY]: _sealed, ...form } = (d.data ?? {}) as Record<string, unknown>;
+  return {
+    id: d.id,
+    step: d.step,
+    data: form,
+    saved: { sections: draftSections(d.data), files },
+    createdBy: d.createdBy.user.name,
+    createdAt: d.createdAt.toISOString(),
+    updatedAt: d.updatedAt.toISOString(),
+  };
+};
 
 /**
  * Staff Management's notes, pay and drafts (R55). Owner and Admin only (the routes' roles).
@@ -58,6 +107,7 @@ export class StaffRecordsService {
     private readonly audit: AuditService,
     private readonly write: StaffWriteService,
     private readonly files: StaffDraftFilesService,
+    private readonly encryption: FieldEncryption,
   ) {}
 
   // ---------- Notes ----------
@@ -202,7 +252,14 @@ export class StaffRecordsService {
         orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
         take: 100,
       });
-      return rows.map(toDraft);
+      const counts = await tx.staffDraftAttachment.groupBy({
+        by: ['staffDraftId'],
+        where: { businessId, staffDraftId: { in: rows.map((r) => r.id) } },
+        _count: { _all: true },
+      });
+      const filesOf = new Map(counts.map((c) => [c.staffDraftId, c._count._all]));
+      // The list never carries pay (R07): only that the draft holds some.
+      return rows.map((r) => toDraft(r, filesOf.get(r.id) ?? 0));
     });
   }
 
@@ -216,7 +273,28 @@ export class StaffRecordsService {
       });
       if (!row) throw notFound();
       // SM17: with the files kept with it.
-      return { ...toDraft(row), attachments: await draftFilesOf(tx, businessId, draftId) };
+      const attachments = await draftFilesOf(tx, businessId, draftId);
+      // R07: its pay, opened only here, for its creator (an active Owner or Admin, checked above).
+      const sealed = sealedOf(row.data);
+      let compensation: StaffDraft['compensation'] = null;
+      if (sealed) {
+        try {
+          const parsed = StaffCompensationInput.safeParse(
+            JSON.parse(
+              await this.encryption.decrypt(
+                payContext(businessId, draftId),
+                new Uint8Array(Buffer.from(sealed, 'base64')),
+                { tx },
+              ),
+            ),
+          );
+          compensation = parsed.success ? parsed.data : null;
+        } catch {
+          // Pay that cannot be opened is left out; the rest of the draft still opens.
+          compensation = null;
+        }
+      }
+      return { ...toDraft(row, attachments.length), attachments, compensation };
     });
   }
 
@@ -230,32 +308,70 @@ export class StaffRecordsService {
     try {
       return await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
         const by = await requireManager(tx, actor);
-        const data = body.data as Prisma.InputJsonValue;
+        const form = body.data as Record<string, unknown>;
         let id = draftId;
+        // R07: pay left out of the request keeps what the draft already holds.
+        let sealed: string | null = null;
         if (id) {
-          const { count } = await tx.staffDraft.updateMany({
+          const now = await tx.staffDraft.findFirst({
             where: { businessId, id, createdById: by },
-            data: { step: body.step, data },
+            select: { data: true },
           });
-          if (count !== 1) throw notFound();
+          if (!now) throw notFound();
+          sealed = sealedOf(now.data);
         } else {
           id = (
             await tx.staffDraft.create({
-              data: { businessId, createdById: by, step: body.step, data },
+              data: {
+                businessId,
+                createdById: by,
+                step: body.step,
+                data: form as Prisma.InputJsonValue,
+              },
               select: { id: true },
             })
           ).id;
         }
+        if (body.compensation !== undefined) {
+          const pay = filledPay(body.compensation);
+          sealed = pay
+            ? Buffer.from(
+                await this.encryption.encrypt(payContext(businessId, id), JSON.stringify(pay), {
+                  tx,
+                }),
+              ).toString('base64')
+            : null;
+        }
+        if (draftId || sealed) {
+          const { count } = await tx.staffDraft.updateMany({
+            where: { businessId, id, createdById: by },
+            data: {
+              step: body.step,
+              data: {
+                ...form,
+                ...(sealed ? { [SEALED_PAY]: sealed } : {}),
+              } as Prisma.InputJsonValue,
+            },
+          });
+          if (count !== 1) throw notFound();
+        }
+        const row = await tx.staffDraft.findFirstOrThrow({
+          where: { businessId, id },
+          select: draftSelect,
+        });
+        const files = await tx.staffDraftAttachment.count({
+          where: { businessId, staffDraftId: id },
+        });
+        const saved = toDraft(row, files);
         await this.audit.logIn(
           tx,
           draftId ? 'staff.draft_saved' : 'staff.draft_created',
           { type: 'staff_draft', id },
-          { step: body.step },
+          // Which sections it holds, never a value: pay is named, not its amount (R07).
+          { step: body.step, sections: saved.saved.sections, files },
           { businessId },
         );
-        return toDraft(
-          await tx.staffDraft.findFirstOrThrow({ where: { businessId, id }, select: draftSelect }),
-        );
+        return saved;
       });
     } catch (e) {
       throw mapStaffDbError(e);
