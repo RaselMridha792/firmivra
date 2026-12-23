@@ -11,6 +11,7 @@ import {
   ShareNetwork,
   Signature,
 } from '@phosphor-icons/react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
@@ -168,10 +169,25 @@ function MoveDialog({ row, onClose, onDone }: DialogProps) {
   // Any folder it could be uploaded into: a client's file, client folders; an internal one,
   // client or firm folders (Clients, R61's sweep).
   const choices = moveFolderChoices(folders.data ?? [], row.direction);
-  const [folderId, setFolderId] = useState('');
+  // Clients Review 3 R10: the dialog opens on the folder the document is in now (read with the
+  // details page's key), and Move waits for a different choice, so pressing it again never takes
+  // the document out of its folder by accident.
+  const current = useApiQuery(['library-document', row.id], () => api.documentLibrary.get(row.id));
+  const was = current.data?.folder?.id ?? '';
+  const [picked, setPicked] = useState<string | undefined>(undefined);
+  const folderId = picked ?? was;
+  const unchanged = !current.isSuccess || folderId === was;
+  const queryClient = useQueryClient();
   const save = useApiMutation(
     (id: string | null) => api.documentLibrary.update(row.id, { folderId: id }),
-    { invalidate: DOCUMENTS },
+    {
+      invalidate: DOCUMENTS,
+      // The details page and the client's Documents tab show the new folder at once too.
+      onSuccess: () => {
+        void queryClient.invalidateQueries({ queryKey: ['library-document', row.id] });
+        void queryClient.invalidateQueries({ queryKey: ['client-documents'] });
+      },
+    },
   );
   const name = folders.data?.find((f) => f.id === folderId)?.name;
   return (
@@ -186,7 +202,7 @@ function MoveDialog({ row, onClose, onDone }: DialogProps) {
             Cancel
           </Button>
           <Button
-            disabled={save.isPending || folders.isPending}
+            disabled={save.isPending || folders.isPending || unchanged}
             onClick={() =>
               save.mutate(folderId || null, {
                 onSuccess: () => onDone(name ? `Moved to ${name}.` : 'Moved out of its folder.'),
@@ -202,8 +218,8 @@ function MoveDialog({ row, onClose, onDone }: DialogProps) {
         <Select
           label="Folder"
           value={folderId}
-          disabled={folders.isPending}
-          onChange={(event) => setFolderId(event.target.value)}
+          disabled={folders.isPending || current.isPending}
+          onChange={(event) => setPicked(event.target.value)}
           options={[{ value: '', label: 'No folder' }, ...choices]}
         />
         <p className="text-xs text-muted">{moveFolderHint(row.direction)}</p>

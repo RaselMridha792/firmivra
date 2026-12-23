@@ -120,6 +120,17 @@ const keysOf = (group: string, value: object | undefined) =>
     : [];
 
 /**
+ * Staff Review 3 R08: the optional dates a save removed (sent as null), by name, so the audit row
+ * tells a date taken away from a date changed.
+ */
+const clearedDates = (details: Details | undefined) =>
+  details
+    ? [...DATE_KEYS]
+        .filter((k) => (details as Record<string, unknown>)[k] === null)
+        .map((k) => `details.${k}`)
+    : [];
+
+/**
  * Create Staff (Submit & Send Invitation) and Edit Staff (Save Changes), R55. The person is
  * invited through R2's InvitesService; the rest of the four steps is written in the same
  * request. Audit rows carry ids and field names only, never a name, email or pay value.
@@ -637,6 +648,7 @@ export class StaffWriteService {
           { type: 'membership', id },
           {
             fields: [...keysOf('account', a), ...keysOf('details', body.details)],
+            ...(clearedDates(body.details).length ? { cleared: clearedDates(body.details) } : {}),
             notifyMember: body.notifyMember ?? false,
           },
           { businessId },

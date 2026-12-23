@@ -1,4 +1,10 @@
-import { type ApiRequest, parseInput, toQuery } from '../client.js';
+import {
+  type ApiBinaryDownload,
+  type ApiBinaryFile,
+  type ApiRequest,
+  parseInput,
+  toQuery,
+} from '../client.js';
 import { OkResponse } from '../schemas.js';
 import {
   AddPlanStrategyRequest,
@@ -12,6 +18,8 @@ import {
   OpportunityActionRequest,
   PlanInputCatalog,
   PlanDocumentId,
+  type PlanPdfMode,
+  PlanPdfQuery,
   PlanStrategyId,
   PlanVersionDetail,
   PlanVersionList,
@@ -83,7 +91,7 @@ const post = (body?: unknown) => ({ method: 'POST', ...(body === undefined ? {} 
  * is ever sent. Upload a plan document with the documents module for the plan's client, then link
  * it with `attachDocument()`.
  */
-export function createTaxPlanningClient(request: ApiRequest) {
+export function createTaxPlanningClient(request: ApiRequest, binary: ApiBinaryDownload) {
   return {
     // ----- Overview and clients -----
     overview: async (): Promise<TaxPlanningOverview> =>
@@ -209,6 +217,20 @@ export function createTaxPlanningClient(request: ApiRequest) {
       (await request(PlanVersionList, `${plan(id)}/versions`)).items,
     version: async (id: string, version: number): Promise<PlanVersionDetail> =>
       request(PlanVersionDetail, `${plan(id)}/versions/${parseInput(PlanVersionNumber, version)}`),
+    /**
+     * Review 3 (R01): the plan as a PDF (its bytes and file name). `version` is a kept version,
+     * drawn as it was kept; without one it is the plan as it is now, marked Draft until its
+     * content is finalized. `mode` 'download' is audited as a download. Nothing is sent.
+     */
+    planPdf: async (
+      id: string,
+      version?: number,
+      mode: PlanPdfMode = 'preview',
+    ): Promise<ApiBinaryFile> =>
+      binary(
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/pdf${toQuery(parseInput(PlanPdfQuery, { mode }))}`,
+        'tax-plan.pdf',
+      ),
 
     // ----- Strategy library -----
     strategies: async (query: PlanningStrategiesQuery = {}): Promise<PlanningStrategyPage> =>

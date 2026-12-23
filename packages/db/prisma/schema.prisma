@@ -3952,10 +3952,12 @@ model Document {
 
   // Target of message attachments.
   /// R0 stage C1
-  bookkeepingReceiptFor     BookkeepingTransaction[]   @relation("BookkeepingTransactionReceipt")
-  bookkeepingReportFiles    BookkeepingReportVersion[] @relation("BookkeepingReportVersionFile")
-  bookkeepingTermsAgreement BookkeepingTerms[]         @relation("BookkeepingTermsAgreement")
-  bookkeepingTermsSigned    BookkeepingTerms[]         @relation("BookkeepingTermsSignedAgreement")
+  bookkeepingReceiptFor     BookkeepingTransaction[]      @relation("BookkeepingTransactionReceipt")
+  bookkeepingReportFiles    BookkeepingReportVersion[]    @relation("BookkeepingReportVersionFile")
+  /// Flow-N10: the report adjustments it is evidence for.
+  bookkeepingAdjustments    BookkeepingReportAdjustment[] @relation("BookkeepingAdjustmentEvidence")
+  bookkeepingTermsAgreement BookkeepingTerms[]            @relation("BookkeepingTermsAgreement")
+  bookkeepingTermsSigned    BookkeepingTerms[]            @relation("BookkeepingTermsSignedAgreement")
 
   // R1 (Oct 21): secure share links to this document.
   links DocumentLink[]
@@ -11511,20 +11513,60 @@ model BookkeepingReport {
   deliveredByUserId  String?               @map("delivered_by_user_id") @db.Uuid
   /// The published engagement report the client sees.
   engagementReportId String?               @map("engagement_report_id") @db.Uuid
+  /// Flow-N1: the preparer's note for the reviewer (at most 2,000 characters). reviewNote stays the
+  /// reviewer's own (the reason for sending it back).
+  preparerNote       String?               @map("preparer_note")
   createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  engagement       Engagement                 @relation(fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
-  period           BookkeepingPeriod?         @relation(fields: [businessId, periodId], references: [businessId, id], onDelete: Restrict)
-  engagementReport EngagementReport?          @relation(fields: [engagementReportId], references: [id], onDelete: Restrict)
+  engagement       Engagement                    @relation(fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
+  period           BookkeepingPeriod?            @relation(fields: [businessId, periodId], references: [businessId, id], onDelete: Restrict)
+  engagementReport EngagementReport?             @relation(fields: [engagementReportId], references: [id], onDelete: Restrict)
   /// R0 stage C1: every generated version.
   versions         BookkeepingReportVersion[]
+  /// Flow-N10: the balanced changes to its draft figures.
+  adjustments      BookkeepingReportAdjustment[]
 
   @@unique([businessId, id])
   @@unique([engagementReportId])
   @@index([businessId, engagementId, status])
   @@index([businessId, status, dueOn])
   @@map("bookkeeping_reports")
+}
+
+/// Bookkeeping Review 3, Flow-N1 and Flow-N10 (approved by Rasel Dec 17 on team issue #65): one
+/// balanced change to a report's draft figures. It moves an amount from one of the client's
+/// categories to another (a reclass), so it is its own offset, with a reason and optional
+/// evidence (one of the client's documents). The draft is the source figures plus the live
+/// adjustments; the ledger and the period's entered figures never change. Added or voided only
+/// while the report is IN_PROGRESS; never deleted (voiding keeps the row and who did it).
+model BookkeepingReportAdjustment {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  businessId       String    @map("business_id") @db.Uuid
+  /// The report's client (the database checks it is the report's).
+  engagementId     String    @map("engagement_id") @db.Uuid
+  reportId         String    @map("report_id") @db.Uuid
+  /// The category the amount moves to (debited) and the one it moves from (credited).
+  debitCategoryId  String    @map("debit_category_id") @db.Uuid
+  creditCategoryId String    @map("credit_category_id") @db.Uuid
+  /// Positive; the two categories say which way it moves.
+  amountCents      BigInt    @map("amount_cents")
+  reason           String
+  /// Evidence: one of the client's documents.
+  documentId       String?   @map("document_id") @db.Uuid
+  createdByUserId  String    @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt         DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidedByUserId   String?   @map("voided_by_user_id") @db.Uuid
+
+  report         BookkeepingReport   @relation(fields: [businessId, reportId], references: [businessId, id], onDelete: Restrict)
+  debitCategory  BookkeepingCategory @relation("BookkeepingAdjustmentDebit", fields: [businessId, engagementId, debitCategoryId], references: [businessId, engagementId, id], onDelete: Restrict, map: "bookkeeping_report_adjustments_debit_category_fkey")
+  creditCategory BookkeepingCategory @relation("BookkeepingAdjustmentCredit", fields: [businessId, engagementId, creditCategoryId], references: [businessId, engagementId, id], onDelete: Restrict, map: "bookkeeping_report_adjustments_credit_category_fkey")
+  document       Document?           @relation("BookkeepingAdjustmentEvidence", fields: [businessId, engagementId, documentId], references: [businessId, engagementId, id], onDelete: Restrict, map: "bookkeeping_report_adjustments_document_fkey")
+
+  @@unique([businessId, id])
+  @@index([businessId, reportId])
+  @@map("bookkeeping_report_adjustments")
 }
 
 /// The firm's strategy library (Strategies & Recommendations): a named strategy with its category,
@@ -15244,13 +15286,16 @@ model BookkeepingCategory {
   createdAt        DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  engagement   Engagement                    @relation("BookkeepingCategories", fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
-  connection   BookkeepingConnection?        @relation(fields: [businessId, engagementId, connectionId], references: [businessId, engagementId, id], onDelete: Restrict)
-  parent       BookkeepingCategory?          @relation("BookkeepingCategoryParent", fields: [businessId, engagementId, parentId], references: [businessId, engagementId, id], onDelete: Restrict)
-  children     BookkeepingCategory[]         @relation("BookkeepingCategoryParent")
-  transactions BookkeepingTransaction[]
-  splits       BookkeepingTransactionSplit[]
-  refunds      BookkeepingRefund[]
+  engagement          Engagement                    @relation("BookkeepingCategories", fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
+  connection          BookkeepingConnection?        @relation(fields: [businessId, engagementId, connectionId], references: [businessId, engagementId, id], onDelete: Restrict)
+  parent              BookkeepingCategory?          @relation("BookkeepingCategoryParent", fields: [businessId, engagementId, parentId], references: [businessId, engagementId, id], onDelete: Restrict)
+  children            BookkeepingCategory[]         @relation("BookkeepingCategoryParent")
+  transactions        BookkeepingTransaction[]
+  splits              BookkeepingTransactionSplit[]
+  refunds             BookkeepingRefund[]
+  /// Flow-N10: report adjustments that move an amount to or from it.
+  adjustmentsDebited  BookkeepingReportAdjustment[] @relation("BookkeepingAdjustmentDebit")
+  adjustmentsCredited BookkeepingReportAdjustment[] @relation("BookkeepingAdjustmentCredit")
 
   @@unique([businessId, id])
   @@unique([businessId, engagementId, id])

@@ -138,7 +138,11 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
     routes: /\/business\/integrations\/providers\/:provider(\/connect)?$/,
   },
   // Each tax plan record has a version 1 (cases/tax-planning.ts).
-  { param: 'version', value: '1', routes: /\/tax-planning\/plans\/:id\/versions\/:version$/ },
+  {
+    param: 'version',
+    value: '1',
+    routes: /\/tax-planning\/plans\/:id\/versions\/:version(\/pdf)?$/,
+  },
   // A resource of the approved catalog (kept in code), not a record.
   {
     param: 'key',

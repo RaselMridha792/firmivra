@@ -644,4 +644,114 @@ describe("department members (Octavia's SM13)", () => {
       'NOT_FOUND',
     );
   });
+
+  it('Review 3 R09: active and total assigned stay apart, and an inactive account still counts as assigned', async () => {
+    // Two more synthetic members of firm A: one locked, one deactivated.
+    const extra = async (key: string, status: 'LOCKED' | 'DEACTIVATED') => {
+      const p = person(`${key}-${randomUUID().slice(0, 4)}`);
+      await asOwner({ kind: 'platform' }, (tx) =>
+        tx.user.create({
+          data: {
+            id: p.id,
+            cognitoSub: p.id,
+            pool: 'STAFF',
+            email: p.email,
+            name: `Fake R55d ${key}`,
+          },
+        }),
+      );
+      const m = await inFirm('a', (tx) =>
+        tx.membership.create({
+          data: { businessId: firms.a, userId: p.id, role: 'STAFF', status, jobTitle: 'Title' },
+          select: { id: true },
+        }),
+      );
+      return m.id;
+    };
+    const locked = await extra('locked', 'LOCKED');
+    const inactive = await extra('inactive', 'DEACTIVATED');
+    const d = await dept();
+    const t = await team(d.id);
+    ok(await setMembers(d.id, [member.staffA, member.invitedA, locked]));
+    // A deactivated account keeps the department and team it had.
+    await inFirm('a', async (tx) => {
+      await tx.memberDepartment.create({
+        data: { businessId: firms.a, membershipId: inactive, departmentId: d.id },
+      });
+      await tx.teamMember.createMany({
+        data: [member.staffA, inactive].map((membershipId) => ({
+          businessId: firms.a,
+          teamId: t.id,
+          membershipId,
+        })),
+      });
+    });
+    const counts = { active: 1, invited: 1, locked: 1, inactive: 1, total: 4 };
+    const detail = DepartmentDetail.parse(ok(await call('get', `/departments/${d.id}`, ownerA)));
+    expect(detail).toMatchObject({ staffCount: 1, assignedCount: 3, assigned: counts });
+    // The team under it follows the same rule.
+    expect(detail.teams.find((x) => x.id === t.id)).toMatchObject({
+      memberCount: 1,
+      assignedCount: 1,
+      assigned: { active: 1, invited: 0, locked: 0, inactive: 1, total: 2 },
+    });
+    expect(
+      StaffTeamDetail.parse(ok(await call('get', `/teams/${t.id}`, ownerA))).assigned.total,
+    ).toBe(2);
+    const listed = DepartmentListResponse.parse(
+      ok(await call('get', '/departments?pageSize=100', adminA)),
+    );
+    expect(listed.items.find((x) => x.id === d.id)?.assigned).toEqual(counts);
+
+    // The Staff Directory lists the same people for the department: every status is the total,
+    // and each status filter is its own count.
+    const directory = async (status: string) =>
+      ok(await call('get', `/staff?departmentId=${d.id}&status=${status}`, ownerA)) as {
+        total: number;
+        items: { id: string; status: string }[];
+      };
+    const all = await directory('all');
+    expect(all.total).toBe(counts.total);
+    expect(new Set(all.items.map((i) => i.id))).toEqual(
+      new Set([member.staffA, member.invitedA, locked, inactive]),
+    );
+    expect((await directory('active')).total).toBe(counts.active);
+    expect((await directory('invited')).total).toBe(counts.invited);
+    expect((await directory('locked')).total).toBe(counts.locked);
+    expect((await directory('inactive')).items.map((i) => i.id)).toEqual([inactive]);
+    // Manage Members still lists only the people it can change.
+    expect(new Set(names(await members(d.id)))).toEqual(
+      new Set([member.staffA, member.invitedA, locked]),
+    );
+
+    // Firm B counts only its own people, and reads none of firm A's.
+    const other = Department.parse(
+      ok(await call('post', '/departments', ownerB, { name: mark('Dept') }, 'b'), 201),
+    );
+    ok(
+      await call(
+        'put',
+        `/departments/${other.id}/members`,
+        ownerB,
+        { membershipIds: [member.ownerB] },
+        'b',
+      ),
+    );
+    const theirs = DepartmentListResponse.parse(
+      ok(await call('get', '/departments?pageSize=100', ownerB, undefined, 'b')),
+    );
+    expect(theirs.items.map((x) => x.id)).toEqual([other.id]);
+    expect(theirs.items[0]?.assigned).toEqual({
+      active: 1,
+      invited: 0,
+      locked: 0,
+      inactive: 0,
+      total: 1,
+    });
+    expectError(
+      await call('get', `/departments/${d.id}`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
 });

@@ -66,9 +66,11 @@ test('Export Selected exports only the clients chosen', async ({ page }) => {
   await bulk(page, 'Export Selected');
   const dialog = page.getByTestId('export-dialog');
   await expect(dialog).toContainText('the 2 clients you selected');
-  await page.evaluate(() => {
-    window.open = () => null;
-  });
   await page.getByRole('button', { name: 'Export 2 clients' }).click();
+  // Clients Review 3 R15: the file is a download link in the dialog (no popup to block).
+  await expect(dialog.getByTestId('export-ready')).toContainText('2 clients');
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download CSV' }).click();
+  expect((await download).suggestedFilename()).toMatch(/\.csv$/);
   await expect(page.getByText('Exported 2 clients.')).toBeVisible();
 });

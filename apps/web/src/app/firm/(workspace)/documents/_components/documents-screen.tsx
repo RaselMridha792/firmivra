@@ -122,10 +122,10 @@ export function DocumentsScreen({
       <DocumentsStatCards />
       {/* Clients V-003, V-004, V-009: the panels take the stat cards' own columns (same gap), so
           their edges line up: Folders the first card's column and the table the widest region;
-          the right rail the last column at 2xl, or three across under the table (one card's
-          column each) while the cards are three across. */}
+          the right rail the last column from xl (Clients Review 3 R19: 1280 px up), or three
+          across under the table (one card's column each) while the cards are three across. */}
       <div
-        className="grid grid-cols-1 gap-4 lg:grid-cols-3 2xl:grid-cols-5"
+        className="grid grid-cols-1 gap-4 lg:grid-cols-3 xl:grid-cols-5"
         data-testid="documents-columns"
       >
         <FoldersPanel
@@ -139,7 +139,7 @@ export function DocumentsScreen({
             resetPaging();
           }}
         />
-        <div className="flex min-w-0 flex-col gap-4 lg:col-span-2 2xl:col-span-3">
+        <div className="flex min-w-0 flex-col gap-4 lg:col-span-2 xl:col-span-3">
           <Card className="flex flex-col gap-4 p-4">
             <DocumentsFiltersBar
               clients={clients.data?.items ?? []}
@@ -266,7 +266,7 @@ export function DocumentsScreen({
           </Card>
         </div>
         <div
-          className="flex min-w-0 flex-col gap-4 lg:col-span-3 lg:grid lg:grid-cols-3 lg:items-start 2xl:col-span-1 2xl:flex 2xl:flex-col"
+          className="flex min-w-0 flex-col gap-4 lg:col-span-3 lg:grid lg:grid-cols-3 lg:items-start xl:col-span-1 xl:flex xl:flex-col"
           data-testid="documents-rail"
         >
           <QuickUploadCard clientId={clientId} />

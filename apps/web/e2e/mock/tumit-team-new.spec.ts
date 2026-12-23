@@ -14,7 +14,7 @@ test('checks the required fields, previews the account and creates it', async ({
   await expect(page.getByRole('list', { name: 'Create staff steps' })).toBeVisible();
 
   // Nothing filled: the contract's checks name each missing field.
-  await page.getByRole('button', { name: 'Create Account' }).click();
+  await page.getByRole('button', { name: 'Save Staff Record' }).click();
   await expect(page.getByText('Enter a first name.')).toBeVisible();
   await expect(page.getByText('Choose at least one department.')).toBeVisible();
   await expect(page.getByText('Choose a role.')).toBeVisible();
@@ -35,7 +35,7 @@ test('checks the required fields, previews the account and creates it', async ({
   await expect(preview).toContainText('Tax Preparer');
   await expect(preview).toContainText('Full-Time');
 
-  await page.getByRole('button', { name: 'Create Account' }).click();
+  await page.getByRole('button', { name: 'Save Staff Record' }).click();
   // The Success page may compile on first use in dev, so the wait is longer.
   await expect(page).toHaveURL(/\/team\/[0-9a-f-]{36}\/created$/, { timeout: 30_000 });
 });

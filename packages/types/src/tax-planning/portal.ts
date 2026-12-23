@@ -11,6 +11,10 @@ import { TaxPlanId } from './schemas.js';
  * or asks a question, requests a revision or requests a meeting: a request moves a plan waiting
  * on the client to Needs Review, and the plan's assigned staff get a bell item. The client never
  * sees the firm's screening, figures' notes or internal notes.
+ *
+ * Review 3 R12: what the firm asked of the client (information or a document) shows in the portal
+ * too, on a plan not sent yet as well, and the client answers it there: the answer is kept with
+ * the request, the plan moves to Needs Review and the assigned staff get a bell item.
  */
 
 const DateTime = z.iso.datetime({ offset: true });
@@ -46,6 +50,34 @@ export const MY_TAX_PLAN_REQUEST_LABELS: Record<MyTaxPlanRequestKind, string> = 
   REVISION: 'Revision request',
   MEETING: 'Meeting request',
 };
+
+/**
+ * R12: what the firm asked of the client on a plan: a written answer (INFORMATION) or a document.
+ * The plan's name and link only once the plan was sent (`planId` and `planName` null until then).
+ */
+export const MyTaxPlanFirmRequest = z.object({
+  id: z.uuid(),
+  /** The plan it is about, as the answer route takes it. */
+  onPlanId: TaxPlanId,
+  planId: TaxPlanId.nullable(),
+  planName: z.string().nullable(),
+  planYear: z.number().int(),
+  kind: z.enum(['INFORMATION', 'DOCUMENT']),
+  body: z.string(),
+  status: z.enum(['OPEN', 'ANSWERED', 'CLOSED']),
+  /** The answer kept with the request. */
+  response: z.string().nullable(),
+  /** The client's own document given with the answer. */
+  documentId: z.uuid().nullable(),
+  createdAt: DateTime,
+  answeredAt: DateTime.nullable(),
+  /** Open, on a plan that is not closed: the client may answer. */
+  canAnswer: z.boolean(),
+});
+export type MyTaxPlanFirmRequest = z.infer<typeof MyTaxPlanFirmRequest>;
+
+export const MyTaxPlanFirmRequestList = z.object({ items: z.array(MyTaxPlanFirmRequest) });
+export type MyTaxPlanFirmRequestList = z.infer<typeof MyTaxPlanFirmRequestList>;
 
 export const MyTaxPlanRow = z.object({
   id: TaxPlanId,
@@ -91,6 +123,8 @@ export const MyTaxPlan = MyTaxPlanRow.extend({
       createdAt: DateTime,
     }),
   ),
+  /** R12: what the firm asked of the client on this plan, newest first. */
+  firmRequests: z.array(MyTaxPlanFirmRequest),
   can: z.object({
     /** This version was sent for review and is not approved yet. */
     approve: z.boolean(),
@@ -111,12 +145,28 @@ export type CreateMyTaxPlanRequest = z.input<typeof CreateMyTaxPlanRequest>;
 export const ApproveMyTaxPlanRequest = z.strictObject({ version: z.number().int().min(1) });
 export type ApproveMyTaxPlanRequest = z.input<typeof ApproveMyTaxPlanRequest>;
 
+/**
+ * R12: POST .../tax-plans/:id/requests/:requestId/answer, the client's answer to what the firm
+ * asked: the words, and optionally one of the client's own portal documents.
+ */
+export const AnswerMyTaxPlanRequest = z.strictObject({
+  response: z
+    .string()
+    .trim()
+    .min(1, 'Write your answer')
+    .max(4000, 'Keep it under 4,000 characters'),
+  documentId: z.uuid().nullable().optional(),
+});
+export type AnswerMyTaxPlanRequest = z.input<typeof AnswerMyTaxPlanRequest>;
+
 const post = (body?: unknown) => ({ method: 'POST', ...(body === undefined ? {} : { body }) });
 
 /**
  * `api.myTaxPlans(slug)`: the signed-in client's tax plans at this firm (portal). Another client's
  * plan, or one never sent, is 404. Approving a version that is not the one awaiting review, or
- * one already approved, is 409 INVALID_STATUS; a closed plan takes no request (409).
+ * one already approved, is 409 INVALID_STATUS; a closed plan takes no request (409). A request of
+ * the firm is answered once (409 after that); another client's, or a document not the client's
+ * own, is 404.
  */
 export function createMyTaxPlansClient(request: ApiRequest, firmSlug: string) {
   const base = () => `${portalMe(firmSlug)}/tax-plans`;
@@ -128,6 +178,19 @@ export function createMyTaxPlansClient(request: ApiRequest, firmSlug: string) {
       request(MyTaxPlan, `${one(id)}/requests`, post(parseInput(CreateMyTaxPlanRequest, body))),
     approve: (id: string, body: ApproveMyTaxPlanRequest): Promise<MyTaxPlan> =>
       request(MyTaxPlan, `${one(id)}/approve`, post(parseInput(ApproveMyTaxPlanRequest, body))),
+    /** What the firm asked of the client, on every plan of theirs (sent or not), newest first. */
+    firmRequests: async (): Promise<MyTaxPlanFirmRequest[]> =>
+      (await request(MyTaxPlanFirmRequestList, `${base()}/firm-requests`)).items,
+    answer: async (
+      id: string,
+      requestId: string,
+      body: AnswerMyTaxPlanRequest,
+    ): Promise<MyTaxPlanFirmRequest> =>
+      request(
+        MyTaxPlanFirmRequest,
+        `${one(id)}/requests/${parseInput(z.uuid(), requestId)}/answer`,
+        post(parseInput(AnswerMyTaxPlanRequest, body)),
+      ),
   };
 }
 export type MyTaxPlansClient = ReturnType<typeof createMyTaxPlansClient>;

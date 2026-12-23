@@ -98,8 +98,8 @@ async function guarded<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
- * The most SSN and EIN answers one save may seal. Annual Tax, the form with the most, allows 102:
- * the SSN and the spouse's, plus one in each dependent row and each business row (50 rows each,
+ * The most SSN and EIN answers one save may seal. Annual Tax, the form with the most, allows 104:
+ * the SSN and the spouse's, plus one in each dependent row and each business row (51 rows each,
  * `INTAKE_LIMITS.maxRows`). Each seal is its own KMS call, so a save over this is refused before
  * any of them runs.
  */

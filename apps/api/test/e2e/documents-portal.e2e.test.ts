@@ -1176,6 +1176,14 @@ describe('document requests', () => {
         await call('get', '/me/document-requests', people.primary),
       ).items.find((i) => i.id === r.id)?.status,
     ).toBe('CANCELLED');
+    // Only the household: an AUTHORIZED login (open requests only) and another client never get it.
+    for (const who of [people.authorized, people.other]) {
+      expect(
+        exact(MyDocumentRequestList, await call('get', '/me/document-requests', who)).items.map(
+          (i) => i.id,
+        ),
+      ).not.toContain(r.id);
+    }
     const actions = (await auditOf(r.id)).map((a) => a.action);
     expect(actions).toEqual([
       'document_request.created',
