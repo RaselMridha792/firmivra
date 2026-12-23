@@ -66,9 +66,11 @@ export interface QaSeedResult {
 export async function seedQa(owner: PrismaClient): Promise<QaSeedResult> {
   const result: QaSeedResult = { seeded: [], missing: [] };
   await runInScope(owner, { kind: 'platform' }, async (tx) => {
-    if (!(await tx.user.findUnique({ where: { id: QA_USER.id } }))) {
-      await tx.user.create({ data: { ...QA_USER, pool: 'STAFF' } });
-    }
+    await tx.user.upsert({
+      where: { id: QA_USER.id },
+      update: {},
+      create: { ...QA_USER, pool: 'STAFF' },
+    });
   });
   for (const firm of QA_FIRMS) {
     const business = await runInScope(owner, { kind: 'platform' }, (tx) =>
@@ -88,12 +90,14 @@ export async function seedQa(owner: PrismaClient): Promise<QaSeedResult> {
 
 async function seedFirm(tx: TxClient, businessId: string, f: number) {
   const id = (n: number) => qaId(f, n);
-  // Already seeded: the firm's marker row (its fixture membership) exists.
-  if (await tx.membership.findUnique({ where: { id: id(1) } })) return;
   const userId = QA_USER.id;
-  await tx.membership.create({
-    data: { id: id(1), businessId, userId, role: 'STAFF', status: 'DEACTIVATED' },
+  // The marker insert serializes concurrent seed runs: only the transaction that inserted it
+  // continues, while later runs wait for it and then skip the already complete firm's fixtures.
+  const marker = await tx.membership.createMany({
+    data: [{ id: id(1), businessId, userId, role: 'STAFF', status: 'DEACTIVATED' }],
+    skipDuplicates: true,
   });
+  if (marker.count === 0) return;
   const clients = [id(2), id(3), id(4)];
   for (const [i, clientId] of clients.entries()) {
     await tx.client.create({

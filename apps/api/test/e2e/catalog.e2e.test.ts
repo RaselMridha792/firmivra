@@ -125,6 +125,15 @@ async function asOwner<T>(
   }
 }
 
+async function asApp<T>(businessId: string, work: Parameters<typeof runInScope<T>>[2]): Promise<T> {
+  const client = createPrismaClient(fx.appUrl, TEST_CLIENT_OPTIONS);
+  try {
+    return await runInScope(client, { kind: 'business', businessId }, work);
+  } finally {
+    await client.$disconnect();
+  }
+}
+
 const auditActions = (entityId: string) =>
   asOwner(ids.firmA, async (tx) =>
     (await tx.auditLog.findMany({ where: { entityId }, orderBy: { createdAt: 'asc' } })).map(
@@ -2001,5 +2010,179 @@ describe('business legal entities (T67)', () => {
       .get(`/api/v1/portal/${ids.slugB}/entities/${entity.id}/logo`)
       .set('x-forwarded-for', viewer());
     expectError(foreign, 404, 'NOT_FOUND');
+  });
+});
+
+describe('package order database contract', () => {
+  it('keeps test orders isolated and enforces tenant, totals, idempotency and invoice invariants', async () => {
+    const category = await mkCategory();
+    const service = await mkService(category.id);
+    const pkg = await mkPackage(category.id, [service.id]);
+    const clientA = await asOwner(ids.firmA, (tx) =>
+      tx.client.create({
+        data: { businessId: ids.firmA, displayName: name('checkout client A') },
+        select: { id: true },
+      }),
+    );
+    const clientB = await asOwner(ids.firmB, (tx) =>
+      tx.client.create({
+        data: { businessId: ids.firmB, displayName: name('checkout client B') },
+        select: { id: true },
+      }),
+    );
+    const paidAt = new Date();
+    const testOrderData = {
+      businessId: ids.firmA,
+      clientId: clientA.id,
+      packageId: pkg.id,
+      addOns: [{ name: 'Extra review', priceCents: 2500 }],
+      subtotalCents: 15_000,
+      discountCents: 15_000,
+      discountReason: 'R9 test 100% discount',
+      taxCents: 0,
+      totalCents: 0,
+      status: 'PAID' as const,
+      isTest: true,
+      idempotencyKey: randomUUID(),
+      paidAt,
+    };
+    const testOrder = await asOwner(ids.firmA, (tx) =>
+      tx.packageOrder.create({ data: testOrderData }),
+    );
+
+    expect(testOrder).toMatchObject({
+      businessId: ids.firmA,
+      clientId: clientA.id,
+      packageId: pkg.id,
+      isTest: true,
+      invoiceId: null,
+      status: 'PAID',
+      totalCents: 0,
+      addOns: [{ name: 'Extra review', priceCents: 2500 }],
+    });
+    expect(
+      await asApp(ids.firmA, (tx) =>
+        tx.packageOrder.findUnique({
+          where: { businessId_id: { businessId: ids.firmA, id: testOrder.id } },
+        }),
+      ),
+    ).toMatchObject({ id: testOrder.id, isTest: true });
+    expect(
+      await asApp(ids.firmB, (tx) => tx.packageOrder.findFirst({ where: { id: testOrder.id } })),
+    ).toBeNull();
+
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: { ...testOrderData, totalCents: 1, idempotencyKey: randomUUID() },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: {
+            ...testOrderData,
+            status: 'AWAITING_PAYMENT',
+            paidAt: null,
+            idempotencyKey: randomUUID(),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: {
+            ...testOrderData,
+            isTest: false,
+            status: 'AWAITING_PAYMENT',
+            paidAt: null,
+            subtotalCents: 15_000,
+            discountCents: 0,
+            totalCents: 15_000,
+            idempotencyKey: randomUUID(),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: { ...testOrderData, paidAt: null, idempotencyKey: randomUUID() },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: { ...testOrderData, idempotencyKey: testOrderData.idempotencyKey },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: {
+            ...testOrderData,
+            clientId: clientB.id,
+            idempotencyKey: randomUUID(),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    const invoice = await asOwner(ids.firmA, (tx) =>
+      tx.invoice.create({
+        data: {
+          businessId: ids.firmA,
+          clientId: clientA.id,
+          number: `R9-${run}-${randomUUID()}`,
+        },
+        select: { id: true },
+      }),
+    );
+    const realOrderData = {
+      businessId: ids.firmA,
+      clientId: clientA.id,
+      packageId: pkg.id,
+      invoiceId: invoice.id,
+      subtotalCents: 15_000,
+      discountCents: 0,
+      taxCents: 0,
+      totalCents: 15_000,
+      status: 'AWAITING_PAYMENT' as const,
+      isTest: false,
+      idempotencyKey: randomUUID(),
+    };
+    await asOwner(ids.firmA, (tx) => tx.packageOrder.create({ data: realOrderData }));
+    const zeroInvoice = await asOwner(ids.firmA, (tx) =>
+      tx.invoice.create({
+        data: {
+          businessId: ids.firmA,
+          clientId: clientA.id,
+          number: `R9-zero-${run}-${randomUUID()}`,
+        },
+        select: { id: true },
+      }),
+    );
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({
+          data: {
+            ...realOrderData,
+            invoiceId: zeroInvoice.id,
+            subtotalCents: 0,
+            totalCents: 0,
+            idempotencyKey: randomUUID(),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asOwner(ids.firmA, (tx) =>
+        tx.packageOrder.create({ data: { ...realOrderData, idempotencyKey: randomUUID() } }),
+      ),
+    ).rejects.toThrow();
   });
 });
