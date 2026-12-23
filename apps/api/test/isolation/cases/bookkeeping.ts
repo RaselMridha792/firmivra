@@ -479,6 +479,12 @@ export const cases: CaseModule['cases'] = {
   // store in tests: a found reconciliation's statement can't be fetched, so the firm's own get 503.
   [`POST ${BASE}/reconciliations/:id/statement/read`]: { params: recon, body: {}, expect: 503 },
   [`POST ${BASE}/reconciliations/:id/ready`]: { params: recon },
+  // Review 3 (Flow-N4): another firm's member is never the reviewer.
+  [`PUT ${BASE}/reconciliations/:id/review`]: {
+    params: recon,
+    body: { reviewRouting: 'ASSIGNED' },
+    bodyIds: { reviewerUserId: 'adminUser' },
+  },
   [`POST ${BASE}/reconciliations/:id/approve`]: {
     params: { id: 'bookkeepingReconciliationReady' },
   },
@@ -506,6 +512,11 @@ export const cases: CaseModule['cases'] = {
   [`PATCH ${BASE}/reports/:id`]: { params: reportId, body: { basis: 'CASH' } },
   [`POST ${BASE}/reports/:id/start`]: { params: reportId },
   [`POST ${BASE}/reports/:id/submit-review`]: { params: { id: 'bookkeepingReportStarted' } },
+  [`PUT ${BASE}/reports/:id/review`]: {
+    params: reportId,
+    body: { reviewRouting: 'ASSIGNED' },
+    bodyIds: { reviewerUserId: 'adminUser' },
+  },
   [`POST ${BASE}/reports/:id/send-back`]: { params: { id: 'bookkeepingReportReview' } },
   [`POST ${BASE}/reports/:id/approve`]: { params: { id: 'bookkeepingReportReview' } },
   [`POST ${BASE}/reports/:id/deliver`]: {
