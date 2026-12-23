@@ -29,6 +29,7 @@ import { errorCode, errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { UnsavedDialog, useUnsavedGuard } from '../../../tasks/_components/unsaved-guard';
 
+import { BackToStaff } from '../../_components/back-to-staff';
 import { NOT_LOADED } from '../../_components/quiet-card';
 import { MultiPick } from '../../new/_components/multi-pick';
 import { SectionCard } from '../../new/_components/section-card';
@@ -779,12 +780,9 @@ function EditForm({
                 </span>
               ) : null}
               <div className="ml-auto flex flex-wrap gap-3">
-                <Link
-                  href="/team"
-                  className="inline-flex min-h-11 items-center rounded-control border border-action px-12 text-sm font-semibold text-action hover:bg-folder-surface"
-                >
+                <BackToStaff className="inline-flex min-h-11 items-center rounded-control border border-action px-12 text-sm font-semibold text-action hover:bg-folder-surface">
                   Cancel
-                </Link>
+                </BackToStaff>
                 <Button
                   type="submit"
                   form="edit-staff-form"

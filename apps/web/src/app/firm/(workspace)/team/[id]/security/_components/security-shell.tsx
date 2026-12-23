@@ -4,6 +4,7 @@ import { Badge, Callout, Skeleton } from '@firmivra/ui';
 import { ArrowLeft, GearSix, Info, LockSimple } from '@phosphor-icons/react';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { BackToStaff } from '../../../_components/back-to-staff';
 import { NOT_LOADED } from '../../../_components/quiet-card';
 import { STATUS_LOOKS, longDate } from '../../_components/staff-parts';
 import { BigAvatar } from '../../_components/staff-side';
@@ -43,13 +44,10 @@ export function SecurityShell({
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <header className="flex flex-col gap-1">
-        <Link
-          href="/team"
-          className="inline-flex min-h-9 w-fit items-center gap-2 text-sm font-semibold text-link hover:underline"
-        >
+        <BackToStaff className="inline-flex min-h-9 w-fit items-center gap-2 text-sm font-semibold text-link hover:underline">
           <ArrowLeft aria-hidden weight="bold" className="size-4" />
           Back to Staff Management
-        </Link>
+        </BackToStaff>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <span className="flex size-16 shrink-0 items-center justify-center rounded-xl bg-action text-on-action">

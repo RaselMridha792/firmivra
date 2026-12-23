@@ -1,9 +1,9 @@
 'use client';
 
-import type { Department, GroupStatusFilter } from '@firmivra/types';
+import { type Department, GroupStatusFilter } from '@firmivra/types';
 import { Button, SearchField, Select, Table } from '@firmivra/ui';
 import { Plus } from '@phosphor-icons/react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { useFirm } from '../../../../../../components/firm-context';
 import { api } from '../../../../../../lib/api';
@@ -46,7 +46,13 @@ export function DepartmentsScreen({ fromWorkflow = false }: { fromWorkflow?: boo
   const router = useRouter();
   const [search, setSearch] = useState('');
   const query = useDeferredValue(search.trim());
-  const [status, setStatus] = useState<GroupStatusFilter>('all');
+  // R02: Staff Management's Departments card counts the active departments and opens them
+  // (?status=active), so the list it opens is the number it showed.
+  const params = useSearchParams();
+  const [status, setStatus] = useState<GroupStatusFilter>(() => {
+    const asked = GroupStatusFilter.safeParse(params.get('status'));
+    return asked.success ? asked.data : 'all';
+  });
   const [page, setPage] = useState(1);
   const [picked, setPicked] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
