@@ -944,10 +944,18 @@ export const TaxOpportunityDetail = TaxOpportunityRow.extend({
     effectiveRateAfterBp: z.number().int().nullable(),
   }),
   recommendedActions: z.array(z.string()),
-  eligibility: z.array(z.object({ text: z.string(), met: z.boolean() })),
+  /** R13 (Review 3): each check with the reason staff gave for it (null: none given). */
+  eligibility: z.array(
+    z.object({ text: z.string(), met: z.boolean(), reason: z.string().nullable() }),
+  ),
   documentsNeeded: z.array(
     z.object({ index: z.number().int(), label: z.string(), received: z.boolean() }),
   ),
+  /**
+   * R13 (Review 3): the library strategy this opportunity was made from (its template), by the
+   * name the library has now; null for a custom opportunity.
+   */
+  strategy: z.object({ id: PlanningStrategyId, name: z.string() }).nullable(),
   plan: z.object({ id: TaxPlanId, name: z.string() }).nullable(),
   discussionOn: CalendarDate.nullable(),
   reviewed: z.boolean(),
@@ -1004,8 +1012,15 @@ export const OpportunityDataPointInput = z
     text: clearable(text(200)),
   })
   .refine((d) => d.amountCents != null || d.text != null, 'Enter an amount or a value');
-/** C10 (Review 2): an eligibility check or assumption, and whether the client meets it. */
-export const OpportunityEligibilityInput = z.strictObject({ text: text(300), met: z.boolean() });
+/**
+ * C10 (Review 2): an eligibility check or assumption, and whether the client meets it. R13
+ * (Review 3): `reason` says why it is met or not for this client, and is kept with the check.
+ */
+export const OpportunityEligibilityInput = z.strictObject({
+  text: text(300),
+  met: z.boolean(),
+  reason: clearable(text(300)),
+});
 
 export const CreateTaxOpportunityRequest = z.strictObject({
   clientId: z.uuid(),
