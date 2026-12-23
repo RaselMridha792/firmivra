@@ -994,8 +994,9 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
             <h3 className="mb-1 text-sm font-semibold text-action">{g}</h3>
             <div className="grid min-w-[44rem] grid-cols-[1.4fr_1fr_1fr_1.2fr_1fr] gap-x-3 gap-y-2">
               <span className="text-xs font-semibold text-muted">Figure</span>
-              <span className="text-xs font-semibold text-muted">{year - 1} (prior year, $)</span>
-              <span className="text-xs font-semibold text-muted">{year} (projected, $)</span>
+              {/* R13 (Review 3): the amount headings are blue, with their year and currency. */}
+              <span className="text-xs font-semibold text-action">{year - 1} (prior year, $)</span>
+              <span className="text-xs font-semibold text-action">{year} (projected, $)</span>
               <span className="text-xs font-semibold text-muted">Source</span>
               <span className="text-xs font-semibold text-muted">As of</span>
               {rows
