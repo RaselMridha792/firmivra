@@ -304,7 +304,7 @@ describe('the follow-up questions show only for the answer they follow', () => {
         { ...row, id: 'r2', state: 'GA' },
       ],
     });
-    expect(twice.issues.map((i) => i.message)).toEqual(['GA is listed twice']);
+    expect(twice.issues.map((i) => i.message)).toEqual(['Georgia is listed twice']);
   });
 
   it('Bookkeeping: the inventory questions and slot only for a business with inventory', () => {

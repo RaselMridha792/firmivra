@@ -151,7 +151,7 @@
 }
 
 /* A thin line between a card's title and its fields (PM, Dec 16); not on a bar or a heading. */
-.scale [data-intake-panel]:not([class*='sm:flex'], [class*='border-0']) > header:not(.sr-only) {
+.scale [data-intake-panel-kind='card'] > header:not(.sr-only) {
   padding-bottom: calc(var(--intake-gap) * 0.85);
   border-bottom: 1px solid var(--color-divider);
 }

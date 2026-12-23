@@ -58,3 +58,15 @@ describe('intake cards in two columns', () => {
     expect(columns[1]).toBe(2);
   });
 });
+
+describe('panelColumns kept answers (#1919 review)', () => {
+  it('answers the same rows the same way, with a copy the caller may change', () => {
+    const rows = [30, 12, 18, 25, 9, 14, 22, 11, 16, 19, 8, 27, 13, 21];
+    const first = panelColumns(rows);
+    first[1] = first[1] === 1 ? 2 : 1;
+    const again = panelColumns(rows);
+    expect(again).not.toEqual(first);
+    expect(again).toEqual(panelColumns([...rows]));
+    expect(panelColumns(rows, { previous: again, slack: 1000 })).toEqual(again);
+  });
+});
