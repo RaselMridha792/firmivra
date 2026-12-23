@@ -243,7 +243,10 @@ export function activityLabel(a: ActivityData, source: LeadSource): string {
     return assigned.assigned ? 'Lead assigned' : 'Lead unassigned';
   }
   const base = ACTIVITY_LABELS[a.kind] ?? 'Activity';
-  return a.summary && a.kind !== 'NOTE' ? `${base}: ${a.summary}` : base;
+  if (!a.summary || a.kind === 'NOTE') return base;
+  // Leads Review 3 (Original 7): a summary that already names its kind ("Call: Connected", the
+  // call dialog's) is not named twice.
+  return a.summary.startsWith(`${base}:`) ? a.summary : `${base}: ${a.summary}`;
 }
 
 /**
