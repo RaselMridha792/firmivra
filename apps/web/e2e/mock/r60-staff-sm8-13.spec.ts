@@ -31,7 +31,8 @@ test('the summary cards open the matching list; Manage Staff Accounts opens the 
 
   await page.getByRole('link', { name: 'Staff Management' }).first().click();
   await page.getByTestId('kpi-departments').click();
-  await expect(page).toHaveURL(/\/team\/departments$/);
+  // R02: the card counts the active departments, so it opens those.
+  await expect(page).toHaveURL(/\/team\/departments\?status=active$/);
 });
 
 test('Manage Members puts staff in a department with no team, and keeps everyone in one', async ({
