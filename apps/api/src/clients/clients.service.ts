@@ -820,6 +820,8 @@ export class ClientsService {
         filters: Object.keys(q)
           .filter((k) => q[k as keyof ExportBody] !== undefined)
           .sort(),
+        // Clients Review 3 R15: how many clients were chosen for Export Selected (ids stay out).
+        ...(only ? { selected: only.length } : {}),
       },
     );
     return {

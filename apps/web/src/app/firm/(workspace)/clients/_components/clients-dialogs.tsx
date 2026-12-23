@@ -3,6 +3,7 @@
 import {
   type BulkClientsRequest,
   type ClientAccountType,
+  type ClientExportLink,
   type ClientStatus,
   type CreateClientRequest,
   type ExportClientsRequest,
@@ -586,8 +587,14 @@ export function ExportDialog({
   onDone: (text: string) => void;
 }) {
   const exporting = useApiMutation((body: ExportClientsRequest) => api.clients.exportList(body));
+  // Clients Review 3 R15: a new tab opened after the wait is stopped by the popup blocker, and
+  // nothing said so. The file is offered here as a download link instead, and the list says
+  // "Exported" only once it is taken.
+  const [link, setLink] = useState<ClientExportLink | null>(null);
   const count = Math.min(total, 5000);
   const noun = count === 1 ? 'client' : 'clients';
+  const done = (l: ClientExportLink) =>
+    onDone(`Exported ${l.rowCount} ${l.rowCount === 1 ? 'client' : 'clients'}.`);
   return (
     <Modal
       open
@@ -599,21 +606,24 @@ export function ExportDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={count === 0 || exporting.isPending}
-            onClick={() =>
-              exporting.mutate(query, {
-                onSuccess: (link) => {
-                  window.open(link.url, '_blank', 'noopener');
-                  onDone(
-                    `Exported ${link.rowCount} ${link.rowCount === 1 ? 'client' : 'clients'}.`,
-                  );
-                },
-              })
-            }
-          >
-            {exporting.isPending ? 'Exporting…' : `Export ${count} ${noun}`}
-          </Button>
+          {link ? (
+            <a
+              href={link.url}
+              download={link.fileName}
+              onClick={() => done(link)}
+              // The kit's primary Button, as a link: the download starts from the click itself.
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-medium text-on-action transition-colors hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            >
+              Download CSV
+            </a>
+          ) : (
+            <Button
+              disabled={count === 0 || exporting.isPending}
+              onClick={() => exporting.mutate(query, { onSuccess: setLink })}
+            >
+              {exporting.isPending ? 'Exporting…' : `Export ${count} ${noun}`}
+            </Button>
+          )}
         </div>
       }
     >
@@ -632,6 +642,12 @@ export function ExportDialog({
         {exporting.error ? (
           <p role="alert" className="text-danger">
             {errorMessage(exporting.error, CLIENT_ERRORS)}
+          </p>
+        ) : null}
+        {link ? (
+          <p role="status" className="font-medium text-heading" data-testid="export-ready">
+            {link.rowCount} {link.rowCount === 1 ? 'client' : 'clients'} in {link.fileName}.
+            Download it within five minutes.
           </p>
         ) : null}
       </div>
