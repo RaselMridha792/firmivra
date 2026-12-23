@@ -6,6 +6,7 @@ import {
   type BeginSubmitted,
   type IntakeAnswersInput,
   type IntakeSignatureInput,
+  type LegalAcceptanceInput,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
@@ -13,7 +14,12 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
-import { requireFirmWideAgreement, signatureMissing } from '../intake/intake-agreement.js';
+import {
+  requireFirmWideAgreement,
+  serviceAgreementOff,
+  signatureInvalid,
+  signatureMissing,
+} from '../intake/intake-agreement.js';
 import { lockVersion, prepareSubmit, type SlotFile } from '../intake/intake-submit.js';
 import type { IntakeSigner } from '../intake/intake-signing.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
@@ -65,10 +71,20 @@ export class DraftSubmitService {
     slug: string,
     path: string,
     req: Request,
-    body: { answers?: IntakeAnswersInput; signature?: z.output<typeof IntakeSignatureInput> },
+    body: {
+      answers?: IntakeAnswersInput;
+      signature?: z.output<typeof IntakeSignatureInput>;
+      acceptLegal?: LegalAcceptanceInput | null;
+    },
     signer: IntakeSigner,
     source: { ip: string | null; userAgent: string | null },
   ): Promise<BeginSubmitted> {
+    // Appointments Review 4 (R10): a submit without a signature only for a service whose agreement
+    // staff turned off; any other is refused before anything is saved, as the request schema
+    // refused it while every Begin Online submit was signed.
+    if (!body.signature && !(await this.agreementOff(await this.drafts.draftOf(slug, path, req)))) {
+      throw signatureInvalid();
+    }
     if (body.answers) {
       // The review step's answers, saved first as a save of that step (kept if the submit fails).
       const open = await this.drafts.draftOf(slug, path, req);
@@ -109,11 +125,25 @@ export class DraftSubmitService {
         ) {
           throw changed();
         }
-        // Begin Online is always signed (the lead's Terms and Privacy acceptance is part of it).
+        // Begin Online is always signed (the lead's Terms and Privacy acceptance is part of it),
+        // unless the service's agreement is turned off (Appointments Review 4, R10): then it is
+        // submitted unsigned, and a signature sent anyway is still checked in full.
         const signature = body.signature;
-        if (!signature) throw signatureMissing();
+        if (!signature && !(await serviceAgreementOff(tx, draft.service.id))) {
+          throw signatureMissing();
+        }
         // Nothing to sign: 409 NO_INTAKE_AGREEMENT before any file or version changes.
-        await requireFirmWideAgreement(tx, businessId);
+        if (signature) await requireFirmWideAgreement(tx, businessId);
+        // Appointments Review 4 (R10): unsigned, the lead's Terms and Privacy acceptance is kept on
+        // its own (R14's acceptLegal: 400 without it, 409 TERMS_OUTDATED for older versions), with
+        // the IP and browser, before any file or version changes.
+        if (!signature) {
+          await signer.acceptLegal(tx, {
+            businessId,
+            submissionId: current.id,
+            accepted: body.acceptLegal,
+          });
+        }
         // The agreements signed are those of the draft's own service, as the review step's block
         // shows them (GET .../draft/agreements): a shared form's service may not be the kind's
         // Begin Online one (INTAKE-ACCESS-02). An archived service takes no submit.
@@ -135,14 +165,21 @@ export class DraftSubmitService {
         // Answers first, then the signature (R14 freezes them), then the version submitted.
         // R14's sign(): the lead's Terms and Privacy acceptance is required when the firm has
         // published both (400 VALIDATION_FAILED without it, 409 TERMS_OUTDATED for old versions).
-        await lockVersion(tx, ids, answers, null, () =>
-          signer.sign(tx, {
-            ...ids,
-            serviceId: service.id,
-            signer: { kind: 'lead', leadId, email: lead.email },
-            signature,
-            ...source,
-          }),
+        await lockVersion(
+          tx,
+          ids,
+          answers,
+          null,
+          signature
+            ? () =>
+                signer.sign(tx, {
+                  ...ids,
+                  serviceId: service.id,
+                  signer: { kind: 'lead', leadId, email: lead.email },
+                  signature,
+                  ...source,
+                })
+            : null,
         );
         const { submittedAt } = await tx.intakeSubmission.findUniqueOrThrow({
           where: { id: current.id },
@@ -198,6 +235,13 @@ export class DraftSubmitService {
     await this.removeObjects(businessId, done.keys);
     await this.emails(draft, done.email, done.staff, done.clientName);
     return { received: true, form: draft.form, submittedAt: done.submittedAt.toISOString() };
+  }
+
+  /** Appointments Review 4 (R10): the draft's service has its client agreement turned off. */
+  private agreementOff(draft: Draft): Promise<boolean> {
+    return this.database.withScope({ kind: 'business', businessId: draft.firm.id }, (tx) =>
+      serviceAgreementOff(tx, draft.service.id),
+    );
   }
 
   /** The removed files' objects, each only while no row has its key. */

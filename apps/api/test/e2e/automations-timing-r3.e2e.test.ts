@@ -10,7 +10,11 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
+  AutomationEventConfirmation,
+  AutomationExplanation,
+  AutomationMatches,
   AutomationOverview,
+  AutomationPreview,
   AutomationRuleDetail,
   AutomationRunDetail,
   AutomationRunPage,
@@ -19,6 +23,7 @@ import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { addDays, zonedDate, zonedInstant } from '../../src/appointments/calendar.js';
+import { dueMoment } from '../../src/automations/matching.js';
 import { AUTOMATION_FILES, type AutomationFiles } from '../../src/automations/automation-files.js';
 import {
   type BusinessCalendar,
@@ -72,13 +77,16 @@ const ok = (res: Response, status = 200) => {
   return res.body as unknown;
 };
 const mark = (what: string) => `${what} ${run} ${randomUUID().slice(0, 6)}`;
-const createRule = async (actions: object[]) =>
+const createRule = async (
+  actions: object[],
+  trigger: object = { module: 'CLIENTS', event: 'client.created' },
+) =>
   AutomationRuleDetail.parse(
     ok(
       await call('post', '/rules', {
         name: mark('Timing'),
         category: 'CLIENTS',
-        definition: { trigger: { module: 'CLIENTS', event: 'client.created' }, actions },
+        definition: { trigger, actions },
       }),
       201,
     ),
@@ -158,6 +166,91 @@ afterAll(async () => {
 });
 
 describe('action timing (Automations Review 3 R20, R21)', () => {
+  it('uses firm midnight for date reminders and business days for confirmed-event offsets', async () => {
+    const clientId = await newClient('Date offset');
+    await inFirm((tx) =>
+      tx.complianceDeadline.create({
+        data: {
+          businessId: firm,
+          clientId,
+          name: mark('Date deadline'),
+          type: 'OTHER',
+          dueOn: new Date('2027-01-06T00:00:00Z'),
+        },
+      }),
+    );
+    const reminder = await createRule(
+      [{ id: 'note', type: 'ADD_CLIENT_NOTE', config: { body: 'Two firm days before' } }],
+      {
+        module: 'COMPLIANCE_DEADLINES',
+        event: 'deadline.approaching',
+        timing: 'BEFORE',
+        offsetValue: 2,
+        offsetUnit: 'DAY',
+      },
+    );
+    await activate(reminder.id);
+    const firmDayStart = new Date(zonedInstant(NY, '2027-01-04', 0));
+    expect(
+      dueMoment(
+        { timing: 'BEFORE', offsetValue: 2, offsetUnit: 'DAY' },
+        new Date('2027-01-06T00:00:00Z'),
+        NY,
+        undefined,
+        true,
+      ),
+    ).toBe(firmDayStart.getTime());
+    expect(
+      await engine.scanRule(firm, reminder.id, new Date(firmDayStart.getTime() - 1)),
+    ).toMatchObject({
+      started: 0,
+    });
+    expect(await engine.scanRule(firm, reminder.id, firmDayStart)).toMatchObject({ started: 1 });
+
+    await inFirm((tx) =>
+      tx.businessSettings.upsert({
+        where: { businessId: firm },
+        create: { businessId: firm, timezone: NY },
+        update: { timezone: NY },
+      }),
+    );
+    ok(await call('put', '/settings', { manualConfirmationEnabled: true }));
+    const custom = await createRule(
+      [{ id: 'note', type: 'ADD_CLIENT_NOTE', config: { body: 'One business day later' } }],
+      {
+        module: 'CLIENTS',
+        event: 'client.custom_event',
+        timing: 'AFTER',
+        offsetValue: 1,
+        offsetUnit: 'BUSINESS_DAY',
+      },
+    );
+    expect(custom.definition?.trigger.offsetUnit).toBe('BUSINESS_DAY');
+    await activate(custom.id);
+    const customClientId = await newClient('Business offset');
+    const confirmation = AutomationEventConfirmation.parse(
+      ok(
+        await call('post', '/confirmations', {
+          event: 'client.custom_event',
+          recordId: customClientId,
+          occurrence: mark('Business offset'),
+          reference: 'Business offset',
+        }),
+        201,
+      ),
+    );
+    const start = new Date(confirmation.confirmedAt);
+    expect(await engine.scanRule(firm, custom.id, start)).toMatchObject({ started: 0 });
+    const expected = businessDaysLater(start, 1, {
+      timezone: NY,
+      hours: STANDARD_HOURS,
+      closed: [],
+    });
+    expect(await engine.scanRule(firm, custom.id, new Date(expected.getTime() + 1))).toMatchObject({
+      started: 1,
+    });
+  });
+
   it('refuses a first action counted from a previous one, and part of a business day', async () => {
     const bad = async (actions: object[], path: RegExp) => {
       const res = await call('post', '/rules', {
@@ -174,6 +267,92 @@ describe('action timing (Automations Review 3 R20, R21)', () => {
       [{ id: 'one', ...note, delayMinutes: 90, delayUnit: 'BUSINESS_DAYS' }],
       /actions\.0\.delayMinutes/,
     );
+  });
+
+  it('uses past firm holidays for business-day match, preview, explain and runtime', async () => {
+    await inFirm((tx) =>
+      tx.businessSettings.upsert({
+        where: { businessId: firm },
+        create: { businessId: firm, timezone: NY },
+        update: { timezone: NY },
+      }),
+    );
+    ok(await call('put', '/settings', { manualConfirmationEnabled: true }));
+
+    const today = zonedDate(NY, Date.now());
+    const anchorDay = addDays(today, -6);
+    const anchor = new Date(zonedInstant(NY, anchorDay, 10 * 60));
+    const plain: BusinessCalendar = { timezone: NY, hours: STANDARD_HOURS, closed: [] };
+    const holidayDay = zonedDate(NY, businessDaysLater(anchor, 1, plain).getTime());
+    const block = {
+      startsAt: new Date(zonedInstant(NY, holidayDay, 0)),
+      endsAt: new Date(zonedInstant(NY, addDays(holidayDay, 1), 0)),
+    };
+    await inFirm((tx) =>
+      tx.blockedTime.create({
+        data: {
+          businessId: firm,
+          userId: null,
+          ...block,
+          reason: 'Past business-day test holiday',
+        },
+      }),
+    );
+
+    const trigger = {
+      module: 'CLIENTS',
+      event: 'client.custom_event',
+      timing: 'AFTER',
+      offsetValue: 2,
+      offsetUnit: 'BUSINESS_DAY',
+    } as const;
+    const actions = [
+      { id: 'note', type: 'ADD_CLIENT_NOTE', config: { body: 'Past holiday test' } },
+    ];
+    const rule = await createRule(actions, trigger);
+    await activate(rule.id);
+    const clientId = await newClient('Past holiday');
+    const occurrence = mark('Past holiday');
+    await inFirm(async (tx) => {
+      await tx.automationEventConfirmation.create({
+        data: {
+          businessId: firm,
+          sourceModule: 'CLIENTS',
+          eventCode: 'client.custom_event',
+          recordKind: 'client',
+          recordId: clientId,
+          occurrenceKey: `client.custom_event:${clientId}:${occurrence}`,
+          clientId,
+          confirmedByUserId: owner.id,
+          confirmedAt: anchor,
+          reference: 'Past holiday',
+        },
+      });
+      await tx.automationRuleVersion.updateMany({
+        where: { businessId: firm, ruleId: rule.id },
+        data: { createdAt: new Date(anchor.getTime() - 60_000) },
+      });
+    });
+
+    const due = businessDaysLater(anchor, 2, { ...plain, closed: [block] });
+    expect(due.getTime()).toBeLessThan(Date.now());
+    const matches = AutomationMatches.parse(
+      ok(await call('post', '/rules/matches', { trigger, sample: 5 })),
+    );
+    expect(matches.matchCount).toBe(1);
+    const preview = AutomationPreview.parse(
+      ok(
+        await call('post', '/rules/validate', {
+          definition: { trigger, actions },
+        }),
+      ),
+    );
+    expect(preview.matchCount).toBe(1);
+    const explanation = AutomationExplanation.parse(
+      ok(await call('get', `/rules/${rule.id}/explain?clientId=${clientId}`)),
+    );
+    expect(explanation.outcome).toBe('DUE_NEXT_CHECK');
+    expect(await engine.scanRule(firm, rule.id, due)).toMatchObject({ started: 1 });
   });
 
   it('counts a delay from when the previous action finished, and business days on the firm calendar', async () => {

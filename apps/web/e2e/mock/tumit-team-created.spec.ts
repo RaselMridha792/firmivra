@@ -16,22 +16,29 @@ test('shows the new member, resends the invitation and links onward', async ({ p
   await page.getByLabel('Job Title *').fill('Tax Preparer');
   await page.getByLabel('Role *').selectOption({ label: 'Tax Preparer' });
   await page.getByLabel('Employment Type').selectOption({ label: 'W-2 Employee' });
-  await page.getByRole('button', { name: 'Create Account' }).click();
+  await page.getByRole('button', { name: 'Save Staff Record' }).click();
   // The Success page may compile on first use in dev, so the wait is longer.
   await expect(page).toHaveURL(/\/team\/[0-9a-f-]{36}\/created$/, { timeout: 30_000 });
   const id = page.url().split('/team/')[1]?.split('/')[0] ?? '';
 
   await expect(page).toHaveTitle('Staff account created');
-  await expect(page.getByTestId('page-title')).toHaveText('Staff Account Created Successfully!');
-  await expect(page.getByTestId('created-summary-line')).toContainText('Morgan Lee has been added');
+  // Staff Review 3, R01: saving alone sends nothing, and the page says so.
+  await expect(page.getByTestId('page-title')).toHaveText('Staff Record Saved');
+  await expect(page.getByTestId('created-summary-line')).toContainText(
+    'No welcome email was sent yet',
+  );
   const summary = page.getByTestId('staff-summary');
-  await expect(summary).toContainText('Invited');
+  await expect(summary).toContainText('Invitation not sent');
   await expect(summary).toContainText('morgan.lee@example.test');
   await expect(summary).toContainText('W-2 Employee');
   await expect(summary).toContainText('Standard User');
 
-  await page.getByRole('button', { name: 'Resend Invitation' }).click();
+  await page.getByRole('button', { name: 'Send Invitation', exact: true }).click();
+  await expect(page.getByTestId('invite-recipient')).toContainText('morgan.lee@example.test');
+  await page.getByRole('button', { name: 'Confirm & Send Invitation' }).click();
   await expect(page.getByTestId('resent')).toBeVisible();
+  await expect(summary).toContainText('Invitation sent');
+  await expect(page.getByTestId('page-title')).toHaveText('Staff Account Created Successfully!');
 
   await expect(page.getByRole('link', { name: 'View Staff Profile' })).toHaveAttribute(
     'href',
@@ -56,7 +63,7 @@ test('names documents that did not upload, and keeps every card for an unknown a
   );
   await expect(page.getByText('2 documents did not upload.')).toBeVisible();
   await expect(page.getByTestId('staff-summary')).toContainText('Could not load this right now.');
-  await expect(page.getByRole('button', { name: 'Resend Invitation' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Send Invitation', exact: true })).toBeDisabled();
   await expect(page.getByText('Security Reminders')).toBeVisible();
   await expect(page.getByText('Helpful Resources')).toBeVisible();
 });

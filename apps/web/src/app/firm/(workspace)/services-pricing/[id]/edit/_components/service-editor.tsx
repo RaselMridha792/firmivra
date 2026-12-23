@@ -32,6 +32,7 @@ import { InvoiceEntitySelect } from '../../../_components/invoice-entity-select'
 import { lineCents, serviceTotalCents } from '../../../_components/service-total';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { useListReturn } from '../../../_components/list-return';
+import { ServiceAgreementSection } from '../../../_components/service-agreement';
 import { ServiceReadiness } from '../../../_components/service-readiness';
 import { CatalogHeader, ClientPreview, IconPicker, money, Panel, TextList } from './service-parts';
 
@@ -48,6 +49,8 @@ const defaults: Values = {
   activate: false,
   taxable: false,
   requireClientApproval: false,
+  // Appointments Review 4 (R10): clients sign the agreements that apply, unless turned off.
+  agreementOff: false,
   fullDescription: '',
   included: [],
   notIncluded: [],
@@ -122,6 +125,7 @@ export function ServiceEditor({
         icon: initial.icon,
         taxable: initial.taxable,
         requireClientApproval: initial.requireClientApproval,
+        agreementOff: initial.agreementOff,
         fullDescription: initial.fullDescription ?? '',
         included: initial.included,
         notIncluded: initial.notIncluded,
@@ -516,6 +520,14 @@ export function ServiceEditor({
                   </strong>
                 </p>
               </div>
+            </Panel>
+            <Panel title="Client Agreement" marker={5}>
+              <ServiceAgreementSection
+                serviceId={initial?.id ?? null}
+                off={!!value.agreementOff}
+                onChange={(next) => put('agreementOff', next)}
+                disabled={disabled}
+              />
             </Panel>
           </div>
         </fieldset>

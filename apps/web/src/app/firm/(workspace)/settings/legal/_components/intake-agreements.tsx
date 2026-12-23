@@ -91,6 +91,12 @@ function AgreementList({
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
+                  {/* Appointments Review 4 (R10): the service's intakes are sent without signing. */}
+                  {agreement.service?.agreementOff ? (
+                    <span data-testid="agreement-signing-off">
+                      <Badge tone="warning">Signing off for this service</Badge>
+                    </span>
+                  ) : null}
                   {agreement.archivedAt ? <Badge>Archived</Badge> : null}
                   <Button
                     variant="secondary"

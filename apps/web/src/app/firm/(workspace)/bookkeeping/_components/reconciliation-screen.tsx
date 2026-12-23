@@ -14,7 +14,7 @@ import {
   Toast,
   type Column,
 } from '@firmivra/ui';
-import { FileArrowUp, Warning } from '@phosphor-icons/react';
+import { FileArrowUp, FileMagnifyingGlass, Warning } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
@@ -42,6 +42,7 @@ import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { ReasonDialog, cents, dollars } from './recon-parts';
 import { LongText } from './long-text';
 import { ReviewerDialog, reviewText } from './review-routing-dialog';
+import { StatementReadPanel } from './statement-read-panel';
 
 const KIND: Record<BookkeepingReconciliationItem['kind'], string> = {
   STANDARD: 'Standard',
@@ -68,6 +69,8 @@ const signed = (c: number) => (c > 0 ? `+${money(c)}` : c < 0 ? `−${money(-c)}
 export function ReconciliationScreen({ id }: { id: string }) {
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [dialog, setDialog] = useState<'reopen' | 'statement' | 'reviewer'>();
+  // Flow-N12: the Statement Check, open until closed (it reads the statement once per file).
+  const [reading, setReading] = useState(false);
   // A line ticked shows ticked at once; it settles when the save comes back (or rolls back).
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const notice: Notice = (text, tone) => setMessage({ text, tone });
@@ -173,6 +176,10 @@ export function ReconciliationScreen({ id }: { id: string }) {
   ];
   const lines = items?.items ?? [];
   const open = lines.filter((t) => !t.cleared).map((t) => t.id);
+  // The lines cleared now, ticks on their way included: the Statement Check shows them.
+  const clearedNow = items
+    ? new Set(lines.filter((t) => pending[t.id] ?? t.cleared).map((t) => t.id))
+    : undefined;
   const done = lines.filter((t) => t.cleared).map((t) => t.id);
 
   return (
@@ -308,6 +315,17 @@ export function ReconciliationScreen({ id }: { id: string }) {
         <DiscrepancyNote r={r} editable={editable} act={act} />
       ) : null}
 
+      {reading && r.statementDocumentId ? (
+        <StatementReadPanel
+          r={r}
+          bookkeepingClientId={p?.bookkeepingClientId}
+          editable={editable}
+          act={act}
+          cleared={clearedNow}
+          onClose={() => setReading(false)}
+        />
+      ) : null}
+
       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <section className={card} aria-label="Cleared lines" data-testid="recon-items">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -380,6 +398,7 @@ export function ReconciliationScreen({ id }: { id: string }) {
             editable={editable}
             onNotice={notice}
             onAttach={() => setDialog('statement')}
+            onRead={() => setReading(true)}
           />
           <section className={card} aria-label="Exceptions" data-testid="recon-exceptions">
             <h2 className="mb-2 font-display text-lg font-bold text-heading">Exceptions</h2>
@@ -476,12 +495,15 @@ function StatementCard({
   editable,
   onNotice,
   onAttach,
+  onRead,
 }: {
   r: BookkeepingReconciliation;
   fromLedger: boolean;
   editable: boolean;
   onNotice: Notice;
   onAttach: () => void;
+  /** Flow-N12: open the Statement Check. */
+  onRead: () => void;
 }) {
   const act = useAct(onNotice);
   const [start, setStart] = useState(r.statementStart);
@@ -559,6 +581,12 @@ function StatementCard({
             ? 'The statement is attached and kept with the client’s documents.'
             : 'No statement attached yet.'}
         </p>
+        {r.statementDocumentId ? (
+          <button type="button" className={`${subtle} self-start`} onClick={onRead}>
+            <FileMagnifyingGlass aria-hidden weight="bold" className="size-4" />
+            Read Statement
+          </button>
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}

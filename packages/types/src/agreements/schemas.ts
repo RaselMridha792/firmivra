@@ -153,7 +153,11 @@ export type AgreementVersionSummary = z.infer<typeof AgreementVersionSummary>;
 export const FirmAgreementSummary = z.object({
   id: z.uuid(),
   scope: AgreementScope,
-  service: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  /**
+   * `agreementOff` (Appointments Review 4, R10): staff turned the service's client agreement off,
+   * so its intakes are submitted without signing and this agreement is not signed for now.
+   */
+  service: z.object({ id: z.uuid(), name: z.string(), agreementOff: z.boolean() }).nullable(),
   sortOrder: z.number().int(),
   archivedAt: DateTime.nullable(),
   /** Null until the first version is published. */
@@ -163,11 +167,12 @@ export const FirmAgreementSummary = z.object({
 export type FirmAgreementSummary = z.infer<typeof FirmAgreementSummary>;
 /**
  * GET /business/agreements: the firm's agreements, plus its unarchived services (sort order,
- * creation, then id) so the editor can pick one for a service agreement.
+ * creation, then id) so the editor can pick one for a service agreement. A service's
+ * `agreementOff` (Appointments Review 4, R10): its intakes are submitted without signing.
  */
 export const FirmAgreementList = z.object({
   items: z.array(FirmAgreementSummary),
-  services: z.array(ServiceRef),
+  services: z.array(ServiceRef.extend({ agreementOff: z.boolean() })),
 });
 export type FirmAgreementList = z.infer<typeof FirmAgreementList>;
 
@@ -278,6 +283,8 @@ export const IntakeAgreementBlock = z.object({
    * Intake Forms Review 3 (R3/Appt-R10), portal intakes: whether the submit is signed. False: the
    * form has no agreement to sign (none published, or "No agreement for this form"), so the review
    * step shows no signature and the submit sends none. Left out (Begin Online, a lead's link): true.
+   * Appointments Review 4 (R10): false in every block (Begin Online and a lead's link included)
+   * when staff turned the service's client agreement off.
    */
   signatureRequired: z.boolean().optional(),
   legal: z
@@ -298,6 +305,18 @@ export const AgreementOutdatedDetails = IntakeAgreementBlock;
 export type AgreementOutdatedDetails = IntakeAgreementBlock;
 
 // ---------- Signing (sent with R11's submit) ----------
+/**
+ * Begin Online's and a lead's link's Terms and Privacy tick: the versions of the block's `legal`
+ * the lead accepted. Inside `signature` on a signed submit; on its own (`acceptLegal` next to the
+ * answers) when nothing is signed because staff turned the service's client agreement off
+ * (Appointments Review 4, R10).
+ */
+export const LegalAcceptanceInput = z.strictObject({
+  termsVersion: VersionNumber,
+  privacyVersion: VersionNumber,
+});
+export type LegalAcceptanceInput = z.infer<typeof LegalAcceptanceInput>;
+
 /**
  * `signature` in the Begin Online and portal intake submit bodies. `agreements` is exactly the
  * set shown (each with the version and bodySha256 the block gave); a newer version answers 409
@@ -327,10 +346,7 @@ export const IntakeSignatureInput = z
     acknowledgments: z
       .array(z.strictObject({ agreementId: z.uuid(), key: AcknowledgmentKey }))
       .max(80),
-    acceptLegal: z
-      .strictObject({ termsVersion: VersionNumber, privacyVersion: VersionNumber })
-      .nullable()
-      .optional(),
+    acceptLegal: LegalAcceptanceInput.nullable().optional(),
     signer: SignatureCaptureInput,
     /** Title or position, for business services (intake_signatures allows 100 characters). */
     title: text(100, 'one', 'Enter your title').nullable().optional(),

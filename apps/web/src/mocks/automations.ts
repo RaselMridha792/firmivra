@@ -4,6 +4,7 @@ import {
   type AutomationActionTypeInfo,
   type AutomationCatalog,
   type AutomationCheck,
+  type AutomationCustomFieldDefinition,
   type AutomationsClient,
   AutomationDefinition,
   type AutomationDefinitionView,
@@ -18,6 +19,8 @@ import {
   type AutomationTemplateDetail,
   AutomationTemplatesQuery,
   ApiRequestError,
+  AutomationCustomFieldDefinition as AutomationCustomFieldDefinitionSchema,
+  CreateAutomationCustomFieldRequest,
   CreateAutomationRuleRequest,
   CreateAutomationTemplateRequest,
   ExportAutomationLogsRequest,
@@ -39,6 +42,7 @@ import {
   type AutomationExplanation,
   ConfirmAutomationEventRequest,
   MatchAutomationRequest,
+  MAX_AUTOMATION_CUSTOM_FIELDS,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
@@ -724,6 +728,7 @@ export function createAutomationsMock({
   };
   const rules: Rec[] = [];
   const templates: Starter[] = [];
+  const customFieldRows: AutomationCustomFieldDefinition[] = [];
   const runs: AutomationRunDetail[] = [];
   /** AU-F31: the outcomes confirmed by hand in this mock, newest first. */
   const confirmations: AutomationEventConfirmation[] = [];
@@ -1488,6 +1493,42 @@ export function createAutomationsMock({
   };
 
   return {
+    customFields: () => run(() => customFieldRows),
+    createCustomField: (body) =>
+      run(() => {
+        const input = parseInput(CreateAutomationCustomFieldRequest, body);
+        const labelKey = input.label.normalize('NFKC').trim().toLowerCase();
+        if (
+          customFieldRows.some(
+            (field) =>
+              field.key === input.key || field.label.normalize('NFKC').toLowerCase() === labelKey,
+          )
+        ) {
+          throw fail(
+            409,
+            'DUPLICATE_CUSTOM_FIELD',
+            'A custom field with this key or label already exists.',
+          );
+        }
+        if (
+          customFieldRows.filter((field) => !field.archivedAt).length >=
+          MAX_AUTOMATION_CUSTOM_FIELDS
+        ) {
+          throw fail(
+            409,
+            'CUSTOM_FIELD_LIMIT',
+            `A firm can have up to ${MAX_AUTOMATION_CUSTOM_FIELDS} active custom fields`,
+          );
+        }
+        const field = AutomationCustomFieldDefinitionSchema.parse({
+          id: uuid('0f03', next++),
+          ...input,
+          archivedAt: null,
+          createdAt: nowIso(),
+        });
+        customFieldRows.unshift(field);
+        return field;
+      }),
     overview: () =>
       run(() => {
         const month = runs.filter(

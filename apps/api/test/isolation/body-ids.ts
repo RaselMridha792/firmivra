@@ -34,6 +34,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     why: "the firm's own HR or payroll number (free text), not a record (R55)",
   })),
   {
+    field: 'compensation.payrollId',
+    routes: /^(POST|PUT) \/api\/v1\/business\/staff-drafts(\/:id)?$/,
+    why: 'the payroll number typed in a Create Staff draft (free text), not a record (Staff Review 3 R07)',
+  },
+  {
     field: 'payrollId',
     routes: /^PUT \/api\/v1\/business\/staff\/:id\/compensation$/,
     why: "the payroll system's number for the member (free text), not a record (R55)",
@@ -75,6 +80,11 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     routes: /^POST \/api\/v1\/business\/clients\/export$/,
     why: "the list's filter (Clients export, E2 additions): another firm's member, service or tag matches no client of this firm, so nothing of theirs is read (R60)",
   })),
+  {
+    field: 'serviceIds',
+    routes: /^POST \/api\/v1\/business\/clients\/export$/,
+    why: "the list's filter (Clients Review 3 R07, several services): another firm's service matches no client of this firm, so nothing of theirs is read (clients-work.e2e) (R60)",
+  },
   {
     field: 'tagId',
     routes: /^POST \/api\/v1\/business\/clients\/bulk$/,

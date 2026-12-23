@@ -475,6 +475,9 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { transactionIds: 'bookkeepingReconLine' },
     body: { cleared: true },
   },
+  // Flow-N12: read the attached statement and propose its figures (nothing is saved). No file
+  // store in tests: a found reconciliation's statement can't be fetched, so the firm's own get 503.
+  [`POST ${BASE}/reconciliations/:id/statement/read`]: { params: recon, body: {}, expect: 503 },
   [`POST ${BASE}/reconciliations/:id/ready`]: { params: recon },
   // Review 3 (Flow-N4): another firm's member is never the reviewer.
   [`PUT ${BASE}/reconciliations/:id/review`]: {

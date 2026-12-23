@@ -1,15 +1,18 @@
 import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
 import {
+  AnswerMyTaxPlanRequest,
   ApproveMyTaxPlanRequest,
   CreateMyTaxPlanRequest,
   type MyTaxPlan,
+  type MyTaxPlanFirmRequest,
+  type MyTaxPlanFirmRequestList,
   type MyTaxPlanList,
   TaxPlanId,
 } from '@firmivra/types';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { portalLogin } from '../appointments/request-actors.js';
-import { CurrentTenant, Roles } from '../auth/decorators.js';
-import type { TenantContext } from '../common/request-context.js';
+import { CurrentAuth, CurrentTenant, Roles } from '../auth/decorators.js';
+import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { MyTaxPlansService } from './my-tax-plans.service.js';
 
@@ -28,6 +31,13 @@ export class MyTaxPlansController {
   async list(@CurrentTenant() tenant: TenantContext): Promise<MyTaxPlanList> {
     const me = portalLogin(tenant);
     return { items: await this.mine.list(me.businessId, me.clientAccountId) };
+  }
+
+  /** R12: what the firm asked of the client, on every plan of theirs. Before `:id`. */
+  @Get('firm-requests')
+  async firmRequests(@CurrentTenant() tenant: TenantContext): Promise<MyTaxPlanFirmRequestList> {
+    const me = portalLogin(tenant);
+    return { items: await this.mine.firmRequests(me.businessId, me.clientAccountId) };
   }
 
   @Get(':id')
@@ -60,5 +70,20 @@ export class MyTaxPlansController {
   ): Promise<MyTaxPlan> {
     const me = portalLogin(tenant);
     return this.mine.approve(me.businessId, me.clientAccountId, id, body);
+  }
+
+  /** R12: the client's answer to what the firm asked (the words, optionally their own document). */
+  @Post(':id/requests/:requestId/answer')
+  @HttpCode(200)
+  answer(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Param('requestId', new ZodValidationPipe(z.uuid())) requestId: string,
+    @Body(new ZodValidationPipe(AnswerMyTaxPlanRequest))
+    body: z.output<typeof AnswerMyTaxPlanRequest>,
+  ): Promise<MyTaxPlanFirmRequest> {
+    const me = portalLogin(tenant);
+    return this.mine.answer({ ...me, userId: auth.userId }, id, requestId, body);
   }
 }

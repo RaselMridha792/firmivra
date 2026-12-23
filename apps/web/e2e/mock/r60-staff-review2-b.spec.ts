@@ -14,14 +14,21 @@ test('SM15: department and team counts name both the active and the assigned sta
     page.getByTestId(testId).filter({ hasText: new RegExp(`^${name}$`) });
   const row = (testId: string, name: string) =>
     page.getByRole('row').filter({ has: named(testId, name) });
-  // Tax: two active, one locked and one invited; the deactivated never count.
-  await expect(row('department-row', 'Tax')).toContainText('2 active · 4 assigned', {
-    timeout: 60_000,
-  });
+  // Tax: two active, one locked and one invited. Staff Review 3 R09: the total names everyone
+  // assigned, so Marketing's one inactive member counts there, never as active.
+  const counts = (name: string) => row('department-row', name).getByTestId('staff-counts');
+  await expect(counts('Tax').getByText('2 active')).toBeVisible({ timeout: 60_000 });
+  await expect(counts('Tax').getByText('4 total assigned')).toBeVisible();
+  await expect(counts('Tax').getByText('1 invited, 1 locked')).toBeVisible();
   await expect(page.getByRole('columnheader', { name: 'Staff', exact: true })).toBeVisible();
-  await expect(row('department-row', 'Marketing')).toContainText('0 active · 0 assigned');
+  await expect(counts('Marketing').getByText('0 active')).toBeVisible();
+  await expect(counts('Marketing').getByText('1 total assigned')).toBeVisible();
+  await expect(counts('Marketing').getByText('1 inactive')).toBeVisible();
   await named('department-row', 'Tax').click();
-  await expect(page.getByTestId('department-details')).toContainText('2 active · 4 assigned');
+  await expect(page.getByTestId('department-active')).toHaveText('2');
+  await expect(page.getByTestId('department-assigned')).toHaveText(
+    '4 total assigned (1 invited, 1 locked)',
+  );
 
   await page.getByRole('link', { name: 'Teams', exact: true }).click();
   await expect(
@@ -29,7 +36,7 @@ test('SM15: department and team counts name both the active and the assigned sta
       .getByRole('row')
       .filter({ has: page.getByTestId('team-row') })
       .first(),
-  ).toContainText(/\d+ active · \d+ assigned/);
+  ).toContainText(/\d+ active\s*\d+ total assigned/);
 });
 
 test('SM08: assigning a client past someone’s maximum warns, and still assigns', async ({
@@ -91,7 +98,7 @@ test('SM05: Apply to Existing Accounts previews who changes, keeps the exception
   await expect(rows).toContainText('Hana Kim');
 });
 
-test('SM17: pay is never saved in a draft, and stays on the page through Back and Next', async ({
+test('SM17, Review 3 R07: pay is kept with the draft, restricted, through Back and Next', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -108,7 +115,7 @@ test('SM17: pay is never saved in a draft, and stays on the page through Back an
   await page.getByRole('button', { name: 'Next: Access & Security' }).click({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Next: Additional Details' }).click({ timeout: 30_000 });
   await page.getByLabel('Pay Rate / Salary').fill('52.50', { timeout: 30_000 });
-  await expect(page.getByText('Never saved in a draft.')).toBeVisible();
+  await expect(page.getByText('Kept with your draft, restricted.')).toBeVisible();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page).toHaveURL(/\/team\/new\/security\?draft=/, { timeout: 30_000 });
   await page.getByRole('button', { name: 'Next: Additional Details' }).click();

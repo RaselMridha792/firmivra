@@ -11,6 +11,7 @@ import {
   CreateStaffTeamRequest,
   DEFAULT_ROLE_PERMISSIONS,
   type Department,
+  type StaffAssignedCounts,
   DepartmentListQuery,
   type DepartmentsClient,
   FIRM_ROLE_LABELS,
@@ -33,6 +34,7 @@ import {
   tierOf,
   SaveRolePermissionsRequest,
   SaveStaffDraftRequest,
+  SendStaffInvitationRequest,
   SetStaffNoteRequest,
   SetStaffOverridesRequest,
   SetStaffPermissionsRequest,
@@ -155,7 +157,9 @@ interface Store {
   securityDefaults: Omit<StaffSecurityDefaults, 'existingAccounts'>;
   created: Map<string, string>;
   uploads: Map<string, { memberId: string; body: CreateStaffDocumentUploadRequest }>;
-  imports: Map<string, { create: number; update: number }>;
+  imports: Map<string, MockImport>;
+  /** R07: a draft's pay, kept apart from its form data (the API seals it). */
+  draftPay: Map<string, StaffCompensationInput>;
   next: number;
 }
 
@@ -281,6 +285,7 @@ function seed(empty: boolean): Store {
     created: new Map(),
     uploads: new Map(),
     imports: new Map(),
+    draftPay: new Map(),
     next: 100,
   };
   const people = empty ? PEOPLE.slice(0, 1) : PEOPLE;
@@ -294,6 +299,7 @@ function seed(empty: boolean): Store {
       teamCount: 0,
       staffCount: 0,
       assignedCount: 0,
+      assigned: assignedOf([]),
       status: name === 'Human Resources' ? 'INACTIVE' : 'ACTIVE',
       createdAt: '2024-01-12T14:00:00.000Z',
     });
@@ -501,6 +507,7 @@ function seed(empty: boolean): Store {
       lead: dept.head,
       memberCount: 0,
       assignedCount: 0,
+      assigned: assignedOf([]),
       status: 'ACTIVE',
       createdAt: '2024-01-12T14:00:00.000Z',
     });
@@ -545,6 +552,7 @@ function seed(empty: boolean): Store {
       id: uuid('0d20', 1),
       step: 2,
       data: { account: { firstName: 'Nora', lastName: 'Ellison', email: 'nora.ellison@lvp.test' } },
+      saved: { sections: ['account'], files: 0 },
       createdBy: 'Morgan Avery',
       createdAt: '2026-10-13T15:00:00.000Z',
       updatedAt: '2026-10-13T15:20:00.000Z',
@@ -583,6 +591,18 @@ function storeFor(options: Options): Store {
   return s;
 }
 
+/** Staff Review 3 R09, as the API: every status apart, and their total. */
+function assignedOf(statuses: string[]): StaffAssignedCounts {
+  const n = (status: string) => statuses.filter((x) => x === status).length;
+  return {
+    active: n('ACTIVE'),
+    invited: n('INVITED'),
+    locked: n('LOCKED'),
+    inactive: n('DEACTIVATED'),
+    total: statuses.length,
+  };
+}
+
 /** Counts that follow the rows: department staff and team counts, team member counts. */
 function recount(s: Store) {
   for (const d of s.departments) {
@@ -590,6 +610,7 @@ function recount(s: Store) {
     const inDept = s.members.filter((m) => m.detail.departments.some((x) => x.id === d.id));
     d.staffCount = inDept.filter((m) => m.detail.status === 'ACTIVE').length;
     d.assignedCount = inDept.filter((m) => m.detail.status !== 'DEACTIVATED').length;
+    d.assigned = assignedOf(inDept.map((m) => m.detail.status));
     d.teamCount = s.teams.filter((t) => t.department.id === d.id && t.status !== 'ARCHIVED').length;
   }
   for (const t of s.teams) {
@@ -597,6 +618,7 @@ function recount(s: Store) {
     const ms = s.members.filter((m) => ids.includes(m.detail.id));
     t.memberCount = ms.filter((m) => m.detail.status === 'ACTIVE').length;
     t.assignedCount = ms.filter((m) => m.detail.status !== 'DEACTIVATED').length;
+    t.assigned = assignedOf(ms.map((m) => m.detail.status));
   }
 }
 
@@ -752,6 +774,30 @@ export function staffCounts(options: Options) {
     active: s.members.filter((m) => m.detail.status === 'ACTIVE').length,
     invited: s.members.filter((m) => m.detail.status === 'INVITED').length,
     roles: new Set(s.members.map((m) => m.detail.role)).size,
+  };
+}
+
+/** A previewed file, as the API keeps it: the rows to make, to change and the ones left out. */
+interface MockImport {
+  create: { name: string; email: string }[];
+  update: number;
+  skipped: { row: number; message: string }[];
+}
+
+/** R04: the sections a draft holds, as the API works them out. */
+function draftSaved(s: Store, d: StaffDraft): StaffDraft['saved'] {
+  const holds = (v: unknown) =>
+    Array.isArray(v)
+      ? v.length > 0
+      : typeof v === 'object' && v !== null
+        ? Object.values(v).some((x) => x !== undefined && x !== null && x !== '')
+        : false;
+  const sections = (['account', 'permissions', 'access', 'details'] as const).filter((k) =>
+    holds(d.data[k]),
+  );
+  return {
+    sections: s.draftPay.has(d.id) ? [...sections, 'compensation'] : sections,
+    files: d.attachments?.length ?? 0,
   };
 }
 
@@ -922,6 +968,24 @@ export function createStaffMock(options: Options = {}): StaffClient {
   /** SM17: a draft made here ('You') or by the signed-in person. */
   const mine = (d: StaffDraft) =>
     d.createdBy === 'You' || d.createdBy === s.members.find((m) => m.detail.isYou)?.detail.name;
+  /** R07: left out keeps the pay; null or an empty form removes it. */
+  const keepDraftPay = (id: string, pay: StaffCompensationInput | null | undefined) => {
+    if (pay === undefined) return;
+    if (pay && Object.values(pay).some((v) => v !== undefined && v !== null && v !== ''))
+      s.draftPay.set(id, copy(pay));
+    else s.draftPay.delete(id);
+  };
+  /** R01: a fresh link to an invited member, as Resend and Send Invitation make it. */
+  const sendLink = (id: string) => {
+    const m = g.find(id);
+    g.manageable(m);
+    if (m.detail.status !== 'INVITED')
+      throw fail(409, 'NOT_INVITED', 'This person has no open invite');
+    const sentAt = now();
+    const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+    m.detail.invite = { sentAt, expiresAt };
+    return g.result(m, 0, { status: 'SENT', sentAt, expiresAt });
+  };
   /** SM05: the accounts the saved defaults would change, as the API plans them. */
   const applyPlan = (): StaffSecurityApplyPreview => {
     const d = s.securityDefaults;
@@ -1379,14 +1443,16 @@ export function createStaffMock(options: Options = {}): StaffClient {
     resendInvite: async (id) => {
       await g.allowed();
       ownerOrAdmin();
-      const m = g.find(id);
-      g.manageable(m);
-      if (m.detail.status !== 'INVITED')
-        throw fail(409, 'NOT_INVITED', 'This person has no open invite');
-      const sentAt = now();
-      const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
-      m.detail.invite = { sentAt, expiresAt };
-      return g.result(m, 0, { status: 'SENT', sentAt, expiresAt });
+      return sendLink(id);
+    },
+    // R01: as the API, nothing goes out unless the confirmed address is the record's.
+    sendInvite: async (id, body) => {
+      await g.allowed();
+      ownerOrAdmin();
+      const { confirmEmail } = parseInput(SendStaffInvitationRequest, body);
+      if (g.find(id).detail.email.toLowerCase() !== confirmEmail.toLowerCase())
+        throw fail(400, 'VALIDATION_FAILED', 'Confirm the email address the invitation goes to');
+      return sendLink(id);
     },
     revokeInvite: async (id) => {
       await g.allowed();
@@ -1618,14 +1684,23 @@ export function createStaffMock(options: Options = {}): StaffClient {
       await g.allowed();
       ownerOrAdmin();
       // As the API, the list leaves the files out.
-      return copy(s.drafts.filter(mine)).map(({ attachments: _files, ...d }) => d);
+      return copy(s.drafts.filter(mine)).map(({ attachments: _files, ...d }) => ({
+        ...d,
+        saved: draftSaved(s, { ...d, attachments: _files }),
+      }));
     },
     draft: async (draftId) => {
       await g.allowed();
       ownerOrAdmin();
       const d = s.drafts.find((x) => x.id === draftId && mine(x));
       if (!d) throw notFound();
-      return copy({ ...d, attachments: d.attachments ?? [] });
+      // R07: pay comes back only here, to the draft's creator.
+      return copy({
+        ...d,
+        attachments: d.attachments ?? [],
+        saved: draftSaved(s, d),
+        compensation: s.draftPay.get(d.id) ?? null,
+      });
     },
     // SM17: Save under Remove, as the API: the creator's own draft, at most 20 files.
     createDraftUpload: async (draftId, body) => {
@@ -1685,12 +1760,14 @@ export function createStaffMock(options: Options = {}): StaffClient {
         id: uuid('0d20', s.next++),
         step: input.step,
         data: copy(input.data) as Record<string, unknown>,
+        saved: { sections: [], files: 0 },
         createdBy: 'You',
         createdAt: at,
         updatedAt: at,
       };
       s.drafts.push(d);
-      return copy(d);
+      keepDraftPay(d.id, input.compensation);
+      return copy({ ...d, saved: draftSaved(s, d) });
     },
     saveDraft: async (draftId, body) => {
       await g.allowed();
@@ -1701,13 +1778,15 @@ export function createStaffMock(options: Options = {}): StaffClient {
       d.step = input.step;
       d.data = copy(input.data) as Record<string, unknown>;
       d.updatedAt = now();
-      return copy(d);
+      keepDraftPay(d.id, input.compensation);
+      return copy({ ...d, saved: draftSaved(s, d) });
     },
     deleteDraft: async (draftId) => {
       await g.allowed();
       ownerOrAdmin();
       if (!s.drafts.some((d) => d.id === draftId && mine(d))) throw notFound();
       s.drafts = s.drafts.filter((d) => d.id !== draftId);
+      s.draftPay.delete(draftId);
       return { ok: true };
     },
 
@@ -1958,7 +2037,28 @@ export function createStaffMock(options: Options = {}): StaffClient {
       ).length;
       // As the API: no preview to keep when no row can be imported.
       const token = valid.length ? `mock-import-${s.next++}` : null;
-      if (token) s.imports.set(token, { create: valid.length - toUpdate, update: toUpdate });
+      const cell = (r: Record<string, string>, field: string) => {
+        const c = column(field);
+        return (c ? r[c] : '')?.trim() ?? '';
+      };
+      if (token)
+        s.imports.set(token, {
+          create: valid
+            .filter((r) => !existing.has(cell(r, 'email').toLowerCase()))
+            .map((r) => ({
+              name: `${cell(r, 'firstName')} ${cell(r, 'lastName')}`.trim() || cell(r, 'email'),
+              email: cell(r, 'email'),
+            })),
+          update: toUpdate,
+          // R04: the rows left out, with why, for the results.
+          skipped: [...new Set(errors.map((e) => e.row))].map((row) => ({
+            row,
+            message: errors
+              .filter((e) => e.row === row)
+              .map((e) => e.message)
+              .join('; '),
+          })),
+        });
       return {
         previewToken: token,
         toCreate: valid.length - toUpdate,
@@ -1974,12 +2074,38 @@ export function createStaffMock(options: Options = {}): StaffClient {
       const preview = s.imports.get(input.previewToken);
       if (!preview) throw fail(400, 'IMPORT_PREVIEW_EXPIRED', 'Upload the file again');
       s.imports.delete(input.previewToken);
+      // As the API: each new row becomes a record; with invitations off nothing is emailed.
+      let created = 0;
+      const failed: { row: number; message: string }[] = [];
+      for (const person of preview.create) {
+        try {
+          const { member } = addInvitedMember(options, { ...person, role: 'STAFF' });
+          const m = s.members.find((x) => x.detail.id === member.id);
+          if (m && !input.sendInvitations && m.detail.invite)
+            m.detail.invite = { ...m.detail.invite, sentAt: null };
+          created += 1;
+        } catch {
+          failed.push({ row: 0, message: 'This row could not be saved' });
+        }
+      }
+      const problems = [
+        ...preview.skipped.map((p) => ({ ...p, outcome: 'SKIPPED' as const })),
+        ...failed.map((p) => ({ ...p, outcome: 'FAILED' as const })),
+      ];
+      const csv = `row,email,outcome,error\r\n${problems
+        .map((p) => `${p.row},,${p.outcome === 'SKIPPED' ? 'Skipped' : 'Failed'},"${p.message}"`)
+        .join('\r\n')}\r\n`;
       return {
-        created: preview.create,
+        created,
         updated: preview.update,
-        failed: 0,
-        invitationsSent: input.sendInvitations ? preview.create : 0,
-        errorFileUrl: null,
+        skipped: preview.skipped.length,
+        failed: failed.length,
+        invitationsSent: input.sendInvitations ? created : 0,
+        invitationsNotSent: input.sendInvitations ? 0 : created,
+        problems,
+        errorFileUrl: problems.length
+          ? `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`
+          : null,
       };
     },
   };
@@ -2091,6 +2217,7 @@ export function createDepartmentsMock(options: Options = {}): DepartmentsClient 
         teamCount: 0,
         staffCount: 0,
         assignedCount: 0,
+        assigned: assignedOf([]),
         status: 'ACTIVE',
         createdAt: now(),
       };
@@ -2155,6 +2282,7 @@ export function createDepartmentsMock(options: Options = {}): DepartmentsClient 
         lead: headRef(input.leadMembershipId),
         memberCount: 0,
         assignedCount: 0,
+        assigned: assignedOf([]),
         status: 'ACTIVE',
         createdAt: now(),
       };

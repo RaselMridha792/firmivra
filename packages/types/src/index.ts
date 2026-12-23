@@ -2,6 +2,7 @@ export * from './schemas.js';
 export {
   ApiRequestError,
   createApiClient,
+  createBinaryDownload,
   createDownload,
   createRequest,
   csvRecordCount,
@@ -10,6 +11,8 @@ export {
   toQuery,
   type ApiClient,
   type ApiClientOptions,
+  type ApiBinaryDownload,
+  type ApiBinaryFile,
   type ApiDownload,
   type ApiFile,
   type ApiRequest,

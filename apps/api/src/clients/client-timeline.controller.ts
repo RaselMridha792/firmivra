@@ -105,6 +105,7 @@ const AUDIT_TITLES: Record<string, string> = {
   'client.tags_changed': 'Tags changed',
   'client.status_changed': 'Status changed',
   'client.office_changed': 'Office changed',
+  'client.custom_field_changed': 'Custom field updated',
 };
 export function auditTitle(action: string): string {
   const known = AUDIT_TITLES[action];

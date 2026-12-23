@@ -5,6 +5,7 @@ import {
   type IntakeAgreement,
   type IntakeAgreementBlock,
   type IntakeFormKey,
+  type LegalAcceptanceInput,
   type LegalKind,
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal } from '@firmivra/ui';
@@ -89,6 +90,27 @@ export function agreementSignature(
     return { error: checked.error.issues[0]?.message ?? 'Type your name exactly as printed.' };
   }
   return { signature };
+}
+
+/**
+ * Appointments Review 4 (R10): a submit with nothing to sign (the firm turned the service's client
+ * agreement off) still sends the Terms and Privacy acceptance when the firm asks for it (the
+ * block's `legal`), or the message to show when it isn't ticked. Undefined: none asked.
+ */
+export function legalAcceptance(
+  block: IntakeAgreementBlock | undefined,
+  a: AgreementState,
+): { acceptLegal: LegalAcceptanceInput | undefined } | { error: string } {
+  if (!block?.legal) return { acceptLegal: undefined };
+  if (!a.acceptLegal) {
+    return { error: 'Please accept the Terms of Service and Privacy Policy to continue.' };
+  }
+  return {
+    acceptLegal: {
+      termsVersion: block.legal.terms.version,
+      privacyVersion: block.legal.privacy.version,
+    },
+  };
 }
 
 const usDate = (iso: string) => {
@@ -204,7 +226,6 @@ export function AgreementPanel({
   stacked?: boolean;
 }) {
   const [today] = useState(() => usDate(localToday()));
-  const [legalKind, setLegalKind] = useState<LegalKind | null>(null);
   if (!block && failed) {
     return (
       <SectionPanel title={title} className="mt-3">
@@ -256,32 +277,11 @@ export function AgreementPanel({
           />
         ))}
         {block.legal && (
-          <div>
-            <Checkbox
-              label="I accept the Terms of Service and Privacy Policy. *"
-              className="gap-2! text-sm! sm:min-h-6"
-              checked={value.acceptLegal}
-              onChange={(event) => onChange({ ...value, acceptLegal: event.target.checked })}
-            />
-            <p className="ml-6 text-sm">
-              Read the{' '}
-              <button type="button" className="underline" onClick={() => setLegalKind('terms')}>
-                Terms of Service
-              </button>{' '}
-              and the{' '}
-              <button type="button" className="underline" onClick={() => setLegalKind('privacy')}>
-                Privacy Policy
-              </button>
-              .
-            </p>
-            <Modal
-              open={legalKind !== null}
-              title={legalKind === 'privacy' ? 'Privacy Policy' : 'Terms of Service'}
-              onClose={() => setLegalKind(null)}
-            >
-              {legalKind && <LegalText firmSlug={firmSlug} kind={legalKind} />}
-            </Modal>
-          </div>
+          <LegalAcceptanceField
+            firmSlug={firmSlug}
+            checked={value.acceptLegal}
+            onChange={(acceptLegal) => onChange({ ...value, acceptLegal })}
+          />
         )}
         <div
           className={`grid gap-2 [&_label]:text-sm ${stacked ? '' : form === 'ANNUAL_TAX' ? 'sm:grid-cols-3' : 'sm:grid-cols-2 lg:grid-cols-4'}`}
@@ -318,6 +318,50 @@ export function AgreementPanel({
         )}
       </div>
     </SectionPanel>
+  );
+}
+
+/**
+ * The Terms and Privacy acceptance: the box and the two policies to read. Inside the agreement
+ * panel, or on its own when nothing is signed (Appointments Review 4, R10).
+ */
+export function LegalAcceptanceField({
+  firmSlug,
+  checked,
+  onChange,
+}: {
+  firmSlug: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const [legalKind, setLegalKind] = useState<LegalKind | null>(null);
+  return (
+    <div data-testid="legal-acceptance">
+      <Checkbox
+        label="I accept the Terms of Service and Privacy Policy. *"
+        className="gap-2! text-sm! sm:min-h-6"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <p className="ml-6 text-sm">
+        Read the{' '}
+        <button type="button" className="underline" onClick={() => setLegalKind('terms')}>
+          Terms of Service
+        </button>{' '}
+        and the{' '}
+        <button type="button" className="underline" onClick={() => setLegalKind('privacy')}>
+          Privacy Policy
+        </button>
+        .
+      </p>
+      <Modal
+        open={legalKind !== null}
+        title={legalKind === 'privacy' ? 'Privacy Policy' : 'Terms of Service'}
+        onClose={() => setLegalKind(null)}
+      >
+        {legalKind && <LegalText firmSlug={firmSlug} kind={legalKind} />}
+      </Modal>
+    </div>
   );
 }
 

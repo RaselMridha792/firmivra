@@ -24,7 +24,10 @@ import { staffActorOf } from './staff.common.js';
 type Out<S extends z.ZodType> = z.output<S>;
 const idPipe = new ZodValidationPipe(StaffDraftIdParam);
 
-/** Create Staff's Save as Draft (R55): no account, no invite, never pay. Owner and Admin. */
+/**
+ * Create Staff's Save as Draft (R55): no account and no invite. Owner and Admin. Pay typed in
+ * step 4 is kept sealed and answered only to the draft's creator on GET of that draft (R07).
+ */
 @Controller('business/staff-drafts')
 @Access('STAFF_MANAGEMENT')
 @Roles(...FIRM_MANAGERS)

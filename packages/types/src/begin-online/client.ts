@@ -8,7 +8,6 @@ import {
   IntakeUploadList,
   SavedIntakeStep,
   SaveIntakeStepRequest,
-  SubmitIntakeRequest,
 } from '../intake/schemas.js';
 import { FirmSlug, OkResponse } from '../schemas.js';
 import {
@@ -18,6 +17,7 @@ import {
   type BeginOnlineFormItem,
   BeginOnlineFormList,
   BeginReceived,
+  BeginSubmitRequest,
   BeginSubmitted,
   EmailResumeLinkRequest,
   ResumeBeginDraftRequest,
@@ -118,12 +118,13 @@ export function createBeginOnlineClient(request: ApiRequest, firmSlug: string) {
      * complete (`checkIntakeAnswers` in submit mode shows where); then the signing codes (R14's
      * IntakeSigningErrorCode, TERMS_OUTDATED included); 503 ENCRYPTION_UNAVAILABLE for a new SSN
      * or EIN the firm's key can't seal now. The body needs `signature` for the block from
-     * `api.publicAgreements(slug).block({ form })`, with `acceptLegal` when its `legal` is set.
+     * `api.publicAgreements(slug).block({ form })`, with `acceptLegal` when its `legal` is set;
+     * none when the draft's block says `signatureRequired: false` (Appointments Review 4, R10).
      */
-    submit: async (form: IntakeFormKey, body: SubmitIntakeRequest): Promise<BeginSubmitted> =>
+    submit: async (form: IntakeFormKey, body: BeginSubmitRequest): Promise<BeginSubmitted> =>
       request(BeginSubmitted, `${draft(form)}/submit`, {
         method: 'POST',
-        body: parseInput(SubmitIntakeRequest, body),
+        body: parseInput(BeginSubmitRequest, body),
       }),
     /** The agreements this draft signs on submit: those of its own service (the review step). */
     agreements: async (form: IntakeFormKey): Promise<IntakeAgreementBlock> =>

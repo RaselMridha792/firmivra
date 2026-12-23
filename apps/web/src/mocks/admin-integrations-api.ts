@@ -14,6 +14,7 @@ import {
   type IntegrationStatus,
   type LogQuery,
 } from './admin-integrations';
+import { adminIntegrationRequestsMock } from './admin-integration-requests';
 
 /**
  * `api.adminIntegrations` in mock mode: the contract (packages/types/src/admin-integrations) over
@@ -146,5 +147,10 @@ export function createAdminIntegrationsMock(): AdminIntegrationsClient {
 
     usage: async (query = {}) => reportOf(await base.usage(query)),
     platformUsage: async (id, query = {}) => reportOf(await base.platformUsage(id, query)),
+
+    // Integrations Review 3 (R07, B02, O13): firms' integration requests.
+    listRequests: (query = {}) => adminIntegrationRequestsMock.listRequests(query),
+    getRequest: (id) => adminIntegrationRequestsMock.getRequest(id),
+    updateRequest: (id, body) => adminIntegrationRequestsMock.updateRequest(id, body),
   };
 }

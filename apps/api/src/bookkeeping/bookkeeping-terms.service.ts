@@ -11,6 +11,7 @@ import type {
   ActivateBookkeepingTermsRequest,
   BookkeepingPaymentSchedule,
   BookkeepingPaymentScheduleQuery,
+  BookkeepingServiceAgreements,
   BookkeepingTerms,
   BookkeepingTermsEvent,
   BookkeepingTermsEventKind,
@@ -420,6 +421,129 @@ export class BookkeepingTermsService {
           supersededAt: iso(r.supersededAt),
           terminatedAt: iso(r.terminatedAt),
         })),
+      };
+    });
+  }
+
+  /**
+   * Review 3 (Flow-N5/N6): the client's service agreement, read from Services & Pricing. The
+   * firm-wide agreement and this service's (the engagement's service, its plan and the Terms'
+   * package), each with the client's newest signature at intake, as a lead in Begin Online or as
+   * the client in the portal. Archived agreements only when the client signed them. Then how the
+   * Terms' agreement went out. Nothing here is written.
+   */
+  agreement(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+  ): Promise<BookkeepingServiceAgreements> {
+    return this.run(businessId, async (tx) => {
+      const p = await findProfile(tx, businessId, actor, id);
+      const clientId = p.engagement.clientId;
+      const engagement = await tx.engagement.findFirstOrThrow({
+        where: { businessId, id: p.engagementId },
+        select: { serviceId: true },
+      });
+      const terms = await tx.bookkeepingTerms.findMany({
+        where: { businessId, engagementId: p.engagementId },
+        include: termsInclude,
+        orderBy: { version: 'desc' },
+      });
+      const serviceIds = [
+        ...new Set(
+          [
+            engagement.serviceId,
+            p.engagement.catalogServiceId,
+            ...terms.map((t) => t.catalogServiceId),
+          ].filter((x): x is string => !!x),
+        ),
+      ];
+      const signatures = await tx.intakeSignatureAgreement.findMany({
+        where: {
+          businessId,
+          signature: { OR: [{ clientAccount: { clientId } }, { lead: { clientId } }] },
+        },
+        select: {
+          agreementVersion: { select: { agreementId: true, version: true } },
+          signature: { select: { signedAt: true, printedName: true, leadId: true } },
+        },
+      });
+      const newest = new Map<string, (typeof signatures)[number]>();
+      for (const s of signatures) {
+        const key = s.agreementVersion.agreementId;
+        const had = newest.get(key);
+        if (!had || had.signature.signedAt < s.signature.signedAt) newest.set(key, s);
+      }
+      const rows = await tx.firmAgreement.findMany({
+        where: {
+          businessId,
+          OR: [{ scope: 'ALL_INTAKES' }, { scope: 'SERVICE', serviceId: { in: serviceIds } }],
+          AND: [{ OR: [{ archivedAt: null }, { id: { in: [...newest.keys()] } }] }],
+        },
+        select: {
+          id: true,
+          scope: true,
+          sortOrder: true,
+          archivedAt: true,
+          versions: {
+            orderBy: { version: 'desc' },
+            take: 1,
+            select: { version: true, title: true, effectiveDate: true },
+          },
+        },
+      });
+      const agreements = rows
+        .filter((a) => a.versions.length > 0)
+        .sort(
+          (a, b) =>
+            Number(a.scope === 'ALL_INTAKES') - Number(b.scope === 'ALL_INTAKES') ||
+            a.sortOrder - b.sortOrder,
+        )
+        .map((a) => {
+          const v = a.versions[0]!;
+          const s = newest.get(a.id);
+          return {
+            agreementId: a.id,
+            scope: a.scope,
+            title: v.title,
+            currentVersion: v.version,
+            effectiveDate: day(v.effectiveDate),
+            archived: a.archivedAt !== null,
+            signed: s
+              ? {
+                  version: s.agreementVersion.version,
+                  signedAt: s.signature.signedAt.toISOString(),
+                  signerName: s.signature.printedName,
+                  via: s.signature.leadId ? ('BEGIN_ONLINE' as const) : ('PORTAL' as const),
+                }
+              : null,
+          };
+        });
+      const out =
+        terms.find((t) => t.status === 'SENT') ??
+        terms.find((t) => t.status === 'ACTIVE') ??
+        terms.find((t) => t.status === 'DRAFT');
+      return {
+        bookkeepingClientId: p.id,
+        agreements,
+        delivery: out
+          ? {
+              termsId: out.id,
+              termsVersion: out.version,
+              termsStatus: out.status,
+              sentAt: iso(out.sentAt),
+              documents: {
+                agreement: out.agreement
+                  ? { id: out.agreement.id, name: out.agreement.fileName }
+                  : null,
+                signedAgreement: out.signedAgreement
+                  ? { id: out.signedAgreement.id, name: out.signedAgreement.fileName }
+                  : null,
+                esignRequest: out.esignRequest,
+                signedAt: iso(out.signedAt),
+              },
+            }
+          : null,
       };
     });
   }

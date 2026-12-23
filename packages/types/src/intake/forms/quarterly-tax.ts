@@ -1,5 +1,5 @@
 import type { IntakeFormDefinition } from '../definition.js';
-import { BUSINESS_STRUCTURES, MONTHS, QUARTERS } from '../options.js';
+import { BUSINESS_STRUCTURES, MONTHS, QUARTERS, US_STATES } from '../options.js';
 import {
   address,
   f,
@@ -342,7 +342,8 @@ export const QUARTERLY_TAX_FORM: IntakeFormDefinition = {
                 ...R,
                 itemLabel: 'State',
                 addLabel: 'Add Another State',
-                maxItems: 50,
+                // One row for every state and DC (#74 review, Dec 17).
+                maxItems: Object.keys(US_STATES).length,
                 // QT-02.4: one row per state chosen on Step 1, never typed again.
                 rowsFrom: { field: 'jurisdictionStates', key: 'state' },
               },

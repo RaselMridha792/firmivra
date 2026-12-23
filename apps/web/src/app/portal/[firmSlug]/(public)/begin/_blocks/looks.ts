@@ -209,7 +209,16 @@ const QUARTERLY_TAX: FormLook = {
         'q4FederalAmount q4FederalDate',
       ],
     },
-    localPayments: { icon: MapPin },
+    // #74 review (Dec 17): each quarter's amount and date side by side, as Federal.
+    localPayments: {
+      icon: MapPin,
+      rows: [
+        'q1LocalAmount q1LocalDate',
+        'q2LocalAmount q2LocalDate',
+        'q3LocalAmount q3LocalDate',
+        'q4LocalAmount q4LocalDate',
+      ],
+    },
     grossReceipts: { icon: ChartNoAxesColumnIncreasing },
     statePayments: {
       icon: MapPin,

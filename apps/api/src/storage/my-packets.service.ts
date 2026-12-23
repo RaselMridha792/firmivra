@@ -81,7 +81,8 @@ export function packetView(p: {
   expiresAt: Date | null;
   items: { required: boolean; status: string }[];
 }): MyRequestPacketView {
-  if (p.status === 'SUBMITTED' || p.status === 'COMPLETED') return p.status;
+  if (p.status === 'SUBMITTED' || p.status === 'COMPLETED' || p.status === 'CANCELLED')
+    return p.status;
   if (expired(p)) return 'EXPIRED';
   const required = p.items.filter((i) => i.required);
   if (required.length > 0 && required.every((i) => answered(i.status))) return 'READY';
@@ -118,7 +119,9 @@ export function resolveMessage(
 /**
  * Request packets in the client portal (R55, contract packages/types/src/documents/portal-packets.ts;
  * Frame 7, Document Request & Upload). The client comes from the session's login, never the URL;
- * only their own sent packets addressed to them (never a DRAFT, a CANCELLED one or a member's).
+ * only their own sent packets addressed to them (never a DRAFT or a member's). Client Portal Review
+ * 3 R01: the household also sees a sent packet the firm cancelled, so View Items' "Canceled or
+ * expired" lists it (a draft the firm cancelled was never sent, so it stays out).
  * An AUTHORIZED login sees the open ones (OPEN, SUBMITTED) and its own uploads only, and never
  * submits (403), as for "I don't have this". Items are answered through the ordinary portal
  * upload (`findTarget` takes an item of an open packet). Every read and the submit are audited
@@ -142,7 +145,14 @@ export class MyPacketsService {
       businessId: login.businessId,
       clientId: login.clientId,
       recipientKind: 'CLIENT',
-      status: { in: login.household ? ['OPEN', 'SUBMITTED', 'COMPLETED'] : ['OPEN', 'SUBMITTED'] },
+      ...(login.household
+        ? {
+            OR: [
+              { status: { in: ['OPEN', 'SUBMITTED', 'COMPLETED'] } },
+              { status: 'CANCELLED', sentAt: { not: null } },
+            ],
+          }
+        : { status: { in: ['OPEN', 'SUBMITTED'] } }),
     };
   }
 
@@ -284,7 +294,8 @@ export class MyPacketsService {
         SELECT id::text AS id FROM document_request_packets
         WHERE business_id = ${caller.businessId}::uuid AND id = ${id}::uuid
           AND client_id = ${login.clientId}::uuid AND recipient_kind = 'CLIENT'
-          AND status IN ('OPEN', 'SUBMITTED', 'COMPLETED')
+          AND (status IN ('OPEN', 'SUBMITTED', 'COMPLETED')
+               OR (status = 'CANCELLED' AND sent_at IS NOT NULL))
         FOR UPDATE`;
       if (!locked) throw notFound();
       const p = await tx.documentRequestPacket.findFirstOrThrow({

@@ -6,6 +6,7 @@ import {
   type StaffAccessLevel,
   StaffAccountInput,
   type StaffDraftData,
+  type StaffDraftSaved,
   type StaffEmploymentType,
 } from '@firmivra/types';
 import { Button, Callout, Checkbox, Input, Select, Skeleton } from '@firmivra/ui';
@@ -30,6 +31,7 @@ import { UnsavedDialog, useUnsavedGuard } from '../../../tasks/_components/unsav
 
 import { MultiPick } from './multi-pick';
 import { SectionCard } from './section-card';
+import { savedSummary } from './with-draft';
 import { WizardHeader } from './wizard-header';
 import {
   ACCESS_LEVELS,
@@ -209,6 +211,7 @@ function AccountForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [draftId, setDraftId] = useState(startDraft);
   const [saved, setSaved] = useState(false);
+  const [holds, setHolds] = useState<StaffDraftSaved | null>(null);
   const [key] = useState(() => crypto.randomUUID());
   const set = <K extends keyof Form>(field: K, value: Form[K]) => {
     setForm((f) => ({ ...f, [field]: value }));
@@ -233,6 +236,7 @@ function AccountForm({
     saveDraft.mutate(toDraft(form, base), {
       onSuccess: (d) => {
         setDraftId(d.id);
+        setHolds(d.saved);
         setSaved(true);
         then(d.id);
       },
@@ -259,7 +263,8 @@ function AccountForm({
         permissions: base.permissions,
         access: { ...base.access, requirePasswordChange: form.requirePasswordChange },
         details: { ...base.details, ...toDetails(form) },
-        sendWelcomeEmail: form.sendWelcomeEmail,
+        // R01: saving the record from step 1 never emails; Send Invitation asks first, later.
+        sendWelcomeEmail: false,
         ...(draftId ? { draftId } : {}),
       },
       { onSuccess: (res) => router.push(`/team/${res.staff.id}/created`) },
@@ -485,7 +490,7 @@ function AccountForm({
                   options={[
                     {
                       value: 'status',
-                      label: form.sendWelcomeEmail ? 'Pending Invite' : 'Not Invited',
+                      label: 'Invitation not sent',
                     },
                   ]}
                   value="status"
@@ -508,12 +513,10 @@ function AccountForm({
                   readOnly
                   className="text-sm"
                 />
-                <Checkbox
-                  label="Send welcome email with login instructions"
-                  checked={form.sendWelcomeEmail}
-                  onChange={(e) => set('sendWelcomeEmail', e.target.checked)}
-                  className="text-sm"
-                />
+                <p className="text-xs text-muted" data-testid="invite-later-note">
+                  Nothing is emailed from this step. On the last step you choose Save Staff Record
+                  (no email, no access) or Send Invitation.
+                </p>
               </div>
               <div className="flex min-w-0 flex-col gap-4">
                 <Input
@@ -607,7 +610,7 @@ function AccountForm({
             </Link>
             {saved ? (
               <span role="status" className="text-sm text-success" data-testid="draft-saved">
-                Draft saved
+                {savedSummary(holds)}
               </span>
             ) : (
               // SM16: Next keeps the progress as a draft before step 2 opens.
@@ -625,7 +628,7 @@ function AccountForm({
                 Next: Role &amp; Permissions
               </Button>
               <Button type="submit" disabled={pending}>
-                Create Account
+                Save Staff Record
                 <ArrowRight aria-hidden weight="bold" className="size-4" />
               </Button>
             </div>
@@ -657,7 +660,7 @@ function AccountForm({
                 .join(', '),
               role: nameOf(roles, form.role),
               employmentType: form.employmentType ? EMPLOYMENT_TYPES[form.employmentType] : '',
-              status: 'Not Invited',
+              status: 'Invitation not sent',
             }}
           />
           <WizardNotes />

@@ -5,6 +5,7 @@ import { Badge, type BadgeTone } from '@firmivra/ui';
 import { Clock, type Icon, PaperPlaneTilt, Prohibit } from '@phosphor-icons/react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
+import { partlyPaidToo } from './partly-paid';
 
 /** Every query of the Invoices module starts here, as on the client record's Invoices tab. */
 export const INV_KEY = ['invoices'] as const;
@@ -161,11 +162,30 @@ export function ViewPill({ invoice }: { invoice: InvoiceListItem }) {
   const v = viewOf(invoice);
   // IP-F07: the Sent tag beside the due or payment tag (Paid stands alone).
   const sentToo = invoice.sentAt !== null && v !== 'SENT' && v !== 'PAID';
+  // Clients Review 3 R08: an overdue (or due today or tomorrow) invoice with a payment on it
+  // shows its payment progress too, not only the due state.
+  const paid = paidCents(invoice);
+  const partToo = partlyPaidToo(invoice);
   return (
     <span className="inline-flex flex-wrap items-center gap-1 whitespace-nowrap">
       <Badge tone={VIEW_TONE[v]} {...(VIEW_ICON[v] ? { icon: VIEW_ICON[v] } : {})}>
         {VIEW_LABEL[v]}
       </Badge>
+      {partToo ? (
+        <span
+          title={`Paid ${money(paid, invoice.currency)} of ${money(invoice.totalCents, invoice.currency)}`}
+        >
+          <Badge
+            tone={VIEW_TONE.PARTIALLY_PAID}
+            {...(VIEW_ICON.PARTIALLY_PAID ? { icon: VIEW_ICON.PARTIALLY_PAID } : {})}
+          >
+            {VIEW_LABEL.PARTIALLY_PAID}
+          </Badge>
+          <span className="sr-only">
+            : paid {money(paid, invoice.currency)} of {money(invoice.totalCents, invoice.currency)}
+          </span>
+        </span>
+      ) : null}
       {sentToo ? (
         <Badge tone="info" icon={PaperPlaneTilt}>
           Sent

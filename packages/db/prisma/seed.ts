@@ -671,7 +671,11 @@ async function seedSystemSettings(lvp: string) {
     });
   });
   await runInScope(prisma, asAdmin, (tx) =>
-    tx.platformBrandCurrent.create({ data: { kind: 'LOGO', assetId: ids.settingsLogo } }),
+    tx.platformBrandCurrent.upsert({
+      where: { kind: 'LOGO' },
+      create: { kind: 'LOGO', assetId: ids.settingsLogo },
+      update: { assetId: ids.settingsLogo },
+    }),
   );
 }
 
