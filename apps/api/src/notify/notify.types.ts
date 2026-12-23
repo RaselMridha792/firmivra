@@ -365,7 +365,7 @@ export interface NotifyTemplates {
   /**
    * Services & Pricing Review 3: to a member (Owner, Admin, the client's assigned member), a
    * client placed a package order. The package's name and the invoice's number; never the
-   * client's name or an amount. `link` is the order's invoice on the firm's app site.
+   * client's name or an amount. `link` is the client's invoices on the firm's app site.
    */
   'package-order.placed': IgnoredFirmName & {
     name: string;

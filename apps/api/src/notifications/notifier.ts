@@ -1183,11 +1183,12 @@ export class Notifier {
 
   /** The record's page on the firm's portal, from config (never from the caller). */
   /** The firm app's page for a staff email copy (APP_BASE_URL, from config). */
-  private appLink(target: { kind: NotificationTargetKind; id: string }): string {
-    const page = notificationLink(
-      { kind: target.kind, id: target.id, clientId: null },
-      { site: 'firm' },
-    );
+  private appLink(
+    target: { kind: NotificationTargetKind; id: string },
+    /** The record's client, for a page that is the client's (an invoice's). */
+    clientId: string | null = null,
+  ): string {
+    const page = notificationLink({ kind: target.kind, id: target.id, clientId }, { site: 'firm' });
     if (!page) throw new Error('NoFirmPage');
     return `${this.env.APP_BASE_URL.replace(/\/+$/, '')}${page}`;
   }
@@ -1382,7 +1383,20 @@ export class Notifier {
     try {
       const link =
         recipient.side === 'staff'
-          ? this.appLink(target)
+          ? this.appLink(
+              target,
+              // A package order's notice opens the client's invoices on the firm's site.
+              template === 'package-order.placed'
+                ? await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+                    tx.invoice
+                      .findFirst({
+                        where: { businessId, id: target.id },
+                        select: { clientId: true },
+                      })
+                      .then((i) => i?.clientId ?? null),
+                  )
+                : null,
+            )
           : await this.portalLink(businessId, target);
       const v = target.values;
       const str = (key: string) => (typeof v[key] === 'string' ? v[key] : '');

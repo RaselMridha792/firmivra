@@ -1006,7 +1006,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       text(
         `A client placed an order for ${required(d, 'packageName')}. Its invoice is ${required(d, 'invoiceNumber')}.`,
       ),
-      button('Open the invoice', link(d, 'link', o)),
+      button('Open the client’s invoices', link(d, 'link', o)),
     ],
   }),
   // A $0 order is complete: the client reads what their screen says, never "Canceled".

@@ -157,7 +157,7 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
     name: 'Sam Staff',
     packageName: 'Fake Starter Package',
     invoiceNumber: 'INV-1042',
-    link: 'https://app.example.test/invoices/00000000-0000-4000-8000-000000000000',
+    link: 'https://app.example.test/clients/00000000-0000-4000-8000-000000000000/invoices',
   },
   'package-order.confirmed': {
     name: 'Robin Example',

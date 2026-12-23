@@ -1312,10 +1312,10 @@ describe('a real order tells the firm; a test order tells no one', () => {
         businessId: ids.firmA,
         data: { packageName: pkg.name, invoiceNumber: order.invoiceNumber },
       });
-      // The email names no client and no amount; its link is the invoice on the firm's site.
+      // The email names no client and no amount; its link is the client's invoices on the firm's site.
       expect(Object.keys(m.data).sort()).toEqual(['invoiceNumber', 'link', 'name', 'packageName']);
       expect((m.data as { link: string }).link).toMatch(
-        new RegExp(`/invoices/${order.invoiceId}$`),
+        new RegExp(`/clients/${buyer.clientId}/invoices$`),
       );
     }
     // The owner's bell reads it; the buying client and the other Staff member have nothing.
