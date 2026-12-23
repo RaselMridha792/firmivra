@@ -1,5 +1,6 @@
 import type { CheckoutDiscount, DiscountProblem, TestOrderDiscount } from '@firmivra/types';
 import { discountProblem } from './catalog.shared.js';
+import { eligibilityMiss } from './new-client.js';
 import {
   coverageMiss,
   discountOff,
@@ -7,11 +8,15 @@ import {
   type PromotionRules,
 } from './promotion-eligibility.js';
 
-/** A promotion that applies by itself: live now, without a code, and covering the item. */
+/**
+ * A promotion that applies by itself: live now, without a code, covering the item and, when the
+ * client is known (`isNewClient`), meant for them: one for new clients never reaches anyone else.
+ */
 export function automaticFor(
   promotions: (PromotionRules & { promoCode: string | null })[],
   item: PromotionItem,
   now: Date,
+  isNewClient?: boolean,
 ): PromotionRules[] {
   return promotions.filter(
     (p) =>
@@ -19,8 +24,62 @@ export function automaticFor(
       p.status === 'ACTIVE' &&
       (!p.startsAt || p.startsAt <= now) &&
       (!p.endsAt || p.endsAt > now) &&
-      coverageMiss(p, item) === null,
+      coverageMiss(p, item) === null &&
+      eligibilityMiss(p.eligibility, isNewClient) === null,
   );
+}
+
+/**
+ * A package's price shared among its included services in proportion to their list prices, each
+ * share rounded to the cent; the last one takes what rounding left, so the shares always add up
+ * to the price. Services with no list price at all share it equally.
+ */
+export function splitByListPrice(priceCents: number, listCents: number[]): number[] {
+  if (listCents.length === 0) return [];
+  const list = listCents.map((c) => Math.max(0, c));
+  const total = list.reduce((sum, c) => sum + c, 0);
+  const weights = total > 0 ? list : list.map(() => 1);
+  const whole = total > 0 ? total : list.length;
+  let left = priceCents;
+  return weights.map((w, i) => {
+    // Never more than what is left, so rounding up cannot leave the last share below zero.
+    const share =
+      i === weights.length - 1 ? left : Math.min(left, Math.round((priceCents * w) / whole));
+    left -= share;
+    return share;
+  });
+}
+
+export interface CheckoutLine {
+  name: string;
+  cents: number;
+  taxable: boolean;
+}
+
+/**
+ * The lines of a package's own price for tax (the lead's rule, Dec 23): the taxable part is the
+ * taxable services' share of the price. Every service taxable or none: one line for the package,
+ * as before. A mixed package: one line for each included service with its share.
+ */
+export function packageLines(
+  packageName: string,
+  priceCents: number,
+  services: { name: string; listCents: number | null; taxable: boolean }[],
+): CheckoutLine[] {
+  const all = services.length > 0 && services.every((s) => s.taxable);
+  const none = services.every((s) => !s.taxable);
+  if (all || none || priceCents === 0) {
+    return [{ name: packageName, cents: priceCents, taxable: all }];
+  }
+  const shares = splitByListPrice(
+    priceCents,
+    services.map((s) => s.listCents ?? 0),
+  );
+  return services.map((s, i) => ({
+    name: `${packageName}: ${s.name}`,
+    cents: shares[i] ?? 0,
+    taxable: s.taxable,
+  }));
 }
 
 export interface AppliedPromotion {
@@ -86,8 +145,8 @@ export function manualDiscount(
 /**
  * R3/R10: the order's totals. Promotions come off the package's price and stop at it; a staff
  * discount comes off the whole subtotal and may be all of it (a full discount makes a $0 order).
- * Tax is the invoice's rule (`invoices_rules`): the rate on what is left of the taxable amount
- * after the discount. The total is never negative.
+ * Tax is the invoice's rule (`invoices_rules`): the rate on the taxable part of the subtotal
+ * (`taxableCents`) after the discount's share of it. The total is never negative.
  */
 export function checkoutTotals(input: {
   baseCents: number;
@@ -95,7 +154,8 @@ export function checkoutTotals(input: {
   promotions: AppliedPromotion[];
   /** Already checked against the subtotal (`manualDiscount`). */
   manual: { cents: number; reason: string } | null;
-  taxable: boolean;
+  /** The taxable part of the subtotal: taxable services' share of the base, taxable add-ons. */
+  taxableCents: number;
   taxRateBps: number;
 }): CheckoutTotals {
   const subtotalCents = input.baseCents + input.addOnCents.reduce((sum, c) => sum + c, 0);
@@ -122,8 +182,14 @@ export function checkoutTotals(input: {
   }
   const discountCents = discounts.reduce((sum, d) => sum + d.cents, 0);
   const taxCents =
-    input.taxable && subtotalCents > 0
-      ? Math.max(0, Math.round(((subtotalCents - discountCents) * input.taxRateBps) / 10_000))
+    input.taxableCents > 0 && subtotalCents > 0
+      ? Math.max(
+          0,
+          Math.round(
+            (input.taxableCents * (subtotalCents - discountCents) * input.taxRateBps) /
+              (subtotalCents * 10_000),
+          ),
+        )
       : 0;
   return {
     subtotalCents,

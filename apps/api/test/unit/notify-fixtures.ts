@@ -153,6 +153,18 @@ export const SAMPLE_DATA: { [T in NotifyTemplate]: NotifyTemplates[T] } = {
   },
   'payment.received': { name: 'Robin Example', invoiceNumber: 'INV-1042', link },
   'payment.failed': { name: 'Robin Example', invoiceNumber: 'INV-1042', link },
+  'package-order.placed': {
+    name: 'Sam Staff',
+    packageName: 'Fake Starter Package',
+    invoiceNumber: 'INV-1042',
+    link: 'https://app.example.test/invoices/00000000-0000-4000-8000-000000000000',
+  },
+  'package-order.confirmed': {
+    name: 'Robin Example',
+    packageName: 'Fake Starter Package',
+    status: 'Confirmed — no payment due',
+    link,
+  },
   'esign.request': {
     name: 'Robin Example',
     senderName: 'Sam Staff',

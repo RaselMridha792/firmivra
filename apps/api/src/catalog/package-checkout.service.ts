@@ -1,17 +1,22 @@
-import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import type {
-  PackageCheckoutErrorCode,
-  PackageCheckoutQuote,
-  PackageOrder,
-  PackageOrderSummary,
-  PlaceTestOrderRequest,
-  PromotionCodeCheck,
-  TestOrderDiscount,
+import {
+  NO_PAYMENT_DUE_LABEL,
+  type PackageCheckoutErrorCode,
+  type PackageCheckoutQuote,
+  type PackageOrder,
+  type PackageOrderSummary,
+  type PlaceTestOrderRequest,
+  type PromotionCodeCheck,
+  type TestOrderDiscount,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
+import { errorName, Notifier } from '../notifications/notifier.js';
+import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { firmToday, toDate } from '../payments/invoices/invoice-view.js';
 import { InvoicesService } from '../payments/invoices/invoices.service.js';
 import { packagePublicState } from './catalog-packages.service.js';
@@ -27,11 +32,14 @@ import {
 import {
   type AppliedPromotion,
   automaticFor,
+  type CheckoutLine,
   checkoutTotals,
   type CheckoutTotals,
   manualDiscount,
+  packageLines,
   promotionsToApply,
 } from './package-checkout-math.js';
+import { isNewClient } from './new-client.js';
 import {
   promotionEligibility,
   type PromotionItem,
@@ -85,6 +93,10 @@ export function promoStateMessage(check: PromotionCodeCheck): string {
     case 'WRONG_SERVICE':
     case 'WRONG_PACKAGE':
       return `${name} is not for this package${list ? `; it is for: ${list}` : ''}. Remove the code to continue, or choose an item it covers.`;
+    case 'NEW_CLIENTS_ONLY':
+      return `${name} is for new clients. Remove the code to continue, or ask the firm for a code you can use.`;
+    case 'EXISTING_CLIENTS_ONLY':
+      return `${name} is for existing clients. Remove the code to continue, or ask the firm for a code you can use.`;
     case 'DOES_NOT_STACK':
       return `${name} cannot combine with "${check.conflict?.name ?? 'another promotion'}", which already applies. Remove the code to continue with that discount.`;
     case 'USAGE_LIMIT_REACHED':
@@ -96,9 +108,12 @@ const packageInclude = {
   category: { select: { id: true } },
   items: {
     where: { included: true },
+    // A steady order: the last service's share takes what rounding left.
+    orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     include: {
       service: {
         select: {
+          name: true,
           pricingType: true,
           basePriceCents: true,
           lineItemMode: true,
@@ -109,7 +124,11 @@ const packageInclude = {
       },
     },
   },
-  addOns: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+  addOns: {
+    orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+    // An add-on taken from a service is taxed as that service is.
+    include: { addOn: { select: { service: { select: { taxable: true } } } } },
+  },
 } satisfies Prisma.ServicePackageInclude;
 
 const promotionInclude = {
@@ -131,6 +150,7 @@ const rulesOf = (p: PromotionRow): PromotionRules & { promoCode: string | null }
   discountPercent: p.discountPercent === null ? null : Number(p.discountPercent),
   discountCents: p.discountCents,
   promoCode: p.promoCode,
+  eligibility: p.eligibility,
 });
 
 const dayOf = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
@@ -151,7 +171,11 @@ const snapshotAddOns = (value: Prisma.JsonValue): { name: string; priceCents: nu
       )
     : [];
 
-const toOrder = (o: OrderRow): PackageOrder => ({
+/**
+ * `forClient`: a $0 order's invoice is the firm's own record (closed, nothing to collect), so the
+ * client's order does not name it; they read "Confirmed — no payment due".
+ */
+const toOrder = (o: OrderRow, forClient = false): PackageOrder => ({
   id: o.id,
   packageId: o.packageId,
   packageName: o.package.name,
@@ -163,8 +187,8 @@ const toOrder = (o: OrderRow): PackageOrder => ({
   totalCents: o.totalCents,
   status: o.status,
   isTest: o.isTest,
-  invoiceId: o.invoiceId,
-  invoiceNumber: o.invoice?.number ?? null,
+  invoiceId: forClient && o.totalCents === 0 ? null : o.invoiceId,
+  invoiceNumber: forClient && o.totalCents === 0 ? null : (o.invoice?.number ?? null),
   createdAt: o.createdAt.toISOString(),
   paidAt: o.paidAt?.toISOString() ?? null,
 });
@@ -173,7 +197,8 @@ interface Priced {
   quote: PackageCheckoutQuote;
   totals: CheckoutTotals;
   promotions: AppliedPromotion[];
-  taxable: boolean;
+  /** The invoice's lines: the package's price (by service when its tax is mixed), the add-ons. */
+  lines: CheckoutLine[];
   taxRateId: string | null;
   entityId: string | null;
 }
@@ -182,16 +207,24 @@ interface Priced {
  * Services & Pricing Review 3, package checkout (R9, R3/R10, R13). The totals always come from the
  * catalog, never from the request. A real order has an invoice: with something to pay it is issued
  * and the client pays it with Pay Now as any invoice (no charge is made here); at $0 the order is
- * complete at once and its invoice, which has nothing to collect, is closed. A test order (R9) has
- * no invoice, no charge, no notice to the client and uses no promotion: it is only a record, kept
- * apart by `is_test`. One order per idempotency key.
+ * complete at once and its invoice, which has nothing to collect, is closed: staff see it with its
+ * reason, the client never does (they read "Confirmed — no payment due"). A real order tells the
+ * firm (a bell item and an email for the Owners, the Admins and the client's assigned member). A
+ * test order (R9) has no invoice, no charge, no notice to anyone and uses no promotion: it is only
+ * a record, kept apart by `is_test`. One order per idempotency key. Who the client is (new to the
+ * firm or not, new-client.ts) decides the promotions kept for new or for existing clients.
  */
 @Injectable()
 export class PackageCheckoutService {
+  private readonly logger = new Logger('PackageCheckout');
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly invoices: InvoicesService,
+    private readonly notifier: Notifier,
+    @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   /** The client's totals for a choice. Saves nothing. */
@@ -202,8 +235,8 @@ export class PackageCheckoutService {
     choice: CheckoutChoice,
   ): Promise<PackageCheckoutQuote> {
     return inFirm(this.database, businessId, async (tx) => {
-      await this.clientOf(tx, businessId, clientAccountId);
-      return (await this.price(tx, businessId, packageId, choice, 'client')).quote;
+      const clientId = await this.clientOf(tx, businessId, clientAccountId);
+      return (await this.price(tx, businessId, packageId, clientId, choice, 'client')).quote;
     });
   }
 
@@ -214,8 +247,8 @@ export class PackageCheckoutService {
     choice: CheckoutChoice & { clientId: string },
   ): Promise<PackageCheckoutQuote> {
     return inFirm(this.database, businessId, async (tx) => {
-      await this.firmClient(tx, businessId, choice.clientId);
-      return (await this.price(tx, businessId, packageId, choice, 'test')).quote;
+      const clientId = await this.firmClient(tx, businessId, choice.clientId);
+      return (await this.price(tx, businessId, packageId, clientId, choice, 'test')).quote;
     });
   }
 
@@ -255,7 +288,7 @@ export class PackageCheckoutService {
         include: orderInclude,
       });
       if (!row) throw errors.notFound();
-      return toOrder(await this.settle(tx, row));
+      return toOrder(await this.settle(tx, row), true);
     });
   }
 
@@ -311,9 +344,17 @@ export class PackageCheckoutService {
           packageId,
           buyer,
         );
-        if (again) return again;
+        if (again) return { order: again, placed: null };
         const isTest = buyer.kind === 'test';
-        const priced = await this.price(tx, businessId, packageId, choice, buyer.kind, true);
+        const priced = await this.price(
+          tx,
+          businessId,
+          packageId,
+          clientId,
+          choice,
+          buyer.kind,
+          true,
+        );
         const { quote } = priced;
         if (quote.promo && quote.promo.result !== 'APPLIES') {
           throw fail(
@@ -408,15 +449,76 @@ export class PackageCheckoutService {
             ...(row.invoiceId ? { invoiceId: row.invoiceId } : {}),
           },
         );
-        return toOrder(row);
+        return {
+          order: toOrder(row, buyer.kind === 'client'),
+          // Only an order made now is told, and never a test.
+          placed: isTest || !row.invoiceId ? null : { id: orderId, invoiceId: row.invoiceId },
+        };
       });
+    let done: Awaited<ReturnType<typeof attempt>>;
     try {
-      return await attempt();
+      done = await attempt();
     } catch (e) {
       // Two requests with one key at the same moment: the second finds the first's order. An
       // invoice number someone else took meanwhile is the other unique column: one more try.
-      if (isUniqueViolation(e)) return attempt();
-      throw e;
+      if (!isUniqueViolation(e)) throw e;
+      done = await attempt();
+    }
+    if (done.placed) await this.tell(businessId, buyer, done.order, done.placed);
+    return done.order;
+  }
+
+  /**
+   * After a real order committed: the firm's bell item and email (the Owners, the Admins and the
+   * client's assigned member, each under their own notification preferences), and for a $0 order
+   * the client's confirmation email, which says the same as their screen. A failure never fails
+   * the order and is logged with ids only.
+   */
+  private async tell(
+    businessId: string,
+    buyer: Buyer,
+    order: PackageOrder,
+    placed: { id: string; invoiceId: string },
+  ): Promise<void> {
+    try {
+      const result = await this.notifier.notify({
+        businessId,
+        event: 'package-order.placed',
+        recordId: placed.invoiceId,
+        actorUserId: buyer.userId,
+        eventKey: `package-order:${placed.id}`,
+      });
+      if (result.failed) this.logger.warn(`order ${placed.id}: the firm's notice was not written`);
+    } catch (error) {
+      this.logger.warn(`order ${placed.id}: the firm's notice failed (${errorName(error)})`);
+    }
+    if (buyer.kind !== 'client' || order.totalCents !== 0) return;
+    try {
+      const login = await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+        tx.clientAccount.findFirst({
+          where: { businessId, id: buyer.clientAccountId, status: 'ACTIVE' },
+          select: {
+            email: true,
+            user: { select: { name: true } },
+            business: { select: { slug: true } },
+          },
+        }),
+      );
+      if (!login) return;
+      await this.notify.send({
+        template: 'package-order.confirmed',
+        to: login.email,
+        businessId,
+        recipient: { clientAccountId: buyer.clientAccountId },
+        data: {
+          name: login.user.name,
+          packageName: order.packageName,
+          status: NO_PAYMENT_DUE_LABEL,
+          link: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${login.business.slug}/services`,
+        },
+      });
+    } catch (error) {
+      this.logger.warn(`order ${placed.id}: the confirmation email failed (${errorName(error)})`);
     }
   }
 
@@ -445,7 +547,7 @@ export class PackageCheckoutService {
         'This order key was already used for another order. Start the checkout again.',
       );
     }
-    return toOrder(await this.settle(tx, row));
+    return toOrder(await this.settle(tx, row), buyer.kind === 'client');
   }
 
   /**
@@ -500,6 +602,8 @@ export class PackageCheckoutService {
     tx: TxClient,
     businessId: string,
     packageId: string,
+    /** Who the order is for: decides the promotions kept for new or for existing clients. */
+    clientId: string,
     choice: CheckoutChoice,
     mode: 'client' | 'test',
     lock = false,
@@ -573,6 +677,8 @@ export class PackageCheckoutService {
       priceCents: baseCents,
     };
     const now = new Date();
+    // The one "new client" rule (new-client.ts), read before this order exists.
+    const isNew = await isNewClient(tx, businessId, clientId);
     const codeless = () =>
       tx.promotion.findMany({
         where: { businessId, status: 'ACTIVE', promoCode: null },
@@ -592,6 +698,7 @@ export class PackageCheckoutService {
       live.filter((p) => p.usageLimit === null || p._count.redemptions < p.usageLimit).map(rulesOf),
       item,
       now,
+      isNew,
     );
     let promo: PackageCheckoutQuote['promo'] = null;
     let coded: (PromotionRules & { promoCode: string }) | null = null;
@@ -620,7 +727,7 @@ export class PackageCheckoutService {
         };
       } else {
         const rules = rulesOf(p);
-        const verdict = promotionEligibility(rules, item, now, automatic);
+        const verdict = promotionEligibility(rules, item, now, automatic, isNew);
         // Only real orders use a promotion (redemptions), so a test never meets or moves a limit
         // it did not really reach; it is told the limit is reached exactly as a client would be.
         const result =
@@ -649,19 +756,41 @@ export class PackageCheckoutService {
       }
     }
     const promotions = manual ? [] : promotionsToApply(coded, automatic, baseCents);
-    const taxable = pkg.items.length > 0 && pkg.items.every((i) => i.service.taxable);
-    const rate = taxable
+    // Tax (the lead's rule, Dec 23): the taxable services' share of the package's price, split by
+    // their list prices. An add-on taken from a service is taxed as that service is; one written
+    // for the package only when every included service is taxable.
+    const allTaxable = pkg.items.length > 0 && pkg.items.every((i) => i.service.taxable);
+    const drafted: CheckoutLine[] = [
+      ...packageLines(
+        pkg.name,
+        baseCents,
+        pkg.items.map((i) => ({
+          name: i.service.name,
+          listCents: pricedService(i.service).priceCents,
+          taxable: i.service.taxable,
+        })),
+      ),
+      ...addOns.map((a) => ({
+        name: a.name,
+        cents: a.priceCents,
+        taxable: a.addOn ? a.addOn.service.taxable : allTaxable,
+      })),
+    ];
+    const rate = drafted.some((l) => l.taxable)
       ? await tx.invoiceTaxRate.findFirst({
           where: { businessId, isDefault: true, archivedAt: null },
           select: { id: true, rateBps: true },
         })
       : null;
+    // No default rate: nothing is taxed.
+    const lines = rate ? drafted : drafted.map((l) => ({ ...l, taxable: false }));
+    const taxableCents = lines.reduce((sum, l) => sum + (l.taxable ? l.cents : 0), 0);
     const totals = checkoutTotals({
       baseCents,
       addOnCents: addOns.map((a) => a.priceCents),
       promotions,
       manual,
-      taxable: rate !== null,
+      taxableCents,
       taxRateBps: rate?.rateBps ?? 0,
     });
     // One legal issuer: the included services' entity when they share one, else the firm's default.
@@ -697,7 +826,7 @@ export class PackageCheckoutService {
       totals,
       // Only the promotions that really took something off are kept with the order.
       promotions: totals.applied,
-      taxable: rate !== null,
+      lines,
       taxRateId: rate?.id ?? null,
       entityId,
       quote: {
@@ -709,6 +838,7 @@ export class PackageCheckoutService {
         discounts,
         discountCents: totals.discountCents,
         taxRateBps: rate?.rateBps ?? 0,
+        taxableCents,
         taxCents: totals.taxCents,
         totalCents: totals.totalCents,
         promo,
@@ -739,10 +869,12 @@ export class PackageCheckoutService {
   }
 
   /**
-   * The order's invoice: one line for the package and one for each add-on, the discount with its
-   * reason, and the firm's default tax rate when the package is taxable. With something to pay it
-   * is issued now, due today, for the client's Pay Now. With nothing to pay the database does not
-   * issue an invoice, so it is closed with that reason and the order stands as its record.
+   * The order's invoice: the package's line (one for each included service when only some are
+   * taxable) and one for each add-on, the discount with its reason, and the firm's default tax
+   * rate on the taxable lines. With something to pay it is issued now, due today, for the client's
+   * Pay Now. With nothing to pay the database does not issue an invoice, so it is closed with that
+   * reason for staff and the order stands as its record; it was never issued, so the client's
+   * invoices never list it (`myInvoiceStatus`).
    */
   private async makeInvoice(
     tx: TxClient,
@@ -759,16 +891,13 @@ export class PackageCheckoutService {
       select: { id: true },
     });
     await tx.invoiceLine.createMany({
-      data: [
-        { name: quote.packageName, cents: quote.baseCents },
-        ...quote.addOns.map((a) => ({ name: a.name, cents: a.priceCents })),
-      ].map((line, i) => ({
+      data: priced.lines.map((line, i) => ({
         businessId,
         invoiceId: id,
         description: line.name,
         itemName: line.name,
         unitAmountCents: line.cents,
-        taxable: priced.taxable,
+        taxable: line.taxable,
         sortOrder: i,
       })),
     });
@@ -810,7 +939,7 @@ export class PackageCheckoutService {
         clientId,
         number: made.number,
         totalCents: made.totalCents,
-        lines: quote.addOns.length + 1,
+        lines: priced.lines.length,
         packageOrder: true,
         ...(made.totalCents > 0 ? { opened: true } : { closed: 'nothing_to_pay' }),
       },

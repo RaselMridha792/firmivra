@@ -1,4 +1,5 @@
 import type { PromotionCheckResult } from '@firmivra/types';
+import { type ClientEligibility, eligibilityMiss } from './new-client.js';
 
 /** A promotion as its rules see it (the row, with its targets). */
 export interface PromotionRules {
@@ -14,6 +15,8 @@ export interface PromotionRules {
   /** 0 to 100. */
   discountPercent: number | null;
   discountCents: number | null;
+  /** Who may use it. Left out: everyone. */
+  eligibility?: ClientEligibility;
 }
 
 /** What a promotion is tried on: one of the firm's services or packages, at its current price. */
@@ -63,15 +66,18 @@ export function discountOff(p: PromotionRules, priceCents: number | null): numbe
  * Services & Pricing Review Two R9/R13 (decided Nov 19): one rule for whether a promotion applies
  * to a service or package at a moment. "Check a Code" uses it now, and redemption at payment will
  * use it too. Decided in order, so the answer is the first that fails: live (not a draft or
- * ended), started, not expired, covers the item, and stacks with every promotion that already
- * applies to the item by itself (`automatic`: live, without a code). Who the client is
- * (eligibility) is not part of it: there is no client in a check.
+ * ended), started, not expired, covers the item, is for this client, and stacks with every
+ * promotion that already applies to the item by itself (`automatic`: live, without a code).
+ * `isNewClient` (new-client.ts) is given where there is a client, at checkout: a promotion for
+ * new clients is refused to anyone else, and one for existing clients to a new one. Staff's
+ * "Check a Code" has no client, so it leaves it out and who may use the code is only shown.
  */
 export function promotionEligibility(
   p: PromotionRules,
   item: PromotionItem,
   now: Date,
   automatic: PromotionRules[],
+  isNewClient?: boolean,
 ): {
   result: PromotionCheckResult;
   discountCents: number | null;
@@ -84,6 +90,8 @@ export function promotionEligibility(
   if (p.endsAt && p.endsAt <= now) return no('EXPIRED');
   const miss = coverageMiss(p, item);
   if (miss) return no(miss);
+  const notFor = eligibilityMiss(p.eligibility, isNewClient);
+  if (notFor) return no(notFor);
   const clash = automatic.find(
     (o) =>
       o.id !== p.id &&

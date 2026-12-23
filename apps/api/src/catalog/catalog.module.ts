@@ -11,6 +11,7 @@ import {
   CatalogServicesController,
   CatalogSummaryController,
 } from './catalog.controller.js';
+import { NotificationsModule } from '../notifications/notifications.controller.js';
 import { InvoicesModule } from '../payments/invoices/invoices.module.js';
 import {
   PackageCheckoutController,
@@ -23,7 +24,8 @@ import { PublicPackagesController } from './public-packages.controller.js';
 @Module({
   // PortalInfoModule: SP-1's public package page finds the firm by its slug.
   // InvoicesModule: a real package order has an invoice with the firm's next number.
-  imports: [PortalInfoModule, InvoicesModule],
+  // NotificationsModule: a real package order tells the firm (a bell item and an email).
+  imports: [PortalInfoModule, InvoicesModule, NotificationsModule],
   controllers: [
     CatalogSummaryController,
     CatalogServicesController,

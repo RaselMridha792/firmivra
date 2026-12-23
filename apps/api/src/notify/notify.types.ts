@@ -362,6 +362,27 @@ export interface NotifyTemplates {
   'payment.received': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
   /** Q23 (IP-041): a bank payment did not go through; the portal link to pay again. */
   'payment.failed': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
+  /**
+   * Services & Pricing Review 3: to a member (Owner, Admin, the client's assigned member), a
+   * client placed a package order. The package's name and the invoice's number; never the
+   * client's name or an amount. `link` is the order's invoice on the firm's app site.
+   */
+  'package-order.placed': IgnoredFirmName & {
+    name: string;
+    packageName: string;
+    invoiceNumber: string;
+    link: string;
+  };
+  /**
+   * To the client: their $0 package order is complete. `status` is what their screen says
+   * ("Confirmed — no payment due"); never "Canceled", never an invoice. `link` is the portal.
+   */
+  'package-order.confirmed': IgnoredFirmName & {
+    name: string;
+    packageName: string;
+    status: string;
+    link: string;
+  };
 
   // ----- Firm Sign (R13): titles, names, dates, links and the sender's own note on a request;
   // never a field value, document content or a decline or void reason -----
@@ -506,6 +527,8 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'invoice.overdue': 'email',
   'payment.received': 'email',
   'payment.failed': 'email',
+  'package-order.placed': 'email',
+  'package-order.confirmed': 'email',
   'esign.request': 'email',
   'esign.code': 'email',
   'esign.reminder': 'email',
@@ -584,6 +607,8 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'invoice.overdue': 'firm',
   'payment.received': 'firm',
   'payment.failed': 'firm',
+  'package-order.placed': 'firm',
+  'package-order.confirmed': 'firm',
   'esign.request': 'firm',
   'esign.code': 'firm',
   'esign.reminder': 'firm',
@@ -705,6 +730,8 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'invoice.overdue': 'BILLING',
   'payment.received': 'BILLING',
   'payment.failed': 'BILLING',
+  'package-order.placed': 'BILLING',
+  'package-order.confirmed': 'BILLING',
   // No e-sign category yet: Firm Sign notices are document notices, except the always-sent ones.
   'esign.request': 'ACCOUNT',
   'esign.code': 'ACCOUNT',

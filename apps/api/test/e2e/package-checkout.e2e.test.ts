@@ -2,7 +2,10 @@
 // of the firm's LIVE packages: the totals come from the catalog, a $0 order completes with no
 // card, the same key twice is one order, and a code that does not apply is named. The firm's test
 // order completes with no invoice, charge or notice and is counted apart. Another firm can
-// neither see nor place this firm's orders. Synthetic data only.
+// neither see nor place this firm's orders. The lead's Dec 23 answers: a $0 order is "Confirmed —
+// no payment due" for the client (its closed invoice is staff's only), a promotion for new clients
+// is refused to anyone else by the one new-client rule, tax is on the taxable services' share of
+// the price, and a real order tells the firm (a test order tells no one). Synthetic data only.
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -14,8 +17,11 @@ import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
   CatalogService,
+  MyInvoiceList,
+  NotificationList,
   PackageCheckoutQuote,
   PackageOrder,
+  packageOrderStatusLabel,
   PackageOrderSummary,
   Promotion,
   PromotionList,
@@ -26,6 +32,7 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -50,6 +57,9 @@ const ids = {
 };
 
 let app: INestApplication;
+/** Every email the API sent, in order (the NotifyService is replaced: nothing leaves the test). */
+const emails: NotifyMessage[] = [];
+const emailsOf = (template: string) => emails.filter((m) => m.template === template);
 const tokens = new Map<string, string>();
 let viewers = 0;
 const viewer = () => {
@@ -206,6 +216,51 @@ const noticeCounts = () =>
     notifications: await tx.notification.count({ where: { businessId: ids.firmA } }),
     outbound: await tx.outboundMessage.count({ where: { businessId: ids.firmA } }),
   }));
+/** A new client of firm A with a portal login: no invoice, order or engagement yet. */
+async function mkLogin(key: string): Promise<{ email: string; id: string; clientId: string }> {
+  const p = person(`${key}-${(n += 1)}`);
+  const owner = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+  try {
+    await runInScope(owner, { kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: { id: p.id, cognitoSub: p.id, pool: 'CLIENT', email: p.email, name: `Fake ${key}` },
+      }),
+    );
+    const clientId = await runInScope(
+      owner,
+      { kind: 'business', businessId: ids.firmA },
+      async (tx) => {
+        const client = await tx.client.create({
+          data: { businessId: ids.firmA, displayName: `Fake checkout ${key} ${run}` },
+          select: { id: true },
+        });
+        await tx.clientAccount.create({
+          data: {
+            businessId: ids.firmA,
+            userId: p.id,
+            email: p.email,
+            status: 'ACTIVE',
+            clientId: client.id,
+          },
+        });
+        return client.id;
+      },
+    );
+    return { ...p, clientId };
+  } finally {
+    await owner.$disconnect();
+  }
+}
+/** The bell items written for an order's invoice. */
+const bellItems = (invoiceId: string) =>
+  asOwner(ids.firmA, (tx) =>
+    tx.notification.findMany({
+      where: { businessId: ids.firmA, entityId: invoiceId },
+      include: { deliveries: true },
+      orderBy: { createdAt: 'asc' },
+    }),
+  );
+const invoiceIdOf = async (orderId: string) => (await orderRows({ id: orderId }))[0]!.invoiceId!;
 const auditActions = (entityId: string) =>
   asOwner(ids.firmA, async (tx) =>
     (await tx.auditLog.findMany({ where: { entityId }, orderBy: { createdAt: 'asc' } })).map(
@@ -275,7 +330,15 @@ beforeAll(async () => {
     LOG_LEVEL: 'silent',
     DATABASE_URL_APP: fx.appUrl,
   });
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] }).compile();
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
+    .overrideProvider(NOTIFY_SERVICE)
+    .useValue({
+      send: (message: NotifyMessage) => {
+        emails.push(message);
+        return Promise.resolve();
+      },
+    })
+    .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
   await nest.listen(0, '127.0.0.1');
@@ -371,6 +434,99 @@ describe('R3/R10: the checkout totals', () => {
       taxCents: 1_600,
       totalCents: 21_600,
     });
+  });
+
+  it('taxes only the taxable services of a mixed package, split by their list prices', async () => {
+    // The firm's default rate is 8% (the test above). A $200.00 package of a taxable service
+    // listed at $300.00 and a non-taxable one at $100.00: three quarters of the price is taxed.
+    const taxedService = await mkService({ taxable: true, basePriceCents: 30_000 });
+    const plainService = await mkService({ basePriceCents: 10_000 });
+    const mixed = await mkPackage({
+      services: [
+        { serviceId: taxedService.id, included: true },
+        { serviceId: plainService.id, included: true },
+      ],
+    });
+    expect(await quote(mixed.id)).toMatchObject({
+      subtotalCents: 20_000,
+      taxRateBps: 800,
+      taxableCents: 15_000,
+      // 8% of $150.00, not of $200.00 (and not $0, as "only when every service is taxable" gave).
+      taxCents: 1_200,
+      totalCents: 21_200,
+    });
+    // An add-on written for the package is taxed only when every included service is.
+    const rush = mixed.addOns[0]!;
+    expect(await quote(mixed.id, { addOnIds: [rush.id] })).toMatchObject({
+      subtotalCents: 22_500,
+      taxableCents: 15_000,
+      taxCents: 1_200,
+      totalCents: 23_700,
+    });
+    // A discount takes its share of the taxable part, as the invoice works it out.
+    const promoCode = code('mixed');
+    await mkPromotion({ promoCode });
+    expect(await quote(mixed.id, { promoCode })).toMatchObject({
+      discountCents: 2_000,
+      taxableCents: 15_000,
+      taxCents: 1_080,
+      totalCents: 19_080,
+    });
+
+    // The order and its invoice agree, and the invoice shows each service's share.
+    const order = exact(PackageOrder, await place(mixed.id, { promoCode }));
+    expect(order).toMatchObject({ discountCents: 2_000, taxCents: 1_080, totalCents: 19_080 });
+    const invoice = await invoiceOf(order.invoiceId!);
+    expect(invoice).toMatchObject({
+      subtotalCents: 20_000,
+      taxableSubtotalCents: 15_000,
+      discountCents: 2_000,
+      taxCents: 1_080,
+      totalCents: 19_080,
+    });
+    expect(invoice.lines.map((l) => [l.description, l.amountCents, l.taxable])).toEqual([
+      [`${mixed.name}: ${taxedService.name}`, 15_000, true],
+      [`${mixed.name}: ${plainService.name}`, 5_000, false],
+    ]);
+
+    // Every service taxable: the whole price, on one line, as before.
+    const all = await mkPackage({
+      services: [
+        { serviceId: taxedService.id, included: true },
+        { serviceId: (await mkService({ taxable: true })).id, included: true },
+      ],
+    });
+    expect(await quote(all.id)).toMatchObject({ taxableCents: 20_000, taxCents: 1_600 });
+    expect(await quote(all.id, { addOnIds: [all.addOns[0]!.id] })).toMatchObject({
+      taxableCents: 22_500,
+      taxCents: 1_800,
+    });
+    // No service taxable: no tax.
+    const none = await mkPackage({
+      services: [
+        { serviceId: plainService.id, included: true },
+        { serviceId: (await mkService()).id, included: true },
+      ],
+    });
+    expect(await quote(none.id)).toMatchObject({ taxRateBps: 0, taxableCents: 0, taxCents: 0 });
+    // A third of a cent: the last service takes what rounding left, and the shares add up.
+    const thirds = await mkPackage({
+      packagePriceCents: 10_000,
+      services: [
+        { serviceId: taxedService.id, included: true },
+        { serviceId: (await mkService({ basePriceCents: 30_000 })).id, included: true },
+        { serviceId: (await mkService({ basePriceCents: 30_000 })).id, included: true },
+      ],
+    });
+    const odd = exact(PackageOrder, await place(thirds.id));
+    const oddInvoice = await invoiceOf(odd.invoiceId!);
+    expect(oddInvoice.lines.map((l) => [l.amountCents, l.taxable])).toEqual([
+      [3_333, true],
+      [3_333, false],
+      [3_334, false],
+    ]);
+    expect(oddInvoice).toMatchObject({ subtotalCents: 10_000, taxCents: 267, totalCents: 10_267 });
+    expect(odd).toMatchObject({ taxCents: 267, totalCents: 10_267 });
   });
 
   it('never takes a price, a client or a firm from the request', async () => {
@@ -481,6 +637,7 @@ describe('R3/R10: a $0 order', () => {
     });
 
     const idempotencyKey = randomUUID();
+    const sentBefore = emailsOf('package-order.confirmed').length;
     const first = exact(PackageOrder, await place(pkg.id, { promoCode, idempotencyKey }));
     expect(first).toMatchObject({
       subtotalCents: 20_000,
@@ -489,17 +646,64 @@ describe('R3/R10: a $0 order', () => {
       totalCents: 0,
       status: 'PAID',
       isTest: false,
+      // The client's order names no invoice: there is nothing of theirs to open.
+      invoiceId: null,
+      invoiceNumber: null,
     });
     expect(first.paidAt).not.toBeNull();
-    // Its invoice has nothing to collect: closed, never open, with no payment on it.
-    const invoice = await invoiceOf(first.invoiceId!);
+    expect(packageOrderStatusLabel(first)).toBe('Confirmed — no payment due');
+    // Its invoice has nothing to collect: closed, never open, with no payment on it. Staff see
+    // it with its reason.
+    const invoiceId = await invoiceIdOf(first.id);
+    const invoice = await invoiceOf(invoiceId);
     expect(invoice).toMatchObject({
       status: 'CANCELED',
+      issuedAt: null,
       totalCents: 0,
       discountCents: 20_000,
       cancelReason: 'Nothing to pay: a $0 package order.',
       payments: [],
     });
+    const staffView = await request(app.getHttpServer())
+      .get(`/api/v1/business/invoices/${invoiceId}`)
+      .set('x-business-id', ids.firmA)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(people.ownerA.email)}`);
+    expect(staffView.status, JSON.stringify(staffView.body)).toBe(200);
+    expect(staffView.body).toMatchObject({
+      id: invoiceId,
+      status: 'CANCELED',
+      cancelReason: 'Nothing to pay: a $0 package order.',
+    });
+
+    // The client never sees "Canceled": the invoice is not among their invoices, in any view or
+    // by its id, and reading the order again says the same as placing it did.
+    for (const view of ['', '?view=ALL', '?status=CANCELED', '?section=PAST']) {
+      const mine = exact(MyInvoiceList, await portal('get', `/invoices${view}`, people.clientA));
+      expect(mine.items.map((i) => i.id)).not.toContain(invoiceId);
+      expect(mine.items.filter((i) => i.totalCents === 0 && i.status === 'CANCELED')).toEqual([]);
+    }
+    expectError(await portal('get', `/invoices/${invoiceId}`, people.clientA), 404, 'NOT_FOUND');
+    expectError(
+      await portal('get', `/invoices/${invoiceId}/pdf`, people.clientA),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      exact(PackageOrder, await portal('get', `/package-orders/${first.id}`, people.clientA)),
+    ).toEqual(first);
+    // Their confirmation email says the same, and names no invoice.
+    const confirmations = emailsOf('package-order.confirmed').slice(sentBefore);
+    expect(confirmations).toHaveLength(1);
+    expect(confirmations[0]).toMatchObject({
+      to: people.clientA.email,
+      businessId: ids.firmA,
+      data: { packageName: pkg.name, status: 'Confirmed — no payment due' },
+    });
+    expect(JSON.stringify(confirmations[0]!.data)).not.toMatch(/cancel|invoice/i);
+    expect((confirmations[0]!.data as { link: string }).link).toMatch(
+      new RegExp(`/${ids.slugA}/services$`),
+    );
 
     // The same key again (a double click, a retry) is the same order: no second order or invoice.
     const again = exact(PackageOrder, await place(pkg.id, { promoCode, idempotencyKey }));
@@ -510,6 +714,8 @@ describe('R3/R10: a $0 order', () => {
     ]);
     expect([exact(PackageOrder, a).id, exact(PackageOrder, b).id]).toEqual([first.id, first.id]);
     expect(await orderRows({ packageId: pkg.id })).toHaveLength(1);
+    // One order, one confirmation: a repeated request sends no second email.
+    expect(emailsOf('package-order.confirmed').slice(sentBefore)).toHaveLength(1);
     expect(
       await asOwner(ids.firmA, (tx) =>
         tx.invoice.count({
@@ -721,6 +927,7 @@ describe("R9: the firm's test order", () => {
     const real = exact(PackageOrder, await place(pkg.id));
 
     const before = {
+      emails: emails.length,
       notices: await noticeCounts(),
       invoices: await asOwner(ids.firmA, (tx) =>
         tx.invoice.count({ where: { businessId: ids.firmA } }),
@@ -770,8 +977,9 @@ describe("R9: the firm's test order", () => {
       ),
     ).toEqual(order);
 
-    // No invoice, no payment, nothing sent to the client.
+    // No invoice, no payment, nothing sent to the client or to the firm: no bell item, no email.
     expect(await noticeCounts()).toEqual(before.notices);
+    expect(emails.length).toBe(before.emails);
     expect(
       await asOwner(ids.firmA, (tx) => tx.invoice.count({ where: { businessId: ids.firmA } })),
     ).toBe(before.invoices);
@@ -903,6 +1111,277 @@ describe("R9: the firm's test order", () => {
       409,
       'PACKAGE_NOT_AVAILABLE',
     );
+  });
+});
+
+describe('"new clients only" is one rule, checked on the server', () => {
+  it('refuses a code for new clients to an existing client, at the quote and at the order', async () => {
+    const pkg = await mkPackage();
+    const welcome = code('welcome');
+    await mkPromotion({ promoCode: welcome, eligibility: 'NEW_CLIENTS' });
+    const loyal = code('loyal');
+    await mkPromotion({ promoCode: loyal, eligibility: 'EXISTING_CLIENTS' });
+
+    // A fresh sign-up has no paid invoice, no order and no engagement: new.
+    const fresh = await mkLogin('fresh-client');
+    expect((await quote(pkg.id, { promoCode: welcome }, fresh)).promo).toMatchObject({
+      result: 'APPLIES',
+      discountCents: 2_000,
+    });
+    expect((await quote(pkg.id, { promoCode: loyal }, fresh)).promo).toMatchObject({
+      result: 'EXISTING_CLIENTS_ONLY',
+      discountCents: null,
+    });
+    const refusedNew = await place(pkg.id, { promoCode: loyal }, fresh);
+    expectError(refusedNew, 409, 'PROMO_NOT_APPLICABLE');
+    expect(errorOf(refusedNew)?.message).toBe(
+      `"${loyal}" is for existing clients. Remove the code to continue, or ask the firm for a code you can use.`,
+    );
+    // The firm's test order for this client does not make them an existing client.
+    exact(
+      PackageOrder,
+      await firm('post', `/packages/${pkg.id}/test-orders`, people.ownerA, {
+        clientId: fresh.clientId,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+    expect((await quote(pkg.id, { promoCode: welcome }, fresh)).promo?.result).toBe('APPLIES');
+
+    // The client with an earlier order is not new: the code is named and takes nothing off.
+    exact(PackageOrder, await place(pkg.id));
+    const refusedQuote = await quote(pkg.id, { promoCode: welcome, addOnIds: [pkg.addOns[0]!.id] });
+    expect(refusedQuote).toMatchObject({
+      addOns: [{ name: 'Rush filing' }],
+      discounts: [],
+      discountCents: 0,
+      subtotalCents: 22_500,
+    });
+    expect(refusedQuote.promo).toMatchObject({
+      code: welcome,
+      result: 'NEW_CLIENTS_ONLY',
+      discountCents: null,
+    });
+    const rows = (await orderRows({ packageId: pkg.id, clientId: ids.clientA })).length;
+    const refused = await place(pkg.id, { promoCode: welcome });
+    expectError(refused, 409, 'PROMO_NOT_APPLICABLE');
+    expect(errorOf(refused)?.message).toBe(
+      `"${welcome}" is for new clients. Remove the code to continue, or ask the firm for a code you can use.`,
+    );
+    expect(errorOf(refused)?.details?.[0]?.path).toBe('promoCode');
+    expect(await orderRows({ packageId: pkg.id, clientId: ids.clientA })).toHaveLength(rows);
+    // The existing client may use the code kept for existing clients.
+    expect((await quote(pkg.id, { promoCode: loyal })).promo?.result).toBe('APPLIES');
+    // The firm's test checkout for that client is told the same.
+    const tested = exact(
+      PackageCheckoutQuote,
+      await firm('post', `/packages/${pkg.id}/test-checkout/quote`, people.ownerA, {
+        clientId: ids.clientA,
+        promoCode: welcome,
+      }),
+    );
+    expect(tested.promo?.result).toBe('NEW_CLIENTS_ONLY');
+
+    // The new client uses the code once; with that order they are no longer new.
+    const first = exact(PackageOrder, await place(pkg.id, { promoCode: welcome }, fresh));
+    expect(first).toMatchObject({ discountCents: 2_000, totalCents: 18_000 });
+    expect((await quote(pkg.id, { promoCode: welcome }, fresh)).promo?.result).toBe(
+      'NEW_CLIENTS_ONLY',
+    );
+    expectError(await place(pkg.id, { promoCode: welcome }, fresh), 409, 'PROMO_NOT_APPLICABLE');
+    // The same key again is still that one order, not a refusal.
+    expect(
+      (await orderRows({ packageId: pkg.id, clientId: fresh.clientId, isTest: false })).length,
+    ).toBe(1);
+  });
+
+  it('counts an Active or Completed engagement, not a Pending or Cancelled one', async () => {
+    const service = await mkService();
+    const pkg = await mkPackage({}, service);
+    const welcome = code('engaged');
+    await mkPromotion({ promoCode: welcome, eligibility: 'NEW_CLIENTS' });
+    const result = async (who: Who) =>
+      (await quote(pkg.id, { promoCode: welcome }, who)).promo?.result;
+    const engage = (clientId: string, status: 'PENDING' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED') =>
+      asOwner(ids.firmA, (tx) =>
+        tx.engagement.create({
+          data: {
+            businessId: ids.firmA,
+            clientId,
+            serviceId: service.id,
+            title: name('engagement'),
+            status,
+            ...(status === 'COMPLETED' ? { completedAt: new Date() } : {}),
+            ...(status === 'CANCELLED' ? { cancelledAt: new Date() } : {}),
+          },
+        }),
+      );
+    // A lead who started online (Pending) or whose service was cancelled is still new.
+    const lead = await mkLogin('lead-client');
+    await engage(lead.clientId, 'PENDING');
+    await engage(lead.clientId, 'CANCELLED');
+    expect(await result(lead)).toBe('APPLIES');
+    for (const status of ['ACTIVE', 'COMPLETED'] as const) {
+      const served = await mkLogin(`served-client-${status.toLowerCase()}`);
+      await engage(served.clientId, status);
+      expect(await result(served), status).toBe('NEW_CLIENTS_ONLY');
+    }
+  });
+
+  it('gives a promotion without a code only to the clients it is for', async () => {
+    const pkg = await mkPackage();
+    await mkPromotion({
+      eligibility: 'NEW_CLIENTS',
+      appliesTo: 'PACKAGES',
+      targetIds: [pkg.id],
+      value: 2_500,
+    });
+    const fresh = await mkLogin('auto-client');
+    expect(await quote(pkg.id, {}, fresh)).toMatchObject({
+      discountCents: 5_000,
+      totalCents: 15_000,
+    });
+    // clientA has earlier orders: the promotion for new clients is not theirs.
+    expect(await quote(pkg.id)).toMatchObject({ discounts: [], discountCents: 0 });
+    const order = exact(PackageOrder, await place(pkg.id));
+    expect(order).toMatchObject({ discountCents: 0, discountReason: null });
+  });
+});
+
+describe('a real order tells the firm; a test order tells no one', () => {
+  it('writes a bell item and an email for the Owners, Admins and the assigned member', async () => {
+    const pkg = await mkPackage();
+    const buyer = await mkLogin('notice-client');
+    // The client's assigned member is a Staff member; another Staff member is not told.
+    const other = person('staff-other');
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+    try {
+      await runInScope(owner, { kind: 'platform' }, (tx) =>
+        tx.user.create({
+          data: {
+            id: other.id,
+            cognitoSub: other.id,
+            pool: 'STAFF',
+            email: other.email,
+            name: 'Fake other staff',
+          },
+        }),
+      );
+      await runInScope(owner, { kind: 'business', businessId: ids.firmA }, async (tx) => {
+        await tx.membership.create({
+          data: { businessId: ids.firmA, userId: other.id, role: 'STAFF', status: 'ACTIVE' },
+        });
+        await tx.client.update({
+          where: { businessId_id: { businessId: ids.firmA, id: buyer.clientId } },
+          data: { assignedUserId: people.staffA.id },
+        });
+      });
+    } finally {
+      await owner.$disconnect();
+    }
+
+    const before = emailsOf('package-order.placed').length;
+    const idempotencyKey = randomUUID();
+    const order = exact(PackageOrder, await place(pkg.id, { idempotencyKey }, buyer));
+    expect(order.status).toBe('AWAITING_PAYMENT');
+    const items = await bellItems(order.invoiceId!);
+    expect(items.map((i) => i.recipientUserId).sort()).toEqual(
+      [people.ownerA.id, people.staffA.id].sort(),
+    );
+    for (const item of items) {
+      expect(item).toMatchObject({
+        category: 'BILLING',
+        type: 'package_order.placed',
+        entityType: 'invoice',
+        entityId: order.invoiceId,
+        eventKey: `package-order:${order.id}`,
+        // The package, the client and the invoice number: never an amount.
+        payload: {
+          package: pkg.name,
+          client: `Fake checkout notice-client ${run}`,
+          number: order.invoiceNumber,
+        },
+      });
+      expect(JSON.stringify(item.payload)).not.toMatch(/cents|20000|200\.00/i);
+      // Its email copy went through the outbox, under the member's own preferences.
+      expect(item.deliveries.map((d) => [d.channel, d.status])).toEqual([['EMAIL', 'SENT']]);
+    }
+    const sent = emailsOf('package-order.placed').slice(before);
+    expect(sent.map((m) => m.to).sort()).toEqual([people.ownerA.email, people.staffA.email].sort());
+    for (const m of sent) {
+      expect(m).toMatchObject({
+        businessId: ids.firmA,
+        data: { packageName: pkg.name, invoiceNumber: order.invoiceNumber },
+      });
+      // The email names no client and no amount; its link is the invoice on the firm's site.
+      expect(Object.keys(m.data).sort()).toEqual(['invoiceNumber', 'link', 'name', 'packageName']);
+      expect((m.data as { link: string }).link).toMatch(
+        new RegExp(`/invoices/${order.invoiceId}$`),
+      );
+    }
+    // The owner's bell reads it; the buying client and the other Staff member have nothing.
+    const bell = await request(app.getHttpServer())
+      .get('/api/v1/business/me/notifications')
+      .set('x-business-id', ids.firmA)
+      .set('x-forwarded-for', viewer())
+      .set('authorization', `Bearer ${await tokenFor(people.ownerA.email)}`);
+    expect(bell.status, JSON.stringify(bell.body)).toBe(200);
+    const mine = NotificationList.parse(bell.body).items.find(
+      (i) => i.target.id === order.invoiceId,
+    );
+    expect(mine).toMatchObject({
+      title: 'New package order',
+      body: `Fake checkout notice-client ${run} ordered ${pkg.name}. Invoice ${order.invoiceNumber}.`,
+      target: { kind: 'invoice', id: order.invoiceId },
+      readAt: null,
+    });
+    expect(
+      await asOwner(ids.firmA, (tx) =>
+        tx.notification.count({
+          where: { businessId: ids.firmA, recipientUserId: { in: [buyer.id, other.id] } },
+        }),
+      ),
+    ).toBe(0);
+    // An order with something to pay sends the client no confirmation here: they pay the invoice.
+    expect(emails.filter((m) => m.to === buyer.email)).toEqual([]);
+
+    // The same request again is the same order: no second bell item, no second email.
+    expect(exact(PackageOrder, await place(pkg.id, { idempotencyKey }, buyer))).toEqual(order);
+    expect(await bellItems(order.invoiceId!)).toHaveLength(2);
+    expect(emailsOf('package-order.placed').slice(before)).toHaveLength(2);
+  });
+
+  it('tells the firm of a $0 order too, and nothing at all for a test order', async () => {
+    const pkg = await mkPackage();
+    const promoCode = code('gift');
+    await mkPromotion({ promoCode, value: 10_000 });
+    const buyer = await mkLogin('gift-client');
+    const free = exact(PackageOrder, await place(pkg.id, { promoCode }, buyer));
+    expect(free).toMatchObject({ status: 'PAID', totalCents: 0, invoiceId: null });
+    const invoiceId = await invoiceIdOf(free.id);
+    const items = await bellItems(invoiceId);
+    expect(items.map((i) => [i.recipientUserId, i.type])).toEqual([
+      [people.ownerA.id, 'package_order.placed'],
+    ]);
+    expect(emails.filter((m) => m.to === buyer.email).map((m) => m.template)).toEqual([
+      'package-order.confirmed',
+    ]);
+
+    const before = { emails: emails.length, notices: await noticeCounts() };
+    for (const discount of [
+      null,
+      { type: 'PERCENTAGE', value: 10_000, reason: 'Fake free test' },
+    ]) {
+      exact(
+        PackageOrder,
+        await firm('post', `/packages/${pkg.id}/test-orders`, people.ownerA, {
+          clientId: buyer.clientId,
+          idempotencyKey: randomUUID(),
+          discount,
+        }),
+      );
+    }
+    expect(emails.length).toBe(before.emails);
+    expect(await noticeCounts()).toEqual(before.notices);
   });
 });
 

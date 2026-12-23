@@ -76,6 +76,11 @@ export const PackageCheckoutQuote = z.object({
   /** Never more than the subtotal: the total cannot go below $0. */
   discountCents: z.number().int().nonnegative(),
   taxRateBps: z.number().int().nonnegative(),
+  /**
+   * The part of the subtotal that is taxed, before any discount: the taxable services' share of
+   * the package's price (split by their list prices) and the taxable add-ons. 0 with no tax.
+   */
+  taxableCents: z.number().int().nonnegative(),
   taxCents: z.number().int().nonnegative(),
   totalCents: z.number().int().nonnegative(),
   /**
@@ -100,13 +105,31 @@ export const PackageOrder = z.object({
   totalCents: z.number().int(),
   status: PackageOrderStatus,
   isTest: z.boolean(),
-  /** The invoice to pay (AWAITING_PAYMENT); null on a test order. */
+  /**
+   * The invoice to pay (AWAITING_PAYMENT). Null on a test order, and for the client on a $0
+   * order: its invoice has nothing to collect and is not one of the client's invoices.
+   */
   invoiceId: z.uuid().nullable(),
   invoiceNumber: z.string().nullable(),
   createdAt: z.iso.datetime({ offset: true }),
   paidAt: z.iso.datetime({ offset: true }).nullable(),
 });
 export type PackageOrder = z.infer<typeof PackageOrder>;
+
+/** A $0 order is complete with nothing to collect. The client never reads "Canceled" for it. */
+export const NO_PAYMENT_DUE_LABEL = 'Confirmed — no payment due';
+
+/**
+ * What an order's status is called on screens and in emails. An order that cost nothing is
+ * "Confirmed — no payment due": its closed $0 invoice is the firm's own record.
+ */
+export function packageOrderStatusLabel(
+  order: Pick<PackageOrder, 'status' | 'totalCents'>,
+): string {
+  if (order.status === 'CANCELLED') return 'Canceled';
+  if (order.status === 'AWAITING_PAYMENT') return 'Awaiting payment';
+  return order.totalCents === 0 ? NO_PAYMENT_DUE_LABEL : 'Paid';
+}
 
 /** R9: real and test orders are counted apart; a test order is never part of sales. */
 export const PackageOrderSummary = z.object({
@@ -121,7 +144,10 @@ export const PackageCheckoutErrorCode = z.enum([
   'PACKAGE_NOT_AVAILABLE',
   /** 409: the package has no price yet (an included service is quoted). */
   'QUOTE_REQUIRED',
-  /** 409: the code does not apply; `details[0].message` is the named state (R13). */
+  /**
+   * 409: the code does not apply; `details[0].message` is the named state (R13). A code for new
+   * clients entered by a client who is not new to the firm is one of them.
+   */
   'PROMO_NOT_APPLICABLE',
   /** 400: a promo code and a staff discount on one order. */
   'DOUBLE_DISCOUNT',
