@@ -1189,6 +1189,9 @@ model Membership {
   /// R1 (Oct 21): the firm's own role this member has; `role` then equals its `based_on`, and
   /// the custom role's permissions apply (database rule).
   customRoleId    String?          @map("custom_role_id") @db.Uuid
+  /// Staff Review 3 R05: the member's profile photo, a key under the firm's own
+  /// `tenant/{businessId}/staff-photos/` prefix (database CHECK); null shows the initials.
+  photoKey        String?          @map("photo_key")
   createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -9808,40 +9811,43 @@ enum StaffPayFrequency {
 /// Employment, assignment and internal-note details of one member. Dates are calendar dates
 /// (no time); `time_zone` is an IANA name.
 model StaffProfile {
-  membershipId      String               @map("membership_id") @db.Uuid
-  businessId        String               @map("business_id") @db.Uuid
+  membershipId         String               @map("membership_id") @db.Uuid
+  businessId           String               @map("business_id") @db.Uuid
   /// SM20: the first and last name kept apart (users.name stays, kept in sync by the API).
-  firstName         String?              @map("first_name")
-  lastName          String?              @map("last_name")
-  employmentType    StaffEmploymentType? @map("employment_type")
+  firstName            String?              @map("first_name")
+  lastName             String?              @map("last_name")
+  employmentType       StaffEmploymentType? @map("employment_type")
   /// Company-defined or custom ("Full-Time", "Mon-Thu"), up to 80 characters.
-  workSchedule      String?              @map("work_schedule")
+  workSchedule         String?              @map("work_schedule")
   /// The office or branch, up to 100 characters.
-  office            String?
-  hireDate          DateTime?            @map("hire_date") @db.Date
+  office               String?
+  hireDate             DateTime?            @map("hire_date") @db.Date
   /// The day the person starts work, apart from hireDate and accessStartsOn (R60's request 10, SM11).
-  workStartDate     DateTime?            @map("work_start_date") @db.Date
-  endDate           DateTime?            @map("end_date") @db.Date
-  supervisorId      String?              @map("supervisor_membership_id") @db.Uuid
-  timeZone          String?              @map("time_zone")
+  workStartDate        DateTime?            @map("work_start_date") @db.Date
+  endDate              DateTime?            @map("end_date") @db.Date
+  supervisorId         String?              @map("supervisor_membership_id") @db.Uuid
+  timeZone             String?              @map("time_zone")
   /// Unique per firm, ignoring case (SQL-only partial index).
-  employeeId        String?              @map("employee_id")
+  employeeId           String?              @map("employee_id")
   /// A service code (like `TAX_PREPARATION`): the member's main specialty.
-  primarySpecialty  String?              @map("primary_specialty")
+  primarySpecialty     String?              @map("primary_specialty")
   /// Service codes that limit the member to those areas of work; empty means no limit.
-  serviceAreas      String[]             @default([]) @map("service_areas")
+  serviceAreas         String[]             @default([]) @map("service_areas")
   /// Clients or tasks the member can carry at once (1 to 10,000); null means no limit.
-  maxWorkload       Int?                 @map("max_workload")
-  acceptsNewClients Boolean              @default(true) @map("accepts_new_clients")
-  accessLevel       StaffAccessLevel     @default(STANDARD_USER) @map("access_level")
+  maxWorkload          Int?                 @map("max_workload")
+  /// Staff Review 3 R06: the workload limit's on/off switch. On only with a maxWorkload (database
+  /// CHECK): a warning when an assignment goes over, never a block. Off: no warning.
+  workloadLimitEnabled Boolean              @default(false) @map("workload_limit_enabled")
+  acceptsNewClients    Boolean              @default(true) @map("accepts_new_clients")
+  accessLevel          StaffAccessLevel     @default(STANDARD_USER) @map("access_level")
   /// The member signs in from this date (inclusive, in their time zone) and not before.
-  accessStartsOn    DateTime?            @map("access_starts_on") @db.Date
+  accessStartsOn       DateTime?            @map("access_starts_on") @db.Date
   /// Internal notes for Owners and Admins, up to 500 characters.
-  notes             String?
-  notesUpdatedAt    DateTime?            @map("notes_updated_at") @db.Timestamptz(3)
-  notesUpdatedById  String?              @map("notes_updated_by_membership_id") @db.Uuid
-  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  notes                String?
+  notesUpdatedAt       DateTime?            @map("notes_updated_at") @db.Timestamptz(3)
+  notesUpdatedById     String?              @map("notes_updated_by_membership_id") @db.Uuid
+  createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   member         Membership  @relation("StaffProfileMember", fields: [businessId, membershipId], references: [businessId, id], onDelete: Restrict)
   supervisor     Membership? @relation("StaffSupervisor", fields: [businessId, supervisorId], references: [businessId, id], onDelete: Restrict)
