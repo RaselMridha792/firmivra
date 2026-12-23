@@ -171,7 +171,10 @@ const sentPlan = async (name: string) => {
   return step(p.id, 'send', { channel: 'PORTAL_MESSAGE' });
 };
 /** An older record: the status as an earlier release left it, set without its steps. */
-const leftAt = (id: string, status: 'IMPLEMENTED' | 'IN_PROGRESS' | 'AWAITING_CLIENT') =>
+const leftAt = (
+  id: string,
+  status: 'IMPLEMENTED' | 'IN_PROGRESS' | 'AWAITING_CLIENT' | 'READY_FOR_REVIEW',
+) =>
   inFirm(
     'a',
     (tx) =>
@@ -594,6 +597,24 @@ describe('R10: the status and the record', () => {
       approvedVersion: sent.workflow.sentVersion,
     });
     expect(approved.workflow.actions).toContain('DELIVER');
+  });
+
+  it('names a Needs Review plan with no send and no request from the client', async () => {
+    const p = await workingPlan('Older needs review plan');
+    await leftAt(p.id, 'READY_FOR_REVIEW');
+    const old = await plan(p.id);
+    expect(old.status).toBe('READY_FOR_REVIEW');
+    expect(old.workflow.conflict).toBe(
+      'This plan shows Needs Review, but it has no recorded finalized version, staff sign-off or send to the client.',
+    );
+    expect(old.workflow.nextAction).toBe(
+      'Use Start Revision to take it back to In Progress, then record each step.',
+    );
+    expect(old.workflow.actions).toEqual(['START_REVISION', 'CLOSE', 'DUPLICATE']);
+    expect(await listed(p.id)).toMatchObject({
+      status: 'READY_FOR_REVIEW',
+      statusConflict: old.workflow.conflict,
+    });
   });
 
   it('names an Awaiting plan that was never sent', async () => {
