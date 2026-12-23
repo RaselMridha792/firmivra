@@ -56,7 +56,14 @@ import type {
   UpdateCommunicationBody,
 } from './communications-input.js';
 import { CommunicationProviders } from './communications-provider.js';
-import { FIRMIVRA_MAIL, FIRMIVRA_MAIL_LABEL, holdNoteOf } from './firmivra-mail.js';
+import {
+  FIRMIVRA_MAIL,
+  FIRMIVRA_MAIL_LABEL,
+  FirmivraMailProvider,
+  clientEmailHeld,
+  clientEmailOff,
+  holdNoteOf,
+} from './firmivra-mail.js';
 import { type SegCtx, CommunicationSegmentsService } from './communications-segments.service.js';
 import { auditChanges } from '../audit/audit-changes.js';
 import { announcementSettingsIn } from '../client-portal/portal-announcement-settings.js';
@@ -1537,6 +1544,29 @@ export class CommunicationsService {
         block('PROVIDER_UNHEALTHY', 'The provider needs attention. Reconnect it in Integrations');
       else if (!this.providers.has(conn.provider))
         block('SENDER_NOT_VERIFIED', 'Sending through this provider is not available yet');
+    }
+    // Leads Review 3, Original 14: while client email is off (a test site holds campaign email for
+    // everyone but the firm's own team), say how many would be held, and block a send nobody
+    // would get. Both say where client email is turned on.
+    const mail = this.providers.get(FIRMIVRA_MAIL);
+    if (
+      c.channel === 'EMAIL' &&
+      conn?.provider === FIRMIVRA_MAIL &&
+      mail instanceof FirmivraMailProvider &&
+      audience.eligible.length
+    ) {
+      const total = audience.eligible.length;
+      const held = await mail.heldCount(
+        ctx.businessId,
+        audience.eligible.map((p) => p.email ?? ''),
+      );
+      if (held >= total) block('CLIENT_EMAIL_OFF', clientEmailOff(total));
+      else if (held > 0)
+        checks.push({
+          code: 'CLIENT_EMAIL_HELD',
+          severity: 'WARN',
+          message: clientEmailHeld(held, total),
+        });
     }
     if (audience.summary.finalCount === 0)
       block('NO_RECIPIENTS', 'No one is eligible to receive this');
