@@ -95,7 +95,10 @@ export function createIntakeLinkMock(firmSlug: string = mockBusiness.slug): Inta
     },
     submit: async (body) => {
       live();
-      return asLink(await portal.submit(id, body));
+      // This fixture's block has no Terms and Privacy to accept (the portal mock's), so a lead's
+      // `acceptLegal` (Appointments Review 4, R10) never comes; the portal mock takes none.
+      const { acceptLegal: _accepted, ...rest } = body;
+      return asLink(await portal.submit(id, rest));
     },
     agreements: async () => {
       live();

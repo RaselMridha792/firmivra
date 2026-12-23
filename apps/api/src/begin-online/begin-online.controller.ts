@@ -31,7 +31,7 @@ import {
   SaveIntakeStepRequest,
   StartBeginDraftRequest,
   StartShareDraftRequest,
-  SubmitIntakeRequest,
+  BeginSubmitRequest,
   IntakeShareToken,
   type IntakeAgreementBlock,
   type UploadTicket,
@@ -276,7 +276,7 @@ export class BeginOnlineController {
   submit(
     @Param('firmSlug') slug: string,
     @Param('formPath') path: string,
-    @Body(new ZodValidationPipe(SubmitIntakeRequest)) body: z.output<typeof SubmitIntakeRequest>,
+    @Body(new ZodValidationPipe(BeginSubmitRequest)) body: z.output<typeof BeginSubmitRequest>,
     @Req() req: Request,
   ): Promise<BeginSubmitted> {
     const context = requestContext.getStore();

@@ -365,19 +365,25 @@ function FormFacts({ formId }: { formId: string | undefined }) {
   const listed = signed
     .map((a) => `${a.current!.title} (version ${a.current!.version})`)
     .join('; ');
+  // Appointments Review 4 (R10): the service's agreement is turned off, so nothing is signed.
+  const serviceOff = (agreements.data?.services ?? []).some(
+    (s) => s.id === serviceId && s.agreementOff,
+  );
   // Intake Forms Review 3 / Appointments R10: staff are warned when signing is required but no
   // agreement is published (the client could not submit).
-  const blocked = !!f && firmRequires && !firmWide;
+  const blocked = !!f && !serviceOff && firmRequires && !firmWide;
   const agreementText =
     !f || !settings.data
       ? 'Loading…'
-      : blocked
-        ? 'None published, and the firm requires a signature: the client cannot submit until an agreement is published (Settings › Agreements) or Require Signature is turned off.'
-        : firmWide && (firmRequires || !f.settings.noAgreement)
-          ? listed
-          : f.settings.noAgreement
-            ? 'No agreement for this form'
-            : 'None published: the client submits without signing';
+      : serviceOff
+        ? 'Signing is off for this service: the client submits without signing'
+        : blocked
+          ? 'None published, and the firm requires a signature: the client cannot submit until an agreement is published (Settings › Agreements) or Require Signature is turned off.'
+          : firmWide && (firmRequires || !f.settings.noAgreement)
+            ? listed
+            : f.settings.noAgreement
+              ? 'No agreement for this form'
+              : 'None published: the client submits without signing';
   return (
     <>
       <Row label="Form Version">
