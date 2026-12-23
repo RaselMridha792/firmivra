@@ -117,6 +117,8 @@ describe('row-level security coverage', () => {
                    ('intake_signatures', 'UPDATE'), ('intake_signatures', 'DELETE'),
                    ('intake_signature_agreements', 'UPDATE'),
                    ('intake_signature_agreements', 'DELETE'),
+                   ('intake_legal_acceptances', 'UPDATE'),
+                   ('intake_legal_acceptances', 'DELETE'),
                    ('security_alerts', 'DELETE'), ('audit_investigation_notes', 'DELETE'),
                    ('platform_security_policy', 'INSERT'),
                    ('platform_security_policy', 'DELETE'),

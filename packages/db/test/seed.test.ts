@@ -48,6 +48,9 @@ describe('seed', () => {
     // a missing row means no plan limits until stage B or the demo seed adds one. The seed also
     // gives the mapped CEO no individual permission override, so that table stays empty too.
     const knownEmpty = [
+      // Appointments Review 4 (R10): written only by a lead's unsigned submit for a service whose
+      // client agreement is off; the seed has none.
+      'intake_legal_acceptances',
       // Business entities are optional: an existing firm keeps its firm-level invoice identity
       // until a manager creates a separate one.
       'business_entities',

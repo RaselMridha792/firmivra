@@ -3150,10 +3150,11 @@ model FirmLegalDocument {
   publishedByUserId String            @map("published_by_user_id") @db.Uuid
   publishedAt       DateTime          @default(now()) @map("published_at") @db.Timestamptz(3)
 
-  business          Business          @relation(fields: [businessId], references: [id])
-  termsSignatures   IntakeSignature[] @relation("IntakeSignatureTerms")
-  privacySignatures IntakeSignature[] @relation("IntakeSignaturePrivacy")
+  business          Business                @relation(fields: [businessId], references: [id])
+  termsSignatures   IntakeSignature[]       @relation("IntakeSignatureTerms")
+  privacySignatures IntakeSignature[]       @relation("IntakeSignaturePrivacy")
   acceptances       LegalAcceptance[]
+  intakeAcceptances IntakeLegalAcceptance[]
 
   @@unique([businessId, kind, version])
   // Target of same-firm foreign keys (legal acceptances).
@@ -3510,6 +3511,10 @@ model Service {
   /// ADDITIVE: the line items add up to the price; INFORMATIONAL: they only describe what the base price covers.
   lineItemMode           ServiceLineItemMode @default(INFORMATIONAL) @map("line_item_mode")
   updatedByUserId        String?             @map("updated_by_user_id") @db.Uuid
+  /// Appointments Review 4 (R10): staff turned this service's client agreement off, so its intakes
+  /// submit without signing (portal, secure link, Begin Online), even with the firm's Require
+  /// Signature on. false (the default) keeps the firm's signing rules. The submit trigger reads it.
+  agreementOff           Boolean             @default(false) @map("agreement_off")
 
   business         Business               @relation(fields: [businessId], references: [id])
   businessEntity   BusinessEntity?        @relation(fields: [businessId, entityId], references: [businessId, id], onDelete: Restrict)
@@ -4197,8 +4202,10 @@ model IntakeSubmission {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  intake    Intake           @relation(fields: [businessId, intakeId], references: [businessId, id], onDelete: Restrict)
-  signature IntakeSignature?
+  intake           Intake                  @relation(fields: [businessId, intakeId], references: [businessId, id], onDelete: Restrict)
+  signature        IntakeSignature?
+  /// Appointments Review 4 (R10): a lead's Terms and Privacy acceptance on an unsigned submit.
+  legalAcceptances IntakeLegalAcceptance[]
 
   @@unique([businessId, intakeId, version])
   // Target of same-firm foreign keys (intake signatures).
@@ -5506,6 +5513,29 @@ model IntakeSignature {
   @@unique([businessId, id])
   @@index([businessId, intakeId])
   @@map("intake_signatures")
+}
+
+/// Appointments Review 4 (R10): a lead's acceptance of the firm's Terms of Service and Privacy Policy
+/// on a Begin Online or lead's-link submit that is not signed (the service's client agreement is
+/// off). A signed submit keeps it on the signature (termsDocumentId, privacyDocumentId) instead.
+/// One row per document version accepted, for the version submitted; insert-only, RLS by firm. The
+/// database sets acceptedAt (the transaction's time) and refuses a lead's unsigned submit for such
+/// a service without both current versions, accepted in the same transaction, when the firm has
+/// published both.
+model IntakeLegalAcceptance {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  submissionId    String   @map("submission_id") @db.Uuid
+  legalDocumentId String   @map("legal_document_id") @db.Uuid
+  acceptedAt      DateTime @default(now()) @map("accepted_at") @db.Timestamptz(3)
+  ip              String?  @db.Inet
+  userAgent       String?  @map("user_agent")
+
+  submission    IntakeSubmission  @relation(fields: [businessId, submissionId], references: [businessId, id], onDelete: Restrict)
+  legalDocument FirmLegalDocument @relation(fields: [businessId, legalDocumentId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([submissionId, legalDocumentId])
+  @@map("intake_legal_acceptances")
 }
 
 /// One agreement version an intake signature covers, with the hashes the signer saw (they must
