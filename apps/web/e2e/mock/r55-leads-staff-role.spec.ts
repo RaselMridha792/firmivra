@@ -56,7 +56,10 @@ test('20a: the Owner is offered Archive, Delete and Restore', async ({ page }) =
 
 test('20a: Staff are offered no Archive, Delete or Restore', async ({ page }) => {
   await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
-  await expectOffered(page, { menu: ROW_MENU, bulk: BULK, archived: [] });
+  // Leads Review 3 (Original 20/25): bulk Add to Campaign and Add Tags need Manage Leads, which
+  // Staff do not have (the API answers 403), so the bar leaves them out.
+  const bulk = BULK.filter((b) => b !== 'Add to Campaign' && b !== 'Add Tags');
+  await expectOffered(page, { menu: ROW_MENU, bulk, archived: [] });
   // Signed in as Staff indeed: only the leads assigned to them (Daniel Okafor's three).
   await page.getByRole('button', { name: 'Remove Archived Leads' }).click();
   await expect(page.getByRole('table', { name: 'Leads' }).locator('tbody tr')).toHaveCount(3);
