@@ -181,7 +181,9 @@ export function StaffDocuments({ id, mayChange }: { id: string; mayChange: boole
             ) : (
               rows.map((doc) => (
                 <tr key={doc.id} className="border-t border-divider" data-testid="document-row">
-                  <td className="px-3 py-2 font-medium break-all text-heading">{doc.fileName}</td>
+                  <td className="min-w-40 px-3 py-2 font-medium break-all text-heading">
+                    {doc.fileName}
+                  </td>
                   <td className="px-3 py-2">{DOCUMENT_TYPES[doc.type]}</td>
                   <td className="px-3 py-2 whitespace-nowrap">
                     {longDate(doc.createdAt)}
