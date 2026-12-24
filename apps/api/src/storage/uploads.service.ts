@@ -255,6 +255,7 @@ export class UploadsService {
             intakeId: claim.intakeId ?? null,
             intakeSlot: claim.intakeSlot ?? null,
             portalTabId: claim.portalTabId ?? null,
+            taxReturnId: claim.taxReturnId ?? null,
             ...(claim.library
               ? {
                   folderId: claim.library.folderId,

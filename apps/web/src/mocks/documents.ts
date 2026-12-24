@@ -35,6 +35,7 @@ import { engagementFixtures } from './engagements';
 import { mockUploadTicket } from './upload-ticket';
 import { serviceEngagement, serviceMockClient } from './service-engagements';
 import { taxReturnMockOf, taxReturnMockRef } from './tax-return-workspace';
+import { taxReturnFixtures } from './tax-returns';
 
 /**
  * Mock data for `api.documents` (firm) and `api.myDocuments(slug)` (portal), R5. Synthetic data
@@ -924,6 +925,16 @@ function documentTab(tabId: string) {
 export function createMyDocumentsMock(): MyDocumentsClient {
   const s = store();
   const me = firstClientId;
+  /** R09: the client's returns as an upload may name them ("2025 1040 Return"), newest first. */
+  const myReturns = () =>
+    taxReturnFixtures()
+      .filter((r) => r.clientId === me)
+      .toSorted((a, b) => b.taxYear - a.taxYear || (a.quarter ?? 0) - (b.quarter ?? 0))
+      .map((r) => ({
+        id: r.id,
+        taxYear: r.taxYear,
+        label: `${r.taxYear} ${r.formType ?? 'Tax'} Return${r.quarter ? ` Q${r.quarter}` : ''}`,
+      }));
   // The client never learns which: BLOCKED shows as "couldn't be checked" (PORTAL_BLOCKED_TEXT).
   const STATUS = {
     PENDING: 'CHECKING',
@@ -948,6 +959,7 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     // The household login's name on its own uploads; never a staff name (the firm's files).
     uploadedBy: sourceOf(d) === 'MINE' && d.uploadedBy ? { name: d.uploadedBy.name } : null,
     uploadedAt: d.createdAt,
+    taxReturn: d.taxReturn ?? null,
   });
   const findMine = (id: string) => {
     const d = mine().find((x) => x.id === parseInput(DocumentId, id));
@@ -1009,6 +1021,8 @@ export function createMyDocumentsMock(): MyDocumentsClient {
         tax: open.filter(isTax).map(target),
         business: open.filter((e) => !isTax(e)).map(target),
         maxFileSizeMb: documentLimitMb,
+        // R09: the client's own returns, newest year first, as the API lists them.
+        taxReturns: myReturns().map((r) => ({ id: r.id, label: r.label, taxYear: r.taxYear })),
       };
     },
     createUpload: async (body) => {
@@ -1016,6 +1030,8 @@ export function createMyDocumentsMock(): MyDocumentsClient {
       const b = parseInput(CreateMyUploadRequest, body);
       if (b.portalTabId) documentTab(b.portalTabId);
       s.target(me, b);
+      // R09: only one of the client's own returns (404, as the API).
+      if (b.taxReturnId && !myReturns().some((r) => r.id === b.taxReturnId)) throw notFound();
       checkDocumentSize(b.sizeBytes);
       return s.ticket(me, b);
     },
@@ -1026,6 +1042,7 @@ export function createMyDocumentsMock(): MyDocumentsClient {
         const b = raw as ReturnType<typeof CreateMyUploadRequest.parse>;
         const e = s.engagement(me, b.serviceId)!;
         if (b.portalTabId) tabOfDocument().set(id, b.portalTabId);
+        const picked = myReturns().find((r) => r.id === b.taxReturnId);
         return {
           id,
           clientId: me,
@@ -1036,10 +1053,11 @@ export function createMyDocumentsMock(): MyDocumentsClient {
           fileName: b.fileName,
           contentType: b.contentType,
           sizeBytes: b.sizeBytes,
-          taxYear: b.taxYear ?? e.taxYear,
+          taxYear: picked?.taxYear ?? b.taxYear ?? e.taxYear,
           scanStatus: 'PENDING',
           uploadedBy: { name: 'Jamie Sample', byClient: true },
           createdAt: now(),
+          taxReturn: picked ? { id: picked.id, label: picked.label } : null,
         };
       });
       return toMine(d);

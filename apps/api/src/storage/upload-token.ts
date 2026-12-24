@@ -70,6 +70,11 @@ const UploadClaim = z
      */
     portalTabId: z.uuid().optional(),
     /**
+     * Client Portal Review 3 R09: the client's own tax return a general upload is for (checked
+     * before the ticket; the database's key keeps it to the same client's return).
+     */
+    taxReturnId: z.uuid().optional(),
+    /**
      * The firm-wide library's upload (R55, Frame 1): folder, description, tags, reviewer, the
      * document's own expiry, the client's notice and the version it replaces, all checked by the
      * library before the ticket. The document gets them on insert.

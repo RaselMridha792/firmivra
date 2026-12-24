@@ -36,6 +36,7 @@ import {
   portalLogin,
   sourceOf,
   toMyDocument,
+  returnLabel,
 } from './document-records.js';
 import { checkDocumentFileSize, documentFileSizeMb } from './document-file-size.js';
 import { UploadsService } from './uploads.service.js';
@@ -241,7 +242,7 @@ export class MyDocumentsService {
         // DOCUMENTS-LIMIT-01: the firm's limit, for the screen's own check before a file goes.
         const maxFileSizeMb = await documentFileSizeMb(tx, caller.businessId);
         const none = {
-          targets: { tax: [], business: [] },
+          targets: { tax: [], business: [], taxReturns: [] },
           clientId: login.clientId,
           maxFileSizeMb,
         };
@@ -282,10 +283,28 @@ export class MyDocumentsService {
             },
           }))
           .filter((t) => login.household || t.target.openRequests.length > 0);
+        // R09: a household login may name one of the client's returns on a tax upload.
+        const returns = login.household
+          ? await tx.taxReturn.findMany({
+              where: { businessId: caller.businessId, clientId: login.clientId, archivedAt: null },
+              orderBy: [
+                { taxYear: 'desc' },
+                { quarter: { sort: 'asc', nulls: 'first' } },
+                { id: 'asc' },
+              ],
+              select: { id: true, taxYear: true, formType: true, quarter: true },
+              take: 100,
+            })
+          : [];
         return {
           targets: {
             tax: all.filter((t) => t.tax).map((t) => t.target),
             business: all.filter((t) => !t.tax).map((t) => t.target),
+            taxReturns: returns.map((r) => ({
+              id: r.id,
+              label: returnLabel(r),
+              taxYear: r.taxYear,
+            })),
           },
           clientId: login.clientId,
           maxFileSizeMb,
@@ -309,10 +328,11 @@ export class MyDocumentsService {
    * Step 1 of the client's upload: 403 for an AUTHORIZED login without a request; 404 for a
    * service, request or category that isn't the client's or the firm's; then 409
    * NO_OPEN_SERVICE (also for an archived client), REQUEST_CLOSED or CATEGORY_ARCHIVED. The tax
-   * year defaults to the service's.
+   * year defaults to the service's. R09: a `taxReturnId` must be one of the client's own returns
+   * (404 otherwise, and for an AUTHORIZED login); the file takes its year.
    */
   async createUpload(caller: PortalCaller, body: UploadBody): Promise<UploadTicket> {
-    const { clientId, target } = await this.inFirm(caller.businessId, async (tx) => {
+    const { clientId, target, taxReturn } = await this.inFirm(caller.businessId, async (tx) => {
       const login = await portalLogin(tx, caller);
       if (!login.household && !body.requestId) throw forbidden();
       const client = login.clientId && (await lockClient(tx, caller.businessId, login.clientId));
@@ -321,8 +341,20 @@ export class MyDocumentsService {
         ...body,
         clientArchived: client.archived,
       });
+      const taxReturn = body.taxReturnId
+        ? await tx.taxReturn.findFirst({
+            where: {
+              businessId: caller.businessId,
+              clientId: login.clientId,
+              id: body.taxReturnId,
+              archivedAt: null,
+            },
+            select: { id: true, taxYear: true },
+          })
+        : null;
+      if (body.taxReturnId && (!login.household || !taxReturn)) throw notFound();
       await checkDocumentFileSize(tx, caller.businessId, body.sizeBytes);
-      return { clientId: login.clientId, target };
+      return { clientId: login.clientId, target, taxReturn };
     });
     return this.uploads.ticket({
       pool: 'CLIENT',
@@ -334,9 +366,12 @@ export class MyDocumentsService {
       requestId: target.request?.id ?? null,
       categoryId: body.categoryId ?? null,
       ...(body.portalTabId ? { portalTabId: body.portalTabId } : {}),
+      ...(taxReturn ? { taxReturnId: taxReturn.id } : {}),
       direction: 'CLIENT_TO_FIRM',
-      // TR-2: a file answering a request made from a tax return takes that return's year.
-      taxYear: target.request?.taxYear ?? body.taxYear ?? target.engagement.taxYear,
+      // TR-2: a file answering a request made from a tax return takes that return's year; R09: so
+      // does a file the client uploaded for one of their returns.
+      taxYear:
+        target.request?.taxYear ?? taxReturn?.taxYear ?? body.taxYear ?? target.engagement.taxYear,
       fileName: body.fileName,
       contentType: body.contentType,
       sizeBytes: body.sizeBytes,

@@ -73,7 +73,7 @@ export function UploadDialog({
       className={`[&>dialog]:w-11/12 [&>dialog]:p-8 md:[&>dialog]:w-3/4 md:[&>dialog]:max-w-4xl ${customTitleVisible ? '[&>dialog>div:first-child]:mb-0 [&>dialog>div:first-child]:justify-end [&>dialog>div:first-child>h2]:sr-only [&>dialog>div:first-child>button]:text-firm-text' : ''}`}
     >
       <Modal open={open} title="Upload Documents" onClose={close}>
-        <div className="grid gap-4">
+        <div className="grid grid-cols-1 gap-4">
           <PageState query={targets}>
             {(t) => {
               const chosen = kindOf(t);
@@ -82,6 +82,7 @@ export function UploadDialog({
                   key={`${chosen}-${preset?.requestId ?? ''}`}
                   slug={slug}
                   targets={preset ? requestTarget(t, preset) : t[chosen]}
+                  taxReturns={!preset && chosen === 'tax' ? (t.taxReturns ?? []) : []}
                   maxBytes={documentMaxBytes(t.maxFileSizeMb)}
                   preset={preset}
                   portalTabId={portalTabId}
@@ -223,6 +224,7 @@ function Reasons({
 function UploadForm({
   slug,
   targets,
+  taxReturns,
   maxBytes,
   preset,
   portalTabId,
@@ -231,6 +233,8 @@ function UploadForm({
 }: {
   slug: string;
   targets: UploadTargets[Kind];
+  /** Client Portal Review 3 R09: the client's own returns a tax upload may name. */
+  taxReturns: NonNullable<UploadTargets['taxReturns']>;
   /** DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB. */
   maxBytes: number;
   preset?: Preset;
@@ -241,12 +245,14 @@ function UploadForm({
   const [serviceId, setServiceId] = useState(preset?.serviceId ?? targets[0]?.serviceId ?? '');
   const [requestId, setRequestId] = useState(preset?.requestId ?? '');
   const [categoryId, setCategoryId] = useState('');
+  const [taxReturnId, setTaxReturnId] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [percent, setPercent] = useState(0);
   const categories = useApiQuery(['my-document-categories', slug], () =>
     api.myDocuments(slug).categories(),
   );
   const service = targets.find((t) => t.serviceId === serviceId);
+  const taxReturn = taxReturns.find((r) => r.id === taxReturnId);
   const upload = useApiMutation(
     (picked: File) =>
       uploadFile(picked, {
@@ -255,7 +261,9 @@ function UploadForm({
             serviceId,
             requestId: requestId || null,
             categoryId: categoryId || null,
-            taxYear: service?.taxYear ?? null,
+            // R09: the file keeps the return the client picked, and takes its year.
+            taxYear: taxReturn?.taxYear ?? service?.taxYear ?? null,
+            ...(taxReturn ? { taxReturnId: taxReturn.id } : {}),
             ...(portalTabId ? { portalTabId } : {}),
             ...facts,
           }),
@@ -270,7 +278,7 @@ function UploadForm({
     if (file) upload.mutate(file, { onSuccess: (doc) => onUploaded(doc.fileName) });
   };
   return (
-    <form noValidate onSubmit={submit} className="grid gap-4" data-testid="upload-form">
+    <form noValidate onSubmit={submit} className="grid grid-cols-1 gap-4" data-testid="upload-form">
       <fieldset className="contents" disabled={upload.isPending}>
         {preset ? (
           <p
@@ -311,6 +319,17 @@ function UploadForm({
                 ]}
               />
             ) : null}
+            {taxReturns.length > 0 ? (
+              <Select
+                label="For a tax return (optional)"
+                value={taxReturnId}
+                onChange={(e) => setTaxReturnId(e.target.value)}
+                options={[
+                  { value: '', label: 'Not for one return' },
+                  ...taxReturns.map((r) => ({ value: r.id, label: r.label })),
+                ]}
+              />
+            ) : null}
           </>
         )}
         <Select
@@ -322,13 +341,13 @@ function UploadForm({
             ...(categories.data ?? []).map((c) => ({ value: c.id, label: c.name })),
           ]}
         />
-        <label className="grid gap-1 text-sm font-medium text-text">
+        <label className="grid grid-cols-1 gap-1 text-sm font-medium text-text">
           File
           <input
             type="file"
             accept={ACCEPT}
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="rounded-control border border-border p-2 text-base"
+            className="w-full min-w-0 rounded-control border border-border p-2 text-base"
           />
           <span className="text-xs font-normal text-muted">
             {UPLOAD_LIMITS.typeNames}, up to {megabytes(maxBytes)}.
