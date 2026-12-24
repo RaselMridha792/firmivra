@@ -87,7 +87,13 @@ const rowKey = (previewId: string, row: number) => {
   const h = createHash('sha256').update(`staff-import:${previewId}:${row}`).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 };
-const csvCell = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+/** The most of an invalid email cell kept for the problem-rows file. */
+const EMAIL_KEPT = 254;
+const csvCell = (raw: string) => {
+  // A cell the file brought (an email that is not one) never opens as a spreadsheet formula.
+  const v = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+};
 const messageOf = (e: unknown) => {
   if (e instanceof HttpException) {
     const body = e.getResponse() as { message?: unknown };
@@ -210,7 +216,8 @@ export class StaffImportService {
           skipped.push({
             row,
             action: 'skip',
-            email: address,
+            // What the file had, valid or not: the problem-rows file names the row by it.
+            email: address || (v.email ?? '').slice(0, EMAIL_KEPT),
             message: [...new Set(rowErrors.map((e) => e.message))].join('; ').slice(0, 400),
           });
           return;
