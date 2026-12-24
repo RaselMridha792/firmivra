@@ -316,6 +316,35 @@ describe('Staff Review 3 R06: the Workload Limit switch', () => {
     expect(mine.employment).toMatchObject({ maxWorkload: 12, workloadLimitEnabled: true });
   });
 
+  it('saves a member who has no job title or department: only what is sent is checked', async () => {
+    // R05 live check: someone added without the two (an import's update, an invitation).
+    const id = member.admin2A;
+    const before = await detail(id);
+    expect(before.jobTitle).toBeNull();
+    expect(before.departments).toEqual([]);
+    const saved = await save(id, { maxWorkload: 25 });
+    expect(saved.profile.maxWorkload).toBe(25);
+    expect(saved.jobTitle).toBeNull();
+    expect(saved.departments).toEqual([]);
+    const patch = async (account: object) =>
+      call('patch', `/staff/${id}`, people.ownerA, {
+        version: (await detail(id)).version,
+        account,
+      });
+    // A job title alone is saved, still with no department.
+    const titled = StaffDetail.parse(ok(await patch({ jobTitle: 'Fake Tax Associate' })));
+    expect(titled.jobTitle).toBe('Fake Tax Associate');
+    expect(titled.departments).toEqual([]);
+    // Taking either away on purpose is refused, on its own field.
+    const noTitle = await patch({ jobTitle: '' });
+    expectError(noTitle, 400, 'VALIDATION_FAILED');
+    expect(JSON.stringify(noTitle.body)).toContain('account.jobTitle');
+    const noDepartment = await patch({ departmentIds: [] });
+    expectError(noDepartment, 400, 'VALIDATION_FAILED');
+    expect(JSON.stringify(noDepartment.body)).toContain('account.departmentIds');
+    expect((await detail(id)).jobTitle).toBe('Fake Tax Associate');
+  });
+
   it("firm B reads and changes none of firm A's members", async () => {
     const read = await call('get', `/staff/${member.staffA}`, people.ownerB, undefined, 'b');
     expect(read.status).toBe(404);
@@ -386,14 +415,43 @@ describe('Staff Review 3 R05: the profile photo', () => {
       ok(await call('post', '/me/photo/uploads', people.staffA, file(SVG)), 201),
     );
     storage.put(bad, SVG);
-    expectError(
-      await call('post', '/me/photo/uploads/confirm', people.staffA, {
-        uploadToken: bad.uploadToken,
-      }),
-      400,
-      'VALIDATION_FAILED',
-    );
+    const refused = await call('post', '/me/photo/uploads/confirm', people.staffA, {
+      uploadToken: bad.uploadToken,
+    });
+    expectError(refused, 400, 'VALIDATION_FAILED');
+    // R05 live check: a file that is not an image inside is named on the photo field.
+    expect((refused.body as { error: { details: unknown } }).error.details).toEqual([
+      { path: 'photo', message: 'Choose a JPG, PNG or WebP image.' },
+    ]);
     expect(storage.objects.has(keyOf(bad))).toBe(false);
+    // A text file renamed .png, on Edit Staff: the same answer.
+    const base = `/staff/${member.staff2A}/photo`;
+    const text = Buffer.from('This is a plain text file, not a picture.\n');
+    const renamed = UploadPutTicket.parse(
+      ok(await call('post', `${base}/uploads`, people.ownerA, file(text)), 201),
+    );
+    storage.put(renamed, text);
+    const again = await call('post', `${base}/uploads/confirm`, people.ownerA, {
+      uploadToken: renamed.uploadToken,
+    });
+    expectError(again, 400, 'VALIDATION_FAILED');
+    expect((again.body as { error: { details: unknown } }).error.details).toEqual([
+      { path: 'photo', message: 'Choose a JPG, PNG or WebP image.' },
+    ]);
+    expect(storage.objects.has(keyOf(renamed))).toBe(false);
+    expect(await photoKey(member.staff2A)).toBeNull();
+    // Other bytes than the ticket's are a different refusal: not the photo field's words.
+    const swapped = UploadPutTicket.parse(
+      ok(await call('post', '/me/photo/uploads', people.staffA, file(PNG)), 201),
+    );
+    storage.put(swapped, PNG2);
+    const mismatch = await call('post', '/me/photo/uploads/confirm', people.staffA, {
+      uploadToken: swapped.uploadToken,
+    });
+    expectError(mismatch, 400, 'VALIDATION_FAILED');
+    expect(
+      (mismatch.body as { error: { details: { path: string }[] } }).error.details[0]?.path,
+    ).toBe('uploadToken');
     expect(await photoKey(member.staffA)).toBeNull();
   });
 
