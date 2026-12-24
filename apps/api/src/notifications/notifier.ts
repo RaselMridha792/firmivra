@@ -128,6 +128,8 @@ export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<N
   // P4-8: a tax plan's assigned staff, when the client asks or approves in the portal.
   'tax-plan.client-request',
   'tax-plan.client-approved',
+  // Review 3 (R11-R12): the reviewer a plan was sent to for internal review.
+  'tax-plan.review-requested',
   // B10: a business plan's advisor and sender, when the client approves it in the portal.
   'advisory-plan.client-approved',
 ]);

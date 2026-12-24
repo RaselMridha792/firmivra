@@ -314,7 +314,14 @@ function StepOne({
   const [clientId, setClientId] = useState(plan?.client.id ?? presetClient);
   const [planYear, setPlanYear] = useState(String(plan?.planYear ?? year));
   const [filing, setFiling] = useState(plan?.filingStatus ?? '');
-  const [entity, setEntity] = useState(plan?.entityType ?? '');
+  // Review 3 R13: a new plan's entity type starts from the client's own entity type in Clients
+  // when that maps to exactly one preset (`entityPreset`); otherwise it is empty and the staff
+  // member picks it. `entityOwn` is what the staff member chose (null: nothing yet).
+  const [entityOwn, setEntityOwn] = useState<string | null>(plan ? (plan.entityType ?? '') : null);
+  const entityPrefill = plan
+    ? ''
+    : (clients.data?.items.find((x) => x.client.id === clientId)?.entityPreset ?? '');
+  const entity = entityOwn ?? entityPrefill;
   const [name, setName] = useState(plan?.name ?? '');
   const [type, setType] = useState(plan?.planType ?? 'COMPREHENSIVE');
   const [goals, setGoals] = useState<string[]>(plan?.goals ?? []);
@@ -360,7 +367,8 @@ function StepOne({
       clientId,
       planYear,
       filing,
-      entity,
+      // A prefill alone is not the staff member's change.
+      entityOwn ?? '',
       name,
       type,
       goals,
@@ -495,7 +503,9 @@ function StepOne({
                   setClientId(e.target.value);
                   const c = clients.data?.items.find((x) => x.client.id === e.target.value);
                   if (c && !name) setName(`${year} Tax Strategy Plan - ${c.client.name}`);
-                  if (c?.entityLabel) setEntity(c.entityLabel);
+                  // R13: the new client's own preset replaces what was there; a client whose
+                  // entity type maps to no preset leaves the staff member's own choice alone.
+                  if (c?.entityPreset) setEntityOwn(null);
                 }}
                 options={[
                   {
@@ -548,7 +558,22 @@ function StepOne({
                   ...Object.entries(FILING).map(([value, label]) => ({ value, label })),
                 ]}
               />
-              <EntityField value={entity} onChange={setEntity} error={shown('entity')} />
+              <div className="flex flex-col gap-1">
+                <EntityField
+                  // Another client (or its prefill arriving) starts the field again, so a
+                  // half-typed custom type of the last client does not hold the new preset.
+                  key={`${clientId}:${entityPrefill}`}
+                  value={entity}
+                  onChange={setEntityOwn}
+                  error={shown('entity')}
+                />
+                {entityOwn === null && entityPrefill ? (
+                  <p className="text-xs text-muted" data-testid="entity-prefill-note">
+                    From the client&rsquo;s entity type in Clients. Change it if this plan needs
+                    another.
+                  </p>
+                ) : null}
+              </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
               <Input
@@ -1827,6 +1852,13 @@ function StepReview({
   const pdf = usePlanPdf(plan.id, onNotice);
   // While the content is frozen the plan is its newest kept version; else it is a draft.
   const keptNow = FROZEN_STATUSES.includes(plan.status) && (versions.data?.length ?? 0) > 0;
+  // Review 3 (R01, the owner's answer): a closed plan as it stands is a working copy, not what the
+  // client was sent; its final PDF is the newest version sent (or else the newest kept).
+  const workingCopy = plan.status === 'CLOSED';
+  const finalVersion = workingCopy
+    ? ((versions.data ?? []).find((v) => v.event === 'SENT')?.version ??
+      versions.data?.[0]?.version)
+    : undefined;
   const history = useApiQuery([...TP_KEY, 'plan-events', plan.id, plan.etag], () =>
     api.taxPlanning.planEvents(plan.id),
   );
@@ -1931,16 +1963,49 @@ function StepReview({
         <div data-testid="plan-pdf">
           <h3 className="mb-1 text-sm font-semibold text-heading">Plan PDF</h3>
           <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-note">
-            {keptNow
-              ? `Version ${plan.version}, as it was kept.`
-              : 'The plan as it is now, marked Draft until it is finalized.'}{' '}
+            {keptNow ? (
+              `Version ${plan.version}, as it was kept.`
+            ) : workingCopy ? (
+              <>
+                <span className="font-semibold text-heading" data-testid="plan-pdf-working-copy">
+                  Working copy (not the sent version).
+                </span>{' '}
+                The plan as it stands now, since it was closed.
+              </>
+            ) : (
+              'The plan as it is now, marked Draft until it is finalized.'
+            )}{' '}
             Client-facing content only. Nothing is sent to the client.
           </p>
+          {workingCopy && versions.data ? (
+            <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-final">
+              {finalVersion === undefined ? (
+                'No final version was kept for this plan.'
+              ) : (
+                <>
+                  The final PDF is Version {finalVersion} in{' '}
+                  <a href="#plan-version-history" className="font-medium text-link hover:underline">
+                    Version History
+                  </a>
+                  :{' '}
+                  <button
+                    type="button"
+                    className={linkBtn}
+                    disabled={pdf.busy !== undefined}
+                    onClick={() => pdf.preview(finalVersion)}
+                    data-testid="plan-pdf-final-open"
+                  >
+                    Open the final PDF (Version {finalVersion})
+                  </button>
+                </>
+              )}
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <PlanPdfButtons pdf={pdf} />
           </div>
         </div>
-        <div data-testid="plan-versions">
+        <div data-testid="plan-versions" id="plan-version-history" className="scroll-mt-24">
           <h3 className="mb-1 text-sm font-semibold text-heading">Version History</h3>
           {versions.data?.length === 0 ? (
             <p className={quiet}>No version has been kept yet. Finalizing keeps one.</p>

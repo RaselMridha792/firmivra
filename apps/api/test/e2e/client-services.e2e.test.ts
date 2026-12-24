@@ -189,7 +189,8 @@ describe('GET /business/clients/{id}/services (E4)', () => {
     expect(items.map((s) => [s.service.name, s.status, s.workspace])).toEqual([
       ['Notary', 'ACTIVE', null],
       // The client's newest tax plan.
-      ['Tax Planning', 'ACTIVE', { module: 'TAX_PLANNING', id: ids.plan }],
+      // Review 3 R10: its status and record agree, so no "Check status" note.
+      ['Tax Planning', 'ACTIVE', { module: 'TAX_PLANNING', id: ids.plan, statusConflict: null }],
       ['Payroll', 'ACTIVE', { module: 'PAYROLL', id: ids.payrollClient }],
       ['Bookkeeping', 'ACTIVE', { module: 'BOOKKEEPING', id: ids.profile }],
       // The engagement's newest return.

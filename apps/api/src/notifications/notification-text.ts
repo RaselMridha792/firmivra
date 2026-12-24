@@ -344,6 +344,11 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Tax plan approved',
     body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} was approved in the portal.`),
   }),
+  // Review 3 (R11-R12): the plan's name and its client, as the other tax plan items.
+  'tax-plan.review-requested': (p) => ({
+    title: 'Tax plan sent for your review',
+    body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} is waiting for your internal review.`),
+  }),
   // B10: the business plan's name and its client.
   'advisory-plan.client-approved': (p) => ({
     title: 'Business plan approved',

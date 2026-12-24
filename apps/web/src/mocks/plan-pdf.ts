@@ -2,11 +2,15 @@
  * Mock mode only: a small one-page PDF of the given lines, so Preview PDF and Download PDF have a
  * real file to show and save without the API. The API draws the real one (plan-pdf.ts there).
  */
-export function mockPlanPdf(lines: string[], draft: boolean): Uint8Array {
+export function mockPlanPdf(lines: string[], draft: boolean, workingCopy = false): Uint8Array {
   const text = (s: string) => s.replace(/[^\x20-\x7E]/g, '?').replace(/[\\()]/g, (c) => `\\${c}`);
   const body = [
     ...(draft
-      ? ['q 0.85 0.6 0.6 rg BT /F1 110 Tf 0.7071 0.7071 -0.7071 0.7071 170 260 Tm (DRAFT) Tj ET Q']
+      ? [
+          workingCopy
+            ? 'q 0.85 0.6 0.6 rg BT /F1 64 Tf 0.7071 0.7071 -0.7071 0.7071 120 200 Tm (WORKING COPY) Tj ET Q'
+            : 'q 0.85 0.6 0.6 rg BT /F1 110 Tf 0.7071 0.7071 -0.7071 0.7071 170 260 Tm (DRAFT) Tj ET Q',
+        ]
       : []),
     'BT /F1 12 Tf 54 730 Td 18 TL',
     ...lines.map((l) => `(${text(l)}) Tj T*`),
@@ -32,8 +36,17 @@ export function mockPlanPdf(lines: string[], draft: boolean): Uint8Array {
   return Uint8Array.from(out, (c) => c.charCodeAt(0));
 }
 
-/** The file name the API gives a plan's PDF: its name, tax year and version (or draft). */
-export function mockPlanPdfName(planName: string, taxYear: number, version: number | null): string {
+/**
+ * The file name the API gives a plan's PDF: its name, tax year and version (or draft, or working
+ * copy for a closed plan as it stands).
+ */
+export function mockPlanPdfName(
+  planName: string,
+  taxYear: number,
+  version: number | null,
+  workingCopy = false,
+): string {
   const name = planName.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'Tax-Plan';
-  return `${name}-${taxYear}-${version === null ? 'draft' : `v${version}`}.pdf`;
+  const tail = version !== null ? `v${version}` : workingCopy ? 'working-copy' : 'draft';
+  return `${name}-${taxYear}-${tail}.pdf`;
 }

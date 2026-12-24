@@ -10,6 +10,7 @@ import { useFirm } from '../../../../../../components/firm-context';
 import { OriginLink } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
+import { StatusConflictFlag } from '../../../tax-planning/_components/tp-shared';
 import { startedText } from '../../_components/client-parts';
 import { EnrollDialog, type ServiceDialog, ServiceRowActions } from './service-manage';
 import { ClientTabHeader } from './client-tab-header';
@@ -144,6 +145,7 @@ export function ActiveServicesCard({ clientId }: { clientId: string }) {
                 </span>
                 <span className="flex items-center gap-3">
                   <Badge tone={STATUS[s.status].tone}>{STATUS[s.status].label}</Badge>
+                  <StatusConflictFlag conflict={s.workspace?.statusConflict} />
                   <OpenLink service={s} />
                 </span>
               </li>
@@ -282,6 +284,9 @@ export function ServicesTable({ clientId }: { clientId: string }) {
                             <Badge tone={STATUS[s.status].tone}>{STATUS[s.status].label}</Badge>
                             {/* G8: on hold, any service (the reason is in its History). */}
                             {e?.pausedAt && live ? <Badge tone="warning">Paused</Badge> : null}
+                            {/* Tax Planning Review 3 R10: the plan's status and its record
+                                disagree; the plan (Open Tax Planning) says how to put it right. */}
+                            <StatusConflictFlag conflict={s.workspace?.statusConflict} />
                           </span>
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap text-text">{startedText(s)}</td>

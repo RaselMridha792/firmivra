@@ -102,6 +102,8 @@ export const PlanningClientPlan = z.object({
   status: TaxPlanStatus,
   /** The newest kept version (0 before any is kept). */
   version: z.number().int(),
+  /** Review 3 R10: the same conflict the plan itself shows (TaxPlanRow.statusConflict), or null. */
+  statusConflict: z.string().nullable().optional(),
 });
 export type PlanningClientPlan = z.infer<typeof PlanningClientPlan>;
 
@@ -119,6 +121,17 @@ export const PlanningClientRow = z.object({
   planName: z.string().nullable(),
   planYear: z.number().int().nullable(),
   status: TaxPlanStatus.nullable(),
+  /**
+   * Review 3 R10: the row's plan's status set against its record: the same note the plan and the
+   * Reports list show ("Check status"), or null when they agree (or there is no plan).
+   */
+  statusConflict: z.string().nullable().optional(),
+  /**
+   * Review 3 R13: the Tax Planning entity preset the client's own entity type in Clients maps to
+   * one-to-one (`entityPresetFor`), to prefill a new plan. Null when it maps to none: the staff
+   * member picks it.
+   */
+  entityPreset: z.string().nullable().optional(),
   nextAppointmentAt: DateTime.nullable(),
   /** Labelled "estimated" in the screen. */
   potentialSavingsCents: z.number().int().nullable(),

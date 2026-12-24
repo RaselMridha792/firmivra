@@ -279,6 +279,11 @@ export const NOTIFICATION_EVENTS = {
   'tax-plan.client-request': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
   'tax-plan.client-approved': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
   /**
+   * Tax Planning Review 3 (R11-R12): Send for Internal Review. A bell item to the chosen reviewer
+   * (the caller names them), never the member who sent it. It names the plan and its client.
+   */
+  'tax-plan.review-requested': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
+  /**
    * Business Advisory B10 (Client Portal Review One): the client approved the business plan sent
    * for their approval, in the portal. To the advisory client's advisor and the member who sent
    * it (the caller names them).

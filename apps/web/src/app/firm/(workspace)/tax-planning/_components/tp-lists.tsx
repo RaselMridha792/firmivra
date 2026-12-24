@@ -55,6 +55,7 @@ import {
   PLAN_STATUS,
   PRIORITY_LABEL,
   PlanPill,
+  StatusConflictFlag,
   PriorityPill,
   TP_ERRORS,
   TP_KEY,
@@ -233,7 +234,8 @@ export function PlanningClients() {
                       >
                         {p.name}
                       </Link>{' '}
-                      · {p.planYear} · {PLAN_STATUS[p.status] ?? p.status} · v{p.version}
+                      · {p.planYear} · {PLAN_STATUS[p.status] ?? p.status} · v{p.version}{' '}
+                      <StatusConflictFlag conflict={p.statusConflict} />
                     </li>
                   ))}
                 </ul>
@@ -244,7 +246,12 @@ export function PlanningClients() {
       },
     },
     { id: 'year', label: 'Year', cell: (r) => r.planYear ?? '—' },
-    { id: 'status', label: 'Status', cell: (r) => <PlanPill status={r.status} /> },
+    {
+      id: 'status',
+      label: 'Status',
+      // Review 3 R10: the same "Check status" flag the plan and the Reports list show.
+      cell: (r) => <PlanPill status={r.status} conflict={r.statusConflict} />,
+    },
     {
       id: 'next',
       label: 'Next Appointment',
