@@ -1109,6 +1109,13 @@ model Business {
 
   dataDownloadGrants        FirmDataDownloadGrant[]
   exceptionalAccessRequests FirmExceptionalAccessRequest[]
+  esignTemplateLinks        EsignTemplateLink[]
+  audienceGroups            CommunicationAudienceGroup[]
+  optOuts                   CommunicationOptOut[]
+  unsubscribeTokens         AnnouncementUnsubscribeToken[]
+  workflowLinks             TemplateWorkflowLink[]
+  serviceTemplateLinks      ServiceTemplateLink[]
+  draftApprovals            BookkeepingDraftApproval[]
 
   @@map("businesses")
 }
@@ -1405,7 +1412,9 @@ model Membership {
   leadUploads                LeadUpload[]
   mfaExceptionsApproved      StaffSecurityDefaults[]     @relation("StaffSecurityMfaExceptionApprovedBy")
 
-  dataDownloadGrants FirmDataDownloadGrant[]
+  dataDownloadGrants        FirmDataDownloadGrant[]
+  audienceGroupsCreated     CommunicationAudienceGroup[]
+  draftApprovalsRecorded    BookkeepingDraftApproval[]
 
   @@unique([businessId, userId])
   // Target of same-firm foreign keys (see Invite).
@@ -3342,6 +3351,8 @@ model Client {
   timelineEntries ClientTimelineEntry[]
 
   bookkeepingOpeningBalances BookkeepingOpeningBalance[]
+  optOuts           CommunicationOptOut[]
+  unsubscribeTokens AnnouncementUnsubscribeToken[]
 
   @@unique([businessId, id])
   @@unique([businessId, email])
@@ -3570,6 +3581,7 @@ model Service {
   dashboardCards DashboardCardTemplate[]
 
   bookkeepingTerms BookkeepingTerms[] @relation("BookkeepingTermsCatalogService")
+  templateLinks    ServiceTemplateLink[]
 
   @@unique([businessId, name])
   @@unique([businessId, id])
@@ -5831,6 +5843,7 @@ model EsignTemplate {
   owner    Membership             @relation("EsignTemplateOwner", fields: [businessId, ownerUserId], references: [businessId, userId], onDelete: Restrict)
   versions EsignTemplateVersion[]
   requests EsignRequest[]
+  templateLinks EsignTemplateLink[]
 
   @@unique([businessId, id])
   @@index([businessId, updatedAt])
@@ -6880,6 +6893,7 @@ model ServicePackage {
   items            ServicePackageItem[]
   addOns           ServicePackageAddOn[]
   promotionTargets PromotionTarget[]
+  templateLinks    ServiceTemplateLink[]
   orders           PackageOrder[]
 
   @@unique([businessId, name])
@@ -7712,6 +7726,9 @@ model MessageTemplate {
   communications Communication[]
 
   outboundMessages OutboundMessage[]
+  esignLinks    EsignTemplateLink[]
+  workflowLinks TemplateWorkflowLink[]
+  serviceLinks  ServiceTemplateLink[]
 
   taskTemplate            TaskTemplate?            @relation(fields: [businessId, taskTemplateId], references: [businessId, id], onDelete: Restrict)
   documentRequestTemplate DocumentRequestTemplate? @relation(fields: [businessId, documentRequestTemplateId], references: [businessId, id], onDelete: Restrict)
@@ -11707,6 +11724,7 @@ model BookkeepingReport {
   engagementReport EngagementReport?             @relation(fields: [engagementReportId], references: [id], onDelete: Restrict)
   /// R0 stage C1: every generated version.
   versions         BookkeepingReportVersion[]
+  draftApprovals   BookkeepingDraftApproval[]
   /// Flow-N10: the balanced changes to its draft figures.
   adjustments      BookkeepingReportAdjustment[]
   /// Flow-N11: the client's documents attached as evidence.
@@ -17170,4 +17188,173 @@ model LeadSequenceRun {
   @@index([businessId, leadId])
   @@index([businessId, templateId])
   @@map("lead_sequence_runs")
+}
+
+// Templates Review 3 (Rasel's Dec 20 approved-with-changes schema): every table is tenant-scoped
+// with composite FKs through (business_id, id), RLS on app_current_business_id() and updated_at.
+
+/// R3-R02 / M09 / O02: link an Engagement Agreement message template to a Firm Sign template.
+model EsignTemplateLink {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  templateId      String   @map("template_id") @db.Uuid
+  esignTemplateId String   @map("esign_template_id") @db.Uuid
+  fieldMapping    Json     @default("[]") @map("field_mapping")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business      Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  template      MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+  esignTemplate EsignTemplate   @relation(fields: [businessId, esignTemplateId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, templateId, esignTemplateId])
+  @@index([businessId, templateId])
+  @@map("esign_template_links")
+}
+
+/// R3-R05: a firm-named audience for announcements; criteria is parsed with zod by the API.
+model CommunicationAudienceGroup {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  name        String
+  criteria    Json     @map("criteria")
+  createdBy   String?  @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business        Business    @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  createdByMember Membership? @relation(fields: [businessId, createdBy], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, createdAt])
+  @@map("communication_audience_groups")
+}
+
+/// R3-R05: opt-outs are announcement preferences only, never essential notices.
+enum OptOutChannel {
+  EMAIL
+  SMS
+  PORTAL
+}
+
+enum OptOutCategory {
+  ANNOUNCEMENT
+  CAMPAIGN
+}
+
+enum OptOutSource {
+  SIGNUP
+  SETTINGS
+  LINK
+}
+
+model CommunicationOptOut {
+  id         String         @id @default(uuid(7)) @db.Uuid
+  businessId String         @map("business_id") @db.Uuid
+  clientId   String         @map("client_id") @db.Uuid
+  channel    OptOutChannel
+  category   OptOutCategory
+  source     OptOutSource
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  client   Client   @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, clientId, channel, category])
+  @@index([businessId, channel, category])
+  @@map("communication_opt_outs")
+}
+
+/// R3-R05: only the SHA-256 hash of a no-login unsubscribe token is stored (30-day expiry).
+model AnnouncementUnsubscribeToken {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  tokenHash   String    @unique @map("token_hash")
+  recipientId String    @map("recipient_id") @db.Uuid
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt      DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  recipient Client   @relation(fields: [businessId, recipientId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, expiresAt])
+  @@map("announcement_unsubscribe_tokens")
+}
+
+enum TemplateWorkflowModule {
+  TAX
+  BOOKKEEPING
+}
+
+/// R3-R06 / M11: link a structured template to the workflow it instantiates.
+model TemplateWorkflowLink {
+  id          String                @id @default(uuid(7)) @db.Uuid
+  businessId  String                @map("business_id") @db.Uuid
+  templateId  String                @map("template_id") @db.Uuid
+  module      TemplateWorkflowModule
+  workflowKey String                @map("workflow_key")
+  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  template MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, templateId, module])
+  @@index([businessId, module, workflowKey])
+  @@map("template_workflow_links")
+}
+
+enum ServiceTemplateKind {
+  INTAKE
+  AGREEMENT
+  WORKFLOW
+}
+
+/// M18: map either a service or a service package (never both) to an approved template.
+model ServiceTemplateLink {
+  id         String             @id @default(uuid(7)) @db.Uuid
+  businessId String             @map("business_id") @db.Uuid
+  serviceId  String?            @map("service_id") @db.Uuid
+  packageId  String?            @map("package_id") @db.Uuid
+  kind       ServiceTemplateKind
+  templateId String             @map("template_id") @db.Uuid
+  createdAt  DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  service  Service?        @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
+  package  ServicePackage? @relation(fields: [businessId, packageId], references: [businessId, id], onDelete: Restrict)
+  template MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, serviceId, kind])
+  @@index([businessId, packageId, kind])
+  @@map("service_template_links")
+}
+
+/// B01 / M18: one approval belongs to ONE bookkeeping draft report, not the whole engagement.
+model BookkeepingDraftApproval {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  reportId   String   @map("report_id") @db.Uuid
+  approvedBy String   @map("approved_by") @db.Uuid
+  approvedAt DateTime @map("approved_at") @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business         Business          @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  report           BookkeepingReport @relation(fields: [businessId, reportId], references: [businessId, id], onDelete: Restrict)
+  approvedByMember Membership        @relation(fields: [businessId, approvedBy], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, reportId])
+  @@index([businessId, approvedAt])
+  @@map("bookkeeping_draft_approvals")
 }
