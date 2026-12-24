@@ -30,6 +30,8 @@ import { StaffJobTitlesController } from './staff-job-titles.controller.js';
 import { StaffJobTitlesService } from './staff-job-titles.service.js';
 import { StaffWorkSchedulesController } from './staff-work-schedules.controller.js';
 import { StaffWorkSchedulesService } from './staff-work-schedules.service.js';
+import { MyPhotoController, StaffPhotoController } from './staff-photo.controller.js';
+import { StaffPhotoService, StaffPhotoTokens } from './staff-photo.service.js';
 import { StaffPermissionsService } from './staff-permissions.service.js';
 import { StaffReadService } from './staff-read.service.js';
 import { StaffRecordsService } from './staff-records.service.js';
@@ -58,6 +60,8 @@ import { UsersService } from './users.service.js';
     StaffDocumentsController,
     StaffController,
     StaffWriteController,
+    StaffPhotoController,
+    MyPhotoController,
     StaffSecurityController,
     StaffDraftsController,
     StaffJobTitlesController,
@@ -71,6 +75,7 @@ import { UsersService } from './users.service.js';
   providers: [
     StaffReadService,
     StaffWriteService,
+    StaffPhotoService,
     StaffActionsService,
     StaffPermissionsService,
     StaffRecordsService,
@@ -100,10 +105,17 @@ import { UsersService } from './users.service.js';
       useFactory: (env: Env) => new StaffDraftUploadTokens(poolSecrets(env)),
     },
     {
+      provide: StaffPhotoTokens,
+      inject: [ENV],
+      useFactory: (env: Env) => new StaffPhotoTokens(poolSecrets(env)),
+    },
+    {
       provide: StaffUploadTokens,
       inject: [ENV],
       useFactory: (env: Env) => new StaffUploadTokens(poolSecrets(env)),
     },
   ],
+  // My Profile (staff-phone) shows the member's own photo.
+  exports: [StaffPhotoService],
 })
 export class StaffModule {}

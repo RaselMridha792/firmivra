@@ -1,5 +1,7 @@
 import {
   ConfirmStaffDocumentUploadRequest,
+  ConfirmStaffPhotoUploadRequest,
+  CreateStaffPhotoUploadRequest,
   CreateStaffDocumentUploadRequest,
   CreateStaffDraftUploadRequest,
   CreateStaffRequest,
@@ -72,6 +74,9 @@ export const CreateStaffDocumentUploadBody = clean(CreateStaffDocumentUploadRequ
 export const ConfirmStaffDocumentUploadBody = clean(ConfirmStaffDocumentUploadRequest);
 /** SM17: Save under Remove, step 1. */
 export const CreateStaffDraftUploadBody = clean(CreateStaffDraftUploadRequest);
+// Staff Review 3 R05: the profile photo.
+export const StaffPhotoUploadBody = clean(CreateStaffPhotoUploadRequest);
+export const ConfirmStaffPhotoBody = clean(ConfirmStaffPhotoUploadRequest);
 export const UpdateStaffDocumentBody = clean(UpdateStaffDocumentRequest);
 export const StaffImportPreviewBody = clean(StaffImportPreviewRequest);
 export const StaffImportBody = clean(StaffImportRequest);

@@ -6,21 +6,22 @@ import {
   type StaffAccessLevel,
   StaffAccountInput,
   type StaffDetail,
+  StaffDetailsInput,
   type StaffEmploymentType,
 } from '@firmivra/types';
 import { Button, Callout, Checkbox, Input, Select } from '@firmivra/ui';
 import {
+  ArrowLeft,
   ArrowSquareOut,
+  Briefcase,
   FileText,
   Info,
-  Key,
   LockSimple,
-  ShieldCheck,
-  Trash,
   User,
+  UserGear,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useId, useState } from 'react';
+import { type FormEvent, type ReactNode, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useFirm } from '../../../../../../components/firm-context';
 import { formatPhone } from '../../../clients/_components/client-parts';
@@ -30,10 +31,13 @@ import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { UnsavedDialog, useUnsavedGuard } from '../../../tasks/_components/unsaved-guard';
 
 import { BackToStaff } from '../../_components/back-to-staff';
+import { ProfileHeader, ProfileSectionNav } from '../../_components/profile-sections';
 import { NOT_LOADED } from '../../_components/quiet-card';
+import { StaffPhotoControl } from '../../_components/staff-photo';
+import { WorkloadLimitSwitch } from '../../_components/workload-limit';
+import { limitProblem } from '../../_components/workload-limit-parts';
 import { MultiPick } from '../../new/_components/multi-pick';
 import { SectionCard } from '../../new/_components/section-card';
-import { WizardHeader } from '../../new/_components/wizard-header';
 import {
   ACCESS_LEVELS,
   EMPLOYMENT_TYPES,
@@ -48,7 +52,15 @@ import {
   STAFF_ZONE_LOCKED_HINT,
   useStaffZoneLock,
 } from '../../../settings/preferences/_components/staff-zone-policy';
-import { AccessSummary, NotesCard, ProfileCard, QuickActions, RecentActivity } from './staff-side';
+import { StaffDocuments } from './staff-documents';
+import { NO_PAY_DRAFT, type PayDraft, StaffPay } from './staff-pay';
+import {
+  AccessSummary,
+  NotesCard,
+  ProfileCard,
+  RecentActivity,
+  SecurityActions,
+} from './staff-side';
 
 interface Form {
   firstName: string;
@@ -73,6 +85,13 @@ interface Form {
   /** SM25: the member's primary and backup team. */
   primaryTeamId: string;
   backupTeamId: string;
+  employeeId: string;
+  primarySpecialty: string;
+  /** The most active clients they should carry, as typed; empty means no limit. */
+  maxWorkload: string;
+  /** R06: Workload Limit On/Off; on needs a maximum. */
+  workloadLimitEnabled: boolean;
+  acceptsNewClients: boolean;
 }
 
 const EMPTY: Form = {
@@ -95,12 +114,19 @@ const EMPTY: Form = {
   workSchedule: '',
   primaryTeamId: '',
   backupTeamId: '',
+  employeeId: '',
+  primarySpecialty: '',
+  maxWorkload: '',
+  workloadLimitEnabled: false,
+  acceptsNewClients: true,
 };
 
 const FIELD_ERRORS: Record<string, string> = {
   firstName: 'Enter a first name.',
   lastName: 'Enter a last name.',
   email: 'Enter a valid work email.',
+  maxWorkload: 'Use a whole number from 1 to 10,000.',
+  employeeId: 'Use up to 40 characters.',
   phone: 'Enter a valid phone number, or leave it empty.',
   departmentIds: 'Choose at least one department.',
   jobTitle: 'Enter or choose a job title.',
@@ -132,6 +158,11 @@ function fromMember(m: StaffDetail): Form {
     workSchedule: p.workSchedule ?? '',
     primaryTeamId: p.primaryTeam?.id ?? '',
     backupTeamId: p.backupTeam?.id ?? '',
+    employeeId: p.employeeId ?? '',
+    primarySpecialty: p.primarySpecialty ?? '',
+    maxWorkload: p.maxWorkload == null ? '' : String(p.maxWorkload),
+    workloadLimitEnabled: p.workloadLimitEnabled,
+    acceptsNewClients: p.acceptsNewClients,
   };
 }
 
@@ -158,6 +189,11 @@ const toDetails = (f: Form) => ({
   workSchedule: f.workSchedule.trim() || null,
   primaryTeamId: f.primaryTeamId || null,
   backupTeamId: f.backupTeamId || null,
+  employeeId: f.employeeId.trim() || null,
+  primarySpecialty: f.primarySpecialty || null,
+  maxWorkload: f.maxWorkload.trim() ? Number(f.maxWorkload) : null,
+  workloadLimitEnabled: f.workloadLimitEnabled,
+  acceptsNewClients: f.acceptsNewClients,
 });
 
 /** Only what changed is sent, so Save Changes never overwrites a field nobody touched. */
@@ -170,14 +206,25 @@ function changed<T extends object>(next: T, before: T): Partial<T> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+/** The employment fields this screen checks itself before Save Changes sends them. */
+const CHECKED_DETAILS = new Set(['maxWorkload', 'employeeId']);
+
 function check(f: Form): Record<string, string> {
-  const result = StaffAccountInput.safeParse(toAccount(f));
-  if (result.success) return {};
   const errors: Record<string, string> = {};
-  for (const issue of result.error.issues) {
+  const account = StaffAccountInput.safeParse(toAccount(f));
+  for (const issue of account.success ? [] : account.error.issues) {
     const field = String(issue.path[0] ?? '');
     if (field && !errors[field]) errors[field] = FIELD_ERRORS[field] ?? issue.message;
   }
+  const details = StaffDetailsInput.safeParse(toDetails(f));
+  for (const issue of details.success ? [] : details.error.issues) {
+    const field = String(issue.path[0] ?? '');
+    if (CHECKED_DETAILS.has(field) && !errors[field])
+      errors[field] = FIELD_ERRORS[field] ?? issue.message;
+  }
+  // R06: on needs a maximum to compare with.
+  const limit = limitProblem(f.workloadLimitEnabled, f.maxWorkload);
+  if (limit) errors.workloadLimitEnabled = limit;
   return errors;
 }
 
@@ -245,11 +292,14 @@ function OptionalDate({
 }
 
 /**
- * Edit Staff Account (edit-staff-account.jpg, guide §12): the same four sections as Create Staff,
- * filled from the member (`api.staff.get`), saved into the same record with its `version`
- * (409 SAVE_CONFLICT when someone saved first), and the right-hand profile, Quick Actions, Access
- * Summary, Recent Activity and Notes. Every card keeps its frame when the member or a call is
- * missing (docs/design-match.md rule 2).
+ * Edit Staff Account (edit-staff-account.jpg, guide §12; Staff Review 3 R03, the approved
+ * simplification): the member's record in four sections, Profile, Employment & Workload, Access &
+ * Security and Documents, under a plain header. Everyday edits are filled from the member
+ * (`api.staff.get`) and saved together by Save Changes with the record's `version` (409
+ * SAVE_CONFLICT when someone saved first). Pay, the security actions and the documents are set
+ * apart inside their sections: each acts on its own and Save Changes never touches them. Save
+ * Changes and Cancel stay at the bottom of the window at every width. Every card keeps its frame
+ * when the member or a call is missing (docs/design-match.md rule 2).
  */
 export function EditStaffScreen({ id }: { id: string }) {
   const { role } = useFirm();
@@ -258,7 +308,9 @@ export function EditStaffScreen({ id }: { id: string }) {
   const [result, setResult] = useState<{ text: string; error?: boolean } | null>(null);
   // Kept here: a save refetches the member, and its new version refills the form below.
   const [saved, setSaved] = useState('');
-  // Deactivate Account, Cancel and Save Changes run along the bottom of both columns, as drawn.
+  // Pay is edited apart: its open edit outlives the everyday form's refill after Save Changes.
+  const [payDraft, setPayDraft] = useState<PayDraft>(NO_PAY_DRAFT);
+  // Cancel and Save Changes run along the bottom of both columns and stay in view.
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   const m = member.data;
   const failed = member.isError ? errorMessage(member.error, MEMBER_ERRORS) : undefined;
@@ -269,7 +321,18 @@ export function EditStaffScreen({ id }: { id: string }) {
   return (
     <div className="grid grid-cols-1 items-start gap-4 min-[1440px]:grid-cols-3">
       <div className="flex min-w-0 flex-col gap-4 min-[1440px]:col-span-2">
-        <WizardHeader step="account" mode="edit" />
+        <ProfileHeader
+          icon={UserGear}
+          title="Edit Staff Account"
+          subtitle="Update this staff member’s profile, employment, access and documents."
+          back={
+            <BackToStaff className="inline-flex min-h-9 w-fit items-center gap-2 text-sm font-semibold text-link hover:underline">
+              <ArrowLeft aria-hidden weight="bold" className="size-4" />
+              Back to Staff Management
+            </BackToStaff>
+          }
+        />
+        <ProfileSectionNav />
         {failed ? (
           <Callout icon={Info} tone="navy" surface="plain" size="compact">
             {errorCode(member.error) === 'NOT_FOUND' ? failed : NOT_LOADED}
@@ -301,27 +364,38 @@ export function EditStaffScreen({ id }: { id: string }) {
           manages={manages}
           saved={saved}
           onSaved={setSaved}
-          onAction={setAction}
           onReload={() => void member.refetch()}
           footer={footer}
+          pay={
+            <StaffPay
+              id={id}
+              mayRead={canManage(role)}
+              mayEdit={manages}
+              draft={payDraft}
+              onDraft={setPayDraft}
+            />
+          }
+          securityActions={
+            <SecurityActions
+              member={m}
+              enabled={manages}
+              message={result}
+              onAction={(a) => {
+                setResult(null);
+                setAction(a);
+              }}
+            />
+          }
         />
       </div>
       <aside className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-2 min-[1440px]:grid-cols-1">
         <ProfileCard member={m} loading={member.isPending} failed={failed} />
-        <QuickActions
-          member={m}
-          enabled={manages}
-          message={result}
-          onAction={(a) => {
-            setResult(null);
-            setAction(a);
-          }}
-        />
         <AccessSummary id={id} />
         <RecentActivity id={id} />
         {canManage(role) ? <NotesCard id={id} enabled={manages} /> : null}
       </aside>
-      <div ref={setFooter} className="min-[1440px]:col-span-3" />
+      {/* R03: Save Changes and Cancel stay reachable, at 390 px too. */}
+      <div ref={setFooter} className="sticky bottom-0 z-10 min-w-0 min-[1440px]:col-span-3" />
       {action && m ? (
         <ActionModal
           action={action}
@@ -338,25 +412,39 @@ export function EditStaffScreen({ id }: { id: string }) {
   );
 }
 
+/** A group of fields inside a section, under its own small title. */
+function FieldGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-3">
+      <legend className="mb-3 text-sm font-bold text-heading">{title}</legend>
+      {children}
+    </fieldset>
+  );
+}
+
 function EditForm({
   id,
   member: m,
   manages,
   saved,
   onSaved: setSaved,
-  onAction,
   onReload,
   footer,
+  pay,
+  securityActions,
 }: {
   id: string;
   member: StaffDetail | undefined;
   manages: boolean;
   saved: string;
   onSaved: (text: string) => void;
-  onAction: (action: StaffAction) => void;
   onReload: () => void;
-  /** Where the buttons go: under both columns (they submit this form by its id). */
+  /** Where Cancel and Save Changes go: under both columns, kept in view. */
   footer: HTMLDivElement | null;
+  /** Pay, set apart in Employment & Workload with its own Save Pay. */
+  pay: ReactNode;
+  /** Reset Password, Deactivate and the rest: set apart in Access & Security. */
+  securityActions: ReactNode;
 }) {
   const options = useApiQuery(['staff', 'options'], () => api.staff.options());
   const security = useApiQuery(['staff', 'security', id], () => api.staff.security(id));
@@ -411,7 +499,7 @@ function EditForm({
     // R08: a half-typed date reads as empty to the browser; saving it would remove the date
     // without anyone asking. The field says so; nothing is sent until it is finished or cleared.
     const half = [
-      ...document.querySelectorAll<HTMLInputElement>('#edit-staff-form input[type="date"]'),
+      ...document.querySelectorAll<HTMLInputElement>('[data-edit-staff] input[type="date"]'),
     ].find((input) => input.validity.badInput);
     if (half) {
       half.focus();
@@ -471,30 +559,53 @@ function EditForm({
   const hint = 'text-xs text-muted';
   const status = m ? invitationLabel(m, STATUS_LOOKS[m.status].label) : 'Not loaded';
 
+  // Enter in a field saves, as Save Changes does. Pay and the documents have their own forms.
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    onSave();
+  };
+  // The visible Save Changes sits in the bar below; each form keeps a default button for Enter.
+  const enterSaves = (
+    <button type="submit" hidden disabled={locked} tabIndex={-1} aria-hidden="true" />
+  );
+
   return (
-    <form
-      id="edit-staff-form"
-      noValidate
-      aria-label="Edit staff account"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSave();
-      }}
-      className="flex min-w-0 flex-col gap-4"
-    >
+    <div data-edit-staff className="flex min-w-0 flex-col gap-4">
       {options.isError ? (
         <Callout icon={Info} tone="navy" surface="plain" size="compact">
           The choices could not be loaded right now. They fill in once the data is available.
         </Callout>
       ) : null}
       <SectionCard
-        id="account-information"
+        id="profile"
         number={1}
-        title="Account Information"
-        subtitle="Update the staff member’s personal and contact information."
+        title="Profile"
+        subtitle="Name, contact details, job title and department."
         icon={User}
       >
-        <div className={fieldGrid}>
+        {/* R05: their own photo on their own record; someone else's with the right to edit them. */}
+        {m ? (
+          <StaffPhotoControl
+            name={m.name}
+            avatarUrl={m.avatarUrl ?? null}
+            mayChange={m.isYou || manages}
+            calls={
+              m.isYou
+                ? {
+                    start: (facts) => api.staffProfile.createPhotoUpload(facts as never),
+                    finish: (uploadToken) => api.staffProfile.confirmPhotoUpload({ uploadToken }),
+                    remove: () => api.staffProfile.removePhoto(),
+                  }
+                : {
+                    start: (facts) => api.staff.createPhotoUpload(m.id, facts as never),
+                    finish: (uploadToken) => api.staff.confirmPhotoUpload(m.id, { uploadToken }),
+                    remove: () => api.staff.removePhoto(m.id),
+                  }
+            }
+            invalidate={['staff']}
+          />
+        ) : null}
+        <form noValidate aria-label="Profile" onSubmit={submit} className={fieldGrid}>
           <Input
             label="First Name *"
             autoComplete="off"
@@ -533,17 +644,22 @@ function EditForm({
             error={errors.phone}
             onChange={(e) => set('phone', e.target.value)}
           />
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        id="role-permissions"
-        number={2}
-        title="Role & Permissions"
-        subtitle="Assign or update their role, department, and service areas."
-        icon={ShieldCheck}
-      >
-        <div className={fieldGrid}>
+          <div className="flex min-w-0 flex-col gap-1">
+            <Input
+              label="Job Title *"
+              list="edit-job-titles"
+              maxLength={100}
+              disabled={locked}
+              value={form.jobTitle}
+              error={errors.jobTitle}
+              onChange={(e) => set('jobTitle', e.target.value)}
+            />
+            <datalist id="edit-job-titles">
+              {(o?.jobTitles ?? []).map((t) => (
+                <option key={t} value={t} />
+              ))}
+            </datalist>
+          </div>
           {locked ? (
             <Input
               label="Department(s) *"
@@ -564,22 +680,220 @@ function EditForm({
               onChange={(v) => set('departmentIds', v)}
             />
           )}
-          <div className="flex min-w-0 flex-col gap-1">
-            <Input
-              label="Job Title *"
-              list="edit-job-titles"
-              maxLength={100}
+          {enterSaves}
+        </form>
+      </SectionCard>
+
+      <SectionCard
+        id="employment-workload"
+        number={2}
+        title="Employment & Workload"
+        subtitle="Employment details, schedule, teams and how many clients they carry."
+        icon={Briefcase}
+      >
+        <form
+          noValidate
+          aria-label="Employment and workload"
+          onSubmit={submit}
+          className="flex min-w-0 flex-col gap-6"
+        >
+          <FieldGroup title="Employment">
+            <div className={fieldGrid}>
+              <Select
+                label="Employment Type"
+                disabled={locked}
+                options={[
+                  { value: '', label: 'Select employment type' },
+                  ...Object.entries(EMPLOYMENT_TYPES).map(([value, label]) => ({ value, label })),
+                ]}
+                value={form.employmentType}
+                onChange={(e) => set('employmentType', e.target.value as StaffEmploymentType | '')}
+              />
+              <OptionalDate
+                label="Start Date"
+                name="Start"
+                disabled={locked}
+                value={form.workStartDate}
+                onChange={(value) => set('workStartDate', value)}
+              />
+              <Select
+                label="Work Location"
+                disabled={locked}
+                options={[
+                  { value: '', label: 'Select location' },
+                  ...offices.map((x) => ({ value: x, label: x })),
+                ]}
+                value={form.office}
+                onChange={(e) => set('office', e.target.value)}
+              />
+              <OptionalDate
+                label="End Date (if applicable)"
+                name="End"
+                disabled={locked}
+                value={form.endDate}
+                onChange={(value) => set('endDate', value)}
+              />
+              <Select
+                label="Supervisor / Manager"
+                disabled={locked}
+                options={supervisorOptions}
+                value={form.supervisorId}
+                onChange={(e) => set('supervisorId', e.target.value)}
+              />
+              <Select
+                label="Time Zone"
+                disabled={locked || zoneLock.zone !== null}
+                hint={zoneLock.zone ? STAFF_ZONE_LOCKED_HINT : undefined}
+                options={[
+                  { value: '', label: 'Select time zone' },
+                  ...(zoneLock.zone && !TIME_ZONES.some(([z]) => z === zoneLock.zone)
+                    ? [{ value: zoneLock.zone, label: zoneLock.zone }]
+                    : []),
+                  ...TIME_ZONES.map(([value, label]) => ({ value, label })),
+                ]}
+                value={zoneLock.zone ?? form.timeZone}
+                onChange={(e) => set('timeZone', e.target.value)}
+              />
+              {/* SM06: the company's schedules (Staff Settings), or a custom one for this member. */}
+              <Select
+                label="Work Schedule"
+                disabled={locked}
+                options={[
+                  { value: '', label: 'No schedule' },
+                  ...schedules.map((name) => ({ value: name, label: name })),
+                  { value: CUSTOM, label: 'Custom…' },
+                ]}
+                value={customSchedule ? CUSTOM : form.workSchedule}
+                onChange={(e) => {
+                  setCustomSchedule(e.target.value === CUSTOM);
+                  set('workSchedule', e.target.value === CUSTOM ? '' : e.target.value);
+                }}
+              />
+              {customSchedule ? (
+                <Input
+                  label="Custom work schedule"
+                  disabled={locked}
+                  maxLength={80}
+                  value={form.workSchedule}
+                  onChange={(e) => set('workSchedule', e.target.value)}
+                />
+              ) : null}
+              {/* Create Staff step 4's Hire Date, kept apart from the Start Date above (SM11). */}
+              <OptionalDate
+                label="Hire Date"
+                name="Hire"
+                disabled={locked}
+                value={form.hireDate}
+                onChange={(value) => set('hireDate', value)}
+              />
+              <Input
+                label="Employee ID"
+                maxLength={40}
+                disabled={locked}
+                value={form.employeeId}
+                error={errors.employeeId}
+                onChange={(e) => set('employeeId', e.target.value)}
+              />
+            </div>
+          </FieldGroup>
+          <FieldGroup title="Teams & Workload">
+            <div className={fieldGrid}>
+              {/* SM25: the member's primary and backup team, kept on the record. */}
+              <Select
+                label="Primary Team"
+                disabled={locked}
+                options={[{ value: '', label: 'No team' }, ...teamOptions]}
+                value={form.primaryTeamId}
+                onChange={(e) => set('primaryTeamId', e.target.value)}
+              />
+              <Select
+                label="Backup Team"
+                disabled={locked}
+                options={[
+                  { value: '', label: 'No team' },
+                  ...teamOptions.filter((t) => t.value !== form.primaryTeamId),
+                ]}
+                value={form.backupTeamId}
+                onChange={(e) => set('backupTeamId', e.target.value)}
+              />
+              {locked ? (
+                <Input
+                  label="Service Area(s)"
+                  disabled
+                  readOnly
+                  value={
+                    m?.serviceAreas
+                      .map((c) => o?.serviceAreas.find((s) => s.code === c)?.label ?? c)
+                      .join(', ') || '—'
+                  }
+                />
+              ) : (
+                <MultiPick
+                  chips="tags"
+                  label="Service Area(s)"
+                  placeholder="Select service areas"
+                  options={(o?.serviceAreas ?? []).map((s) => ({ value: s.code, label: s.label }))}
+                  value={form.serviceAreas}
+                  onChange={(v) => set('serviceAreas', v)}
+                />
+              )}
+              <Select
+                label="Primary Service Specialty"
+                disabled={locked}
+                options={[
+                  { value: '', label: 'Select specialty' },
+                  ...(o?.serviceAreas ?? []).map((x) => ({ value: x.code, label: x.label })),
+                  ...(form.primarySpecialty &&
+                  !(o?.serviceAreas ?? []).some((x) => x.code === form.primarySpecialty)
+                    ? [{ value: form.primarySpecialty, label: form.primarySpecialty }]
+                    : []),
+                ]}
+                value={form.primarySpecialty}
+                onChange={(e) => set('primarySpecialty', e.target.value)}
+              />
+              <div className="flex min-w-0 flex-col gap-1">
+                <Input
+                  label="Maximum Active Clients (Optional)"
+                  inputMode="numeric"
+                  placeholder="e.g., 50"
+                  disabled={locked}
+                  value={form.maxWorkload}
+                  error={errors.maxWorkload}
+                  onChange={(e) => set('maxWorkload', e.target.value)}
+                />
+                <p className={hint}>
+                  The most active clients this person should carry. Assigning a client past it, or
+                  while they are not receiving new clients, shows a warning and still assigns.
+                </p>
+              </div>
+              <WorkloadLimitSwitch
+                checked={form.workloadLimitEnabled}
+                disabled={locked}
+                error={errors.workloadLimitEnabled}
+                onChange={(on) => set('workloadLimitEnabled', on)}
+              />
+            </div>
+            <Checkbox
+              label="Can receive new client assignments"
               disabled={locked}
-              value={form.jobTitle}
-              error={errors.jobTitle}
-              onChange={(e) => set('jobTitle', e.target.value)}
+              checked={form.acceptsNewClients}
+              onChange={(e) => set('acceptsNewClients', e.target.checked)}
+              className="text-sm"
             />
-            <datalist id="edit-job-titles">
-              {(o?.jobTitles ?? []).map((t) => (
-                <option key={t} value={t} />
-              ))}
-            </datalist>
-          </div>
+          </FieldGroup>
+          {enterSaves}
+        </form>
+        {pay}
+      </SectionCard>
+
+      <SectionCard
+        id="access-security"
+        number={3}
+        title="Access & Security"
+        subtitle="Role, access level and sign-in settings. Security actions are set apart below."
+        icon={LockSimple}
+      >
+        <form noValidate aria-label="Access and security" onSubmit={submit} className={fieldGrid}>
           <div className="flex min-w-0 flex-col gap-1">
             <Select
               label="Role *"
@@ -609,38 +923,6 @@ function EditForm({
               Manage Roles &amp; Permissions
             </Link>
           </div>
-          {locked ? (
-            <Input
-              label="Service Area(s)"
-              disabled
-              readOnly
-              value={
-                m?.serviceAreas
-                  .map((c) => o?.serviceAreas.find((s) => s.code === c)?.label ?? c)
-                  .join(', ') || '—'
-              }
-            />
-          ) : (
-            <MultiPick
-              chips="tags"
-              label="Service Area(s)"
-              placeholder="Select service areas"
-              options={(o?.serviceAreas ?? []).map((s) => ({ value: s.code, label: s.label }))}
-              value={form.serviceAreas}
-              onChange={(v) => set('serviceAreas', v)}
-            />
-          )}
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        id="access-security"
-        number={3}
-        title="Access & Security"
-        subtitle="Manage login access, authentication, and security settings."
-        icon={LockSimple}
-      >
-        <div className={fieldGrid}>
           <div className="flex min-w-0 flex-col gap-1">
             <Select
               label="User Access Level"
@@ -698,169 +980,59 @@ function EditForm({
                 m?.lastLogin ? dateTime(m.lastLogin.at, timeZone) : m ? 'Not signed in yet' : '—'
               }
             />
-            <Button
-              disabled={locked || !m || (m.status !== 'ACTIVE' && m.status !== 'LOCKED')}
-              onClick={() => onAction('resetPassword')}
-            >
-              <Key aria-hidden weight="fill" className="size-4" />
-              Reset Password
-            </Button>
           </div>
-        </div>
+          {enterSaves}
+        </form>
+        {securityActions}
       </SectionCard>
 
       <SectionCard
-        id="additional-details"
+        id="documents"
         number={4}
-        title="Additional Details"
-        subtitle="Update employment, team, and internal information."
+        title="Documents"
+        subtitle="Staff documents for this person. Each file is added and archived on its own."
         icon={FileText}
       >
-        <div className={fieldGrid}>
-          <Select
-            label="Employment Type"
-            disabled={locked}
-            options={[
-              { value: '', label: 'Select employment type' },
-              ...Object.entries(EMPLOYMENT_TYPES).map(([value, label]) => ({ value, label })),
-            ]}
-            value={form.employmentType}
-            onChange={(e) => set('employmentType', e.target.value as StaffEmploymentType | '')}
-          />
-          <OptionalDate
-            label="Start Date"
-            name="Start"
-            disabled={locked}
-            value={form.workStartDate}
-            onChange={(value) => set('workStartDate', value)}
-          />
-          <Select
-            label="Work Location"
-            disabled={locked}
-            options={[
-              { value: '', label: 'Select location' },
-              ...offices.map((x) => ({ value: x, label: x })),
-            ]}
-            value={form.office}
-            onChange={(e) => set('office', e.target.value)}
-          />
-          <OptionalDate
-            label="End Date (if applicable)"
-            name="End"
-            disabled={locked}
-            value={form.endDate}
-            onChange={(value) => set('endDate', value)}
-          />
-          <Select
-            label="Supervisor / Manager"
-            disabled={locked}
-            options={supervisorOptions}
-            value={form.supervisorId}
-            onChange={(e) => set('supervisorId', e.target.value)}
-          />
-          <Select
-            label="Time Zone"
-            disabled={locked || zoneLock.zone !== null}
-            hint={zoneLock.zone ? STAFF_ZONE_LOCKED_HINT : undefined}
-            options={[
-              { value: '', label: 'Select time zone' },
-              ...(zoneLock.zone && !TIME_ZONES.some(([z]) => z === zoneLock.zone)
-                ? [{ value: zoneLock.zone, label: zoneLock.zone }]
-                : []),
-              ...TIME_ZONES.map(([value, label]) => ({ value, label })),
-            ]}
-            value={zoneLock.zone ?? form.timeZone}
-            onChange={(e) => set('timeZone', e.target.value)}
-          />
-          {/* SM06: the company's schedules (Staff Settings), or a custom one for this member. */}
-          <Select
-            label="Work Schedule"
-            disabled={locked}
-            options={[
-              { value: '', label: 'No schedule' },
-              ...schedules.map((name) => ({ value: name, label: name })),
-              { value: CUSTOM, label: 'Custom…' },
-            ]}
-            value={customSchedule ? CUSTOM : form.workSchedule}
-            onChange={(e) => {
-              setCustomSchedule(e.target.value === CUSTOM);
-              set('workSchedule', e.target.value === CUSTOM ? '' : e.target.value);
-            }}
-          />
-          {customSchedule ? (
-            <Input
-              label="Custom work schedule"
-              disabled={locked}
-              maxLength={80}
-              value={form.workSchedule}
-              onChange={(e) => set('workSchedule', e.target.value)}
-            />
-          ) : null}
-          {/* SM25: the member's primary and backup team, kept on the record. */}
-          <Select
-            label="Primary Team"
-            disabled={locked}
-            options={[{ value: '', label: 'No team' }, ...teamOptions]}
-            value={form.primaryTeamId}
-            onChange={(e) => set('primaryTeamId', e.target.value)}
-          />
-          <Select
-            label="Backup Team"
-            disabled={locked}
-            options={[
-              { value: '', label: 'No team' },
-              ...teamOptions.filter((t) => t.value !== form.primaryTeamId),
-            ]}
-            value={form.backupTeamId}
-            onChange={(e) => set('backupTeamId', e.target.value)}
-          />
-          {/* Create Staff step 4's Hire Date, kept apart from the Start Date above (SM11). */}
-          <OptionalDate
-            label="Hire Date"
-            name="Hire"
-            disabled={locked}
-            value={form.hireDate}
-            onChange={(value) => set('hireDate', value)}
-          />
-        </div>
+        {canManage(role) ? (
+          <StaffDocuments id={id} mayChange={manages} />
+        ) : (
+          <p
+            className="rounded-lg bg-subtle p-4 text-sm text-muted"
+            data-testid="documents-restricted"
+          >
+            Staff documents are kept by the firm’s Owner and Admins.
+          </p>
+        )}
       </SectionCard>
 
-      {save.error ? (
-        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-danger">
-          {errorMessage(save.error, MEMBER_ERRORS)}
-          {errorCode(save.error) === 'SAVE_CONFLICT' ? (
-            <Button variant="secondary" onClick={onReload}>
-              Reload
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
       {footer
         ? createPortal(
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                disabled={locked || m?.status === 'DEACTIVATED'}
-                onClick={() => onAction('deactivate')}
-                className="inline-flex min-h-11 items-center gap-2 rounded-control border border-danger bg-surface px-6 text-sm font-semibold text-danger hover:bg-danger-soft disabled:cursor-not-allowed disabled:border-border disabled:text-muted disabled:hover:bg-surface"
-              >
-                <Trash aria-hidden weight="fill" className="size-4" />
-                Deactivate Account
-              </button>
-              {saved ? (
+            <div
+              data-testid="edit-save-bar"
+              className="flex flex-wrap items-center gap-3 rounded-xl border border-divider bg-surface p-3 shadow-md"
+            >
+              {save.error ? (
+                <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-danger">
+                  {errorMessage(save.error, MEMBER_ERRORS)}
+                  {errorCode(save.error) === 'SAVE_CONFLICT' ? (
+                    <Button variant="secondary" onClick={onReload}>
+                      Reload
+                    </Button>
+                  ) : null}
+                </div>
+              ) : saved ? (
                 <span role="status" data-testid="edit-saved" className="text-sm text-success">
                   {saved}
                 </span>
               ) : null}
-              <div className="ml-auto flex flex-wrap gap-3">
-                <BackToStaff className="inline-flex min-h-11 items-center rounded-control border border-action px-12 text-sm font-semibold text-action hover:bg-folder-surface">
+              <div className="ml-auto flex w-full gap-3 sm:w-auto">
+                <BackToStaff className="inline-flex min-h-11 min-w-0 flex-1 items-center justify-center rounded-control border border-action px-4 text-sm font-semibold text-action hover:bg-folder-surface sm:flex-none sm:px-12">
                   Cancel
                 </BackToStaff>
                 <Button
-                  type="submit"
-                  form="edit-staff-form"
                   disabled={locked}
-                  className="min-w-60 px-8"
+                  onClick={onSave}
+                  className="min-w-0 flex-1 px-4 whitespace-nowrap sm:min-w-60 sm:flex-none sm:px-8"
                 >
                   <LockSimple aria-hidden weight="fill" className="size-4" />
                   Save Changes
@@ -871,6 +1043,6 @@ function EditForm({
           )
         : null}
       <UnsavedDialog guard={guard} onSave={onSave} saving={save.isPending} />
-    </form>
+    </div>
   );
 }

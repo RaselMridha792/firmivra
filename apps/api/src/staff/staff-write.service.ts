@@ -101,11 +101,28 @@ function profileData(
     (data as Record<string, unknown>)[key] =
       DATE_KEYS.has(key) && typeof value === 'string' ? toDay(value) : value;
   }
-  // Staff Review 3 R06: until the screens send the switch itself, it follows the saved maximum, as
-  // the warning always has: a number turns it on, clearing the number turns it off (the database
-  // refuses a switch that is on without a maximum).
-  if (details?.maxWorkload !== undefined) data.workloadLimitEnabled = details.maxWorkload !== null;
   return data;
+}
+
+/**
+ * Staff Review 3 R06: the Workload Limit switch as the screen sent it. On needs a maximum (sent
+ * now, or the saved one), which is the database's rule too; left out, the switch stays as it is,
+ * except that removing the maximum turns it off. Undefined: nothing to change.
+ */
+export function workloadSwitch(
+  details: { maxWorkload?: number | null; workloadLimitEnabled?: boolean } | undefined,
+  saved: { maxWorkload: number | null; workloadLimitEnabled: boolean } | null,
+): boolean | undefined {
+  const max =
+    details?.maxWorkload !== undefined ? details.maxWorkload : (saved?.maxWorkload ?? null);
+  const asked = details?.workloadLimitEnabled;
+  if (asked === true && max === null)
+    throw invalid(
+      'details.workloadLimitEnabled',
+      'Enter the maximum active clients before turning the workload limit on',
+    );
+  if (asked !== undefined) return asked;
+  return max === null && saved?.workloadLimitEnabled ? false : undefined;
 }
 
 /** R2 NEW2 (Dashboard Review 2): only the firm's Owner sets or changes a member's phone. */
@@ -238,6 +255,8 @@ export class StaffWriteService {
             skipDuplicates: true,
           });
           const profile = profileData(a, body.details);
+          const limitOn = workloadSwitch(body.details, null);
+          if (limitOn !== undefined) profile.workloadLimitEnabled = limitOn;
           await tx.staffProfile.upsert({
             where: { businessId_membershipId: { businessId, membershipId: id } },
             create: {
@@ -618,10 +637,21 @@ export class StaffWriteService {
         }
         await assertTimeZoneOpen(tx, businessId, body.details);
         const data = profileData(a, body.details);
+        const savedLimit = await tx.staffProfile.findUnique({
+          where: { businessId_membershipId: { businessId, membershipId: id } },
+          select: { maxWorkload: true, workloadLimitEnabled: true },
+        });
+        const limitOn = workloadSwitch(body.details, savedLimit);
+        if (limitOn !== undefined) data.workloadLimitEnabled = limitOn;
         await tx.staffProfile.upsert({
           where: { businessId_membershipId: { businessId, membershipId: id } },
           create: {
             ...(data as Prisma.StaffProfileUncheckedCreateInput),
+            // The database checks the row an upsert offers even when the saved one is updated:
+            // a switch turned on carries the saved maximum with it.
+            ...(limitOn && data.maxWorkload === undefined
+              ? { maxWorkload: savedLimit?.maxWorkload }
+              : {}),
             businessId,
             membershipId: id,
           },

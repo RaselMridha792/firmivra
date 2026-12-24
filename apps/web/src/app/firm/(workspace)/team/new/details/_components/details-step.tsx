@@ -37,12 +37,17 @@ import { RecipientCheck } from '../../../_components/send-invitation';
 import { WithDraft, savedSummary, useDraftSaver } from '../../_components/with-draft';
 import { UnsavedDialog, useUnsavedGuard } from '../../../../tasks/_components/unsaved-guard';
 import { WizardHeader } from '../../_components/wizard-header';
+import { WorkloadLimitSwitch } from '../../../_components/workload-limit';
+import { limitProblem } from '../../../_components/workload-limit-parts';
 import {
   STAFF_ZONE_LOCKED_HINT,
   useStaffZoneLock,
 } from '../../../../settings/preferences/_components/staff-zone-policy';
 import {
+  DOCUMENT_TYPES,
   EMPLOYMENT_TYPES,
+  PAY_FREQUENCIES,
+  PAY_TYPES,
   STAFF_ERRORS,
   TIME_ZONES,
   stepHref,
@@ -51,33 +56,6 @@ import { AccountPreview, WizardNotes, previewFromDraft } from '../../_components
 
 /** The Work Schedule choice that opens a typed one (Octavia's SM8). */
 const CUSTOM_SCHEDULE = '__custom__';
-
-const PAY_TYPES: Record<StaffPayType, string> = {
-  SALARY: 'Salary',
-  HOURLY: 'Hourly',
-  COMMISSION: 'Commission',
-  PER_PROJECT: 'Per Project',
-  OTHER: 'Other',
-};
-
-const PAY_FREQUENCIES: Record<StaffPayFrequency, string> = {
-  WEEKLY: 'Weekly',
-  BIWEEKLY: 'Every two weeks',
-  SEMIMONTHLY: 'Twice a month',
-  MONTHLY: 'Monthly',
-  ANNUALLY: 'Annually',
-};
-
-const DOCUMENT_TYPES: Record<StaffDocumentType, string> = {
-  EMPLOYMENT_AGREEMENT: 'Employment Agreement',
-  CONTRACTOR_AGREEMENT: 'Contractor Agreement',
-  W4: 'W-4 Form',
-  DIRECT_DEPOSIT: 'Direct Deposit Form',
-  NDA: 'NDA',
-  CREDENTIAL_LICENSE: 'Credential / License',
-  TRAINING_ACKNOWLEDGMENT: 'Training Acknowledgment',
-  OTHER: 'Other',
-};
 
 /** A file chosen here; it uploads once the account exists (documents belong to a member). */
 interface QueuedFile {
@@ -115,6 +93,7 @@ interface Form {
   primarySpecialty: string;
   backupTeamId: string;
   maxWorkload: string;
+  workloadLimitEnabled: boolean;
   acceptsNewClients: boolean;
   payType: StaffPayType | '';
   commission: string;
@@ -139,6 +118,7 @@ function fromDraft(d: StaffDraftData, pay?: StaffCompensationInput | null): Form
     primarySpecialty: x.primarySpecialty ?? '',
     backupTeamId: x.backupTeamId ?? '',
     maxWorkload: x.maxWorkload != null ? String(x.maxWorkload) : '',
+    workloadLimitEnabled: x.workloadLimitEnabled ?? false,
     acceptsNewClients: x.acceptsNewClients ?? true,
     // R07: the pay kept with the draft comes back for its creator.
     payType: pay?.payType ?? '',
@@ -169,6 +149,7 @@ function toDetails(f: Form): DetailsInput {
     backupTeamId: f.backupTeamId || null,
     primarySpecialty: f.primarySpecialty || null,
     maxWorkload: f.maxWorkload.trim() ? Number(f.maxWorkload) : null,
+    workloadLimitEnabled: f.workloadLimitEnabled,
     acceptsNewClients: f.acceptsNewClients,
   };
 }
@@ -203,6 +184,9 @@ function check(f: Form): Record<string, string> {
       if (field && !errors[field]) errors[field] = MESSAGES[field] ?? issue.message;
     }
   }
+  // Staff Review 3 R06: on needs a maximum to compare with.
+  const limit = limitProblem(f.workloadLimitEnabled, f.maxWorkload);
+  if (limit) errors.workloadLimitEnabled = limit;
   if (f.rate.trim() && !Number.isFinite(Number(f.rate)))
     errors.rateCents = MESSAGES.rateCents ?? '';
   const pay = toCompensation(f);
@@ -589,6 +573,11 @@ function DetailsForm({
                   while they are not receiving new clients, shows a warning and still assigns.
                 </p>
               </div>
+              <WorkloadLimitSwitch
+                checked={form.workloadLimitEnabled}
+                error={errors.workloadLimitEnabled}
+                onChange={(on) => set('workloadLimitEnabled', on)}
+              />
             </div>
             <Checkbox
               label="Can receive new client assignments"

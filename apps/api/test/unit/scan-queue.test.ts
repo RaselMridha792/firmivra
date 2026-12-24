@@ -260,6 +260,7 @@ const NOT_ROUTED: Record<string, string> = {
   entity:
     'entity logos: image type, size and digest checked on confirm, shown only as images; no scan record',
   offices: 'location photos: as branding',
+  'staff-photos': 'staff profile photos: as location photos',
   'email-images': 'images placed in lead emails: as branding',
   integrations: 'not an S3 key: a Secrets Manager name (firmivra/tenant/…)',
   templates: 'template attachments: downloads wait for the scan column (db PR); none until then',

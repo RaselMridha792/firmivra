@@ -237,6 +237,8 @@ describe('GET /business/team', () => {
           businessId,
           membershipId: ids[people.staffA.id] as string,
           maxWorkload: 2,
+          // Staff Review 3 R06: the maximum counts while the Workload Limit switch is on.
+          workloadLimitEnabled: true,
           acceptsNewClients: false,
         },
       });
