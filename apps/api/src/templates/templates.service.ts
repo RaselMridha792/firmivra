@@ -14,6 +14,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation, notFound } from '../workspaces/common.js';
+import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
 import { escapeHtml } from './merge-fields.js';
 import { sanitize, stripTags, toPlainText } from './html.js';
 import type {
@@ -97,6 +98,7 @@ export class TemplatesService {
     private readonly reader: TemplateReadService,
     private readonly renderer: TemplateRenderService,
     private readonly importFiles: TemplateImportFilesService,
+    @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -723,31 +725,69 @@ export class TemplatesService {
   }
 
   /**
-   * To the caller's own address or number only. The destination is checked (400
-   * TEST_SEND_REFUSED); the sending itself needs a Templates message in the notify service, which
-   * is not there yet, so a valid request answers 503 TEST_SEND_UNAVAILABLE and nothing is sent.
+   * R3-R03: to the caller's own address or number only. The destination is checked (400
+   * TEST_SEND_REFUSED); the rendered sample is then sent as a marked test through the same
+   * outbound path as a real message, with no client activity and no template-use record.
    */
   async testSend(
     businessId: string,
     actor: ClientsActor,
     id: string,
     body: { channel: 'EMAIL' | 'SMS'; toEmail?: string | undefined; toPhone?: string | undefined },
-  ): Promise<never> {
+  ): Promise<{ ok: true }> {
+    let to!: string;
+    let kind!: 'EMAIL' | 'SMS';
     await this.inFirm(businessId, async (tx) => {
       const t = await this.find(tx, businessId, actor, id);
       const me = await tx.user.findUnique({
         where: { id: actor.userId },
         select: { email: true, phone: true },
       });
-      const wrong =
-        (body.channel === 'SMS') !== (t.kind === 'SMS') ||
-        (body.channel === 'EMAIL' &&
-          body.toEmail !== undefined &&
-          body.toEmail.toLowerCase() !== me?.email.toLowerCase()) ||
-        (body.channel === 'SMS' && (!me?.phone || (body.toPhone ?? me.phone) !== me.phone));
-      if (wrong) throw templateErrors.testRefused();
+      kind = t.kind === 'SMS' ? 'SMS' : 'EMAIL';
+      if ((body.channel === 'SMS') !== (kind === 'SMS')) throw templateErrors.testRefused();
+      if (kind === 'EMAIL') {
+        const own = me?.email?.toLowerCase();
+        if (!own || (body.toEmail && body.toEmail.toLowerCase() !== own))
+          throw templateErrors.testRefused();
+        to = body.toEmail?.toLowerCase() ?? own;
+      } else {
+        if (!me?.phone || (body.toPhone && body.toPhone !== me.phone))
+          throw templateErrors.testRefused();
+        to = body.toPhone ?? me.phone;
+      }
     });
-    throw templateErrors.testUnavailable();
+    // A test uses sample data, never a client's record.
+    const rendered = await this.preview(businessId, actor, id, {});
+    if (kind === 'SMS' && this.notify.smsConfigured === false) {
+      await this.audit.log(
+        'message_template.test_send_failed',
+        { type: ENTITY, id },
+        { channel: kind },
+      );
+      throw templateErrors.smsNotSetUp();
+    }
+    try {
+      await this.notify.send(
+        kind === 'EMAIL'
+          ? {
+              template: 'template.test-email',
+              to,
+              businessId,
+              data: { subject: rendered.subject ?? 'Template test', body: rendered.body },
+            }
+          : { template: 'template.test-sms', to, businessId, data: { body: rendered.body } },
+      );
+    } catch {
+      // A failed action is never shown as a success: audit the failure and answer a plain error.
+      await this.audit.log(
+        'message_template.test_send_failed',
+        { type: ENTITY, id },
+        { channel: kind },
+      );
+      throw templateErrors.testFailed();
+    }
+    await this.audit.log('message_template.test_sent', { type: ENTITY, id }, { channel: kind });
+    return { ok: true };
   }
 
   /**

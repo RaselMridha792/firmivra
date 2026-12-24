@@ -204,6 +204,8 @@ export const TemplateUse = z.object({
   purpose: TemplateUsePurpose,
   usedBy: MemberRef.nullable(),
   usedAt: DateTime,
+  /** M01: the module and record the sent copy belongs to, when the caller recorded one. */
+  usedIn: z.object({ module: z.string(), id: z.string().nullable() }).nullable().optional(),
 });
 export type TemplateUse = z.infer<typeof TemplateUse>;
 
@@ -491,6 +493,8 @@ export const TEMPLATE_ATTACHMENT_TYPES = [
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 ] as const;
 export const TEMPLATE_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+/** R3-R11: Word import has its own limit, separate from an attachment's. */
+export const TEMPLATE_IMPORT_MAX_BYTES = 10 * 1024 * 1024;
 /**
  * TP-F06: what an attachment picker takes (its `accept`): each type, and each type's name endings
  * for a file the browser gives no type (some do, for a file dragged in or from a cloud folder).
@@ -604,7 +608,7 @@ export const TEMPLATE_DOCX_TYPE =
 export const StartTemplateImportRequest = z.strictObject({
   fileName: text(255),
   contentType: z.literal(TEMPLATE_DOCX_TYPE),
-  sizeBytes: z.number().int().min(1).max(TEMPLATE_ATTACHMENT_MAX_BYTES),
+  sizeBytes: z.number().int().min(1).max(TEMPLATE_IMPORT_MAX_BYTES),
   /** SHA-256 of the file, hex. */
   sha256: z.string().regex(/^[0-9a-f]{64}$/, 'Use the lower-case hex SHA-256'),
 });
@@ -717,5 +721,9 @@ export const TemplateErrorCode = z.enum([
   'FIELD_IN_USE',
   /** 400: the test destination is not allowed (use your own address or number). */
   'TEST_SEND_REFUSED',
+  /** 503: the test could not be delivered; retry later. */
+  'TEST_SEND_FAILED',
+  /** 503: no SMS provider is configured for the firm yet. */
+  'TEST_SEND_SMS_NOT_SET_UP',
 ]);
 export type TemplateErrorCode = z.infer<typeof TemplateErrorCode>;

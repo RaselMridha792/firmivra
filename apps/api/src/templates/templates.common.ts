@@ -74,6 +74,17 @@ export const templateErrors = {
       message: 'Test messages are not available yet',
       retryAfter: 60,
     }),
+  testFailed: () =>
+    new ServiceUnavailableException({
+      code: 'TEST_SEND_FAILED',
+      message: 'The test could not be sent. Try again later.',
+      retryAfter: 60,
+    }),
+  smsNotSetUp: () =>
+    new ServiceUnavailableException({
+      code: 'TEST_SEND_SMS_NOT_SET_UP',
+      message: 'Text messages are not set up for this firm yet.',
+    }),
   /** A request that passed the contract but names something that is not the firm's. */
   invalid: (path: string, message: string) =>
     new BadRequestException({

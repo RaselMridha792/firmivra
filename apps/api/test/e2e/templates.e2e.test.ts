@@ -10,10 +10,14 @@ import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { z } from 'zod';
+
+// Force log mode for test sends so they don't need real SES/SNS credentials (CI default is SES).
+process.env.EMAIL_MODE = 'log';
+process.env.SMS_MODE = 'log';
 import {
   BulkTemplatesResult,
   EmailImage,
@@ -38,6 +42,7 @@ import {
   UploadPutTicket,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
+import { NOTIFY_SERVICE, type NotifyService } from '../../src/notify/notify.types.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { DOCUMENTS_CONFIG, type DocumentsConfig } from '../../src/storage/config.js';
@@ -1062,7 +1067,7 @@ describe('preview and test send', () => {
     );
   });
 
-  it('a test goes only to the caller’s own address; the sending is not available yet', async () => {
+  it('a test goes only to the caller’s own address and now really sends', async () => {
     const t = await make();
     expectError(
       await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
@@ -1080,19 +1085,15 @@ describe('preview and test send', () => {
       400,
       'TEST_SEND_REFUSED',
     );
-    expectError(
-      await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
-        channel: 'EMAIL',
-        toEmail: people.ownerA.email,
-      }),
-      503,
-      'TEST_SEND_UNAVAILABLE',
-    );
-    expectError(
-      await call('post', `/templates/${t.id}/test-send`, people.ownerA, { channel: 'EMAIL' }),
-      503,
-      'TEST_SEND_UNAVAILABLE',
-    );
+    // R3-R03: a valid test send goes through the real outbound path, marked as a test.
+    for (const body of [
+      { channel: 'EMAIL' as const, toEmail: people.ownerA.email },
+      { channel: 'EMAIL' as const },
+    ]) {
+      const sent = await call('post', `/templates/${t.id}/test-send`, people.ownerA, body);
+      expect(sent.status).toBe(200);
+      expect(sent.body).toEqual({ ok: true });
+    }
     expectError(
       await call('post', `/templates/${randomUUID()}/test-send`, people.ownerA, {
         channel: 'EMAIL',
@@ -1100,6 +1101,34 @@ describe('preview and test send', () => {
       404,
       'NOT_FOUND',
     );
+  });
+
+  it('audits a test send by its real outcome and never reports a failed send as sent', async () => {
+    const t = await make();
+    const notify = app.get<NotifyService>(NOTIFY_SERVICE);
+    const success = await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
+      channel: 'EMAIL',
+      toEmail: people.ownerA.email,
+    });
+    expect(success.status).toBe(200);
+    expect((await auditActions(t.id)).map((a) => a.action)).toContain('message_template.test_sent');
+
+    const failed = vi.spyOn(notify, 'send').mockRejectedValueOnce(new Error('Fake provider down'));
+    try {
+      expectError(
+        await call('post', `/templates/${t.id}/test-send`, people.ownerA, {
+          channel: 'EMAIL',
+          toEmail: people.ownerA.email,
+        }),
+        503,
+        'TEST_SEND_FAILED',
+      );
+    } finally {
+      failed.mockRestore();
+    }
+    const actions = (await auditActions(t.id)).map((a) => a.action);
+    expect(actions).toContain('message_template.test_send_failed');
+    expect(actions.filter((a) => a === 'message_template.test_sent')).toHaveLength(1);
   });
 });
 

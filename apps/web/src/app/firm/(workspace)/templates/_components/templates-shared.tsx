@@ -254,6 +254,8 @@ export const TEMPLATE_ERRORS: Record<string, string> = {
   TEMPLATE_ARCHIVED: 'Restore the template before changing it.',
   FIELD_IN_USE: 'Templates still use this field.',
   TEST_SEND_REFUSED: 'The test could not be sent.',
+  TEST_SEND_FAILED: 'The test could not be sent. Try again later.',
+  TEST_SEND_SMS_NOT_SET_UP: 'Text messages are not set up for this firm yet.',
   FORBIDDEN: 'Your role cannot do this.',
   STRUCTURE_IN_USE: 'Another template already stands for that one. Choose another.',
 };

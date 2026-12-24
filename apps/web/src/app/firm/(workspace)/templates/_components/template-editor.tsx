@@ -149,6 +149,15 @@ const USE_PURPOSE = {
   AUTOMATION: 'Automation',
 } as const;
 
+/** Recent Uses: a readable module name, never a raw entity type or record id. */
+const USED_IN_MODULE: Record<string, string> = {
+  communication: 'Communications',
+  outbound_message: 'Messages',
+  message_thread: 'Messages',
+};
+const usedInName = (module: string) =>
+  USED_IN_MODULE[module] ?? module.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
 /** /templates/new and /templates/[id]/edit. */
 export function TemplateEditorScreen({ id, kindSlug }: { id?: string; kindSlug?: string }) {
   // A new template has nothing to load: null, since a query may not answer undefined (the
@@ -920,6 +929,7 @@ function Editor({
                   Version {u.version} · {USE_PURPOSE[u.purpose]}
                 </span>
                 <span className="text-xs text-muted">
+                  {u.usedIn ? `Used in ${usedInName(u.usedIn.module)} · ` : ''}
                   {dayText(u.usedAt)} · {u.usedBy?.name ?? 'Automation'}
                 </span>
               </li>

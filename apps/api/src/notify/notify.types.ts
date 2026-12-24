@@ -398,6 +398,9 @@ export interface NotifyTemplates {
     waitingOn?: string[] | null;
     link: string;
   };
+  /** R3-R03: a template test send, carrying the already rendered subject and body. */
+  'template.test-email': { subject: string; body: string };
+  'template.test-sms': { body: string };
 }
 
 /** The person the email is for (their name, or empty for "Hello,") and the request's title. */
@@ -462,6 +465,8 @@ export type NotifyChannel = 'email' | 'sms';
 
 /** The channel each template goes out on. */
 export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> = {
+  'template.test-email': 'email',
+  'template.test-sms': 'sms',
   'staff.invite': 'email',
   'staff.phone-code': 'sms',
   'staff.mfa-reset': 'email',
@@ -540,6 +545,8 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
 export type NotifySender = 'firm' | 'platform';
 
 export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
+  'template.test-email': 'firm',
+  'template.test-sms': 'firm',
   'staff.invite': 'firm',
   'staff.phone-code': 'firm',
   'staff.mfa-reset': 'firm',
@@ -615,6 +622,8 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
  * (they are part of signing in or of a decision about them).
  */
 export const ALWAYS_SENT: ReadonlySet<NotifyTemplate> = new Set<NotifyTemplate>([
+  'template.test-email',
+  'template.test-sms',
   'staff.invite',
   'staff.phone-code',
   'staff.mfa-reset',
@@ -661,6 +670,8 @@ export const ALWAYS_SENT: ReadonlySet<NotifyTemplate> = new Set<NotifyTemplate>(
  * ignore preferences, like ALWAYS_SENT: the database keeps no preference for them.
  */
 export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCategory>> = {
+  'template.test-email': 'ACCOUNT',
+  'template.test-sms': 'ACCOUNT',
   'staff.invite': 'ACCOUNT',
   'staff.phone-code': 'ACCOUNT',
   'staff.mfa-reset': 'ACCOUNT',
@@ -772,6 +783,8 @@ export interface SendResult {
 }
 
 export interface NotifyService {
+  /** False when the firm has no SMS provider (a log-only stand-in). */
+  readonly smsConfigured?: boolean;
   /**
    * Sends one message. Resolves once the provider (or, in a log mode, the API log) has it.
    * Rejects with NotifyDeliveryError when the provider refuses it or cannot be reached, and with

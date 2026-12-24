@@ -2,6 +2,7 @@
 
 import {
   TEMPLATE_ATTACHMENT_MAX_BYTES,
+  TEMPLATE_IMPORT_MAX_BYTES,
   TEMPLATE_DOCX_TYPE,
   type MergeField,
   type MessageTemplateKind,
@@ -50,9 +51,25 @@ export function PreviewDialog({
   draft?: { subject: string | null; body: string };
   onClose: () => void;
 }) {
+  // R3-R03: a selected client is a live preview; no client is sample data.
+  const [clientId, setClientId] = useState('');
+  const [clientSearch, setClientSearch] = useState('');
+  const clients = useApiQuery(['clients', 'list', 'template-preview', clientSearch.trim()], () =>
+    api.clients.list({ limit: 20, ...(clientSearch.trim() && { search: clientSearch.trim() }) }),
+  );
   const preview = useApiQuery(
-    [...TEMPLATES_KEY, 'preview', template.id, draft ? JSON.stringify(draft) : 'saved'],
-    () => api.templates.preview(template.id, draft ? { draft } : {}),
+    [
+      ...TEMPLATES_KEY,
+      'preview',
+      template.id,
+      clientId || 'sample',
+      draft ? JSON.stringify(draft) : 'saved',
+    ],
+    () =>
+      api.templates.preview(template.id, {
+        ...(clientId && { clientId }),
+        ...(draft && { draft }),
+      }),
   );
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -71,7 +88,7 @@ export function PreviewDialog({
     <Modal
       open
       title="Preview"
-      subtitle={`${template.name} · ${draft ? 'your unsaved changes, ' : ''}sample data`}
+      subtitle={`${template.name} · ${draft ? 'your unsaved changes, ' : ''}${clientId ? 'selected client' : 'sample data'}`}
       onClose={onClose}
       footer={
         <Button variant="secondary" onClick={onClose}>
@@ -79,8 +96,34 @@ export function PreviewDialog({
         </Button>
       }
     >
-      <DialogLead area="preview">Sample data only. Preview sends nothing.</DialogLead>
+      <DialogLead area="preview">
+        {clientId
+          ? 'Live values for the selected client. Preview sends nothing.'
+          : 'Sample data only. Preview sends nothing.'}
+      </DialogLead>
       <div className="flex flex-col gap-3" data-testid="preview-dialog">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <Input
+              label="Find a client"
+              type="search"
+              value={clientSearch}
+              onChange={(e) => setClientSearch(e.target.value)}
+              placeholder="Name, email or phone"
+            />
+          </div>
+          <div className="sm:w-64">
+            <Select
+              label="Preview data"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              options={[
+                { value: '', label: 'Sample data' },
+                ...(clients.data?.items ?? []).map((c) => ({ value: c.id, label: c.displayName })),
+              ]}
+            />
+          </div>
+        </div>
         {!p ? (
           <p className={quiet}>
             {preview.isError ? 'The preview is not available right now.' : 'Loading…'}
@@ -238,7 +281,7 @@ export function ImportDialog({
         });
       if (!file) throw new Error('Choose a Word document');
       return uploadFile(file, {
-        maxBytes: TEMPLATE_ATTACHMENT_MAX_BYTES,
+        maxBytes: TEMPLATE_IMPORT_MAX_BYTES,
         start: (facts) => api.templates.startImport({ ...facts, contentType: TEMPLATE_DOCX_TYPE }),
         finish: (uploadToken) =>
           api.templates.importTemplate({ kind, name: name.trim(), format: 'DOCX', uploadToken }),
