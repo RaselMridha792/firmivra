@@ -570,6 +570,18 @@ const mockDocPlace = (): string => {
   }
 };
 
+/** One-shot API failures for the task edit mock spec; production requests never read this key. */
+const takeMockTaskUpdateFailure = (): string => {
+  if (typeof window === 'undefined') return '';
+  try {
+    const failure = window.sessionStorage.getItem('fv-mock-task-update-failure') ?? '';
+    window.sessionStorage.removeItem('fv-mock-task-update-failure');
+    return failure;
+  } catch {
+    return '';
+  }
+};
+
 /** `api.taskWork` in mock mode. */
 export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
   const role = options.role ?? 'OWNER';
@@ -1270,6 +1282,9 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     create: async (body) => {
       await mockDelay();
       const b = parseInput(CreateTaskDetailRequest, body);
+      // C15 (Tax Planning Review 3 R08): as the API, only an active member may own a task.
+      if (b.assignedUserId && !members.some((m) => m.userId === b.assignedUserId))
+        throw fail(409, 'NOT_A_MEMBER', 'The assignee is not an active member of the firm');
       const first = keyed(b.idempotencyKey, 'create');
       if (first) return copy(touchless(find(first.id)));
       const client = CLIENTS.find((c) => c.id === b.clientId) ?? {
@@ -1303,6 +1318,10 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     },
     update: async (id, body) => {
       await mockDelay();
+      const failure = takeMockTaskUpdateFailure();
+      if (failure === 'stale')
+        throw fail(409, 'SAVE_CONFLICT', 'Someone saved this task after you opened it');
+      if (failure === 'network') throw new TypeError('Failed to fetch');
       const b = parseInput(UpdateTaskDetailRequest, body);
       const t = find(id);
       if (b.version && b.version !== t.version)

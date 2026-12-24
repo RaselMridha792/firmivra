@@ -223,7 +223,8 @@ export class StaffReadService {
       const n = (s: string) => by.find((b) => b.status === s)?._count._all ?? 0;
       const [added, departments] = await Promise.all([
         tx.membership.count({ where: { businessId, createdAt: { gte: monthStart } } }),
-        tx.department.count({ where: { businessId, status: { not: 'ARCHIVED' } } }),
+        // The contract's count (ACTIVE departments): the card opens the list of exactly these.
+        tx.department.count({ where: { businessId, status: 'ACTIVE' } }),
       ]);
       return {
         total: by.reduce((a, b) => a + b._count._all, 0),
@@ -378,6 +379,7 @@ export class StaffReadService {
           backupTeam: team('BACKUP'),
           primarySpecialty: p?.primarySpecialty ?? null,
           maxWorkload: p?.maxWorkload ?? null,
+          workloadLimitEnabled: p?.workloadLimitEnabled ?? false,
           acceptsNewClients: p?.acceptsNewClients ?? true,
         },
         mfa: mfaOf(m.status),

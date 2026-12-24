@@ -231,7 +231,7 @@ function SecurityForm({
   const preview = previewFromDraft(
     { ...base, account: { ...base.account, email: form.email } },
     options.data,
-    form.sendWelcomeEmail ? 'Pending Invite' : 'Not Invited',
+    'Invitation not sent',
   );
 
   return (
@@ -269,12 +269,10 @@ function SecurityForm({
                     onChange={(e) => set('requirePasswordChange', e.target.checked)}
                     className="text-sm"
                   />
-                  <Checkbox
-                    label="Send welcome email with login instructions"
-                    checked={form.sendWelcomeEmail}
-                    onChange={(e) => set('sendWelcomeEmail', e.target.checked)}
-                    className="text-sm"
-                  />
+                  <p className="text-xs text-muted" data-testid="invite-later-note">
+                    Nothing is emailed from this step. On the last step you choose Save Staff Record
+                    (no email, no access) or Send Invitation.
+                  </p>
                 </div>
               </div>
               <fieldset className="flex min-w-0 flex-col gap-1">
@@ -329,7 +327,7 @@ function SecurityForm({
                   options={[
                     {
                       value: 'status',
-                      label: form.sendWelcomeEmail ? 'Pending Invite' : 'Not Invited',
+                      label: 'Invitation not sent',
                     },
                   ]}
                   value="status"
@@ -544,6 +542,7 @@ function SecurityForm({
             nextLabel="Next: Additional Details"
             pending={draft.pending}
             saved={draft.saved}
+            holds={draft.holds}
             error={draft.error}
             onBack={() => go('permissions', false)}
             onSave={() =>

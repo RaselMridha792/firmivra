@@ -32,6 +32,7 @@ import {
   UpdateClientLinkRequest,
   canSeeFullTaxId,
   RevealTaxIdRequest,
+  serviceIdsOf,
 } from '@firmivra/types';
 import { mockedEmpty } from '../lib/mock';
 import { serviceEntriesOf, timelineOf } from './client-timeline';
@@ -574,11 +575,20 @@ export function createClientsMock(
     return member ? { ...member } : null;
   };
   const saveProfile = (row: ClientRecord, body: UpdateClientProfileRequest) => {
-    const { ssn, ein, address, ...data } = parseInput(UpdateClientProfileRequest, body);
+    const { ssn, ein, address, customFields, ...data } = parseInput(
+      UpdateClientProfileRequest,
+      body,
+    );
     const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
+    const nextCustomFields = { ...row.profile.customFields };
+    for (const [key, value] of Object.entries(customFields ?? {})) {
+      if (value === null) delete nextCustomFields[key];
+      else nextCustomFields[key] = value;
+    }
     const profile: ClientRecord['profile'] = {
       ...row.profile,
       ...defined,
+      customFields: nextCustomFields,
       address: {
         ...row.profile.address,
         ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),
@@ -616,6 +626,12 @@ export function createClientsMock(
         )
         .filter((r) => !q.clientStatus || workOf(r.id).status === q.clientStatus)
         .filter((r) => !q.serviceId || workOf(r.id).services.some((x) => x.id === q.serviceId))
+        // Clients Review 3 R07: any of several services (More Filters).
+        .filter(
+          (r) =>
+            !q.serviceIds ||
+            workOf(r.id).services.some((x) => serviceIdsOf(q.serviceIds).includes(x.id)),
+        )
         // The Pending Documents and Balances Due cards' clients, as the API (E1).
         .filter((r) => q.owes !== 'DOCUMENTS' || workOf(r.id).missingDocuments > 0)
         .filter((r) => q.owes !== 'BALANCE' || workOf(r.id).balanceDueCents > 0)
@@ -736,11 +752,17 @@ export function createClientsMock(
       if (req.action === 'TAG' && !tag) throw fail(404, 'NOT_FOUND', 'Not found');
       const skipped: { clientId: string; code: string }[] = [];
       let updated = 0;
+      // Clients Review 3 R18: one already so is unchanged, as the API counts it.
+      let unchanged = 0;
       for (const id of ids) {
         const row = rows.find((r) => r.id === id && visible(r))!;
         if (req.action === 'ASSIGN') {
           if (row.archivedAt) {
             skipped.push({ clientId: id, code: 'CLIENT_ARCHIVED' });
+            continue;
+          }
+          if ((row.assignedTo?.userId ?? null) === req.assignedUserId) {
+            unchanged += 1;
             continue;
           }
           save({ ...row, assignedTo: assignee(req.assignedUserId), updatedAt: now() });
@@ -751,19 +773,28 @@ export function createClientsMock(
           }
           if (req.action === 'TAG' && tag) {
             const had = tags.get(row.id) ?? [];
-            if (!had.includes(tag.name)) tags.set(row.id, [...had, tag.name]);
+            if (had.includes(tag.name)) {
+              unchanged += 1;
+              continue;
+            }
+            tags.set(row.id, [...had, tag.name]);
           } else if (req.action === 'STAGE') {
             const n = Number(row.id.slice(-12));
+            if (workOf(row.id).status === req.status) {
+              unchanged += 1;
+              continue;
+            }
             work()[n] = { ...(work()[n] ?? noWork()), status: req.status };
           }
-        } else if (req.action === 'ARCHIVE') {
-          if (!row.archivedAt) save({ ...row, archivedAt: now(), updatedAt: now() });
+        } else if (!!row.archivedAt === (req.action === 'ARCHIVE')) {
+          unchanged += 1;
+          continue;
         } else {
-          save({ ...row, archivedAt: null, updatedAt: now() });
+          save({ ...row, archivedAt: req.action === 'ARCHIVE' ? now() : null, updatedAt: now() });
         }
         updated += 1;
       }
-      return { updated, skipped };
+      return { updated, unchanged, skipped };
     },
     get: async (id) => {
       await pause();
@@ -956,6 +987,10 @@ export function createClientsMock(
       const row = find(parseInput(ClientId, id));
       const n = Number(row.id.slice(-12));
       const role = options.role ?? 'OWNER';
+      // C20 (Tax Planning Review 3 R06): Open Tax Planning opens the client's plan record, as the
+      // API's workspace id does (imported here, not at the top, to keep the mocks cycle-free).
+      const { mockCurrentPlanId } = await import('./tax-planning');
+      const planId = mockCurrentPlanId();
       const MODULE: Partial<Record<ServiceRef['kind'], ClientServiceWorkspace['module']>> = {
         ANNUAL_TAX: 'TAX_RETURNS',
         QUARTERLY_TAX: 'TAX_RETURNS',
@@ -986,8 +1021,13 @@ export function createClientsMock(
           title,
           status,
           since: row.createdAt,
+          periodStart: null,
+          periodEnd: null,
           assignedTo: row.assignedTo,
-          workspace: area && roleCan(role, area, 'VIEW') ? { module: area, id: null } : null,
+          workspace:
+            area && roleCan(role, area, 'VIEW')
+              ? { module: area, id: area === 'TAX_PLANNING' ? planId : null }
+              : null,
         };
       };
       const items = (work()[n]?.services ?? []).map((s, i) =>
@@ -1156,6 +1196,14 @@ export function createMyProfileMock(
   const primary = portalRole === 'PRIMARY';
   const nameOnly = portalRole === 'AUTHORIZED';
   const c = clientFixtures()[0]!;
+  // R15 (as the API, my-profile.service.ts phoneProved): Verified only for the exact number the
+  // sign-up text code went to (the primary login proved the fixture's number). Another number is
+  // not verified, and going back to the proved one is verified again.
+  const provedPhone = primary ? c.phone : null;
+  const digits = (phone: string | null) =>
+    (phone ?? '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+  const phoneProved = (phone: string | null) =>
+    primary && digits(phone) !== '' && digits(phone) === digits(provedPhone);
   let me: MyProfile = MyProfile.parse({
     portalRole,
     fullName: c.displayName,
@@ -1165,7 +1213,7 @@ export function createMyProfileMock(
     // R15: the sign-in email was proved at sign-up; the primary login's number was proved by text.
     emailVerified: true,
     phone: nameOnly ? null : c.phone,
-    phoneVerified: primary && c.phone !== null,
+    phoneVerified: phoneProved(c.phone),
     address: nameOnly ? emptyAddress : c.profile.address,
     preferredContactMethod: nameOnly ? null : c.profile.preferredContactMethod,
     referralSource: nameOnly ? null : c.profile.referralSource,
@@ -1185,12 +1233,12 @@ export function createMyProfileMock(
       const { address, ...data } = parseInput(UpdateMyProfileRequest, body);
       if (!primary) throw forbidden();
       const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
-      // As the API: a new number is not verified until a text code proves it.
-      const phoneMoved = data.phone !== undefined && (data.phone || null) !== me.phone;
+      // As the API: only the number a text code proved is verified.
+      const phone = data.phone === undefined ? me.phone : data.phone || null;
       me = {
         ...me,
         ...defined,
-        ...(phoneMoved ? { phoneVerified: false } : {}),
+        phoneVerified: phoneProved(phone),
         address: {
           ...me.address,
           ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),

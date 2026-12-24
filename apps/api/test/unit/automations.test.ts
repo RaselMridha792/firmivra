@@ -150,6 +150,14 @@ describe('words, conditions and timing', () => {
     expect(
       triggerSummary({
         event: 'client.created',
+        timing: 'BEFORE',
+        offsetValue: 2,
+        offsetUnit: 'BUSINESS_DAY',
+      }),
+    ).toBe('New client added: 2 business days before');
+    expect(
+      triggerSummary({
+        event: 'client.created',
         timing: 'IMMEDIATE',
         offsetValue: null,
         offsetUnit: null,

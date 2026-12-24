@@ -46,6 +46,7 @@ const SERVICES: Record<AdminSystemHealth['services'][number]['key'], string> = {
   email: 'Email Service',
   sms: 'SMS Service',
   payments: 'Payment Processing',
+  campaign_email: 'Client Campaign Email',
 };
 const SERVICE_STATUS = {
   ONLINE: ['Online', 'success'],

@@ -40,6 +40,7 @@ import {
   type TaxReturnDocument,
   type TaxReturnFiling,
   type TaxReturnHistoryList,
+  type TaxReturn,
   type TaxReturnRow,
   type TaxReturnWorkflowStatus,
   type TaxReturnWorkspaceClient,
@@ -207,6 +208,8 @@ interface Stored {
   /** Review 2 (File Extension): recorded together. */
   extensionFiledOn?: string | null;
   extendedDueOn?: string | null;
+  /** Client Portal Review 3 R09: the client copy, the one PDF the client sees in Tax Returns. */
+  document?: { id: string; fileName: string } | null;
   filedOn: string | null;
   createdAt: string;
   updatedAt: string;
@@ -712,6 +715,15 @@ function engagementOf(
   return { id, title };
 }
 
+let releaseCopy: ((id: string, documentId: string | null) => TaxReturn | undefined) | undefined;
+
+/**
+ * Client Portal Review 3 R09: the tax returns mock's PATCH with documentId alone, on a return of
+ * the workspace mock (the API keeps both in one table). Undefined: not one of its returns.
+ */
+export const releaseWorkspaceCopy = (id: string, documentId: string | null) =>
+  releaseCopy?.(id, documentId);
+
 export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWorkspaceClient {
   const role = options.role ?? 'OWNER';
   const me = role === 'STAFF' ? SAM() : role === 'ADMIN' ? ADAM() : OLIVIA();
@@ -765,6 +777,44 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
     const r = rows.find((x) => x.id === id);
     if (!r || !reachable(r)) throw notFound();
     return r;
+  };
+  // Client Portal Review 3 R09: PATCH /business/tax-returns/{id} with documentId alone, on a
+  // return of this store (as the API, one table): set or clear its client copy.
+  releaseCopy = (id, documentId) => {
+    const r = rows.find((x) => x.id === id);
+    if (!r || !reachable(r)) return undefined;
+    if (documentId) {
+      const linked = r.documents.find((d) => d.document.id === documentId);
+      const file = mockFirmDocument(documentId);
+      if (file && file.clientId !== r.clientId) {
+        throw fail(409, 'INVALID_DOCUMENT', "This file is not this client's");
+      }
+      if (file?.direction === 'INTERNAL' || linked?.document.internal) {
+        throw fail(409, 'INVALID_DOCUMENT', 'A staff-only file cannot be shown to the client');
+      }
+      const fileName = file?.fileName ?? linked?.document.fileName;
+      if (!fileName) throw notFound();
+      r.document = { id: documentId, fileName };
+    } else {
+      r.document = null;
+    }
+    touch(r, 'DOCUMENT', documentId ? 'Client copy released' : 'Client copy no longer shown');
+    return copy({
+      id: r.id,
+      clientId: r.clientId,
+      engagementId: null,
+      taxYear: r.taxYear,
+      filingType: r.filingType,
+      quarter: r.quarter,
+      formType: r.formType,
+      status: coarse(r.workflowStatus),
+      filedOn: r.filedOn,
+      document: r.document,
+      preparer: r.preparer,
+      reviewer: r.reviewer,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+    });
   };
   const touch = (
     r: Stored,
@@ -842,7 +892,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       filedTaxYear: r.filedTaxYear ?? (r.firstFiledAt ? r.taxYear : null),
       extensionFiledOn: r.extensionFiledOn ?? null,
       extendedDueOn: r.extendedDueOn ?? null,
-      document: null,
+      document: r.document ?? null,
       canMoveTo: canMoveTo(r.workflowStatus),
       // TX-F18: the reviewer, or an Owner or Admin as the override.
       canFinalize: role !== 'STAFF' || r.reviewer?.userId === me.userId,
@@ -1892,7 +1942,12 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
         return file
           ? {
               ...d,
-              document: { ...d.document, fileName: file.fileName, scanStatus: file.scanStatus },
+              document: {
+                ...d.document,
+                fileName: file.fileName,
+                scanStatus: file.scanStatus,
+                internal: file.direction === 'INTERNAL',
+              },
             }
           : d;
       });
@@ -1914,6 +1969,7 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
           id: b.documentId,
           fileName: file?.fileName ?? 'Linked document.pdf',
           scanStatus: file?.scanStatus ?? 'CLEAN',
+          internal: file?.direction === 'INTERNAL',
         },
         addedBy: me,
         createdAt: nowIso(),

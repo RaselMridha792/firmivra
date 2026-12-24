@@ -276,7 +276,7 @@ export type AutomationStatus = z.infer<typeof AutomationStatus>;
 export const AutomationTiming = z.enum(['IMMEDIATE', 'BEFORE', 'AFTER', 'SCHEDULED']);
 export type AutomationTiming = z.infer<typeof AutomationTiming>;
 
-export const OffsetUnit = z.enum(['MINUTE', 'HOUR', 'DAY']);
+export const OffsetUnit = z.enum(['MINUTE', 'HOUR', 'DAY', 'BUSINESS_DAY']);
 export type OffsetUnit = z.infer<typeof OffsetUnit>;
 
 export const MatchMode = z.enum(['ALL', 'ANY']);
@@ -392,6 +392,10 @@ export const BookkeepingReportType = z.enum([
   'SETTLEMENT',
 ]);
 export type BookkeepingReportType = z.infer<typeof BookkeepingReportType>;
+
+/** Bookkeeping Review 3 (Flow-N4): who reviews a report or reconciliation. ASSIGNED: the chosen reviewer (never the preparer; Owner and Admin may also act). SELF: the preparer approves their own work (Owner and Admin only). NONE: no review step (Owner and Admin only). */
+export const ReviewRouting = z.enum(['ASSIGNED', 'SELF', 'NONE']);
+export type ReviewRouting = z.infer<typeof ReviewRouting>;
 
 /** The work and review of one report: not started, being prepared, in review, approved, delivered to the client (which freezes it). */
 export const ReportReviewStatus = z.enum([
@@ -1182,6 +1186,10 @@ export type PromotionEligibility = z.infer<typeof PromotionEligibility>;
 export const PromotionStatus = z.enum(['DRAFT', 'ACTIVE', 'INACTIVE']);
 export type PromotionStatus = z.infer<typeof PromotionStatus>;
 
+/** The lifecycle of a client package order. Test orders complete without an invoice or charge. */
+export const PackageOrderStatus = z.enum(['AWAITING_PAYMENT', 'PAID', 'CANCELLED']);
+export type PackageOrderStatus = z.infer<typeof PackageOrderStatus>;
+
 /** Where a message goes: the client portal, email or a text message. */
 export const MessageChannel = z.enum(['PORTAL', 'EMAIL', 'SMS']);
 export type MessageChannel = z.infer<typeof MessageChannel>;
@@ -1740,6 +1748,9 @@ export const PermissionCapability = z.enum([
   'EXPORT',
 ]);
 export type PermissionCapability = z.infer<typeof PermissionCapability>;
+
+export const AutomationCustomFieldType = z.enum(['TEXT', 'NUMBER', 'DATE', 'BOOLEAN']);
+export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType>;
 
 /** R1 (Nov 14, Tax Planning Review 2 approved workflow): how the client's approval came. PORTAL is kept for the portal's own approval (not built yet); MANUAL is documented by staff. */
 export const TaxPlanApprovalMethod = z.enum(['PORTAL', 'MANUAL']);

@@ -190,6 +190,11 @@ export const cases: CaseModule['cases'] = {
   [`POST ${BASE}/:id/reactivate`]: { params: { id: 'staffMembership' } },
   // Found, but an active member has no open invite.
   [`POST ${BASE}/:id/invite/resend`]: { params: { id: 'staffMembership' }, expect: 409 },
+  [`POST ${BASE}/:id/invite/send`]: {
+    params: { id: 'staffMembership' },
+    body: { confirmEmail: 'fake.staff@example.test' },
+    expect: 409,
+  },
   [`POST ${BASE}/:id/invite/revoke`]: { params: { id: 'staffMembership' }, expect: 409 },
   [`PUT ${BASE}/:id/permissions`]: { params: { id: 'staffMembership' }, body: { grants: [] } },
   [`PATCH ${BASE}/:id/permissions`]: {

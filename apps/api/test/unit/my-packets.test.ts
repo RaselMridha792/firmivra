@@ -24,6 +24,12 @@ describe('packetView', () => {
     expect(packetView(open([item(false, 'REQUESTED')]))).toBe('NOT_STARTED');
   });
 
+  // Client Portal Review 3 R01: a sent packet the firm cancelled stays CANCELLED, whatever its items.
+  it('keeps a cancelled packet CANCELLED', () => {
+    const cancelled = { ...open([item(true, 'SUBMITTED')]), status: 'CANCELLED' };
+    expect(packetView(cancelled)).toBe('CANCELLED');
+  });
+
   it('puts the stored steps and expiry first', () => {
     expect(packetView({ ...open([]), status: 'SUBMITTED' })).toBe('SUBMITTED');
     expect(packetView({ ...open([]), status: 'COMPLETED' })).toBe('COMPLETED');

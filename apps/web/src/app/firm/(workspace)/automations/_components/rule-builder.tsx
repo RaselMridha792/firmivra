@@ -133,7 +133,7 @@ interface Form {
   event: string;
   timing: 'IMMEDIATE' | 'BEFORE' | 'AFTER' | 'SCHEDULED';
   offsetValue: string;
-  offsetUnit: 'MINUTE' | 'HOUR' | 'DAY';
+  offsetUnit: 'MINUTE' | 'HOUR' | 'DAY' | 'BUSINESS_DAY';
   matchMode: 'ALL' | 'ANY';
   conditions: Cond[];
   actions: Act[];
@@ -713,6 +713,7 @@ function Builder({
                       { value: 'MINUTE', label: 'Minutes' },
                       { value: 'HOUR', label: 'Hours' },
                       { value: 'DAY', label: 'Days' },
+                      { value: 'BUSINESS_DAY', label: 'Business days' },
                     ]}
                   />
                 </div>

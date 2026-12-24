@@ -46,6 +46,18 @@ import {
 } from './broadcast-draft';
 import { BroadcastPanels, BroadcastProgress } from './broadcast-panels';
 
+// The first Save as Draft adds ?id=, and the page keys this screen on it, so the screen mounts
+// again: this one-shot flag lets the new mount say "Draft saved." (it showed for a moment only).
+const savedNoticeKey = 'firmivra.broadcast.draft-saved';
+
+function savedNoticeFor(): string | null {
+  try {
+    return typeof window === 'undefined' ? null : sessionStorage.getItem(savedNoticeKey);
+  } catch {
+    return null;
+  }
+}
+
 const channelIcons: Record<BroadcastChannel, Icon> = {
   EMAIL: EnvelopeSimple,
   SMS: ChatCircleDots,
@@ -92,7 +104,9 @@ export function BroadcastScreen({ broadcastId }: { broadcastId?: string }) {
   const templates = options.data?.templates ?? [];
   const selectedTemplate = templates.find((template) => template.id === draft.templateId);
   const [dialog, setDialog] = useState<'preview' | 'browse' | null>(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(() =>
+    broadcastId && savedNoticeFor() === broadcastId ? 'Draft saved.' : '',
+  );
   const [storageError, setStorageError] = useState('');
   const [busy, setBusy] = useState(false);
   const loaded = existing.data;
@@ -100,6 +114,16 @@ export function BroadcastScreen({ broadcastId }: { broadcastId?: string }) {
   const count = useApiQuery(['admin-communications', 'segment-count', segmentId || 'none'], () =>
     segmentId ? api.adminBroadcasts.segments.count(segmentId) : Promise.resolve(null),
   );
+
+  // The flag is said once: a reload of this draft does not say "Draft saved." again.
+  useEffect(() => {
+    try {
+      if (broadcastId && savedNoticeFor() === broadcastId)
+        sessionStorage.removeItem(savedNoticeKey);
+    } catch {
+      // Storage blocked: nothing was kept.
+    }
+  }, [broadcastId]);
 
   // An opened draft: its name and channels are the API's; the rest is this tab's (B6 keeps none).
   useEffect(() => {
@@ -395,7 +419,13 @@ export function BroadcastScreen({ broadcastId }: { broadcastId?: string }) {
                   void persist(getValues()).then((id) => {
                     if (!id) return;
                     setNotice('Draft saved.');
-                    if (!broadcastId) router.replace(stepHref('', id));
+                    if (broadcastId) return;
+                    try {
+                      sessionStorage.setItem(savedNoticeKey, id);
+                    } catch {
+                      // Storage blocked: the draft is still saved and its URL opened.
+                    }
+                    router.replace(stepHref('', id));
                   })
                 }
               >

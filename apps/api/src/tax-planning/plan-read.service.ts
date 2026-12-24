@@ -28,7 +28,7 @@ import {
   planTotals,
 } from './tax-planning.common.js';
 import { estimateStrategy } from './tax-tables.js';
-import { workflowOf } from './workflow.js';
+import { type StatusConflict, statusConflictOf, workflowOf } from './workflow.js';
 
 /** What a caller is, for every Tax Planning request. */
 export interface TaxCtx {
@@ -120,7 +120,87 @@ export class TaxPlanReadService {
     return plan;
   }
 
-  row(plan: PlanShape): TaxPlanRow {
+  /**
+   * Review 3 R10: each plan's status set against its record (its finalized and sent versions, the
+   * client's approval, the staff sign-off and its history), for the list and the plan alike.
+   */
+  async statusConflicts(ctx: TaxCtx, plans: PlanShape[]): Promise<Map<string, StatusConflict>> {
+    const out = new Map<string, StatusConflict>();
+    const ids = plans.filter((p) => p.status !== 'CLOSED').map((p) => p.id);
+    if (ids.length === 0) return out;
+    const { tx, businessId } = ctx;
+    const [versions, approvals, signOffs] = await Promise.all([
+      tx.taxPlanVersion.groupBy({
+        by: ['planId', 'event'],
+        where: { businessId, planId: { in: ids }, event: { in: ['FINALIZED', 'SENT'] } },
+        _max: { version: true, createdAt: true },
+      }),
+      tx.taxPlanApproval.groupBy({
+        by: ['planId'],
+        where: { businessId, planId: { in: ids } },
+        _max: { version: true },
+      }),
+      tx.taxPlanStaffApproval.findMany({
+        where: { businessId, planId: { in: ids } },
+        select: { planId: true, version: true },
+      }),
+    ]);
+    const newest = (planId: string, event: 'FINALIZED' | 'SENT') =>
+      versions.find((v) => v.planId === planId && v.event === event)?._max;
+    // The status changes after each plan's newest send (a send's own entry is not one).
+    const sentAt = ids.flatMap((id) => {
+      const at = newest(id, 'SENT')?.createdAt;
+      return at ? [{ id, at }] : [];
+    });
+    const moves =
+      sentAt.length === 0
+        ? []
+        : await tx.taxPlanEvent.groupBy({
+            by: ['planId'],
+            where: {
+              businessId,
+              planId: { in: sentAt.map((s) => s.id) },
+              toStatus: { not: null },
+              kind: { not: 'SEND' },
+            },
+            _max: { createdAt: true },
+          });
+    // R12: a Needs Review plan's last status change, to tell the client's request from the rest.
+    const inReview = plans.filter((p) => p.status === 'READY_FOR_REVIEW').map((p) => p.id);
+    const lastMoves =
+      inReview.length === 0
+        ? []
+        : await tx.taxPlanEvent.findMany({
+            where: { businessId, planId: { in: inReview }, toStatus: { not: null } },
+            orderBy: [{ planId: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
+            distinct: ['planId'],
+            select: { planId: true, kind: true, toStatus: true },
+          });
+    for (const plan of plans) {
+      if (plan.status === 'CLOSED') continue;
+      const finalizedVersion = newest(plan.id, 'FINALIZED')?.version ?? null;
+      const sent = sentAt.find((s) => s.id === plan.id);
+      const moved = moves.find((m) => m.planId === plan.id)?._max.createdAt;
+      const conflict = statusConflictOf({
+        status: plan.status,
+        finalizedVersion,
+        sentVersion: newest(plan.id, 'SENT')?.version ?? null,
+        approvedVersion: approvals.find((a) => a.planId === plan.id)?._max.version ?? null,
+        signedOff: signOffs.some((s) => s.planId === plan.id && s.version === finalizedVersion),
+        movedSinceSent: !!sent && !!moved && moved > sent.at,
+        clientRequested: lastMoves.some(
+          (m) =>
+            m.planId === plan.id &&
+            m.kind === 'CLIENT_REQUEST' &&
+            m.toStatus === 'READY_FOR_REVIEW',
+        ),
+      });
+      if (conflict) out.set(plan.id, conflict);
+    }
+    return out;
+  }
+
+  row(plan: PlanShape, conflict: StatusConflict | null = null): TaxPlanRow {
     return {
       id: plan.id,
       client: clientRef(plan.client),
@@ -137,6 +217,7 @@ export class TaxPlanReadService {
       ).cents,
       strategyCount: plan.strategies.length,
       version: plan.taxPlanVersions[0]?.version ?? 0,
+      statusConflict: conflict?.message ?? null,
       archived: plan.archivedAt !== null,
       updatedAt: plan.updatedAt.toISOString(),
     };
@@ -234,8 +315,9 @@ export class TaxPlanReadService {
           note: r.note,
         }))
       : null;
+    const conflict = (await this.statusConflicts(ctx, [plan])).get(plan.id) ?? null;
     return {
-      ...this.row(plan),
+      ...this.row(plan, conflict),
       filingStatus: plan.filingStatus,
       entityType: plan.entityType,
       goals: plan.goals,
@@ -276,7 +358,7 @@ export class TaxPlanReadService {
         dueOn: day(t.dueOn),
         assignedTo: assignee(t.assignedMember),
       })),
-      workflow: await this.workflow(ctx, plan, rows, discussions.length, names),
+      workflow: await this.workflow(ctx, plan, rows, discussions.length, names, conflict),
       canOverride: ctx.perms.override,
       canSend: ctx.perms.send,
       createdAt: plan.createdAt.toISOString(),
@@ -295,6 +377,7 @@ export class TaxPlanReadService {
     inputs: { key: string; taxYear: number; asOf: Date | null; textValue?: string | null }[],
     discussions: number,
     names: Map<string, string>,
+    conflict: StatusConflict | null,
   ): Promise<PlanWorkflow> {
     const { tx, businessId } = ctx;
     const [finalized, sent, approvals, requests, staffApprovals] = await Promise.all([
@@ -368,9 +451,11 @@ export class TaxPlanReadService {
       openClientRequests: requests.filter(
         (r) => r.direction === 'CLIENT_TO_FIRM' && r.status === 'OPEN',
       ).length,
+      conflict,
     });
     return {
       nextAction: view.nextAction,
+      conflict: conflict?.message ?? null,
       owner:
         view.ownerIs === 'REVIEWER'
           ? (assignee(plan.reviewerMember) ?? assignee(plan.assignedMember))

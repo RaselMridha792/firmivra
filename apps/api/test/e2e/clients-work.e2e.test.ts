@@ -356,6 +356,48 @@ describe('GET /business/clients: the work around each client', () => {
     expect([both.status, codeOf(both.body)]).toEqual([400, 'VALIDATION_FAILED']);
   });
 
+  it('Clients Review 3 R07: More Filters takes several services, a client in any of them', async () => {
+    // w2 is enrolled in Bookkeeping for this test; w4's Bookkeeping is completed, so not enrolled.
+    const extra = await inFirm('a', (tx) =>
+      tx.engagement.create({
+        data: {
+          businessId: firms.a.id,
+          clientId: ids.w2,
+          serviceId: ids.books,
+          title: 'Fake R07 bookkeeping',
+          status: 'ACTIVE',
+        },
+      }),
+    );
+    try {
+      const any = await list(`?serviceIds=${ids.personal},${ids.books}`);
+      expect(any.items.map((r) => r.id).sort()).toEqual([ids.w1, ids.w2].sort());
+      expect(any.total).toBe(2);
+      // Firm B's service names nothing in firm A.
+      const svcB = await inFirm('b', (tx) =>
+        tx.service.findFirstOrThrow({ where: { businessId: firms.b.id }, select: { id: true } }),
+      );
+      expect((await list(`?serviceIds=${ids.books},${svcB.id}`)).items.map((r) => r.id)).toEqual([
+        ids.w2,
+      ]);
+      // One service is serviceId; a repeated one, a bad id and both parameters are refused.
+      for (const bad of [
+        `?serviceIds=${ids.books}`,
+        `?serviceIds=${ids.books},${ids.books}`,
+        `?serviceIds=${ids.books},nope`,
+        `?serviceId=${ids.books}&serviceIds=${ids.personal},${ids.books}`,
+      ]) {
+        const res = await call('get', bad, people.ownerA);
+        expect([bad, res.status, codeOf(res.body)]).toEqual([bad, 400, 'VALIDATION_FAILED']);
+      }
+    } finally {
+      await inFirm('a', async (tx) => {
+        await tx.engagementStatusHistory.deleteMany({ where: { engagementId: extra.id } });
+        await tx.engagement.delete({ where: { id: extra.id } });
+      });
+    }
+  });
+
   it('filters to the clients the Pending Documents and Balances Due cards count (E1)', async () => {
     // A settled invoice owes nothing: w2's is paid in full.
     await inFirm('a', async (tx) => {
@@ -456,6 +498,7 @@ describe('POST /business/clients/bulk', () => {
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(BulkClientsResponse.parse(res.body)).toEqual({
       updated: 2,
+      unchanged: 0,
       skipped: [{ clientId: ids.w3, code: 'CLIENT_ARCHIVED' }],
     });
     const after = await inFirm('a', async (tx) => ({
@@ -481,7 +524,12 @@ describe('POST /business/clients/bulk', () => {
       null,
     ]);
     expect(after.audit).toHaveLength(2);
-    expect(after.bulk?.metadata).toEqual({ action: 'ASSIGN', updated: 2, skipped: 1 });
+    expect(after.bulk?.metadata).toEqual({
+      action: 'ASSIGN',
+      updated: 2,
+      unchanged: 0,
+      skipped: 1,
+    });
   });
 
   // Clients Review 2 (§6 Multi client mutations): unassigning several clients at once ("Nobody"
@@ -510,6 +558,7 @@ describe('POST /business/clients/bulk', () => {
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(BulkClientsResponse.parse(res.body)).toEqual({
       updated: 2,
+      unchanged: 0,
       skipped: [{ clientId: u3, code: 'CLIENT_ARCHIVED' }],
     });
     const after = await inFirm('a', async (tx) => ({
@@ -536,9 +585,24 @@ describe('POST /business/clients/bulk', () => {
 
   it('archives and restores several clients', async () => {
     const archive = await bulk(people.ownerA, { action: 'ARCHIVE', clientIds: [ids.w2, ids.w4] });
-    expect(BulkClientsResponse.parse(archive.body)).toEqual({ updated: 2, skipped: [] });
+    expect(BulkClientsResponse.parse(archive.body)).toEqual({
+      updated: 2,
+      unchanged: 0,
+      skipped: [],
+    });
     const restore = await bulk(people.ownerA, { action: 'RESTORE', clientIds: [ids.w2, ids.w4] });
-    expect(BulkClientsResponse.parse(restore.body)).toEqual({ updated: 2, skipped: [] });
+    expect(BulkClientsResponse.parse(restore.body)).toEqual({
+      updated: 2,
+      unchanged: 0,
+      skipped: [],
+    });
+    // Clients Review 3 R18: the same request again changes nothing and says so.
+    const again = await bulk(people.ownerA, { action: 'RESTORE', clientIds: [ids.w2, ids.w4] });
+    expect(BulkClientsResponse.parse(again.body)).toEqual({
+      updated: 0,
+      unchanged: 2,
+      skipped: [],
+    });
     const rows = await inFirm('a', (tx) =>
       tx.client.findMany({
         where: { id: { in: [ids.w2, ids.w4] } },
@@ -874,6 +938,34 @@ describe("E2: a client's Last Activity is its latest event", () => {
     expect(rows.find((r) => r.id === edited)?.lastActivityAt).toBe(onDay(-8).toISOString());
   });
 
+  it('Clients Review 3 R04: Archive and Restore move the directory Last Activity at once', async () => {
+    const id = await inFirm('a', async (tx) => {
+      const c = await tx.client.create({
+        data: { businessId: firms.a.id, displayName: 'Activity archived (fake)' },
+      });
+      await tx.note.create({
+        data: {
+          businessId: firms.a.id,
+          clientId: c.id,
+          authorUserId: people.ownerA.id,
+          body: 'Fake older note',
+          createdAt: onDay(-5),
+        },
+      });
+      return c.id;
+    });
+    const before = (await list('?limit=100')).items.find((r) => r.id === id)?.lastActivityAt;
+    expect(before).toBe(onDay(-5).toISOString());
+    const started = Date.now();
+    for (const step of ['archive', 'restore']) {
+      const res = await call('post', `/${id}/${step}`, people.ownerA);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    }
+    // The very next read: the Restore is the latest event, not the note.
+    const after = (await list('?limit=100')).items.find((r) => r.id === id)?.lastActivityAt;
+    expect(new Date(after ?? 0).getTime()).toBeGreaterThanOrEqual(started - 1000);
+  });
+
   it("filters on the firm's days, both ends included, by the latest event only", async () => {
     const mine = Object.values(e);
     const within = async (from: number, to: number) =>
@@ -1057,6 +1149,24 @@ describe('POST /business/clients/export (E2 additions)', () => {
       }),
     );
     expect(audit?.metadata).toEqual({ rows: 1, filters: ['search', 'status'] });
+    // Clients Review 3 R15: Export Selected records how many clients were chosen (never their ids).
+    ClientExportLink.parse(
+      (
+        await call('post', '/export', people.ownerA, 'a', {
+          status: 'all',
+          clientIds: [formula.id, formula.id],
+        })
+      ).body,
+    );
+    const [selected] = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a.id, action: 'clients.exported' },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+        select: { metadata: true },
+      }),
+    );
+    expect(selected?.metadata).toEqual({ rows: 1, filters: ['clientIds', 'status'], selected: 1 });
   });
 });
 
@@ -1090,17 +1200,23 @@ describe('Bulk Add Tag, Change Status and Export Selected (E2 additions)', () =>
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(BulkClientsResponse.parse(res.body)).toEqual({
       updated: 2,
+      unchanged: 0,
       skipped: [{ clientId: ids.w3, code: 'CLIENT_ARCHIVED' }],
     });
     const tagged = await inFirm('a', (tx) =>
       tx.clientTag.findMany({ where: { tagId: tag.id }, select: { clientId: true } }),
     );
     expect(tagged.map((t) => t.clientId).sort()).toEqual([a, b].sort());
-    // Again: nothing new to add, nothing written twice.
-    await call('post', '/bulk', people.ownerA, 'a', {
+    // Again: nothing new to add, nothing written twice, and R18 counts it as unchanged.
+    const again = await call('post', '/bulk', people.ownerA, 'a', {
       action: 'TAG',
       clientIds: [a],
       tagId: tag.id,
+    });
+    expect(BulkClientsResponse.parse(again.body)).toEqual({
+      updated: 0,
+      unchanged: 1,
+      skipped: [],
     });
     const logs = await inFirm('a', (tx) =>
       tx.auditLog.findMany({
@@ -1126,7 +1242,7 @@ describe('Bulk Add Tag, Change Status and Export Selected (E2 additions)', () =>
       clientIds: [x, y],
       status: 'INACTIVE',
     });
-    expect(BulkClientsResponse.parse(res.body)).toEqual({ updated: 2, skipped: [] });
+    expect(BulkClientsResponse.parse(res.body)).toEqual({ updated: 2, unchanged: 0, skipped: [] });
     const rows = await inFirm('a', (tx) =>
       tx.client.findMany({ where: { id: { in: [x, y] } }, select: { status: true } }),
     );
@@ -1139,6 +1255,28 @@ describe('Bulk Add Tag, Change Status and Export Selected (E2 additions)', () =>
       }),
     );
     expect(entry?.metadata).toMatchObject({ fields: ['status'], to: 'INACTIVE', bulk: true });
+    // R18: already Inactive: unchanged, and no second status entry.
+    const again = await call('post', '/bulk', people.ownerA, 'a', {
+      action: 'STAGE',
+      clientIds: [x, y],
+      status: 'INACTIVE',
+    });
+    expect(BulkClientsResponse.parse(again.body)).toEqual({
+      updated: 0,
+      unchanged: 2,
+      skipped: [],
+    });
+    const entries = await inFirm('a', (tx) =>
+      tx.auditLog.count({
+        where: {
+          businessId: firms.a.id,
+          action: 'client.updated',
+          entityId: x,
+          metadata: { path: ['to'], equals: 'INACTIVE' },
+        },
+      }),
+    );
+    expect(entries).toBe(1);
     const staff = await call('post', '/bulk', people.staffA, 'a', {
       action: 'STAGE',
       clientIds: [ids.w1],

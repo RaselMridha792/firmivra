@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
 import { MessagesModule } from '../messages/messages.module.js';
 import { NotificationsModule } from '../notifications/notifications.controller.js';
+import { INVOICE_LOGO_PROVIDERS } from '../payments/invoices/invoice-logo.js';
 import { TaxCalculatorService } from './calculator.service.js';
 import { MyTaxPlansController } from './my-tax-plans.controller.js';
 import { MyTaxPlansService } from './my-tax-plans.service.js';
 import { TaxOpportunitiesService } from './opportunities.service.js';
 import { TaxOverviewService } from './overview.service.js';
+import { TaxPlanPdfService } from './plan-pdf.service.js';
 import { TaxPlanReadService } from './plan-read.service.js';
 import { ProjectDeadlinesController } from './project-deadlines.controller.js';
 import { ProjectDeadlinesService } from './project-deadlines.service.js';
@@ -28,6 +30,9 @@ import { TaxPlanningController } from './tax-planning.controller.js';
   providers: [
     TaxPlanReadService,
     TaxPlansService,
+    // Review 3 (R01): the plan's PDF, with the firm's logo as its invoices have it.
+    TaxPlanPdfService,
+    ...INVOICE_LOGO_PROVIDERS,
     PlanningStrategiesService,
     TaxOpportunitiesService,
     TaxScreeningService,

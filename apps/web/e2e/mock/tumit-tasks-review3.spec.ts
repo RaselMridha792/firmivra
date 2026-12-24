@@ -326,6 +326,38 @@ test('R03: Convert explains why a tax return stays on the first task', async ({ 
   );
 });
 
+for (const failure of [
+  {
+    mode: 'stale',
+    message: 'Someone saved this task after you opened it. Reload and try again.',
+  },
+  {
+    mode: 'network',
+    message: "We can't reach Firmivra. Check your connection and try again.",
+  },
+]) {
+  test(`B05: ${failure.mode} save keeps the typed changes and explains what happened`, async ({
+    page,
+  }) => {
+    await page.addInitScript((mode) => {
+      window.sessionStorage.setItem('fv-mock-task-update-failure', mode);
+    }, failure.mode);
+    await page.goto(`${base}/${FIRST}/edit`);
+
+    const title = page.getByLabel('Task Name *');
+    const description = page.getByLabel('Description');
+    const typedTitle = `Keep this ${failure.mode} edit`;
+    const typedDescription = `Draft description after ${failure.mode} failure`;
+    await title.fill(typedTitle);
+    await description.fill(typedDescription);
+    await page.getByTestId('task-save').click();
+
+    await expect(page.getByText(failure.message, { exact: true })).toBeVisible();
+    await expect(title).toHaveValue(typedTitle);
+    await expect(description).toHaveValue(typedDescription);
+  });
+}
+
 test('R06: Duplicate starts with reminders and client visibility off; staff opt in with a preview', async ({
   page,
 }) => {

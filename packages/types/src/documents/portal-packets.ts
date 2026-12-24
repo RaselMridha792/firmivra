@@ -10,8 +10,10 @@ import { MyDocument } from './schemas.js';
 // `packet_id`), so the item's upload is the portal's ordinary upload with its `requestId`
 // (`api.myDocuments(slug).createUpload`). Submit for Review moves the packet to SUBMITTED.
 // Routes: /api/v1/portal/{firmSlug}/me/request-packets. The client sees only their own packets
-// that were sent: never a DRAFT, a CANCELLED one or one for a member of the firm. A portal login
-// that is not the household's sees the open ones (OPEN and SUBMITTED) only, as with requests.
+// that were sent: never a DRAFT or one for a member of the firm. A sent packet the firm cancelled
+// is listed for the household (Client Portal Review 3 R01: View Items' "Canceled or expired"). A
+// portal login that is not the household's sees the open ones (OPEN and SUBMITTED) only, as with
+// requests.
 // Another client's packet is 404.
 
 const DateTime = z.iso.datetime({ offset: true });
@@ -24,7 +26,8 @@ export const MyRequestPacketId = z.uuid();
  * The packet's state for the client, computed (stored statuses are OPEN, SUBMITTED, COMPLETED):
  * NOT_STARTED (open, nothing answered), IN_PROGRESS (some items answered), READY (every required
  * item answered, not submitted yet), SUBMITTED, COMPLETED. An open packet past its `expiresAt`
- * is EXPIRED: it takes no more uploads and cannot be submitted.
+ * is EXPIRED: it takes no more uploads and cannot be submitted. CANCELLED: the firm cancelled it
+ * after sending it (R01); it takes nothing and shows the files already sent.
  */
 export const MyRequestPacketView = z.enum([
   'NOT_STARTED',
@@ -33,6 +36,7 @@ export const MyRequestPacketView = z.enum([
   'SUBMITTED',
   'COMPLETED',
   'EXPIRED',
+  'CANCELLED',
 ]);
 export type MyRequestPacketView = z.infer<typeof MyRequestPacketView>;
 
@@ -53,7 +57,7 @@ export const MyRequestPacketRow = z.object({
   reference: z.string(),
   title: z.string(),
   service: ServiceRef,
-  status: DocumentRequestPacketStatus.exclude(['DRAFT', 'CANCELLED']),
+  status: DocumentRequestPacketStatus.exclude(['DRAFT']),
   view: MyRequestPacketView,
   dueOn: CalendarDate.nullable(),
   /** Open, and the due date has passed. */

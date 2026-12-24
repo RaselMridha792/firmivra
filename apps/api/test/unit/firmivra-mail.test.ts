@@ -21,6 +21,7 @@ const database = {
     membership: {
       findFirst: ({ where }: { where: { user: { email: { equals: string } } } }) =>
         Promise.resolve(where.user.email.equals === team ? { userId: 'u' } : null),
+      findMany: () => Promise.resolve([{ user: { email: 'Owner@Firm.test' } }]),
     },
   }),
 } as unknown as ConstructorParameters<typeof FirmivraMailProvider>[0];
@@ -71,6 +72,16 @@ describe('Firmivra Mail', () => {
     expect(held).toBeInstanceOf(DeliveryError);
     expect(held).toMatchObject({ code: HELD_ON_DEV, retry: false });
     expect(sent.map((m) => m.to)).toEqual(['OWNER@firm.test', 'tester@example.test']);
+  });
+
+  it('Leads Review 3, Original 14: counts who sending would hold, by the same rule', async () => {
+    const audience = ['owner@FIRM.test', 'tester@example.test', 'client@gmail.com', 'b@x.test'];
+    await expect(
+      provider('hold', ['tester@example.test']).p.heldCount(firm, audience),
+    ).resolves.toBe(2);
+    await expect(provider('hold').p.heldCount(firm, ['client@gmail.com'])).resolves.toBe(1);
+    await expect(provider('hold').p.heldCount(firm, [])).resolves.toBe(0);
+    await expect(provider('live').p.heldCount(firm, audience)).resolves.toBe(0);
   });
 
   it('reads the switch and the list: only "live" sends to all; domains are ignored', () => {

@@ -14,10 +14,11 @@ import {
   Toast,
   type Column,
 } from '@firmivra/ui';
-import { FileArrowUp, Warning } from '@phosphor-icons/react';
+import { FileArrowUp, FileMagnifyingGlass, Warning } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
+import { useMe } from '../../../../../components/signed-in';
 import { api } from '../../../../../lib/api';
 import { approveBlocked } from './recon-rules';
 import { errorMessage } from '../../../../../lib/errors';
@@ -40,6 +41,8 @@ import {
 import { useFirmTimeZone } from '../../intake-forms/_components/expiry';
 import { ReasonDialog, cents, dollars } from './recon-parts';
 import { LongText } from './long-text';
+import { ReviewerDialog, reviewText } from './review-routing-dialog';
+import { StatementReadPanel } from './statement-read-panel';
 
 const KIND: Record<BookkeepingReconciliationItem['kind'], string> = {
   STANDARD: 'Standard',
@@ -65,13 +68,16 @@ const signed = (c: number) => (c > 0 ? `+${money(c)}` : c < 0 ? `−${money(-c)}
  */
 export function ReconciliationScreen({ id }: { id: string }) {
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
-  const [dialog, setDialog] = useState<'reopen' | 'statement'>();
+  const [dialog, setDialog] = useState<'reopen' | 'statement' | 'reviewer'>();
+  // Flow-N12: the Statement Check, open until closed (it reads the statement once per file).
+  const [reading, setReading] = useState(false);
   // A line ticked shows ticked at once; it settles when the save comes back (or rolls back).
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const notice: Notice = (text, tone) => setMessage({ text, tone });
   const act = useAct(notice);
   const { role } = useFirm();
   const manager = role === 'OWNER' || role === 'ADMIN';
+  const { me } = useMe();
   const rq = useApiQuery([...BK_KEY, 'recon', id], () => api.bookkeeping.getReconciliation(id));
   const iq = useApiQuery([...BK_KEY, 'recon', id, 'items'], () =>
     api.bookkeeping.reconciliationItems(id),
@@ -98,6 +104,8 @@ export function ReconciliationScreen({ id }: { id: string }) {
   const items = iq.data;
   const locked = p?.status === 'CLOSED';
   const editable = (r.status === 'IN_PROGRESS' || r.status === 'REOPENED') && !locked;
+  // Review 3 (Flow-N4): an Owner or Admin, or the assigned reviewer, approves or reopens it.
+  const reviews = manager || (r.reviewRouting === 'ASSIGNED' && r.reviewer?.userId === me.user.id);
   // The lines' figures are worked out fresh; the saved ones stand in until they load.
   const f = items ?? r;
   const blocked = approveBlocked({ ...f, statementDocumentId: r.statementDocumentId });
@@ -168,6 +176,10 @@ export function ReconciliationScreen({ id }: { id: string }) {
   ];
   const lines = items?.items ?? [];
   const open = lines.filter((t) => !t.cleared).map((t) => t.id);
+  // The lines cleared now, ticks on their way included: the Statement Check shows them.
+  const clearedNow = items
+    ? new Set(lines.filter((t) => pending[t.id] ?? t.cleared).map((t) => t.id))
+    : undefined;
   const done = lines.filter((t) => t.cleared).map((t) => t.id);
 
   return (
@@ -208,6 +220,9 @@ export function ReconciliationScreen({ id }: { id: string }) {
             {p ? ` · ${p.label}` : ''}
             {r.status === 'REOPENED' && r.reopenReason ? ` · Reopened: ${r.reopenReason}` : ''}
           </p>
+          <p className="text-sm text-muted" data-testid="recon-reviewer">
+            {reviewText(r)}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Reconciliation actions">
           {p ? (
@@ -216,22 +231,31 @@ export function ReconciliationScreen({ id }: { id: string }) {
             </Link>
           ) : null}
           {editable ? (
+            <button type="button" className={subtle} onClick={() => setDialog('reviewer')}>
+              Choose Reviewer
+            </button>
+          ) : null}
+          {editable ? (
             <button
               type="button"
               className={primary}
               onClick={() =>
-                void act(() => api.bookkeeping.markReconciliationReady(r.id), 'Ready for review.')
+                void act(
+                  () => api.bookkeeping.markReconciliationReady(r.id),
+                  (x) =>
+                    x.status === 'APPROVED' ? 'Approved: no review step.' : 'Ready for review.',
+                )
               }
             >
               Ready for Review
             </button>
           ) : null}
-          {manager && !locked && (r.status === 'READY_FOR_REVIEW' || r.status === 'APPROVED') ? (
+          {reviews && !locked && (r.status === 'READY_FOR_REVIEW' || r.status === 'APPROVED') ? (
             <button type="button" className={subtle} onClick={() => setDialog('reopen')}>
               Reopen
             </button>
           ) : null}
-          {manager && r.status === 'READY_FOR_REVIEW' ? (
+          {reviews && r.status === 'READY_FOR_REVIEW' ? (
             <button
               type="button"
               className={primary}
@@ -289,6 +313,17 @@ export function ReconciliationScreen({ id }: { id: string }) {
 
       {f.differenceCents !== 0 || r.discrepancyNote ? (
         <DiscrepancyNote r={r} editable={editable} act={act} />
+      ) : null}
+
+      {reading && r.statementDocumentId ? (
+        <StatementReadPanel
+          r={r}
+          bookkeepingClientId={p?.bookkeepingClientId}
+          editable={editable}
+          act={act}
+          cleared={clearedNow}
+          onClose={() => setReading(false)}
+        />
       ) : null}
 
       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
@@ -363,6 +398,7 @@ export function ReconciliationScreen({ id }: { id: string }) {
             editable={editable}
             onNotice={notice}
             onAttach={() => setDialog('statement')}
+            onRead={() => setReading(true)}
           />
           <section className={card} aria-label="Exceptions" data-testid="recon-exceptions">
             <h2 className="mb-2 font-display text-lg font-bold text-heading">Exceptions</h2>
@@ -410,6 +446,17 @@ export function ReconciliationScreen({ id }: { id: string }) {
           }
         />
       ) : null}
+      {dialog === 'reviewer' ? (
+        <ReviewerDialog
+          row={r}
+          clientId={p?.bookkeepingClientId}
+          subtitle={`${r.account.name}${p ? ` · ${p.label}` : ''}`}
+          onClose={() => setDialog(undefined)}
+          onSave={(body) =>
+            act(() => api.bookkeeping.setReconciliationReview(r.id, body), 'Reviewer saved.')
+          }
+        />
+      ) : null}
       {dialog === 'statement' && p ? (
         <StatementDialog
           r={r}
@@ -448,12 +495,15 @@ function StatementCard({
   editable,
   onNotice,
   onAttach,
+  onRead,
 }: {
   r: BookkeepingReconciliation;
   fromLedger: boolean;
   editable: boolean;
   onNotice: Notice;
   onAttach: () => void;
+  /** Flow-N12: open the Statement Check. */
+  onRead: () => void;
 }) {
   const act = useAct(onNotice);
   const [start, setStart] = useState(r.statementStart);
@@ -531,6 +581,12 @@ function StatementCard({
             ? 'The statement is attached and kept with the client’s documents.'
             : 'No statement attached yet.'}
         </p>
+        {r.statementDocumentId ? (
+          <button type="button" className={`${subtle} self-start`} onClick={onRead}>
+            <FileMagnifyingGlass aria-hidden weight="bold" className="size-4" />
+            Read Statement
+          </button>
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}

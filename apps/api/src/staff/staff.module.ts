@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { poolSecrets } from '../auth/sealed.js';
 import { SignInModule } from '../auth/sign-in.controller.js';
 import { ENV } from '../config/config.module.js';
+import { FieldEncryptionModule } from '../field-encryption/field-encryption.service.js';
 import { NotificationsModule } from '../notifications/notifications.controller.js';
 import type { Env } from '../config/env.js';
 import { DOCUMENTS_CONFIG, type DocumentsConfig, loadDocumentsConfig } from '../storage/config.js';
@@ -52,7 +53,7 @@ import { UsersService } from './users.service.js';
  * must never meet an ':id' route.
  */
 @Module({
-  imports: [SignInModule, ScanRouterModule, NotificationsModule],
+  imports: [SignInModule, ScanRouterModule, NotificationsModule, FieldEncryptionModule],
   controllers: [
     StaffDocumentsController,
     StaffController,

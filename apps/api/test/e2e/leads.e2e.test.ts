@@ -624,13 +624,24 @@ describe('convert', () => {
     expect(JSON.stringify(audit)).not.toContain(`lead-new-${run}`);
     expect(outbox).toHaveLength(1);
     expect(outbox[0]).toMatchObject({
-      template: 'client.portal-invite',
+      template: 'client.portal-invitation',
       to: `lead-new-${run}@example.test`,
       businessId: ids.firmA,
     });
-    expect(String((outbox[0]!.data as { signUpLink: string }).signUpLink)).toMatch(
-      new RegExp(`/${ids.slugA}/sign-up$`),
+    // Leads Review 3 (Original 17): the Portal Access invitation, a scoped link with its record.
+    expect(String((outbox[0]!.data as { link: string }).link)).toMatch(
+      new RegExp(`/${ids.slugA}/invitation#token=.+$`),
     );
+    const sent = await inFirm(ids.firmA, (tx) =>
+      tx.auditLog.count({
+        where: {
+          entityType: 'client',
+          entityId: res.clientId,
+          action: 'client.portal_invitation_sent',
+        },
+      }),
+    );
+    expect(sent).toBe(1);
     expect(codeOf(await firm('post', `/${lead}/convert`, people.ownerA, {}))).toBe(
       'INVALID_STATUS',
     );

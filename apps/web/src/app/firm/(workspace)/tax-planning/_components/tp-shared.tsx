@@ -32,9 +32,27 @@ const PLAN_TONE: Record<string, 'success' | 'info' | 'warning' | 'danger' | 'neu
   IMPLEMENTED: 'success',
   CLOSED: 'neutral',
 };
-export function PlanPill({ status }: { status: string | null }) {
+/**
+ * A plan's status. Review 3 R10: when the status and the plan's record disagree, the same note
+ * the plan shows stands beside it (`conflict`), so no list reads the status at its word.
+ */
+export function PlanPill({
+  status,
+  conflict,
+}: {
+  status: string | null;
+  conflict?: string | null;
+}) {
   return status ? (
-    <Badge tone={PLAN_TONE[status] ?? 'neutral'}>{PLAN_STATUS[status] ?? status}</Badge>
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <Badge tone={PLAN_TONE[status] ?? 'neutral'}>{PLAN_STATUS[status] ?? status}</Badge>
+      {conflict ? (
+        <span title={conflict} data-testid="status-conflict-flag">
+          <Badge tone="warning">Check status</Badge>
+          <span className="sr-only">{conflict}</span>
+        </span>
+      ) : null}
+    </span>
   ) : (
     <span className="text-muted">No plan</span>
   );

@@ -420,7 +420,7 @@ export function createCommunicationsMock({
    */
   const heldNote = () =>
     off() === 'email-held'
-      ? 'On this test site, emails go only to your firm’s own team addresses.'
+      ? 'On this test site, emails go only to your firm’s own team addresses. Firmivra’s administrators turn client email on for the live site.'
       : null;
   const readiness = () => [
     off() === 'email-off'
