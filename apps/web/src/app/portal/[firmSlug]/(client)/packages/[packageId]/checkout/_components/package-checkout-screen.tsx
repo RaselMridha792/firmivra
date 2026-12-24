@@ -297,15 +297,14 @@ function Totals({ quote: q }: { quote: PackageCheckoutQuote }) {
         </div>
       ))}
       <div className={row} data-testid="total-tax">
-        <dt className="text-text">
-          Tax{q.taxRateBps ? ` (${q.taxRateBps / 100}%)` : ''}
-          {partly ? (
-            <span className="block text-sm text-muted" data-testid="total-taxable">
-              On the taxable services only: {money(q.taxableCents)} of this order before discounts.
-            </span>
-          ) : null}
-        </dt>
+        <dt className="text-text">Tax{q.taxRateBps ? ` (${q.taxRateBps / 100}%)` : ''}</dt>
         <dd className="text-heading">{money(q.taxCents)}</dd>
+        {partly ? (
+          // Under the row, full width: on a phone the amount stays beside "Tax".
+          <dd className="basis-full text-sm text-muted" data-testid="total-taxable">
+            On the taxable services only: {money(q.taxableCents)} of this order before discounts.
+          </dd>
+        ) : null}
       </div>
       <div
         className={`${row} border-t border-border pt-2 text-lg font-bold`}
