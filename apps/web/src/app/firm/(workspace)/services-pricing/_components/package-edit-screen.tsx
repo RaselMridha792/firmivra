@@ -252,7 +252,13 @@ function Builder({
     appointmentTypeId: bookingTypeId || null,
     internalNotes: notes,
   });
-  const options = { invalidate: [...CATALOG_KEY] };
+  // Leaving the page is set here, not per call: the refetch after a save gives the package a new
+  // `version`, which remounts this builder (it is keyed on that), and a `mutate(…, { onSuccess })`
+  // callback is dropped once its component is gone, so the editor sometimes stayed open.
+  const options = {
+    invalidate: [...CATALOG_KEY],
+    onSuccess: () => router.push(`/services-pricing/packages/${id}`),
+  };
   const save = useApiMutation(async (activate: boolean) => {
     const saved = await api.servicesPricing.updatePackage(id, body());
     return activate ? api.servicesPricing.activatePackage(saved.id) : saved;
@@ -266,7 +272,6 @@ function Builder({
       return;
     }
     save.mutate(activate, {
-      onSuccess: () => router.push(`/services-pricing/packages/${id}`),
       onError: (e) => {
         if (errorCode(e) === 'INVALID_DISCOUNT') {
           setRefused(true);

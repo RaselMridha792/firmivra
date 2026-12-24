@@ -30,6 +30,33 @@ describe('useApiMutation onSuccess outlives the component', () => {
     expect(dropped).not.toHaveBeenCalled();
   });
 
+  // Admin Team's Edit Team Member and the Services & Pricing package editor are keyed on what
+  // the save changes (`updatedAt`, `version`), so the refetch itself remounts them: the form is
+  // there when Save is clicked and gone before the refetch ends. Their "saved" message and their
+  // way back to the package page were `mutate` callbacks and sometimes never ran.
+  it('still runs when the refetch remounts the form that saved', async () => {
+    const client = new QueryClient();
+    const order: string[] = [];
+    let unmount = (): void => undefined;
+    vi.spyOn(client, 'invalidateQueries').mockImplementation(async () => {
+      // The refetched record has a new key: React drops the old form and its observer.
+      unmount();
+      order.push('refetch');
+    });
+    const observer = new MutationObserver(
+      client,
+      apiMutationOptions(client, async (name: string) => ({ name }), {
+        invalidate: ['team'],
+        onSuccess: (saved) => order.push(`Changes to ${saved.name} were saved.`),
+      }),
+    );
+    unmount = observer.subscribe(() => undefined);
+    const dropped = vi.fn();
+    await observer.mutate('Fake Person', { onSuccess: dropped });
+    expect(order).toEqual(['Changes to Fake Person were saved.', 'refetch']);
+    expect(dropped).not.toHaveBeenCalled();
+  });
+
   it('runs nothing on failure', async () => {
     const client = new QueryClient();
     const done = vi.fn();
