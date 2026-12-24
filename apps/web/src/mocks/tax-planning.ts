@@ -113,6 +113,24 @@ const olderRecords = (): boolean => {
     return false;
   }
 };
+/**
+ * Review 3 R03: a spec's switch for a save that does not go through (sessionStorage
+ * 'firmivra-mock:tax-plan-save-fail' = 'on'): saving the plan's details or figures fails, as when
+ * the API cannot be reached, until the spec turns it off.
+ */
+const saveOffline = (): void => {
+  const on = (): boolean => {
+    try {
+      return (
+        typeof window !== 'undefined' &&
+        window.sessionStorage.getItem('firmivra-mock:tax-plan-save-fail') === 'on'
+      );
+    } catch {
+      return false;
+    }
+  };
+  if (on()) throw fail(503, 'UNAVAILABLE', 'The plan could not be saved. Try again in a moment.');
+};
 const ALEX: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000011', name: 'Alex Rivera' };
 
 const CLIENTS = [
@@ -1425,6 +1443,7 @@ export function createTaxPlanningMock({
     plan: (pid) => run(() => strip(findPlan(pid))),
     updatePlan: (pid, body) =>
       run(() => {
+        saveOffline();
         const input = parseInput(UpdateTaxPlanRequest, body);
         const p = findPlan(pid);
         editable(p);
@@ -1449,6 +1468,7 @@ export function createTaxPlanningMock({
     inputCatalog: () => run(() => INPUT_CATALOG),
     saveInputs: (pid, body) =>
       run(() => {
+        saveOffline();
         const input = parseInput(SavePlanInputsRequest, body);
         const p = findPlan(pid);
         editable(p);
