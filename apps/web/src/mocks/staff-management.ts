@@ -1,6 +1,8 @@
 import {
   ApiRequestError,
   ConfirmStaffDocumentUploadRequest,
+  ConfirmStaffPhotoUploadRequest,
+  CreateStaffPhotoUploadRequest,
   CreateCustomRoleRequest,
   CreateDepartmentRequest,
   CreateStaffDocumentUploadRequest,
@@ -157,6 +159,8 @@ interface Store {
   securityDefaults: Omit<StaffSecurityDefaults, 'existingAccounts'>;
   created: Map<string, string>;
   uploads: Map<string, { memberId: string; body: CreateStaffDocumentUploadRequest }>;
+  /** R05: a photo ticket, by its token, to the member it was made for. */
+  photoUploads: Map<string, string>;
   imports: Map<string, MockImport>;
   /** R07: a draft's pay, kept apart from its form data (the API seals it). */
   draftPay: Map<string, StaffCompensationInput>;
@@ -194,6 +198,30 @@ const PEOPLE: [
   ['Sam Whitley', 'TAX_PREPARER', 'INVITED', 'Tax Preparer', [0], 'STANDARD_USER'],
   ['Victor Lane', 'STAFF', 'DEACTIVATED', 'Marketing Coordinator', [5], 'STANDARD_USER'],
 ];
+
+/** A one-pixel PNG: the photo a mock upload "stores". */
+export const MOCK_PHOTO_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+/** Staff Review 3 R06: the Workload Limit switch after a save, by the API's rule. */
+function limitSwitch(
+  input: { maxWorkload?: number | null; workloadLimitEnabled?: boolean } | undefined,
+  saved: { maxWorkload: number | null; workloadLimitEnabled: boolean },
+): boolean {
+  const max = input?.maxWorkload !== undefined ? input.maxWorkload : saved.maxWorkload;
+  const asked = input?.workloadLimitEnabled;
+  if (asked === true && max === null)
+    throw new ApiRequestError(
+      400,
+      'VALIDATION_FAILED',
+      'Enter the maximum active clients before turning the workload limit on',
+      undefined,
+      undefined,
+      [{ path: 'details.workloadLimitEnabled', message: 'Enter the maximum active clients' }],
+    );
+  if (asked !== undefined) return asked;
+  return max === null ? false : saved.workloadLimitEnabled;
+}
 
 const ref = (m: Member): StaffRef => ({
   id: m.detail.id,
@@ -284,6 +312,7 @@ function seed(empty: boolean): Store {
     },
     created: new Map(),
     uploads: new Map(),
+    photoUploads: new Map(),
     imports: new Map(),
     draftPay: new Map(),
     next: 100,
@@ -361,6 +390,7 @@ function seed(empty: boolean): Store {
         backupTeam: null,
         primarySpecialty: role === 'TAX_PREPARER' ? 'TAX_PREPARATION' : null,
         maxWorkload: role === 'OWNER' ? null : 40,
+        workloadLimitEnabled: role !== 'OWNER',
         acceptsNewClients: status === 'ACTIVE',
       },
       mfa: security.mfa,
@@ -689,7 +719,7 @@ function toListItem(m: Member): StaffListItem {
     userId: d.userId,
     name: d.name,
     email: d.email,
-    avatarUrl: null,
+    avatarUrl: d.avatarUrl ?? null,
     jobTitle: d.jobTitle,
     departments: d.departments,
     role: d.role,
@@ -859,6 +889,7 @@ export function addInvitedMember(
       backupTeam: null,
       primarySpecialty: null,
       maxWorkload: null,
+      workloadLimitEnabled: false,
       acceptsNewClients: true,
     },
     mfa: 'PENDING',
@@ -1190,6 +1221,12 @@ export function createStaffMock(options: Options = {}): StaffClient {
       if (input.details?.workStartDate !== undefined)
         m.detail.profile.workStartDate = input.details.workStartDate;
       if (input.details?.office !== undefined) m.detail.profile.office = input.details.office;
+      // Staff Review 3 R06: the maximum and the switch as the form sent them.
+      if (input.details?.maxWorkload !== undefined)
+        m.detail.profile.maxWorkload = input.details.maxWorkload;
+      if (input.details?.acceptsNewClients !== undefined)
+        m.detail.profile.acceptsNewClients = input.details.acceptsNewClients;
+      m.detail.profile.workloadLimitEnabled = limitSwitch(input.details, m.detail.profile);
       if (input.compensation)
         Object.assign(m.compensation, input.compensation, { updatedAt: now() });
       // SM21: as the API, Send Welcome Email off still makes the invite, never emailed.
@@ -1285,7 +1322,10 @@ export function createStaffMock(options: Options = {}): StaffClient {
         if (d.timeZone !== undefined) p.timeZone = d.timeZone;
         if (d.employeeId !== undefined) p.employeeId = d.employeeId;
         if (d.primarySpecialty !== undefined) p.primarySpecialty = d.primarySpecialty;
+        // Staff Review 3 R06: as the API, on needs a maximum and a cleared maximum turns it off.
+        const limitOn = limitSwitch(d, p);
         if (d.maxWorkload !== undefined) p.maxWorkload = d.maxWorkload;
+        p.workloadLimitEnabled = limitOn;
         if (d.acceptsNewClients !== undefined) p.acceptsNewClients = d.acceptsNewClients;
         if (d.supervisorId !== undefined) {
           const boss = d.supervisorId ? g.find(d.supervisorId) : null;
@@ -1607,6 +1647,40 @@ export function createStaffMock(options: Options = {}): StaffClient {
       await g.allowed();
       ownerOrAdmin();
       return copy(g.find(id).documents.filter((d) => !d.archivedAt));
+    },
+    // Staff Review 3 R05: another member's photo, for whoever may edit them.
+    createPhotoUpload: async (id, body) => {
+      await g.allowed();
+      const input = parseInput(CreateStaffPhotoUploadRequest, body);
+      const m = g.find(id);
+      if (!m.detail.isYou && !g.authorityOf(m).edit) throw forbidden();
+      const n = s.next++;
+      s.photoUploads.set(`mock-photo-${n}`, id);
+      return {
+        uploadToken: `mock-photo-${n}`,
+        method: 'PUT',
+        url: `mock:staff-photo/${n}`,
+        headers: { 'content-type': input.contentType },
+        expiresAt: new Date(Date.now() + 4 * 60_000).toISOString(),
+      };
+    },
+    confirmPhotoUpload: async (id, body) => {
+      await g.allowed();
+      const { uploadToken } = parseInput(ConfirmStaffPhotoUploadRequest, body);
+      const m = g.find(id);
+      if (!m.detail.isYou && !g.authorityOf(m).edit) throw forbidden();
+      if (s.photoUploads.get(uploadToken) !== id)
+        throw fail(410, 'UPLOAD_EXPIRED', 'Upload the photo again');
+      s.photoUploads.delete(uploadToken);
+      m.detail.avatarUrl = MOCK_PHOTO_URL;
+      return { avatarUrl: MOCK_PHOTO_URL };
+    },
+    removePhoto: async (id) => {
+      await g.allowed();
+      const m = g.find(id);
+      if (!m.detail.isYou && !g.authorityOf(m).edit) throw forbidden();
+      m.detail.avatarUrl = null;
+      return { avatarUrl: null };
     },
     createDocumentUpload: async (id, body) => {
       await g.allowed();
@@ -2190,12 +2264,14 @@ export function createDepartmentsMock(options: Options = {}): DepartmentsClient 
     },
     summary: async () => {
       await g.allowed();
-      const live = s.members.filter((m) => m.detail.status !== 'DEACTIVATED');
+      // R09: as the API, Total Staff is every account, with each status named.
+      const staffCounts = assignedOf(s.members.map((m) => m.detail.status));
       return {
         departments: s.departments.filter((d) => d.status !== 'ARCHIVED').length,
         teams: s.teams.filter((t) => t.status !== 'ARCHIVED').length,
-        staff: live.length,
-        activeStaff: live.filter((m) => m.detail.status === 'ACTIVE').length,
+        staff: staffCounts.total,
+        activeStaff: staffCounts.active,
+        staffCounts,
       };
     },
     get: async (id) => {
