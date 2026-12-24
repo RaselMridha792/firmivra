@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
 import {
   type PlanVersionDetail,
@@ -17,6 +17,7 @@ import { likeEscape } from '../clients/clients.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { Notifier } from '../notifications/notifier.js';
 import {
   checkAssignee,
   checkMember,
@@ -207,12 +208,15 @@ export type Snapshot = Omit<
 /** The plans: list, create, change, figures, strategies, documents, status, versions and delivery. */
 @Injectable()
 export class TaxPlansService {
+  private readonly logger = new Logger(TaxPlansService.name);
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly read: TaxPlanReadService,
     private readonly audit: AuditService,
     private readonly messages: MessagesService,
     @Inject(ENV) private readonly env: Env,
+    private readonly notifier: Notifier,
   ) {}
 
   /** P4-8: the plan's page in the client's portal (`{PORTAL_BASE_URL}/{slug}/tax-plans/{id}`). */
@@ -1469,8 +1473,38 @@ export class TaxPlansService {
     await this.planEvent(ctx, plan.id, kind, { fromStatus: plan.status, toStatus: to, version });
   }
 
-  /** Send for Internal Review: a chosen reviewer (an active member of the firm), Under Review. */
-  review(
+  /**
+   * Send for Internal Review: a chosen reviewer (an active member of the firm), Under Review.
+   * Review 3 (R11-R12): the reviewer gets a bell item, after the step has committed.
+   */
+  async review(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    body: Out<typeof PlanReviewBody>,
+  ): Promise<TaxPlanDetail> {
+    const detail = await this.reviewStep(businessId, tenant, userId, id, body);
+    // Never the sender's own bell; a failure is logged and never undoes the step. Each request
+    // has its own key, so a plan sent for review again tells the reviewer again.
+    try {
+      await this.notifier.notify({
+        businessId,
+        event: 'tax-plan.review-requested',
+        recordId: id,
+        toUserIds: [body.reviewerUserId],
+        actorUserId: userId,
+        eventKey: `tax-plan.review-requested:${id}:${detail.etag}`,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `tax-plan.review-requested for plan ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
+      );
+    }
+    return detail;
+  }
+
+  private reviewStep(
     businessId: string,
     tenant: TenantContext,
     userId: string,
