@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import type { z } from 'zod';
 import type { OkResponse } from '@firmivra/types';
 import {
@@ -241,6 +242,7 @@ export class AnnouncementUnsubscribeController {
 
   @Post(':token/confirm')
   @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async confirm(@Param('token') token: string): Promise<OkResponse> {
     await this.links.confirmUnsubscribe(token);
     return OK;
