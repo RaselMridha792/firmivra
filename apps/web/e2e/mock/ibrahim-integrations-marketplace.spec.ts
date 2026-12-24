@@ -166,7 +166,8 @@ test('request modal validates the shared schema, submits once and confirms API a
   const receipt = dialog.getByTestId('request-receipt');
   await expect(receipt).toContainText('Reference:IR-00000000');
   await expect(receipt).toContainText(/Sent:[A-Z][a-z]{2} \d{1,2}, \d{4}/);
-  await expect(receipt).toContainText('Status:New');
+  // Octavia (Dec 24): the firm reads a new request as Submitted.
+  await expect(receipt).toContainText('Status:Submitted');
   await expect(dialog.getByRole('link', { name: 'View my requests' })).toHaveAttribute(
     'href',
     '/integrations/requests',
