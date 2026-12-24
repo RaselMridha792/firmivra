@@ -1248,6 +1248,56 @@ describe("R04: a business client's contact person signs up (Client Portal Review
     ]);
   });
 
+  it('keeps the business details and an override in the database; the request still waits', async () => {
+    const s = signUps.contactPhone;
+    const reviewer = staff.ownerX.id;
+    await asOwner({ kind: 'business', businessId: firmX.id }, async (tx) => {
+      await tx.clientAccount.update({
+        where: { id: s.accountId },
+        data: {
+          businessName: 'Example Bakery LLC (fake)',
+          businessAddressLine1: '100 Example Street',
+          businessCity: 'Las Vegas',
+          businessState: 'NV',
+          businessPostalCode: '89101',
+          businessEinStatus: 'HAS_EIN',
+          classificationReview: true,
+        },
+      });
+      const override = {
+        resolution: 'OVERRIDDEN' as const,
+        reviewedByUserId: reviewer,
+        reviewedAt: new Date(),
+        rationale: 'Two businesses share this phone',
+        evidence: 'Called the number on the record',
+      };
+      const key = {
+        businessId: firmX.id,
+        clientAccountId: s.accountId,
+        candidateClientId: records.business,
+      };
+      await tx.clientSignupMatchCandidate.upsert({
+        where: { businessId_clientAccountId_candidateClientId: key },
+        create: { ...key, matchedOn: ['contact_phone'], ...override },
+        update: override,
+      });
+    });
+    expect((await detail(s)).candidates[0]).toMatchObject({ resolution: 'OVERRIDDEN' });
+    // No route overrides a match yet (who may is the owner's answer), so approving is still refused.
+    const res = await approve(s);
+    expect([res.status, codeOf(res)]).toEqual([409, 'POTENTIAL_MATCH']);
+    const stored = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.clientAccount.findUniqueOrThrow({ where: { id: s.accountId } }),
+    );
+    expect(stored).toMatchObject({
+      status: 'PENDING_APPROVAL',
+      businessName: 'Example Bakery LLC (fake)',
+      businessState: 'NV',
+      businessEinStatus: 'HAS_EIN',
+      classificationReview: true,
+    });
+  });
+
   it('the firm may say it is not this person: it is someone else at the business', async () => {
     const d = await detail(signUps.contactEmail);
     expect(d.allowedActions).toContain('NOT_A_MATCH');

@@ -81,6 +81,8 @@ enum SignupCandidateResolution {
   OPEN
   NOT_A_MATCH
   VERIFIED
+  /// Approved as a new client despite this match, with a reason and evidence (R04).
+  OVERRIDDEN
 }
 
 /// Which contact on the firm's own client record was called: never the value, never a sign-up's.
@@ -116,6 +118,7 @@ enum SignupOperationKind {
   INVITE_DELIVERY
   RECOVERY_DELIVERY
   POLICY_CHANGE
+  OVERRIDE_MATCH
 }
 
 enum SignupOperationStatus {
@@ -1456,6 +1459,19 @@ model ClientAccount {
   /// locations; the client record takes it as its office when the sign-up is approved.
   selectedOfficeId      String?             @map("selected_office_id") @db.Uuid
   selectedOffice        FirmOffice?         @relation("ClientAccountSelectedOffice", fields: [businessId, selectedOfficeId], references: [businessId, id], onDelete: Restrict)
+  /// Client Portal Review 3 R04: what a Business sign-up says about the business, kept here until an
+  /// approval copies it to the new client's profile. The API requires the name and the address.
+  businessName          String?             @map("business_name")
+  businessAddressLine1  String?             @map("business_address_line1")
+  businessAddressLine2  String?             @map("business_address_line2")
+  businessCity          String?             @map("business_city")
+  /// Two capital letters.
+  businessState         String?             @map("business_state")
+  businessPostalCode    String?             @map("business_postal_code")
+  /// The answer to "Does the business have an EIN?", never the number (asked for later in the portal).
+  businessEinStatus     EinStatus?          @map("business_ein_status")
+  /// The account type the person chose may be wrong: the firm reviews it, Automatic Approval skips it.
+  classificationReview  Boolean             @default(false) @map("classification_review")
 
   business                 Business                     @relation(fields: [businessId], references: [id])
   user                     User                         @relation(fields: [userId], references: [id])
@@ -9987,6 +10003,9 @@ model ClientSignupMatchCandidate {
   reviewedAt        DateTime?                 @map("reviewed_at") @db.Timestamptz(3)
   /// At most 500 characters.
   rationale         String?
+  /// Client Portal Review 3 R04: what the member checked before an override, in words. At most 500
+  /// characters; never a document, a recording or an ID number.
+  evidence          String?
   createdAt         DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
