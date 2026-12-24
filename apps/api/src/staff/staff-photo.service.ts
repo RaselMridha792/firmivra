@@ -2,7 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import type { Database, TxClient } from '@firmivra/db';
-import { STAFF_PHOTO_LIMITS, type StaffPhoto, type UploadPutTicket } from '@firmivra/types';
+import {
+  STAFF_PHOTO_FIELD,
+  STAFF_PHOTO_LIMITS,
+  STAFF_PHOTO_NOT_AN_IMAGE,
+  type StaffPhoto,
+  type UploadPutTicket,
+} from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
 import { type PoolSecrets, Sealer } from '../auth/sealed.js';
 import { DATABASE } from '../database/database.module.js';
@@ -141,19 +147,20 @@ export class StaffPhotoService {
       throw refusal('UPLOAD_EXPIRED');
     const head = await this.s3('HEAD', () => this.storage.head(claim.key));
     const bytes = head ? await this.s3('GET', () => this.storage.read(claim.key)) : null;
-    const fine =
+    const stored =
       head &&
       head.contentEncoding === null &&
       bytes?.byteLength === claim.sizeBytes &&
       bytes.byteLength <= STAFF_PHOTO_LIMITS.maxBytes &&
-      createHash('sha256').update(bytes).digest('hex') === claim.sha256 &&
-      sniffImage(bytes) === claim.contentType;
-    if (!fine) {
+      createHash('sha256').update(bytes).digest('hex') === claim.sha256;
+    // The file that was sent, but not an image whatever its name says (a text file renamed
+    // .png): said on the photo field, in the screen's own words.
+    const notAnImage = stored && sniffImage(bytes) !== claim.contentType;
+    if (!stored || notAnImage) {
       await this.discard(claim.key);
-      throw invalid(
-        'uploadToken',
-        "The photo doesn't match what was uploaded, or it is not a JPG, PNG or WebP image",
-      );
+      throw notAnImage
+        ? invalid(STAFF_PHOTO_FIELD, STAFF_PHOTO_NOT_AN_IMAGE)
+        : invalid('uploadToken', "The photo doesn't match what was uploaded");
     }
     const old = await this.set(actor, of, claim.key);
     if (old && old !== claim.key) await this.discard(old);
