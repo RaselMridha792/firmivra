@@ -18,8 +18,9 @@ import { RequestIntegrationModal } from '../../marketplace/_components/request-i
 const TONES: Record<IntegrationRequestRow['status'], 'neutral' | 'info' | 'success' | 'danger'> = {
   NEW: 'info',
   REVIEWING: 'info',
-  PLANNED: 'neutral',
-  IN_DEVELOPMENT: 'neutral',
+  // Read as Under Review on this page (Octavia, Dec 24), so the same tone.
+  PLANNED: 'info',
+  IN_DEVELOPMENT: 'info',
   AVAILABLE: 'success',
   DECLINED: 'danger',
 };

@@ -367,10 +367,11 @@ const TEXT: Record<NotificationEvent, Writer> = {
   // Integrations Review 3 (R07): the tool the member asked for and its new status, in plain words.
   'integration-request.decided': (p) => {
     const tool = text(p, 'title') ?? 'the tool you asked for';
+    // Octavia (Dec 24): the requester's final words are Available or Unavailable.
     return text(p, 'status') === 'DECLINED'
       ? {
-          title: 'Integration request declined',
-          body: `Firmivra declined your integration request for ${tool}.`,
+          title: 'Integration unavailable',
+          body: `Your integration request for ${tool} is Unavailable.`,
         }
       : {
           title: 'Integration available',

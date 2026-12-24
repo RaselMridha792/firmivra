@@ -3,6 +3,7 @@
 import {
   type AdminIntegrationRequestDetail,
   INTEGRATION_REQUEST_NOTE_MAX,
+  INTEGRATION_REQUEST_REQUESTER_LABELS,
   type IntegrationRequestStatus,
   isIntegrationRequestNoticeStatus,
 } from '@firmivra/types';
@@ -82,10 +83,11 @@ function ReviewForm({
   function submit() {
     save.mutate(body, {
       onSuccess: (saved) => {
+        // Octavia (Dec 24): every status change also reaches the Super Admins' notifications.
         const told = tells
-          ? ` ${saved.requestedBy.name} gets one in-app notice shortly.`
+          ? ` ${saved.requestedBy.name} gets one in-app notice shortly. Super Admins are notified.`
           : body.status !== undefined
-            ? ' The firm sees the new status on its My requests; no notice is sent.'
+            ? ` The firm sees "${INTEGRATION_REQUEST_REQUESTER_LABELS[saved.status]}" on its My requests; no notice is sent to it. Super Admins are notified.`
             : '';
         onSaved(`Saved ${saved.reference}: ${statusLabel(saved.status)}.${told}`);
       },
