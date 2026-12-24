@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ApiRequestError,
+  CreateStaffPhotoUploadRequest,
   CreateStaffRequest,
   createDepartmentsClient,
   createRequest,
@@ -15,6 +16,7 @@ import {
   StaffAccessInput,
   StaffDraftData,
   StaffImportResult,
+  STAFF_PHOTO_LIMITS,
   StaffJobTitleListQuery,
   UpdateCustomRoleRequest,
   UpdateStaffRequest,
@@ -70,6 +72,7 @@ const detail = {
     backupTeam: null,
     primarySpecialty: null,
     maxWorkload: null,
+    workloadLimitEnabled: false,
     acceptsNewClients: true,
   },
   mfa: 'ENABLED',
@@ -189,6 +192,58 @@ describe('api.staff', () => {
     const result = await staff(fn).resetMfa(id, { confirm: true, reason: 'Lost phone' });
     expect(calls[0]?.url).toBe(`/api/v1/business/staff/${id}/reset-mfa`);
     expect(result.sessionsRevoked).toBe(2);
+  });
+
+  it('Staff Review 3 R05: sends a photo by ticket, confirm and remove, JPG, PNG or WebP up to 5 MB', async () => {
+    const file = {
+      fileName: 'fake-photo.png',
+      contentType: 'image/png' as const,
+      sizeBytes: 1200,
+      sha256: 'a'.repeat(64),
+    };
+    const ticket = fakeFetch(201, {
+      uploadToken: 'fake-token',
+      method: 'PUT',
+      url: 'https://files.example.test/put',
+      headers: {},
+      expiresAt: at,
+    });
+    await staff(ticket.fn).createPhotoUpload(id, file);
+    expect(ticket.calls[0]?.url).toBe(`/api/v1/business/staff/${id}/photo/uploads`);
+    expect(bodyOf(ticket.calls[0]?.init)).toEqual(file);
+
+    const confirm = fakeFetch(200, { avatarUrl: 'https://files.example.test/photo' });
+    await expect(
+      staff(confirm.fn).confirmPhotoUpload(id, { uploadToken: 'fake-token' }),
+    ).resolves.toEqual({ avatarUrl: 'https://files.example.test/photo' });
+    expect(confirm.calls[0]?.url).toBe(`/api/v1/business/staff/${id}/photo/uploads/confirm`);
+
+    const remove = fakeFetch(200, { avatarUrl: null });
+    await expect(staff(remove.fn).removePhoto(id)).resolves.toEqual({ avatarUrl: null });
+    expect(remove.calls[0]?.init.method).toBe('DELETE');
+
+    expect(
+      CreateStaffPhotoUploadRequest.safeParse({ ...file, contentType: 'image/gif' }).success,
+    ).toBe(false);
+    expect(
+      CreateStaffPhotoUploadRequest.safeParse({
+        ...file,
+        sizeBytes: STAFF_PHOTO_LIMITS.maxBytes + 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateStaffPhotoUploadRequest.safeParse({ ...file, sizeBytes: STAFF_PHOTO_LIMITS.maxBytes })
+        .success,
+    ).toBe(true);
+  });
+
+  it('Staff Review 3 R06: the Workload Limit switch is its own field of the details', () => {
+    const body = { version: at, details: { workloadLimitEnabled: false } };
+    expect(UpdateStaffRequest.safeParse(body).success).toBe(true);
+    expect(
+      UpdateStaffRequest.safeParse({ version: at, details: { workloadLimitEnabled: 'on' } })
+        .success,
+    ).toBe(false);
   });
 
   it('refuses a bad id before sending', async () => {
