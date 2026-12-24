@@ -77,10 +77,23 @@ export class LeadPipelineTabsService {
     return this.database.withScope({ kind: 'business', businessId }, fn);
   }
 
-  /** The lead's source, if the member reaches it and it is not archived: 404 otherwise. */
-  private async reachable(tx: TxClient, businessId: string, actor: PipelineActor, id: string) {
+  /**
+   * The lead's source, if the member reaches it and it is not archived: 404 otherwise. `read`
+   * (Leads Review 3, R2 15): a merged lead stays archived but its tabs read, as its profile does
+   * (pipeline.shared.ts); every write still needs an open lead.
+   */
+  private async reachable(
+    tx: TxClient,
+    businessId: string,
+    actor: PipelineActor,
+    id: string,
+    read = false,
+  ) {
+    const open: Prisma.LeadWhereInput = read
+      ? { id, OR: [{ archivedAt: null }, { mergedIntoLeadId: { not: null } }] }
+      : { id, archivedAt: null };
     const lead = await tx.lead.findFirst({
-      where: { AND: [visibleLead(businessId), reach(actor), { id, archivedAt: null }] },
+      where: { AND: [visibleLead(businessId), reach(actor), open] },
       select: { id: true, source: true },
     });
     if (!lead) throw notFound();
@@ -208,7 +221,7 @@ export class LeadPipelineTabsService {
   ): Promise<LeadActivityPage> {
     const after = q.cursor ? decodeCursor(q.cursor) : undefined;
     const page = await this.inFirm(businessId, async (tx) => {
-      const lead = await this.reachable(tx, businessId, actor, id);
+      const lead = await this.reachable(tx, businessId, actor, id, true);
       // R2 17a: a routing rule's row stands for the plain one it replaces.
       const replaced = await replacedActivityIds(tx, businessId, id);
       const where: Prisma.LeadActivityWhereInput = {
@@ -278,7 +291,7 @@ export class LeadPipelineTabsService {
 
   async notes(businessId: string, actor: PipelineActor, id: string): Promise<LeadNote[]> {
     const notes = await this.inFirm(businessId, async (tx) => {
-      await this.reachable(tx, businessId, actor, id);
+      await this.reachable(tx, businessId, actor, id, true);
       const rows = await tx.leadActivity.findMany({
         where: { businessId, leadId: id, kind: 'NOTE' },
         orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
@@ -328,7 +341,7 @@ export class LeadPipelineTabsService {
   /** R2 2: the lead's tasks (tasks.lead_id), open ones first by due date, then the done ones. */
   async tasks(businessId: string, actor: PipelineActor, id: string): Promise<LeadTask[]> {
     return this.inFirm(businessId, async (tx) => {
-      await this.reachable(tx, businessId, actor, id);
+      await this.reachable(tx, businessId, actor, id, true);
       return leadTasksOf(tx, businessId, id);
     });
   }
@@ -416,7 +429,7 @@ export class LeadPipelineTabsService {
     id: string,
   ): Promise<LeadAppointment[]> {
     const items = await this.inFirm(businessId, async (tx) => {
-      await this.reachable(tx, businessId, actor, id);
+      await this.reachable(tx, businessId, actor, id, true);
       return leadAppointmentsOf(tx, businessId, id);
     });
     await this.audit.log('lead.viewed', { type: 'lead', id }, { view: 'appointments' });
@@ -429,7 +442,7 @@ export class LeadPipelineTabsService {
     id: string,
   ): Promise<LeadDocumentsAndForms> {
     const result = await this.inFirm(businessId, async (tx) => {
-      await this.reachable(tx, businessId, actor, id);
+      await this.reachable(tx, businessId, actor, id, true);
       const [uploads, intakes] = await Promise.all([
         tx.leadUpload.findMany({
           where: { businessId, leadId: id },

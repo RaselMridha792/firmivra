@@ -35,6 +35,8 @@ import {
   BookkeepingReportRow,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SetBookkeepingReviewRequest,
+  BookkeepingReviewerList,
   BookkeepingSettings,
   BookkeepingStatusRefreshed,
   BookkeepingStatusRequest,
@@ -441,6 +443,26 @@ export function createBookkeepingClient(request: ApiRequest) {
       request(BookkeepingStatementRead, `${recon(id)}/statement/read`, post({})),
     markReconciliationReady: async (id: string): Promise<BookkeepingReconciliation> =>
       request(BookkeepingReconciliation, `${recon(id)}/ready`, post({})),
+    /**
+     * Review 3 (Flow-N4): the members Choose Reviewer offers; for one bookkeeping client, only
+     * those who can open its work.
+     */
+    reviewers: async (clientId?: string): Promise<BookkeepingReviewerList> =>
+      request(
+        BookkeepingReviewerList,
+        clientId
+          ? `${BASE}/reviewers?clientId=${encodeURIComponent(clientId)}`
+          : `${BASE}/reviewers`,
+      ),
+    /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
+    setReconciliationReview: async (
+      id: string,
+      body: SetBookkeepingReviewRequest,
+    ): Promise<BookkeepingReconciliation> =>
+      request(BookkeepingReconciliation, `${recon(id)}/review`, {
+        method: 'PUT',
+        body: parseInput(SetBookkeepingReviewRequest, body),
+      }),
     approveReconciliation: async (id: string): Promise<BookkeepingReconciliation> =>
       request(BookkeepingReconciliation, `${recon(id)}/approve`, post({})),
     reopenReconciliation: async (
@@ -511,6 +533,15 @@ export function createBookkeepingClient(request: ApiRequest) {
         `${report(reportId)}/send-back`,
         post(parseInput(BookkeepingSendBackRequest, body)),
       ),
+    /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
+    setReportReview: async (
+      reportId: string,
+      body: SetBookkeepingReviewRequest,
+    ): Promise<BookkeepingReportRow> =>
+      request(BookkeepingReportRow, `${report(reportId)}/review`, {
+        method: 'PUT',
+        body: parseInput(SetBookkeepingReviewRequest, body),
+      }),
     approveReport: async (reportId: string): Promise<BookkeepingReportRow> =>
       request(BookkeepingReportRow, `${report(reportId)}/approve`, post({})),
     deliverReport: async (

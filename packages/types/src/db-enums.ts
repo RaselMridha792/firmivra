@@ -393,6 +393,10 @@ export const BookkeepingReportType = z.enum([
 ]);
 export type BookkeepingReportType = z.infer<typeof BookkeepingReportType>;
 
+/** Bookkeeping Review 3 (Flow-N4): who reviews a report or reconciliation. ASSIGNED: the chosen reviewer (never the preparer; Owner and Admin may also act). SELF: the preparer approves their own work (Owner and Admin only). NONE: no review step (Owner and Admin only). */
+export const ReviewRouting = z.enum(['ASSIGNED', 'SELF', 'NONE']);
+export type ReviewRouting = z.infer<typeof ReviewRouting>;
+
 /** The work and review of one report: not started, being prepared, in review, approved, delivered to the client (which freezes it). */
 export const ReportReviewStatus = z.enum([
   'NOT_STARTED',

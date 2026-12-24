@@ -37,6 +37,7 @@ afterEach(() => {
 describe('health', () => {
   it('reports what answered and what is configured', async () => {
     vi.stubEnv('STRIPE_MODE', 'fake');
+    vi.stubEnv('COMMUNICATIONS_MAIL', 'live');
     const s = make({ email: { mode: 'ses' }, sms: { mode: 'sns' } });
     expect(await statusOf(s)).toEqual({
       api: 'ONLINE',
@@ -45,7 +46,18 @@ describe('health', () => {
       email: 'CONFIGURED',
       sms: 'CONFIGURED',
       payments: 'CONFIGURED',
+      campaign_email: 'CONFIGURED',
     });
+  });
+
+  it('Leads Review 3, Original 14: says whether client campaign email is on, and where it is turned on', async () => {
+    vi.stubEnv('COMMUNICATIONS_MAIL', '');
+    const off = (await make({}).health()).services.find((x) => x.key === 'campaign_email');
+    expect(off).toMatchObject({ status: 'NOT_CONFIGURED' });
+    expect(off?.detail).toContain('COMMUNICATIONS_MAIL=live');
+    vi.stubEnv('COMMUNICATIONS_MAIL', 'live');
+    const on = (await make({}).health()).services.find((x) => x.key === 'campaign_email');
+    expect(on).toMatchObject({ status: 'CONFIGURED', detail: expect.stringMatching(/^On:/) });
   });
 
   it('is DOWN when the database or storage fails, and says why the rest are off', async () => {
