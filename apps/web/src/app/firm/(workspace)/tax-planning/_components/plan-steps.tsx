@@ -170,25 +170,10 @@ export function PlanSteps({
       aria-label="Plan progress"
       data-testid="plan-progress"
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
-          <p className="text-sm font-semibold text-heading" data-testid="progress-count">
-            {progress.done} of {progress.total} steps complete
-          </p>
-          <span
-            role="progressbar"
-            aria-label="Plan steps complete"
-            aria-valuenow={progress.pct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            className="h-2.5 min-w-32 flex-1 overflow-hidden rounded-pill bg-disabled"
-          >
-            <span
-              className="block h-full rounded-pill bg-action"
-              style={{ width: `${progress.pct}%` }}
-            />
-          </span>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
+        <p className="text-sm font-semibold text-heading" data-testid="progress-count">
+          {progress.done} of {progress.total} steps complete
+        </p>
         <p
           role="status"
           data-testid="save-state"
@@ -198,6 +183,19 @@ export function PlanSteps({
           {saveText}
         </p>
       </div>
+      <span
+        role="progressbar"
+        aria-label="Plan steps complete"
+        aria-valuenow={progress.pct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="block h-2.5 w-full overflow-hidden rounded-pill bg-disabled"
+      >
+        <span
+          className="block h-full rounded-pill bg-action"
+          style={{ width: `${progress.pct}%` }}
+        />
+      </span>
       <nav aria-label="Plan steps" data-testid="stepper" className="flex flex-wrap gap-2">
         {steps.map((s) => {
           const current = step === s.step;
