@@ -30,6 +30,7 @@ import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { UnsavedDialog, useUnsavedGuard } from '../../../tasks/_components/unsaved-guard';
 
 import { MultiPick } from './multi-pick';
+import { type OwnDraft, ownDraftAfter } from './own-draft';
 import { SectionCard } from './section-card';
 import { savedSummary } from './with-draft';
 import { WizardHeader } from './wizard-header';
@@ -170,7 +171,26 @@ function check(f: Form): Record<string, string> {
  * Draft, Next (step 2 with the draft) and Create Account (the contract's step 1 variant).
  */
 export function AccountStep({ draftId }: { draftId?: string }) {
-  return draftId ? <DraftLoader draftId={draftId} /> : <AccountForm draftId={null} base={{}} />;
+  // The draft the form on screen saved itself: the address then gains `?draft=<id>`, and the
+  // form stays as it is (its "Draft saved" note, and what is typed next) instead of being
+  // loaded again from the draft. Leaving that address starts a fresh form (`round`).
+  const [own, setOwn] = useState<OwnDraft | null>(null);
+  const [round, setRound] = useState(0);
+  const next = ownDraftAfter(own, draftId);
+  if (next === 'left') {
+    setOwn(null);
+    setRound(round + 1);
+  } else if (next !== own) setOwn(next);
+  return draftId && draftId !== own?.id ? (
+    <DraftLoader draftId={draftId} />
+  ) : (
+    <AccountForm
+      key={round}
+      draftId={null}
+      base={{}}
+      onOwnDraft={(id) => setOwn({ id, shown: false })}
+    />
+  );
 }
 
 function DraftLoader({ draftId }: { draftId: string }) {
@@ -197,10 +217,13 @@ function AccountForm({
   draftId: startDraft,
   base,
   notice,
+  onOwnDraft,
 }: {
   draftId: string | null;
   base: StaffDraftData;
   notice?: string;
+  /** Save as Draft on a form opened without a draft: the draft it now saves into. */
+  onOwnDraft?: (id: string) => void;
 }) {
   const router = useRouter();
   const options = useApiQuery(['staff', 'options'], () => api.staff.options());
@@ -244,6 +267,7 @@ function AccountForm({
   const onSaveDraft = () =>
     draft((id) => {
       guard.rebase();
+      onOwnDraft?.(id);
       router.replace(stepHref('account', id), { scroll: false });
     });
   const onNext = () => {
