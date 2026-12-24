@@ -1752,6 +1752,16 @@ export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType
 export const TaxPlanApprovalMethod = z.enum(['PORTAL', 'MANUAL']);
 export type TaxPlanApprovalMethod = z.infer<typeof TaxPlanApprovalMethod>;
 
+/** Tax Planning Review 3 R11-R12: how a manual approval reached the firm. */
+export const TaxPlanApprovalManualMethod = z.enum([
+  'EMAIL',
+  'PHONE',
+  'IN_PERSON',
+  'SIGNED_DOCUMENT',
+  'OTHER',
+]);
+export type TaxPlanApprovalManualMethod = z.infer<typeof TaxPlanApprovalManualMethod>;
+
 /** R1 (Nov 14, Tax Planning Review 2 approved workflow): who asks. */
 export const TaxPlanRequestDirection = z.enum(['FIRM_TO_CLIENT', 'CLIENT_TO_FIRM']);
 export type TaxPlanRequestDirection = z.infer<typeof TaxPlanRequestDirection>;

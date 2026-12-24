@@ -11777,6 +11777,10 @@ model TaxPlan {
   goals              PlanningGoal[]   @default([])
   /// The client's own goal, with OTHER.
   otherGoal          String?          @map("other_goal")
+  /// Tax Planning Review 3 R13: the client's own goals, in their own words. At most 20, each with
+  /// something in it and at most 200 characters, no two the same ignoring case (database CHECK).
+  /// Backfilled from other_goal, which stays for now.
+  customGoals        String[]         @default([]) @map("custom_goals")
   /// Staff only.
   notes              String?
   /// Shown to the client only when set.
@@ -11962,22 +11966,33 @@ enum TaxPlanApprovalMethod {
   MANUAL
 }
 
+/// Tax Planning Review 3 R11-R12: how a manual approval reached the firm.
+enum TaxPlanApprovalManualMethod {
+  EMAIL
+  PHONE
+  IN_PERSON
+  SIGNED_DOCUMENT
+  OTHER
+}
+
 /// R1 (Nov 14, Tax Planning Review 2 approved workflow): the client's approval of one exact plan
 /// version (tax_plan_versions), with its date. One per version, append-only (no update or delete).
 /// MANUAL needs the staff member who recorded it and a note on how it was documented, with an
 /// optional proof document; approved_on is never after today (database rules).
 model TaxPlanApproval {
-  id               String                @id @default(uuid(7)) @db.Uuid
-  businessId       String                @map("business_id") @db.Uuid
-  clientId         String                @map("client_id") @db.Uuid
-  planId           String                @map("plan_id") @db.Uuid
+  id               String                       @id @default(uuid(7)) @db.Uuid
+  businessId       String                       @map("business_id") @db.Uuid
+  clientId         String                       @map("client_id") @db.Uuid
+  planId           String                       @map("plan_id") @db.Uuid
   version          Int
   method           TaxPlanApprovalMethod
-  approvedOn       DateTime              @map("approved_on") @db.Date
+  /// With MANUAL, and only with it (database CHECK).
+  manualMethod     TaxPlanApprovalManualMethod? @map("manual_method")
+  approvedOn       DateTime                     @map("approved_on") @db.Date
   note             String?
-  documentId       String?               @map("document_id") @db.Uuid
-  recordedByUserId String?               @map("recorded_by_user_id") @db.Uuid
-  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  documentId       String?                      @map("document_id") @db.Uuid
+  recordedByUserId String?                      @map("recorded_by_user_id") @db.Uuid
+  createdAt        DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
 
   plan        TaxPlan        @relation(fields: [businessId, clientId, planId], references: [businessId, clientId, id], onDelete: Restrict)
   planVersion TaxPlanVersion @relation(fields: [businessId, planId, version], references: [businessId, planId, version], onDelete: Restrict)
@@ -12072,14 +12087,17 @@ model TaxPlanningResource {
 /// A document attached to a plan (the upload box), with its type and, optionally, the plan
 /// strategy it supports. One of the plan client's documents.
 model TaxPlanDocument {
-  id             String   @id @default(uuid(7)) @db.Uuid
-  businessId     String   @map("business_id") @db.Uuid
-  planId         String   @map("plan_id") @db.Uuid
-  documentId     String   @map("document_id") @db.Uuid
-  planStrategyId String?  @map("plan_strategy_id") @db.Uuid
-  category       String?
-  addedByUserId  String?  @map("added_by_user_id") @db.Uuid
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  id               String   @id @default(uuid(7)) @db.Uuid
+  businessId       String   @map("business_id") @db.Uuid
+  planId           String   @map("plan_id") @db.Uuid
+  documentId       String   @map("document_id") @db.Uuid
+  planStrategyId   String?  @map("plan_strategy_id") @db.Uuid
+  category         String?
+  /// Tax Planning Review 3 R04: the client sees this file with the plan. Off until staff share it.
+  /// A sent version keeps the ids of the files shared then in its snapshot, so it never changes.
+  sharedWithClient Boolean  @default(false) @map("shared_with_client")
+  addedByUserId    String?  @map("added_by_user_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   plan         TaxPlan          @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
   document     Document         @relation(fields: [businessId, documentId], references: [businessId, id], onDelete: Cascade)

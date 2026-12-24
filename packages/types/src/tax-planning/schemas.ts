@@ -13,6 +13,7 @@ import {
   StrategyCategory,
   TaskPriority,
   TaxFilingStatus,
+  TaxPlanApprovalManualMethod,
   TaxPlanEventKind,
   TaxPlanStatus,
   TaxPlanType,
@@ -751,9 +752,11 @@ export type StaffApprovePlanRequest = z.input<typeof StaffApprovePlanRequest>;
  * Review 2 workflow: POST .../plans/{id}/approvals records the client's documented approval of an
  * exact version sent for review (the newest by default), with its date (never after today) and how
  * it was documented, optionally with the proof (a document of the client's): Client Approved.
+ * `manualMethod` is how the approval reached the firm (Review 3 R11-R12); left out, it is OTHER.
  */
 export const RecordPlanApprovalRequest = z.strictObject({
   version: z.number().int().min(1).optional(),
+  manualMethod: TaxPlanApprovalManualMethod.optional(),
   approvedOn: CalendarDate,
   note: text(2_000, 'many'),
   documentId: z.uuid().nullable().optional(),
