@@ -291,6 +291,11 @@ const TEXT: Record<NotificationEvent, Writer> = {
       body: `The dispute of ${who(p)}'s payment for ${invoice} is closed. Stripe shows how it ended.`,
     };
   },
+  // A real package order, for the firm: the package and the client, never an amount.
+  'package-order.placed': (p) => ({
+    title: 'New package order',
+    body: `${who(p)} ordered ${text(p, 'package') ?? 'a package'}.${text(p, 'number') ? ` Invoice ${text(p, 'number')}.` : ''}`,
+  }),
   'account.password-changed': () => ({
     title: 'Password changed',
     body: "Your password was changed. If this wasn't you, contact your firm right away.",

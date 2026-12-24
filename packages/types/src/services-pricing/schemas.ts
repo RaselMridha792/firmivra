@@ -648,8 +648,9 @@ export const CheckPromotionCodeRequest = z.strictObject({
 export type CheckPromotionCodeRequest = z.input<typeof CheckPromotionCodeRequest>;
 
 /**
- * A code is checked for existence, live dates, item scope, stacking and an exhausted real-redemption
- * limit, in that order. Otherwise it applies.
+ * A code is checked for existence, live dates, item scope, who the client is (at checkout only:
+ * a check with no client never answers NEW_CLIENTS_ONLY or EXISTING_CLIENTS_ONLY), stacking and an
+ * exhausted real-redemption limit, in that order. Otherwise it applies.
  */
 export const PromotionCheckResult = z.enum([
   'APPLIES',
@@ -660,6 +661,10 @@ export const PromotionCheckResult = z.enum([
   'WRONG_CATEGORY',
   'WRONG_SERVICE',
   'WRONG_PACKAGE',
+  /** The code is for new clients, and this client is not new to the firm. */
+  'NEW_CLIENTS_ONLY',
+  /** The code is for existing clients, and this client is new to the firm. */
+  'EXISTING_CLIENTS_ONLY',
   'DOES_NOT_STACK',
   'USAGE_LIMIT_REACHED',
 ]);

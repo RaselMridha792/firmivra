@@ -144,11 +144,13 @@ export const CLIENT_NAMED_EVENTS: ReadonlySet<NotificationEvent> = new Set<Notif
 
 /**
  * Staff events with an email copy through the outbox (a member's own address, as NotifyService
- * finds it): the deadline reminder only. Every other email copy is the client's.
+ * finds it): the reminders and a new package order. Every other email copy is the client's.
  */
 export const STAFF_EMAIL_EVENTS: ReadonlySet<NotificationEvent> = new Set<NotificationEvent>([
   'project-deadline.reminder',
   'task.reminder',
+  // Services & Pricing Review 3: a real package order, to the Owners, Admins and assigned member.
+  'package-order.placed',
 ]);
 
 /** A programming error in the call (unknown event, bad id, a side the event never reaches). */
@@ -390,9 +392,24 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
   invoice: async (tx, businessId, id) => {
     const r = await tx.invoice.findFirst({
       where: { businessId, id },
-      select: { clientId: true, number: true, dueOn: true },
+      select: {
+        clientId: true,
+        number: true,
+        dueOn: true,
+        // A package order's invoice: the package's name (the firm's own words) for its notice.
+        packageOrder: { select: { package: { select: { name: true } } } },
+      },
     });
-    return r && { clientId: r.clientId, values: { number: short(r.number), dueOn: day(r.dueOn) } };
+    return (
+      r && {
+        clientId: r.clientId,
+        values: {
+          number: short(r.number),
+          dueOn: day(r.dueOn),
+          ...(r.packageOrder ? { package: short(r.packageOrder.package.name) } : {}),
+        },
+      }
+    );
   },
   // A sign-up waiting: the firm's sign-ups page, no client record yet.
   client_account: async (tx, businessId, id) => {
@@ -555,6 +572,8 @@ const EMAIL_EVENTS = new Set<NotificationEvent>([
   // Invoices Review 2 (I-C02, I-N04): the reminders before the due date and the overdue notices.
   'invoice.reminder',
   'invoice.overdue',
+  // Services & Pricing Review 3: the firm's copy of a new package order.
+  'package-order.placed',
   // Intake Forms Review Two 19b: a form sent by Email (the sender passes `email: false` otherwise).
   'intake.sent',
   // Its first and final reminders, the same way.
@@ -845,6 +864,19 @@ async function recipientsOf(
   }
   return { recipients: out, clientName };
 }
+
+/** The data of a member's email about a new package order: never the client or an amount. */
+const packageOrderCopy = (
+  name: string,
+  packageName: string,
+  invoiceNumber: string,
+  link: string,
+) => ({
+  name,
+  packageName: packageName || 'a package',
+  invoiceNumber,
+  link,
+});
 
 /** The provider id of the attempt being made, handed from the send back to its outbox row. */
 const attemptSink = new AsyncLocalStorage<{ providerMessageId?: string }>();
@@ -1153,11 +1185,12 @@ export class Notifier {
 
   /** The record's page on the firm's portal, from config (never from the caller). */
   /** The firm app's page for a staff email copy (APP_BASE_URL, from config). */
-  private appLink(target: { kind: NotificationTargetKind; id: string }): string {
-    const page = notificationLink(
-      { kind: target.kind, id: target.id, clientId: null },
-      { site: 'firm' },
-    );
+  private appLink(
+    target: { kind: NotificationTargetKind; id: string },
+    /** The record's client, for a page that is the client's (an invoice's). */
+    clientId: string | null = null,
+  ): string {
+    const page = notificationLink({ kind: target.kind, id: target.id, clientId }, { site: 'firm' });
     if (!page) throw new Error('NoFirmPage');
     return `${this.env.APP_BASE_URL.replace(/\/+$/, '')}${page}`;
   }
@@ -1352,7 +1385,20 @@ export class Notifier {
     try {
       const link =
         recipient.side === 'staff'
-          ? this.appLink(target)
+          ? this.appLink(
+              target,
+              // A package order's notice opens the client's invoices on the firm's site.
+              template === 'package-order.placed'
+                ? await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+                    tx.invoice
+                      .findFirst({
+                        where: { businessId, id: target.id },
+                        select: { clientId: true },
+                      })
+                      .then((i) => i?.clientId ?? null),
+                  )
+                : null,
+            )
           : await this.portalLink(businessId, target);
       const v = target.values;
       const str = (key: string) => (typeof v[key] === 'string' ? v[key] : '');
@@ -1419,7 +1465,12 @@ export class Notifier {
                     ),
                   }
                 : template === 'document.requested'
-                  ? { name: recipient.name, title: str('title'), dueOn: str('dueOn') || null, link }
+                  ? {
+                      name: recipient.name,
+                      title: str('title'),
+                      dueOn: str('dueOn') || null,
+                      link,
+                    }
                   : template === 'report.published'
                     ? { name: recipient.name, title: str('title') || 'your service', link }
                     : template === 'payroll-report.published' ||
@@ -1456,20 +1507,28 @@ export class Notifier {
                                   dueOn: str('dueOn'),
                                   link,
                                 }
-                              : {
-                                  name: recipient.name,
-                                  title: str('title'),
-                                  startsAt: new Date(str('startsAt')),
-                                  timeZone: str('timeZone'),
-                                  link,
-                                  // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
-                                  ...(await this.database.withScope(
-                                    { kind: 'business', businessId },
-                                    (tx) => noticeWords(tx, businessId, target.id, template),
-                                  )),
-                                  // A1: only the appointment's own client confirms it.
-                                  ...(recipient.attendee ? { confirmAsk: false } : {}),
-                                };
+                              : template === 'package-order.placed'
+                                ? // A new package order, for a member: the package and the invoice's number only.
+                                  packageOrderCopy(
+                                    recipient.name,
+                                    str('package'),
+                                    str('number'),
+                                    link,
+                                  )
+                                : {
+                                    name: recipient.name,
+                                    title: str('title'),
+                                    startsAt: new Date(str('startsAt')),
+                                    timeZone: str('timeZone'),
+                                    link,
+                                    // Review 2 (B7, B9): read when the email is sent, never kept in the outbox.
+                                    ...(await this.database.withScope(
+                                      { kind: 'business', businessId },
+                                      (tx) => noticeWords(tx, businessId, target.id, template),
+                                    )),
+                                    // A1: only the appointment's own client confirms it.
+                                    ...(recipient.attendee ? { confirmAsk: false } : {}),
+                                  };
       const sent = await this.sender.send({
         template,
         to: recipient.email!,

@@ -131,7 +131,8 @@ export function CheckCodeDialog({ onClose }: { onClose: () => void }) {
           </p>
         ) : null}
         <p className="text-xs text-muted">
-          Codes are not yet redeemed at payment: this check is how to test one.
+          A code is used when a client places a package order. To try a whole order with no charge,
+          open a package and use Test Checkout.
         </p>
       </div>
     </Modal>

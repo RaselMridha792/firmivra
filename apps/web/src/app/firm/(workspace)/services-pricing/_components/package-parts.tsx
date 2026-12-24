@@ -78,9 +78,7 @@ export function PackagePreview({ data }: { data: PreviewData }) {
           ))}
         </ul>
       )}
-      <span className="mt-4 flex min-h-11 items-center justify-center rounded-control bg-action text-base font-medium text-on-action">
-        {data.bookable ? 'Book This Package' : 'Ask About This Package'}
-      </span>
+      <PreviewActions data={data} className="mt-4" />
     </div>
   );
 }
@@ -170,9 +168,7 @@ function FullPage({ data }: { data: PreviewData }) {
         </p>
       ) : null}
       {/* Drawn as clients see it; checkout is not part of this staff preview. */}
-      <span className="flex min-h-11 items-center justify-center rounded-control bg-action text-base font-medium text-on-action">
-        {data.bookable ? 'Book This Package' : 'Ask About This Package'}
-      </span>
+      <PreviewActions data={data} />
     </div>
   );
 }
@@ -248,5 +244,24 @@ export function Panel({
       </header>
       {children}
     </section>
+  );
+}
+
+/**
+ * The package page's buttons as clients see them: Buy This Package once it has a price (Review 3:
+ * clients check out online), then Book or Ask. Drawn only; nothing here is clickable.
+ */
+function PreviewActions({ data, className = '' }: { data: PreviewData; className?: string }) {
+  const priced = data.priceCents !== null;
+  const base = 'flex min-h-11 items-center justify-center rounded-control text-base font-medium';
+  return (
+    <div className={`flex flex-col gap-2 ${className}`} data-testid="preview-actions">
+      {priced ? <span className={`${base} bg-action text-on-action`}>Buy This Package</span> : null}
+      <span
+        className={`${base} ${priced ? 'border border-action bg-surface text-action' : 'bg-action text-on-action'}`}
+      >
+        {data.bookable ? 'Book This Package' : 'Ask About This Package'}
+      </span>
+    </div>
   );
 }

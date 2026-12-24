@@ -1004,6 +1004,31 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
     };
   },
 
+  // Services & Pricing Review 3: a real package order. No client name, no amount.
+  'package-order.placed': (d, b, o) => ({
+    channel: 'email',
+    subject: `New package order at ${b.name}`,
+    blocks: [
+      hello(d),
+      text(
+        `A client placed an order for ${required(d, 'packageName')}. Its invoice is ${required(d, 'invoiceNumber')}.`,
+      ),
+      button('Open the client’s invoices', link(d, 'link', o)),
+    ],
+  }),
+  // A $0 order is complete: the client reads what their screen says, never "Canceled".
+  'package-order.confirmed': (d, b, o) => ({
+    channel: 'email',
+    subject: `Your order with ${b.name} is confirmed`,
+    blocks: [
+      hello(d),
+      text(`Your order for ${required(d, 'packageName')} with ${b.name} is complete.`),
+      { kind: 'facts', rows: [['Order status', required(d, 'status')]] },
+      text('There is nothing to pay and no card was needed.'),
+      button('Go to My Services', link(d, 'link', o)),
+    ],
+  }),
+
   'begin-online.resume-link': (d, b, o) => {
     const firm = b.name;
     return {

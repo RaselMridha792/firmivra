@@ -226,6 +226,12 @@ export const NOTIFICATION_EVENTS = {
    */
   'payment.disputed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
   'payment.dispute-closed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
+  /**
+   * Services & Pricing Review 3 (the lead, Dec 23): a client placed a real package order. A bell
+   * item and an email for the Owners, the Admins and the client's assigned member; it opens the
+   * order's invoice. It names the package and the client, never an amount. A test order has none.
+   */
+  'package-order.placed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
   // ----- Account and team (locked) -----
   'account.password-changed': { category: 'ACCOUNT', kind: 'user', to: 'both' },
   /**
