@@ -13,5 +13,7 @@ export const PAYROLL_VIEW = {
   status: '',
   assignedUserId: '',
   syncStatus: '',
+  nextFrom: '',
+  nextTo: '',
 };
 export type PayrollView = typeof PAYROLL_VIEW;

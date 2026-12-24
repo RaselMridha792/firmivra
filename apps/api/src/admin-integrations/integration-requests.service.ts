@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@firmivra/db';
 import {
   type AdminIntegrationRequestDetail,
   type AdminIntegrationRequestEvent,
   type AdminIntegrationRequestRow,
+  INTEGRATION_REQUEST_STATUS_LABELS,
   integrationRequestReference,
   type IntegrationRequestStatus,
   isIntegrationRequestNoticeStatus,
@@ -268,6 +270,31 @@ export class AdminIntegrationRequestsService {
             fields: ['status'],
           },
         });
+        // Octavia (Dec 24): every Super Admin gets a bell item for every status change, the
+        // interim ones included (the requester still hears only of Available or Unavailable).
+        // createMany: no RETURNING, since an admin may insert another's item but reads only their own.
+        const admins = await tx.platformAdmin.findMany({
+          where: { role: 'SUPER_ADMIN' },
+          select: { userId: true },
+        });
+        const from = INTEGRATION_REQUEST_STATUS_LABELS[current.status];
+        const to = INTEGRATION_REQUEST_STATUS_LABELS[status];
+        if (admins.length > 0) {
+          await tx.platformNotification.createMany({
+            data: admins.map(({ userId }) => ({
+              recipientUserId: userId,
+              category: 'INTEGRATIONS' as const,
+              type: 'integration_request.status_changed',
+              title: `${audit.label}: ${to}`.slice(0, 200),
+              body: `Integration request status changed from ${from} to ${to}.`,
+              sourceType: ENTITY,
+              sourceId: id,
+              sourceLabel: audit.label.slice(0, 200),
+              businessId: current.business_id,
+              eventKey: `integration_request.status_changed:${id}:${randomUUID()}`,
+            })),
+          });
+        }
       }
       if (noteChanged) {
         await auditIn(tx, {

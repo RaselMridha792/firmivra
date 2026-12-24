@@ -12,6 +12,7 @@ import {
   BulkBar,
   Button,
   type Column,
+  DateRangePicker,
   Input,
   KpiCard,
   Modal,
@@ -102,6 +103,8 @@ const BLANK = {
   status: '',
   assignedUserId: '',
   syncStatus: '',
+  nextFrom: '',
+  nextTo: '',
 };
 
 /** The filters of a view from the address; a value the API would refuse is left out. */
@@ -116,6 +119,8 @@ function viewFilters(view: PayrollView): typeof BLANK {
     status: keep('status'),
     assignedUserId: keep('assignedUserId'),
     syncStatus: keep('syncStatus'),
+    nextFrom: keep('nextFrom'),
+    nextTo: keep('nextTo'),
   };
 }
 
@@ -136,6 +141,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     PayrollClientTab.safeParse(initial.tab).data ?? 'ALL',
   );
   const [filters, setFilters] = useState(() => viewFilters(initial));
+  // F06: Clear also drops a reversed date range the picker is still holding on screen.
+  const [cleared, setCleared] = useState(0);
   const [more, setMore] = useState(Object.values(viewFilters(initial)).some(Boolean));
   const [search, setSearch] = useState(initial.q);
   const [page, setPage] = useState(pageOf(initial.page));
@@ -205,6 +212,9 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     ...(filters.status ? { status: filters.status as 'ON_TRACK' } : {}),
     ...(filters.assignedUserId ? { assignedUserId: filters.assignedUserId } : {}),
     ...(filters.syncStatus ? { syncStatus: filters.syncStatus as 'SYNCED' } : {}),
+    // Payroll Review 3 F06 (Octavia, Dec 24): a next payroll date range, both days included.
+    ...(filters.nextFrom ? { nextFrom: filters.nextFrom } : {}),
+    ...(filters.nextTo ? { nextTo: filters.nextTo } : {}),
     ...(term ? { search: term } : {}),
     ...sort,
     page,
@@ -236,6 +246,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const clearAll = () => {
     setTab('ALL');
     setFilters(BLANK);
+    setCleared((n) => n + 1);
     setSearch('');
     setPage(1);
     setSelected([]);
@@ -646,6 +657,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                     className="text-sm font-medium text-link"
                     onClick={() => {
                       setFilters(BLANK);
+                      setCleared((n) => n + 1);
                       setSearch('');
                       setPage(1);
                     }}
@@ -678,6 +690,15 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                           { value: 'NEVER', label: 'Never synced' },
                           { value: 'NOT_CONNECTED', label: 'Not connected' },
                         ]}
+                      />
+                    </div>
+                    <div data-testid="filter-next-payroll">
+                      <DateRangePicker
+                        key={cleared}
+                        label="Next Payroll Date"
+                        strict
+                        value={{ from: filters.nextFrom, to: filters.nextTo }}
+                        onChange={(r) => set({ nextFrom: r.from, nextTo: r.to })}
                       />
                     </div>
                   </div>

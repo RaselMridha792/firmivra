@@ -147,6 +147,19 @@ const trailOf = (requestId: string) =>
       },
     }),
   );
+/** Octavia (Dec 24): the Super Admin's bell items about a request, oldest first. */
+const adminBell = (requestId: string) =>
+  asOwner({ kind: 'platform' }, (tx) =>
+    tx.platformNotification.findMany({
+      where: {
+        sourceType: 'integration_request',
+        sourceId: requestId,
+        recipientUserId: fx.users.admin.id,
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { category: true, type: true, title: true, body: true, businessId: true },
+    }),
+  );
 
 const ids = {} as Record<'owner' | 'admin' | 'leaver' | 'b', string>;
 const send = async (who: Who, providerName: string, at: 'a' | 'b' = 'a') =>
@@ -346,6 +359,21 @@ describe('a change and its notice (R07, O13)', () => {
     }
     expect(await notices(ids.owner)).toEqual({ skipped: false, sent: 0, notSent: 0 });
     expect(await bellItems('a', ids.owner)).toEqual([]);
+    // Octavia (Dec 24): the Super Admins hear of every change, the interim ones included.
+    const label = `IR-${ids.owner.replace(/-/g, '').slice(0, 8).toUpperCase()} · ${TAG} Gusto`;
+    expect(await adminBell(ids.owner)).toEqual(
+      [
+        ['New', 'Under Review'],
+        ['Under Review', 'Planned'],
+        ['Planned', 'In development'],
+      ].map(([from, to]) => ({
+        category: 'INTEGRATIONS',
+        type: 'integration_request.status_changed',
+        title: `${label}: ${to}`,
+        body: `Integration request status changed from ${from} to ${to}.`,
+        businessId: firms.a,
+      })),
+    );
 
     const trail = await trailOf(ids.owner);
     expect(trail.map((t) => [t.action, (t.metadata as { to?: string }).to])).toEqual([
@@ -389,6 +417,8 @@ describe('a change and its notice (R07, O13)', () => {
     // Saving the same note again is no change.
     await change(ids.owner, { internalNote: NOTE });
     expect(await trailOf(ids.owner)).toHaveLength(trail.length);
+    // A note alone is no status change: no new item for the Super Admins (three from the test before).
+    expect(await adminBell(ids.owner)).toHaveLength(3);
   });
 
   it('Available tells the requester once, and the trail names the recipient and the event', async () => {
@@ -472,8 +502,8 @@ describe('a change and its notice (R07, O13)', () => {
     expect(items.map((i) => i.recipientUserId)).toEqual([people.adminA.id]);
     const bell = NotificationList.parse(ok(await firm('get', '/me/notifications', people.adminA)));
     expect(bell.items.find((i) => i.target.id === ids.admin)).toMatchObject({
-      title: 'Integration request declined',
-      body: `Firmivra declined your integration request for ${TAG} Karbon.`,
+      title: 'Integration unavailable',
+      body: `Your integration request for ${TAG} Karbon is Unavailable.`,
     });
   });
 

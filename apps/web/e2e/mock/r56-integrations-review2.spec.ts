@@ -141,10 +141,11 @@ test('I-UA02, I-UA03: My requests lists each request with its reference, day and
   await expect(rows.nth(1)).toContainText('IR-12345678');
   await expect(rows.nth(1)).toContainText('Example Payroll (fake)');
   await expect(rows.nth(1)).toContainText('Nov 18, 2026');
-  await expect(rows.nth(1)).toContainText('New');
+  // Octavia (Dec 24): the firm reads Submitted, then Under Review, then Available or Unavailable.
+  await expect(rows.nth(1)).toContainText('Submitted');
   await expect(rows.nth(1)).toContainText('Not yet');
   await expect(rows.nth(2)).toContainText('IR-ABCDEF12');
-  await expect(rows.nth(2)).toContainText('In review');
+  await expect(rows.nth(2)).toContainText('Under Review');
   await expect(rows.nth(2)).toContainText('Nov 17, 2026');
   await expect(
     page.getByTestId('integrations-nav').getByRole('link', { name: 'My requests' }),
