@@ -120,6 +120,12 @@ const CONTENT_FIELDS = [
   'otherGoal',
   'clientNotes',
 ] as const;
+/**
+ * Review 3 R13: tax_plans.custom_goals holds the client's own goals. Until the screen sends
+ * several, it mirrors the one "Other" goal, so the column never falls behind other_goal.
+ */
+const customGoalsOf = (otherGoal: string | null | undefined): string[] =>
+  otherGoal ? [otherGoal] : [];
 /** The strategy fields that are content (the status and date are tracking, but not a decline). */
 const STRATEGY_CONTENT_FIELDS = [
   'selected',
@@ -425,6 +431,7 @@ export class TaxPlansService {
           entityType: body.entityType ?? null,
           goals: body.goals,
           otherGoal: body.otherGoal ?? null,
+          customGoals: customGoalsOf(body.otherGoal),
           assignedUserId: body.assignedUserId ?? null,
           targetCompletionOn: body.targetCompletionOn ? toDay(body.targetCompletionOn) : null,
           nextDiscussionOn: body.nextDiscussionOn ? toDay(body.nextDiscussionOn) : null,
@@ -489,6 +496,7 @@ export class TaxPlansService {
           ...(body.entityType !== undefined ? { entityType: body.entityType } : {}),
           goals,
           otherGoal,
+          customGoals: customGoalsOf(otherGoal),
           ...(body.notes !== undefined ? { notes: body.notes } : {}),
           ...(body.clientNotes !== undefined ? { clientNotes: body.clientNotes } : {}),
           ...(body.assignedUserId !== undefined ? { assignedUserId: body.assignedUserId } : {}),
@@ -1651,6 +1659,9 @@ export class TaxPlansService {
           planId: id,
           version: sent.version,
           method: 'MANUAL',
+          // Review 3 R11-R12: the database wants how a manual approval came. Until the screen
+          // sends it, it is OTHER and the note says how.
+          manualMethod: body.manualMethod ?? 'OTHER',
           approvedOn: toDay(body.approvedOn),
           note: body.note,
           documentId: body.documentId ?? null,
@@ -1811,6 +1822,7 @@ export class TaxPlansService {
           status: 'DRAFT',
           goals: plan.goals,
           otherGoal: plan.otherGoal,
+          customGoals: customGoalsOf(plan.otherGoal),
           notes: plan.notes,
           clientNotes: plan.clientNotes,
           assignedUserId: plan.assignedUserId,
