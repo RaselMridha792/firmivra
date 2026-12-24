@@ -5539,6 +5539,9 @@ model IntakeSignature {
   printedName       String          @map("printed_name")
   signatureText     String          @map("signature_text")
   signatureMethod   SignatureMethod @default(TYPED) @map("signature_method")
+  /// Intake guide A SH-04.1: the drawn signature, a PNG of at most 200 KB (as Firm Sign keeps it). Only
+  /// for DRAWN, and always then; signature_text is still the printed name.
+  signaturePng      Bytes?          @map("signature_png")
   signerTitle       String?         @map("signer_title")
   signerEmail       String?         @map("signer_email")
   acknowledgments   Json            @default("[]")
