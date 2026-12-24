@@ -223,9 +223,10 @@ export const StaffProfileDetails = z.object({
   maxWorkload: z.number().int().nullable(),
   /**
    * Staff Review 3 R06: the workload limit's switch. On: a warning when an assignment goes over
-   * maxWorkload, never a block. Off: no warning. Optional until the screens send it.
+   * maxWorkload, never a block. Off: no warning, whatever the saved maximum. Apart from
+   * acceptsNewClients.
    */
-  workloadLimitEnabled: z.boolean().optional(),
+  workloadLimitEnabled: z.boolean(),
   acceptsNewClients: z.boolean(),
 });
 export type StaffProfileDetails = z.infer<typeof StaffProfileDetails>;
@@ -374,6 +375,12 @@ export const StaffDetailsInput = z.strictObject({
   backupTeamId: z.uuid().nullable().optional(),
   primarySpecialty: clearable(text(40)),
   maxWorkload: z.number().int().min(1).max(10_000).nullable().optional(),
+  /**
+   * R06: the Workload Limit switch, as the screen shows it. On needs a maximum, sent here or saved
+   * before (400 VALIDATION_FAILED on `details.workloadLimitEnabled` otherwise). Left out, the
+   * switch stays as it is, except that removing the maximum turns it off.
+   */
+  workloadLimitEnabled: z.boolean().optional(),
   acceptsNewClients: z.boolean().optional(),
 });
 export type StaffDetailsInput = z.input<typeof StaffDetailsInput>;

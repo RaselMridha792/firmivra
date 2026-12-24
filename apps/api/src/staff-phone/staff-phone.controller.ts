@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { StaffModule } from '../staff/staff.module.js';
 import { MyProfileController, MyProfileService } from './my-profile.js';
 import { type PhoneOwner, StaffPhoneService } from './staff-phone.service.js';
 
@@ -73,6 +74,7 @@ export class StaffPhoneController {
 }
 
 @Module({
+  imports: [StaffModule],
   controllers: [StaffPhoneController, MyProfileController],
   providers: [StaffPhoneService, MyProfileService],
 })

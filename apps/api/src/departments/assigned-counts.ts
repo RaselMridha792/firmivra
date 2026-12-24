@@ -33,3 +33,19 @@ export function assignedCounts(
   }
   return out;
 }
+
+/**
+ * Staff Review 3 R09 (owner decision, Dec 23): the firm's whole staff by account status, for the
+ * Total Staff card. The same rule as a group's "Total assigned": every account counts once,
+ * inactive ones included, and Active is the active accounts only.
+ */
+export function firmStaffCounts(
+  byStatus: readonly { status: MembershipStatus; count: number }[],
+): StaffAssignedCounts {
+  const counts = { ...NONE_ASSIGNED };
+  for (const row of byStatus) {
+    counts[FIELD[row.status]] += row.count;
+    counts.total += row.count;
+  }
+  return counts;
+}

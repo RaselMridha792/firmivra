@@ -155,6 +155,16 @@ export function assertManageable(
  * `businessId` from TenantGuard. Inviting and resending go through R2's InvitesService. Audit
  * entries carry roles and ids only, never names or emails.
  */
+/**
+ * Staff Review 3 R06: the maximum an assignment is checked against. The Workload Limit switch
+ * off means no limit (no warning), whatever number is saved.
+ */
+export function activeLimit(
+  profile: { maxWorkload: number | null; workloadLimitEnabled: boolean } | undefined,
+): number | null {
+  return profile?.workloadLimitEnabled ? profile.maxWorkload : null;
+}
+
 @Injectable()
 export class TeamService {
   constructor(
@@ -180,7 +190,12 @@ export class TeamService {
       }),
       db.staffProfile.findMany({
         where: { businessId },
-        select: { membershipId: true, maxWorkload: true, acceptsNewClients: true },
+        select: {
+          membershipId: true,
+          maxWorkload: true,
+          workloadLimitEnabled: true,
+          acceptsNewClients: true,
+        },
       }),
     ]);
     const users = await usersOf(rows, this.readUsers(businessId));
@@ -192,7 +207,8 @@ export class TeamService {
         ...this.toMember(row, users, actor),
         workload: {
           activeClients: clients.get(row.userId) ?? 0,
-          maxActiveClients: profile.get(row.id)?.maxWorkload ?? null,
+          // Staff Review 3 R06: the maximum counts only while the member's switch is on.
+          maxActiveClients: activeLimit(profile.get(row.id)),
           acceptsNewClients: profile.get(row.id)?.acceptsNewClients ?? true,
         },
       }))

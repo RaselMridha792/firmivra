@@ -240,6 +240,24 @@ export const cases: CaseModule['cases'] = {
     body: { confirm: true },
   },
   [`POST ${BASE}/:id/reset-mfa`]: { params: { id: 'staffMembership' }, body: { confirm: true } },
+  // Staff Review 3 R05: another member's profile photo (Edit Staff).
+  [`POST ${BASE}/:id/photo/uploads`]: {
+    params: { id: 'staffMembership' },
+    body: {
+      fileName: 'Fake photo.png',
+      contentType: 'image/png',
+      sizeBytes: 100,
+      sha256: 'a'.repeat(64),
+    },
+  },
+  // Found, but the ticket is not one the API sealed: 410 UPLOAD_EXPIRED.
+  [`POST ${BASE}/:id/photo/uploads/confirm`]: {
+    params: { id: 'staffMembership' },
+    body: { uploadToken: 'fake-upload-token' },
+    expect: 410,
+  },
+  // No photo yet: removing is harmless.
+  [`DELETE ${BASE}/:id/photo`]: { params: { id: 'staffMembership' } },
   [`GET ${BASE}/:id/documents`]: { params: { id: 'staffMembership' } },
   [`POST ${BASE}/:id/documents/uploads`]: {
     params: { id: 'staffMembership' },

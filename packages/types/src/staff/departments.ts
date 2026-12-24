@@ -68,12 +68,20 @@ export const DepartmentListResponse = z.object({
 });
 export type DepartmentListResponse = z.infer<typeof DepartmentListResponse>;
 
-/** GET /business/departments/summary: Total Departments, Total Teams, Total Staff, Active Staff. */
+/**
+ * GET /business/departments/summary: Total Departments, Total Teams, Total Staff, Active Staff.
+ * Staff Review 3 R09 (owner decision, Dec 23): Total Staff follows the rule of "Total assigned",
+ * so it counts every staff account in the firm, inactive ones included, and `staffCounts` names
+ * each part of it ("12 total · 9 active · 2 invited · 1 inactive").
+ */
 export const DepartmentSummary = z.object({
   departments: z.number().int(),
   teams: z.number().int(),
+  /** Every staff account, whatever its status: the same number as `staffCounts.total`. */
   staff: z.number().int(),
+  /** Active accounts only: the same number as `staffCounts.active`. */
   activeStaff: z.number().int(),
+  staffCounts: StaffAssignedCounts,
 });
 export type DepartmentSummary = z.infer<typeof DepartmentSummary>;
 

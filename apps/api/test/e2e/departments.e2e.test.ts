@@ -208,6 +208,7 @@ describe('departments', () => {
     expect(sum.departments).toBeGreaterThanOrEqual(1);
     expect(sum.activeStaff).toBe(4);
     expect(sum.staff).toBe(5);
+    expect(sum.staffCounts).toEqual({ active: 4, invited: 1, locked: 0, inactive: 0, total: 5 });
     const rows = await auditRows(d.id);
     expect(rows.map((r) => r.action)).toEqual(['department.created']);
     expect(JSON.stringify(rows)).not.toMatch(/books|Dept/);
@@ -710,6 +711,8 @@ describe("department members (Octavia's SM13)", () => {
         total: number;
         items: { id: string; status: string }[];
       };
+    const directoryAll = async (status: string) =>
+      ok(await call('get', `/staff?status=${status}`, ownerA)) as { total: number };
     const all = await directory('all');
     expect(all.total).toBe(counts.total);
     expect(new Set(all.items.map((i) => i.id))).toEqual(
@@ -719,6 +722,40 @@ describe("department members (Octavia's SM13)", () => {
     expect((await directory('invited')).total).toBe(counts.invited);
     expect((await directory('locked')).total).toBe(counts.locked);
     expect((await directory('inactive')).items.map((i) => i.id)).toEqual([inactive]);
+    // The Total Staff card (owner decision, Dec 23) follows the rule of Total assigned: every
+    // account in the firm, the inactive one included, with each status named beside it. It is the
+    // number the Staff Directory lists with no filter, and Active Staff is its active part only.
+    const sum = DepartmentSummary.parse(ok(await call('get', '/departments/summary', adminA)));
+    const rows = await inFirm('a', (tx) =>
+      tx.membership.groupBy({
+        by: ['status'],
+        where: { businessId: firms.a },
+        _count: { _all: true },
+      }),
+    );
+    const n = (status: string) => rows.find((r) => r.status === status)?._count._all ?? 0;
+    const firm = {
+      active: n('ACTIVE'),
+      invited: n('INVITED'),
+      locked: n('LOCKED'),
+      inactive: n('DEACTIVATED'),
+    };
+    expect(firm.locked).toBeGreaterThanOrEqual(1);
+    expect(firm.inactive).toBeGreaterThanOrEqual(1);
+    const total = firm.active + firm.invited + firm.locked + firm.inactive;
+    expect(sum.staffCounts).toEqual({ ...firm, total });
+    expect(sum.staff).toBe(total);
+    expect(sum.activeStaff).toBe(firm.active);
+    // The same people the directory lists: all of them, and each status on its own.
+    expect((await directoryAll('all')).total).toBe(sum.staff);
+    expect((await directoryAll('active')).total).toBe(sum.activeStaff);
+    expect((await directoryAll('invited')).total).toBe(sum.staffCounts.invited);
+    expect((await directoryAll('locked')).total).toBe(sum.staffCounts.locked);
+    expect((await directoryAll('inactive')).total).toBe(sum.staffCounts.inactive);
+    expect(
+      DepartmentSummary.parse(ok(await call('get', '/departments/summary', ownerB, undefined, 'b')))
+        .staffCounts,
+    ).toEqual({ active: 1, invited: 0, locked: 0, inactive: 0, total: 1 });
     // Manage Members still lists only the people it can change.
     expect(new Set(names(await members(d.id)))).toEqual(
       new Set([member.staffA, member.invitedA, locked]),
