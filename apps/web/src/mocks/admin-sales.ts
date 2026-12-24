@@ -130,6 +130,8 @@ const PRICING = {
 } as const;
 
 export const planName = (plan: PlanId) => PRICING[plan].name;
+/** A plan's numbers (base price, users, per-user and per-location prices), for Edit Plan. */
+export const planPricing = (plan: PlanId) => PRICING[plan];
 /** Extra users a plan can add: Team Pro users 4–10, Business users 11–20; none on the others. */
 export const maxExtraUsers = (plan: PlanId) =>
   PRICING[plan].maxUsers !== null ? PRICING[plan].maxUsers - PRICING[plan].users : 0;
