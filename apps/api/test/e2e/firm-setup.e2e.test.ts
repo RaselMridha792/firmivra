@@ -16,7 +16,7 @@ import {
   type TxClient,
 } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
-import { FirmApplicationRecord } from '@firmivra/types';
+import { FirmApplicationRecord, PlanningStrategy, PlanningStrategyPage } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { DATABASE } from '../../src/database/database.module.js';
@@ -25,6 +25,7 @@ import { FirmApplicationsService } from '../../src/firm-applications/firm-applic
 import { FirmKeyJob } from '../../src/firm-applications/firm-key-job.js';
 import { FIRM_KEYS, type FirmKeys } from '../../src/firm-applications/firm-keys.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import { STARTER_STRATEGIES } from '../../src/tax-planning/starter-strategies.js';
 
 const fx = inject('fixtures');
 let app: INestApplication;
@@ -46,7 +47,12 @@ const ids = {
   resettle: randomUUID(),
   typed: randomUUID(),
   removed: randomUUID(),
+  // Tax Planning Review 3 (R13): the starter strategies (added last, so the others keep their n).
+  starter: randomUUID(),
+  starterLater: randomUUID(),
 };
+/** The first Owner of the `starter` firm, once it is in use. */
+const starterOwner = { id: randomUUID(), email: `starter-owner-${tag}@firmivra.test` };
 /** The primary administrator of `typed` already has a login, under the name another firm knows. */
 const existingLogin = { id: randomUUID(), name: 'Name At Another Firm' };
 const adminPoolOnly = { id: randomUUID(), email: `admins-pool-${tag}@firmivra.test` };
@@ -522,6 +528,176 @@ describe('After approve', () => {
     expect(after.status).toBe('DEACTIVATED');
     expect((await ownerOf(firm.id)).invites).toHaveLength(1);
     expect(sent).toEqual([]);
+  });
+
+  // ---------- Tax Planning Review 3 (R13): starter strategies for every new firm ----------
+
+  const libraryOf = (businessId: string) =>
+    asAppInFirm(businessId, (tx) =>
+      tx.taxPlanningStrategy.findMany({ where: { businessId }, orderBy: { name: 'asc' } }),
+    );
+
+  it("copies the starter strategies into the new firm's own library, and nowhere else", async () => {
+    const before = {
+      a: await libraryOf(fx.firmA.id),
+      b: await libraryOf(fx.firmB.id),
+    };
+    const firm = (await approve(ids.starter)).firm!;
+    const rows = await libraryOf(firm.id);
+    expect(rows.map((r) => r.name)).toEqual(STARTER_STRATEGIES.map((s) => s.name).sort());
+    for (const row of rows) {
+      const s = STARTER_STRATEGIES.find((x) => x.name === row.name)!;
+      expect(row).toMatchObject({
+        businessId: firm.id,
+        category: s.category,
+        defaultPriority: s.defaultPriority,
+        description: s.description,
+        eligibility: { criteria: s.eligibility },
+        requiredInputs: s.requiredInputs,
+        requiredDocuments: s.requiredDocuments,
+        implementationChecklist: s.implementationChecklist.map((label) => ({ label })),
+        active: true,
+        archivedAt: null,
+        // Nobody of the firm made them: they came with the firm.
+        createdByUserId: null,
+      });
+    }
+    // Existing firms keep exactly what they have: the rows they had are untouched, and none of
+    // the starter set was added to them by this approval.
+    for (const [firmId, had] of [
+      [fx.firmA.id, before.a],
+      [fx.firmB.id, before.b],
+    ] as const) {
+      const now = await libraryOf(firmId);
+      expect(now.filter((r) => had.some((h) => h.id === r.id))).toEqual(had);
+      expect(now.filter((r) => r.createdByUserId === null).map((r) => r.id)).toEqual(
+        had.filter((r) => r.createdByUserId === null).map((r) => r.id),
+      );
+    }
+    // Under row-level security the new firm's rows are its own: firm A's scope never sees them.
+    expect(
+      await asAppInFirm(fx.firmA.id, (tx) =>
+        tx.taxPlanningStrategy.count({ where: { id: { in: rows.map((r) => r.id) } } }),
+      ),
+    ).toBe(0);
+    const audit = await asFirm(firm.id, (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firm.id, action: 'tax_strategy.starter_set_added' },
+      }),
+    );
+    expect(audit).toEqual([
+      expect.objectContaining({
+        businessId: firm.id,
+        actorUserId: fx.users.admin.id,
+        entityId: firm.id,
+        metadata: { count: STARTER_STRATEGIES.length },
+      }),
+    ]);
+  });
+
+  it('the firm edits and removes its starter strategies like any strategy of its own', async () => {
+    const firmId = (await open(ids.starter)).firm!.id;
+    // The firm in use: active, with its Owner signed in.
+    await asPlatform(async (tx) => {
+      await tx.user.create({
+        data: {
+          id: starterOwner.id,
+          cognitoSub: starterOwner.id,
+          pool: 'STAFF',
+          email: starterOwner.email,
+          name: 'Fake Starter Owner',
+        },
+      });
+      await tx.business.update({ where: { id: firmId }, data: { status: 'ACTIVE' } });
+    });
+    await asFirm(firmId, (tx) =>
+      tx.membership.create({
+        data: { businessId: firmId, userId: starterOwner.id, role: 'OWNER', status: 'ACTIVE' },
+      }),
+    );
+    const token = await tokenFor(starterOwner.email);
+    const library = (method: 'get' | 'post' | 'patch', path = '', body?: object) => {
+      const req = request(app.getHttpServer())
+        [method](`/api/v1/business/tax-planning/strategies${path}`)
+        .set('x-business-id', firmId)
+        .set('authorization', `Bearer ${token}`);
+      return body === undefined ? req : req.send(body);
+    };
+    const listed = PlanningStrategyPage.parse((await library('get').expect(200)).body);
+    expect(listed.items.map((s) => s.name)).toEqual(STARTER_STRATEGIES.map((s) => s.name).sort());
+    expect(listed.items.every((s) => s.active && !s.archived && s.planCount === 0)).toBe(true);
+    const [first, second] = listed.items;
+
+    // Edit one: its name and its words are the firm's to change.
+    const renamed = `Fake renamed starter ${tag}`;
+    const edited = PlanningStrategy.parse(
+      (
+        await library('patch', `/${first!.id}`, {
+          name: renamed,
+          description: 'Fake description the firm wrote.',
+          eligibility: ['Fake criterion the firm wrote'],
+        }).expect(200)
+      ).body,
+    );
+    expect(edited).toMatchObject({
+      name: renamed,
+      description: 'Fake description the firm wrote.',
+      eligibility: ['Fake criterion the firm wrote'],
+    });
+    // Remove the other (a strategy is archived, never deleted): it leaves the library.
+    const removed = PlanningStrategy.parse(
+      (await library('post', `/${second!.id}/archive`).expect(200)).body,
+    );
+    expect(removed).toMatchObject({ archived: true, active: false });
+    const after = PlanningStrategyPage.parse((await library('get').expect(200)).body);
+    expect(after.items.map((s) => s.name)).toEqual([renamed]);
+
+    // Nothing brings the starter set back, also when the first owner's invite is sent again:
+    // the firm keeps what it has.
+    await resend(ids.starter).expect(200);
+    expect((await libraryOf(firmId)).map((r) => [r.name, r.archivedAt !== null])).toEqual(
+      [
+        [renamed, false],
+        [second!.name, true],
+      ].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    );
+  });
+
+  it('adds starter strategies an approval could not add when the owner invite is sent again, once', async () => {
+    const service = FirmApplicationsService.prototype as unknown as {
+      copyStarterStrategies: () => Promise<void>;
+    };
+    const copy = vi
+      .spyOn(service, 'copyStarterStrategies')
+      .mockRejectedValueOnce(new Error('connection lost'));
+    // The approval stands without them.
+    const firm = (await approve(ids.starterLater)).firm!;
+    copy.mockRestore();
+    expect(await libraryOf(firm.id)).toEqual([]);
+    await resend(ids.starterLater).expect(200);
+    expect((await libraryOf(firm.id)).map((r) => r.name)).toEqual(
+      STARTER_STRATEGIES.map((s) => s.name).sort(),
+    );
+    // Again: nothing is added twice, and one audit row says when they came.
+    await resend(ids.starterLater).expect(200);
+    expect(await libraryOf(firm.id)).toHaveLength(STARTER_STRATEGIES.length);
+    expect(
+      await asFirm(firm.id, (tx) =>
+        tx.auditLog.count({
+          where: { businessId: firm.id, action: 'tax_strategy.starter_set_added' },
+        }),
+      ),
+    ).toBe(1);
+    // A firm that removed every one of them (archived) is not given them again.
+    await asFirm(
+      firm.id,
+      (tx) =>
+        tx.$executeRaw`UPDATE tax_planning_strategies SET archived_at = now(), active = false WHERE business_id = ${firm.id}::uuid`,
+    );
+    await resend(ids.starterLater).expect(200);
+    const kept = await libraryOf(firm.id);
+    expect(kept).toHaveLength(STARTER_STRATEGIES.length);
+    expect(kept.every((r) => r.archivedAt !== null)).toBe(true);
   });
 
   it('is for Super Admins only: 401 for a firm login, 403 for an admins-pool login without the role', async () => {
