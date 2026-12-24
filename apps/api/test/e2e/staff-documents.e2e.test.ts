@@ -731,13 +731,28 @@ describe('Bulk Upload Staff', () => {
         }),
       ),
     );
+    // Review 3, R04: the five rows the preview refused are skipped, never failures.
     expect(result).toMatchObject({
       created: 2,
       updated: 1,
+      skipped: 5,
       failed: 0,
       invitationsSent: 2,
-      errorFileUrl: null,
+      invitationsNotSent: 0,
     });
+    expect(result.problems.map((p) => [p.row, p.outcome])).toEqual([
+      [4, 'SKIPPED'],
+      [5, 'SKIPPED'],
+      [6, 'SKIPPED'],
+      [7, 'SKIPPED'],
+      [8, 'SKIPPED'],
+    ]);
+    // The problem rows download as one file, each with its outcome and reason.
+    const problemCsv = Buffer.from(result.errorFileUrl!.split(',')[1]!, 'base64').toString();
+    expect(problemCsv).toContain('row,email,outcome,error');
+    expect(problemCsv).toContain('6,r55d-import-no-dept-');
+    expect(problemCsv).toContain('Skipped,No active department has this name');
+    expect(problemCsv).not.toContain('Failed');
     const made = await inFirm('a', (tx) =>
       tx.membership.findMany({
         where: { businessId: firms.a, user: { email: { startsWith: 'r55d-import-' } } },
@@ -797,9 +812,33 @@ describe('Bulk Upload Staff', () => {
         }),
       ),
     );
-    expect(result).toMatchObject({ created: 1, failed: 1, invitationsSent: 0 });
+    // Review 3, R01 and R04: invitations off sends none, and the new record is not "sent".
+    expect(result).toMatchObject({
+      created: 1,
+      skipped: 0,
+      failed: 1,
+      invitationsSent: 0,
+      invitationsNotSent: 1,
+      problems: [{ row: 2, outcome: 'FAILED', message: 'Choose an active department' }],
+    });
+    const quiet = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, user: { email: `r55d-import-late-1-${run}@r55.test` } },
+        select: { id: true, status: true, joinedAt: true },
+      }),
+    );
+    expect(quiet).toMatchObject({ status: 'INVITED', joinedAt: null });
+    const listed = (
+      ok(await call('get', `/staff?search=r55d-import-late-1-${run}`, ownerA)) as {
+        items: { id: string; status: string; invite: { sentAt: string | null } | null }[];
+      }
+    ).items.find((m) => m.id === quiet.id);
+    expect(listed?.status).toBe('INVITED');
+    expect(listed?.invite?.sentAt).toBeNull();
     const csv = Buffer.from(result.errorFileUrl!.split(',')[1]!, 'base64').toString();
-    expect(csv).toContain(`2,r55d-import-late-2-${run}@r55.test,Choose an active department`);
+    expect(csv).toContain(
+      `2,r55d-import-late-2-${run}@r55.test,Failed,Choose an active department`,
+    );
     const audit = await inFirm('a', (tx) =>
       tx.auditLog.findFirstOrThrow({
         where: { businessId: firms.a, action: 'staff.imported', entityId: preview.previewToken },
@@ -810,8 +849,10 @@ describe('Bulk Upload Staff', () => {
       fileName: 'Fake staff.csv',
       created: 1,
       updated: 0,
+      skipped: 0,
       failed: 1,
       invitationsSent: 0,
+      invitationsNotSent: 1,
     });
     const previewed = await inFirm('a', (tx) =>
       tx.auditLog.findFirstOrThrow({

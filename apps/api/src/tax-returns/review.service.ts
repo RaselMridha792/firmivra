@@ -1276,7 +1276,9 @@ export class TaxReturnReviewService {
     const rows = await tx.taxReturnDocument.findMany({
       where: { businessId, taxReturnId: id },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      include: { document: { select: { id: true, fileName: true, scanStatus: true } } },
+      include: {
+        document: { select: { id: true, fileName: true, scanStatus: true, direction: true } },
+      },
     });
     const names = await memberNames(
       tx,
@@ -1287,7 +1289,12 @@ export class TaxReturnReviewService {
       id: r.id,
       kind: r.kind,
       jurisdiction: r.jurisdiction,
-      document: r.document,
+      document: {
+        id: r.document.id,
+        fileName: r.document.fileName,
+        scanStatus: r.document.scanStatus,
+        internal: r.document.direction === 'INTERNAL',
+      },
       addedBy: memberRef(names, r.createdByUserId),
       createdAt: r.createdAt.toISOString(),
     }));

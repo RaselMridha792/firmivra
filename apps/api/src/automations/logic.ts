@@ -312,8 +312,11 @@ export function triggerSummary(t: {
 }): string {
   const label = eventOf(t.event)?.label ?? t.event;
   if (t.event === ON_DATE && t.onDate) return `${label}: ${t.onDate}`;
-  if (t.timing === 'BEFORE' || t.timing === 'AFTER')
-    return `${label}: ${t.offsetValue} ${(t.offsetUnit ?? '').toLowerCase()}${t.offsetValue === 1 ? '' : 's'} ${t.timing === 'BEFORE' ? 'before' : 'after'}`;
+  if (t.timing === 'BEFORE' || t.timing === 'AFTER') {
+    const unit =
+      t.offsetUnit === 'BUSINESS_DAY' ? 'business day' : (t.offsetUnit ?? '').toLowerCase();
+    return `${label}: ${t.offsetValue} ${unit}${t.offsetValue === 1 ? '' : 's'} ${t.timing === 'BEFORE' ? 'before' : 'after'}`;
+  }
   return label;
 }
 

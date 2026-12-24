@@ -240,6 +240,8 @@ function seed(empty: boolean): Store {
         billingFrequency: type === 'RECURRING' ? 'MONTHLY' : type === 'HOURLY' ? null : 'ONE_TIME',
         taxable: i === 0,
         requireClientApproval: false,
+        // Appointments Review 4 (R10): clients sign the agreements that apply.
+        agreementOff: false,
         included:
           i === 0
             ? [
@@ -652,6 +654,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
     if (input.taxable !== undefined) sv.taxable = input.taxable;
     if (input.requireClientApproval !== undefined)
       sv.requireClientApproval = input.requireClientApproval;
+    if (input.agreementOff !== undefined) sv.agreementOff = input.agreementOff;
     if (input.fullDescription !== undefined) sv.fullDescription = input.fullDescription;
     if (input.included !== undefined) sv.included = input.included;
     if (input.notIncluded !== undefined) sv.notIncluded = input.notIncluded;
@@ -848,6 +851,8 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         billingFrequency: null,
         taxable: false,
         requireClientApproval: false,
+        // Appointments Review 4 (R10): clients sign the agreements that apply.
+        agreementOff: false,
         included: [],
         notIncluded: [],
         lineItems: [],

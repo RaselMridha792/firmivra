@@ -29,7 +29,8 @@ import {
   summaryFigures,
   summaryRange,
 } from './report-figures-summary.js';
-import { toPdf, toXlsx } from '../reports/report-formats.js';
+import { toXlsx } from '../reports/report-formats.js';
+import { nothingRecorded, reportPdf, totalColumn, usedValueColumns } from './report-pdf.js';
 
 /**
  * BK-RPT (Octavia's Oct 25 Bookkeeping review): a report's figures from the client's ledger,
@@ -57,6 +58,7 @@ export class BookkeepingReportVersionsService {
         reportType: true,
         basis: true,
         periodLabel: true,
+        customName: true,
         period: { select: { id: true, periodStart: true, periodEnd: true, status: true } },
         engagement: { select: { client: { select: { displayName: true } } } },
       },
@@ -422,10 +424,7 @@ export class BookkeepingReportVersionsService {
         figures,
         context,
         title: `${r.engagement.client.displayName} - ${REPORT_NAMES[r.reportType]}`,
-        range: {
-          from: r.period ? isoDay(r.period.periodStart) : '',
-          to: r.period ? isoDay(r.period.periodEnd) : '',
-        },
+        name: r.customName ?? REPORT_NAMES[r.reportType],
         generatedAt: row.generatedAt,
       };
     });
@@ -466,7 +465,10 @@ export class BookkeepingReportVersionsService {
     return toXlsx(figuresTable(v.figures, v.context), v.title);
   }
 
-  /** Review 3 (RP02): one version as a PDF (the Reports writer): the same lines as the CSV. */
+  /**
+   * Review 3 (RP02): one version as a PDF statement: the same lines as the CSV, with the client,
+   * period, basis and source in full, and only the columns the report uses.
+   */
   async versionPdf(
     businessId: string,
     actor: BookkeepingActor,
@@ -479,15 +481,10 @@ export class BookkeepingReportVersionsService {
       { type: 'bookkeeping_report', id },
       { version, format: 'PDF' },
     );
-    return toPdf(figuresTable(v.figures, v.context), {
-      title: v.title,
-      range: {
-        from: v.range.from,
-        to: v.range.to,
-        timezone: 'firm time',
-        label: v.context.period,
-      },
-      kpis: [],
+    return reportPdf(v.figures, {
+      name: v.name,
+      context: v.context,
+      version,
       generatedAt: v.generatedAt,
     });
   }
@@ -501,9 +498,16 @@ const FIGURE_COLUMNS = [
   { key: 'amount', label: 'Amount', type: 'MONEY' },
   { key: 'count', label: 'Count', type: 'NUMBER' },
 ] as const;
+/** A value column's key in the table (the PDF writer's keys are the figures' own). */
+const TABLE_KEY = {
+  debitCents: 'debit',
+  creditCents: 'credit',
+  amountCents: 'amount',
+  count: 'count',
+} as const;
 
 /**
- * Review 3 (RP02): a version's figures as a table for the XLSX and PDF writers, line for line as
+ * Review 3 (RP02): a version's figures as a table for the Excel writer, line for line as
  * figuresCsv: the context first, then each section's lines, the totals and the notes. Money stays
  * in cents (the writers show dollars); a period with nothing recorded has no totals, not zeros.
  */
@@ -511,8 +515,8 @@ export function figuresTable(
   f: BookkeepingReportFigures,
   context: CsvContext,
 ): Parameters<typeof toXlsx>[0] {
-  const empty =
-    f.lineCount === 0 && f.type !== 'BOOKKEEPING_STATUS' && f.type !== 'MISSING_DOCUMENTS';
+  const empty = nothingRecorded(f);
+  const used = new Set(usedValueColumns(f));
   const row = (
     cells: Partial<Record<(typeof FIGURE_COLUMNS)[number]['key'], string | number>>,
   ) => ({
@@ -556,14 +560,18 @@ export function figuresTable(
           row({
             section: 'Total',
             line: totalLabel(k),
-            ...(k.endsWith('Count') ? { count: v } : { amount: v }),
+            [TABLE_KEY[totalColumn(k)]]: v,
           }),
         )),
     ...(f.basisNote ? [row({ section: 'Note', line: f.basisNote })] : []),
     ...(f.notes ?? []).map((n) => row({ section: 'Note', line: n })),
   ];
   return {
-    columns: FIGURE_COLUMNS.map((c) => ({ ...c, locked: false, sortable: false })),
+    // Only the columns the report fills: a P&L has no debit, credit or count column.
+    columns: FIGURE_COLUMNS.filter(
+      (c) =>
+        c.key === 'section' || c.key === 'line' || [...used].some((k) => TABLE_KEY[k] === c.key),
+    ).map((c) => ({ ...c, locked: false, sortable: false })),
     all,
     totals: null,
   };

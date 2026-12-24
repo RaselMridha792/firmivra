@@ -28,6 +28,7 @@ const ACTION_LABEL: Record<PlanAction, string> = {
   RECORD_APPROVAL: 'Record Client Approval',
   MARK_IMPLEMENTED: 'Mark Implemented',
   DELIVER: 'Deliver to Client',
+  CONFIRM_SENT: 'Mark as Awaiting Client Review',
   REVISE: 'Revise Plan',
   CLOSE: 'Close Plan',
   REOPEN: 'Reopen Plan',
@@ -96,6 +97,11 @@ export function PlanWorkflow({
       'Revision started: the plan is In Progress.',
     ],
     FINALIZE: [() => api.taxPlanning.finalize(plan.id, { etag: plan.etag }), 'Plan finalized.'],
+    // Review 3 R10: a plan sent before, left in an earlier status, is recorded as sent.
+    CONFIRM_SENT: [
+      () => api.taxPlanning.setStatus(plan.id, { status: 'AWAITING_CLIENT', etag: plan.etag }),
+      'The plan is Awaiting Client Review.',
+    ],
   };
   if (w.finalizedVersion !== null)
     direct.STAFF_SIGN_OFF = [
@@ -120,6 +126,16 @@ export function PlanWorkflow({
       aria-label="Plan workflow"
       data-testid="plan-workflow"
     >
+      {/* Review 3 R10: the status and the plan's record disagree; the next action puts it right. */}
+      {w.conflict ? (
+        <p
+          role="alert"
+          data-testid="status-conflict"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+        >
+          <span className="font-semibold">Status needs attention.</span> {w.conflict}
+        </p>
+      ) : null}
       <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]">
         <dt className="text-muted">Next action</dt>
         <dd className="font-medium text-heading" data-testid="workflow-next">
@@ -410,7 +426,12 @@ function Requests({
                 {REQUEST_KIND[r.kind]}
               </span>
               <span className="block break-words text-text">{r.body}</span>
-              {r.response ? <span className="block text-muted">Answer: {r.response}</span> : null}
+              {r.response ? (
+                <span className="block break-words text-muted">
+                  Answer: {r.response}
+                  {r.answeredAt ? ` · answered ${dateTimeText(r.answeredAt)}` : ''}
+                </span>
+              ) : null}
               <span className="block text-xs text-muted">
                 {r.requestedBy ? `${r.requestedBy.name} · ` : ''}
                 {dateTimeText(r.createdAt)}
@@ -636,6 +657,9 @@ function RequestDialog({
   );
 }
 
+/** How a documented approval reached the firm; kept at the start of its note. */
+const APPROVAL_METHODS = ['Email', 'Phone', 'In person', 'Signed document', 'Other'] as const;
+
 function ApprovalDialog({
   plan,
   onClose,
@@ -645,15 +669,11 @@ function ApprovalDialog({
   onClose: () => void;
   onSubmit: (body: { version?: number; approvedOn: string; note: string }) => Promise<void>;
 }) {
-  const versions = useApiQuery([...TP_KEY, 'versions', plan.id, plan.version, plan.etag], () =>
-    api.taxPlanning.versions(plan.id),
-  );
-  const sent = [
-    ...new Set((versions.data ?? []).filter((v) => v.event === 'SENT').map((v) => v.version)),
-  ];
+  // R11: the approval is of the version sent last, the one the client has in front of them.
+  const version = plan.workflow.sentVersion;
   const [today] = useState(() => new Date().toLocaleDateString('en-CA'));
-  const [version, setVersion] = useState(String(plan.workflow.sentVersion ?? ''));
   const [on, setOn] = useState(today);
+  const [method, setMethod] = useState<string>(APPROVAL_METHODS[0]);
   const [note, setNote] = useState('');
   return (
     <Shell
@@ -661,23 +681,26 @@ function ApprovalDialog({
       subtitle="The client’s approval of one exact version, with the date and how it was given."
       testId="approval-dialog"
       submit="Record Approval"
-      disabled={!on || !note.trim()}
+      disabled={!on || !note.trim() || version === null}
       onClose={onClose}
       onSubmit={() =>
         onSubmit({
-          ...(version ? { version: Number(version) } : {}),
+          ...(version !== null ? { version } : {}),
           approvedOn: on,
-          note: note.trim(),
+          note: `${method}: ${note.trim()}`,
         })
       }
     >
       <Select
         label="Approved version *"
-        value={version}
-        onChange={(e) => setVersion(e.target.value)}
-        options={(sent.length ? sent : [plan.workflow.sentVersion ?? 0])
-          .filter((v) => v > 0)
-          .map((v) => ({ value: String(v), label: `Version ${v}` }))}
+        hint="The version sent to the client last. An earlier version is not approved in its place."
+        value={version === null ? '' : String(version)}
+        onChange={() => undefined}
+        options={
+          version === null
+            ? [{ value: '', label: 'No version was sent' }]
+            : [{ value: String(version), label: `Version ${version}` }]
+        }
       />
       <Input
         label="Approved on *"
@@ -686,11 +709,17 @@ function ApprovalDialog({
         value={on}
         onChange={(e) => setOn(e.target.value)}
       />
+      <Select
+        label="Approval method *"
+        value={method}
+        onChange={(e) => setMethod(e.target.value)}
+        options={APPROVAL_METHODS.map((m) => ({ value: m, label: m }))}
+      />
       <Textarea
         label="How it was approved *"
         rows={3}
-        maxLength={2000}
-        placeholder="For example: by phone with the client, confirmed by email."
+        maxLength={1900}
+        placeholder="For example: confirmed in a reply to the plan’s message."
         value={note}
         onChange={(e) => setNote(e.target.value)}
       />

@@ -3,6 +3,7 @@
 import {
   type ClientLink,
   type ClientRecord,
+  type AutomationCustomFieldDefinition,
   clientFormIssues,
   ContactMethod,
   type DuplicatePhoneDetails,
@@ -11,6 +12,7 @@ import {
   zipStateWarning,
 } from '@firmivra/types';
 import { Button, Input, Modal, Select } from '@firmivra/ui';
+import Link from 'next/link';
 import { useState } from 'react';
 import { type FieldPath, useForm } from 'react-hook-form';
 import { TaxIdReveal } from '../../../../../../components/tax-id-reveal';
@@ -35,6 +37,7 @@ const OTHER_FIELDS = [
 const ADDRESS_FIELDS = ['line1', 'line2', 'city', 'state', 'postalCode'] as const;
 /** E5: a Business's responsible party, sent as one (all three). */
 const PARTY_FIELDS = ['rpName', 'rpEmail', 'rpPhone'] as const;
+const NO_CUSTOM_FIELDS: AutomationCustomFieldDefinition[] = [];
 type Values = Record<
   | (typeof CONTACT_FIELDS)[number]
   | (typeof NAME_FIELDS)[number]
@@ -102,6 +105,43 @@ function initial(client: ClientRecord): Values {
   };
 }
 
+const initialCustomValues = (
+  client: ClientRecord,
+  definitions: readonly AutomationCustomFieldDefinition[],
+): Record<string, string> =>
+  Object.fromEntries(
+    definitions
+      .filter((definition) => !definition.archivedAt)
+      .map((definition) => {
+        const value = client.profile.customFields[definition.key];
+        return [definition.key, value === null || value === undefined ? '' : String(value)];
+      }),
+  );
+
+function customFieldChanges(
+  client: ClientRecord,
+  values: Record<string, string>,
+  definitions: readonly AutomationCustomFieldDefinition[],
+): Record<string, string | number | boolean | null> {
+  const changed: Record<string, string | number | boolean | null> = {};
+  for (const definition of definitions) {
+    if (definition.archivedAt) continue;
+    const raw = values[definition.key] ?? '';
+    const stored = client.profile.customFields[definition.key];
+    if (raw === (stored === null || stored === undefined ? '' : String(stored))) continue;
+    if (raw === '') {
+      changed[definition.key] = null;
+    } else if (definition.valueType === 'NUMBER') {
+      changed[definition.key] = Number(raw);
+    } else if (definition.valueType === 'BOOLEAN') {
+      changed[definition.key] = raw === 'true';
+    } else {
+      changed[definition.key] = raw;
+    }
+  }
+  return changed;
+}
+
 /** Only the fields that changed; SSN and EIN only when a new number is typed. */
 function bodies(client: ClientRecord, values: Values) {
   const was = initial(client);
@@ -166,6 +206,31 @@ export function EditClient({
   /** Closing after an edit asks first (Octavia's E6): Save Changes, Discard Changes, Keep Editing. */
   const [leaving, setLeaving] = useState(false);
   const form = useForm<Values>({ defaultValues: initial(client) });
+  const customFieldsQuery = useApiQuery(['automations', 'custom-fields'], () =>
+    api.automations.customFields(),
+  );
+  const customFieldDefinitions = customFieldsQuery.data ?? NO_CUSTOM_FIELDS;
+  const [customValueState, setCustomValueState] = useState<{
+    clientId: string;
+    values: Record<string, string>;
+  }>({ clientId: client.id, values: {} });
+  const savedCustomValues = initialCustomValues(client, customFieldDefinitions);
+  const customValues = {
+    ...savedCustomValues,
+    ...(customValueState.clientId === client.id ? customValueState.values : {}),
+  };
+  const setCustomValue = (key: string, value: string) =>
+    setCustomValueState((current) => ({
+      clientId: client.id,
+      values: {
+        ...savedCustomValues,
+        ...(current.clientId === client.id ? current.values : {}),
+        [key]: value,
+      },
+    }));
+  const resetCustomValues = () =>
+    setCustomValueState({ clientId: client.id, values: savedCustomValues });
+  const [customValueError, setCustomValueError] = useState<string>();
   // Clients Review 2: a phone another client has asks first (Possible duplicate client).
   const [duplicate, setDuplicate] = useState<{
     details: DuplicatePhoneDetails;
@@ -196,7 +261,23 @@ export function EditClient({
   });
 
   const submit = form.handleSubmit((values) => {
-    const { contact, profile } = bodies(client, values);
+    const { contact, profile: baseProfile } = bodies(client, values);
+    const invalidNumber = customFieldDefinitions.find(
+      (definition) =>
+        !definition.archivedAt &&
+        definition.valueType === 'NUMBER' &&
+        (customValues[definition.key] ?? '') !== '' &&
+        !Number.isFinite(Number(customValues[definition.key])),
+    );
+    if (invalidNumber) {
+      setCustomValueError(`${invalidNumber.label} must be a number.`);
+      return;
+    }
+    setCustomValueError(undefined);
+    const changedCustomFields = customFieldChanges(client, customValues, customFieldDefinitions);
+    const profile = Object.keys(changedCustomFields).length
+      ? { ...baseProfile, customFields: changedCustomFields }
+      : baseProfile;
     // E5: what the record must hold once saved, whatever this edit changes.
     const required = clientFormIssues({
       accountType: client.accountType,
@@ -254,9 +335,13 @@ export function EditClient({
     );
   };
   const dirty = form.formState.isDirty;
-  const close = () => (dirty ? setLeaving(true) : setOpen(false));
+  const customDirty =
+    Object.keys(customFieldChanges(client, customValues, customFieldDefinitions)).length > 0;
+  const close = () => (dirty || customDirty ? setLeaving(true) : setOpen(false));
   const discard = () => {
     form.reset(initial(client));
+    resetCustomValues();
+    setCustomValueError(undefined);
     setLeaving(false);
     setOpen(false);
   };
@@ -268,6 +353,8 @@ export function EditClient({
         onClick={() => {
           save.reset();
           form.reset(initial(client));
+          resetCustomValues();
+          setCustomValueError(undefined);
           setLeaving(false);
           setOpen(true);
         }}
@@ -305,6 +392,14 @@ export function EditClient({
           </fieldset>
           <fieldset className="grid gap-4 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-semibold text-text">Profile</legend>
+            <div className="sm:col-span-2">
+              <Link
+                href="/clients/custom-fields"
+                className="text-sm font-medium text-link underline"
+              >
+                Manage custom fields
+              </Link>
+            </div>
             {business ? (
               <>
                 <Input label="Business name *" {...field('businessName')} />
@@ -372,6 +467,60 @@ export function EditClient({
                 ) : null}
               </>
             )}
+          </fieldset>
+          <fieldset className="grid gap-4 sm:grid-cols-2" data-testid="custom-client-fields">
+            <legend className="mb-2 text-sm font-semibold text-text">Custom client fields</legend>
+            {customFieldsQuery.isLoading ? (
+              <p className="text-sm text-muted">Loading custom fields…</p>
+            ) : customFieldsQuery.error ? (
+              <p role="alert" className="text-sm text-danger">
+                {errorMessage(customFieldsQuery.error, CLIENT_ERRORS)}
+              </p>
+            ) : customFieldDefinitions.filter((definition) => !definition.archivedAt).length ? (
+              customFieldDefinitions
+                .filter((definition) => !definition.archivedAt)
+                .map((definition) =>
+                  definition.valueType === 'BOOLEAN' ? (
+                    <Select
+                      key={definition.key}
+                      label={definition.label}
+                      value={customValues[definition.key] ?? ''}
+                      onChange={(event) => setCustomValue(definition.key, event.target.value)}
+                      options={[
+                        { value: '', label: 'Not set' },
+                        { value: 'true', label: 'Yes' },
+                        { value: 'false', label: 'No' },
+                      ]}
+                    />
+                  ) : (
+                    <Input
+                      key={definition.key}
+                      label={definition.label}
+                      type={
+                        definition.valueType === 'NUMBER'
+                          ? 'number'
+                          : definition.valueType === 'DATE'
+                            ? 'date'
+                            : 'text'
+                      }
+                      value={customValues[definition.key] ?? ''}
+                      onChange={(event) => setCustomValue(definition.key, event.target.value)}
+                    />
+                  ),
+                )
+            ) : (
+              <p className="text-sm text-muted">
+                No custom fields yet.{' '}
+                <Link href="/clients/custom-fields" className="text-link underline">
+                  Create one
+                </Link>
+              </p>
+            )}
+            {customValueError ? (
+              <p role="alert" className="text-sm text-danger sm:col-span-2">
+                {customValueError}
+              </p>
+            ) : null}
           </fieldset>
           <fieldset className="grid gap-4 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-semibold text-text">

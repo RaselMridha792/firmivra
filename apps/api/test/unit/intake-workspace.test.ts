@@ -117,6 +117,51 @@ describe('form builder: sections to the engine', () => {
     expect(keys.indexOf('extraNotes')).toBe(keys.indexOf('grossReceipts') + 1);
   });
 
+  // #74 review (Dec 17): a kept condition whose field the admin deleted used to make every save
+  // FORM_INCOMPLETE, with nothing the builder could fix.
+  it('drops a kept condition, and a group’s rows-from, when the field it reads is deleted', () => {
+    const builtIn = INTAKE_FORMS.QUARTERLY_TAX!;
+    const gone = new Set(['jurisdictions', 'jurisdictionStates']);
+    const sections = sectionsOf(builtIn).map((s) => ({
+      ...s,
+      questions: s.questions.filter((q) => !gone.has(q.key)),
+    }));
+    const stored = toDefinition({ title: builtIn.title, sections }, builtIn);
+    const def = publishable(stored, { ...META, key: builtIn.key });
+    const fields = def.steps.flatMap((s) => s.sections.flatMap((c) => c.fields));
+    expect(fields.some((f) => gone.has(f.key))).toBe(false);
+    const reads = JSON.stringify(def.steps);
+    expect(reads).not.toContain('"jurisdictionStates"');
+    expect(reads).not.toContain('"jurisdictions"');
+    // A condition on a field still there is kept.
+    const kept = toDefinition({ title: builtIn.title, sections: sectionsOf(builtIn) }, builtIn);
+    expect(JSON.stringify(kept.steps)).toContain('"rowsFrom":{"field":"jurisdictionStates"');
+  });
+
+  it('a section moved past another step’s sections stays where it was moved', () => {
+    const builtIn = INTAKE_FORMS.QUARTERLY_TAX!;
+    const sections = sectionsOf(builtIn);
+    const firstStep = builtIn.steps[0]!.sections.map((c) => c.key);
+    const moved = sections.find((s) => s.key === firstStep[0])!;
+    // The first step's first section, moved to the very end.
+    const stored = toDefinition(
+      { title: builtIn.title, sections: [...sections.filter((s) => s !== moved), moved] },
+      builtIn,
+    );
+    const withSections = stored.steps.filter((s) => s.sections.length > 0);
+    const lastKeys = withSections.at(-1)!.sections.map((c) => c['key']);
+    expect(lastKeys.at(-1)).toBe(moved.key);
+    expect(stored.steps[0]!.sections.map((c) => c['key'])).not.toContain(moved.key);
+    // Moved up into the first step, it stays there too.
+    const lastStep = builtIn.steps.filter((s) => s.sections.length > 0).at(-1)!;
+    const up = sections.find((s) => s.key === lastStep.sections.at(-1)!.key)!;
+    const again = toDefinition(
+      { title: builtIn.title, sections: [up, ...sections.filter((s) => s !== up)] },
+      builtIn,
+    );
+    expect(again.steps[0]!.sections[0]!['key']).toBe(up.key);
+  });
+
   it('a section break starts a new section', () => {
     const stored = toDefinition(
       {

@@ -1,3 +1,5 @@
+import { AUDIT_LOG_EXPORT_LIMIT } from '@firmivra/types';
+
 /**
  * Audit Log Review 2, R03c: an entry's details as readable lines. A change shows as
  * "old → new"; null is "(none)" and empty text "(empty)", so null, "", false and 0 never look
@@ -77,10 +79,10 @@ export function outcomeValue(action: string, outcome?: AuditOutcome): AuditOutco
   return inferred === 'Denied' ? 'DENIED' : inferred === 'Failed' ? 'FAILED' : 'COMPLETED';
 }
 
-/** The CSV is capped at 10,000; tell the reader when more matching entries remain. */
+/** The CSV uses the shared export cap; tell the reader when more matching entries remain. */
 export function exportCountText(entries: number, total?: number): string {
   const shown = entries.toLocaleString('en-US');
-  if (entries === 10_000 && total !== undefined && total > entries) {
+  if (entries === AUDIT_LOG_EXPORT_LIMIT && total !== undefined && total > entries) {
     return `Downloaded ${shown} of ${total.toLocaleString('en-US')} entries.`;
   }
   return `Downloaded ${shown} ${entries === 1 ? 'entry' : 'entries'}.`;

@@ -101,6 +101,10 @@ function profileData(
     (data as Record<string, unknown>)[key] =
       DATE_KEYS.has(key) && typeof value === 'string' ? toDay(value) : value;
   }
+  // Staff Review 3 R06: until the screens send the switch itself, it follows the saved maximum, as
+  // the warning always has: a number turns it on, clearing the number turns it off (the database
+  // refuses a switch that is on without a maximum).
+  if (details?.maxWorkload !== undefined) data.workloadLimitEnabled = details.maxWorkload !== null;
   return data;
 }
 
@@ -113,6 +117,17 @@ const keysOf = (group: string, value: object | undefined) =>
     ? Object.keys(value)
         .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
         .map((k) => `${group}.${k}`)
+    : [];
+
+/**
+ * Staff Review 3 R08: the optional dates a save removed (sent as null), by name, so the audit row
+ * tells a date taken away from a date changed.
+ */
+const clearedDates = (details: Details | undefined) =>
+  details
+    ? [...DATE_KEYS]
+        .filter((k) => (details as Record<string, unknown>)[k] === null)
+        .map((k) => `details.${k}`)
     : [];
 
 /**
@@ -633,6 +648,7 @@ export class StaffWriteService {
           { type: 'membership', id },
           {
             fields: [...keysOf('account', a), ...keysOf('details', body.details)],
+            ...(clearedDates(body.details).length ? { cleared: clearedDates(body.details) } : {}),
             notifyMember: body.notifyMember ?? false,
           },
           { businessId },

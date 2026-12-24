@@ -3,17 +3,20 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   Param,
   Patch,
   Post,
   Put,
   Query,
+  StreamableFile,
 } from '@nestjs/common';
 import { z } from 'zod';
 import {
   type OkResponse,
   PlanDocumentId,
+  PlanPdfQuery,
   type PlanInputCatalog,
   PlanningResourceKey,
   type PlanningCalendar,
@@ -48,6 +51,7 @@ import { INPUT_CATALOG } from './catalog.js';
 import { TaxCalculatorService } from './calculator.service.js';
 import { TaxOpportunitiesService } from './opportunities.service.js';
 import { TaxOverviewService } from './overview.service.js';
+import { type PlanPdfFile, TaxPlanPdfService } from './plan-pdf.service.js';
 import { TaxPlansService } from './plans.service.js';
 import { TaxScreeningService } from './screening.service.js';
 import { PlanningStrategiesService } from './strategies.service.js';
@@ -99,6 +103,14 @@ const opportunityPipe = new ZodValidationPipe(TaxOpportunityId);
 const scenarioPipe = new ZodValidationPipe(TaxScenarioId);
 const versionPipe = new ZodValidationPipe(z.coerce.number().int().min(1).max(1_000_000));
 
+/** The PDF inline for a preview, or as a file to save, under its own name. */
+const pdfFile = (file: PlanPdfFile, mode: 'preview' | 'download') =>
+  new StreamableFile(file.bytes, {
+    type: 'application/pdf',
+    length: file.bytes.byteLength,
+    disposition: `${mode === 'download' ? 'attachment' : 'inline'}; filename="${file.fileName}"`,
+  });
+
 const who = (auth: AuthContext, tenant: TenantContext) => {
   if (tenant.kind !== 'staff') throw new Error('firm routes are for firm members');
   return { userId: auth.userId, tenant, businessId: tenant.businessId };
@@ -117,6 +129,7 @@ export class TaxPlanningController {
   constructor(
     private readonly overview: TaxOverviewService,
     private readonly plans: TaxPlansService,
+    private readonly pdfs: TaxPlanPdfService,
     private readonly library: PlanningStrategiesService,
     private readonly opportunities: TaxOpportunitiesService,
     private readonly screening: TaxScreeningService,
@@ -460,6 +473,42 @@ export class TaxPlanningController {
   ): Promise<PlanVersionDetail> {
     const w = who(auth, tenant);
     return this.plans.version(w.businessId, w.tenant, w.userId, id, version);
+  }
+
+  /**
+   * Review 3 (R01): the plan as it is now, as a PDF: its newest kept version while its content is
+   * frozen, else the working copy marked Draft. `mode=download` saves it; nothing is sent.
+   */
+  @Get('plans/:id/pdf')
+  @Header('Cache-Control', 'no-store')
+  async planPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Query(new ZodValidationPipe(PlanPdfQuery)) query: z.output<typeof PlanPdfQuery>,
+  ): Promise<StreamableFile> {
+    const w = who(auth, tenant);
+    return pdfFile(
+      await this.pdfs.pdf(w.businessId, w.tenant, w.userId, id, null, query.mode),
+      query.mode,
+    );
+  }
+
+  /** Review 3 (R01): one kept version as a PDF, from its own snapshot. */
+  @Get('plans/:id/versions/:version/pdf')
+  @Header('Cache-Control', 'no-store')
+  async versionPdf(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('version', versionPipe) version: number,
+    @Query(new ZodValidationPipe(PlanPdfQuery)) query: z.output<typeof PlanPdfQuery>,
+  ): Promise<StreamableFile> {
+    const w = who(auth, tenant);
+    return pdfFile(
+      await this.pdfs.pdf(w.businessId, w.tenant, w.userId, id, version, query.mode),
+      query.mode,
+    );
   }
 
   // ----- Strategy library -----

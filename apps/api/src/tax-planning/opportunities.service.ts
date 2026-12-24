@@ -46,6 +46,8 @@ type Status =
 
 export const oppInclude = {
   client: { select: clientRefSelect },
+  // R13 (Review 3): the library strategy it was made from, by its name today.
+  strategy: { select: { id: true, name: true } },
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
 } satisfies Prisma.TaxOpportunityInclude;
 export type OppShape = Prisma.TaxOpportunityGetPayload<{ include: typeof oppInclude }>;
@@ -61,6 +63,11 @@ const dataPoints = (
   points.map((d) => ({ label: d.label, amountCents: d.amountCents ?? null, text: d.text ?? null }));
 const strings = (json: unknown): string[] =>
   array(json).filter((x): x is string => typeof x === 'string');
+/** R13 (Review 3): the eligibility checks as kept: each with whether it is met and its reason. */
+const eligibilityChecks = (
+  checks: { text: string; met: boolean; reason?: string | null }[],
+): Prisma.InputJsonValue =>
+  checks.map((c) => ({ text: c.text, met: c.met, reason: c.reason ?? null }));
 
 export function toOppRow(o: OppShape): TaxOpportunityRow {
   return {
@@ -257,15 +264,20 @@ export class TaxOpportunitiesService {
         effectiveRateAfterBp: o.effectiveRateAfterBp,
       },
       recommendedActions: strings(o.recommendedActions),
-      eligibility: array(o.eligibility).map((x) => ({
-        text: String((x as { text?: unknown }).text ?? ''),
-        met: (x as { met?: unknown }).met === true,
-      })),
+      eligibility: array(o.eligibility).map((x) => {
+        const check = x as { text?: unknown; met?: unknown; reason?: unknown };
+        return {
+          text: String(check.text ?? ''),
+          met: check.met === true,
+          reason: typeof check.reason === 'string' && check.reason ? check.reason : null,
+        };
+      }),
       documentsNeeded: array(o.documentsNeeded).map((x, index) => ({
         index,
         label: String((x as { label?: unknown }).label ?? ''),
         received: (x as { received?: unknown }).received === true,
       })),
+      strategy: o.strategy ? { id: o.strategy.id, name: o.strategy.name } : null,
       plan,
       discussionOn: day(o.discussionOn),
       reviewed: o.reviewedAt !== null,
@@ -355,7 +367,7 @@ export class TaxOpportunitiesService {
             // C10 (Review 2): the reasoning staff give when they create it.
             whyExplanation: body.whyExplanation ?? null,
             clientDataUsed: ctx.perms.viewInputs ? dataPoints(body.clientDataUsed) : [],
-            eligibility: body.eligibility,
+            eligibility: eligibilityChecks(body.eligibility),
             createdByUserId: userId,
           },
           select: { id: true },
@@ -437,7 +449,7 @@ export class TaxOpportunitiesService {
       if (body.estimateBasis !== undefined) data.estimateBasis = body.estimateBasis;
       if (body.clientDataUsed !== undefined) data.clientDataUsed = dataPoints(body.clientDataUsed);
       if (body.recommendedActions !== undefined) data.recommendedActions = body.recommendedActions;
-      if (body.eligibility !== undefined) data.eligibility = body.eligibility;
+      if (body.eligibility !== undefined) data.eligibility = eligibilityChecks(body.eligibility);
       if (body.documentsNeeded !== undefined) {
         const had = new Map(
           (array(o.documentsNeeded) as { label?: unknown; received?: unknown }[]).map((d) => [

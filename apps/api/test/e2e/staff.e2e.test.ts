@@ -9,7 +9,13 @@ import request, { type Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
-import { StaffDetail, StaffFormOptions, StaffListResponse, StaffSummary } from '@firmivra/types';
+import {
+  DepartmentListResponse,
+  StaffDetail,
+  StaffFormOptions,
+  StaffListResponse,
+  StaffSummary,
+} from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -274,6 +280,35 @@ describe('summary, options and the template', () => {
       locked: 1,
       departments: 2,
     });
+  });
+
+  it('counts on each summary card what the list it opens holds (R02)', async () => {
+    // Departments that are not active: the card leaves them out, as the list it opens does.
+    const extra = await inFirm('a', async (tx) => {
+      const make = (name: string, status: 'INACTIVE' | 'ARCHIVED') =>
+        tx.department.create({
+          data: { businessId: firms.a, name: `${name} ${run}`, status },
+          select: { id: true },
+        });
+      return [(await make('Paused', 'INACTIVE')).id, (await make('Closed', 'ARCHIVED')).id];
+    });
+    try {
+      const s = StaffSummary.parse(ok(await call('get', '/staff/summary', ownerA)));
+      const total = async (status: string) =>
+        StaffListResponse.parse(ok(await call('get', `/staff?status=${status}`, ownerA))).total;
+      expect(await total('all')).toBe(s.total);
+      expect(await total('active')).toBe(s.active);
+      expect(await total('inactive')).toBe(s.inactive);
+      expect(await total('invited')).toBe(s.invited);
+      expect(await total('locked')).toBe(s.locked);
+      const active = DepartmentListResponse.parse(
+        ok(await call('get', '/departments?status=active', ownerA)),
+      );
+      expect(s.departments).toBe(2);
+      expect(active.total).toBe(s.departments);
+    } finally {
+      await inFirm('a', (tx) => tx.department.deleteMany({ where: { id: { in: extra } } }));
+    }
   });
 
   it('serves the form options: only active groups and managers, the roles the caller may give', async () => {

@@ -734,6 +734,11 @@ describe('Leads Review Two, R2 15', () => {
     const old = profile(await call('get', `/${merged.id}/profile`, people.ownerA));
     expect(old.archivedAt).not.toBeNull();
     expect(old.mergedInto).toEqual({ id: kept.id, name: expect.any(String), number: kept.number });
+    // Leads Review 3 (R2 15): its own history stays readable from it (Activity and Notes tabs).
+    for (const tab of ['activity', 'notes']) {
+      const read = await call('get', `/${merged.id}/${tab}`, people.ownerA);
+      expect(read.status, `${tab}: ${JSON.stringify(read.body)}`).toBe(200);
+    }
     expectError(
       await call('patch', `/${merged.id}`, people.ownerA, { priority: 'HOT' }),
       404,

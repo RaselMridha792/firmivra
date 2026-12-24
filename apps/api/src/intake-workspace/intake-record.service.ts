@@ -117,14 +117,13 @@ export function officeNoticeLabel(metadata: unknown): string {
   const skipped = m.skipped ?? 0;
   const failed = m.failed ?? 0;
   if (m.reason === 'NO_RECIPIENT') return 'Office email not sent: no notification address is set';
-  // #74: only an email that went out counts; one turned off by its recipient is said as such.
-  if (sent === 0 && failed === 0 && skipped > 0) {
-    return 'Office email not sent: the recipients turned this email off';
-  }
+  // #74: only an email that went out counts. A skipped one is said neutrally (#74 review, Dec 17):
+  // the recipient may have turned it off, or email sending is off (EMAIL_MODE=log).
+  if (sent === 0 && failed === 0 && skipped > 0) return 'Office email not sent: it was skipped';
   if (failed > 0 && sent === 0) return 'Office email could not be sent';
   const notSent = [
     failed > 0 ? `not sent to ${failed}` : '',
-    skipped > 0 ? `turned off by ${skipped}` : '',
+    skipped > 0 ? `skipped for ${skipped}` : '',
   ].filter(Boolean);
   if (notSent.length) return `Office email sent to ${sent}, ${notSent.join(', ')}`;
   return sent === 1 ? 'Office notified by email' : `Office notified by email (${sent})`;

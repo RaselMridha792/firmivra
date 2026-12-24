@@ -115,6 +115,8 @@ export function toCatalogService(s: DetailShape): CatalogService {
     billingFrequency: priceOf(s).frequency,
     taxable: s.taxable,
     requireClientApproval: s.requiresClientApproval,
+    // Appointments Review 4 (R10): the service's intakes are submitted without signing.
+    agreementOff: s.agreementOff,
     included: s.inclusions.filter((i) => i.kind === 'INCLUDED').map((i) => i.text),
     notIncluded: s.inclusions.filter((i) => i.kind === 'NOT_INCLUDED').map((i) => i.text),
     lineItems,
@@ -330,6 +332,7 @@ export class CatalogServicesService {
         basePriceCents: cur.basePriceCents,
         billingFrequency: cur.billingFrequency,
         categoryId: cur.categoryId,
+        agreementOff: cur.agreementOff,
       };
       await tx.service.update({
         where: { id },
@@ -343,6 +346,8 @@ export class CatalogServicesService {
         basePriceCents: merged.basePriceCents,
         billingFrequency: merged.billingFrequency,
         categoryId: merged.categoryId,
+        // Appointments Review 4 (R10): turning the client agreement off or on is audited too.
+        agreementOff: data.agreementOff ?? cur.agreementOff,
       });
     });
     await this.audit.log(
@@ -390,6 +395,7 @@ export class CatalogServicesService {
           billingInterval: src.billingInterval,
           taxable: src.taxable,
           requiresClientApproval: src.requiresClientApproval,
+          agreementOff: src.agreementOff,
           lineItemMode: src.lineItemMode,
           status: 'DRAFT',
           sortOrder: (last._max.sortOrder ?? -1) + 1,
@@ -800,6 +806,7 @@ function columns(b: Partial<CreateBody>) {
     billingFrequency: b.billingFrequency,
     taxable: b.taxable,
     requiresClientApproval: b.requireClientApproval,
+    agreementOff: b.agreementOff,
     fullDescription: b.fullDescription,
     internalNotes: b.internalNotes,
     lineItemMode:

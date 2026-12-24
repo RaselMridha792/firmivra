@@ -103,6 +103,11 @@ const AUDIT_LABELS: Record<string, string> = {
   'integrations.webhook.secret_rotated': 'Rotated webhook signing secret',
   'integrations.webhook.redelivered': 'Redelivered webhook event',
   'export.created': 'Exported integration logs',
+  // Integrations Review 3 (O13): a firm's integration request, its review and its notice.
+  'integrations.request.status_changed': 'Changed integration request status',
+  'integrations.request.note_changed': 'Changed integration request internal note',
+  'integrations.request.notice_sent': 'Told the requester',
+  'integrations.request.notice_skipped': 'Requester not told',
 };
 const TARGET_TYPES: Record<string, AdminIntegrationAuditEntry['target']['type']> = {
   platform_integration: 'PLATFORM_INTEGRATION',
@@ -110,7 +115,29 @@ const TARGET_TYPES: Record<string, AdminIntegrationAuditEntry['target']['type']>
   platform_api_key: 'API_KEY',
   platform_webhook: 'WEBHOOK',
   platform_export_job: 'LOG_EXPORT',
+  integration_request: 'INTEGRATION_REQUEST',
 };
+
+/**
+ * Integrations Review 3 (O13): what a request's row changed, with the values it may show: the
+ * statuses moved between, and the status a notice was about with its reason. Never a note's text.
+ */
+function requestChanges(metadata: unknown): AdminIntegrationAuditEntry['changes'] | null {
+  if (typeof metadata !== 'object' || metadata === null) return null;
+  const m = metadata as Record<string, unknown>;
+  const value = (v: unknown) => (typeof v === 'string' && /^[A-Z_]{1,40}$/.test(v) ? v : null);
+  if (value(m['from']) && value(m['to']))
+    return [{ field: 'status', before: value(m['from']), after: value(m['to']) }];
+  if (value(m['status']))
+    return [
+      { field: 'notice', before: null, after: value(m['status']) },
+      ...(value(m['reason']) ? [{ field: 'reason', before: null, after: value(m['reason']) }] : []),
+      ...(value(m['channel'])
+        ? [{ field: 'channel', before: null, after: value(m['channel']) }]
+        : []),
+    ];
+  return null;
+}
 
 /** The rollup's totals over some rows; `sameUnit` false leaves the volume out. */
 export function totalsOf(rows: readonly UsageRow[], sameUnit: boolean): AdminUsageTotals {
@@ -442,11 +469,13 @@ export class IntegrationInsightsService {
             id: r.entityId ?? '',
             name: r.targetLabel ?? '',
           },
-          changes: Array.isArray(fields)
-            ? fields
-                .filter((f): f is string => typeof f === 'string')
-                .map((field) => ({ field, before: null, after: 'changed' }))
-            : [],
+          changes:
+            (r.entityType === 'integration_request' ? requestChanges(r.metadata) : null) ??
+            (Array.isArray(fields)
+              ? fields
+                  .filter((f): f is string => typeof f === 'string')
+                  .map((field) => ({ field, before: null, after: 'changed' }))
+              : []),
           result: r.outcome === 'FAILURE' || r.outcome === 'DENIED' ? 'FAILED' : 'SUCCESS',
           ip: r.ip,
         };

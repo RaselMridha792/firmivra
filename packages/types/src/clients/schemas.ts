@@ -138,6 +138,24 @@ export type ClientListRow = z.infer<typeof ClientListRow>;
  * their own clients; `assignedUserId` is for Owner and Admin (403 for Staff). Paging: `cursor`
  * (from nextCursor), or `page` for numbered pages (not both); `total` counts every match.
  */
+/**
+ * Clients Review 3 (R07): More Filters' several services, as `id,id` (two to ten, each once).
+ * A client matches with an enrolled service in any of them, as the service tabs count one.
+ */
+export const ServiceIdList = z
+  .string()
+  .max(400)
+  .refine((v) => {
+    const ids = v.split(',');
+    return (
+      ids.length >= 2 &&
+      ids.length <= 10 &&
+      new Set(ids).size === ids.length &&
+      ids.every((id) => z.uuid().safeParse(id).success)
+    );
+  }, 'Choose two to ten services');
+export const serviceIdsOf = (v: string | undefined): string[] => (v ? v.split(',') : []);
+
 /** Clients Review 2 (G12): the list's orders (table and cards alike). */
 export const ClientSort = z.enum(['NEWEST', 'OLDEST', 'NAME_ASC', 'NAME_DESC']);
 export type ClientSort = z.infer<typeof ClientSort>;
@@ -155,6 +173,8 @@ export const ListClientsQuery = z
     clientStatus: ClientStatus.optional(),
     /** Clients with an open engagement in this service (the service tabs). */
     serviceId: z.uuid().optional(),
+    /** R07: clients enrolled in any of these services (More Filters); not with serviceId. */
+    serviceIds: ServiceIdList.optional(),
     /**
      * With serviceId (D4, a dashboard service card): clients with an engagement of that service in
      * this status, instead of an open one.
@@ -223,6 +243,10 @@ export const ListClientsQuery = z
     limit: z.coerce.number().int().min(1).max(100).optional().default(25),
   })
   .refine((q) => !(q.cursor && q.page), { message: 'Use cursor or page, not both', path: ['page'] })
+  .refine((q) => !(q.serviceId && q.serviceIds), {
+    message: 'Use serviceId or serviceIds, not both',
+    path: ['serviceIds'],
+  })
   .refine((q) => !q.sort || q.sort === 'NEWEST' || q.page, {
     message: 'This order works with numbered pages',
     path: ['sort'],
@@ -256,43 +280,50 @@ export type ListClientsQuery = z.input<typeof ListClientsQuery>;
  * name, type, email, phone, stage, services, assignee, missing documents, balance, last activity,
  * next appointment and the day added; never an SSN, EIN or date of birth. Audited with the count.
  */
-export const ExportClientsRequest = z.strictObject({
-  search: SearchText.optional(),
-  status: z.enum(['active', 'archived', 'all']).optional().default('active'),
-  assignedUserId: z.uuid().optional(),
-  clientStatus: ClientStatus.optional(),
-  serviceId: z.uuid().optional(),
-  /** With serviceId: a dashboard service card's clients, as the list (D4). */
-  engagementStatus: EngagementStatus.optional(),
-  completedFrom: CalendarDate.optional(),
-  completedTo: CalendarDate.optional(),
-  lastActivityFrom: CalendarDate.optional(),
-  lastActivityTo: CalendarDate.optional(),
-  owes: z.enum(['DOCUMENTS', 'BALANCE']).optional(),
-  addedFrom: CalendarDate.optional(),
-  deadlineFrom: CalendarDate.optional(),
-  deadlineTo: CalendarDate.optional(),
-  appointmentFrom: CalendarDate.optional(),
-  appointmentTo: CalendarDate.optional(),
-  accountType: ClientAccountType.optional(),
-  state: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .regex(/^[A-Z]{2}$/, 'Use a two-letter state code')
-    .optional(),
-  place: SearchText.optional(),
-  balance: z.enum(['DUE', 'NONE']).optional(),
-  documents: z.enum(['MISSING', 'NONE']).optional(),
-  tagId: z.uuid().optional(),
-  source: LeadSource.optional(),
-  priority: ClientPriority.optional(),
-  /**
-   * Bulk Actions' Export Selected: only these of the list's clients (each must be one the member
-   * reaches; 404 otherwise).
-   */
-  clientIds: z.array(z.uuid()).min(1).max(100).optional(),
-});
+export const ExportClientsRequest = z
+  .strictObject({
+    search: SearchText.optional(),
+    status: z.enum(['active', 'archived', 'all']).optional().default('active'),
+    assignedUserId: z.uuid().optional(),
+    clientStatus: ClientStatus.optional(),
+    serviceId: z.uuid().optional(),
+    /** R07: any of these services (More Filters), as the list. */
+    serviceIds: ServiceIdList.optional(),
+    /** With serviceId: a dashboard service card's clients, as the list (D4). */
+    engagementStatus: EngagementStatus.optional(),
+    completedFrom: CalendarDate.optional(),
+    completedTo: CalendarDate.optional(),
+    lastActivityFrom: CalendarDate.optional(),
+    lastActivityTo: CalendarDate.optional(),
+    owes: z.enum(['DOCUMENTS', 'BALANCE']).optional(),
+    addedFrom: CalendarDate.optional(),
+    deadlineFrom: CalendarDate.optional(),
+    deadlineTo: CalendarDate.optional(),
+    appointmentFrom: CalendarDate.optional(),
+    appointmentTo: CalendarDate.optional(),
+    accountType: ClientAccountType.optional(),
+    state: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{2}$/, 'Use a two-letter state code')
+      .optional(),
+    place: SearchText.optional(),
+    balance: z.enum(['DUE', 'NONE']).optional(),
+    documents: z.enum(['MISSING', 'NONE']).optional(),
+    tagId: z.uuid().optional(),
+    source: LeadSource.optional(),
+    priority: ClientPriority.optional(),
+    /**
+     * Bulk Actions' Export Selected: only these of the list's clients (each must be one the member
+     * reaches; 404 otherwise).
+     */
+    clientIds: z.array(z.uuid()).min(1).max(100).optional(),
+  })
+  .refine((q) => !(q.serviceId && q.serviceIds), {
+    message: 'Use serviceId or serviceIds, not both',
+    path: ['serviceIds'],
+  });
 export type ExportClientsRequest = z.input<typeof ExportClientsRequest>;
 
 /** A short-lived link to the CSV (five minutes), and how many clients it holds. */
@@ -431,7 +462,14 @@ export const BulkClientsRequest = z.discriminatedUnion('action', [
 export type BulkClientsRequest = z.infer<typeof BulkClientsRequest>;
 
 export const BulkClientsResponse = z.object({
+  /** Clients this request changed. */
   updated: z.number().int().nonnegative(),
+  /**
+   * Clients Review 3 R18: clients already so (the same assignee, stage or tag; archived already
+   * for ARCHIVE, current for RESTORE). Nothing is written or audited for them, so the same
+   * request sent twice changes nothing the second time and says so.
+   */
+  unchanged: z.number().int().nonnegative(),
   skipped: z.array(z.object({ clientId: z.uuid(), code: z.string() })).max(100),
 });
 export type BulkClientsResponse = z.infer<typeof BulkClientsResponse>;
@@ -443,6 +481,17 @@ export const ClientProfileWarning = z.object({
   message: z.string(),
 });
 export type ClientProfileWarning = z.infer<typeof ClientProfileWarning>;
+
+const ClientCustomFieldValue = z.union([
+  z.string().max(2000),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+]);
+const ClientCustomFields = z.record(
+  z.string().regex(/^[a-z][a-zA-Z0-9_]{0,39}$/),
+  ClientCustomFieldValue,
+);
 
 /** The profile as the firm sees it. */
 export const ClientProfile = z.object({
@@ -469,6 +518,8 @@ export const ClientProfile = z.object({
    */
   einStatus: EinStatus.nullable(),
   address: Address,
+  /** Firm-defined scalar fields; the firm controls which keys are accepted. */
+  customFields: ClientCustomFields.default({}),
   preferredContactMethod: ContactMethod.nullable(),
   referralSource: z.string().nullable(),
   additionalInfo: z.string().nullable(),
@@ -590,13 +641,19 @@ const ProfileFields = z.strictObject({
     .nullable()
     .optional(),
 });
+const ProfileUpdateFields = ProfileFields.extend({
+  customFields: ClientCustomFields.refine(
+    (fields) => Object.keys(fields).length > 0,
+    'Add at least one custom field',
+  ).optional(),
+});
 
 /**
  * PUT /business/clients/{id}/profile (firm). Send only the fields to change; `null` or `''`
  * clears one. `ssn`, `ein` (9 digits, dashes allowed) and `dateOfBirth` are stored encrypted and
  * come back only as ssnLast4, einLast4 and dateOfBirth.
  */
-export const UpdateClientProfileRequest = ProfileFields.refine(
+export const UpdateClientProfileRequest = ProfileUpdateFields.refine(
   (body) => Object.values(body).some((v) => v !== undefined),
   'Change at least one field',
 ).refine(einWithStatus, EIN_STATUS_ISSUE);

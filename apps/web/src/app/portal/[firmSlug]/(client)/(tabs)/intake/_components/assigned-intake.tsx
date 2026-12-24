@@ -13,7 +13,8 @@ import {
   type MyIntake,
   type SaveIntakeStepRequest,
   shownIntakeKeys,
-  type PortalSubmitIntakeRequest,
+  type LegalAcceptanceInput,
+  type LinkSubmitIntakeRequest,
   UPLOAD_LIMITS,
   type UploadTicket,
 } from '@firmivra/types';
@@ -38,6 +39,8 @@ import {
   type AgreementState,
   agreementSignature,
   emptyAgreement,
+  LegalAcceptanceField,
+  legalAcceptance,
 } from '../../../../(public)/begin/_blocks/intake-agreement';
 import type { Fill } from '../../../../(public)/begin/_blocks/intake-fields';
 import { IntakeReview, UploadedFiles } from '../../../../(public)/begin/_blocks/intake-review';
@@ -59,6 +62,7 @@ import {
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
 import { usePortal } from '../../../../layout';
+import { AGREEMENT_NOT_LOADED, agreementMessage } from './agreement-message';
 
 /** The portal's query for one assigned intake. */
 export const assignedKey = (slug: string, id: string) => ['portal', slug, 'intakes', id] as const;
@@ -99,7 +103,8 @@ export interface IntakeSource {
   key: readonly unknown[];
   get: () => Promise<FlowIntake>;
   saveStep: (step: string, body: SaveIntakeStepRequest) => Promise<unknown>;
-  submit: (body: PortalSubmitIntakeRequest) => Promise<FlowIntake>;
+  /** `acceptLegal`: a lead's link only (Appointments Review 4, R10); the portal never sends it. */
+  submit: (body: LinkSubmitIntakeRequest) => Promise<FlowIntake>;
   agreementsKey: readonly unknown[];
   agreements: () => Promise<IntakeAgreementBlock>;
   createUpload: (body: CreateIntakeUploadRequest) => Promise<UploadTicket>;
@@ -123,7 +128,8 @@ function mySource(
     key: assignedKey(slug, id),
     get: () => client.get(id),
     saveStep: (step, body) => client.saveStep(id, step, body),
-    submit: (body) => client.submit(id, body),
+    // A client accepted the Terms and Privacy at sign-up (the portal's block has no `legal`).
+    submit: ({ acceptLegal: _accepted, ...body }) => client.submit(id, body),
     agreementsKey: ['portal', slug, 'intakes', id, 'agreements'],
     agreements: () => api.myIntakeAgreements(slug).block(id),
     createUpload: (body) => client.createUpload(id, body),
@@ -147,9 +153,6 @@ function mySource(
  * signs the firm's agreement and submits. The same form blocks as Begin Online draw it. A
  * submitted form, or one this login may only read, shows the answers without editing.
  */
-/** Submit found no agreement loaded; cleared once it loads. */
-const AGREEMENT_NOT_LOADED = "The agreement couldn't be loaded. Please try again.";
-
 export function AssignedIntake({ slug, id }: { slug: string; id: string }) {
   const queryClient = useQueryClient();
   const source = useMemo(
@@ -366,17 +369,22 @@ function IntakeFlow({
   const [consentError, setConsentError] = useState('');
   // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement to sign is sent without one.
   const unsigned = agreements.data?.signatureRequired === false;
-  // Intake guide A (#74): "couldn't be loaded" is about the load, so it goes once the agreement
-  // arrives (a retry, or the refetch Submit started) instead of staying over the loaded agreement.
-  const agreementMessage =
-    agreementError === AGREEMENT_NOT_LOADED && agreements.data ? '' : agreementError;
-  const submit = useApiMutation((signature: IntakeSignatureInput | undefined) =>
-    source.submit({
-      // The added review step has no answers: its form's last step was saved by Continue.
-      answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
-      ...(signature ? { signature } : {}),
-      ...(intake.consentRequired ? { consent: true as const } : {}),
-    }),
+  const agreementShown = agreementMessage(agreementError, agreements.data !== undefined);
+  const submit = useApiMutation(
+    ({
+      signature,
+      acceptLegal,
+    }: {
+      signature: IntakeSignatureInput | undefined;
+      acceptLegal?: LegalAcceptanceInput | undefined;
+    }) =>
+      source.submit({
+        // The added review step has no answers: its form's last step was saved by Continue.
+        answers: isAddedReview(step) ? undefined : stepAnswers(step, values, shown.fields),
+        ...(signature ? { signature } : {}),
+        ...(acceptLegal ? { acceptLegal } : {}),
+        ...(intake.consentRequired ? { consent: true as const } : {}),
+      }),
   );
 
   const onChange = (key: string, value: ScreenValue) => {
@@ -460,9 +468,14 @@ function IntakeFlow({
         return;
       }
     }
-    let signed: { signature: IntakeSignatureInput | undefined } | { error: string };
+    let signed:
+      | { signature: IntakeSignatureInput | undefined; acceptLegal?: LegalAcceptanceInput }
+      | { error: string };
     if (unsigned) {
-      signed = { signature: undefined };
+      // Appointments Review 4 (R10): a lead's link with the agreement off still accepts the Terms
+      // and Privacy when the firm asks (the block's `legal`; a client's block has none).
+      const legal = legalAcceptance(agreements.data, agreement);
+      signed = 'error' in legal ? legal : { signature: undefined, acceptLegal: legal.acceptLegal };
     } else if (agreements.data) {
       signed = agreementSignature(agreements.data, agreement);
     } else {
@@ -480,7 +493,7 @@ function IntakeFlow({
       return;
     }
     try {
-      const done = await submit.mutateAsync(signed.signature);
+      const done = await submit.mutateAsync(signed);
       // The form as it now is (submitted, read only), with the firm's message (row 21).
       queryClient.setQueryData(source.key, done);
       source.onSubmitted?.();
@@ -490,6 +503,11 @@ function IntakeFlow({
     } catch (error) {
       if (error instanceof ApiRequestError && error.code === 'AGREEMENT_OUTDATED') {
         setAgreement((a) => ({ ...a, ticked: [] }));
+        void agreements.refetch();
+      }
+      // Appointments Review 4 (R10): newer Terms or Privacy: accept the current ones again.
+      if (error instanceof ApiRequestError && error.code === 'TERMS_OUTDATED') {
+        setAgreement((a) => ({ ...a, acceptLegal: false }));
         void agreements.refetch();
       }
     }
@@ -640,13 +658,23 @@ function IntakeFlow({
                   // A change answers the message about the agreement (#74).
                   setAgreementError('');
                 }}
-                error={agreementMessage}
+                error={agreementShown}
                 title={look.agreementTitle}
               />
             )}
-            {unsigned && agreementMessage ? (
+            {unsigned && agreements.data?.legal ? (
+              <LegalAcceptanceField
+                firmSlug={slug}
+                checked={agreement.acceptLegal}
+                onChange={(acceptLegal) => {
+                  setAgreement((a) => ({ ...a, acceptLegal }));
+                  setAgreementError('');
+                }}
+              />
+            ) : null}
+            {unsigned && agreementShown ? (
               <p role="alert" className="text-sm text-danger">
-                {agreementMessage}
+                {agreementShown}
               </p>
             ) : null}
             {intake.consentRequired ? (

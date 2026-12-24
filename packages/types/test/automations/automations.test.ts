@@ -78,6 +78,25 @@ describe('triggers', () => {
     ).toBe(false);
     expect(AutomationTrigger.safeParse({ ...base, module: 'WEATHER' }).success).toBe(false);
   });
+
+  it('caps business-day trigger offsets at one business year', () => {
+    const base = {
+      module: 'CLIENTS',
+      event: 'client.created',
+      timing: 'AFTER',
+      offsetUnit: 'BUSINESS_DAY',
+    };
+    expect(AutomationTrigger.safeParse({ ...base, offsetValue: 260 }).success).toBe(true);
+    const tooLarge = AutomationTrigger.safeParse({ ...base, offsetValue: 261 });
+    expect(tooLarge.success).toBe(false);
+    if (!tooLarge.success)
+      expect(tooLarge.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: ['offsetValue'],
+          message: 'Use at most 260 business days',
+        }),
+      );
+  });
 });
 
 describe('definitions', () => {

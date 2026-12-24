@@ -6,6 +6,8 @@ import type {
   BookkeepingReportRow,
   BookkeepingReportsQuery,
   DeliverBookkeepingReportRequest,
+  SetBookkeepingReviewRequest,
+  BookkeepingReviewerList,
   UpdateBookkeepingReportRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
@@ -35,6 +37,13 @@ import {
   toDay,
 } from './bookkeeping.shared.js';
 import { BookkeepingStatusService, readSettings } from './bookkeeping-status.service.js';
+import {
+  checkReviewer,
+  checkSubmit,
+  chooseRouting,
+  reviewersOf,
+  routingOnCreate,
+} from './review-routing.js';
 
 type ReportsQuery = z.output<typeof BookkeepingReportsQuery>;
 
@@ -255,6 +264,8 @@ export class BookkeepingReportsService {
             periodLabel: body.periodLabel,
             basis: body.basis ?? null,
             dueOn: body.dueOn ? toDay(body.dueOn) : null,
+            // Review 3 (Flow-N4): the client's reviewer, or no review without one.
+            ...routingOnCreate(p.reviewerUserId),
           },
           select: { id: true },
         });
@@ -327,6 +338,15 @@ export class BookkeepingReportsService {
         { type: 'bookkeeping_report', id },
         { clientId: profile.engagement.clientId },
       );
+      // Review 3 (Flow-N4): sent with no review step, it is approved too, so audit that as well.
+      if (action !== 'approved' && data.status === 'APPROVED') {
+        await this.audit.logIn(
+          tx,
+          'bookkeeping.report.approved',
+          { type: 'bookkeeping_report', id },
+          { clientId: profile.engagement.clientId, reviewRouting: 'NONE' },
+        );
+      }
       return this.view(tx, businessId, id);
     });
   }
@@ -366,12 +386,72 @@ export class BookkeepingReportsService {
       actor,
       id,
       'submitted',
-      async (_tx, r) => {
+      async (tx, r, engagementId) => {
         if (r.status !== 'IN_PROGRESS')
           throw errors.reportState('Only a report in progress can be sent for review');
-        return { status: 'IN_REVIEW' };
+        // Review 3 (Flow-N4): the preparer is whoever started it (else the sender); with self-review
+        // or no review, both must be an Owner or Admin.
+        await checkSubmit(
+          tx,
+          businessId,
+          r,
+          engagementId,
+          r.generatedByUserId ?? actor.userId,
+          actor.userId,
+        );
+        if (r.reviewRouting !== 'NONE') return { status: 'IN_REVIEW' };
+        // No review step: sent for review is approved, with the same gate as an approval.
+        await this.gate(tx, businessId, r.periodId, false);
+        await tx.bookkeepingReport.update({
+          where: { businessId_id: { businessId, id } },
+          data: { status: 'IN_REVIEW' },
+        });
+        return { status: 'APPROVED', reviewedAt: new Date(), reviewedByUserId: actor.userId };
       },
       (n, l) => `${n} for ${l} sent for review`,
+    );
+  }
+
+  /**
+   * Review 3 (Flow-N4): the members Choose Reviewer offers (names only, no client data). For one
+   * bookkeeping client, only those who can open its work (404 for a client of no profile here).
+   */
+  async reviewers(businessId: string, clientId?: string): Promise<BookkeepingReviewerList> {
+    const items = await inFirm(this.database, businessId, async (tx) => {
+      if (!clientId) return reviewersOf(tx, businessId);
+      const profile = await tx.bookkeepingProfile.findFirst({
+        where: { businessId, id: clientId },
+        select: { engagement: { select: { client: { select: { assignedUserId: true } } } } },
+      });
+      if (!profile) throw errors.notFound();
+      return reviewersOf(tx, businessId, profile.engagement.client.assignedUserId);
+    });
+    return { items };
+  }
+
+  /** Review 3 (Flow-N4): who reviews it, chosen before it goes for review. */
+  setReview(
+    businessId: string,
+    actor: BookkeepingActor,
+    id: string,
+    body: z.output<typeof SetBookkeepingReviewRequest>,
+  ) {
+    return this.act(
+      businessId,
+      actor,
+      id,
+      'review_routed',
+      async (tx, r, engagementId) => {
+        if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
+          throw errors.reportState('The reviewer is chosen before the report goes for review');
+        return chooseRouting(tx, businessId, actor, body, r.generatedByUserId, engagementId);
+      },
+      (n, l) =>
+        body.reviewRouting === 'NONE'
+          ? `${n} for ${l} set to go without review`
+          : body.reviewRouting === 'SELF'
+            ? `${n} for ${l} set for self-review`
+            : `${n} for ${l} reviewer chosen`,
     );
   }
 
@@ -387,6 +467,7 @@ export class BookkeepingReportsService {
       id,
       'sent_back',
       async (_tx, r) => {
+        checkReviewer(actor, r);
         if (r.status !== 'IN_REVIEW' && r.status !== 'APPROVED') {
           throw errors.reportState('Only a report in review or approved can be sent back');
         }
@@ -428,6 +509,7 @@ export class BookkeepingReportsService {
       id,
       'approved',
       async (tx, r) => {
+        checkReviewer(actor, r);
         if (r.status !== 'IN_REVIEW')
           throw errors.reportState('The report is not waiting for review');
         await this.gate(tx, businessId, r.periodId, false);

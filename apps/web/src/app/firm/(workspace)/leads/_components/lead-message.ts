@@ -29,7 +29,7 @@ export const recipientOf = (lead: {
 /** The API's refusals in the composer's words (never the generic "Something went wrong"). */
 export const MESSAGE_ERRORS: Record<string, string> = {
   SMS_UNAVAILABLE:
-    'Text messages are not set up for this firm yet, so nothing was sent. Email works meanwhile; Firmivra support can switch texts on.',
+    'Text messages are not available yet: the toll-free number they are sent from is being registered. Nothing was sent; email works meanwhile.',
   FORBIDDEN: 'You cannot message these leads.',
 };
 

@@ -34,6 +34,7 @@ import {
   type BookkeepingOverview,
   BookkeepingOverviewQuery,
   BookkeepingPauseRequest,
+  BookkeepingReviewersQuery,
   type BookkeepingPeriod,
   BookkeepingPeriodId,
   type BookkeepingPeriodList,
@@ -50,6 +51,8 @@ import {
   type BookkeepingReportRow,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SetBookkeepingReviewRequest,
+  BookkeepingReviewerList,
   type BookkeepingSettings,
   type BookkeepingStatusRefreshed,
   BookkeepingStatusRequest,
@@ -67,6 +70,7 @@ import {
   type BookkeepingReportPreview,
   type BookkeepingReportVersionList,
   type BookkeepingReportVersionRow,
+  type BookkeepingStatementRead,
   AttachBookkeepingReceiptRequest,
   type BookkeepingTransactionRow,
   type BookkeepingTransferCandidates,
@@ -104,6 +108,7 @@ import { BookkeepingPeriodsService } from './bookkeeping-periods.service.js';
 import { BookkeepingReportsService } from './bookkeeping-reports.service.js';
 import { BookkeepingTransactionsService } from './bookkeeping-transactions.service.js';
 import { BookkeepingReportVersionsService } from './bookkeeping-report-versions.service.js';
+import { BookkeepingStatementReadService } from './bookkeeping-statement-read.service.js';
 
 const pipe = <S extends z.ZodType>(schema: S) => new ZodValidationPipe(schema);
 const clientId = pipe(BookkeepingClientId);
@@ -129,9 +134,11 @@ const pdf = (bytes: Buffer) => new StreamableFile(bytes, { type: 'application/pd
 /**
  * The firm's bookkeeping work (contract in packages/types/src/bookkeeping). Everyone with the
  * permission grid's BOOKKEEPING view reads and prepares; Owner and Admin add clients, change
- * cadence and assignment, pause, archive, edit settings, manage connections, approve and reopen
- * reconciliations, approve, close and reopen periods and approve and deliver reports. Staff
- * reach only the bookkeeping clients of clients assigned to them. The firm comes from
+ * cadence and assignment, pause, archive, edit settings, manage connections, approve, close and
+ * reopen periods and deliver reports. Review 3 (Flow-N4): a report's or reconciliation's
+ * assigned reviewer (Staff too) or an Owner or Admin approves, sends back or reopens it; the
+ * services check who. Staff reach only the bookkeeping clients of clients assigned to them, and
+ * the work they are the assigned reviewer of. The firm comes from
  * TenantGuard, never from the request. Fixed paths come before `:id` ones.
  */
 @Controller('business/bookkeeping')
@@ -145,6 +152,7 @@ export class BookkeepingController {
     private readonly periods: BookkeepingPeriodsService,
     private readonly reports: BookkeepingReportsService,
     private readonly versions: BookkeepingReportVersionsService,
+    private readonly statements: BookkeepingStatementReadService,
   ) {}
 
   // ---------- Overview, settings ----------
@@ -754,6 +762,21 @@ export class BookkeepingController {
     return this.periods.reconciliationItems(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  /**
+   * Flow-N12: read the attached statement PDF and propose its dates, balances and lines against
+   * the ledger. Nothing is saved; staff confirm with the save and lines routes.
+   */
+  @Post('reconciliations/:id/statement/read')
+  @HttpCode(200)
+  readStatement(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reconciliationId) id: string,
+    @Body(pipe(NoBody)) _body: z.output<typeof NoBody>,
+  ): Promise<BookkeepingStatementRead> {
+    return this.statements.read(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
   /** BK-R01: mark lines cleared, or not. */
   @Post('reconciliations/:id/items')
   @HttpCode(200)
@@ -782,8 +805,18 @@ export class BookkeepingController {
     return this.periods.markReconciliationReady(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  /** Review 3 (Flow-N4): who reviews it. SELF and NONE are Owner and Admin only (403). */
+  @Put('reconciliations/:id/review')
+  reviewReconciliation(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reconciliationId) id: string,
+    @Body(pipe(SetBookkeepingReviewRequest)) body: z.output<typeof SetBookkeepingReviewRequest>,
+  ): Promise<BookkeepingReconciliation> {
+    return this.periods.setReconciliationReview(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
   @Post('reconciliations/:id/approve')
-  @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
   approveReconciliation(
     @CurrentAuth() auth: AuthContext,
@@ -794,7 +827,6 @@ export class BookkeepingController {
   }
 
   @Post('reconciliations/:id/reopen')
-  @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
   reopenReconciliation(
     @CurrentAuth() auth: AuthContext,
@@ -811,6 +843,18 @@ export class BookkeepingController {
   }
 
   // ---------- Reports ----------
+
+  /**
+   * Review 3 (Flow-N4): the members Choose Reviewer offers; any member reads it. With `clientId`,
+   * only those who can open that client's work.
+   */
+  @Get('reviewers')
+  reviewers(
+    @CurrentTenant() tenant: TenantContext,
+    @Query(pipe(BookkeepingReviewersQuery)) q: z.output<typeof BookkeepingReviewersQuery>,
+  ): Promise<BookkeepingReviewerList> {
+    return this.reports.reviewers(tenant.businessId, q.clientId);
+  }
 
   @Get('reports')
   listReports(
@@ -968,8 +1012,18 @@ export class BookkeepingController {
     return this.reports.submitForReview(tenant.businessId, actorOf(auth, tenant), id);
   }
 
+  /** Review 3 (Flow-N4): who reviews it. SELF and NONE are Owner and Admin only (403). */
+  @Put('reports/:id/review')
+  reviewReport(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', reportId) id: string,
+    @Body(pipe(SetBookkeepingReviewRequest)) body: z.output<typeof SetBookkeepingReviewRequest>,
+  ): Promise<BookkeepingReportRow> {
+    return this.reports.setReview(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
   @Post('reports/:id/send-back')
-  @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
   sendReportBack(
     @CurrentAuth() auth: AuthContext,
@@ -981,7 +1035,6 @@ export class BookkeepingController {
   }
 
   @Post('reports/:id/approve')
-  @Roles(...FIRM_MANAGERS)
   @HttpCode(200)
   approveReport(
     @CurrentAuth() auth: AuthContext,

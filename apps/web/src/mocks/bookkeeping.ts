@@ -29,6 +29,7 @@ import {
   BookkeepingReopenRequest,
   BookkeepingReportsQuery,
   BookkeepingSendBackRequest,
+  SetBookkeepingReviewRequest,
   BookkeepingStatusRequest,
   ConnectBookkeepingRequest,
   CreateBookkeepingPeriodRequest,
@@ -58,6 +59,7 @@ import {
   type BookkeepingReconciliation,
   type BookkeepingReportRow,
   type BookkeepingSettings,
+  type BookkeepingStatementRead,
   type BookkeepingStatus,
   type MemberRef,
 } from '@firmivra/types';
@@ -93,6 +95,31 @@ const memberRef = (userId: string): MemberRef => {
   const m = teamFixtures().find((t) => t.user.id === userId);
   return m ? { userId, name: m.user.name } : { ...mockMe, userId };
 };
+/**
+ * Review 3 (Flow-N4): the team Choose Reviewer draws on, with roles. GET .../bookkeeping/reviewers
+ * leaves out Read Only and Client Support (view-only on Bookkeeping), and choosing one is refused,
+ * as the API does.
+ */
+const TEAM: readonly { ref: MemberRef; role: string }[] = [
+  { ref: { userId: '0199b6a0-0000-7000-8000-0000000000f1', name: 'Sam Staff' }, role: 'STAFF' },
+  {
+    ref: { userId: '0199c0f0-0b00-7000-8000-000000000001', name: 'Kevin Martin' },
+    role: 'BOOKKEEPER',
+  },
+  { ref: { userId: '0199c0f0-0b00-7000-8000-000000000002', name: 'Alicia Park' }, role: 'MANAGER' },
+  {
+    ref: { userId: '0199c0f0-0b00-7000-8000-0000000000a1', name: 'Riley Reader' },
+    role: 'READ_ONLY',
+  },
+  {
+    ref: { userId: '0199c0f0-0b00-7000-8000-0000000000a2', name: 'Casey Support' },
+    role: 'CLIENT_SUPPORT',
+  },
+];
+const reviewersList = (): MemberRef[] =>
+  TEAM.filter((m) => m.role !== 'READ_ONLY' && m.role !== 'CLIENT_SUPPORT').map((m) => m.ref);
+const reviewerRef = (userId: string): MemberRef =>
+  reviewersList().find((m) => m.userId === userId) ?? memberRef(userId);
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const monthOf = (back: number) => {
   const t = new Date();
@@ -779,6 +806,42 @@ export function createBookkeepingMock({
   const manage = () => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
   };
+  // Review 3 (Flow-N4): an Owner or Admin, or the assigned reviewer, approves or sends back.
+  const reviews = (row: { reviewRouting: string | null; reviewer: MemberRef | null }) => {
+    if (row.reviewRouting === 'ASSIGNED' && row.reviewer?.userId === mockMe.userId) return;
+    manage();
+  };
+  /** Who reviews it, as the API checks it (SELF and NONE for an Owner or Admin). */
+  const routed = (body: SetBookkeepingReviewRequest, preparer: string | null) => {
+    const input = parseInput(SetBookkeepingReviewRequest, body);
+    if (input.reviewRouting !== 'ASSIGNED') {
+      manage();
+      return { reviewRouting: input.reviewRouting, reviewer: null };
+    }
+    const who = input.reviewerUserId!;
+    if (TEAM.some((m) => m.ref.userId === who) && !reviewersList().some((m) => m.userId === who))
+      throw fail(409, 'NOT_A_MEMBER', 'That person cannot review Bookkeeping work.');
+    if (preparer && who === preparer)
+      throw fail(409, 'REVIEWER_IS_PREPARER', 'Choose a reviewer other than the preparer');
+    return { reviewRouting: input.reviewRouting, reviewer: reviewerRef(who) };
+  };
+  /** An approval's checks and its change (approve, or ready with no review step). */
+  const approveRecon = (r: BookkeepingReconciliation) => {
+    const { p } = reconAt(r.id);
+    applyFigures(p, r);
+    if (!r.statementDocumentId)
+      throw fail(
+        409,
+        'STATEMENTS_MISSING',
+        'Attach the bank or credit card statement for this account and period, then approve.',
+      );
+    if (!r.withinTolerance) throw fail(409, 'RECON_DIFFERENCE', 'The difference must be zero.');
+    if (r.exceptionsCount > 0) throw fail(409, 'RECON_STATE', 'Resolve the open exceptions first.');
+    r.status = 'APPROVED';
+    r.approvedAt = nowIso();
+    r.approvedBy = mockMe;
+    return r;
+  };
   let settings: BookkeepingSettings = {
     defaultCadence: 'MONTHLY',
     closeTargetDay: 10,
@@ -871,6 +934,8 @@ export function createBookkeepingMock({
       reopenReason: null,
       discrepancyNote: null,
       updatedAt: nowIso(),
+      reviewRouting: null,
+      reviewer: null,
     };
   };
   // BK-R01: which reconciliation each ledger line was cleared in, and the figures it gives.
@@ -984,6 +1049,8 @@ export function createBookkeepingMock({
       deliveredAt: status === 'DELIVERED' ? nowIso() : null,
       deliveredBy: status === 'DELIVERED' ? mockMe : null,
       engagementReportId: status === 'DELIVERED' ? id('b900') : null,
+      reviewRouting: null,
+      reviewer: null,
     };
     reports.set(r.id, r);
     return r;
@@ -2479,6 +2546,102 @@ export function createBookkeepingMock({
         r.updatedAt = nowIso();
         return r;
       }),
+    // Flow-N12: the Statement Check. The mock reads no PDF: an account with ledger lines gets a
+    // statement made of them (the last one left off it, and a supplies line the ledger lacks), so
+    // the screen shows matched, missing and ledger-only lines; an account without lines (Green
+    // Leaf's card) gets a scan. Nothing is saved, as in the API.
+    readStatement: (rid) =>
+      run((): BookkeepingStatementRead => {
+        const { p, r } = reconAt(rid);
+        if (!r.statementDocumentId)
+          throw fail(409, 'RECON_STATE', 'Attach the statement first, then read it.');
+        const { all, scope } = reconLines(p, r);
+        const type = accountType(p, r);
+        const base: BookkeepingStatementRead = {
+          reconciliationId: r.id,
+          documentId: r.statementDocumentId,
+          fileName: 'Synthetic statement.pdf',
+          outcome: 'READ',
+          pages: 1,
+          statementStart: null,
+          statementEnd: null,
+          beginningBalance: null,
+          endingBalance: null,
+          lines: [],
+          linesTruncated: false,
+          linesCheck: null,
+          fromLedger: all.length > 0,
+          ledgerOnly: [],
+        };
+        if (!all.length) return { ...base, outcome: 'SCANNED' };
+        const printed = (date: string, what: string, cents: number) =>
+          `${date.slice(5, 7)}/${date.slice(8, 10)} ${what} ${(Math.abs(cents) / 100).toFixed(2)}`;
+        const within = scope.filter(
+          (t) => t.transactionDate >= r.statementStart && t.transactionDate <= r.statementEnd,
+        );
+        // The statement's own dates; an account whose lines fall outside them shows them all.
+        const sorted = [...(within.length >= 2 ? within : scope)].sort((a, b) =>
+          a.transactionDate < b.transactionDate
+            ? -1
+            : a.transactionDate > b.transactionDate
+              ? 1
+              : 0,
+        );
+        const onStatement = sorted.slice(0, -1);
+        const lines: BookkeepingStatementRead['lines'] = onStatement.map((t) => {
+          const effectCents = effect(type, t.direction, t.amountCents);
+          const description = t.payee ?? t.description;
+          return {
+            date: t.transactionDate,
+            description,
+            effectCents,
+            signKnown: true,
+            source: { page: 1, text: printed(t.transactionDate, description, effectCents) },
+            transactionId: t.id,
+            cleared: clearedIn.get(t.id) === r.id,
+          };
+        });
+        lines.push({
+          date: r.statementEnd,
+          description: 'Fake Office Supplies',
+          effectCents: -15_433,
+          signKnown: true,
+          source: { page: 1, text: printed(r.statementEnd, 'Fake Office Supplies', -15_433) },
+          transactionId: null,
+          cleared: false,
+        });
+        const begin = 1_000_000;
+        const total = lines.reduce((sum, l) => sum + l.effectCents, 0);
+        const source = (text: string) => ({ page: 1, text });
+        const us = (d: string) => `${d.slice(5, 7)}/${d.slice(8, 10)}/${d.slice(0, 4)}`;
+        const period = `Statement Period: ${us(r.statementStart)} - ${us(r.statementEnd)}`;
+        return {
+          ...base,
+          statementStart: {
+            value: r.statementStart,
+            source: source(period),
+          },
+          statementEnd: {
+            value: r.statementEnd,
+            source: source(period),
+          },
+          beginningBalance: { cents: begin, source: source('Beginning Balance $10,000.00') },
+          endingBalance: {
+            cents: begin + total,
+            source: source(
+              `Ending Balance $${((begin + total) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+            ),
+          },
+          lines,
+          linesCheck: { linesTotalCents: total, expectedCents: total, addsUp: true },
+          ledgerOnly: sorted.slice(-1).map((t) => ({
+            transactionId: t.id,
+            date: t.transactionDate,
+            description: t.payee ?? t.description,
+            effectCents: effect(type, t.direction, t.amountCents),
+          })),
+        };
+      }),
     createReconciliation: (pid, body) =>
       run(() => {
         const input = parseInput(CreateBookkeepingReconciliationRequest, body);
@@ -2564,40 +2727,39 @@ export function createBookkeepingMock({
         if (!r) throw fail(404, 'NOT_FOUND', 'That reconciliation was not found.');
         if (r.status !== 'IN_PROGRESS' && r.status !== 'REOPENED')
           throw fail(409, 'RECON_STATE', 'Only a reconciliation in progress can go for review.');
-        r.status = 'READY_FOR_REVIEW';
+        if (r.reviewRouting === 'ASSIGNED' && r.reviewer?.userId === mockMe.userId)
+          throw fail(409, 'REVIEWER_IS_PREPARER', 'Choose a reviewer other than the preparer');
+        if (r.reviewRouting === 'NONE') approveRecon(r);
+        else r.status = 'READY_FOR_REVIEW';
         r.readyForReviewAt = nowIso();
+        return r;
+      }),
+    reviewers: () => run(() => ({ items: [mockMe, ...reviewersList()] })),
+    setReconciliationReview: (rid, body) =>
+      run(() => {
+        const r = [...periods.values()].flatMap((p) => p.reconciliations).find((x) => x.id === rid);
+        if (!r) throw fail(404, 'NOT_FOUND', 'That reconciliation was not found.');
+        if (r.status !== 'IN_PROGRESS' && r.status !== 'REOPENED')
+          throw fail(409, 'RECON_STATE', 'The reviewer is chosen before it goes for review.');
+        Object.assign(r, routed(body, role === 'STAFF' ? mockMe.userId : null));
         return r;
       }),
     approveReconciliation: (rid) =>
       run(() => {
-        manage();
         const r = [...periods.values()].flatMap((p) => p.reconciliations).find((x) => x.id === rid);
         if (!r) throw fail(404, 'NOT_FOUND', 'That reconciliation was not found.');
+        reviews(r);
         if (r.status !== 'READY_FOR_REVIEW')
           throw fail(409, 'RECON_STATE', 'Only a reconciliation in review can be approved.');
-        const { p } = reconAt(rid);
-        applyFigures(p, r);
-        if (!r.statementDocumentId)
-          throw fail(
-            409,
-            'STATEMENTS_MISSING',
-            'Attach the bank or credit card statement for this account and period, then approve.',
-          );
-        if (!r.withinTolerance) throw fail(409, 'RECON_DIFFERENCE', 'The difference must be zero.');
-        if (r.exceptionsCount > 0)
-          throw fail(409, 'RECON_STATE', 'Resolve the open exceptions first.');
-        r.status = 'APPROVED';
-        r.approvedAt = nowIso();
-        r.approvedBy = mockMe;
-        return r;
+        return approveRecon(r);
       }),
     reopenReconciliation: (rid, body) =>
       run(() => {
-        manage();
         const input = parseInput(BookkeepingReopenRequest, body);
         const p = [...periods.values()].find((x) => x.reconciliations.some((r) => r.id === rid));
         const r = p?.reconciliations.find((x) => x.id === rid);
         if (!p || !r) throw fail(404, 'NOT_FOUND', 'That reconciliation was not found.');
+        reviews(r);
         locked(p);
         if (r.status !== 'APPROVED' && r.status !== 'READY_FOR_REVIEW')
           throw fail(
@@ -2787,14 +2949,34 @@ export function createBookkeepingMock({
         const r = findReport(rid);
         if (r.status !== 'IN_PROGRESS')
           throw fail(409, 'REPORT_STATE', 'Only a report in progress can go for review.');
-        r.status = 'IN_REVIEW';
+        const preparer = r.generatedBy?.userId ?? mockMe.userId;
+        if (r.reviewRouting === 'ASSIGNED' && r.reviewer?.userId === preparer)
+          throw fail(409, 'REVIEWER_IS_PREPARER', 'Choose a reviewer other than the preparer');
+        if (r.reviewRouting === 'NONE') {
+          reportGate(r.periodId, false);
+          r.status = 'APPROVED';
+          r.reviewedAt = nowIso();
+          r.reviewedBy = mockMe;
+        } else r.status = 'IN_REVIEW';
+        return r;
+      }),
+    setReportReview: (rid, body) =>
+      run(() => {
+        const r = findReport(rid);
+        if (r.status !== 'NOT_STARTED' && r.status !== 'IN_PROGRESS')
+          throw fail(
+            409,
+            'REPORT_STATE',
+            'The reviewer is chosen before the report goes for review.',
+          );
+        Object.assign(r, routed(body, r.generatedBy?.userId ?? null));
         return r;
       }),
     sendReportBack: (rid, body = {}) =>
       run(() => {
-        manage();
         const input = parseInput(BookkeepingSendBackRequest, body);
         const r = findReport(rid);
+        reviews(r);
         if (r.status !== 'IN_REVIEW' && r.status !== 'APPROVED')
           throw fail(409, 'REPORT_STATE', 'Only a report in review can be sent back.');
         r.status = 'IN_PROGRESS';
@@ -2803,8 +2985,8 @@ export function createBookkeepingMock({
       }),
     approveReport: (rid) =>
       run(() => {
-        manage();
         const r = findReport(rid);
+        reviews(r);
         if (r.status !== 'IN_REVIEW')
           throw fail(409, 'REPORT_STATE', 'Only a report in review can be approved.');
         reportGate(r.periodId, false);

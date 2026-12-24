@@ -48,9 +48,14 @@ describe('seed', () => {
     // a missing row means no plan limits until stage B or the demo seed adds one. The seed also
     // gives the mapped CEO no individual permission override, so that table stays empty too.
     const knownEmpty = [
+      // Appointments Review 4 (R10): written only by a lead's unsigned submit for a service whose
+      // client agreement is off; the seed has none.
+      'intake_legal_acceptances',
       // Business entities are optional: an existing firm keeps its firm-level invoice identity
       // until a manager creates a separate one.
       'business_entities',
+      // Orders exist only after a client or staff member runs checkout; none is seeded.
+      'package_orders',
       // Q35 Website Management: no embed origin until Super Admin authorizes one.
       'platform_embed_origins',
       // SA-SYS-F8 (Nov 29): no platform restriction or firm lock until someone sets one.
@@ -109,6 +114,9 @@ describe('seed', () => {
       // Octavia's AU-F31 (Oct 29): none until a member confirms an external event by hand; the
       // synthetic QA seed on dev adds them (Rasel's card), not this local seed.
       'automation_event_confirmations',
+      // Automations Review 3 R03: custom fields and provider events appear only after a firm configures them.
+      'automation_custom_fields',
+      'automation_integration_events',
       // PRT-3 (Nov 7): no row means the defaults, so a firm has none until it changes a switch.
       'client_portal_settings',
       // The Nov 7 batch: the client timeline, lead follow-ups and staff draft files start empty (the
