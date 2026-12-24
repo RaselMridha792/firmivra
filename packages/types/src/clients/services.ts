@@ -15,6 +15,12 @@ export const ClientServiceWorkspace = z.object({
    * no record for this client yet (its list opens instead).
    */
   id: z.uuid().nullable(),
+  /**
+   * Tax Planning Review 3 R10, for TAX_PLANNING only: the plan's status set against its record.
+   * The same note the plan and the Tax Planning lists show ("Check status"); null or absent when
+   * they agree, there is no plan, or it is another module.
+   */
+  statusConflict: z.string().nullable().optional(),
 });
 export type ClientServiceWorkspace = z.infer<typeof ClientServiceWorkspace>;
 

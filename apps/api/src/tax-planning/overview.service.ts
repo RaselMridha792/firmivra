@@ -10,6 +10,7 @@ import type {
   TaxPlanningOverview,
   TopOpportunityRow,
 } from '@firmivra/types';
+import { entityPresetFor } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { likeEscape } from '../clients/clients.service.js';
@@ -73,6 +74,8 @@ type ClientLite = Prisma.ClientGetPayload<{ select: typeof clientLite }>;
 const clientLite = {
   ...clientRefSelect,
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
+  // Review 3 R13: the client's own entity type in Clients, for the plan's entity preset.
+  profile: { select: { entityType: true } },
 } satisfies Prisma.ClientSelect;
 
 /** The overview, the Clients tab, the Tax Calendar and the Resources. */
@@ -130,6 +133,15 @@ export class TaxOverviewService {
     ]);
     const next = new Map(appts.map((a) => [a.clientId, a._min.startsAt]));
     const open = new Map(opps.map((o) => [o.clientId, o._count._all]));
+    // Review 3 R10: the same "Check status" note the plan and the Reports list show, for the
+    // row's plan and for each plan the row lists.
+    const shown = new Map<string, PlanShape>();
+    for (const c of clients) {
+      const plan = plans.get(c.id);
+      if (plan) shown.set(plan.id, plan);
+      for (const p of allPlans?.get(c.id) ?? []) shown.set(p.id, p);
+    }
+    const conflicts = await this.read.statusConflicts(ctx, [...shown.values()]);
     return clients.map((c) => {
       const plan = plans.get(c.id) ?? null;
       return {
@@ -139,6 +151,9 @@ export class TaxOverviewService {
         planName: plan?.name ?? null,
         planYear: plan?.planYear ?? null,
         status: plan?.status ?? null,
+        statusConflict: plan ? (conflicts.get(plan.id)?.message ?? null) : null,
+        // Review 3 R13: prefills a new plan's entity type when the client's own maps to one preset.
+        entityPreset: entityPresetFor(c.accountType, c.profile?.entityType ?? null),
         nextAppointmentAt: next.get(c.id)?.toISOString() ?? null,
         potentialSavingsCents: plan
           ? planTotals(plan.strategies.map((s) => ({ ...s, category: categoryOf(s) }))).cents
@@ -161,6 +176,7 @@ export class TaxOverviewService {
                   planYear: p.planYear,
                   status: p.status,
                   version: p.taxPlanVersions[0]?.version ?? 0,
+                  statusConflict: conflicts.get(p.id)?.message ?? null,
                 })),
             }
           : {}),

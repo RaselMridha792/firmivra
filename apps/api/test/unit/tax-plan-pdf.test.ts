@@ -82,6 +82,8 @@ describe('planPdfContent', () => {
       taxYear: 2026,
       version: 2,
       draft: false,
+      workingCopy: false,
+      finalVersion: null,
       date: '2026-12-22',
       clientNotes: 'Fake note for the client: bring your HSA statement.',
       strategies: [
@@ -105,6 +107,32 @@ describe('planPdfContent', () => {
     });
     expect(planPdfContent({ ...kept, clientNotes: '   ' }, about).clientNotes).toBeNull();
   });
+
+  it('a closed plan as it stands is a working copy that names its final version', () => {
+    const now = { ...about, version: null };
+    expect(planPdfContent(kept, { ...now, closed: true, finalVersion: 3 })).toMatchObject({
+      draft: true,
+      workingCopy: true,
+      finalVersion: 3,
+      version: null,
+    });
+    expect(planPdfContent(kept, { ...now, closed: true })).toMatchObject({
+      workingCopy: true,
+      finalVersion: null,
+    });
+    // A plan still being worked on is a draft, and a kept version is never a working copy.
+    expect(planPdfContent(kept, { ...now, finalVersion: 3 })).toMatchObject({
+      draft: true,
+      workingCopy: false,
+      finalVersion: null,
+    });
+    expect(planPdfContent(kept, { ...about, closed: true, finalVersion: 3 })).toMatchObject({
+      draft: false,
+      workingCopy: false,
+      finalVersion: null,
+      version: 2,
+    });
+  });
 });
 
 describe('planPdfFileName', () => {
@@ -112,6 +140,13 @@ describe('planPdfFileName', () => {
     expect(planPdfFileName('Fake 2026 Tax Plan', 2026, 2)).toBe('Fake-2026-Tax-Plan-2026-v2.pdf');
     expect(planPdfFileName('Fake 2026 Tax Plan', 2026, null)).toBe(
       'Fake-2026-Tax-Plan-2026-draft.pdf',
+    );
+    expect(planPdfFileName('Fake 2026 Tax Plan', 2026, null, true)).toBe(
+      'Fake-2026-Tax-Plan-2026-working-copy.pdf',
+    );
+    // A kept version keeps its own name, closed or not.
+    expect(planPdfFileName('Fake 2026 Tax Plan', 2026, 2, true)).toBe(
+      'Fake-2026-Tax-Plan-2026-v2.pdf',
     );
     expect(planPdfFileName('../"Plan"\\ <a> é/ü', 2025, 11)).toBe('Plan-a-e-u-2025-v11.pdf');
     expect(planPdfFileName('""', 2026, 1)).toBe('Tax-Plan-2026-v1.pdf');
@@ -185,6 +220,30 @@ describe('renderPlanPdf', () => {
     expect(pages[0]).toContain('this plan has not been finalized');
     expect(pages[0]).toContain('Draft as of');
     expect((await PDFDocument.load(bytes)).getTitle()).toBe('Fake 2026 Tax Plan - 2026 - Draft');
+  });
+
+  it('marks every page of a closed plan as a working copy, never as a draft', async () => {
+    const bytes = await renderPlanPdf(
+      planPdfContent(many(70), { ...about, version: null, closed: true, finalVersion: 3 }),
+    );
+    const pages = await pdfPages(bytes);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const text of pages) {
+      expect(text).toContain('WORKING COPY');
+      expect(text).toContain('Tax year 2026 - Working copy (not the sent version)');
+      expect(text).not.toMatch(/draft/i);
+    }
+    expect(pages[0]).toContain('Working copy (not the sent version): this plan is closed');
+    expect(pages[0]).toContain("The final PDF is Version 3 in the plan's Version History.");
+    expect(pages[0]).toContain('Working copy as of');
+    expect((await PDFDocument.load(bytes)).getTitle()).toBe(
+      'Fake 2026 Tax Plan - 2026 - Working copy (not the sent version)',
+    );
+
+    const none = await pdfPages(
+      await renderPlanPdf(planPdfContent(kept, { ...about, version: null, closed: true })),
+    );
+    expect(none[0]).toContain('No final version was kept.');
   });
 
   it('breaks the table between rows, with its header and the page count on every page', async () => {
