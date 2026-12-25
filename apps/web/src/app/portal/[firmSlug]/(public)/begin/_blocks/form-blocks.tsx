@@ -386,6 +386,8 @@ export function IntakeStepper({
             <Button
               variant="ghost"
               // A step not reached yet stays focusable, so its tip can be read by keyboard.
+              // `[&]:` beats the kit's own 44px height, which made the circle an oval in the client
+              // portal; Begin Online's scale still sets both sides.
               aria-disabled={canOpen ? undefined : true}
               onClick={() => {
                 if (canOpen) onEdit(id);
@@ -393,7 +395,7 @@ export function IntakeStepper({
               }}
               aria-label={skipped ? `${label} (not needed)` : `Go to ${label}`}
               aria-describedby={tip}
-              className={`relative min-h-9 w-9 rounded-full! p-0! text-lg! font-bold! ${current === id ? 'bg-action! text-on-action!' : boxed ? 'bg-muted! text-on-action!' : 'bg-folder-surface! text-firm-primary!'} ${skipped ? 'opacity-50' : ''} ${canOpen ? '' : 'cursor-default'}`}
+              className={`relative w-9 rounded-full! [&]:min-h-9 p-0! text-lg! font-bold! ${current === id ? 'bg-action! text-on-action!' : boxed ? 'bg-muted! text-on-action!' : 'bg-folder-surface! text-firm-primary!'} ${skipped ? 'opacity-50' : ''} ${canOpen ? '' : 'cursor-default'}`}
             >
               <span aria-hidden="true">{index + 1}</span>
             </Button>
