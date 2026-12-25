@@ -120,3 +120,46 @@ test('R15: an invoice’s merge fields are offered only on an invoice trigger', 
     'Deadline due date',
   ]);
 });
+
+test('R20: a business-day offset shows the firm’s own business days, hours and closed days, and stops at 260', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Trigger Event *').selectOption({ label: 'Deadline Approaching' });
+  await page.getByLabel('When *').selectOption('BEFORE');
+  await page.getByLabel('Before *').fill('2');
+  // Plain days: no business calendar.
+  await page.getByLabel('Unit').selectOption('DAY');
+  await expect(page.getByTestId('trigger-business-days')).toHaveCount(0);
+  await page.getByLabel('Unit').selectOption('BUSINESS_DAY');
+  const note = page.getByTestId('trigger-business-days');
+  await expect(note).toContainText(
+    'Business days: Monday to Thursday, 9:00 AM to 5:00 PM; Friday, 9:00 AM to 1:00 PM (America/New_York). Saturdays and Sundays never count.',
+  );
+  await expect(note).toContainText(
+    'Closed on your firm calendar: Fri, Jan 1, 2027; Mon, Jan 18, 2027.',
+  );
+  await expect(note).toContainText(
+    'If it comes due while your firm is open, that day counts. After closing, or on a closed day, it moves to the next business day at opening.',
+  );
+  await expect(page.getByTestId('trigger-timezone')).toContainText('America/New_York');
+
+  // One business year at most, as the API allows; plain days keep their own limit.
+  await page.getByLabel('Before *').fill('261');
+  await expect(page.getByText('Enter a whole number from 0 to 260 business days')).toBeVisible();
+  await page.getByLabel('Unit').selectOption('DAY');
+  await expect(page.getByText('Enter a whole number from 0 to 260 business days')).toHaveCount(0);
+});
+
+test('R20: an action delayed in business days shows the same calendar', async ({ page }) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Trigger Event *').selectOption({ label: 'Deadline Approaching' });
+  await page.getByRole('button', { name: 'Add Action' }).click();
+  await expect(page.getByTestId('action-business-days')).toHaveCount(0);
+  await page.getByLabel('Action 1 timing').selectOption('custom');
+  const note = page.getByTestId('action-business-days');
+  await expect(note).toContainText('Friday, 9:00 AM to 1:00 PM');
+  await expect(note).toContainText('Closed on your firm calendar: Fri, Jan 1, 2027');
+  await page.getByLabel('Action 1 delay unit').selectOption('HOURS');
+  await expect(page.getByTestId('action-business-days')).toHaveCount(0);
+});

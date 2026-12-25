@@ -7,6 +7,8 @@ import {
   type AutomationModule,
   type AutomationOperator,
   type AutomationRuleDetail,
+  type AutomationSettingsView,
+  MAX_BUSINESS_DAY_OFFSET,
 } from '@firmivra/types';
 import {
   Button,
@@ -44,6 +46,7 @@ import {
   TriggerSearch,
 } from './automation-dialogs';
 import { needsConnection } from './automation-trigger';
+import { businessHoursText, closedDaysText } from './business-days-text';
 import { triggerSentence } from './trigger-sentence';
 
 /** Automations Review 3 R03: the trigger that runs on a day the rule names. */
@@ -351,21 +354,27 @@ function Builder({
       (!x.recordKind || x.recordKind === ev?.recordKind),
   );
   const offset = f.timing === 'BEFORE' || f.timing === 'AFTER';
-  // AU-F06: a whole number, 0 (at the anchor) to 100,000.
+  // AU-F06: a whole number, 0 (at the anchor) to 100,000. Automations Review 3 R20: business
+  // days stop at one business year, as the API does.
   const offsetNumber = Number(f.offsetValue);
+  const offsetMax = f.offsetUnit === 'BUSINESS_DAY' ? MAX_BUSINESS_DAY_OFFSET : 100_000;
   const offsetProblem =
     offset &&
     !(
       f.offsetValue !== '' &&
       Number.isInteger(offsetNumber) &&
       offsetNumber >= 0 &&
-      offsetNumber <= 100_000
+      offsetNumber <= offsetMax
     )
-      ? 'Enter a whole number from 0 to 100,000'
+      ? f.offsetUnit === 'BUSINESS_DAY'
+        ? `Enter a whole number from 0 to ${MAX_BUSINESS_DAY_OFFSET} business days`
+        : 'Enter a whole number from 0 to 100,000'
       : undefined;
   // AU-F07: the firm's time zone, which every timing uses.
   const zone = useApiQuery([...AUTOMATIONS_KEY, 'settings'], () => api.automations.settings());
   const timezone = zone.data?.timezone ?? '';
+  // Automations Review 3 R20: the calendar a delay in business days counts on.
+  const businessDays = zone.data?.businessDays;
   // Automations Review 3 R15: the merge fields this trigger's record has (an invoice's balance
   // still owed only on an invoice trigger).
   const mergeFields = catalog.variables.filter(
@@ -704,7 +713,7 @@ function Builder({
                     label={`${f.timing === 'BEFORE' ? 'Before' : 'After'} *`}
                     type="number"
                     min={0}
-                    max={100000}
+                    max={offsetMax}
                     step={1}
                     value={f.offsetValue}
                     error={offsetProblem}
@@ -739,6 +748,13 @@ function Builder({
             <p className="mt-1 text-xs text-muted" data-testid="trigger-timezone">
               Times use your firm&apos;s time zone{timezone ? ` (${timezone})` : ''}.
             </p>
+            {offset && f.offsetUnit === 'BUSINESS_DAY' && businessDays ? (
+              <BusinessDaysNote
+                businessDays={businessDays}
+                timezone={timezone}
+                testId="trigger-business-days"
+              />
+            ) : null}
             {p ? (
               <p
                 className="mt-3 flex items-start gap-2 rounded-lg bg-info-soft p-3 text-sm text-info"
@@ -1105,6 +1121,13 @@ function Builder({
                             days. Inside opening hours the same day counts; after closing it starts
                             the next business day at opening.
                           </p>
+                        ) : null}
+                        {a.custom.unit === 'BUSINESS_DAYS' && businessDays ? (
+                          <BusinessDaysNote
+                            businessDays={businessDays}
+                            timezone={timezone}
+                            testId="action-business-days"
+                          />
                         ) : null}
                       </div>
                     ) : null}
@@ -1550,6 +1573,38 @@ const appliesLine = (f: Form, ev: AutomationCatalog['events'][number] | undefine
             `${ev?.conditionFields.find((x) => x.field === c.field)?.label ?? c.field} ${c.operator.toLowerCase().replace(/_/g, ' ')} ${ev?.conditionFields.find((x) => x.field === c.field)?.options.find((o) => o.value === c.value)?.label ?? c.value}`,
         )
         .join(f.matchMode === 'ANY' ? ' or ' : ' and ')}.`;
+
+/**
+ * Automations Review 3 R20: the calendar a delay in business days counts on, as the API reads it
+ * for the engine: Monday to Friday with the firm's opening hours, without the days the firm
+ * calendar closes the whole firm.
+ */
+function BusinessDaysNote({
+  businessDays,
+  timezone,
+  testId,
+}: {
+  businessDays: AutomationSettingsView['businessDays'];
+  timezone: string;
+  testId: string;
+}) {
+  return (
+    <div
+      className="mt-3 flex basis-full flex-col gap-1 rounded-lg bg-info-soft p-3 text-sm text-info"
+      data-testid={testId}
+    >
+      <p>
+        Business days: {businessHoursText(businessDays.hours)}
+        {timezone ? ` (${timezone})` : ''}. Saturdays and Sundays never count.
+      </p>
+      <p>{closedDaysText(businessDays.closedDays)}</p>
+      <p>
+        If it comes due while your firm is open, that day counts. After closing, or on a closed day,
+        it moves to the next business day at opening.
+      </p>
+    </div>
+  );
+}
 
 /** One field of an action's settings, by its type. */
 function ActionField({

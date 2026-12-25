@@ -824,6 +824,15 @@ export function createAutomationsMock({
     pausedAt: null,
     pausedBy: null,
     updatedAt: null,
+    // Automations Review 3 R20: the mock firm closes at 1:00 PM on Fridays and has two holidays
+    // on its calendar (fixed synthetic days, as the API would list the coming ones).
+    businessDays: {
+      hours: [
+        ...[1, 2, 3, 4].map((weekday) => ({ weekday, opensAt: '09:00', closesAt: '17:00' })),
+        { weekday: 5, opensAt: '09:00', closesAt: '13:00' },
+      ],
+      closedDays: ['2027-01-01', '2027-01-18'],
+    },
   };
 
   const matchCount = (v: AutomationDefinitionView) =>

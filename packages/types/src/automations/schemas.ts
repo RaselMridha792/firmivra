@@ -1061,6 +1061,21 @@ export const AutomationSettingsView = z.object({
   pausedAt: DateTime.nullable(),
   pausedBy: MemberRef.nullable(),
   updatedAt: DateTime.nullable(),
+  /**
+   * Automations Review 3 R20: the calendar a delay in business days counts on, as the engine
+   * reads it, in the firm's time zone: Monday to Friday (weekday 1 to 5) with the firm's opening
+   * hours, and the coming days the firm calendar closes the whole firm (its holidays), as days.
+   */
+  businessDays: z.object({
+    hours: z.array(
+      z.object({
+        weekday: z.number().int().min(1).max(5),
+        opensAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+        closesAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      }),
+    ),
+    closedDays: z.array(z.iso.date()).max(12),
+  }),
 });
 export type AutomationSettingsView = z.infer<typeof AutomationSettingsView>;
 export const SaveAutomationSettingsRequest = z
