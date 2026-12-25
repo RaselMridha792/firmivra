@@ -56,7 +56,7 @@ import { formLook } from './looks';
 import { myAppointmentsKey } from '../../../(client)/appointments/_components/shared';
 import {
   allAnswers,
-  answeredTaxYear,
+  shownTaxYear,
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
@@ -552,7 +552,7 @@ const ENDED_NOTICE = {
   EXPIRED: 'Your saved form expired and its answers were removed. Please start again below.',
 } as const;
 
-function useFill(taxYear: number): Fill {
+function useFill(taxYear: number | string): Fill {
   const { business } = usePortal();
   return (text: string) => fillIntakeText(text, { taxYear, firmName: business.name });
 }
@@ -730,7 +730,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const router = useRouter();
   const queryClient = useQueryClient();
   const [values, setValues] = useState<ScreenValues>(() => screenValues(definition, draft.answers));
-  const fill = useFill(answeredTaxYear(values) ?? draft.taxYear);
+  const fill = useFill(shownTaxYear(definition, values, draft.taxYear));
   const [uploads, setUploads] = useState<IntakeUpload[]>(draft.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');

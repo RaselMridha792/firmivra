@@ -591,12 +591,22 @@ export const intakeFields = (definition: IntakeFormDefinition): IntakeField[] =>
   definition.steps.flatMap(intakeStepFields);
 
 /**
+ * What `{taxYear}` says while a form that asks its tax year has no answer yet (Intake guide A
+ * AT-06.3): never a year the client did not choose.
+ */
+export const UNCHOSEN_TAX_YEAR = 'the tax year';
+
+/** Whether the form asks its own tax year (Annual Tax and Quarterly Tax do). */
+export const asksTaxYear = (definition: IntakeFormDefinition): boolean =>
+  intakeFields(definition).some((f) => f.key === 'taxYear' && f.type === 'year');
+
+/**
  * The text of a label, title or help with `{taxYear}` and `{firmName}` filled in. A placeholder
- * without a value stays as it is.
+ * without a value stays as it is. The tax year may be words (`UNCHOSEN_TAX_YEAR`).
  */
 export function fillIntakeText(
   value: string,
-  values: { taxYear?: number | null; firmName?: string | null },
+  values: { taxYear?: number | string | null; firmName?: string | null },
 ): string {
   return value.replace(/\{(taxYear|firmName)\}/g, (match, name: 'taxYear' | 'firmName') => {
     const v = values[name];

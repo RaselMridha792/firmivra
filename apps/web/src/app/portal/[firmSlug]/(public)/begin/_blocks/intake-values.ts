@@ -1,5 +1,6 @@
 import {
   ApiRequestError,
+  asksTaxYear,
   checkIntakeAnswers,
   type IntakeAnswers,
   type IntakeAnswerValue,
@@ -20,6 +21,7 @@ import {
   type ScanStatus,
   shownIntakeKeys,
   shownIntakeOptions,
+  UNCHOSEN_TAX_YEAR,
 } from '@firmivra/types';
 
 // What the screen holds for each answer while the person types, and the conversion to and from
@@ -426,10 +428,22 @@ export function checkFirmFileSize(file: { size: number }, maxFileSizeMb: number)
 
 /**
  * Intake Review 3 AT and QT: the tax year the person chose on the form, once it is a whole year,
- * so "{taxYear}" says their year on every later step (otherwise the firm's default year).
+ * so "{taxYear}" says their year on every later step (`shownTaxYear` for before that).
  */
 export function answeredTaxYear(values: ScreenValues): number | undefined {
   const raw = values['taxYear'];
   const year = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
   return Number.isInteger(year) && year >= 1900 && year <= 2100 ? year : undefined;
 }
+
+/**
+ * What "{taxYear}" says on the open form. Intake guide A AT-06.3: a form that asks the tax year says
+ * "the tax year" until the person gives one, never a year they did not choose; a form that does not
+ * ask it says the firm's year for the service.
+ */
+export const shownTaxYear = (
+  definition: IntakeFormDefinition,
+  values: ScreenValues,
+  firmYear: number,
+): number | string =>
+  answeredTaxYear(values) ?? (asksTaxYear(definition) ? UNCHOSEN_TAX_YEAR : firmYear);

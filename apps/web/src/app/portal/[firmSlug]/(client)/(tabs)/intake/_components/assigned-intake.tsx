@@ -47,7 +47,7 @@ import { IntakeReview, UploadedFiles } from '../../../../(public)/begin/_blocks/
 import { StepSections } from '../../../../(public)/begin/_blocks/intake-step';
 import {
   allAnswers,
-  answeredTaxYear,
+  shownTaxYear,
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
@@ -191,7 +191,7 @@ export function IntakeForm({
   );
 }
 
-function useFill(taxYear: number): Fill {
+function useFill(taxYear: number | string): Fill {
   const { business } = usePortal();
   return (text: string) => fillIntakeText(text, { taxYear, firmName: business.name });
 }
@@ -224,9 +224,9 @@ function ReadOnlyIntake({
   back?: ReactNode;
   slug: string;
 }) {
-  const fill = useFill(intake.taxYear);
   const { definition } = intake;
   const values = useMemo(() => screenValues(definition, intake.answers), [definition, intake]);
+  const fill = useFill(shownTaxYear(definition, values, intake.taxYear));
   const answers = useMemo(() => allAnswers(definition, values), [definition, values]);
   const shown = useMemo(() => shownIntakeKeys(definition, answers), [definition, answers]);
   return (
@@ -316,7 +316,7 @@ function IntakeFlow({
   const [values, setValues] = useState<ScreenValues>(() =>
     screenValues(definition, intake.answers),
   );
-  const fill = useFill(answeredTaxYear(values) ?? intake.taxYear);
+  const fill = useFill(shownTaxYear(definition, values, intake.taxYear));
   const [uploads, setUploads] = useState<IntakeUpload[]>(intake.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');

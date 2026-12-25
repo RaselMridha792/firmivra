@@ -1,4 +1,9 @@
-import { ApiRequestError, QUARTERLY_TAX_FORM, shownIntakeKeys } from '@firmivra/types';
+import {
+  ANNUAL_TAX_FORM,
+  ApiRequestError,
+  QUARTERLY_TAX_FORM,
+  shownIntakeKeys,
+} from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
 import type { IntakeFormDefinition, IntakeStep } from '@firmivra/types';
 import {
@@ -9,6 +14,7 @@ import {
   isAddedReview,
   screenValues,
   shownRowValues,
+  shownTaxYear,
   stepAnswers,
   withReviewStep,
 } from './intake-values';
@@ -138,5 +144,20 @@ describe('the payments follow Step 1 (Intake guide A QT-02.4)', () => {
     expect(step1['estimatedPaidTo']).toEqual(['STATE']);
     const listed = shownRowValues(form, values, shown);
     expect(listed['estimatedPaidTo']).toEqual(['STATE']);
+  });
+});
+
+describe('the tax year the form says (Intake guide A AT-06.3)', () => {
+  it('names no year the person did not choose', () => {
+    expect(shownTaxYear(ANNUAL_TAX_FORM, screenValues(ANNUAL_TAX_FORM, {}), 2026)).toBe(
+      'the tax year',
+    );
+    expect(shownTaxYear(ANNUAL_TAX_FORM, { taxYear: '20' }, 2026)).toBe('the tax year');
+    expect(shownTaxYear(ANNUAL_TAX_FORM, { taxYear: '2023' }, 2026)).toBe(2023);
+  });
+
+  it("a form that does not ask the year says the firm's", () => {
+    const form = { ...ANNUAL_TAX_FORM, steps: ANNUAL_TAX_FORM.steps.slice(1) };
+    expect(shownTaxYear(form, {}, 2026)).toBe(2026);
   });
 });

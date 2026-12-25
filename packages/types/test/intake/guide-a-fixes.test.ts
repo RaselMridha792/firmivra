@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   ANNUAL_TAX_FORM,
+  asksTaxYear,
   checkIntakeAnswers,
+  fillIntakeText,
   IntakeFormDefinition,
   intakeConditionHolds,
   intakeFields,
@@ -9,6 +11,7 @@ import {
   QUARTERLY_TAX_FORM,
   shownIntakeKeys,
   shownIntakeOptions,
+  UNCHOSEN_TAX_YEAR,
   type IntakeField,
 } from '../../src/index.js';
 
@@ -84,11 +87,22 @@ describe('AT-06.3: the Child Tax Credit questions follow the tax year', () => {
     );
 
   it('asks each year only its own rules', () => {
+    expect(keysFor(2017)).toEqual(['childTaxCreditBefore2018']);
+    expect(keysFor(2018)).toEqual(['childTaxCreditBefore2021']);
     expect(keysFor(2020)).toEqual(['childTaxCreditBefore2021']);
     expect(keysFor(2021)).toEqual(['childTaxCredit2021', 'advanceChildTaxCredit2021']);
     expect(keysFor(2023)).toEqual(['childTaxCredit2022']);
     expect(keysFor(2025)).toEqual(['childTaxCredit2025', 'ssnValidForEmployment']);
     expect(keysFor(2026)).toEqual(['childTaxCredit2025', 'ssnValidForEmployment']);
+  });
+
+  it('knows which forms ask their own tax year, and says it in words until it is given', () => {
+    expect(asksTaxYear(ANNUAL_TAX_FORM)).toBe(true);
+    expect(asksTaxYear(QUARTERLY_TAX_FORM)).toBe(true);
+    expect(asksTaxYear({ ...ANNUAL_TAX_FORM, steps: ANNUAL_TAX_FORM.steps.slice(1) })).toBe(false);
+    expect(fillIntakeText('income in {taxYear}', { taxYear: UNCHOSEN_TAX_YEAR })).toBe(
+      'income in the tax year',
+    );
   });
 
   it('asks nothing of it without dependents', () => {
