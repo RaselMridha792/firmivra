@@ -153,3 +153,44 @@ test('R11: a missed run that was skipped is in the logs as Skipped, with its rea
     /more than 7 days before automations ran again, outside the Missed runs replay window\.$/,
   );
 });
+
+test('R12: the firm chooses how conflicting rules are settled, sees what each choice does, and it is kept', async ({
+  page,
+}) => {
+  await openSettings(page);
+  const policy = page.getByLabel('Rule conflict policy');
+  const hint = page.getByTestId('conflict-policy-hint');
+  await expect(policy.getByRole('option')).toHaveText([
+    'Priority, then oldest rule',
+    'Skip both and log the conflict',
+  ]);
+  await expect(policy).toHaveValue('PRIORITY_THEN_OLDEST');
+  await expect(hint).toContainText(
+    'the higher priority rule acts (the older one at the same priority)',
+  );
+  await policy.selectOption('SKIP_BOTH');
+  await expect(hint).toContainText('neither acts');
+  await saveSettings(page);
+  await expect(policy).toHaveValue('SKIP_BOTH');
+  await expect(hint).toContainText('neither acts');
+  await policy.selectOption('PRIORITY_THEN_OLDEST');
+  await saveSettings(page);
+  await expect(policy).toHaveValue('PRIORITY_THEN_OLDEST');
+});
+
+test('R12: the rule that gave way is in the logs as Skipped, naming the other rule and the field', async ({
+  page,
+}) => {
+  const details = await openSkipped(page, /also changes this client/);
+  await expect(details.getByTestId('run-skip-reason')).toContainText(
+    /^Skipped: The rule “.+” also changes this client’s status for this event and goes first \(higher priority, or older at the same priority\)\.$/,
+  );
+  await expect(details.getByTestId('run-error')).toHaveCount(0);
+  await expect(details.getByTestId('rerun')).toHaveCount(0);
+  await expect(details.getByTestId('action-log')).toContainText('No action ran for this record.');
+  // The rule's own priority, which decides who goes first, is set in the builder.
+  await page.goto(`${base}/new`);
+  const priority = page.getByTestId('step-settings').getByLabel('Priority', { exact: true });
+  await expect(priority).toBeVisible({ timeout: 60_000 });
+  await expect(priority.getByRole('option')).toHaveCount(3);
+});

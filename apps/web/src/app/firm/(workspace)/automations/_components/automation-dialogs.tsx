@@ -43,6 +43,7 @@ import { useFirm } from '../../../../../components/firm-context';
 import {
   AUTOMATIONS_KEY,
   AUTOMATION_ERRORS,
+  CONFLICT_POLICY_HINT,
   MISSED_POLICY_HINT,
   quiet,
   replayWindowError,
@@ -723,6 +724,9 @@ function SettingsForm({
               { value: 'SKIP_BOTH', label: 'Skip both and log the conflict' },
             ]}
           />
+          <p className="text-xs text-muted sm:col-span-2" data-testid="conflict-policy-hint">
+            {CONFLICT_POLICY_HINT[f.conflictPolicy]}
+          </p>
           {!admin ? (
             <p className="text-xs text-muted">Only an Owner or Admin can change these policies.</p>
           ) : null}

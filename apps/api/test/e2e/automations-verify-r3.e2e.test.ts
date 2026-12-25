@@ -815,6 +815,260 @@ describe('R12 conflicting rules', () => {
       ok(await call('put', '/settings', ownerA, { conflictPolicy: 'PRIORITY_THEN_OLDEST' }));
     }
   });
+
+  const clientRow = (id: string) =>
+    inFirm('a', (tx) =>
+      tx.client.findUniqueOrThrow({
+        where: { id },
+        select: { status: true, priority: true, assignedUserId: true },
+      }),
+    );
+  const skipReason = async (ruleId: string, clientId: string) => {
+    const page = await runs(`?ruleId=${ruleId}&clientId=${clientId}&pageSize=10`);
+    expect(page.items.map((r) => r.status)).toEqual(['SKIPPED']);
+    const detail = await runDetail(page.items[0]!.id);
+    expect(detail.error?.code).toBe('RULE_CONFLICT');
+    // A skip did nothing: no action row, nothing to retry.
+    expect(detail.actions).toEqual([]);
+    expect(detail.canRerun).toBe(false);
+    return detail.error!.message;
+  };
+  const newTag = (name: string) =>
+    inFirm(
+      'a',
+      async (tx) => (await tx.tag.create({ data: { businessId: firms.a, name: mark(name) } })).id,
+    );
+  const tagNamesOf = (clientId: string) =>
+    inFirm('a', async (tx) =>
+      (await tx.clientTag.findMany({ where: { clientId }, select: { tagId: true } })).map(
+        (t) => t.tagId,
+      ),
+    );
+
+  it('R12 at the same priority the older rule acts and the newer one gives way, whatever the scan order', async () => {
+    const older = await createRule(clientCreated([setStatus('IN_PROGRESS')]), {
+      name: mark('R12 older'),
+      priority: 'MEDIUM',
+    });
+    // A later moment, so "older" is not a tie.
+    await new Promise((r) => setTimeout(r, 15));
+    const newer = await createRule(clientCreated([setStatus('ON_HOLD')]), {
+      name: mark('R12 newer'),
+      priority: 'MEDIUM',
+    });
+    // Turned on in the other order: the rule's age decides, not when it was activated.
+    for (const r of [newer, older]) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Same priority');
+      expect(await engine.scanRule(firms.a, newer.id)).toMatchObject({ started: 0, skipped: 1 });
+      expect(await engine.scanRule(firms.a, older.id)).toMatchObject({ started: 1, skipped: 0 });
+      expect((await clientRow(id)).status).toBe('IN_PROGRESS');
+      const why = await skipReason(newer.id, id);
+      expect(why).toContain(older.name);
+      expect(why).toContain('status');
+      expect(why).toContain('goes first');
+    } finally {
+      for (const r of [older, newer]) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 assigned staff and priority conflict the same way: one value is set, by the rule that goes first', async () => {
+    const assign = (assigneeUserId: string) => ({
+      id: 'assign',
+      type: 'ASSIGN_CLIENT',
+      config: { assigneeUserId },
+    });
+    const setPriority = (priority: string) => ({
+      id: 'priority',
+      type: 'UPDATE_CLIENT_PRIORITY',
+      config: { priority },
+    });
+    const wins = await createRule(clientCreated([assign(adminA.id), setPriority('HIGH')]), {
+      name: mark('R12 fields win'),
+      priority: 'HIGH',
+    });
+    const staffRival = await createRule(clientCreated([assign(ownerA.id)]), {
+      name: mark('R12 assign rival'),
+      priority: 'LOW',
+    });
+    const priorityRival = await createRule(clientCreated([setPriority('LOW')]), {
+      name: mark('R12 priority rival'),
+      priority: 'LOW',
+    });
+    const all = [wins, staffRival, priorityRival];
+    for (const r of all) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Fields');
+      expect(await engine.scanRule(firms.a, staffRival.id)).toMatchObject({
+        started: 0,
+        skipped: 1,
+      });
+      expect(await engine.scanRule(firms.a, priorityRival.id)).toMatchObject({
+        started: 0,
+        skipped: 1,
+      });
+      expect(await engine.scanRule(firms.a, wins.id)).toMatchObject({ started: 1, skipped: 0 });
+      expect(await clientRow(id)).toMatchObject({ assignedUserId: adminA.id, priority: 'HIGH' });
+      expect(await skipReason(staffRival.id, id)).toContain('assigned staff');
+      expect(await skipReason(priorityRival.id, id)).toContain('priority');
+      // The losers never run later, and the winner never runs twice.
+      for (const r of all)
+        expect(await engine.scanRule(firms.a, r.id)).toMatchObject({ started: 0 });
+      expect(await clientRow(id)).toMatchObject({ assignedUserId: adminA.id, priority: 'HIGH' });
+    } finally {
+      for (const r of all) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 one rule adding a tag another removes is a conflict; rules on different tags both act', async () => {
+    const vip = await newTag('R12 VIP');
+    const other = await newTag('R12 Other');
+    const tagAction = (type: string, tagIds: string[]) => ({
+      id: 'tags',
+      type,
+      config: { tagIds },
+    });
+    const adds = await createRule(clientCreated([tagAction('ADD_CLIENT_TAGS', [vip])]), {
+      name: mark('R12 adds tag'),
+      priority: 'HIGH',
+    });
+    const removes = await createRule(clientCreated([tagAction('REMOVE_CLIENT_TAGS', [vip])]), {
+      name: mark('R12 removes tag'),
+      priority: 'LOW',
+    });
+    const unrelated = await createRule(clientCreated([tagAction('REMOVE_CLIENT_TAGS', [other])]), {
+      name: mark('R12 other tag'),
+      priority: 'LOW',
+    });
+    const all = [adds, removes, unrelated];
+    for (const r of all) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Tags');
+      await inFirm('a', (tx) =>
+        tx.clientTag.create({ data: { businessId: firms.a, clientId: id, tagId: other } }),
+      );
+      expect(await engine.scanRule(firms.a, removes.id)).toMatchObject({ started: 0, skipped: 1 });
+      expect(await engine.scanRule(firms.a, adds.id)).toMatchObject({ started: 1, skipped: 0 });
+      // A different tag is no conflict: that rule acts too.
+      expect(await engine.scanRule(firms.a, unrelated.id)).toMatchObject({
+        started: 1,
+        skipped: 0,
+      });
+      expect(await tagNamesOf(id)).toEqual([vip]);
+      const why = await skipReason(removes.id, id);
+      expect(why).toContain(adds.name);
+      expect(why).toContain('tags');
+    } finally {
+      for (const r of all) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 Skip both with a tag conflict: the tag is neither added nor removed, and both runs name the other rule', async () => {
+    const vip = await newTag('R12 Skip tag');
+    ok(await call('put', '/settings', ownerA, { conflictPolicy: 'SKIP_BOTH' }));
+    const adds = await createRule(
+      clientCreated([{ id: 'tags', type: 'ADD_CLIENT_TAGS', config: { tagIds: [vip] } }]),
+      { name: mark('R12 skip adds') },
+    );
+    const removes = await createRule(
+      clientCreated([{ id: 'tags', type: 'REMOVE_CLIENT_TAGS', config: { tagIds: [vip] } }]),
+      { name: mark('R12 skip removes') },
+    );
+    for (const r of [adds, removes]) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Skip tags');
+      expect(await engine.scanRule(firms.a, adds.id)).toMatchObject({ started: 0, skipped: 1 });
+      expect(await engine.scanRule(firms.a, removes.id)).toMatchObject({ started: 0, skipped: 1 });
+      expect(await tagNamesOf(id)).toEqual([]);
+      const first = await skipReason(adds.id, id);
+      expect(first).toContain(removes.name);
+      expect(first).toContain('neither acted');
+      expect(await skipReason(removes.id, id)).toContain(adds.name);
+    } finally {
+      for (const r of [adds, removes]) await pause(r.id);
+      ok(await call('put', '/settings', ownerA, { conflictPolicy: 'PRIORITY_THEN_OLDEST' }));
+    }
+  });
+
+  it('R12 no conflict, so both rules act: another field, conditions that never meet, a rival that is paused or a draft', async () => {
+    const setPriority = {
+      id: 'priority',
+      type: 'UPDATE_CLIENT_PRIORITY',
+      config: { priority: 'HIGH' },
+    };
+    const status = await createRule(clientCreated([setStatus('IN_PROGRESS')]), {
+      name: mark('R12 status only'),
+      priority: 'LOW',
+    });
+    // Another field of the same client.
+    const priority = await createRule(clientCreated([setPriority]), {
+      name: mark('R12 priority only'),
+      priority: 'HIGH',
+    });
+    // The opposite status, but only for business clients: it never meets an individual.
+    const business = await createRule(
+      clientCreated([setStatus('ON_HOLD')], {
+        conditions: [{ field: 'clientType', operator: 'IS', value: 'BUSINESS' }],
+      }),
+      { name: mark('R12 business only'), priority: 'HIGH' },
+    );
+    // The opposite status from a rule that is paused, and from one never turned on.
+    const paused = await createRule(clientCreated([setStatus('ON_HOLD')]), {
+      name: mark('R12 paused rival'),
+      priority: 'HIGH',
+    });
+    await createRule(clientCreated([setStatus('ON_HOLD')]), {
+      name: mark('R12 draft rival'),
+      priority: 'HIGH',
+    });
+    for (const r of [status, priority, business, paused]) ok(await activate(r.id));
+    ok(await pause(paused.id));
+    try {
+      const id = await freshClient('R12 No conflict', { accountType: 'INDIVIDUAL' });
+      expect(await engine.scanRule(firms.a, status.id)).toMatchObject({ started: 1, skipped: 0 });
+      expect(await engine.scanRule(firms.a, priority.id)).toMatchObject({ started: 1, skipped: 0 });
+      expect(await engine.scanRule(firms.a, business.id)).toMatchObject({ started: 0, skipped: 0 });
+      expect(await clientRow(id)).toMatchObject({ status: 'IN_PROGRESS', priority: 'HIGH' });
+    } finally {
+      for (const r of [status, priority, business]) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 the firm chooses between the two policies; the choice is audited, an unknown one refused, and Staff can’t change it', async () => {
+    expectError(
+      await call('put', '/settings', ownerA, { conflictPolicy: 'NEWEST_WINS' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('put', '/settings', staffA, { conflictPolicy: 'SKIP_BOTH' }),
+      403,
+      'FORBIDDEN',
+    );
+    try {
+      for (const conflictPolicy of ['SKIP_BOTH', 'PRIORITY_THEN_OLDEST'] as const) {
+        expect(
+          AutomationSettingsView.parse(
+            ok(await call('put', '/settings', adminA, { conflictPolicy })),
+          ).conflictPolicy,
+        ).toBe(conflictPolicy);
+        expect(
+          AutomationSettingsView.parse(ok(await call('get', '/settings', ownerA))).conflictPolicy,
+        ).toBe(conflictPolicy);
+      }
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { businessId: firms.a, action: 'automation_settings.updated' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { metadata: true, actorUserId: true },
+        }),
+      );
+      expect(audit.actorUserId).toBe(adminA.id);
+      expect((audit.metadata as { fields: string[] }).fields).toEqual(['conflictPolicy']);
+    } finally {
+      ok(await call('put', '/settings', ownerA, { conflictPolicy: 'PRIORITY_THEN_OLDEST' }));
+    }
+  });
 });
 
 // ---------- R13: emergency pause and resume ----------
