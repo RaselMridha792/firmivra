@@ -474,7 +474,11 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
           ),
         ]),
       ],
-      { review: true, subtitle: 'Your information is secure and confidential.' },
+      {
+        review: true,
+        // Intake guide B TP-01.1: these words belong here, at the end, never on the first screen.
+        subtitle: 'Review. Sign. Submit. Your information is secure and confidential.',
+      },
     ),
   ],
 };

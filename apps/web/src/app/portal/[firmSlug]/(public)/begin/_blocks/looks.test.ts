@@ -61,3 +61,15 @@ describe('Business Development look', () => {
     }
   });
 });
+
+describe('Tax Planning look', () => {
+  it('TP-01.1: "Review. Sign. Submit." is said on the last step only', () => {
+    const look = formLook('TAX_PLANNING');
+    expect(look.hero).toBeUndefined();
+    expect(JSON.stringify(look)).not.toContain('Review. Sign. Submit.');
+    const form = INTAKE_FORMS.TAX_PLANNING!;
+    const said = form.steps.filter((s) => JSON.stringify(s).includes('Review. Sign. Submit.'));
+    expect(said.map((s) => s.key)).toEqual([form.steps.at(-1)!.key]);
+    expect(`${form.title} ${form.subtitle ?? ''}`).not.toContain('Review. Sign. Submit.');
+  });
+});

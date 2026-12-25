@@ -521,13 +521,6 @@ const PAYROLL: FormLook = {
 /** Tax Planning: `Tax Planning intake 1.png` to `Tax planning intake 4.png`. */
 const TAX_PLANNING: FormLook = {
   unnumbered: true,
-  stepperBox: true,
-  hero: {
-    profile: 'Smart Tax Strategies for a Brighter Tomorrow.',
-    finances: 'Smart Strategies. Brighter Outcomes.',
-    goals: 'Let\u2019s Build a Smarter Tax Strategy.',
-    review: 'Review. Sign. Submit.',
-  },
   panels: {
     // Step 1, Client, Business & Tax Profile.
     contact: {
