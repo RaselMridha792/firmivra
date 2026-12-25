@@ -565,8 +565,22 @@ export const ClientRecord = ClientListItem.extend({
    * (POST .../tax-ids/reveal; TAX_ID_FULL_VIEW_ROLES). Absent (an older API) reads as false.
    */
   taxIdFullViewAllowed: z.boolean().optional(),
+  /**
+   * Clients Review 3 R17: the firm's own stage for the client, shown in the profile header (as
+   * the list's Status column). Absent (an older API) shows no stage.
+   */
+  status: ClientStatus.optional(),
 });
 export type ClientRecord = z.infer<typeof ClientRecord>;
+
+/**
+ * POST /business/clients/{id}/status (Clients Review 3 R17): Set status, Mark Inactive and
+ * Reactivate for one client, Owner and Admin. Audited as bulk Change Status is (`client.updated`
+ * with the field, from and to). The same stage again changes nothing and writes no entry. Archive
+ * stays its own action (409 CLIENT_ARCHIVED here); a service's plan status is never touched.
+ */
+export const SetClientStatusRequest = z.strictObject({ status: ClientStatus });
+export type SetClientStatusRequest = z.infer<typeof SetClientStatusRequest>;
 
 const AddressInput = z
   .strictObject({
