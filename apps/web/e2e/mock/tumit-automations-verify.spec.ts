@@ -194,3 +194,88 @@ test('R12: the rule that gave way is in the logs as Skipped, naming the other ru
   await expect(priority).toBeVisible({ timeout: 60_000 });
   await expect(priority.getByRole('option')).toHaveCount(3);
 });
+
+test('R32: timing needs how long, actions keep their order and can wait for an earlier one, and the end date and duplicate window are set in Settings', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  await page
+    .getByLabel('Trigger Event *')
+    .selectOption({ label: 'Deadline Approaching' }, { timeout: 60_000 });
+  // Before or after: the rule says when, in the firm's own time zone.
+  await page.getByLabel('When *').selectOption('BEFORE');
+  await page.getByLabel('Before *').fill('14');
+  await expect(page.getByTestId('trigger-timezone')).toContainText('America/New_York');
+
+  // Two actions in order; only a later action can wait for an earlier one.
+  await page.getByRole('button', { name: 'Add Action' }).click();
+  await page.getByLabel('Action 1', { exact: true }).selectOption('CREATE_TASK');
+  await page.getByRole('button', { name: 'Add Action' }).click();
+  await page.getByLabel('Action 2', { exact: true }).selectOption('SEND_EMAIL');
+  await expect(page.getByLabel('Action 1 runs after')).toHaveCount(0);
+  const after = page.getByLabel('Action 2 runs after');
+  await expect(after.getByRole('option')).toHaveText(['Runs on its own', 'After action 1']);
+  await after.selectOption({ label: 'After action 1' });
+  await expect(page.getByRole('button', { name: 'Move action 1 up' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Move action 2 down' })).toBeDisabled();
+  // Moved up, the email is first and the task second.
+  await page.getByRole('button', { name: 'Move action 2 up' }).click();
+  await expect(page.getByLabel('Action 1', { exact: true })).toHaveValue('SEND_EMAIL');
+  await expect(page.getByLabel('Action 2', { exact: true })).toHaveValue('CREATE_TASK');
+  await expect(page.getByLabel('Action 1 runs after')).toHaveCount(0);
+
+  await page.getByLabel('Action 1: Email Template *').selectOption({ index: 1 });
+  await expect(page.getByTestId('trigger-hint')).toContainText('14 days before due date');
+  await page.getByLabel('When *').selectOption('AFTER');
+  await page.getByLabel('After *').fill('2');
+  await expect(page.getByTestId('trigger-hint')).toContainText('2 days after due date');
+
+  // The duplicate window and the end date.
+  const settings = page.getByTestId('step-settings');
+  const window = settings.getByLabel('Duplicate window in days');
+  await expect(settings.getByLabel('Prevent duplicate actions (within')).toBeChecked();
+  await window.fill('30');
+  const ends = settings.locator('input[type="date"][aria-label="Expiration date"]');
+  await expect(ends).toBeDisabled();
+  await settings.getByLabel('Set expiration date (optional)').check();
+  await expect(ends).toBeEnabled();
+  await ends.fill('2030-12-31');
+  await page.getByLabel('Rule Name *').fill('R32 ordered rule');
+  await page.getByTestId('save-draft').click();
+  // Saved, the builder moves to the rule's own page and shows what was kept.
+  await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
+  await expect(page.getByLabel('Action 1', { exact: true })).toHaveValue('SEND_EMAIL');
+  await expect(window).toHaveValue('30');
+  await expect(ends).toHaveValue('2030-12-31');
+});
+
+test('R32: a run lists its actions in the order they ran, each with its own result, and a skipped duplicate says so', async ({
+  page,
+}) => {
+  await page.goto(`${base}/logs`);
+  await page
+    .getByRole('tablist', { name: 'Activity' })
+    .getByRole('tab', { name: 'Failed' })
+    .click({ timeout: 60_000 });
+  await page.getByRole('combobox', { name: 'Date range' }).selectOption({ label: 'All Time' });
+  await page
+    .getByRole('row')
+    .filter({ hasText: 'Partial' })
+    .first()
+    .getByRole('button', { name: /^View / })
+    .click();
+  const details = page.getByTestId('log-details');
+  const rows = details.getByTestId('action-log').getByRole('row');
+  await expect(rows.first()).toContainText('Success');
+  await expect(rows.last()).toContainText('Failed');
+  await expect(rows.last().getByTestId('action-retry')).toContainText('Safe to retry');
+  // The rule as it was when this ran, in order.
+  await details.getByRole('tab', { name: 'Rule Configuration' }).click();
+  await expect(details.getByTestId('run-config').getByRole('listitem')).not.toHaveCount(0);
+
+  const skipped = await openSkipped(page, /already had a run of this rule/);
+  await expect(skipped.getByTestId('run-skip-reason')).toContainText(
+    'in the last 7 days (Prevent duplicates, in the rule',
+  );
+  await expect(skipped.getByTestId('run-error')).toHaveCount(0);
+});

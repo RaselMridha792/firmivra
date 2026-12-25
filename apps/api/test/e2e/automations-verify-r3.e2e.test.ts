@@ -3,6 +3,7 @@
 // the logs do today; what the review asks for and the code does not do yet is an `it.todo` with
 // the reason, never a passing test that hides it. Synthetic data only.
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -11,9 +12,11 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
+  AutomationCatalog,
   AutomationConfirmationList,
   AutomationEventConfirmation,
   AutomationLogExport,
+  AutomationMatches,
   AutomationOverview,
   AutomationRuleDetail,
   AutomationRulePage,
@@ -1344,6 +1347,404 @@ describe('R32 rule and action behaviour', () => {
     expect((await rule(old.id)).status).toBe('PAUSED');
     expect((await runs(`?ruleId=${old.id}`)).total).toBe(0);
     expect(await auditActions(old.id)).toContain('automation_rule.expired');
+  });
+
+  const NY = 'America/New_York';
+  const matching = async (body: object) =>
+    AutomationMatches.parse(ok(await call('post', '/rules/matches', ownerA, body)));
+  const tagOf = (name: string) =>
+    inFirm(
+      'a',
+      async (tx) => (await tx.tag.create({ data: { businessId: firms.a, name: mark(name) } })).id,
+    );
+  const tagClient = (clientId: string, tagId: string) =>
+    inFirm('a', (tx) => tx.clientTag.create({ data: { businessId: firms.a, clientId, tagId } }));
+
+  it('R32 the end date: a rule runs through its last day, one already past its date can’t be turned on, and clearing the date keeps a rule on', async () => {
+    const today = zonedDate(NY, Date.now());
+    const live = await createRule(clientCreated(), {
+      name: mark('R32 last day'),
+      expiresOn: today,
+    });
+    expect((await rule(live.id)).expiresOn).toBe(today);
+    ok(await activate(live.id));
+    try {
+      // On its last day the rule still acts.
+      const id = await freshClient('R32 Last day');
+      const scanned = await engine.scanFirm(firms.a);
+      expect(scanned.started).toBeGreaterThanOrEqual(1);
+      expect((await rule(live.id)).status).toBe('ACTIVE');
+      expect(await notesOf(id)).toBe(1);
+      // A rule whose end date has passed can't be turned on, and says why.
+      const past = await createRule(clientCreated(), {
+        name: mark('R32 already ended'),
+        expiresOn: addDays(today, -1),
+      });
+      expect(past.activationBlockers.join(' ')).toMatch(/end date has passed/);
+      expectError(await activate(past.id), 409, 'NOT_READY');
+      expect((await rule(past.id)).status).toBe('DRAFT');
+      const current = await rule(live.id);
+      // No end date: the rule stays on.
+      const cleared = AutomationRuleDetail.parse(
+        ok(
+          await call('patch', `/rules/${live.id}`, ownerA, { expiresOn: null, etag: current.etag }),
+        ),
+      );
+      expect(cleared.expiresOn).toBeNull();
+      await engine.scanFirm(firms.a);
+      expect((await rule(live.id)).status).toBe('ACTIVE');
+      expect(await auditActions(live.id)).not.toContain('automation_rule.expired');
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R32 rescheduling: a reminder for an appointment that moved stops, and its new time gets its own reminder, once', async () => {
+    const client = await freshClient('R32 Moved');
+    const appointmentAt = (startsAt: Date) =>
+      inFirm(
+        'a',
+        async (tx) =>
+          (
+            await tx.appointment.create({
+              data: {
+                businessId: firms.a,
+                clientId: client,
+                staffUserId: ownerA.id,
+                startsAt,
+                endsAt: new Date(startsAt.getTime() + 30 * 60_000),
+                locationKind: 'VIDEO',
+              },
+              select: { id: true },
+            })
+          ).id,
+      );
+    const moveTo = (id: string, startsAt: Date) =>
+      inFirm('a', (tx) =>
+        tx.appointment.update({
+          where: { id },
+          data: { startsAt, endsAt: new Date(startsAt.getTime() + 30 * 60_000) },
+        }),
+      );
+    const first = new Date(Date.now() + DAY + 37 * 60_000);
+    const soon = await appointmentAt(first);
+    // Five days out: outside a 2-day reminder's reach for now.
+    const far = await appointmentAt(new Date(Date.now() + 5 * DAY));
+    const live = await createRule(
+      {
+        trigger: {
+          module: 'APPOINTMENTS',
+          event: 'appointment.upcoming',
+          timing: 'BEFORE',
+          offsetValue: 2,
+          offsetUnit: 'DAY',
+        },
+        actions: [
+          {
+            id: 'msg',
+            type: 'SEND_CLIENT_MESSAGE',
+            config: { body: 'See you soon' },
+            delayMinutes: 60,
+          },
+        ],
+      },
+      { name: mark('R32 reminder'), category: 'APPOINTMENTS' },
+    );
+    ok(await activate(live.id));
+    const of = async (recordId: string) =>
+      (await runs(`?ruleId=${live.id}&pageSize=100`)).items.filter((r) => r.recordId === recordId);
+    try {
+      const start = new Date();
+      await engine.scanRule(firms.a, live.id, start);
+      // Timing bound: only the appointment inside the 2 days has a run.
+      expect(await of(soon)).toHaveLength(1);
+      expect(await of(far)).toHaveLength(0);
+      const original = (await of(soon))[0]!;
+      expect((await runDetail(original.id)).actions[0]).toMatchObject({ status: 'PENDING' });
+
+      // Moved three hours later before the reminder went out.
+      const moved = new Date(first.getTime() + 3 * 3_600_000);
+      await moveTo(soon, moved);
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect((await runDetail(original.id)).actions[0]).toMatchObject({
+        status: 'SKIPPED',
+        detail: 'The appointment was canceled or moved, so this reminder stopped',
+      });
+      // The new time is its own occurrence: one new run, and never a third.
+      await engine.scanRule(firms.a, live.id, start);
+      await engine.scanRule(firms.a, live.id, start);
+      const after = await of(soon);
+      expect(after).toHaveLength(2);
+      const fresh = await runDetail(after.find((r) => r.id !== original.id)!.id);
+      expect(fresh.sourceEventKey).toBe(`appointment.upcoming:${soon}:${moved.toISOString()}`);
+      expect(fresh.actions[0]).toMatchObject({ status: 'PENDING' });
+
+      // An appointment moved into the 2 days is picked up then, for its new time.
+      const closer = new Date(Date.now() + DAY + 5 * 3_600_000);
+      await moveTo(far, closer);
+      await engine.scanRule(firms.a, live.id, start);
+      const farRuns = await of(far);
+      expect(farRuns).toHaveLength(1);
+      expect((await runDetail(farRuns[0]!.id)).sourceEventKey).toBe(
+        `appointment.upcoming:${far}:${closer.toISOString()}`,
+      );
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R32 condition operators: every operator the catalog offers decides as it reads, on controlled clients and invoices', async () => {
+    const guard = await tagOf('R32 guard');
+    const extra = await tagOf('R32 extra');
+    const second = await tagOf('R32 second');
+    const a = await freshClient('R32 Op A', {
+      accountType: 'BUSINESS',
+      source: 'Referral (fake)',
+      assignedUserId: staffA.id,
+    });
+    const b = await freshClient('R32 Op B', {
+      accountType: 'INDIVIDUAL',
+      status: 'ON_HOLD',
+      source: 'Website',
+      assignedUserId: adminA.id,
+    });
+    const c = await freshClient('R32 Op C', { accountType: 'INDIVIDUAL' });
+    for (const id of [a, b, c]) await tagClient(id, guard);
+    await tagClient(a, extra);
+    await tagClient(b, second);
+    await inFirm('a', (tx) =>
+      tx.clientProfile.create({ data: { businessId: firms.a, clientId: a, state: 'GA' } }),
+    );
+    const today = zonedDate(NY, Date.now());
+    const invoiceFor = (clientId: string, number: string, daysAgo: number, cents: number) =>
+      inFirm('a', async (tx) => {
+        const inv = await tx.invoice.create({
+          data: {
+            businessId: firms.a,
+            clientId,
+            number,
+            dueOn: new Date(`${addDays(today, -daysAgo)}T00:00:00.000Z`),
+          },
+          select: { id: true },
+        });
+        await tx.invoiceLine.create({
+          data: {
+            businessId: firms.a,
+            invoiceId: inv.id,
+            description: 'Fake',
+            unitAmountCents: cents,
+          },
+        });
+        await tx.invoice.update({
+          where: { id: inv.id },
+          data: { status: 'OPEN', issuedAt: new Date() },
+        });
+      });
+    const one = `INV-R32-${run}-1`;
+    const two = `INV-R32-${run}-2`;
+    await invoiceFor(a, one, 2, 9_000);
+    await invoiceFor(b, two, 10, 5_000);
+
+    const used = new Set<string>();
+    type Condition = { field: string; operator: string; value?: unknown };
+    const names = { [a]: 'A', [b]: 'B', [c]: 'C' };
+    /** The controlled clients a condition matches (the guard tag keeps every other record out). */
+    const clientsFor = async (conditions: Condition[], matchMode: 'ALL' | 'ANY' = 'ALL') => {
+      for (const x of conditions) used.add(x.operator);
+      const found = await matching({
+        trigger: { module: 'CLIENTS', event: 'client.created' },
+        matchMode,
+        conditions:
+          matchMode === 'ALL'
+            ? [{ field: 'tags', operator: 'INCLUDES', value: [guard] }, ...conditions]
+            : conditions,
+        sample: 10,
+      });
+      if (matchMode === 'ALL') expect(found.matchCount).toBe(found.sample.length);
+      return found.sample.map((r) => names[r.recordId] ?? r.label).sort();
+    };
+    const invoicesFor = async (conditions: Condition[]) => {
+      for (const x of conditions) used.add(x.operator);
+      const found = await matching({
+        trigger: { module: 'INVOICES_PAYMENTS', event: 'invoice.overdue' },
+        conditions: [{ field: 'clientTags', operator: 'INCLUDES', value: [guard] }, ...conditions],
+        sample: 10,
+      });
+      return found.sample.map((r) => r.label).sort();
+    };
+    used.add('INCLUDES');
+
+    expect(await clientsFor([])).toEqual(['A', 'B', 'C']);
+    // Status-like fields.
+    expect(await clientsFor([{ field: 'clientType', operator: 'IS', value: 'BUSINESS' }])).toEqual([
+      'A',
+    ]);
+    expect(
+      await clientsFor([{ field: 'clientType', operator: 'IS_NOT', value: 'BUSINESS' }]),
+    ).toEqual(['B', 'C']);
+    expect(
+      await clientsFor([{ field: 'status', operator: 'INCLUDES', value: ['NEW', 'IN_PROGRESS'] }]),
+    ).toEqual(['A', 'C']);
+    expect(await clientsFor([{ field: 'status', operator: 'EXCLUDES', value: ['NEW'] }])).toEqual([
+      'B',
+    ]);
+    expect(
+      await clientsFor([{ field: 'assignedUserId', operator: 'IS', value: staffA.id }]),
+    ).toEqual(['A']);
+    expect(await clientsFor([{ field: 'clientState', operator: 'IS', value: 'GA' }])).toEqual([
+      'A',
+    ]);
+    // Text.
+    expect(await clientsFor([{ field: 'source', operator: 'CONTAINS', value: 'ferr' }])).toEqual([
+      'A',
+    ]);
+    expect(
+      await clientsFor([{ field: 'source', operator: 'NOT_CONTAINS', value: 'ferr' }]),
+    ).toEqual(['B', 'C']);
+    expect(await clientsFor([{ field: 'source', operator: 'IS', value: 'Website' }])).toEqual([
+      'B',
+    ]);
+    expect(await clientsFor([{ field: 'source', operator: 'EXISTS' }])).toEqual(['A', 'B']);
+    expect(await clientsFor([{ field: 'source', operator: 'NOT_EXISTS' }])).toEqual(['C']);
+    // Lists.
+    expect(await clientsFor([{ field: 'tags', operator: 'INCLUDES', value: [extra] }])).toEqual([
+      'A',
+    ]);
+    expect(await clientsFor([{ field: 'tags', operator: 'EXCLUDES', value: [extra] }])).toEqual([
+      'B',
+      'C',
+    ]);
+    // All of, and any of.
+    expect(
+      await clientsFor([
+        { field: 'clientType', operator: 'IS', value: 'INDIVIDUAL' },
+        { field: 'status', operator: 'IS', value: 'NEW' },
+      ]),
+    ).toEqual(['C']);
+    expect(
+      await clientsFor(
+        [
+          { field: 'tags', operator: 'INCLUDES', value: [extra] },
+          { field: 'tags', operator: 'INCLUDES', value: [second] },
+        ],
+        'ANY',
+      ),
+    ).toEqual(['A', 'B']);
+    // Dates, from the firm's today.
+    expect(
+      await clientsFor([{ field: 'clientCreatedOn', operator: 'WITHIN_LAST', value: 2 }]),
+    ).toEqual(['A', 'B', 'C']);
+    expect(
+      await clientsFor([
+        { field: 'clientCreatedOn', operator: 'BEFORE', value: addDays(today, -3) },
+      ]),
+    ).toEqual([]);
+
+    // Money, numbers and a record's own date: 9,000 due 2 days ago; 5,000 due 10 days ago.
+    expect(await invoicesFor([])).toEqual([one, two]);
+    expect(
+      await invoicesFor([{ field: 'balanceCents', operator: 'GREATER_THAN', value: 7_000 }]),
+    ).toEqual([one]);
+    expect(
+      await invoicesFor([{ field: 'balanceCents', operator: 'LESS_THAN', value: 7_000 }]),
+    ).toEqual([two]);
+    expect(await invoicesFor([{ field: 'balanceCents', operator: 'IS', value: 5_000 }])).toEqual([
+      two,
+    ]);
+    expect(await invoicesFor([{ field: 'balanceCents', operator: 'EXISTS' }])).toEqual([one, two]);
+    expect(
+      await invoicesFor([{ field: 'daysOverdue', operator: 'GREATER_THAN', value: 5 }]),
+    ).toEqual([two]);
+    const fiveAgo = addDays(today, -5);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'BEFORE', value: fiveAgo }])).toEqual([
+      two,
+    ]);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'AFTER', value: fiveAgo }])).toEqual([
+      one,
+    ]);
+    expect(
+      await invoicesFor([{ field: 'dueOn', operator: 'ON', value: addDays(today, -2) }]),
+    ).toEqual([one]);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'WITHIN_LAST', value: 5 }])).toEqual([
+      one,
+    ]);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'WITHIN_NEXT', value: 5 }])).toEqual([]);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'NOT_EXISTS' }])).toEqual([]);
+    expect(
+      await invoicesFor([{ field: 'clientStatus', operator: 'IS_NOT', value: 'NEW' }]),
+    ).toEqual([two]);
+    expect(
+      await invoicesFor([{ field: 'clientTags', operator: 'EXCLUDES', value: [extra] }]),
+    ).toEqual([two]);
+
+    // Every operator any trigger's conditions offer was decided above.
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    const offered = new Set(
+      catalog.events.flatMap((e) => e.conditionFields.flatMap((f) => f.operators)),
+    );
+    expect([...offered].filter((o) => !used.has(o))).toEqual([]);
+    // An operator a field does not take is refused, never ignored.
+    expectError(
+      await call('post', '/rules/matches', ownerA, {
+        trigger: { module: 'CLIENTS', event: 'client.created' },
+        conditions: [{ field: 'source', operator: 'GREATER_THAN', value: 3 }],
+      }),
+      400,
+      'INVALID_DEFINITION',
+    );
+  });
+
+  it('R32 the approved catalog: every trigger listed reads this firm’s records, and every action is one the engine runs', async () => {
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    expect(catalog.events.length).toBeGreaterThan(40);
+    const today = zonedDate(NY, Date.now());
+    const failures: string[] = [];
+    for (const e of catalog.events) {
+      // Each timing the trigger offers, as a rule would save it.
+      for (const timing of e.timings) {
+        const offset = timing === 'BEFORE' || timing === 'AFTER';
+        const res = await call('post', '/rules/matches', ownerA, {
+          trigger: {
+            module: e.module,
+            event: e.code,
+            timing,
+            ...(offset ? { offsetValue: 1, offsetUnit: 'DAY' } : {}),
+            ...(e.code === 'client.on_date' ? { onDate: today } : {}),
+          },
+          sample: 1,
+        });
+        if (res.status !== 200) failures.push(`${e.code} ${timing}: ${res.status} ${codeOf(res)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    // An event outside the catalog is refused for a rule and for a count.
+    expectError(
+      await call('post', '/rules', ownerA, {
+        name: mark('R32 unknown'),
+        category: 'CLIENTS',
+        definition: { trigger: { module: 'CLIENTS', event: 'client.deleted' }, actions: [note()] },
+      }),
+      400,
+      'INVALID_DEFINITION',
+    );
+    // So is an action outside it.
+    expectError(
+      await call('post', '/rules', ownerA, {
+        name: mark('R32 unknown action'),
+        category: 'CLIENTS',
+        definition: clientCreated([{ id: 'x', type: 'DELETE_CLIENT', config: {} }]),
+      }),
+      400,
+      'INVALID_DEFINITION',
+    );
+    // Every action the catalog lists has its own step in the engine (none falls to "unknown").
+    const source = await readFile(
+      new URL('../../src/automations/engine.service.ts', import.meta.url),
+      'utf8',
+    );
+    expect(
+      catalog.actions.map((x) => x.type).filter((t) => !source.includes(`case '${t}'`)),
+    ).toEqual([]);
   });
 });
 
