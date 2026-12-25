@@ -32,6 +32,9 @@ const ORDER_ERRORS: Record<string, string> = {
   NOT_FOUND: 'This order is not available. Check the link, or contact the firm.',
   VALIDATION_FAILED: 'This order is not available. Check the link, or contact the firm.',
 };
+/** R13: what the client can do in this checkout, whatever the code's state. */
+const REFUSED_NEXT =
+  ' You can also place the order without the code, at the regular price. Your add-ons and the code you typed are kept.';
 
 const newKey = () => crypto.randomUUID();
 
@@ -245,7 +248,7 @@ function Checkout({ packageId, details }: { packageId: string; details: PublicPa
             className={`rounded-lg p-3 text-sm font-semibold ${refused ? 'bg-warning-soft text-text' : 'bg-success-soft text-success'}`}
           >
             {checkText(promo)}
-            {refused ? ' Your add-ons and the code you typed are kept.' : null}
+            {refused ? REFUSED_NEXT : null}
           </p>
         ) : null}
       </section>

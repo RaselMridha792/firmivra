@@ -361,3 +361,53 @@ test('R3/R10: an order with something to pay shows its final pricing and follows
   );
   await expect(page.getByTestId('checkout-placed')).toHaveCount(0);
 });
+
+test('R13: a refused code says when it starts or ended in the firm zone and what to do in this checkout', async ({
+  page,
+}) => {
+  const { placed } = await serveCheckout(page);
+  await page.goto(portal(`/lvp/packages/${PACKAGE}/checkout`));
+  await page.getByLabel('Rush filing').check({ timeout: 60_000 });
+  const code = page.getByLabel('Promo code (optional)');
+  const state = page.getByTestId('checkout-promo-state');
+  const states: [string, string, string][] = [
+    ['NOPE99', 'UNKNOWN_CODE', 'No promotion uses this code. Check the spelling'],
+    ['DRAFT10', 'NOT_ACTIVE', '"DRAFT10" is not active.'],
+    // The date and the time, in the firm's zone, with the zone named.
+    [
+      'SOON10',
+      'NOT_STARTED',
+      '"SOON10" has not started yet; it starts on Jan 15, 2099, 10:30 AM EST. Try again after it starts',
+    ],
+    // Feb 1 in UTC, Jan 31 for the firm: the firm's day is the one shown.
+    ['OLD10', 'EXPIRED', '"OLD10" has expired; it ended on Jan 31, 2026, 11:59 PM EST.'],
+    ['OTHER10', 'WRONG_PACKAGE', '"OTHER10" is for other packages.'],
+    ['MAXED10', 'USAGE_LIMIT_REACHED', '"MAXED10" has reached its usage limit.'],
+    ['STACK10', 'DOES_NOT_STACK', '"STACK10" cannot combine with "another discount"'],
+  ];
+  for (const [typed, result, words] of states) {
+    await code.fill(typed);
+    await page.getByTestId('checkout-apply-code').click();
+    await expect(state, result).toHaveAttribute('data-state', result);
+    await expect(state, result).toContainText(words);
+    // What the client can do here, whatever the state, and that nothing they entered is lost.
+    await expect(state, result).toContainText(
+      'You can also place the order without the code, at the regular price. Your add-ons and the code you typed are kept.',
+    );
+    await expect(code, result).toHaveValue(typed);
+    await expect(page.getByLabel('Rush filing'), result).toBeChecked();
+    await expect(page.getByTestId('total-discount'), result).toHaveCount(0);
+    await expect(page.getByTestId('total-total'), result).toContainText('$1,377.00');
+  }
+  expect(placed).toHaveLength(0);
+
+  // Doing what the message says: without the code the order goes through at the regular price.
+  await page.getByTestId('checkout-remove-code').click();
+  await expect(state).toHaveCount(0);
+  await page.getByTestId('checkout-place').click();
+  await expect(page.getByTestId('checkout-placed').getByTestId('order-total')).toContainText(
+    '$1,377.00',
+  );
+  expect(placed).toHaveLength(1);
+  expect(placed[0]).toMatchObject({ addOnIds: [RUSH], promoCode: null });
+});

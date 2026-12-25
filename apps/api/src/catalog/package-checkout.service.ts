@@ -13,6 +13,7 @@ import {
   type TestOrderDiscount,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
@@ -76,10 +77,27 @@ const DISCOUNT_PROBLEM = {
   MORE_THAN_TOTAL: 'The discount is more than the order costs. The total cannot go below $0.',
 } as const;
 
+/** A moment as "Jan 15, 2030, 10:30 AM CST" in the firm's zone, so the zone is always named. */
+export const whenIn = (timeZone: string, at: string): string =>
+  new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(new Date(at));
+
 /** R13: each state named, with what the buyer can do next. The entered code is never dropped. */
 export function promoStateMessage(check: PromotionCodeCheck): string {
   const name = check.promotion ? `"${check.promotion.name}"` : 'This code';
   const list = check.scope.join(', ');
+  // The exact start or end in the firm's zone; the calendar day when the zone is not known.
+  const at = (exact: string | null | undefined, day: string | null | undefined) =>
+    exact && check.timeZone ? whenIn(check.timeZone, exact) : (day ?? null);
+  const starts = at(check.promotion?.startsAt, check.promotion?.startsOn);
+  const ended = at(check.promotion?.endsAt, check.promotion?.endsOn);
   switch (check.result) {
     case 'APPLIES':
       return `${name} applies.`;
@@ -88,9 +106,9 @@ export function promoStateMessage(check: PromotionCodeCheck): string {
     case 'NOT_ACTIVE':
       return `${name} is not active. Ask the firm for a current code.`;
     case 'NOT_STARTED':
-      return `${name} has not started yet${check.promotion?.startsOn ? ` (it starts on ${check.promotion.startsOn})` : ''}. Try again after it starts, or continue without the code.`;
+      return `${name} has not started yet${starts ? ` (it starts on ${starts})` : ''}. Try again after it starts, or continue without the code.`;
     case 'EXPIRED':
-      return `${name} has expired${check.promotion?.endsOn ? ` (it ended on ${check.promotion.endsOn})` : ''}. Ask the firm for a current code, or continue without it.`;
+      return `${name} has expired${ended ? ` (it ended on ${ended})` : ''}. Ask the firm for a current code, or continue without it.`;
     case 'WRONG_CATEGORY':
     case 'WRONG_SERVICE':
     case 'WRONG_PACKAGE':
@@ -728,6 +746,7 @@ export class PackageCheckoutService {
       priceCents: baseCents,
     };
     const now = new Date();
+    const timeZone = choice.promoCode ? await firmTimeZone(tx, businessId) : null;
     // The one "new client" rule (new-client.ts), read before this order exists.
     const isNew = await isNewClient(tx, businessId, clientId);
     const codeless = () =>
@@ -771,6 +790,7 @@ export class PackageCheckoutService {
           code,
           result: 'UNKNOWN_CODE',
           promotion: null,
+          timeZone,
           priceCents: baseCents,
           discountCents: null,
           conflict: null,
@@ -797,7 +817,11 @@ export class PackageCheckoutService {
             endsOn: dayOf(p.endsAt),
             eligibility: p.eligibility,
             usageLimit: p.usageLimit,
+            // R13: the exact start and end, read in the firm's zone.
+            startsAt: p.startsAt?.toISOString() ?? null,
+            endsAt: p.endsAt?.toISOString() ?? null,
           },
+          timeZone,
           priceCents: baseCents,
           discountCents: result === 'APPLIES' ? verdict.discountCents : null,
           conflict: verdict.conflict,

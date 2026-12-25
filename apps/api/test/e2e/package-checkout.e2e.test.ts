@@ -770,6 +770,8 @@ describe('R13: every promo state is named and the choice is kept', () => {
           select: { id: true, name: true },
         }),
       );
+    const soon = new Date(Date.now() + 7 * day);
+    const ended = new Date(Date.now() - 7 * day);
     const codes = {
       NOT_ACTIVE: code('draft'),
       NOT_STARTED: code('soon'),
@@ -779,10 +781,10 @@ describe('R13: every promo state is named and the choice is kept', () => {
     };
     const rows = {
       NOT_ACTIVE: await row(codes.NOT_ACTIVE, { status: 'DRAFT' }),
-      NOT_STARTED: await row(codes.NOT_STARTED, { startsAt: new Date(Date.now() + 7 * day) }),
+      NOT_STARTED: await row(codes.NOT_STARTED, { startsAt: soon }),
       EXPIRED: await row(codes.EXPIRED, {
         startsAt: new Date(Date.now() - 14 * day),
-        endsAt: new Date(Date.now() - 7 * day),
+        endsAt: ended,
       }),
       WRONG_PACKAGE: await row(codes.WRONG_PACKAGE, { appliesTo: 'PACKAGES' }),
       USAGE_LIMIT_REACHED: await row(codes.USAGE_LIMIT_REACHED, { usageLimit: 1 }),
@@ -831,6 +833,45 @@ describe('R13: every promo state is named and the choice is kept', () => {
       expect(errorOf(refused)?.message, result).toContain(words);
       expect(errorOf(refused)?.message, result).not.toContain('secret promotion');
       expect(errorOf(refused)?.details?.[0]?.path, result).toBe('promoCode');
+    }
+    expect(await orderRows({ packageId: pkg.id })).toEqual([]);
+
+    // "Not started" and "expired" say the date and the time in the firm's zone, with the zone.
+    const timeZone = await asOwner(ids.firmA, async (tx) => {
+      const settings = await tx.businessSettings.findUnique({
+        where: { businessId: ids.firmA },
+        select: { timezone: true },
+      });
+      return settings?.timezone ?? 'America/New_York';
+    });
+    const inZone = (at: Date) =>
+      new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(at);
+    const notStarted = await quote(pkg.id, { promoCode: codes.NOT_STARTED });
+    expect(notStarted.promo).toMatchObject({
+      timeZone,
+      promotion: { startsAt: soon.toISOString(), endsAt: null },
+    });
+    expect(errorOf(await place(pkg.id, { promoCode: codes.NOT_STARTED }))?.message).toContain(
+      `it starts on ${inZone(soon)}`,
+    );
+    const expired = await quote(pkg.id, { promoCode: codes.EXPIRED });
+    expect(expired.promo).toMatchObject({ timeZone, promotion: { endsAt: ended.toISOString() } });
+    expect(errorOf(await place(pkg.id, { promoCode: codes.EXPIRED }))?.message).toContain(
+      `it ended on ${inZone(ended)}`,
+    );
+    // Every refusal says what the client can do next.
+    for (const [, promoCode] of states) {
+      expect(errorOf(await place(pkg.id, { promoCode }))?.message).toMatch(
+        /continue without|Remove the code|Check the spelling|Ask the firm/,
+      );
     }
     expect(await orderRows({ packageId: pkg.id })).toEqual([]);
 
