@@ -1,6 +1,7 @@
 import type { AutomationModule, AutomationRunStatus, AutomationStatus } from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import { useFirmZone, zonedDay, zonedWhen } from '../../../../../lib/firm-zone';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import {
   Briefcase,
   Calendar,
@@ -208,3 +209,17 @@ export const replayWindowError = (value: string): string | undefined => {
     ? 'Enter a whole number of days from 1 to 90.'
     : undefined;
 };
+
+/**
+ * Automations Review 3 R33: what this member may do in Automations, from the same resolved grants
+ * the API checks (Owner and Admin hold them all; a view-only role holds none of these). False
+ * until the grants arrive, so no button shows that the API would then refuse.
+ */
+export function useAutomationRights(): { write: boolean; manage: boolean } {
+  const can = useMyGrants();
+  const manage = can('AUTOMATIONS', 'MANAGE');
+  return {
+    write: can('AUTOMATIONS', 'CREATE') || can('AUTOMATIONS', 'EDIT') || manage,
+    manage,
+  };
+}

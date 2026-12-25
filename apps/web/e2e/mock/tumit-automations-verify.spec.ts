@@ -279,3 +279,95 @@ test('R32: a run lists its actions in the order they ran, each with its own resu
   );
   await expect(skipped.getByTestId('run-error')).toHaveCount(0);
 });
+
+/** A member whose Automations right is View only, as the API resolves a view-only role. */
+const viewOnly = async (page: Page) =>
+  page.addInitScript(() => {
+    window.sessionStorage.setItem('fv-mock-role', 'STAFF');
+    window.sessionStorage.setItem('fv-mock-grants', JSON.stringify({ AUTOMATIONS: ['VIEW'] }));
+  });
+
+test('R33: a view-only member reads the rules and opens one, with nothing to create, turn on, change or archive', async ({
+  page,
+}) => {
+  await viewOnly(page);
+  await page.goto(base);
+  await expect(page.getByTestId('rules-table').getByTestId('rule-link').first()).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(page.getByTestId('create-rule')).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Search rules' }).fill('document upload');
+  await expect(page.getByTestId('rules-table').getByTestId('rule-link')).toHaveCount(1);
+  // The on or off switch is locked, and the menu only reads.
+  await expect(page.getByRole('switch')).toBeDisabled();
+  await page.getByRole('button', { name: 'Actions for Document Upload Notification' }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['View / Edit', 'View Logs']);
+  await page.getByRole('menuitem', { name: 'View / Edit' }).click();
+  await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
+  // The rule opens to read: its name and steps are there, the saving buttons are not.
+  await expect(page.getByLabel('Rule Name *')).toHaveValue('Document Upload Notification');
+  await expect(page.getByTestId('builder-read-only')).toContainText('You can read this rule.');
+  for (const id of ['save-draft', 'save-activate', 'test-only'])
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save as Template' })).toHaveCount(0);
+});
+
+test('R33: a view-only member reads the logs, the settings and the templates, with no retry, export, save, import or use', async ({
+  page,
+}) => {
+  await viewOnly(page);
+  await page.goto(`${base}/logs`);
+  await page
+    .getByRole('tablist', { name: 'Activity' })
+    .getByRole('tab', { name: 'Failed' })
+    .click({ timeout: 60_000 });
+  await page.getByRole('combobox', { name: 'Date range' }).selectOption({ label: 'All Time' });
+  await page
+    .getByTestId('logs-table')
+    .getByRole('button', { name: /^View / })
+    .first()
+    .click();
+  const details = page.getByTestId('log-details');
+  // The failed run and its reason are readable; the retry is not offered.
+  await expect(details.getByTestId('run-error')).toBeVisible();
+  await expect(details.getByTestId('rerun')).toHaveCount(0);
+  await expect(page.getByTestId('export-logs')).toHaveCount(0);
+  await expect(page.getByTestId('export-logs-pdf')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'View Automation Settings' }).click();
+  await expect(page.getByTestId('settings-read-only')).toContainText(
+    'Changing them needs the Manage right on Automations.',
+  );
+  await expect(page.getByLabel('Default missed-run policy')).toBeDisabled();
+  await expect(page.getByLabel('Rule conflict policy')).toBeDisabled();
+  await expect(page.getByLabel('Manual Event Confirmation')).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save Settings' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  await page.goto(`${base}/templates`);
+  const table = page.getByTestId('template-table');
+  await expect(table.getByText('Payroll Tax Filing Workflow').first()).toBeVisible({
+    timeout: 60_000,
+  });
+  // Exporting a template needs the same write right in the API.
+  await expect(table.getByRole('button', { name: /^Export / })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Import Template' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Install starter templates' })).toHaveCount(0);
+  await expect(table.getByRole('button', { name: /^Use template / })).toHaveCount(0);
+  await expect(table.getByRole('button', { name: /^(Archive|Restore) / })).toHaveCount(0);
+});
+
+test('R33: an Owner still has every action the view-only member lacks', async ({ page }) => {
+  await page.goto(base);
+  await expect(page.getByTestId('create-rule')).toBeVisible({ timeout: 60_000 });
+  await page.goto(`${base}/templates`);
+  await expect(page.getByRole('button', { name: 'Import Template' })).toBeVisible({
+    timeout: 60_000,
+  });
+  const table = page.getByTestId('template-table');
+  await expect(table.getByRole('button', { name: /^Use template / }).first()).toBeVisible();
+  await expect(table.getByRole('button', { name: /^Archive / }).first()).toBeVisible();
+  await page.goto(`${base}/new`);
+  await expect(page.getByTestId('save-draft')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('builder-read-only')).toHaveCount(0);
+});

@@ -47,6 +47,7 @@ import {
   MISSED_POLICY_HINT,
   quiet,
   replayWindowError,
+  useAutomationRights,
 } from './automations-shared';
 import { needsConnection } from './automation-trigger';
 
@@ -567,6 +568,8 @@ function SettingsForm({
   // AU-F29: only an Owner or Admin turns Manual Event Confirmation on or off.
   const { role } = useFirm();
   const admin = role === 'OWNER' || role === 'ADMIN';
+  // R33: a member without the Manage right reads the settings; only Save is taken away.
+  const { manage } = useAutomationRights();
   const team = useApiQuery([...AUTOMATIONS_KEY, 'members'], () => api.team.list());
   const members = (team.data ?? []).filter((m) => m.status === 'ACTIVE');
   const save = useApiMutation(
@@ -636,16 +639,26 @@ function SettingsForm({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={save.isPending || retentionError !== undefined || windowError !== undefined}
-            onClick={() => save.mutate(undefined, { onSuccess: onDone })}
-          >
-            Save Settings
-          </Button>
+          {manage ? (
+            <Button
+              disabled={save.isPending || retentionError !== undefined || windowError !== undefined}
+              onClick={() => save.mutate(undefined, { onSuccess: onDone })}
+            >
+              Save Settings
+            </Button>
+          ) : null}
         </>
       }
     >
       <div className="flex flex-col gap-3" data-testid="settings-form">
+        {!manage ? (
+          <p
+            className="rounded-lg bg-info-soft p-3 text-sm text-info"
+            data-testid="settings-read-only"
+          >
+            You can read these settings. Changing them needs the Manage right on Automations.
+          </p>
+        ) : null}
         <Checkbox
           label="Do not contact clients during quiet hours"
           checked={f.quiet}

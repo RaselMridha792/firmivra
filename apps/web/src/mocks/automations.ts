@@ -2112,7 +2112,8 @@ export function createAutomationsMock({
       run(() => {
         const r = runs.find((x) => x.id === runId);
         if (!r) throw fail(404, 'NOT_FOUND', 'That run was not found.');
-        return r;
+        // R33: as the API answers a member who may not retry.
+        return role === 'STAFF' ? { ...r, canRerun: false, retryableActionKeys: [] } : r;
       }),
     rerun: (runId, body) =>
       run(() => {

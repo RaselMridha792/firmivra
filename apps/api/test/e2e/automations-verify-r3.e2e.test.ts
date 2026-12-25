@@ -55,11 +55,15 @@ const people = {
   ownerA: person('owner-a'),
   adminA: person('admin-a'),
   staffA: person('staff-a'),
+  // R33: roles whose Automations row in the permission grid is View only, and one with no row.
+  managerA: person('manager-a'),
+  preparerA: person('preparer-a'),
+  readOnlyA: person('read-only-a'),
   ownerB: person('owner-b'),
 };
 type Who = (typeof people)[keyof typeof people];
 const firms = {} as Record<'a' | 'b', string>;
-const { ownerA, adminA, staffA, ownerB } = people;
+const { ownerA, adminA, staffA, managerA, preparerA, readOnlyA, ownerB } = people;
 
 let app: INestApplication;
 let engine: AutomationEngine;
@@ -237,6 +241,9 @@ beforeAll(async () => {
     ['a', ownerA.id, 'OWNER'],
     ['a', adminA.id, 'ADMIN'],
     ['a', staffA.id, 'STAFF'],
+    ['a', managerA.id, 'MANAGER'],
+    ['a', preparerA.id, 'TAX_PREPARER'],
+    ['a', readOnlyA.id, 'READ_ONLY'],
     ['b', ownerB.id, 'OWNER'],
   ] as const) {
     await inFirm(firm, (tx) =>
@@ -1855,6 +1862,302 @@ describe('R33 permissions and history', () => {
     const now = await appliesTo();
     expect(now).toContain(`R33 After ${run}`);
     expect(now).not.toContain(tagId);
+  });
+
+  it('R33 view-only roles (Manager, Tax Preparer) read rules, versions, runs and templates, and every change is refused; a role with no Automations right reads nothing', async () => {
+    const live = await createRule(clientCreated(), { name: mark('R33 view only') });
+    ok(await activate(live.id));
+    const id = await freshClient('R33 Viewed');
+    expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+    const ran = (await runs(`?ruleId=${live.id}`)).items[0]!;
+    const draft = await createRule(clientCreated(), { name: mark('R33 view draft') });
+    const gone = await createRule(clientCreated(), { name: mark('R33 view archived') });
+    ok(await call('post', `/rules/${gone.id}/archive`, ownerA));
+    const template = AutomationTemplateDetail.parse(
+      ok(
+        await call('post', '/templates', ownerA, {
+          name: mark('R33 view template'),
+          category: 'CLIENTS',
+          definition: clientCreated(),
+        }),
+        201,
+      ),
+    );
+    // A failed run an Owner could retry.
+    const failing = await createRule(
+      clientCreated([{ id: 'mail', type: 'SEND_CLIENT_MESSAGE', config: { body: 'Hi' } }]),
+      { name: mark('R33 view failing') },
+    );
+    ok(await activate(failing.id));
+    await freshClient('R33 No contact');
+    await engine.scanRule(firms.a, failing.id);
+    const failed = (await runs(`?ruleId=${failing.id}`)).items[0]!;
+    expect(failed.status).toBe('FAILED');
+    const settingsBefore = AutomationSettingsView.parse(ok(await call('get', '/settings', ownerA)));
+    const exported = ok(await call('get', `/templates/${template.id}/export`, ownerA)) as object;
+    try {
+      for (const who of [managerA, preparerA]) {
+        // Reading: the rule, the version it ran, its runs and one run, the templates.
+        expect(
+          AutomationRulePage.parse(ok(await call('get', '/rules', who))).total,
+        ).toBeGreaterThan(0);
+        const seen = await rule(live.id, who);
+        expect(seen).toMatchObject({ id: live.id, canEdit: false, canActivate: false });
+        ok(await call('get', `/rules/${live.id}/versions/1`, who));
+        expect((await runs(`?ruleId=${live.id}`, who)).items.map((r) => r.id)).toEqual([ran.id]);
+        expect(await runDetail(ran.id, who)).toMatchObject({
+          status: 'SUCCESS',
+          client: { id },
+          canRerun: false,
+        });
+        ok(await call('get', '/runs/summary', who));
+        ok(await call('get', '/templates', who));
+        ok(await call('get', `/templates/${template.id}`, who));
+        ok(await call('get', '/overview', who));
+
+        // Every change, by its own route.
+        const etag = seen.etag;
+        const refused: [string, Response][] = [
+          [
+            'create',
+            await call('post', '/rules', who, {
+              name: mark('R33 not allowed'),
+              category: 'CLIENTS',
+              definition: clientCreated(),
+            }),
+          ],
+          ['rename', await call('patch', `/rules/${live.id}`, who, { name: mark('x'), etag })],
+          [
+            'edit',
+            await call('put', `/rules/${live.id}/definition`, who, {
+              definition: clientCreated(),
+              etag,
+            }),
+          ],
+          ['activate', await activate(draft.id, who)],
+          ['pause', await call('post', `/rules/${live.id}/pause`, who, {})],
+          ['duplicate', await call('post', `/rules/${live.id}/duplicate`, who, {})],
+          ['archive', await call('post', `/rules/${draft.id}/archive`, who)],
+          ['restore', await call('post', `/rules/${gone.id}/restore`, who)],
+          ['test', await call('post', `/rules/${live.id}/test`, who, {})],
+          [
+            'save as template',
+            await call('post', `/rules/${live.id}/save-as-template`, who, { name: mark('x') }),
+          ],
+          [
+            'count matches',
+            await call('post', '/rules/matches', who, {
+              trigger: { module: 'CLIENTS', event: 'client.created' },
+            }),
+          ],
+          [
+            'new template',
+            await call('post', '/templates', who, {
+              name: mark('x'),
+              category: 'CLIENTS',
+              definition: clientCreated(),
+            }),
+          ],
+          ['import template', await call('post', '/templates/import', who, exported)],
+          ['use template', await call('post', `/templates/${template.id}/use`, who, {})],
+          ['archive template', await call('post', `/templates/${template.id}/archive`, who)],
+          ['export template', await call('get', `/templates/${template.id}/export`, who)],
+          ['retry', await call('post', `/runs/${failed.id}/rerun`, who, { reason: 'Again' })],
+          ['export CSV', await call('post', '/runs/export', who, { filter: {} })],
+          ['export PDF', await call('post', '/runs/export', who, { filter: {}, format: 'PDF' })],
+          ['settings', await call('put', '/settings', who, { maxDepth: 4 })],
+          ['missed runs', await call('put', '/settings', who, { missedRunPolicy: 'SKIP' })],
+          ['conflicts', await call('put', '/settings', who, { conflictPolicy: 'SKIP_BOTH' })],
+          ['pause all', await call('post', '/settings/pause', who)],
+          ['resume all', await call('post', '/settings/resume', who, { backlog: 'RUN_NOW' })],
+          [
+            'confirm',
+            await call('post', '/confirmations', who, {
+              event: 'client.custom_event',
+              recordId: id,
+              occurrence: 'r33',
+              reference: 'Fake event',
+            }),
+          ],
+        ];
+        expect(
+          refused.filter(([, res]) => res.status !== 403).map(([what, res]) => [what, res.status]),
+        ).toEqual([]);
+      }
+      // Nothing changed.
+      expect((await rule(live.id)).status).toBe('ACTIVE');
+      expect((await rule(draft.id)).status).toBe('DRAFT');
+      expect((await rule(gone.id)).status).toBe('ARCHIVED');
+      expect((await runDetail(failed.id)).rerun.count).toBe(0);
+      expect(
+        AutomationSettingsView.parse(ok(await call('get', '/settings', ownerA))),
+      ).toMatchObject({
+        maxDepth: settingsBefore.maxDepth,
+        missedRunPolicy: settingsBefore.missedRunPolicy,
+        conflictPolicy: settingsBefore.conflictPolicy,
+        pausedAt: null,
+      });
+      // No Automations right at all: not even the list or a run.
+      for (const path of ['/rules', `/rules/${live.id}`, '/runs', `/runs/${ran.id}`, '/templates'])
+        expect([path, (await call('get', path, readOnlyA)).status]).toEqual([path, 403]);
+    } finally {
+      await resumeIfPaused();
+      for (const r of [live, failing]) ok(await pause(r.id));
+    }
+  });
+
+  it('R33 history: an edit makes a new version, the run keeps the version it used, and each change names who made it', async () => {
+    const live = await createRule(clientCreated([note({ config: { body: 'First wording' } })]), {
+      name: mark('R33 versions'),
+    });
+    ok(await activate(live.id, adminA));
+    const id = await freshClient('R33 Versioned');
+    expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+    const ran = (await runs(`?ruleId=${live.id}`)).items[0]!;
+    // Edited after it ran.
+    const edited = AutomationRuleDetail.parse(
+      ok(
+        await call('put', `/rules/${live.id}/definition`, adminA, {
+          definition: clientCreated([note({ config: { body: 'Second wording' } })]),
+          etag: (await rule(live.id)).etag,
+        }),
+      ),
+    );
+    expect(edited.currentVersion).toBe(2);
+    expect(
+      edited.versions
+        .map((v) => [v.version, v.runCount, v.createdBy?.userId])
+        .sort((x, y) => Number(x[0]) - Number(y[0])),
+    ).toEqual([
+      [1, 1, ownerA.id],
+      [2, 0, adminA.id],
+    ]);
+    // The run still shows the rule as it was when it ran, and says it changed since.
+    const detail = await runDetail(ran.id);
+    expect(detail).toMatchObject({ ruleVersion: 1, ruleChanged: true });
+    expect(detail.ruleSnapshot.actions[0]?.config).toMatchObject({ body: 'First wording' });
+    const v1 = ok(await call('get', `/rules/${live.id}/versions/1`, ownerA)) as {
+      definition: { actions: { config: { body: string } }[] };
+    };
+    expect(v1.definition.actions[0]?.config.body).toBe('First wording');
+    expect(await notesOf(id)).toBe(1);
+
+    // Archived and restored: versions, run counts and the run are as they were.
+    ok(await pause(live.id));
+    ok(await call('post', `/rules/${live.id}/archive`, ownerA));
+    // An archived rule can't be turned on or edited until it is restored.
+    expect((await activate(live.id)).status).toBeGreaterThanOrEqual(400);
+    const restored = AutomationRuleDetail.parse(
+      ok(await call('post', `/rules/${live.id}/restore`, ownerA)),
+    );
+    expect(restored).toMatchObject({ status: 'DRAFT', archived: false, currentVersion: 2 });
+    expect(restored.versions.map((v) => v.runCount).sort()).toEqual([0, 1]);
+    expect(restored.stats).toMatchObject({ runs: 1, succeeded: 1 });
+    expect(await runDetail(ran.id)).toMatchObject({ status: 'SUCCESS', ruleVersion: 1 });
+    // Restored as a draft, it does nothing until it is turned on; then it acts on what is new and
+    // never again on the client it already handled.
+    const whileDraft = await freshClient('R33 While draft');
+    expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+    expect(await notesOf(whileDraft)).toBe(0);
+    ok(await activate(live.id));
+    try {
+      const later = await freshClient('R33 After restore');
+      await engine.scanRule(firms.a, live.id);
+      expect(await notesOf(later)).toBe(1);
+      expect(await notesOf(id)).toBe(1);
+      expect(await runDetail(ran.id)).toMatchObject({ status: 'SUCCESS', ruleVersion: 1 });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+    } finally {
+      ok(await pause(live.id));
+    }
+
+    // The audit trail: each change in order, with the member who made it.
+    const trail = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a, entityId: live.id },
+        select: { action: true, actorUserId: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    );
+    const by = (action: string) =>
+      trail.filter((t) => t.action === action).map((t) => t.actorUserId);
+    expect(by('automation_rule.created')).toEqual([ownerA.id]);
+    expect(by('automation_rule.activated')).toEqual([adminA.id, ownerA.id]);
+    expect(by('automation_rule.archived')).toEqual([ownerA.id]);
+    expect(by('automation_rule.restored')).toEqual([ownerA.id]);
+    expect(trail.map((t) => t.action)).toEqual(
+      expect.arrayContaining(['automation_rule.paused', 'automation_rule.version_saved']),
+    );
+    expect(trail.every((t) => t.actorUserId !== null)).toBe(true);
+  });
+
+  it('R33 a renamed tag reads by its new name everywhere a rule shows it, and an archived one never as an id', async () => {
+    const [condTag, actionTag] = await inFirm('a', async (tx) => [
+      (await tx.tag.create({ data: { businessId: firms.a, name: `R33 Cond old ${run}` } })).id,
+      (await tx.tag.create({ data: { businessId: firms.a, name: `R33 Act old ${run}` } })).id,
+    ]);
+    const live = await createRule(
+      clientCreated([{ id: 'tags', type: 'ADD_CLIENT_TAGS', config: { tagIds: [actionTag] } }], {
+        conditions: [{ field: 'tags', operator: 'INCLUDES', value: [condTag] }],
+      }),
+      { name: mark('R33 tag names') },
+    );
+    ok(await activate(live.id));
+    try {
+      const id = await freshClient('R33 Tagged');
+      await inFirm('a', (tx) =>
+        tx.clientTag.create({ data: { businessId: firms.a, clientId: id, tagId: condTag } }),
+      );
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      await inFirm('a', async (tx) => {
+        await tx.tag.update({ where: { id: condTag }, data: { name: `R33 Cond new ${run}` } });
+        await tx.tag.update({ where: { id: actionTag }, data: { name: `R33 Act new ${run}` } });
+      });
+      const ids = [condTag, actionTag];
+      const noIds = (text: string) => ids.every((x) => !text.includes(x));
+      // The rule, in the list and opened.
+      const detail = await rule(live.id);
+      expect(detail.appliesTo).toContain(`R33 Cond new ${run}`);
+      expect(detail.appliesTo).not.toContain('R33 Cond old');
+      expect(noIds(`${detail.appliesTo} ${detail.actionsSummary} ${detail.triggerSummary}`)).toBe(
+        true,
+      );
+      // The builder's choices for the condition and for the action.
+      const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+      const choice = catalog.events
+        .find((e) => e.code === 'client.created')
+        ?.conditionFields.find((f) => f.field === 'tags')
+        ?.options.find((o) => o.value === condTag);
+      expect(choice?.label).toBe(`R33 Cond new ${run}`);
+      // The preview before activation.
+      const preview = ok(await call('post', `/rules/${live.id}/test`, ownerA, {})) as Record<
+        string,
+        unknown
+      >;
+      const previewText = JSON.stringify(preview);
+      expect(previewText).not.toContain('R33 Cond old');
+      // The logs: the run's own lines and the exported file read in words too.
+      const ran = (await runs(`?ruleId=${live.id}`)).items[0]!;
+      expect(noIds(`${ran.trigger} ${ran.rule.name}`)).toBe(true);
+      const file = AutomationLogExport.parse(
+        ok(await call('post', '/runs/export', ownerA, { filter: { ruleId: live.id } })),
+      );
+      const csv = (
+        files.objects.get(decodeURIComponent(file.url.slice('memory:'.length).split('?')[0]!)) ??
+        Buffer.alloc(0)
+      ).toString('utf8');
+      expect(csv).toContain(live.name);
+      expect(noIds(csv)).toBe(true);
+      // Archived later: still a name, marked as removed, never the id.
+      await inFirm('a', (tx) =>
+        tx.tag.update({ where: { id: condTag }, data: { archivedAt: new Date() } }),
+      );
+      const after = (await rule(live.id)).appliesTo;
+      expect(after).toContain(`R33 Cond new ${run}`);
+      expect(after).not.toContain(condTag);
+    } finally {
+      ok(await pause(live.id));
+    }
   });
 });
 
