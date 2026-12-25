@@ -26,6 +26,21 @@ async function start(page: Page, path: string) {
   await expect(page.locator('[aria-current="step"]')).toContainText(/./, { timeout: 60_000 });
 }
 
+/** Each step's number sits in a circle, not an oval. */
+async function expectCircles(page: Page) {
+  const sizes = await page
+    .getByRole('list', { name: 'Intake progress' })
+    .locator('li > button')
+    .evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { width: r.width, height: r.height };
+      }),
+    );
+  expect(sizes.length).toBeGreaterThan(0);
+  for (const { width, height } of sizes) expect(Math.abs(width - height)).toBeLessThanOrEqual(1);
+}
+
 for (const path of FORMS) {
   test(`${path}: the Payroll header on its first step`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
@@ -35,6 +50,7 @@ for (const path of FORMS) {
     await expect(line).toHaveText(/^Step 1 of \d: .+/);
     const total = Number((await line.textContent())!.match(/of (\d)/)![1]);
     expect(total).toBeGreaterThanOrEqual(3);
+    await expectCircles(page);
     await page.screenshot({ path: `test-results/review3-header-${path}.png`, fullPage: false });
   });
 }
@@ -106,5 +122,6 @@ test('a form the firm sent has the same header in the portal', async ({ page }) 
     timeout: 60_000,
   });
   await expect(form.getByTestId('step-line')).toHaveText(/^Step 1 of \d: .+/);
+  await expectCircles(page);
   await page.screenshot({ path: 'test-results/review3-header-portal.png' });
 });

@@ -131,7 +131,8 @@ test('FS-001: Delivered status is filterable and visible on full list and client
   // 3. Client Signatures tab offers Delivered filter option
   await routeClientRecord(page, record(1, { id: JAMIE, displayName: 'Jamie Sample' }));
   await page.goto(app(`/clients/${JAMIE}/signatures`));
-  const clientStatusSelect = page.getByLabel('Status');
+  // Exact: the client header's Set status menu (Clients Review 3 R17) also names a status.
+  const clientStatusSelect = page.getByLabel('Status', { exact: true });
   await expect(clientStatusSelect).toBeVisible();
   await expect(clientStatusSelect.locator('option[value="DELIVERED"]')).toHaveText('Delivered');
 });
