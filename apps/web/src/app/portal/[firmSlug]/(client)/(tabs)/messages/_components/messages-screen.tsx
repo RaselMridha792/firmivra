@@ -15,6 +15,18 @@ import { usePagedRows, useListParams, useScrollRestore } from '../../../_compone
 import { useMessagesAllowed } from '../../../_components/my-contact';
 import styles from './messages-screen.module.css';
 
+/** Every conversation the filter and search match (R11): the API gives at most 100 at a time. */
+async function allThreads(slug: string, filter: Filter, search: string | undefined) {
+  const items: MyMessageThread[] = [];
+  let cursor: string | undefined;
+  do {
+    const next = await api.myMessages(slug).list({ filter, search, cursor, limit: 100 });
+    items.push(...next.items);
+    cursor = next.nextCursor ?? undefined;
+  } while (cursor);
+  return { items };
+}
+
 const FILTERS = ['all', 'from-firm', 'sent'] as const;
 type Filter = (typeof FILTERS)[number];
 const sidebarBlueButton =
@@ -95,7 +107,7 @@ export function MessagesScreen() {
   const canMessage = useMessagesAllowed(slug);
   const term = useDeferredValue(search.trim());
   const list = useApiQuery(['my-messages', slug, 'list', filter, term], () =>
-    api.myMessages(slug).list({ filter, search: term || undefined, limit: 100 }),
+    allThreads(slug, filter, term || undefined),
   );
   useScrollRestore(list.isSuccess);
   const filters: [Filter, string][] = [

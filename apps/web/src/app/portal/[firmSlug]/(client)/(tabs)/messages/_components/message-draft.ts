@@ -1,7 +1,9 @@
+import { MESSAGE_DRAFT_PREFIX } from '../../../../../../../lib/message-drafts';
+
 /**
  * R11: a message the client is writing is kept in this browser tab (sessionStorage) until it is
  * sent, so closing the conversation, a failed send or a reload doesn't lose it. Gone when the tab
- * closes; never sent anywhere.
+ * closes or this login signs out; only the login that wrote it sees it; never sent anywhere.
  */
 export interface MessageDraft {
   subject?: string;
@@ -12,9 +14,25 @@ export interface MessageDraft {
 
 type DraftStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-/** One draft per conversation, and one for a new message. */
-export const draftKey = (slug: string, threadId: string | null) =>
-  `firmivra.portal.message-draft.${slug}.${threadId ?? 'new'}`;
+/** One draft per login and conversation, and one for a new message. */
+export const draftKey = (slug: string, userId: string, threadId: string | null) =>
+  `${MESSAGE_DRAFT_PREFIX}${slug}.${userId}.${threadId ?? 'new'}`;
+
+/**
+ * The key of a message the screen fills in (Contact Support, Request Deletion): one per filled
+ * text, so another page's message never brings this one back.
+ */
+export const filledDraftKey = (
+  slug: string,
+  userId: string,
+  filled: { subject: string; body?: string },
+) => draftKey(slug, userId, `new:${filled.subject}:${filled.body ?? ''}`);
+
+/** The client changed nothing in the message the screen filled in, so there is nothing to keep. */
+export const untouched = (draft: MessageDraft, filled: { subject: string; body?: string }) =>
+  draft.files.length === 0 &&
+  (draft.subject ?? '') === filled.subject &&
+  draft.body === (filled.body ?? '');
 
 const isEmpty = (d: MessageDraft) => !d.subject?.trim() && !d.body.trim() && d.files.length === 0;
 
