@@ -42,8 +42,9 @@ import { InvoicesService, scheduleTotal } from './invoices.service.js';
 // IP-F18 (Octavia's Invoices & Payments review, Oct 27): a recurring invoice's own page and its
 // management. Pause stops the next invoices; Resume starts again from the next send day on or after
 // today (the periods missed while paused are not made afterwards); End stops it for good. One that
-// only waits for its draft (IP-F05: PAUSED, nothing made yet) is changed through that draft, not
-// here. Auto-send can be turned on or off; AutoPay stays off until a provider and the client's own
+// only waits for its draft (IP-F05: PAUSED, nothing made yet) is changed through that draft; here
+// it can only be ended (Invoices Review 3 R05), which leaves the draft a one-time invoice.
+// Auto-send can be turned on or off; AutoPay stays off until a provider and the client's own
 // authorization exist (Octavia's IP-010). Every change is audited with ids only.
 
 const stateError = (message: string) => conflict('RECURRING_STATE', message);
@@ -70,7 +71,14 @@ const select = {
   delivery: true,
   client: { select: { id: true, displayName: true } },
   lines: {
-    select: { description: true, quantity: true, unitAmountCents: true, taxable: true },
+    select: {
+      description: true,
+      quantity: true,
+      unitAmountCents: true,
+      taxable: true,
+      packageId: true,
+      itemName: true,
+    },
     orderBy: { sortOrder: 'asc' as const },
   },
   discountType: true,
@@ -197,6 +205,7 @@ export class RecurringSchedulesService {
         quantity: Number(l.quantity),
         unitAmountCents: l.unitAmountCents,
         taxable: l.taxable,
+        package: l.packageId ? { id: l.packageId, name: l.itemName ?? l.description } : null,
       })),
       invoices: r.invoices
         .filter((i) => i.recurringPeriodOn !== null)
@@ -230,8 +239,12 @@ export class RecurringSchedulesService {
   ): Promise<RecurringInvoiceDetail> {
     return this.inFirm(businessId, async (tx) => {
       const r = await this.load(tx, businessId, actor, id);
-      if (waiting(r)) {
-        throw stateError('This recurring invoice starts when its draft is sent; change it there');
+      // Invoices Review 3 R05: a schedule still waiting for its draft can be ended (below); pause
+      // and resume mean nothing before it has started.
+      if (waiting(r) && action !== 'end') {
+        throw stateError(
+          'This recurring invoice has not started: it starts when its draft is sent. End it, or change it on the draft',
+        );
       }
       const { today } = await firmToday(tx, businessId);
       let data: Prisma.RecurringInvoiceUpdateManyMutationInput;
@@ -258,6 +271,14 @@ export class RecurringSchedulesService {
         data,
       });
       if (count === 0) throw stateError('The recurring invoice changed; reload and try again');
+      if (waiting(r)) {
+        // R05: its draft stays, as a one-time invoice, so sending it later starts nothing.
+        const { count: drafts } = await tx.invoice.updateMany({
+          where: { businessId, recurringInvoiceId: id, status: { in: ['DRAFT', 'SCHEDULED'] } },
+          data: { recurringInvoiceId: null, recurringPeriodOn: null },
+        });
+        meta = { ...meta, reason: 'ended_before_start', draftsKept: drafts };
+      }
       const action$ = { pause: 'paused', resume: 'resumed', end: 'ended' }[action];
       await this.audit.logIn(
         tx,

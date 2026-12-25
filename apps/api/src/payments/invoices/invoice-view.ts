@@ -218,7 +218,8 @@ export const invoiceSelect = {
   taxCents: true,
   taxRate: { select: { name: true } },
   assignedTo: { select: { userId: true, user: { select: { name: true } } } },
-  template: { select: { id: true, name: true } },
+  // R04: the template's memo, footer and logo switch print on every client-facing copy.
+  template: { select: { id: true, name: true, memo: true, footer: true, showLogo: true } },
   attachments: {
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: {
@@ -265,6 +266,9 @@ export const invoiceSelect = {
       unitAmountCents: true,
       amountCents: true,
       taxable: true,
+      // R03: the package or plan the line bills, and the name it had then.
+      packageId: true,
+      itemName: true,
     },
   },
   payments: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: paymentSelect },
@@ -494,6 +498,12 @@ export function toInvoice(
   return {
     ...toListItem(row, today, sentAt),
     ...amountDetail(row),
+    // R03: the package or plan each line bills, for the firm only (the client's copy and the PDF
+    // print the line as written).
+    lines: row.lines.map((l) => ({
+      ...lineOf(l),
+      package: l.packageId ? { id: l.packageId, name: l.itemName ?? l.description } : null,
+    })),
     payments: shownPayments(row).map(toFirmPayment),
     offlinePayments: row.offlinePayments.map(toOffline),
     cancelReason: row.cancelReason,
@@ -505,7 +515,9 @@ export function toInvoice(
     internalNote: row.internalNote,
     recurring: toRecurrence(row.recurring),
     assignedTo: row.assignedTo ? ref(row.assignedTo) : null,
-    template: row.template,
+    template: row.template ? { id: row.template.id, name: row.template.name } : null,
+    memo: row.template?.memo ?? null,
+    footer: row.template?.footer ?? null,
     taxRateId: row.taxRateId,
     emailClient: row.emailClient,
     allowTip: row.allowTip,
@@ -587,6 +599,8 @@ export function toMyInvoiceDetail(
     // The client's: the terms and the note to them. Never `internalNote`.
     paymentTerms: termOf(row.paymentTerms),
     notesToClient: row.notesToClient,
+    memo: row.template?.memo ?? null,
+    footer: row.template?.footer ?? null,
     payments: shownPayments(row).map(toMyPayment),
     // Live ones only, and only their method, amount and day.
     offlinePayments: live(row).map((o) => ({
@@ -667,8 +681,10 @@ export async function invoiceIssuer(
         }),
   ]);
   const entity = row.businessEntity;
+  // R04: a template set to "No logo" prints the issuer's name alone, on every copy.
+  const withLogo = row.template?.showLogo !== false;
   if (entity) {
-    const hasLogo = Boolean(entity.logoLightKey || entity.logoKey);
+    const hasLogo = withLogo && Boolean(entity.logoLightKey || entity.logoKey);
     return {
       legalName: entity.legalName,
       addressLine1: entity.addressLine1,
@@ -691,7 +707,7 @@ export async function invoiceIssuer(
     postalCode: settings?.postalCode ?? null,
     country: settings?.country ?? 'US',
     logoUrl:
-      settings?.logoLightKey || settings?.logoKey
+      withLogo && (settings?.logoLightKey || settings?.logoKey)
         ? `/api/v1/portal/${business.slug}/logo?variant=${settings.logoLightKey ? 'light' : 'dark'}`
         : null,
   };

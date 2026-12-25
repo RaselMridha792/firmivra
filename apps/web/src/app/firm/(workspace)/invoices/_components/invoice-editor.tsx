@@ -53,7 +53,7 @@ import {
 import { InvoiceAttachments } from './invoice-attachments';
 import { flashSaved } from './invoice-flash';
 import { type SendAction, SendInvoiceDialog, type SendTarget } from './invoice-send-dialog';
-import { PreviewLogo } from './invoice-preview';
+import { attachedText, InvoiceDocument, issuerOf } from './invoice-preview';
 import { InvoiceServicePlan, type PlanLine } from './invoice-service-plan';
 import { RecurringCard, recurringBody, recurringDraftOf, upcomingDays } from './recurring-card';
 
@@ -105,6 +105,13 @@ interface LineDraft {
   rate: string;
   /** The Services & Pricing offering the line came from; '' for a custom one-time item. */
   serviceId: string;
+  /**
+   * Invoices Review 3 R03: the package or plan the line bills (Services & Pricing), kept on the
+   * saved line with its name; '' for a service or a custom item.
+   */
+  packageId: string;
+  /** The name a saved line keeps for its package, for one the catalog no longer lists. */
+  packageName: string;
   /** IP-F03: the invoice's tax rate applies to this line. */
   taxable: boolean;
 }
@@ -115,6 +122,8 @@ const blankLine = (): LineDraft => ({
   quantity: '1',
   rate: '',
   serviceId: '',
+  packageId: '',
+  packageName: '',
   taxable: false,
 });
 /** 825 basis points: "8.25%". */
@@ -124,6 +133,8 @@ const centsText = (cents: number) => (cents / 100).toFixed(2);
 const CUSTOM = 'custom';
 /** I-N01: the header Service's value for a catalog service (an engagement's is its own id). */
 const CATALOG = 'catalog:';
+/** R03: a package or plan in a selector, beside the services' own ids. */
+const PACKAGE = 'package:';
 /** `/invoices/new?copyFrom=<id>`: start a new invoice from a copy of that one (Duplicate). */
 export const COPY_PARAM = 'copyFrom';
 /** The due date for terms, counted from the day the invoice is sent (Send On, else today). */
@@ -205,6 +216,8 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
           quantity: String(l.quantity),
           rate: centsText(l.unitAmountCents),
           serviceId: '',
+          packageId: l.package?.id ?? '',
+          packageName: l.package?.name ?? '',
           taxable: l.taxable,
         }))
       : [blankLine()],
@@ -292,6 +305,14 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const catalog = useApiQuery(['catalog-services', 'invoice-lines'], () =>
     api.servicesPricing.services({ status: 'active', pageSize: 100, sort: 'name' }),
   );
+  // Invoices Review 3 R03: every active package and plan of the firm too, whatever the client is
+  // assigned: both selectors offer them, and a line keeps the one it bills.
+  const packageList = useApiQuery(['catalog-packages', 'invoice-lines'], () =>
+    api.servicesPricing.packages({ status: 'active' }),
+  );
+  const packages = packageList.data ?? [];
+  // The header's choice of a package: it fills line 1, and is not a service of the client.
+  const [headerPackageId, setHeaderPackageId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const assigned = new Set((services.data ?? []).map((s) => s.service.id));
   // I-N01: the header lists the client's services, then the rest of the catalog: the services
@@ -303,6 +324,19 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   );
   const requestable = (catalog.data?.items ?? []).filter((o) => !enrolled.has(o.id));
   const chooseService = (value: string) => {
+    // R03: a package or plan is not a service of the client: it fills line 1 and stays on it.
+    if (value.startsWith(PACKAGE)) {
+      const packageId = value.slice(PACKAGE.length);
+      setHeaderPackageId(packageId);
+      setCatalogId('');
+      setEngagementId('');
+      setPlan('');
+      setEnrolledPlan(null);
+      const first = lines[0];
+      if (first) pick(first.key, value);
+      return;
+    }
+    setHeaderPackageId('');
     const id = value.startsWith(CATALOG) ? value.slice(CATALOG.length) : '';
     setCatalogId(id);
     setEngagementId(id ? '' : value);
@@ -324,15 +358,38 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   );
   const categories = [
     ...new Map(
-      offerings.flatMap((o) => (o.category ? [[o.category.id, o.category.name] as const] : [])),
+      [...offerings, ...packages].flatMap((o) =>
+        o.category ? [[o.category.id, o.category.name] as const] : [],
+      ),
     ),
   ];
   const pickable = offerings.filter((o) => !categoryId || o.category?.id === categoryId);
-  /** Fills the line from the offering: its name and short description, and its price. */
-  const pick = (key: number, serviceId: string) => {
+  const pickablePackages = packages.filter((p) => !categoryId || p.category?.id === categoryId);
+  const packageLabel = (p: { name: string; packagePriceCents: number | null }) =>
+    `${p.name} (package)${p.packagePriceCents === null ? ' · no price set' : ` · ${money(p.packagePriceCents)}`}`;
+  /**
+   * Fills the line from the offering: its name and short description, and its price. R03: a
+   * package or plan the same way, and the line keeps its reference.
+   */
+  const pick = (key: number, value: string) => {
+    if (value.startsWith(PACKAGE)) {
+      const p = packages.find((x) => x.id === value.slice(PACKAGE.length));
+      if (!p) return;
+      update(key, {
+        serviceId: '',
+        packageId: p.id,
+        packageName: p.name,
+        description: p.shortDescription ? `${p.name} — ${p.shortDescription}` : p.name,
+        ...(p.packagePriceCents === null ? {} : { rate: centsText(p.packagePriceCents) }),
+      });
+      return;
+    }
+    const serviceId = value;
     const o = offerings.find((x) => x.id === serviceId);
     update(key, {
       serviceId,
+      packageId: '',
+      packageName: '',
       ...(o
         ? {
             description: o.shortDescription ? `${o.name} — ${o.shortDescription}` : o.name,
@@ -347,6 +404,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
     quantity: Number(l.quantity),
     unitAmountCents: toCents(l.rate || '0'),
     taxable: l.taxable,
+    ...(l.packageId ? { packageId: l.packageId } : {}),
   }));
   const valid = parsed.map((l) => ({
     quantity: Number.isFinite(l.quantity) && l.quantity > 0 ? l.quantity : 0,
@@ -365,6 +423,8 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
     discountCents,
     taxRateBps: rateBps,
   });
+  /** R04: what the invoice being edited already received, for the preview's Paid and Balance due. */
+  const paidCents = editing?.amountPaidCents ?? 0;
 
   const update = (key: number, patch: Partial<LineDraft>) =>
     setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -421,8 +481,19 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
     if (!check.success) {
       for (const issue of check.error.issues) next[errorKey(issue.path)] ??= issue.message;
     }
+    // Invoices Review 3 R05: a $0.00 invoice is never sent and never starts a schedule. Checked
+    // before anything is saved, so a refused start leaves no draft and no paused schedule behind;
+    // a one-time $0.00 invoice can still be kept with Save Draft.
     setErrors(next);
     if (Object.keys(next).length > 0) return;
+    if (totalCents <= 0 && (recurring.on || (action && !correcting))) {
+      setFailure(
+        recurring.on
+          ? INVOICE_ERRORS.RECURRING_ZERO_TOTAL
+          : 'A $0.00 invoice cannot be sent, so nothing was saved. Add an amount, or use Save Draft to keep it as a $0.00 draft.',
+      );
+      return;
+    }
     setBusy(true);
     try {
       const saved = savedId
@@ -517,6 +588,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   onChange={(e) => {
                     setClientId(e.target.value);
                     setEngagementId('');
+                    setHeaderPackageId('');
                     setCatalogId('');
                     setPlan('');
                     setEnrolledPlan(null);
@@ -536,7 +608,13 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
               <div className="flex flex-col gap-1">
                 <Select
                   label="Service"
-                  value={catalogId ? `${CATALOG}${catalogId}` : engagementId}
+                  value={
+                    headerPackageId
+                      ? `${PACKAGE}${headerPackageId}`
+                      : catalogId
+                        ? `${CATALOG}${catalogId}`
+                        : engagementId
+                  }
                   disabled={!clientId}
                   onChange={(e) => chooseService(e.target.value)}
                   options={[
@@ -546,9 +624,19 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                       value: `${CATALOG}${o.id}`,
                       label: `${o.name} (new for this client)`,
                     })),
+                    // R03: the firm's packages and plans, for any client.
+                    ...packages.map((p) => ({
+                      value: `${PACKAGE}${p.id}`,
+                      label: packageLabel(p),
+                    })),
                   ]}
                 />
-                {catalogId ? (
+                {headerPackageId ? (
+                  <p className="text-xs text-muted" data-testid="service-package-hint">
+                    A package or plan from Services &amp; Pricing: line 1 is filled with its name
+                    and price, and the invoice keeps the reference.
+                  </p>
+                ) : catalogId ? (
                   <>
                     <p className="text-xs text-muted" data-testid="service-requested-hint">
                       Not yet a service for this client: saving adds it as Requested.
@@ -654,8 +742,9 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   />
                 </div>
                 <p className="max-w-xl text-xs text-muted">
-                  Pick a service to fill a line with its details and price, or type a custom item. A
-                  custom item is for this invoice only; add lasting services in Services & Pricing.
+                  Pick a service, package or plan to fill a line with its details and price, or type
+                  a custom item. A custom item is for this invoice only; add lasting services and
+                  packages in Services & Pricing.
                 </p>
               </div>
             )}
@@ -670,7 +759,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                     <div className="sm:col-span-6">
                       <Select
                         label={`Service ${i + 1}`}
-                        value={l.serviceId}
+                        value={l.packageId ? `${PACKAGE}${l.packageId}` : l.serviceId}
                         onChange={(e) => pick(l.key, e.target.value)}
                         options={[
                           { value: '', label: 'Custom item' },
@@ -680,6 +769,20 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                               o.price.amountCents === null ? ' · custom quote' : ''
                             }`,
                           })),
+                          // R03: packages and plans, after the services.
+                          ...pickablePackages.map((p) => ({
+                            value: `${PACKAGE}${p.id}`,
+                            label: packageLabel(p),
+                          })),
+                          // A saved line keeps a package the catalog no longer lists.
+                          ...(l.packageId && !pickablePackages.some((p) => p.id === l.packageId)
+                            ? [
+                                {
+                                  value: `${PACKAGE}${l.packageId}`,
+                                  label: `${l.packageName || 'Package'} (package)`,
+                                },
+                              ]
+                            : []),
                         ]}
                       />
                     </div>
@@ -1220,108 +1323,45 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
         subtitle="What your client sees. Nothing is saved or sent."
         onClose={() => setPreviewing(false)}
       >
-        <div data-testid="invoice-preview" className="flex flex-col gap-3 text-sm text-text">
-          {/* Client Portal Review 3 R10: the firm's logo heads the invoice, as on the client's copy. */}
-          <PreviewLogo />
-          <div className="flex flex-wrap justify-between gap-2">
-            <p>
-              <span className="block text-xs text-muted">Bill to</span>
-              <span className="font-semibold text-heading">
-                {clients.data?.items.find((c) => c.id === clientId)?.displayName ??
-                  source?.client.displayName ??
-                  'No client chosen yet'}
-              </span>
-            </p>
-            <p className="text-right">
-              <span className="block text-xs text-muted">Invoice</span>
-              <span className="font-semibold text-heading">
-                {editing ? editing.number : 'Numbered when saved'}
-              </span>
-            </p>
-          </div>
-          <dl className="grid grid-cols-3 gap-2">
-            <div>
-              <dt className="text-xs text-muted">Issued</dt>
-              <dd>{scheduledFor || localToday()}</dd>
-            </div>
-            {/* I-N02: a custom due date has no terms to show. */}
-            {terms !== CUSTOM ? (
-              <div>
-                <dt className="text-xs text-muted">Terms</dt>
-                <dd>{paymentTermLabel(terms)}</dd>
-              </div>
-            ) : null}
-            <div>
-              <dt className="text-xs text-muted">Due</dt>
-              <dd>{shownDue || 'Not chosen yet'}</dd>
-            </div>
-          </dl>
-          <table className="w-full text-left">
-            <thead className="text-xs text-muted">
-              <tr>
-                <th className="py-1 font-medium">Description</th>
-                <th className="py-1 text-right font-medium">Qty</th>
-                <th className="py-1 text-right font-medium">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {parsed.map((l, i) => (
-                <tr key={lines[i]?.key ?? i} className="border-t border-divider">
-                  <td className="py-1">{l.description || 'No description yet'}</td>
-                  <td className="py-1 text-right">
-                    {Number.isFinite(l.quantity) ? l.quantity : ''}
-                  </td>
-                  <td className="py-1 text-right">{money(lineAmountsCents[i] ?? 0)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <dl className="ml-auto grid w-56 grid-cols-2 gap-1">
-            <dt>Subtotal</dt>
-            <dd className="text-right">{money(subtotalCents)}</dd>
-            {discountCents > 0 ? (
-              <>
-                <dt>Discount</dt>
-                <dd className="text-right">-{money(discountCents)}</dd>
-                {discountReason.trim() ? (
-                  <>
-                    <dt>Discount reason</dt>
-                    <dd className="text-right">{discountReason.trim()}</dd>
-                  </>
-                ) : null}
-              </>
-            ) : null}
-            {taxCents > 0 ? (
-              <>
-                <dt>Tax ({pct(rateBps)})</dt>
-                <dd className="text-right">{money(taxCents)}</dd>
-              </>
-            ) : null}
-            <dt className="font-semibold text-heading">Total</dt>
-            <dd className="text-right font-semibold text-heading">{money(totalCents)}</dd>
-          </dl>
-          {notesToClient.trim() ? (
-            <p className="rounded-lg bg-canvas p-3">
-              <span className="block text-xs text-muted">Notes</span>
-              <span className="whitespace-pre-line">{notesToClient}</span>
-            </p>
-          ) : null}
-          {chosenTemplate?.memo ? (
-            <p className="whitespace-pre-line">{chosenTemplate.memo}</p>
-          ) : null}
-          {documentIds.length > 0 ? (
-            <p className="text-xs text-muted">
-              {documentIds.length === 1
-                ? '1 file attached'
-                : `${documentIds.length} files attached`}
-            </p>
-          ) : null}
-          {chosenTemplate?.footer ? (
-            <p className="border-t border-divider pt-2 text-xs whitespace-pre-line text-muted">
-              {chosenTemplate.footer}
-            </p>
-          ) : null}
-        </div>
+        {/* Invoices Review 3 R04: the same client-facing document as a saved invoice's preview. */}
+        <InvoiceDocument
+          document={{
+            issuer: issuerOf(editing?.issuer),
+            showLogo: chosenTemplate?.showLogo !== false,
+            clientName:
+              clients.data?.items.find((c) => c.id === clientId)?.displayName ??
+              source?.client.displayName ??
+              'No client chosen yet',
+            number: editing ? editing.number : 'Numbered when saved',
+            issued: dayText(scheduledFor || localToday()),
+            due: shownDue ? dayText(shownDue) : 'Not chosen yet',
+            // I-N02: a custom due date has no terms to show.
+            terms: terms !== CUSTOM ? paymentTermLabel(terms) : null,
+            lines: parsed.map((l, i) => ({
+              key: String(lines[i]?.key ?? i),
+              description: l.description || 'No description yet',
+              quantity: Number.isFinite(l.quantity) ? String(l.quantity) : '',
+              amount: money(lineAmountsCents[i] ?? 0),
+            })),
+            totals: [
+              ['Subtotal', money(subtotalCents), false] as const,
+              ...(discountCents > 0
+                ? [['Discount', `−${money(discountCents)}`, false] as const]
+                : []),
+              // As the saved invoice and its PDF word them: the tax of a chosen rate, then what
+              // was paid (an invoice being corrected) and what is still due.
+              ...(rateBps > 0 ? [[`Tax (${pct(rateBps)})`, money(taxCents), false] as const] : []),
+              ['Total', money(totalCents), true] as const,
+              ...(paidCents > 0 ? [['Paid', `−${money(paidCents)}`, false] as const] : []),
+              ['Balance due', money(Math.max(0, totalCents - paidCents)), true] as const,
+            ],
+            discountReason: discountCents > 0 ? discountReason.trim() || null : null,
+            notes: notesToClient.trim() ? notesToClient : null,
+            memo: chosenTemplate?.memo ?? null,
+            footer: chosenTemplate?.footer ?? null,
+            attachments: attachedText(documentIds.length),
+          }}
+        />
       </Modal>
     </div>
   );

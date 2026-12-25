@@ -51,9 +51,10 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import lvpLogoLight from './assets/lvp-logo-light.png';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { engagementFixtures } from './engagements';
-import { catalogServiceRef } from './services-pricing';
+import { catalogPackageRef, catalogServiceRef } from './services-pricing';
 import { documentFixtures } from './documents';
 import {
   mockLiveDepositAccount,
@@ -129,6 +130,8 @@ interface Row {
     quantity: number;
     unitAmountCents: number;
     taxable?: boolean;
+    /** R03: the package or plan the line bills, with the name it had then. */
+    package?: { id: string; name: string } | null;
   }[];
   discountCents: number;
   discountReason?: string | null;
@@ -618,8 +621,26 @@ const serviceOf = (r: Row) => {
 };
 const titleOf = (r: Row) => serviceOf(r)?.title ?? r.lines[0]?.description ?? '';
 
-function invoiceIssuer() {
+/** R04, as the API: the invoice template's memo, footer and logo switch, on every copy. */
+function templateText(r: Row) {
+  const t = r.template ? mockLiveTemplate(r.template.id) : undefined;
+  return { memo: t?.memo ?? null, footer: t?.footer ?? null, showLogo: t?.showLogo !== false };
+}
+
+/**
+ * `firmSide`: the firm's screens read the logo from the invoice's issuer (R04), so it carries the
+ * firm's uploaded logo or else the mock firm's own, as the workspace's branding does.
+ */
+/** The mock firm's own logo, as an absolute address on whatever site shows it. */
+const mockFirmLogo = () =>
+  new URL(
+    lvpLogoLight.src,
+    typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
+  ).href;
+
+function invoiceIssuer(showLogo = true, firmSide = false) {
   const settings = settingsFixture();
+  const logoUrl = settings.logoLightUrl ?? settings.logoUrl ?? (firmSide ? mockFirmLogo() : null);
   return {
     legalName: settings.business.legalName ?? settings.name,
     addressLine1: settings.addressLine1,
@@ -628,7 +649,7 @@ function invoiceIssuer() {
     state: settings.state,
     postalCode: settings.postalCode,
     country: settings.country,
-    logoUrl: settings.logoUrl,
+    logoUrl: showLogo ? logoUrl : null,
   };
 }
 
@@ -679,7 +700,9 @@ function toInvoice(r: Row, day: string): Invoice {
   return copy({
     ...toListItem(r, day),
     ...f,
-    issuer: invoiceIssuer(),
+    issuer: invoiceIssuer(templateText(r).showLogo, true),
+    memo: templateText(r).memo,
+    footer: templateText(r).footer,
     payments: r.payments.map(firmPayment),
     offlinePayments: r.offline,
     cancelReason: r.cancelReason,
@@ -749,7 +772,11 @@ function toMyDetail(r: Row, day: string, paymentsEnabled: boolean): MyInvoiceDet
   return copy({
     ...toMine(r, day, paymentsEnabled),
     ...f,
-    issuer: invoiceIssuer(),
+    // R03, as the API: the package reference is the firm's; the client's lines carry none.
+    lines: f.lines.map(({ package: _p, ...l }) => l),
+    issuer: invoiceIssuer(templateText(r).showLogo),
+    memo: templateText(r).memo,
+    footer: templateText(r).footer,
     // The client's: never the firm's internal note.
     paymentTerms: r.paymentTerms ?? null,
     notesToClient: r.notesToClient ?? null,
@@ -797,8 +824,26 @@ function store() {
       return r;
     },
     /** A draft's fields from a parsed create or update body. */
-    draft: (b: ReturnType<typeof UpdateInvoiceRequest.parse>, currentReason?: string | null) => ({
-      lines: b.lines.map((l) => ({ ...l, id: lineId(nextLine++) })),
+    draft: (
+      b: ReturnType<typeof UpdateInvoiceRequest.parse>,
+      currentReason?: string | null,
+      current: Row['lines'] = [],
+    ) => ({
+      // R03, as the API: a live package of the firm, or the one the invoice already carries.
+      lines: b.lines.map(({ packageId, ...l }) => {
+        const kept = current.find((c) => c.package?.id === packageId)?.package;
+        const found = packageId ? catalogPackageRef(packageId) : undefined;
+        if (packageId && !(found?.live || kept)) throw fail(404, 'NOT_FOUND', 'Not found');
+        return {
+          ...l,
+          id: lineId(nextLine++),
+          package: packageId
+            ? found?.live
+              ? { id: found.id, name: found.name }
+              : (kept ?? null)
+            : null,
+        };
+      }),
       discountCents: b.discountCents,
       discountReason: b.discountCents === 0 ? null : (b.discountReason ?? currentReason ?? null),
       dueOn: b.dueOn,
@@ -810,6 +855,16 @@ function store() {
   };
 }
 
+let liveRows: Row[] | null = null;
+/**
+ * Invoices Review 3 R06 (mock mode): an invoice by id, as the appointments mock links it: its
+ * number and client, from the page's own invoices (ones made in this session included).
+ */
+export function mockInvoiceRef(id: string) {
+  const r = (liveRows ?? built().rows).find((x) => x.id === id);
+  return r ? { id: r.id, number: r.number, clientId: r.clientId } : undefined;
+}
+
 /**
  * An in-memory `api.invoices`. `role: 'STAFF'` is Sam Staff, as in mocks/clients.ts: only the
  * invoices of clients 1 and 2 (assigned to Sam) exist for him, and every change is 403.
@@ -819,6 +874,7 @@ export function createInvoicesMock(
   options: { role?: MockFirmRole; paymentsEnabled?: boolean } = {},
 ): InvoicesClient {
   const s = store();
+  liveRows = s.rows;
   const staffOnly = options.role === 'STAFF';
   const paymentsEnabled = options.paymentsEnabled ?? true;
   const forbidden = () => fail(403, 'FORBIDDEN', 'This action is not permitted');
@@ -1036,6 +1092,69 @@ export function createInvoicesMock(
     };
     return { ...rule, nextSendOn: nextAfter(startOn, rule, endOn) };
   };
+  /** R05, as the API: a recurring invoice of $0 is refused before anything is saved. */
+  const zeroRecurring = (b: {
+    recurring?: unknown;
+    lines: { quantity: number; unitAmountCents: number; taxable: boolean }[];
+    discountCents: number;
+    taxRateId?: string | null;
+  }) => {
+    if (!b.recurring) return;
+    const rateBps = b.taxRateId ? (mockLiveTaxRate(b.taxRateId)?.rateBps ?? 0) : 0;
+    const amounts = b.lines.map((l) => ({
+      taxable: l.taxable,
+      cents: lineAmountCents(l.quantity, l.unitAmountCents),
+    }));
+    const subtotal = sum(amounts.map((a) => a.cents));
+    const taxable = sum(amounts.filter((a) => a.taxable).map((a) => a.cents));
+    const totalCents =
+      subtotal - b.discountCents + invoiceTaxCents(taxable, subtotal, b.discountCents, rateBps);
+    if (totalCents <= 0) {
+      throw fail(409, 'RECURRING_ZERO_TOTAL', 'A recurring invoice needs a total above $0');
+    }
+  };
+  /** R05, as the API's list: the schedules of drafts not sent yet, waiting PAUSED. */
+  const waitingSchedules = (): RecurringInvoiceDetail[] =>
+    s.rows
+      .filter((r) => r.status === 'DRAFT' && r.recurring?.status === 'PAUSED')
+      .filter((r) => r.recurring!.occurrences === 0 && visible(r))
+      .map((r) => {
+        const rule = r.recurring!;
+        const c = clientFixtures().find((x) => x.id === r.clientId);
+        return {
+          id: rule.id,
+          name: titleOf(r).slice(0, 100),
+          client: { id: r.clientId, displayName: c?.displayName ?? '' },
+          frequency: rule.frequency,
+          interval:
+            rule.frequency === 'CUSTOM' && rule.intervalCount && rule.intervalUnit
+              ? { count: rule.intervalCount, unit: rule.intervalUnit }
+              : null,
+          nextSendOn: rule.nextSendOn,
+          status: 'PAUSED' as const,
+          amountCents: figures(r).totalCents,
+          autoSend: false,
+          autopay: false,
+          startOn: rule.startOn,
+          endOn: rule.endOn,
+          maxOccurrences: rule.maxOccurrences,
+          occurrences: 0,
+          delivery: r.emailClient === false ? ('PORTAL' as const) : ('EMAIL_AND_PORTAL' as const),
+          waiting: true,
+          timezone: 'America/New_York',
+          upcoming: [],
+          lines: r.lines.map((l) => ({
+            description: l.description,
+            quantity: l.quantity,
+            unitAmountCents: l.unitAmountCents,
+            taxable: l.taxable ?? false,
+          })),
+          discountCents: r.discountCents,
+          discountReason: r.discountReason ?? null,
+          invoices: [],
+          history: [{ action: 'created', at: r.createdAt, by: r.createdBy?.name ?? null }],
+        };
+      });
   /** Sending starts it from the day the invoice opens. */
   const startSchedule = (r: InvoiceRecurrence | null, openOn: string) =>
     r && r.status === 'PAUSED' && r.occurrences === 0
@@ -1116,6 +1235,7 @@ export function createInvoicesMock(
       const client = reachable(b.clientId);
       engagementOf(client.id, b.engagementId);
       if (client.archivedAt) throw archived();
+      zeroRecurring(b);
       const link = linkOf(client.id, b);
       const at = now();
       const r = s.add({
@@ -1178,13 +1298,14 @@ export function createInvoicesMock(
         )
           throw fail(409, 'HAS_PAYMENTS', 'This invoice has a payment on it');
       }
+      if (!sent) zeroRecurring(b);
       const link = linkOf(r.clientId, b);
       const before = figures(r).totalCents;
       const was = { ...r };
       // R07: the earlier sends keep the channel they went by, whatever this edit sets.
       timelineOf(r);
       const change: Partial<Row> = {
-        ...s.draft(b, r.discountReason),
+        ...s.draft(b, r.discountReason, r.lines),
         ...extras(r.clientId, r, b),
         ...(sent
           ? {}
@@ -1381,7 +1502,7 @@ export function createInvoicesMock(
     recurring: async () => {
       await mockDelay();
       return copy({
-        items: [...mockSchedules().values()].map((d) => ({
+        items: [...mockSchedules().values(), ...waitingSchedules()].map((d) => ({
           id: d.id,
           name: d.name,
           client: d.client,
@@ -1392,12 +1513,13 @@ export function createInvoicesMock(
           amountCents: d.amountCents,
           autoSend: d.autoSend,
           autopay: d.autopay,
+          waiting: d.waiting,
         })),
       });
     },
     recurringOne: async (id) => {
       await mockDelay();
-      const d = mockSchedules().get(id);
+      const d = mockSchedules().get(id) ?? waitingSchedules().find((w) => w.id === id);
       if (!d) throw fail(404, 'NOT_FOUND', 'Not found');
       // F13: the billed service's Stop Future Billing (mocks/service-billing-link.ts).
       const stop = mockBillingStops().get(id) ?? null;
@@ -1410,9 +1532,26 @@ export function createInvoicesMock(
     recurringAction: async (id, action) => {
       await mockDelay();
       manager();
+      const state = (m: string) => fail(409, 'RECURRING_STATE', m);
+      // R05, as the API: one waiting for its draft can only be ended; the draft stays, one-time.
+      const waitingOne = waitingSchedules().find((w) => w.id === id);
+      if (waitingOne) {
+        if (action !== 'end') throw state('This recurring invoice has not started');
+        const draft = s.rows.find((r) => r.recurring?.id === id);
+        if (draft) draft.recurring = null;
+        const ended: RecurringInvoiceDetail = {
+          ...waitingOne,
+          status: 'ENDED',
+          waiting: false,
+          nextSendOn: null,
+          upcoming: [],
+          history: [{ action: 'ended', at: now(), by: mockMe.name }, ...waitingOne.history],
+        };
+        mockSchedules().set(id, ended);
+        return copy(ended);
+      }
       const d = mockSchedules().get(id);
       if (!d) throw fail(404, 'NOT_FOUND', 'Not found');
-      const state = (m: string) => fail(409, 'RECURRING_STATE', m);
       if (action === 'send-now') {
         if (d.status !== 'ACTIVE' || !d.nextSendOn) {
           throw state('Only an active recurring invoice can send its next invoice now');

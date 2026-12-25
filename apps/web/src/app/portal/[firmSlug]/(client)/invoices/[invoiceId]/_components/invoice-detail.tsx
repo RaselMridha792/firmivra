@@ -263,6 +263,20 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
           {i.notesToClient}
         </p>
       ) : null}
+      {/* Invoices Review 3 R04: the invoice template's memo and footer, as on the PDF. */}
+      {i.memo ? (
+        <p data-testid="invoice-memo" className="text-sm whitespace-pre-line text-text">
+          {i.memo}
+        </p>
+      ) : null}
+      {i.footer ? (
+        <p
+          data-testid="invoice-footer"
+          className="border-t border-divider pt-2 text-xs whitespace-pre-line text-muted"
+        >
+          {i.footer}
+        </p>
+      ) : null}
       {i.payments.length + i.offlinePayments.length > 0 ? (
         <section aria-labelledby="payments" className="grid gap-2">
           <h2 id="payments" className="font-display text-xl font-bold text-heading">

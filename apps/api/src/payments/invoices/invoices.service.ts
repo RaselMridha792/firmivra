@@ -51,7 +51,7 @@ import {
 import { STRIPE_GATEWAY, type StripeGateway } from '../stripe/stripe-gateway.js';
 import { requestedEngagement } from '../../engagements/requested-engagement.js';
 import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
-import { checkDraftExtras, writeAttachments } from './invoice-extras.js';
+import { checkDraftExtras, linePackages, writeAttachments } from './invoice-extras.js';
 import { invoiceTimeline, SEND_EVENT_TYPES } from './invoice-timeline.js';
 import { InvoiceNotices } from './invoice-notices.js';
 import {
@@ -482,6 +482,8 @@ export class InvoicesService {
       { ...current, attachedDocumentIds: current.attachments.map((a) => a.documentId) },
       body,
     );
+    // R03: read before the lines are replaced, so a line keeps the package it already carries.
+    const packageNames = await linePackages(tx, businessId, id, body.lines);
     await tx.invoice.update({ where, data: { discountCents: 0 } });
     await tx.invoiceLine.deleteMany({ where: { businessId, invoiceId: id } });
     await tx.invoiceLine.createMany({
@@ -492,6 +494,9 @@ export class InvoicesService {
         quantity: l.quantity,
         unitAmountCents: l.unitAmountCents,
         taxable: l.taxable,
+        ...(l.packageId
+          ? { packageId: l.packageId, itemName: packageNames.get(l.packageId) ?? null }
+          : {}),
         sortOrder: i,
       })),
     });
@@ -650,6 +655,11 @@ export class InvoicesService {
     body: DraftBody,
   ) {
     const row = await this.load(tx, businessId, actor, id);
+    // Invoices Review 3 R05: a schedule that would bill $0 is never started. Thrown inside the
+    // save's transaction, so neither the invoice nor a waiting schedule is left behind.
+    if (body.recurring && row.totalCents <= 0) {
+      throw conflict('RECURRING_ZERO_TOTAL', INVOICE_ERRORS.RECURRING_ZERO_TOTAL);
+    }
     const { today } = await firmToday(tx, businessId);
     await syncDraftRecurrence(tx, this.audit, businessId, actor.userId, row, body.recurring, today);
   }
@@ -798,6 +808,8 @@ export class InvoicesService {
           unitAmountCents: l.unitAmountCents,
           taxable: l.taxable,
           serviceId: l.serviceId,
+          // R03: each invoice the schedule makes bills the same package.
+          packageId: l.packageId,
           itemName: l.itemName,
           sortOrder: i,
         })),
@@ -1237,6 +1249,7 @@ export class InvoicesService {
           intervalUnit: true,
           nextSendOn: true,
           status: true,
+          occurrences: true,
           autoSend: true,
           autopay: true,
           client: { select: { id: true, displayName: true } },
@@ -1261,6 +1274,8 @@ export class InvoicesService {
         amountCents: scheduleTotal(r),
         autoSend: r.autoSend,
         autopay: r.autopay,
+        // R05: only waiting for its draft to be sent.
+        waiting: r.status === 'PAUSED' && r.occurrences === 0,
       }));
     });
     await this.audit.log('invoices.recurring_listed', { type: 'invoice' }, { count: items.length });
@@ -1355,7 +1370,9 @@ export class InvoicesService {
       return {
         invoice: await invoiceOf(tx, businessId, row, today),
         firm: business.name,
-        logoKeys: await pdfLogoKeys(tx, businessId, row.entityId),
+        // R04: none for a template set to "No logo", as on the invoice page.
+        logoKeys:
+          row.template?.showLogo === false ? [] : await pdfLogoKeys(tx, businessId, row.entityId),
       };
     });
     const link = await invoicePdfLink(

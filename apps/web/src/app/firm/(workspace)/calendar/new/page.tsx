@@ -18,7 +18,9 @@ const id = (v: Param) => (typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v) ? 
  * appointment is that plan's discussion. Review 2 (Save as Draft): `?draft=` reopens one of the
  * member's saved drafts; scheduling it deletes the draft. Advisory A-04/A-10: `serviceKind`
  * (BUSINESS_DEVELOPMENT from Business Advisory) picks a type of that kind of service when the
- * engagement's own service has none, or when no engagement is sent.
+ * engagement's own service has none, or when no engagement is sent. Invoices Review 3 R06: an
+ * invoice's Schedule Follow-Up sends `invoiceId` with its client: the appointment links that
+ * invoice.
  */
 export default async function CalendarNewPage({
   searchParams,
@@ -30,6 +32,7 @@ export default async function CalendarNewPage({
     engagementId?: Param;
     serviceId?: Param;
     taxReturnId?: Param;
+    invoiceId?: Param;
     taxPlanId?: Param;
     draft?: Param;
     from?: Param;
@@ -43,6 +46,7 @@ export default async function CalendarNewPage({
     engagementId,
     serviceId,
     taxReturnId,
+    invoiceId,
     taxPlanId,
     draft,
     from,
@@ -65,6 +69,8 @@ export default async function CalendarNewPage({
         serviceId: id(serviceId),
         // Review 2 (TX-F06): a tax return's Schedule Appointment links it.
         taxReturnId: id(taxReturnId),
+        // Invoices Review 3 R06: an invoice's Schedule Follow-Up links it.
+        invoiceId: id(invoiceId),
         ...(kind.success ? { serviceKind: kind.data } : {}),
       }}
       cancelHref={safeOrigin(from) ?? undefined}

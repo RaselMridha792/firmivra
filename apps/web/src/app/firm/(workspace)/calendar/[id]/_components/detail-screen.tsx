@@ -385,8 +385,25 @@ export function DetailScreen({ id }: { id: string }) {
               <Rows
                 rows={[
                   ['Tax return', r.related.taxReturn?.name ?? '—'],
-                  // Review 2 (D2): Bookkeeping, Invoice, Task and Documents links are not built
-                  // yet (nothing can set them), so they are not shown until they are.
+                  // Invoices Review 3 R06: the invoice this appointment follows up, opened by id
+                  // (shown only when there is one).
+                  ...(r.related.invoice
+                    ? [
+                        [
+                          'Invoice',
+                          <Link
+                            key="invoice"
+                            href={`/invoices/${r.related.invoice.id}`}
+                            className="font-semibold text-link hover:underline"
+                            data-testid="related-invoice"
+                          >
+                            {r.related.invoice.name}
+                          </Link>,
+                        ] as [string, ReactNode],
+                      ]
+                    : []),
+                  // Review 2 (D2): Bookkeeping, Task and Documents links are not built yet
+                  // (nothing can set them), so they are not shown until they are.
                   [
                     'Intake form',
                     r.related.intakeForm

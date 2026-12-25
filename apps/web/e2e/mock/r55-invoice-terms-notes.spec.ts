@@ -81,5 +81,7 @@ test('I-N02: every term counts from Send On, and follows it; a typed due date is
   await page.getByRole('button', { name: 'Preview Invoice' }).click();
   const preview = page.getByRole('dialog', { name: 'Invoice preview' });
   await expect(preview).not.toContainText('Terms');
-  await expect(preview).toContainText(inDays(40));
+  // Invoices Review 3 R04: the preview prints dates as the saved invoice does (MM/DD/YYYY).
+  const [year, month, dayOfMonth] = inDays(40).split('-');
+  await expect(preview).toContainText(`${month}/${dayOfMonth}/${year}`);
 });

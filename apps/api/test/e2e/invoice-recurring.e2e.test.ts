@@ -306,6 +306,115 @@ describe('managing a recurring invoice (IP-F18, Octavia Oct 27)', () => {
   });
 });
 
+describe('recurring integrity (Invoices Review 3 R05)', () => {
+  const ZERO = { lines: [{ description: 'Free review (fake)', unitAmountCents: 0 }] };
+  const act = (id: string, action: string, who = t.people.ownerA, businessId?: string) =>
+    t.firm('post', `/recurring/${id}/${action}`, who, {}, businessId);
+  const counts = () =>
+    t.inScope(t.ids.firmA, async (tx) => ({
+      invoices: await tx.invoice.count({ where: { businessId: t.ids.firmA } }),
+      schedules: await tx.recurringInvoice.count({ where: { businessId: t.ids.firmA } }),
+    }));
+
+  it('refuses a $0 recurring start and creates neither an invoice nor a schedule', async () => {
+    const before = await counts();
+    const res = await t.firm('post', '', t.people.ownerA, body(ZERO));
+    expect([res.status, codeOf(res)]).toEqual([409, 'RECURRING_ZERO_TOTAL']);
+    // A discount that takes the whole amount is $0 too.
+    const discounted = await t.firm(
+      'post',
+      '',
+      t.people.ownerA,
+      body({ lines: [{ description: 'Fake', unitAmountCents: 5_000 }], discountCents: 5_000 }),
+    );
+    expect(codeOf(discounted)).toBe('RECURRING_ZERO_TOTAL');
+    expect(await counts()).toEqual(before);
+    const listed = expectOk(await t.firm('get', '/recurring', t.people.ownerA)).body as {
+      items: { name: string }[];
+    };
+    expect(listed.items.some((s) => s.name.includes('Free review'))).toBe(false);
+  });
+
+  it('saves a $0 invoice only as a one-time draft, and never sends it', async () => {
+    const draft = await create({ ...ZERO, recurring: null });
+    expect(draft).toMatchObject({ status: 'DRAFT', totalCents: 0, recurring: null });
+    const send = await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {});
+    expect([send.status, codeOf(send)]).toEqual([409, 'ZERO_TOTAL']);
+    // Turning Recurring on while it is still $0 is refused, and the draft stays as it was.
+    const { clientId: _c, ...rest } = body(ZERO);
+    const update = await t.firm('put', `/${draft.id}`, t.people.ownerA, rest);
+    expect([update.status, codeOf(update)]).toEqual([409, 'RECURRING_ZERO_TOTAL']);
+    const after = Invoice.parse(
+      expectOk(await t.firm('get', `/${draft.id}`, t.people.ownerA)).body,
+    );
+    expect(after).toMatchObject({ status: 'DRAFT', recurring: null });
+  });
+
+  it('keeps the draft and its waiting schedule unchanged when a change to $0 is refused', async () => {
+    const draft = await create();
+    const { clientId: _c, ...rest } = body(ZERO);
+    const update = await t.firm('put', `/${draft.id}`, t.people.ownerA, rest);
+    expect(codeOf(update)).toBe('RECURRING_ZERO_TOTAL');
+    const after = Invoice.parse(
+      expectOk(await t.firm('get', `/${draft.id}`, t.people.ownerA)).body,
+    );
+    expect(after.totalCents).toBe(draft.totalCents);
+    expect(after.recurring).toMatchObject({ id: draft.recurring!.id, status: 'PAUSED' });
+  });
+
+  it('End on a schedule waiting for its draft persists, and nothing is made afterwards', async () => {
+    const draft = await create();
+    const id = draft.recurring!.id;
+    const listed = expectOk(await t.firm('get', '/recurring', t.people.ownerA)).body as {
+      items: { id: string; waiting?: boolean; status: string }[];
+    };
+    expect(listed.items.find((s) => s.id === id)).toMatchObject({
+      waiting: true,
+      status: 'PAUSED',
+    });
+    // Pause and resume mean nothing before it starts: refused, and the schedule is as it was.
+    for (const action of ['pause', 'resume'] as const) {
+      const res = await act(id, action);
+      expect([res.status, codeOf(res)]).toEqual([409, 'RECURRING_STATE']);
+    }
+    expect((await schedule(id)).status).toBe('PAUSED');
+
+    const ended = expectOk(await act(id, 'end')).body;
+    expect(ended).toMatchObject({ status: 'ENDED', waiting: false, nextSendOn: null });
+    const row = await schedule(id);
+    expect(row.status).toBe('ENDED');
+    expect(row.endedAt).not.toBeNull();
+    expect(row.nextSendOn).toBeNull();
+    expect(row.invoices).toEqual([]);
+    expect((await audits(id)).map((a) => a.action)).toEqual([
+      'recurring_invoice.created',
+      'recurring_invoice.ended',
+    ]);
+    // Ending again says so; it never answers as done twice.
+    const again = await act(id, 'end');
+    expect([again.status, codeOf(again)]).toEqual([409, 'RECURRING_STATE']);
+
+    // The draft stays, one-time: sending it starts no schedule, and the daily run makes nothing.
+    const kept = Invoice.parse(expectOk(await t.firm('get', `/${draft.id}`, t.people.ownerA)).body);
+    expect(kept).toMatchObject({ status: 'DRAFT', recurring: null });
+    expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {}));
+    await t.app.get(InvoiceJobs).run({ businessIds: [t.ids.firmA] });
+    const afterRun = await schedule(id);
+    expect(afterRun.status).toBe('ENDED');
+    expect(afterRun.invoices).toEqual([]);
+    expect(afterRun.occurrences).toBe(0);
+  });
+
+  it('Staff and another firm cannot end a waiting schedule', async () => {
+    const draft = await create();
+    const id = draft.recurring!.id;
+    expect((await act(id, 'end', t.people.staffA)).status).toBe(403);
+    const other = await act(id, 'end', t.people.ownerB, t.ids.firmB);
+    expect([other.status, codeOf(other)]).toEqual([404, 'NOT_FOUND']);
+    expect((await schedule(id)).status).toBe('PAUSED');
+  });
+});
+
 describe('making the invoices of a recurring schedule (IP-F18, part 2)', () => {
   /** A started schedule whose next send day is today (it began 21 days ago, every 3 weeks). */
   const dueToday = async (extra: object = {}) => {
