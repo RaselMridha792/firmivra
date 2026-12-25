@@ -1313,16 +1313,63 @@ const CLIENT_CONTEXT = (e: EventDef): AutomationConditionField[] => {
   ];
 };
 
-export const EVENTS: AutomationEvent[] = [...EVENT_DEFS, ...CONFIRMABLE_EVENTS].map((e) => ({
+const listed = (e: EventDef): AutomationEvent => ({
   ...e,
   conditionFields: [...e.conditionFields, ...PEOPLE_FIELDS(e.recordKind), ...CLIENT_CONTEXT(e)],
   anchor: ANCHORS[e.code] ?? (e.confirmation ? 'it is confirmed' : 'it happens'),
   confirmation: e.confirmation ?? null,
   hasClient: e.hasClient ?? true,
-}));
+});
+export const EVENTS: AutomationEvent[] = [...EVENT_DEFS, ...CONFIRMABLE_EVENTS].map(listed);
 export const eventOf = (code: string) => EVENTS.find((e) => e.code === code);
 
-export const VARIABLES = [
+/**
+ * Automations Review 3 R03: "Provider event received", a supported integration event about one
+ * client. It is in the catalog, and a rule may start from it, only while a registered provider
+ * adapter reports client events (provider-adapter.ts `automationEvents`); its Event type choices
+ * are those adapters' own fixed lists, in plain words. With no such adapter the event is not
+ * offered and a rule naming it is refused, so nothing is listed that can never start.
+ */
+export const PROVIDER_EVENT = 'integration.provider_event';
+const PROVIDER_EVENT_TYPE = /^[a-z][a-z0-9_.-]{0,99}$/;
+export function setProviderEventTypes(types: readonly { type: string; label: string }[]): void {
+  const at = EVENTS.findIndex((e) => e.code === PROVIDER_EVENT);
+  if (at >= 0) EVENTS.splice(at, 1);
+  const choices = new Map<string, string>();
+  for (const t of types) {
+    const label = t.label.trim();
+    if (PROVIDER_EVENT_TYPE.test(t.type) && label && !choices.has(t.type))
+      choices.set(t.type, label);
+  }
+  if (choices.size === 0) return;
+  EVENTS.push(
+    listed({
+      code: PROVIDER_EVENT,
+      module: 'INTEGRATIONS',
+      label: 'Provider event received',
+      example: 'When a connected app reports a supported event for a client',
+      recordKind: 'client',
+      timings: ['IMMEDIATE', 'AFTER'],
+      conditionFields: [
+        // The firm's own connections (overview.service.ts fills them in).
+        field('integrationConnectionId', 'Connection', 'STATUS'),
+        {
+          ...field('providerEventType', 'Event type', 'STATUS'),
+          options: [...choices].map(([value, label]) => ({ value, label })),
+        },
+        CLIENT_TYPE,
+        CLIENT_STATUS,
+      ],
+    }),
+  );
+}
+/** The event types a registered adapter reports (empty: the provider event is not offered). */
+export const providerEventTypes = (): string[] =>
+  eventOf(PROVIDER_EVENT)
+    ?.conditionFields.find((f) => f.field === 'providerEventType')
+    ?.options.map((o) => o.value) ?? [];
+
+export const VARIABLES: { key: string; label: string; recordKind?: string }[] = [
   { key: 'client.name', label: 'Client name' },
   { key: 'client.firstName', label: 'Client first name' },
   { key: 'firm.name', label: 'Firm name' },

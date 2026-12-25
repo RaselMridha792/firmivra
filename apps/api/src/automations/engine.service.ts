@@ -34,6 +34,7 @@ import { day, lockClient } from '../workspaces/common.js';
 import { reassignClientTasks } from '../workspaces/tasks.service.js';
 import {
   actionOf,
+  PROVIDER_EVENT,
   RESOURCE_PAGES,
   RULE_CLIENT_PRIORITIES,
   RULE_CLIENT_STATUSES,
@@ -47,6 +48,7 @@ import {
   loadCandidates,
   loadRecordContext,
   missedSince,
+  providerEventFilterOf,
 } from './matching.js';
 
 type Action = {
@@ -281,6 +283,46 @@ export class AutomationEngine {
               businessCalendarLookbackStart(now, ctx.timezone),
             )
           : undefined;
+      // A page whose matching occurrences all have runs already ends the newest-first read.
+      const handledPage = async (page: Candidate[]): Promise<boolean> => {
+        const pageKeys = [
+          ...new Set(
+            page
+              .filter((c) =>
+                matches(
+                  c.fields,
+                  v.matchMode,
+                  view.conditions.map((condition) => ({
+                    ...condition,
+                    value: condition.value ?? undefined,
+                  })),
+                  ctx.today,
+                ),
+              )
+              .map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`),
+          ),
+        ];
+        if (pageKeys.length === 0) return false;
+        const existingKeys = new Set(
+          (
+            await tx.automationRun.findMany({
+              where: { businessId, ruleId, dryRun: false, sourceEventKey: { in: pageKeys } },
+              select: { sourceEventKey: true },
+            })
+          ).map((run) => run.sourceEventKey),
+        );
+        return pageKeys.every((key) => existingKeys.has(key));
+      };
+      const providerFilter =
+        v.triggerEvent === PROVIDER_EVENT
+          ? providerEventFilterOf(
+              view.conditions.map((condition) => ({
+                ...condition,
+                value: condition.value ?? undefined,
+              })),
+              v.matchMode,
+            )
+          : undefined;
       const found = await loadCandidates(
         tx,
         v.triggerEvent,
@@ -294,35 +336,11 @@ export class AutomationEngine {
           ...(calendar ? { calendar } : {}),
           ...(view.trigger.source ? { source: view.trigger.source } : {}),
           ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
-          stopAuditPageIfHandled: async (page) => {
-            const pageKeys = [
-              ...new Set(
-                page
-                  .filter((c) =>
-                    matches(
-                      c.fields,
-                      v.matchMode,
-                      view.conditions.map((condition) => ({
-                        ...condition,
-                        value: condition.value ?? undefined,
-                      })),
-                      ctx.today,
-                    ),
-                  )
-                  .map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`),
-              ),
-            ];
-            if (pageKeys.length === 0) return false;
-            const existingKeys = new Set(
-              (
-                await tx.automationRun.findMany({
-                  where: { businessId, ruleId, dryRun: false, sourceEventKey: { in: pageKeys } },
-                  select: { sourceEventKey: true },
-                })
-              ).map((run) => run.sourceEventKey),
-            );
-            return pageKeys.every((key) => existingKeys.has(key));
-          },
+          stopAuditPageIfHandled: handledPage,
+          // Automations Review 3 R03: provider events are read newest first within a hard cap;
+          // positive Connection and Event type conditions narrow the read itself.
+          ...(v.triggerEvent === PROVIDER_EVENT ? { stopProviderPageIfHandled: handledPage } : {}),
+          ...(providerFilter ? { providerEventFilter: providerFilter } : {}),
         },
       );
       const hit = found.filter((c) =>

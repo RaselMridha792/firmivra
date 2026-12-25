@@ -142,6 +142,8 @@ const clientFields = () => [
   ]),
 ];
 
+/** Automations Review 3 R03: "Provider event received" (offered with an accounting app connected). */
+const PROVIDER_EVENT = 'integration.provider_event';
 /** [code, module, label, example, phrase after an offset, timings, extra fields]. */
 const buildEvents = (): [
   string,
@@ -336,6 +338,26 @@ const buildEvents = (): [
     'sync failed',
     ['IMMEDIATE'],
     [],
+  ],
+  // Automations Review 3 R03: a supported integration event about one client. The API lists it
+  // only while a provider adapter reports client events; here that is the mock firm with its
+  // accounting app connected (`catalog()` below leaves it out otherwise).
+  [
+    PROVIDER_EVENT,
+    'INTEGRATIONS',
+    'Provider event received',
+    'When a connected app reports a supported event for a client',
+    'provider event',
+    ['IMMEDIATE', 'AFTER'],
+    [
+      COND('integrationConnectionId', 'Connection', 'STATUS', [
+        ['0195b000-0000-7000-8000-0000000000c1', 'QuickBooks Online · Synthetic Books LLC'],
+      ]),
+      COND('providerEventType', 'Event type', 'STATUS', [
+        ['invoice.paid', 'Invoice paid in the accounting app'],
+        ['estimate.accepted', 'Estimate accepted'],
+      ]),
+    ],
   ],
   [
     'custom.scheduled_check',
@@ -599,7 +621,14 @@ const buildCatalog = (): AutomationCatalog => ({
     label,
     example,
     recordKind:
-      CONFIRMABLE[code] ?? (module === 'COMPLIANCE_DEADLINES' ? 'deadline' : module.toLowerCase()),
+      CONFIRMABLE[code] ??
+      (code === PROVIDER_EVENT
+        ? 'client'
+        : module === 'COMPLIANCE_DEADLINES'
+          ? 'deadline'
+          : module === 'INVOICES_PAYMENTS'
+            ? 'invoice'
+            : module.toLowerCase()),
     timings,
     anchor: timings.includes('BEFORE')
       ? `the ${phrase}`
@@ -609,7 +638,8 @@ const buildCatalog = (): AutomationCatalog => ({
     conditionFields: [...clientFields(), ...extra],
     confirmation: CONFIRMABLE[code] ? { integrationAvailable: false } : null,
     // The firm's own events (a team member, a connection) have no client.
-    hasClient: module !== 'STAFF_MANAGEMENT' && module !== 'INTEGRATIONS',
+    hasClient:
+      code === PROVIDER_EVENT || (module !== 'STAFF_MANAGEMENT' && module !== 'INTEGRATIONS'),
   })),
   actions: ACTIONS.map((a) => ({ ...a, needsClient: a.type !== 'NOTIFY_STAFF' })),
   variables: VARIABLES,
@@ -625,6 +655,9 @@ const catalog = () => {
     if (providers === 'mail-only') value.connectedProviders = [];
     if (providers === 'accounting') value.connectedProviders = ['quickbooks'];
   }
+  // Automations Review 3 R03: no provider that reports client events, no "Provider event received".
+  if (value.connectedProviders.length === 0)
+    value.events = value.events.filter((e) => e.code !== PROVIDER_EVENT);
   return value;
 };
 
