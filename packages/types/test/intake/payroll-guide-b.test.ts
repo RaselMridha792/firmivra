@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { intakeStepFields, PAYROLL_FORM } from '../../src/index.js';
+import {
+  checkIntakeAnswers,
+  IntakeFormDefinition,
+  intakeStepFields,
+  PAYROLL_FORM,
+  shownIntakeKeys,
+} from '../../src/index.js';
 
 // Intake guide B: Payroll rows (PS). Synthetic answers only.
 
@@ -45,7 +51,7 @@ describe('PS-01.2 nothing is asked twice', () => {
 
   it('has one question for the pay frequency and one for the pay day, on Step 2 only', () => {
     const about = (words: RegExp) => all.filter((f) => words.test(f.label)).map((f) => f.key);
-    expect(about(/frequency|how often/i)).toEqual(['payFrequency']);
+    expect(about(/frequency|how often.*pa(y|id)/i)).toEqual(['payFrequency']);
     expect(about(/pay ?day/i)).toEqual(['payDay']);
     const elsewhere = form.steps.filter((s) => s.key !== 'payroll').flatMap(intakeStepFields);
     expect(elsewhere.map((f) => f.key)).not.toContain('payFrequency');
@@ -56,5 +62,60 @@ describe('PS-01.2 nothing is asked twice', () => {
     // The "Other" boxes share one label: each belongs to the question above it.
     const labels = all.map((f) => f.label).filter((label) => label !== 'Please specify');
     expect(labels.filter((label, i) => labels.indexOf(label) !== i)).toEqual([]);
+  });
+});
+
+describe('PS-02.1 where employees actually work', () => {
+  const keys = ['workStates', 'workLocations', 'multiStateEmployees', 'multiStateDetails'];
+  /** The problems with the work location answers alone. */
+  const check = (answers: Record<string, unknown>) => {
+    const result = checkIntakeAnswers(form, answers, { mode: 'submit', today: '2026-10-08' });
+    const issues = result.issues
+      .map((i) => i.path.join('.'))
+      .filter((path) => keys.includes(path.split('.')[0]!));
+    return { issues, answers: result.answers };
+  };
+  const ga = {
+    id: 'r1',
+    state: 'GA',
+    workTypes: ['ON_SITE', 'REMOTE'],
+    localities: 'Atlanta, Gwinnett County',
+  };
+  const al = { id: 'r2', state: 'AL', workTypes: ['REMOTE'] };
+
+  it('is a valid definition', () => {
+    expect(IntakeFormDefinition.safeParse(form).success).toBe(true);
+  });
+
+  it('needs the states, and how employees work in each one', () => {
+    expect(check({}).issues).toEqual(expect.arrayContaining(['workStates', 'multiStateEmployees']));
+    const noType = check({
+      workStates: ['GA'],
+      workLocations: [{ id: 'r1', state: 'GA', workTypes: [] }],
+      multiStateEmployees: 'NO',
+    });
+    expect(noType.issues).toEqual(['workLocations.0.workTypes']);
+  });
+
+  it('takes on-site and remote work in several states, with the cities or counties if known', () => {
+    const result = check({
+      workStates: ['GA', 'AL'],
+      workLocations: [ga, al],
+      multiStateEmployees: 'NOT_SURE',
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.answers['workLocations']).toMatchObject([ga, al]);
+  });
+
+  it('asks for the details only when an employee works in more than one state', () => {
+    const answers = { workStates: ['GA'], workLocations: [ga], multiStateEmployees: 'YES' };
+    expect(check(answers).issues).toEqual(['multiStateDetails']);
+    expect(check({ ...answers, multiStateDetails: 'Two days a week in Alabama' }).issues).toEqual(
+      [],
+    );
+    for (const answer of ['NO', 'NOT_SURE']) {
+      const shown = shownIntakeKeys(form, { ...answers, multiStateEmployees: answer }).fields;
+      expect(shown.has('multiStateDetails')).toBe(false);
+    }
   });
 });

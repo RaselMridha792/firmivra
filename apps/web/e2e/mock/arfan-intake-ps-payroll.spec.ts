@@ -103,7 +103,7 @@ test('PS-01.1: Step 2 keeps its fields, and the schedule reaches the review', as
 test('PS-01.2: the frequency and the pay day are asked once and reviewed once', async ({
   page,
 }) => {
-  const frequency = page.getByLabel(/frequency|how often/i);
+  const frequency = page.getByLabel(/frequency|how often.*pa(y|id)/i);
   const payDay = page.getByLabel(/pay ?day/i);
   await start(page);
   await expect(frequency).toHaveCount(0);
@@ -119,4 +119,62 @@ test('PS-01.2: the frequency and the pay day are asked once and reviewed once', 
   const review = page.getByTestId('intake-review');
   await expect(review.locator('dt', { hasText: 'Payroll frequency' })).toHaveCount(1);
   await expect(review.locator('dt', { hasText: 'Preferred pay day' })).toHaveCount(1);
+});
+
+test('PS-02.1: the work locations by state, remote and multi-state work', async ({ page }) => {
+  await start(page);
+  await next(page, 2);
+  await expect(page.getByRole('heading', { name: 'Employee Work Locations' })).toBeVisible();
+
+  // A row per state chosen, titled by the state, never typed again.
+  const states = page.locator('select[data-field="workStates"]');
+  await states.selectOption('GA');
+  await states.selectOption('AL');
+  const rows = page.locator('[data-group="workLocations"]');
+  await expect(rows).toHaveAttribute('data-rows', '2');
+  const georgia = page.getByTestId('workLocations-1');
+  const alabama = page.getByTestId('workLocations-2');
+  await expect(georgia).toContainText('Georgia');
+  await expect(alabama).toContainText('Alabama');
+  await georgia.getByLabel('At a business location or job site').check();
+  await georgia.getByLabel('Remotely (from home)').check();
+  await georgia.getByLabel(/Cities or counties/).fill('Atlanta, Gwinnett County');
+
+  // The details open only for "Yes".
+  const several = page.getByRole('group', { name: /more than one state/ });
+  const details = page.getByLabel(/which states do they work in, and how often/);
+  await several.getByLabel('No', { exact: true }).check();
+  await expect(details).toHaveCount(0);
+  await several.getByLabel('Yes', { exact: true }).check();
+  await details.fill('One employee: Georgia three days, Alabama two days.');
+
+  // Alabama's row still needs how people work there: Continue names it and stays on Step 2.
+  await page.getByTestId('intake-next').click();
+  await expect(page.getByTestId('step-line')).toHaveText(/^Step 2 of 3/);
+  await alabama.getByLabel('Remotely (from home)').check();
+  await rows.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/ps-02-locations-1440.png' });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await rows.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/ps-02-locations-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await next(page, 3);
+
+  const row = page
+    .getByTestId('intake-review')
+    .locator('details')
+    .filter({
+      has: page.getByRole('button', { name: 'Edit Employee Work Locations' }),
+    });
+  await expect(row).toHaveCount(1);
+  await row.locator('summary').click({ position: { x: 20, y: 15 } });
+  await expect(row).toContainText('Georgia, Alabama');
+  await expect(row).toContainText('Atlanta, Gwinnett County');
+  await expect(row).toContainText('Remotely (from home)');
+  await expect(row).toContainText('One employee: Georgia three days, Alabama two days.');
+  await page.screenshot({ path: 'test-results/ps-02-review-1440.png' });
 });

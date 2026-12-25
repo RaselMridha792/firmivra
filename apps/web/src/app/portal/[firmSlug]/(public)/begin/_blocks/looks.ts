@@ -464,6 +464,15 @@ const PAYROLL: FormLook = {
     employees: { icon: Users, iconCircle: true },
     schedule: { icon: CalendarDays, iconCircle: true },
     setup: { icon: Settings, iconCircle: true },
+    workLocations: {
+      icon: MapPin,
+      iconCircle: true,
+      wide: true,
+      optionColumns: { multiStateEmployees: 3 },
+      groups: {
+        workLocations: { rows: ['workTypes localities'], optionColumns: { workTypes: 1 } },
+      },
+    },
     paymentTax: { icon: CircleDollarSign, iconCircle: true, optionColumns: { payrollTaxes: 1 } },
     payDeductions: {
       icon: ClipboardList,
@@ -498,6 +507,7 @@ const PAYROLL: FormLook = {
         sections: ['business', 'businessType', 'ownership', 'needs', 'additional'],
       },
       { title: 'Payroll Details', sections: ['employees', 'schedule', 'setup', 'documents'] },
+      { title: 'Employee Work Locations', sections: ['workLocations'] },
       { title: 'Payment & Tax Information', sections: ['paymentTax'] },
       { title: 'Employee Pay & Deductions', sections: ['payDeductions'] },
       { title: 'Additional Payroll Information', sections: ['additionalPayroll'] },

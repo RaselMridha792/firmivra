@@ -1,5 +1,5 @@
 import type { IntakeFormDefinition } from '../definition.js';
-import { BUSINESS_STRUCTURES, HEARD_ABOUT } from '../options.js';
+import { BUSINESS_STRUCTURES, HEARD_ABOUT, US_STATES } from '../options.js';
 import { address, f, has, is, opts, R, section, step } from './build.js';
 
 // Payroll Services: docs/specs/NOTES-begin-online.md section 6, mockups `Payroll intake 1.png`,
@@ -245,6 +245,61 @@ export const PAYROLL_FORM: IntakeFormDefinition = {
             }),
           ],
           { subtitle: 'Tell us what you currently use.' },
+        ),
+        section(
+          'workLocations',
+          'Employee Work Locations',
+          [
+            // Intake guide B PS-02.1: where the work is done, by state, then by city or county.
+            f.states('workStates', 'In which state(s) do your employees work?', R),
+            f.group(
+              'workLocations',
+              'Work locations by state',
+              [
+                f.state('state', 'State', R),
+                f.checkboxes(
+                  'workTypes',
+                  'How do employees work in this state? (Select all that apply)',
+                  opts({
+                    ON_SITE: 'At a business location or job site',
+                    REMOTE: 'Remotely (from home)',
+                  }),
+                  R,
+                ),
+                f.text('localities', 'Cities or counties where they work (if known)', {
+                  maxLength: 500,
+                  placeholder: 'e.g., Atlanta, Gwinnett County',
+                }),
+              ],
+              {
+                ...R,
+                itemLabel: 'State',
+                addLabel: 'Add Another State',
+                maxItems: Object.keys(US_STATES).length,
+                // One row per state chosen above, never typed again.
+                rowsFrom: { field: 'workStates', key: 'state' },
+              },
+            ),
+            f.radio(
+              'multiStateEmployees',
+              'Does any employee work in more than one state?',
+              opts({ YES: 'Yes', NO: 'No', NOT_SURE: 'Not sure' }),
+              R,
+            ),
+            f.textarea(
+              'multiStateDetails',
+              'If yes, which states do they work in, and how often?',
+              {
+                ...R,
+                placeholder: 'e.g., one employee works in Georgia 3 days a week and Alabama 2 days',
+                showIf: is('multiStateEmployees', 'YES'),
+              },
+            ),
+          ],
+          {
+            subtitle:
+              'Tell us where your employees actually work. Choose every state where someone works or will work, including from home.',
+          },
         ),
         section(
           'paymentTax',

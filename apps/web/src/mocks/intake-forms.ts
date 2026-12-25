@@ -590,6 +590,12 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       totalEmployees: 12,
       fullTimeEmployees: 9,
       partTimeEmployees: 3,
+      workStates: ['GA', 'AL'],
+      workLocations: [
+        { id: 'w1', state: 'GA', workTypes: ['ON_SITE', 'REMOTE'], localities: 'Atlanta' },
+        { id: 'w2', state: 'AL', workTypes: ['REMOTE'], localities: null },
+      ],
+      multiStateEmployees: 'NO',
     };
   };
   const toView = (r: AssignedFormRecord): IntakeView => ({
