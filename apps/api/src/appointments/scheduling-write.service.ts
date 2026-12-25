@@ -398,6 +398,12 @@ export class SchedulingWriteService {
     const engagementId = taxReturnId
       ? await this.returnEngagement(tx, businessId, party.clientId!, taxReturnId)
       : null;
+    // Invoices Review 3 R06: the invoice this appointment is about (Schedule Follow-Up), one of
+    // the client's own; kept on the appointment, so its page opens the invoice.
+    const invoiceId =
+      body.related?.invoiceId && party.clientId
+        ? await this.clientInvoice(tx, businessId, party.clientId, body.related.invoiceId)
+        : null;
     // Review 2 (row 9): Send Intake Form Before Appointment names one of the firm's published
     // forms, checked before anything is booked; it goes to the client's portal after the booking.
     if (body.related?.intakeFormId) {
@@ -450,6 +456,7 @@ export class SchedulingWriteService {
           taxPlanId,
           engagementId,
           taxReturnId,
+          invoiceId,
           startsAt: new Date(slot.start),
           endsAt: new Date(slot.end),
           timeZone,
@@ -675,6 +682,14 @@ export class SchedulingWriteService {
             taxReturnId,
             taxReturnId === (current.taxReturn?.id ?? null),
           );
+        }
+        // Invoices Review 3 R06: the linked invoice set, changed or taken off.
+        if (body.related?.invoiceId !== undefined) {
+          const invoiceId =
+            body.related.invoiceId && current.clientId
+              ? await this.clientInvoice(tx, businessId, current.clientId, body.related.invoiceId)
+              : null;
+          set('invoice', 'invoiceId', invoiceId, invoiceId === (current.invoice?.id ?? null));
         }
 
         let staffUserId = current.staffUserId;
@@ -1122,7 +1137,10 @@ export class SchedulingWriteService {
    * tax plan (a client's), and no other clients attending (400, naming the field).
    */
   private requireLeadOnly(body: {
-    related?: { taxReturnId?: string | null | undefined } | null | undefined;
+    related?:
+      | { taxReturnId?: string | null | undefined; invoiceId?: string | null | undefined }
+      | null
+      | undefined;
     taxPlanId?: string | null | undefined;
     attendeeClientIds?: readonly string[] | undefined;
   }): void {
@@ -1130,6 +1148,12 @@ export class SchedulingWriteService {
       throw errors.invalidField(
         'related.taxReturnId',
         "A lead's appointment cannot link a tax return. Convert the lead to a client first.",
+      );
+    }
+    if (body.related?.invoiceId) {
+      throw errors.invalidField(
+        'related.invoiceId',
+        "A lead's appointment cannot link an invoice. Convert the lead to a client first.",
       );
     }
     if (body.taxPlanId) {
@@ -1156,17 +1180,18 @@ export class SchedulingWriteService {
 
   /**
    * What the form can send but the database cannot keep yet: refused, never dropped silently.
-   * Review 2 (TX-F06): Link to Tax Return is kept (as the return's engagement). Review 2 (row 9):
-   * an intake form is sent with a new appointment only (Edit: 400).
+   * Review 2 (TX-F06): Link to Tax Return is kept (as the return's engagement). Invoices Review 3
+   * R06: the linked invoice is kept too. Review 2 (row 9): an intake form is sent with a new
+   * appointment only (Edit: 400).
    */
   private requireSupported(
     related: Schedule['related'],
     recurrence: Schedule['recurrence'],
     on: 'create' | 'edit' = 'edit',
   ): void {
-    const { taxReturnId: _kept, intakeFormId, ...rest } = related ?? {};
+    const { taxReturnId: _kept, invoiceId: _invoice, intakeFormId, ...rest } = related ?? {};
     if (Object.values(rest).some((v) => v !== null && v !== undefined)) {
-      throw errors.unsupported('Related items (invoice, task, documents) cannot be saved yet.');
+      throw errors.unsupported('Related items (task, documents) cannot be saved yet.');
     }
     if (intakeFormId && on === 'edit') {
       throw errors.unsupported(
@@ -1205,6 +1230,24 @@ export class SchedulingWriteService {
         "A lead has no portal: send the lead's form by email from Intake",
       );
     }
+  }
+
+  /**
+   * Invoices Review 3 R06: the invoice an appointment is about. One of this client's own invoices
+   * at this firm (404 otherwise: another client's, another firm's, an unknown id).
+   */
+  private async clientInvoice(
+    tx: TxClient,
+    businessId: string,
+    clientId: string,
+    invoiceId: string,
+  ): Promise<string> {
+    const invoice = await tx.invoice.findFirst({
+      where: { businessId, id: invoiceId, clientId },
+      select: { id: true },
+    });
+    if (!invoice) throw errors.notFound();
+    return invoice.id;
   }
 
   /**

@@ -1022,7 +1022,9 @@ function InvoiceTable({
           {
             label: 'Schedule Follow-Up',
             icon: CalendarPlus,
-            onSelect: () => toOrigin(`/calendar/new?clientId=${i.client.id}${withService}`),
+            // Invoices Review 3 R06: the appointment is about this invoice, and keeps its link.
+            onSelect: () =>
+              toOrigin(`/calendar/new?clientId=${i.client.id}&invoiceId=${i.id}${withService}`),
           },
           ...(canChange
             ? [

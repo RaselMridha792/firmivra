@@ -845,6 +845,16 @@ function store() {
   };
 }
 
+let liveRows: Row[] | null = null;
+/**
+ * Invoices Review 3 R06 (mock mode): an invoice by id, as the appointments mock links it: its
+ * number and client, from the page's own invoices (ones made in this session included).
+ */
+export function mockInvoiceRef(id: string) {
+  const r = (liveRows ?? built().rows).find((x) => x.id === id);
+  return r ? { id: r.id, number: r.number, clientId: r.clientId } : undefined;
+}
+
 /**
  * An in-memory `api.invoices`. `role: 'STAFF'` is Sam Staff, as in mocks/clients.ts: only the
  * invoices of clients 1 and 2 (assigned to Sam) exist for him, and every change is 403.
@@ -854,6 +864,7 @@ export function createInvoicesMock(
   options: { role?: MockFirmRole; paymentsEnabled?: boolean } = {},
 ): InvoicesClient {
   const s = store();
+  liveRows = s.rows;
   const staffOnly = options.role === 'STAFF';
   const paymentsEnabled = options.paymentsEnabled ?? true;
   const forbidden = () => fail(403, 'FORBIDDEN', 'This action is not permitted');
