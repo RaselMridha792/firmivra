@@ -913,7 +913,24 @@ export const TaxReturnDocument = z.object({
   createdAt: DateTime,
 });
 export type TaxReturnDocument = z.infer<typeof TaxReturnDocument>;
-export const TaxReturnDocumentList = z.object({ items: z.array(TaxReturnDocument) });
+
+/**
+ * Client Portal Review 3 R09: a file the client uploaded for this return (they picked the return
+ * in the portal) that no member linked to it yet. It has no role in the return until it is linked.
+ */
+export const TaxReturnClientUpload = z.object({
+  id: z.uuid(),
+  fileName: z.string(),
+  scanStatus: z.enum(['PENDING', 'CLEAN', 'INFECTED', 'FAILED']),
+  createdAt: DateTime,
+});
+export type TaxReturnClientUpload = z.infer<typeof TaxReturnClientUpload>;
+
+export const TaxReturnDocumentList = z.object({
+  items: z.array(TaxReturnDocument),
+  /** R09: the client's own uploads for this return, not linked yet, oldest first. */
+  clientUploads: z.array(TaxReturnClientUpload).default([]),
+});
 export type TaxReturnDocumentList = z.infer<typeof TaxReturnDocumentList>;
 
 /**

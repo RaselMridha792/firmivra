@@ -10,6 +10,7 @@ import type {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { isForeignKeyViolation } from '../workspaces/common.js';
 import type { ClientsActor } from '../clients/clients.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { ISSUES_BLOCK, openErrorIssues } from './issues.service.js';
@@ -27,6 +28,7 @@ import {
   needsFiledOn,
   notFound,
   refusalOf,
+  returnInUse,
   returnLocked,
   toMyTaxReturn,
   toTaxReturn,
@@ -263,13 +265,18 @@ export class TaxReturnsService {
     return toTaxReturn(row);
   }
 
-  /** Only a return that was never filed: 409 RETURN_LOCKED otherwise. */
+  /** Only a return that was never filed (409 RETURN_LOCKED) and nothing names (409 RETURN_IN_USE). */
   async remove(businessId: string, actor: ClientsActor, id: string): Promise<OkResponse> {
     const deleted = await this.write(businessId, async (tx) => {
       const current = await this.lockReturn(tx, businessId, actor, id);
       if (!canDelete(current)) throw returnLocked();
       // The database's delete rule (never filed) is the last line: it removes nothing then.
-      const { count } = await tx.taxReturn.deleteMany({ where: { businessId, id: current.id } });
+      // R09: a file, request or form that names the return keeps it (their keys are RESTRICT).
+      const { count } = await tx.taxReturn
+        .deleteMany({ where: { businessId, id: current.id } })
+        .catch((e: unknown) => {
+          throw isForeignKeyViolation(e) ? returnInUse() : e;
+        });
       if (count !== 1) throw returnLocked();
       return current;
     });

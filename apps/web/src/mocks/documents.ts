@@ -133,7 +133,13 @@ export function documentFixtures(): Readonly<Fixtures> {
     }),
     doc(7, { fileName: 'Preparer_Worksheet.pdf', direction: 'INTERNAL', uploadedBy: staff }),
     doc(8, { fileName: 'Scanned_Receipt.pdf', scanStatus: 'INFECTED', category: null }),
-    doc(9, { fileName: 'Rental_Income_2025.xlsx', contentType: XLSX, sizeBytes: 48_640 }),
+    // R09: the client uploaded it for their 2025 return; nobody linked it there yet.
+    doc(9, {
+      fileName: 'Rental_Income_2025.xlsx',
+      contentType: XLSX,
+      sizeBytes: 48_640,
+      taxReturn: { id: '0199c1a0-0d00-7000-8000-000000000011', label: '2025 1040 Return' },
+    }),
     // The scan couldn't read it: FAILED for the firm, BLOCKED in the portal.
     doc(10, {
       fileName: 'Office_Lease.docx',
@@ -695,6 +701,14 @@ let firmStore: ReturnType<typeof store> | undefined;
 export function mockFirmDocument(id: string): FirmDocument | undefined {
   const d = firmStore?.documents.find((x) => x.id === id);
   return d ? firmStore!.view(d) : undefined;
+}
+
+/** R09: the files the client uploaded for a tax return, as the return's Documents lists them. */
+export function mockClientUploadsFor(taxReturnId: string): FirmDocument[] {
+  if (!firmStore) return [];
+  return firmStore.documents
+    .filter((d) => d.taxReturn?.id === taxReturnId && d.direction === 'CLIENT_TO_FIRM')
+    .map((d) => firmStore!.view(d));
 }
 
 /**

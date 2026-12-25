@@ -35,6 +35,14 @@ export const returnLocked = () =>
     message: 'A return that was filed is never deleted',
   });
 
+/** Client Portal Review 3 R09: files, requests or forms name this return, so it is kept. */
+export const returnInUse = () =>
+  new ConflictException({
+    code: 'RETURN_IN_USE',
+    message:
+      'Files, document requests or intake forms are filed under this return, so it cannot be deleted. Archive it instead.',
+  });
+
 /** 400 VALIDATION_FAILED for one field, in the shape ZodValidationPipe answers with. */
 export const invalidField = (path: string, message: string) =>
   new BadRequestException({

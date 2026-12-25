@@ -1044,6 +1044,75 @@ describe('review', () => {
       ).items.map((d) => d.kind),
     ).toEqual(['FILED_RETURN']);
   });
+
+  it("lists what the client uploaded for the return until it is linked, and nobody else's (R09)", async () => {
+    const id = ids.r2!;
+    const upload = (data: {
+      taxReturnId?: string;
+      direction?: 'CLIENT_TO_FIRM' | 'INTERNAL';
+      trashedAt?: Date;
+    }) =>
+      inFirm('a', async (tx) => {
+        const tag = randomUUID();
+        const engagement = await tx.engagement.findFirstOrThrow({ where: { clientId: ids.c1! } });
+        const d = await tx.document.create({
+          data: {
+            businessId: firms.a,
+            clientId: ids.c1!,
+            engagementId: engagement.id,
+            direction: 'CLIENT_TO_FIRM',
+            fileName: `upload-${tag.slice(0, 8)}.pdf`,
+            contentType: 'application/pdf',
+            sizeBytes: 100,
+            sha256: createHash('sha256').update(tag).digest('hex'),
+            s3Key: `tenant/${firms.a}/e2e/${tag}.pdf`,
+            ...data,
+          },
+        });
+        return d.id;
+      });
+    const mine = await upload({ taxReturnId: id });
+    // Not listed: a file for no return, for another return, the firm's own, or in the trash.
+    const loose = await upload({});
+    await upload({ taxReturnId: ids.r! });
+    await upload({ taxReturnId: id, direction: 'INTERNAL' });
+    await upload({ taxReturnId: id, trashedAt: new Date() });
+
+    const read = async () =>
+      ok(await call('get', `/tax-returns/${id}/documents`, staffA), TaxReturnDocumentList);
+    const before = await read();
+    expect(before.items).toEqual([]);
+    expect(before.clientUploads.map((d) => [d.id, d.scanStatus])).toEqual([[mine, 'PENDING']]);
+
+    // It opens by the return's own reach (409: its scan is not done), a file for no return never.
+    expectError(
+      await call('get', `/tax-returns/${id}/documents/${mine}/download`, staffA),
+      409,
+      'SCAN_PENDING',
+    );
+    expectError(
+      await call('get', `/tax-returns/${id}/documents/${loose}/download`, staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call('get', `/tax-returns/${id}/documents/${mine}/download`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+
+    // Linked, it leaves that list and has its role in the return.
+    const linked = ok(
+      await call('post', `/tax-returns/${id}/documents`, staffA, {
+        documentId: mine,
+        kind: 'FILED_RETURN',
+      }),
+      TaxReturnDocumentList,
+    );
+    expect(linked.items.map((d) => [d.document.id, d.kind])).toEqual([[mine, 'FILED_RETURN']]);
+    expect(linked.clientUploads).toEqual([]);
+    expect((await read()).clientUploads).toEqual([]);
+  });
 });
 
 describe('TX-F16: Correct Tax Year (Review 2)', () => {
