@@ -8,6 +8,8 @@ import {
   CreateStaffDocumentUploadRequest,
   CreateStaffDraftUploadRequest,
   STAFF_DRAFT_FILE_LIMIT,
+  STAFF_PHOTO_FIELD,
+  STAFF_PHOTO_NOT_AN_IMAGE,
   type StaffDraftAttachment,
   CreateStaffRequest,
   CreateStaffTeamRequest,
@@ -198,6 +200,27 @@ const PEOPLE: [
   ['Sam Whitley', 'TAX_PREPARER', 'INVITED', 'Tax Preparer', [0], 'STANDARD_USER'],
   ['Victor Lane', 'STAFF', 'DEACTIVATED', 'Marketing Coordinator', [5], 'STANDARD_USER'],
 ];
+
+/**
+ * R05: the mock never sees a file's bytes, so a file with this in its name stands for one that is
+ * not an image inside (a text file renamed .png). Confirm refuses it as the API does.
+ */
+const MOCK_NOT_AN_IMAGE = 'not-an-image';
+/** The upload token of a photo ticket; it carries whether confirm will refuse the file. */
+export const mockPhotoToken = (token: string, fileName: string) =>
+  fileName.includes(MOCK_NOT_AN_IMAGE) ? `${token}-${MOCK_NOT_AN_IMAGE}` : token;
+/** Confirm's refusal of such a file: the API's own code, field and words. */
+export function refuseMockPhoto(uploadToken: string): void {
+  if (uploadToken.endsWith(MOCK_NOT_AN_IMAGE))
+    throw new ApiRequestError(
+      400,
+      'VALIDATION_FAILED',
+      STAFF_PHOTO_NOT_AN_IMAGE,
+      undefined,
+      undefined,
+      [{ path: STAFF_PHOTO_FIELD, message: STAFF_PHOTO_NOT_AN_IMAGE }],
+    );
+}
 
 /** A one-pixel PNG: the photo a mock upload "stores". */
 export const MOCK_PHOTO_URL =
@@ -807,11 +830,18 @@ export function staffCounts(options: Options) {
   };
 }
 
+/** A cell of the problem-rows file, as the API writes it (staff-import.service.ts). */
+const csvCell = (raw: string) => {
+  const v = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+};
+
 /** A previewed file, as the API keeps it: the rows to make, to change and the ones left out. */
 interface MockImport {
   create: { name: string; email: string }[];
   update: number;
-  skipped: { row: number; message: string }[];
+  /** `email`: what the file had in that row, valid or not (the problem-rows file shows it). */
+  skipped: { row: number; email: string; message: string }[];
 }
 
 /** R04: the sections a draft holds, as the API works them out. */
@@ -1655,9 +1685,10 @@ export function createStaffMock(options: Options = {}): StaffClient {
       const m = g.find(id);
       if (!m.detail.isYou && !g.authorityOf(m).edit) throw forbidden();
       const n = s.next++;
-      s.photoUploads.set(`mock-photo-${n}`, id);
+      const uploadToken = mockPhotoToken(`mock-photo-${n}`, input.fileName);
+      s.photoUploads.set(uploadToken, id);
       return {
-        uploadToken: `mock-photo-${n}`,
+        uploadToken,
         method: 'PUT',
         url: `mock:staff-photo/${n}`,
         headers: { 'content-type': input.contentType },
@@ -1672,6 +1703,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
       if (s.photoUploads.get(uploadToken) !== id)
         throw fail(410, 'UPLOAD_EXPIRED', 'Upload the photo again');
       s.photoUploads.delete(uploadToken);
+      refuseMockPhoto(uploadToken);
       m.detail.avatarUrl = MOCK_PHOTO_URL;
       return { avatarUrl: MOCK_PHOTO_URL };
     },
@@ -2127,6 +2159,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
           // R04: the rows left out, with why, for the results.
           skipped: [...new Set(errors.map((e) => e.row))].map((row) => ({
             row,
+            email: cell(input.rows[row - 1] ?? {}, 'email'),
             message: errors
               .filter((e) => e.row === row)
               .map((e) => e.message)
@@ -2150,7 +2183,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
       s.imports.delete(input.previewToken);
       // As the API: each new row becomes a record; with invitations off nothing is emailed.
       let created = 0;
-      const failed: { row: number; message: string }[] = [];
+      const failed: { row: number; email: string; message: string }[] = [];
       for (const person of preview.create) {
         try {
           const { member } = addInvitedMember(options, { ...person, role: 'STAFF' });
@@ -2159,7 +2192,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
             m.detail.invite = { ...m.detail.invite, sentAt: null };
           created += 1;
         } catch {
-          failed.push({ row: 0, message: 'This row could not be saved' });
+          failed.push({ row: 0, email: person.email, message: 'This row could not be saved' });
         }
       }
       const problems = [
@@ -2167,7 +2200,11 @@ export function createStaffMock(options: Options = {}): StaffClient {
         ...failed.map((p) => ({ ...p, outcome: 'FAILED' as const })),
       ];
       const csv = `row,email,outcome,error\r\n${problems
-        .map((p) => `${p.row},,${p.outcome === 'SKIPPED' ? 'Skipped' : 'Failed'},"${p.message}"`)
+        .map((p) =>
+          [String(p.row), p.email, p.outcome === 'SKIPPED' ? 'Skipped' : 'Failed', p.message]
+            .map(csvCell)
+            .join(','),
+        )
         .join('\r\n')}\r\n`;
       return {
         created,
@@ -2176,7 +2213,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
         failed: failed.length,
         invitationsSent: input.sendInvitations ? created : 0,
         invitationsNotSent: input.sendInvitations ? 0 : created,
-        problems,
+        problems: problems.map(({ row, outcome, message }) => ({ row, outcome, message })),
         errorFileUrl: problems.length
           ? `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`
           : null,
