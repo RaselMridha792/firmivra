@@ -159,7 +159,6 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     phone: '404-555-0104',
     email: 'riley@example.test',
     planningFor: 'INDIVIDUAL',
-    accountingMethod: 'CASH',
     planningTaxYear: 2026,
     hasBookkeeper: 'NO',
     services: ['INDIVIDUAL'],
@@ -363,7 +362,12 @@ describe('the follow-up questions show only for the answer they follow', () => {
     expect(shown(TAX_PLANNING_FORM, t).has('businessStructure')).toBe(false);
     expect(shown(TAX_PLANNING_FORM, t).has('businessRevenue')).toBe(false);
     const both = submit(TAX_PLANNING_FORM, { ...t, planningFor: 'BOTH' });
-    expect(issuePaths(both)).toEqual(['businessStructure', 'industry', 'operatingStates']);
+    expect(issuePaths(both)).toEqual([
+      'businessStructure',
+      'industry',
+      'operatingStates',
+      'accountingMethod',
+    ]);
   });
 
   it('Tax Planning: a prior-year amount owed is a negative amount', () => {

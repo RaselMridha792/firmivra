@@ -1,4 +1,4 @@
-import { INTAKE_LIMITS, type IntakeFormDefinition } from '../definition.js';
+import { INTAKE_LIMITS, type IntakeFormDefinition, type IntakeOption } from '../definition.js';
 import {
   ACCOUNTING_METHODS,
   BUSINESS_STRUCTURES,
@@ -16,6 +16,12 @@ import { f, has, is, oneOf, opts, R, section, step } from './build.js';
 // (R14; R11 question 8).
 
 const business = oneOf('planningFor', ['BUSINESS', 'BOTH']);
+/**
+ * Intake guide B TP-02.1: these choices are offered only to a client who seeks business planning,
+ * so an individual-only client sees none about owning a business.
+ */
+const forBusiness = (options: IntakeOption[], codes: readonly string[]): IntakeOption[] =>
+  options.map((o) => (codes.includes(o.value) ? { ...o, showIf: business } : o));
 const other = (field: string, key: string) =>
   f.text(key, 'Please specify', { placeholder: 'Please specify', showIf: has(field, ['OTHER']) });
 const money = (key: string, label: string) => f.currency(key, label);
@@ -127,7 +133,10 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
           'accounting',
           'Accounting & Tax Information',
           [
-            f.select('accountingMethod', 'Accounting Method', opts(ACCOUNTING_METHODS), R),
+            f.select('accountingMethod', 'Accounting Method', opts(ACCOUNTING_METHODS), {
+              ...R,
+              showIf: business,
+            }),
             f.year('planningTaxYear', 'Tax Year', R),
             f.radio(
               'hasBookkeeper',
@@ -148,22 +157,25 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
             f.checkboxes(
               'services',
               'Which tax planning services are you most interested in? (Select all that apply)',
-              opts({
-                INDIVIDUAL: 'Individual tax planning',
-                BUSINESS: 'Business tax planning',
-                ENTITY: 'Entity structure review and optimization',
-                S_CORP: 'S-Corporation election planning',
-                OWNER_COMP: 'Owner compensation strategies',
-                RETIREMENT: 'Retirement plan strategies (e.g., SEP, Solo 401(k), 401(k))',
-                INVESTMENT: 'Investment and wealth-building strategies',
-                REAL_ESTATE: 'Real estate and rental property planning',
-                MULTI_STATE: 'Multi-state tax planning',
-                ESTATE: 'Estate and succession planning',
-                CREDITS: 'Tax credit and incentive planning',
-                INTERNATIONAL: 'International tax planning',
-                GENERAL: 'General tax strategy and advice',
-                OTHER: 'Other (please specify)',
-              }),
+              forBusiness(
+                opts({
+                  INDIVIDUAL: 'Individual tax planning',
+                  BUSINESS: 'Business tax planning',
+                  ENTITY: 'Entity structure review and optimization',
+                  S_CORP: 'S-Corporation election planning',
+                  OWNER_COMP: 'Owner compensation strategies',
+                  RETIREMENT: 'Retirement plan strategies (e.g., SEP, Solo 401(k), 401(k))',
+                  INVESTMENT: 'Investment and wealth-building strategies',
+                  REAL_ESTATE: 'Real estate and rental property planning',
+                  MULTI_STATE: 'Multi-state tax planning',
+                  ESTATE: 'Estate and succession planning',
+                  CREDITS: 'Tax credit and incentive planning',
+                  INTERNATIONAL: 'International tax planning',
+                  GENERAL: 'General tax strategy and advice',
+                  OTHER: 'Other (please specify)',
+                }),
+                ['BUSINESS', 'ENTITY', 'S_CORP', 'OWNER_COMP'],
+              ),
               {
                 ...R,
                 selectAll:
@@ -174,18 +186,21 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
             f.checkboxes(
               'reasons',
               'What is your primary reason for seeking tax planning?',
-              opts({
-                REDUCE_LIABILITY: 'Reduce my overall tax liability',
-                GROWTH: 'Plan for business growth',
-                ESTIMATED: 'Understand estimated tax payments',
-                ENTITY: 'Explore better entity structure options',
-                RETIREMENT: 'Plan for retirement',
-                PURCHASE: 'Plan for a major purchase or investment',
-                SALE: 'Prepare for a business sale or succession',
-                CASH_FLOW: 'Improve cash flow and financial efficiency',
-                NOT_SURE: "I'm not sure - I need guidance",
-                OTHER: 'Other (please specify)',
-              }),
+              forBusiness(
+                opts({
+                  REDUCE_LIABILITY: 'Reduce my overall tax liability',
+                  GROWTH: 'Plan for business growth',
+                  ESTIMATED: 'Understand estimated tax payments',
+                  ENTITY: 'Explore better entity structure options',
+                  RETIREMENT: 'Plan for retirement',
+                  PURCHASE: 'Plan for a major purchase or investment',
+                  SALE: 'Prepare for a business sale or succession',
+                  CASH_FLOW: 'Improve cash flow and financial efficiency',
+                  NOT_SURE: "I'm not sure - I need guidance",
+                  OTHER: 'Other (please specify)',
+                }),
+                ['GROWTH', 'ENTITY', 'SALE'],
+              ),
               R,
             ),
             other('reasons', 'reasonsOther'),
@@ -347,29 +362,32 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
             f.checkboxes(
               'goals',
               'Select the goals that are most important to you. (Select all that apply)',
-              opts({
-                REDUCE_LIABILITY: 'Reduce overall tax liability',
-                DEDUCTIONS: 'Maximize deductions and credits',
-                SELF_EMPLOYMENT: 'Minimize self-employment taxes',
-                CASH_FLOW: 'Improve cash flow',
-                RETIREMENT: 'Plan for retirement (e.g., SEP, 401(k), IRA)',
-                EDUCATION: 'Plan for education expenses',
-                WEALTH: 'Build wealth through tax strategies',
-                REAL_ESTATE: 'Plan for real estate and rental property',
-                STRUCTURE: 'Evaluate or change business structure',
-                S_CORP: 'Consider S-Corp election',
-                OWNER_COMP: 'Plan for owner compensation',
-                EXPANSION: 'Plan for business expansion',
-                HIRING: 'Plan for hiring employees or contractors',
-                BUY_SELL: 'Plan for buying or selling a business',
-                PURCHASE: 'Plan for a major purchase or investment',
-                ESTATE: 'Plan for estate and succession',
-                MULTI_STATE: 'Multi-state tax planning',
-                INTERNATIONAL: 'International tax planning',
-                ESTIMATED: 'Better understand estimated tax payments',
-                GENERAL: 'General tax strategy and advice',
-                OTHER: 'Other (please specify)',
-              }),
+              forBusiness(
+                opts({
+                  REDUCE_LIABILITY: 'Reduce overall tax liability',
+                  DEDUCTIONS: 'Maximize deductions and credits',
+                  SELF_EMPLOYMENT: 'Minimize self-employment taxes',
+                  CASH_FLOW: 'Improve cash flow',
+                  RETIREMENT: 'Plan for retirement (e.g., SEP, 401(k), IRA)',
+                  EDUCATION: 'Plan for education expenses',
+                  WEALTH: 'Build wealth through tax strategies',
+                  REAL_ESTATE: 'Plan for real estate and rental property',
+                  STRUCTURE: 'Evaluate or change business structure',
+                  S_CORP: 'Consider S-Corp election',
+                  OWNER_COMP: 'Plan for owner compensation',
+                  EXPANSION: 'Plan for business expansion',
+                  HIRING: 'Plan for hiring employees or contractors',
+                  BUY_SELL: 'Plan for buying or selling a business',
+                  PURCHASE: 'Plan for a major purchase or investment',
+                  ESTATE: 'Plan for estate and succession',
+                  MULTI_STATE: 'Multi-state tax planning',
+                  INTERNATIONAL: 'International tax planning',
+                  ESTIMATED: 'Better understand estimated tax payments',
+                  GENERAL: 'General tax strategy and advice',
+                  OTHER: 'Other (please specify)',
+                }),
+                ['STRUCTURE', 'S_CORP', 'OWNER_COMP', 'EXPANSION', 'HIRING', 'BUY_SELL'],
+              ),
             ),
             other('goals', 'goalsOther'),
           ],
@@ -382,21 +400,24 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
             f.checkboxes(
               'upcomingChanges',
               'Let us know about any expected changes that could affect your tax situation. (Select all that apply)',
-              opts({
-                INCOME_UP: 'Expecting a significant increase in income',
-                INCOME_DOWN: 'Expecting a decrease in income',
-                BUY_HOME: 'Planning to purchase a home',
-                SELL: 'Planning to sell a property or business',
-                NEW_BUSINESS: 'Starting a new business or side business',
-                HIRING: 'Hiring employees or contractors',
-                LARGE_PURCHASE: 'Making a large equipment or asset purchase',
-                MARRIAGE: 'Getting married or divorced',
-                CHILD: 'Having a child or dependent',
-                RETIRING: 'Planning for retirement or will retire soon',
-                INHERITANCE: 'Expecting an inheritance',
-                RELOCATING: 'Relocating to another state',
-                OTHER: 'Other (please specify)',
-              }),
+              forBusiness(
+                opts({
+                  INCOME_UP: 'Expecting a significant increase in income',
+                  INCOME_DOWN: 'Expecting a decrease in income',
+                  BUY_HOME: 'Planning to purchase a home',
+                  SELL: 'Planning to sell a property or business',
+                  NEW_BUSINESS: 'Starting a new business or side business',
+                  HIRING: 'Hiring employees or contractors',
+                  LARGE_PURCHASE: 'Making a large equipment or asset purchase',
+                  MARRIAGE: 'Getting married or divorced',
+                  CHILD: 'Having a child or dependent',
+                  RETIRING: 'Planning for retirement or will retire soon',
+                  INHERITANCE: 'Expecting an inheritance',
+                  RELOCATING: 'Relocating to another state',
+                  OTHER: 'Other (please specify)',
+                }),
+                ['HIRING'],
+              ),
             ),
             other('upcomingChanges', 'upcomingChangesOther'),
           ],
@@ -409,20 +430,23 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
             f.checkboxes(
               'concerns',
               "Are there any specific tax issues or areas you'd like us to review? (Select all that apply)",
-              opts({
-                BACK_TAXES: 'Owe back taxes',
-                IRS_NOTICE: 'Received an IRS notice',
-                UNDERESTIMATED: 'Underestimated taxes in the past',
-                QUARTERLY: 'Need help with quarterly estimated payments',
-                RECORD_KEEPING: 'Want to improve record keeping',
-                DEDUCTIONS: 'Have questions about deductions/credits',
-                STRUCTURE: 'Need guidance on business structure',
-                RETIREMENT: 'Need guidance on retirement plan options',
-                MULTI_STATE: 'Questions about multi-state taxation',
-                REAL_ESTATE: 'Questions about real estate or rental property',
-                CRYPTO: 'Questions about cryptocurrency',
-                OTHER: 'Other (please specify)',
-              }),
+              forBusiness(
+                opts({
+                  BACK_TAXES: 'Owe back taxes',
+                  IRS_NOTICE: 'Received an IRS notice',
+                  UNDERESTIMATED: 'Underestimated taxes in the past',
+                  QUARTERLY: 'Need help with quarterly estimated payments',
+                  RECORD_KEEPING: 'Want to improve record keeping',
+                  DEDUCTIONS: 'Have questions about deductions/credits',
+                  STRUCTURE: 'Need guidance on business structure',
+                  RETIREMENT: 'Need guidance on retirement plan options',
+                  MULTI_STATE: 'Questions about multi-state taxation',
+                  REAL_ESTATE: 'Questions about real estate or rental property',
+                  CRYPTO: 'Questions about cryptocurrency',
+                  OTHER: 'Other (please specify)',
+                }),
+                ['STRUCTURE'],
+              ),
             ),
             other('concerns', 'concernsOther'),
             f.textarea(

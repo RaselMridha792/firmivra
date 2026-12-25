@@ -1,6 +1,6 @@
 // Intake guide B: the Tax Planning form. Mock mode. Synthetic data only.
 import { expect, test } from '@playwright/test';
-import { fillRest, startForm } from './arfan-intake-helpers';
+import { fillRest, goToStep, startForm } from './arfan-intake-helpers';
 
 test.describe.configure({ timeout: 240_000 });
 
@@ -61,3 +61,66 @@ test('TP-01.2: every screen has its own step heading and a progress that moves',
   await expect(line).toBeVisible();
   await expect(steps.first()).toBeVisible();
 });
+
+test('TP-02.1: an individual-only client sees no business question or choice', async ({ page }) => {
+  await startForm(page, 'tax-planning');
+  const type = page.getByRole('group', { name: /Are you seeking tax planning for/ });
+  const businessPanel = page.getByRole('heading', { name: 'Business Information' });
+  const method = page.getByLabel(/Accounting Method/);
+  const services = page.getByRole('group', { name: /Which tax planning services/ });
+  const all = services.getByLabel(/Select All or Most/);
+  const sCorp = services.getByLabel('S-Corporation election planning');
+
+  // A business client answers them; choosing Individual then takes them away.
+  await type.getByLabel('Business', { exact: true }).check();
+  await expect(businessPanel).toBeVisible();
+  await expect(method).toBeVisible();
+  await all.check();
+  await expect(sCorp).toBeChecked();
+  await type.getByLabel('Individual (Personal)').check();
+  await expect(businessPanel).toHaveCount(0);
+  await expect(method).toHaveCount(0);
+  await expect(sCorp).toHaveCount(0);
+  await expect(services.getByLabel('Business tax planning')).toHaveCount(0);
+  await expect(services.getByLabel('Individual tax planning')).toBeChecked();
+  await expect(all).toBeChecked();
+  await services.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/tp-021-1440.png', fullPage: true });
+
+  await goToStep(page, /Income & Financial/);
+  await expect(page.getByText('Business Financial Information')).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/tp-021-step2-1440.png', fullPage: true });
+  await goToStep(page, /Planning Goals/);
+  await expect(page.getByLabel('Consider S-Corp election')).toHaveCount(0);
+  await expect(page.getByLabel('Hiring employees or contractors')).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.screenshot({ path: 'test-results/tp-021-step3-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  for (const row of await review.locator('details > summary').all()) await row.click();
+  await expect(review).toContainText('Individual tax planning');
+  await expect(review).not.toContainText(/Business Legal Name|Accounting Method|S-Corporation/);
+  await expect(review).not.toContainText('Estimated annual business revenue');
+});
+
+for (const kind of ['Business', 'Both']) {
+  test(`TP-02.1: a client who chose ${kind} answers the business questions`, async ({ page }) => {
+    await startForm(page, 'tax-planning');
+    await page
+      .getByRole('group', { name: /Are you seeking tax planning for/ })
+      .getByLabel(kind, { exact: true })
+      .check();
+    await expect(page.getByLabel(/Business Legal Name/)).toBeVisible();
+    await expect(page.getByLabel(/Accounting Method/)).toBeVisible();
+    await goToStep(page, /Income & Financial/);
+    await expect(page.getByLabel(/Estimated annual business revenue/)).toBeVisible();
+    await goToStep(page, /Planning Goals/);
+    await expect(page.getByLabel('Consider S-Corp election')).toBeVisible();
+  });
+}
