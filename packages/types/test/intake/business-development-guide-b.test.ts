@@ -38,3 +38,23 @@ describe('BD-02.1 tax year', () => {
     expect(fiscal.answers).toMatchObject({ businessTaxYear: 'FISCAL', fiscalYearEndMonth: 'JUN' });
   });
 });
+
+describe('BD-02.2 accounting method', () => {
+  it("asks the client's question with the four answers, apart from the tax year", () => {
+    expect(question('accountingMethod')).toEqual({
+      label: 'What accounting method does your business use?',
+      required: true,
+      options: ['Cash', 'Accrual', 'Other', 'Not sure'],
+    });
+    expect(check({ businessTaxYear: 'CALENDAR' }).paths).toContain('accountingMethod');
+  });
+
+  it('asks which one only for Other', () => {
+    expect(check({ accountingMethod: 'OTHER' }).paths).toContain('accountingMethodOther');
+    for (const accountingMethod of ['CASH', 'ACCRUAL', 'NOT_SURE']) {
+      const known = check({ accountingMethod, accountingMethodOther: 'Hybrid' });
+      expect(known.paths).not.toContain('accountingMethodOther');
+      expect(known.answers).not.toHaveProperty('accountingMethodOther');
+    }
+  });
+});

@@ -97,3 +97,37 @@ test('BD-02.1: the tax year is its own question, with the year-end of a fiscal y
   await expect(answer('What tax year does your business use?')).toContainText('Fiscal year');
   await expect(answer('In which month does your fiscal year end?')).toContainText('June');
 });
+
+test('BD-02.2: the accounting method is its own question', async ({ page }) => {
+  await startForm(page, 'business-development');
+  await goToStep(page, /Business Details/);
+  const method = page.getByRole('group', { name: /What accounting method does your business use/ });
+  const other = page.getByLabel(/Please specify the accounting method/);
+  for (const name of ['Cash', 'Accrual', 'Not sure']) {
+    await method.getByLabel(name, { exact: true }).check();
+    await expect(other).toHaveCount(0);
+  }
+  await method.getByLabel('Other', { exact: true }).check();
+  await other.fill('Hybrid method');
+  await page
+    .getByRole('group', { name: /What tax year/ })
+    .getByLabel('Fiscal year', { exact: true })
+    .check();
+  await method.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-022-1440.png' });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await method.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-022-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  await review.locator('summary', { hasText: 'Business Details' }).click();
+  const answer = (label: string) => review.locator('dl > div', { hasText: label });
+  await expect(answer('What accounting method does your business use?')).toContainText('Other');
+  await expect(answer('Please specify the accounting method')).toContainText('Hybrid method');
+});

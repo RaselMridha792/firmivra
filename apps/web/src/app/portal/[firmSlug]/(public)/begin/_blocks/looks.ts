@@ -770,10 +770,11 @@ const BUSINESS_DEVELOPMENT: FormLook = {
       wide: true,
       numberInTitle: true,
       columns: [
-        { span: 6, rows: ['businessTaxYear', 'fiscalYearEndMonth'] },
-        { span: 6, rows: ['usesSoftware', 'hasBookkeeper'] },
+        { span: 4, rows: ['businessTaxYear', 'fiscalYearEndMonth'] },
+        { span: 4, rows: ['accountingMethod', 'accountingMethodOther'] },
+        { span: 4, rows: ['usesSoftware', 'hasBookkeeper'] },
       ],
-      optionColumns: { businessTaxYear: 1 },
+      optionColumns: { businessTaxYear: 1, accountingMethod: 1 },
     },
     about: {
       icon: BriefcaseBusiness,

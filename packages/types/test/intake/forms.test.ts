@@ -178,6 +178,7 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     businessType: 'LLC',
     hasNameInMind: false,
     businessTaxYear: 'CALENDAR',
+    accountingMethod: 'CASH',
     usesSoftware: 'NOT_YET',
     hasBookkeeper: 'NO',
     productsOrServices: 'Mobile coffee cart',

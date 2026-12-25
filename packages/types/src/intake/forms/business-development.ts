@@ -188,6 +188,17 @@ export const BUSINESS_DEVELOPMENT_FORM: IntakeFormDefinition = {
               opts(MONTHS),
               { ...R, showIf: is('businessTaxYear', 'FISCAL') },
             ),
+            // BD-02.2.
+            f.radio(
+              'accountingMethod',
+              'What accounting method does your business use?',
+              opts({ CASH: 'Cash', ACCRUAL: 'Accrual', OTHER: 'Other', NOT_SURE: 'Not sure' }),
+              R,
+            ),
+            f.text('accountingMethodOther', 'Please specify the accounting method', {
+              ...R,
+              showIf: is('accountingMethod', 'OTHER'),
+            }),
             f.radio(
               'usesSoftware',
               'Do you currently use accounting or bookkeeping software?',
