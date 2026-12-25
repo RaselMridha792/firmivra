@@ -119,3 +119,32 @@ describe('PS-02.1 where employees actually work', () => {
     }
   });
 });
+
+describe('PS-02.2 the work locations are separate from the business address', () => {
+  const address = ['street', 'city', 'state', 'zip'];
+
+  it('asks the business address on Step 1 and the work locations on Step 2', () => {
+    const business = intakeStepFields(stepOf('business')).map((f) => f.key);
+    expect(business).toEqual(expect.arrayContaining(address));
+    expect(business).not.toContain('workStates');
+    const step2 = payroll.map((f) => f.key);
+    expect(step2).toEqual(expect.arrayContaining(['workStates', 'workLocations']));
+    expect(step2.filter((key) => address.includes(key))).toEqual([]);
+  });
+
+  it('never takes the business address as a work location, and keeps both when they differ', () => {
+    const mailing = { street: '100 Example Way', city: 'Auburn', state: 'GA', zip: '30011' };
+    const check = (answers: Record<string, unknown>) =>
+      checkIntakeAnswers(form, answers, { mode: 'submit', today: '2026-10-08' });
+    // A business address alone does not answer the question.
+    const missing = check(mailing).issues.map((i) => i.path.join('.'));
+    expect(missing).toContain('workStates');
+    const both = check({
+      ...mailing,
+      workStates: ['TX'],
+      workLocations: [{ id: 'r1', state: 'TX', workTypes: ['REMOTE'] }],
+      multiStateEmployees: 'NO',
+    });
+    expect(both.answers).toMatchObject({ ...mailing, workStates: ['TX'] });
+  });
+});

@@ -298,7 +298,7 @@ export const PAYROLL_FORM: IntakeFormDefinition = {
           ],
           {
             subtitle:
-              'Tell us where your employees actually work. Choose every state where someone works or will work, including from home.',
+              'Tell us where your employees actually work, not your business mailing address. Choose every state where someone works or will work, including from home.',
           },
         ),
         section(

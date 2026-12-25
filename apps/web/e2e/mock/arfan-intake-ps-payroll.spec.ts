@@ -178,3 +178,39 @@ test('PS-02.1: the work locations by state, remote and multi-state work', async 
   await expect(row).toContainText('One employee: Georgia three days, Alabama two days.');
   await page.screenshot({ path: 'test-results/ps-02-review-1440.png' });
 });
+
+test('PS-02.2: the work locations stay separate from the business address', async ({ page }) => {
+  await start(page);
+  const businessState = page.locator('select[data-field="state"]');
+  await businessState.selectOption('GA');
+  await next(page, 2);
+  await expect(page.getByText(/not your business mailing address/)).toBeVisible();
+
+  // Georgia, the business address, is not filled in as a work location.
+  const rows = page.locator('[data-group="workLocations"]');
+  await expect(rows).toHaveAttribute('data-rows', '0');
+  await page.locator('select[data-field="workStates"]').selectOption('TX');
+  await expect(rows).toHaveAttribute('data-rows', '1');
+  await expect(page.getByTestId('workLocations-1')).toContainText('Texas');
+  await next(page, 3);
+
+  // The review lists each under its own row.
+  const review = page.getByTestId('intake-review');
+  const rowOf = (title: string) =>
+    review.locator('details').filter({
+      has: page.getByRole('button', { name: `Edit ${title}`, exact: true }),
+    });
+  const business = rowOf('Business Details');
+  await expect(business).toContainText('Georgia');
+  await expect(business).not.toContainText('Texas');
+  const work = rowOf('Employee Work Locations');
+  await expect(work).toContainText('Texas');
+  await expect(work).not.toContainText('Georgia');
+
+  // Changing the business address leaves the work location as it was.
+  await business.getByRole('button', { name: 'Edit Business Details' }).click();
+  await businessState.selectOption('FL');
+  await next(page, 2);
+  await expect(rows).toHaveAttribute('data-rows', '1');
+  await expect(page.getByTestId('workLocations-1')).toContainText('Texas');
+});
