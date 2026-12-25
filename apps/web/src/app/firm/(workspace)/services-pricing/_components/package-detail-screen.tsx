@@ -58,6 +58,8 @@ export function PackageDetailScreen({ id }: { id: string }) {
   const deactivate = useApiMutation(() => api.servicesPricing.deactivatePackage(id), options);
   // R12: deactivating a live package asks first.
   const [asking, setAsking] = useState(false);
+  // R9: Test Checkout opens from its own panel and from Preview as Client.
+  const [testing, setTesting] = useState(false);
   const deactivated = () => setMessage({ text: 'Package deactivated.', tone: 'success' });
   const duplicate = useApiMutation(() => api.servicesPricing.duplicatePackage(id), options);
   const fail = (e: unknown) => setMessage({ text: errorMessage(e, CATALOG_ERRORS), tone: 'error' });
@@ -332,7 +334,12 @@ export function PackageDetailScreen({ id }: { id: string }) {
           <Panel
             title="Package Preview (Client View)"
             testId="detail-preview"
-            aside={<ViewFullPage data={preview} />}
+            aside={
+              <ViewFullPage
+                data={preview}
+                onTestCheckout={p && p.status !== 'ARCHIVED' ? () => setTesting(true) : undefined}
+              />
+            }
           >
             <PackagePreview data={preview} />
           </Panel>
@@ -354,7 +361,7 @@ export function PackageDetailScreen({ id }: { id: string }) {
               }
             />
           </div>
-          <TestCheckoutPanel pkg={p} />
+          <TestCheckoutPanel pkg={p} open={testing} onOpenChange={setTesting} />
           <Panel title="Package Settings" testId="detail-settings">
             {p ? (
               <dl className="grid grid-cols-[1fr_auto] gap-y-2 text-sm">

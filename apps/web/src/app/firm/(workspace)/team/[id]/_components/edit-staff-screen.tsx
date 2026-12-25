@@ -46,7 +46,14 @@ import {
 } from '../../new/_components/wizard-parts';
 import { invitationLabel } from '../../_components/send-invitation';
 import { ActionModal, type StaffAction } from './staff-actions';
-import { MEMBER_ERRORS, STATUS_LOOKS, canManage, dateTime } from './staff-parts';
+import {
+  ASKED_WHEN_CHANGED,
+  MEMBER_ERRORS,
+  STATUS_LOOKS,
+  canManage,
+  dateTime,
+  sameAsBefore,
+} from './staff-parts';
 import { useFirmTimeZone } from './firm-time';
 import {
   STAFF_ZONE_LOCKED_HINT,
@@ -209,12 +216,15 @@ function changed<T extends object>(next: T, before: T): Partial<T> | undefined {
 /** The employment fields this screen checks itself before Save Changes sends them. */
 const CHECKED_DETAILS = new Set(['maxWorkload', 'employeeId']);
 
-function check(f: Form): Record<string, string> {
+function check(f: Form, before: Form): Record<string, string> {
   const errors: Record<string, string> = {};
+  // R05: a missing job title or department stops a save only when this save changes it.
+  const untouched = sameAsBefore(toAccount(f), toAccount(before), ASKED_WHEN_CHANGED);
   const account = StaffAccountInput.safeParse(toAccount(f));
   for (const issue of account.success ? [] : account.error.issues) {
     const field = String(issue.path[0] ?? '');
-    if (field && !errors[field]) errors[field] = FIELD_ERRORS[field] ?? issue.message;
+    if (field && !untouched.has(field) && !errors[field])
+      errors[field] = FIELD_ERRORS[field] ?? issue.message;
   }
   const details = StaffDetailsInput.safeParse(toDetails(f));
   for (const issue of details.success ? [] : details.error.issues) {
@@ -493,7 +503,7 @@ function EditForm({
 
   const onSave = () => {
     if (!m) return;
-    const found = check(form);
+    const found = check(form, initial);
     setErrors(found);
     if (Object.keys(found).length) return;
     // R08: a half-typed date reads as empty to the browser; saving it would remove the date

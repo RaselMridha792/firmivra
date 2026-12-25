@@ -171,10 +171,19 @@ export function PromotionsScreen() {
                     </td>
                     <td
                       className="px-4 py-3 text-heading"
-                      aria-label={`${p.usageCount} of ${p.usageLimit ?? 'unlimited'} redemptions`}
+                      aria-label={`${p.usageCount} of ${p.usageLimit ?? 'unlimited'} redemptions${p.testUsageCount ? `; ${p.testUsageCount} in test orders, not counted` : ''}`}
                     >
                       {p.usageCount}
                       {p.usageLimit === null ? '' : ` / ${p.usageLimit}`}
+                      {p.testUsageCount ? (
+                        // R9: a test order's use is shown apart and never counts as a redemption.
+                        <span
+                          className="block text-xs font-normal whitespace-nowrap text-muted"
+                          data-testid="promotion-test-uses"
+                        >
+                          + {p.testUsageCount} in test orders
+                        </span>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3">
                       <Badge tone={STATUS[p.status].tone}>{STATUS[p.status].label}</Badge>

@@ -9,6 +9,7 @@ import type {
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
+import { usableTimeZone } from '../appointments/calendar.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { CatalogPackagesService } from './catalog-packages.service.js';
 import { CatalogServicesService } from './catalog-services.service.js';
@@ -41,7 +42,8 @@ const rulesOf = (
 
 const promotionInclude = {
   targets: true,
-  _count: { select: { redemptions: true } },
+  // Review 3 R9: test orders that tried the promotion are counted apart from real redemptions.
+  _count: { select: { redemptions: true, packageOrders: { where: { isTest: true } } } },
 } satisfies Prisma.PromotionInclude;
 type PromotionShape = Prisma.PromotionGetPayload<{ include: typeof promotionInclude }>;
 
@@ -82,6 +84,7 @@ export const toPromotion = (p: PromotionShape): Promotion => ({
   stackable: p.allowStacking,
   status: promotionStatus(p),
   usageCount: p._count.redemptions,
+  testUsageCount: p._count.packageOrders,
   usageLimit: p.usageLimit,
   updatedAt: iso(p.updatedAt),
 });
@@ -128,10 +131,17 @@ export class CatalogPromotionsService {
       where: { businessId, promoCode: body.code },
       include: { targets: true, _count: { select: { redemptions: true } } },
     });
+    // The firm's zone: a start or an end is read with its time in it (Review 3 R13).
+    const settings = await db.businessSettings.findUnique({
+      where: { businessId },
+      select: { timezone: true },
+    });
+    const timeZone = usableTimeZone(settings?.timezone);
     if (!p) {
       return {
         result: 'UNKNOWN_CODE',
         promotion: null,
+        timeZone,
         priceCents: item.priceCents,
         discountCents: null,
         conflict: null,
@@ -156,7 +166,10 @@ export class CatalogPromotionsService {
         endsOn: dayOf(p.endsAt),
         eligibility: p.eligibility,
         usageLimit: p.usageLimit,
+        startsAt: p.startsAt ? iso(p.startsAt) : null,
+        endsAt: p.endsAt ? iso(p.endsAt) : null,
       },
+      timeZone,
       priceCents: item.priceCents,
       discountCents: result === 'APPLIES' ? verdict.discountCents : null,
       conflict: verdict.conflict,

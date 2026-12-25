@@ -45,6 +45,11 @@ const STATUSES: { value: StaffStatusFilter; label: string }[] = [
 ];
 /** Create Staff's saved drafts: not people yet, so their own list (Owner and Admin). */
 const DRAFTS = 'drafts';
+/**
+ * A cell's text that may be long: it wraps at its spaces, a word longer than the cell breaks, and
+ * past two lines the rest is behind the cell's hover text. The cell can be as narrow as min-w-20.
+ */
+const LONG_TEXT = 'line-clamp-2 max-w-56 min-w-20 wrap-anywhere';
 export type DirectoryStatus = StaffView;
 
 type Dialog =
@@ -168,6 +173,8 @@ export function StaffDirectory({
     return items;
   };
 
+  // R05: a long name, job title or department wraps inside its cell (two lines, the rest behind
+  // the hover text), so Status, Last Login and the actions stay on the table at 1165 px.
   const columns: Column<StaffListItem>[] = [
     {
       id: 'name',
@@ -176,31 +183,44 @@ export function StaffDirectory({
         <Link
           href={`/team/${m.id}`}
           data-testid="staff-name"
-          className="flex items-center gap-3 font-bold whitespace-nowrap text-heading hover:underline"
+          title={m.name}
+          className="flex items-center gap-3 font-bold text-heading hover:underline"
         >
-          <span aria-hidden>
+          {/* shrink-0: the photo keeps its size however narrow the cell gets. */}
+          <span aria-hidden className="flex shrink-0">
             <Avatar name={m.name} src={m.avatarUrl ?? undefined} size="md" />
           </span>
-          {m.name}
+          <span className={LONG_TEXT}>{m.name}</span>
         </Link>
       ),
     },
     {
       id: 'title',
       label: 'Job Title',
-      className: 'whitespace-nowrap text-link',
-      cell: (m) => m.jobTitle ?? <span className="text-muted">—</span>,
+      className: 'text-link',
+      cell: (m) =>
+        m.jobTitle ? (
+          <span data-testid="staff-job-title" title={m.jobTitle} className={LONG_TEXT}>
+            {m.jobTitle}
+          </span>
+        ) : (
+          <span className="text-muted">—</span>
+        ),
     },
     {
       id: 'department',
       label: 'Department',
-      className: 'whitespace-nowrap text-link',
-      cell: (m) =>
-        m.departments.length ? (
-          m.departments.map((d) => d.name).join(', ')
+      className: 'text-link',
+      cell: (m) => {
+        const names = m.departments.map((d) => d.name).join(', ');
+        return names ? (
+          <span data-testid="staff-department" title={names} className={LONG_TEXT}>
+            {names}
+          </span>
         ) : (
           <span className="text-muted">—</span>
-        ),
+        );
+      },
     },
     { id: 'role', label: 'Role', cell: (m) => <RoleChip role={m.role} /> },
     {
@@ -300,7 +320,7 @@ export function StaffDirectory({
           columns={columns}
           selection={{ selected, onChange: onSelect }}
           rowActions={(m) => <RowMenu vertical label={`Actions for ${m.name}`} items={menu(m)} />}
-          tableClassName="[&_td]:py-0.5 [&_tbody_td]:border-divider [&_tbody_td:not(:first-child):not(:last-child)]:border-r [&_thead_th]:font-semibold [&_thead_th]:text-heading"
+          tableClassName="max-xl:[&_td]:px-2 max-xl:[&_th]:px-2 [&_td]:py-0.5 [&_tbody_td]:border-divider [&_tbody_td:not(:first-child):not(:last-child)]:border-r [&_thead_th]:font-semibold [&_thead_th]:text-heading"
           pageSize={pageSize}
           pageSizes={PAGE_SIZES}
           onPageSize={(size) => {
