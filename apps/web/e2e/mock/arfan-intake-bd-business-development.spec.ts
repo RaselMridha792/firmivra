@@ -186,3 +186,28 @@ test("BD-02.3: the firm's saved record uses the labels of the client's review", 
   );
   expect(wide).toBe(false);
 });
+
+test('BD-03.1: the status and the primary operating state are asked and reviewed', async ({
+  page,
+}) => {
+  await startForm(page, 'business-development');
+  await goToStep(page, /Business Details/);
+  await page
+    .getByRole('group', { name: /What best describes your current status/ })
+    .getByLabel('I already have a registered business')
+    .check();
+  const state = page.getByLabel(/In which state will you primarily operate your business/);
+  // Neither is optional: the step does not continue without the state.
+  await expect(state).toHaveValue('');
+  await page.getByTestId('intake-next').click();
+  await expect(page.getByTestId('step-line')).toHaveText(/Business Details/);
+  await state.selectOption({ label: 'Georgia' });
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  await review.locator('summary', { hasText: 'Business Details' }).click();
+  const answer = (label: string) => review.locator('dl > div', { hasText: label });
+  await expect(answer('What best describes your current status?')).toContainText(
+    'I already have a registered business',
+  );
+  await expect(answer('In which state will you primarily operate')).toContainText('Georgia');
+});

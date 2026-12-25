@@ -58,3 +58,29 @@ describe('BD-02.2 accounting method', () => {
     }
   });
 });
+
+describe('BD-03.1 business profile', () => {
+  it('keeps the startup or registered status and the primary operating state, both required', () => {
+    expect(question('currentStatus')).toEqual({
+      label: 'What best describes your current status?',
+      required: true,
+      options: [
+        'I am starting a new business',
+        'I already have a registered business',
+        'I am expanding an existing business',
+        'I am rebranding or restructuring an existing business',
+      ],
+    });
+    expect(question('primaryState')).toMatchObject({
+      label: 'In which state will you primarily operate your business?',
+      required: true,
+    });
+    const paths = check({}).paths;
+    expect(paths).toContain('currentStatus');
+    expect(paths).toContain('primaryState');
+    expect(check({ currentStatus: 'REGISTERED', primaryState: 'GA' }).answers).toMatchObject({
+      currentStatus: 'REGISTERED',
+      primaryState: 'GA',
+    });
+  });
+});
