@@ -1369,6 +1369,29 @@ export function createAutomationsMock({
       'PENDING',
       'PARTIAL_SUCCESS',
     ];
+    const SKIP_REASONS = [
+      {
+        code: 'MISSED_RUN',
+        message:
+          'This came due on Dec 1, 2026, 9:00 AM while automations were not running, and Missed runs is set to Skip.',
+      },
+      {
+        code: 'RULE_CONFLICT',
+        message:
+          'The rule “Client Reminder – 7 Days Before” also changes this client’s status for this event and goes first (higher priority, or older at the same priority).',
+      },
+      {
+        code: 'DUPLICATE_WINDOW',
+        message:
+          "This record already had a run of this rule in the last 7 days (Prevent duplicates, in the rule's Settings).",
+      },
+      {
+        code: 'MISSED_RUN',
+        message:
+          'This came due on Nov 20, 2026, 9:00 AM, more than 7 days before automations ran again, outside the Missed runs replay window.',
+      },
+    ];
+    let skips = 0;
     for (let n = 0; n < 60; n += 1) {
       const r = rules[n % (rules.length - 1)]!;
       if (!r.detail.definition) continue;
@@ -1378,7 +1401,10 @@ export function createAutomationsMock({
       const status =
         picked === 'PARTIAL_SUCCESS' && r.detail.definition.actions.length < 2 ? 'SUCCESS' : picked;
       const at = new Date(Date.now() - (n * 11 + (n % 5)) * 3_600_000 * 4);
-      const acts = actionsFor(r, status, at);
+      // Automations Review 3 R11, R12: a run the engine skipped has no action and says why, as
+      // the API does (a missed run, a conflicting rule, the duplicate window).
+      const skip = status === 'SKIPPED' ? SKIP_REASONS[skips++ % SKIP_REASONS.length]! : null;
+      const acts = skip ? [] : actionsFor(r, status, at);
       const ok = acts.filter((a) => a.status === 'SUCCESS').length;
       const bad = acts.filter((a) => a.status === 'FAILED').length;
       const client = CLIENT_NAMES[n % CLIENT_NAMES.length]!;
@@ -1404,8 +1430,9 @@ export function createAutomationsMock({
         depth: 0,
         parentRunId: null,
         finishedAt: status === 'PENDING' ? null : new Date(at.getTime() + 5000).toISOString(),
-        error:
-          status === 'FAILED' || (status === 'PARTIAL_SUCCESS' && bad > 0)
+        error: skip
+          ? { ...skip, remediation: null }
+          : status === 'FAILED' || (status === 'PARTIAL_SUCCESS' && bad > 0)
             ? {
                 code: 'INVALID_EMAIL',
                 message: 'Email could not be delivered.',
@@ -1790,7 +1817,13 @@ export function createAutomationsMock({
             last.id,
           );
         if (last?.status === 'SKIPPED')
-          return out('SKIPPED', 'It was skipped inside the rule’s duplicate window.', last.id);
+          return out(
+            'SKIPPED',
+            last.error && last.error.code !== 'DUPLICATE_WINDOW'
+              ? `It was skipped: ${last.error.message}`
+              : 'It was skipped inside the rule’s duplicate window.',
+            last.id,
+          );
         if (last) return out('IN_PROGRESS', 'It started and is still running.', last.id);
         if (r.detail.status !== 'ACTIVE')
           return out(
@@ -2096,7 +2129,31 @@ export function createAutomationsMock({
         const input = parseInput(ImportAutomationTemplateRequest, body);
         if (templates.some((t) => t.d.name.toLowerCase() === input.template.name.toLowerCase()))
           throw fail(409, 'DUPLICATE_NAME', 'A template with this name already exists.');
-        const v = viewOf(parseInput(AutomationDefinition, input.template.definition));
+        const definition = parseInput(AutomationDefinition, input.template.definition);
+        // Automations Review 3 R34, as the API does: a template names no record (an id typed
+        // into an action's text is refused), another firm's own choices (a person, a template,
+        // tags) are left out, and a connection the firm lacks is flagged.
+        const recordId = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+        definition.actions.forEach((a, i) => {
+          const fields = ACTIONS.find((x) => x.type === a.type)?.fields ?? [];
+          for (const [key, value] of Object.entries(a.config)) {
+            const kind = fields.find((f) => f.key === key)?.type;
+            if (kind === 'TEMPLATE' || kind === 'MEMBER' || kind === 'MEMBERS' || kind === 'TAGS') {
+              delete a.config[key];
+            } else if (typeof value === 'string' && recordId.test(value)) {
+              throw new ApiRequestError(
+                400,
+                'INVALID_DEFINITION',
+                'The definition is not valid',
+                undefined,
+                undefined,
+                [{ path: `actions.${i}.config.${key}`, message: 'A template names no record' }],
+              );
+            }
+          }
+        });
+        const v = viewOf(definition);
+        const required = input.template.requiredIntegrations ?? [];
         const t: Starter = {
           id: id('a200'),
           d: {
@@ -2105,8 +2162,8 @@ export function createAutomationsMock({
             description: input.template.description ?? null,
             category: input.template.category,
             starter: false,
-            requiredIntegrations: input.template.requiredIntegrations ?? [],
-            integrationsMissing: [],
+            requiredIntegrations: required,
+            integrationsMissing: required.filter((x) => !catalog().connectedProviders.includes(x)),
             triggerSummary: triggerText(v.trigger),
             actionsSummary: actionsText(v),
             archived: false,
@@ -2164,7 +2221,8 @@ export function createAutomationsMock({
       run(() => {
         const r = runs.find((x) => x.id === runId);
         if (!r) throw fail(404, 'NOT_FOUND', 'That run was not found.');
-        return r;
+        // R33: as the API answers a member who may not retry.
+        return role === 'STAFF' ? { ...r, canRerun: false, retryableActionKeys: [] } : r;
       }),
     rerun: (runId, body) =>
       run(() => {

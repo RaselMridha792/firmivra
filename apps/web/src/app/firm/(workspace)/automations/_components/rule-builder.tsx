@@ -62,11 +62,14 @@ import {
 import {
   AUTOMATIONS_KEY,
   AUTOMATION_ERRORS,
+  MISSED_POLICY_HINT,
   card,
   filled,
   outlined,
   quiet,
+  replayWindowError,
   subtle,
+  useAutomationRights,
 } from './automations-shared';
 
 interface Cond {
@@ -328,7 +331,9 @@ function Builder({
   const [saved, setSaved] = useState<AutomationRuleDetail | undefined>(initial);
   const [f, setF] = useState<Form>(() => (initial ? fromDetail(initial, catalog) : blank()));
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
-  const [errors, setErrors] = useState<Partial<Record<'name' | 'event' | 'actions', string>>>({});
+  const [errors, setErrors] = useState<
+    Partial<Record<'name' | 'event' | 'actions' | 'missedWindow', string>>
+  >({});
   const [template, setTemplate] = useState(false);
   const [matching, setMatching] = useState(false);
   // Automations Review 3 R27: Activate first shows one review; Test Only shows it without saving.
@@ -341,6 +346,9 @@ function Builder({
   // AU-F28: a rule's owner is an active Owner or Admin; only they change it.
   const { role } = useFirm();
   const canOwn = role === 'OWNER' || role === 'ADMIN';
+  // Automations Review 3 R33: a view-only member opens a rule to read it; saving, testing and
+  // activating need a write right, as the API requires.
+  const { write } = useAutomationRights();
   const owners = members.filter((m) => m.role === 'OWNER' || m.role === 'ADMIN');
   const ownerName =
     owners.find((m) => m.user.id === f.ownerUserId)?.user.name ??
@@ -481,6 +489,10 @@ function Builder({
     if (!f.name.trim()) e.name = 'Enter the rule name';
     if (!f.event) e.event = 'Choose what starts the automation';
     if (f.actions.length === 0) e.actions = 'Add at least one action';
+    // Automations Review 3 R11: the rule's own replay window, as the API takes it.
+    const windowError =
+      f.missedPolicy === 'REPLAY_WINDOW' ? replayWindowError(f.missedWindowDays) : undefined;
+    if (windowError) e.missedWindow = windowError;
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -1292,9 +1304,15 @@ function Builder({
                     min={1}
                     max={90}
                     value={f.missedWindowDays}
+                    {...(errors.missedWindow ? { error: errors.missedWindow } : {})}
                     onChange={(e) => set({ missedWindowDays: e.target.value })}
                   />
                 ) : null}
+                <p className="text-xs text-muted" data-testid="rule-missed-policy-hint">
+                  {f.missedPolicy === 'FIRM_DEFAULT'
+                    ? 'This rule follows the firm’s choice in Automation Settings.'
+                    : MISSED_POLICY_HINT[f.missedPolicy]}
+                </p>
               </div>
               <Checkbox
                 label="Add to calendar"
@@ -1452,56 +1470,63 @@ function Builder({
         <Link href="/automations" className={subtle}>
           Cancel
         </Link>
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            className={outlined}
-            disabled={save.isPending}
-            onClick={() => {
-              if (!check()) return;
-              if (saved) setTemplate(true);
-              else
-                run(false, (r) => {
-                  setSaved(r);
-                  setTemplate(true);
-                  router.replace(`/automations/${r.id}/edit`);
-                });
-            }}
-          >
-            Save as Template
-          </button>
-          <button
-            type="button"
-            className={outlined}
-            disabled={save.isPending}
-            data-testid="test-only"
-            onClick={() => {
-              if (check()) setReview('test');
-            }}
-          >
-            Test Only
-          </button>
-          <button
-            type="button"
-            className={outlined}
-            disabled={save.isPending || saved?.status === 'ARCHIVED'}
-            data-testid="save-draft"
-            onClick={() => run(false)}
-          >
-            Save as Draft
-          </button>
-          <button
-            type="button"
-            className={filled}
-            disabled={save.isPending || saved?.status === 'ARCHIVED'}
-            data-testid="save-activate"
-            onClick={() => {
-              if (check()) setReview('activate');
-            }}
-          >
-            Save &amp; Activate
-          </button>
-        </div>
+        {write ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              className={outlined}
+              disabled={save.isPending}
+              onClick={() => {
+                if (!check()) return;
+                if (saved) setTemplate(true);
+                else
+                  run(false, (r) => {
+                    setSaved(r);
+                    setTemplate(true);
+                    router.replace(`/automations/${r.id}/edit`);
+                  });
+              }}
+            >
+              Save as Template
+            </button>
+            <button
+              type="button"
+              className={outlined}
+              disabled={save.isPending}
+              data-testid="test-only"
+              onClick={() => {
+                if (check()) setReview('test');
+              }}
+            >
+              Test Only
+            </button>
+            <button
+              type="button"
+              className={outlined}
+              disabled={save.isPending || saved?.status === 'ARCHIVED'}
+              data-testid="save-draft"
+              onClick={() => run(false)}
+            >
+              Save as Draft
+            </button>
+            <button
+              type="button"
+              className={filled}
+              disabled={save.isPending || saved?.status === 'ARCHIVED'}
+              data-testid="save-activate"
+              onClick={() => {
+                if (check()) setReview('activate');
+              }}
+            >
+              Save &amp; Activate
+            </button>
+          </div>
+        ) : (
+          <p className="text-sm text-muted" data-testid="builder-read-only">
+            You can read this rule. Saving, testing or activating it needs a create or edit right on
+            Automations.
+          </p>
+        )}
       </footer>
       {review ? (
         <ActivateReviewDialog

@@ -121,6 +121,27 @@ const FIELD_ACTIONS = {
 /** Config equality for conflict checks must ignore object key insertion order. */
 export const sameActionConfig = (left: unknown, right: unknown): boolean =>
   canonicalJson(left) === canonicalJson(right);
+const TAG_ACTIONS = ['ADD_CLIENT_TAGS', 'REMOVE_CLIENT_TAGS'];
+const tagIdsOf = (config: unknown): string[] => {
+  const ids = (config as { tagIds?: unknown } | null)?.tagIds;
+  return Array.isArray(ids) ? ids.filter((v): v is string => typeof v === 'string') : [];
+};
+type ActionLike = { type: string; config: unknown };
+/**
+ * Automations Review 3 R12: two actions that can't both hold for one client. Either they set the
+ * same field (status, assigned staff, priority) to different values, or one adds a tag the other
+ * removes.
+ */
+export const actionsConflict = (a: ActionLike, b: ActionLike): boolean => {
+  if (a.type in FIELD_ACTIONS) return a.type === b.type && !sameActionConfig(a.config, b.config);
+  if (TAG_ACTIONS.includes(a.type) && TAG_ACTIONS.includes(b.type) && a.type !== b.type) {
+    const other = new Set(tagIdsOf(b.config));
+    return tagIdsOf(a.config).some((id) => other.has(id));
+  }
+  return false;
+};
+const conflictField = (type: string): string =>
+  type in FIELD_ACTIONS ? FIELD_ACTIONS[type as keyof typeof FIELD_ACTIONS] : 'tags';
 const RANK: Record<string, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
 /** Higher priority first, then the older rule, then by id: the same order from every rule's scan. */
 const byPrecedence = (
@@ -516,9 +537,7 @@ export class AutomationEngine {
               r.actionConditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
               ctx.today,
             ) &&
-            applicableActions.some(
-              (action) => action.type === r.type && !sameActionConfig(action.config, r.config),
-            );
+            applicableActions.some((action) => actionsConflict(action, r));
           if (!matchesRule) return false;
 
           const sourceEventKey = `${v.triggerEvent}:${c.recordId}:${c.occurrence}`;
@@ -617,7 +636,8 @@ export class AutomationEngine {
 
   /**
    * Automations Review 3 R12: the other live rules on this event and timing whose actions set one
-   * of the client fields this rule sets, to a different value.
+   * of the client fields this rule sets, to a different value, or add a tag this rule removes (or
+   * remove one it adds).
    */
   private async rivalsOf(
     tx: TxClient,
@@ -632,7 +652,7 @@ export class AutomationEngine {
     actions: Action[],
     missedDefaults: { policy: MissedPolicy; days: number },
   ) {
-    const mine = actions.filter((a) => a.type in FIELD_ACTIONS);
+    const mine = actions.filter((a) => a.type in FIELD_ACTIONS || TAG_ACTIONS.includes(a.type));
     if (mine.length === 0) return [];
     const others = await tx.automationRule.findMany({
       where: {
@@ -655,11 +675,7 @@ export class AutomationEngine {
         return [];
       const view = viewOf(ov);
       return view.actions.flatMap((action) => {
-        if (
-          !(action.type in FIELD_ACTIONS) ||
-          !mine.some((m) => m.type === action.type && !sameActionConfig(m.config, action.config))
-        )
-          return [];
+        if (!mine.some((m) => actionsConflict(m, action))) return [];
         return [
           {
             id: o.id,
@@ -669,7 +685,7 @@ export class AutomationEngine {
             type: action.type,
             config: action.config,
             actionConditions: action.onlyIf ?? [],
-            field: FIELD_ACTIONS[action.type as keyof typeof FIELD_ACTIONS],
+            field: conflictField(action.type),
             matchMode: ov.matchMode,
             conditions: view.conditions,
             versionCreatedAt: ov.createdAt,
