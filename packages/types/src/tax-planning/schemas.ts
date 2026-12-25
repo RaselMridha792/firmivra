@@ -993,6 +993,59 @@ export const PlanPdfQuery = z.strictObject({
 export type PlanPdfQuery = z.input<typeof PlanPdfQuery>;
 export type PlanPdfMode = z.output<typeof PlanPdfQuery>['mode'];
 
+/**
+ * Review 3 (R02): the plan's Word-style document view. Its sections are the plan's client-facing
+ * content, read from the plan (or from a kept version's own snapshot), never typed again: the
+ * same sections as its PDF. Staff notes, figures, assumptions and files are never in it.
+ */
+export const PlanWordDocument = z.object({
+  firmName: z.string(),
+  clientName: z.string(),
+  planName: z.string(),
+  taxYear: z.number().int(),
+  /** The kept version shown; null for the plan as it is now, while it is being worked on. */
+  version: z.number().int().nullable(),
+  /** Not a kept version: marked Draft (or Working copy for a closed plan). */
+  draft: z.boolean(),
+  workingCopy: z.boolean(),
+  /** A closed plan's final kept version (the newest sent, else the newest kept). */
+  finalVersion: z.number().int().nullable(),
+  /** The day the version was kept, or today in the firm's zone for a draft (YYYY-MM-DD). */
+  date: z.string(),
+  clientNotes: z.string().nullable(),
+  strategies: z.array(
+    z.object({
+      name: z.string(),
+      category: z.string(),
+      estimateCents: z.number().int().nullable(),
+    }),
+  ),
+  projectedSavingsCents: z.number().int().nullable(),
+  disclaimer: z.string(),
+  /** The firm's brand colour (`#rrggbb`), or null. */
+  brandColor: z.string().nullable(),
+  /** The firm's logo for a white page (PNG or JPEG) as a data URL, or null when it has none. */
+  logo: z.string().nullable(),
+});
+export type PlanWordDocument = z.infer<typeof PlanWordDocument>;
+
+/** R02: where the firm's logo sits on the page, or hidden. */
+export const PlanDocumentLogo = z.enum(['left', 'center', 'right', 'none']);
+export type PlanDocumentLogo = z.infer<typeof PlanDocumentLogo>;
+/** R02: the page margins: 0.5, 1 or 1.5 inches. */
+export const PlanDocumentMargins = z.enum(['narrow', 'normal', 'wide']);
+export type PlanDocumentMargins = z.infer<typeof PlanDocumentMargins>;
+
+/**
+ * R02: the plan as an editable Word file (.docx), with the layout chosen in the document view.
+ * Made for the staff member who asked: nothing is sent to the client (the client gets the PDF).
+ */
+export const PlanDocxQuery = z.strictObject({
+  logo: PlanDocumentLogo.default('left'),
+  margins: PlanDocumentMargins.default('normal'),
+});
+export type PlanDocxQuery = z.input<typeof PlanDocxQuery>;
+
 // ---------- Strategy library ----------
 
 export const PlanningStrategy = z.object({

@@ -19,6 +19,8 @@ import {
   PlanInputCatalog,
   PlanDocumentId,
   type PlanPdfMode,
+  PlanWordDocument,
+  PlanDocxQuery,
   PlanPdfQuery,
   PlanStrategyId,
   PlanVersionDetail,
@@ -245,6 +247,28 @@ export function createTaxPlanningClient(request: ApiRequest, binary: ApiBinaryDo
       binary(
         `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/pdf${toQuery(parseInput(PlanPdfQuery, { mode }))}`,
         'tax-plan.pdf',
+      ),
+    /**
+     * Review 3 (R02): the plan's client-facing sections for its Word-style document view: the
+     * plan as it is now (its newest kept version while frozen), or one kept version.
+     */
+    planDocument: async (id: string, version?: number): Promise<PlanWordDocument> =>
+      request(
+        PlanWordDocument,
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/document`,
+      ),
+    /**
+     * Review 3 (R02): the plan as an editable Word file (.docx), laid out as chosen. Audited as a
+     * download; nothing is sent.
+     */
+    planDocx: async (
+      id: string,
+      version?: number,
+      layout: PlanDocxQuery = {},
+    ): Promise<ApiBinaryFile> =>
+      binary(
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/docx${toQuery(parseInput(PlanDocxQuery, layout))}`,
+        'tax-plan.docx',
       ),
 
     // ----- Strategy library -----

@@ -16,7 +16,9 @@ import { z } from 'zod';
 import {
   type OkResponse,
   PlanDocumentId,
+  PlanDocxQuery,
   PlanPdfQuery,
+  type PlanWordDocument,
   type PlanInputCatalog,
   PlanningResourceKey,
   type PlanningCalendar,
@@ -52,6 +54,7 @@ import { INPUT_CATALOG } from './catalog.js';
 import { TaxCalculatorService } from './calculator.service.js';
 import { TaxOpportunitiesService } from './opportunities.service.js';
 import { TaxOverviewService } from './overview.service.js';
+import { PLAN_DOCX_TYPE } from './plan-docx.js';
 import { type PlanPdfFile, TaxPlanPdfService } from './plan-pdf.service.js';
 import { TaxPlansService } from './plans.service.js';
 import { TaxScreeningService } from './screening.service.js';
@@ -111,6 +114,14 @@ const pdfFile = (file: PlanPdfFile, mode: 'preview' | 'download') =>
     type: 'application/pdf',
     length: file.bytes.byteLength,
     disposition: `${mode === 'download' ? 'attachment' : 'inline'}; filename="${file.fileName}"`,
+  });
+
+/** Review 3 (R02): the Word file, always saved as a file under its own name. */
+const docxFile = (file: PlanPdfFile) =>
+  new StreamableFile(file.bytes, {
+    type: PLAN_DOCX_TYPE,
+    length: file.bytes.byteLength,
+    disposition: `attachment; filename="${file.fileName}"`,
   });
 
 const who = (auth: AuthContext, tenant: TenantContext) => {
@@ -535,6 +546,61 @@ export class TaxPlanningController {
       await this.pdfs.pdf(w.businessId, w.tenant, w.userId, id, version, query.mode),
       query.mode,
     );
+  }
+
+  /**
+   * Review 3 (R02): the plan's client-facing sections for its Word-style document view: the plan
+   * as it is now (its newest kept version while frozen, else the working copy marked Draft).
+   */
+  @Get('plans/:id/document')
+  @Header('Cache-Control', 'no-store')
+  planDocument(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<PlanWordDocument> {
+    const w = who(auth, tenant);
+    return this.pdfs.document(w.businessId, w.tenant, w.userId, id, null);
+  }
+
+  /** Review 3 (R02): one kept version's document view, from its own snapshot. */
+  @Get('plans/:id/versions/:version/document')
+  @Header('Cache-Control', 'no-store')
+  versionDocument(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('version', versionPipe) version: number,
+  ): Promise<PlanWordDocument> {
+    const w = who(auth, tenant);
+    return this.pdfs.document(w.businessId, w.tenant, w.userId, id, version);
+  }
+
+  /** Review 3 (R02): the plan as it is now as an editable Word file, laid out as chosen. */
+  @Get('plans/:id/docx')
+  @Header('Cache-Control', 'no-store')
+  async planDocx(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Query(new ZodValidationPipe(PlanDocxQuery)) query: z.output<typeof PlanDocxQuery>,
+  ): Promise<StreamableFile> {
+    const w = who(auth, tenant);
+    return docxFile(await this.pdfs.docx(w.businessId, w.tenant, w.userId, id, null, query));
+  }
+
+  /** Review 3 (R02): one kept version as a Word file, from its own snapshot. */
+  @Get('plans/:id/versions/:version/docx')
+  @Header('Cache-Control', 'no-store')
+  async versionDocx(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('version', versionPipe) version: number,
+    @Query(new ZodValidationPipe(PlanDocxQuery)) query: z.output<typeof PlanDocxQuery>,
+  ): Promise<StreamableFile> {
+    const w = who(auth, tenant);
+    return docxFile(await this.pdfs.docx(w.businessId, w.tenant, w.userId, id, version, query));
   }
 
   // ----- Strategy library -----

@@ -426,6 +426,11 @@ export const cases: CaseModule['cases'] = {
   // Review 3 (R01): the plan's PDF, as it is now and of a kept version.
   [`GET ${BASE}/plans/:id/pdf`]: { params: { id: 'taxPlan' } },
   [`GET ${BASE}/plans/:id/versions/:version/pdf`]: { params: { id: 'taxPlan' } },
+  // Review 3 (R02): the plan's document view and Word file, as it is now and of a kept version.
+  [`GET ${BASE}/plans/:id/document`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/versions/:version/document`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/docx`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/versions/:version/docx`]: { params: { id: 'taxPlan' } },
 
   [`GET ${BASE}/strategies/:id`]: { params: { id: 'taxStrategy' } },
   [`PATCH ${BASE}/strategies/:id`]: {

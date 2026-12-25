@@ -37,6 +37,7 @@ import {
   type MemberRef,
   type PlanInput,
   type PlanStrategy,
+  type PlanWordDocument,
   type PlanVersionDetail,
   type PlanAction,
   type PlanApproval,
@@ -62,7 +63,14 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockPlanDocx } from './plan-docx';
 import { mockPlanPdf, mockPlanPdfName } from './plan-pdf';
+
+/** Mock mode only: the firm's logo for the plan's document view (a synthetic badge). */
+const mockLogo = () =>
+  `data:image/svg+xml,${encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="48"><rect width="180" height="48" rx="8" fill="#0a5c8f"/><text x="90" y="31" font-family="Arial" font-size="18" font-weight="bold" fill="#ffffff" text-anchor="middle">LVP (sample)</text></svg>',
+  )}`;
 
 /**
  * Mock data for `api.taxPlanning` (R55 contract, Tax Planning & Strategy). Synthetic clients only,
@@ -441,6 +449,54 @@ export function createTaxPlanningMock({
   const run = async <T>(work: () => T): Promise<T> => {
     await mockDelay();
     return copy(work());
+  };
+  /** Review 3 (R02): the plan's client-facing sections, as the document view shows them. */
+  const documentOf = (pid: string, v?: number): PlanWordDocument => {
+    const p = findPlan(pid);
+    const kept =
+      v !== undefined
+        ? p._versions.find((r) => r.version === v)
+        : CONTENT_FROZEN.includes(p.status)
+          ? p._versions[0]
+          : undefined;
+    if (v !== undefined && !kept) throw fail(404, 'NOT_FOUND', 'That version was not found.');
+    const working = !kept && p.status === 'CLOSED';
+    const final = p._versions.find((r) => r.event === 'SENT')?.version ?? p._versions[0]?.version;
+    const label: Record<string, string> = {
+      RETIREMENT: 'Retirement',
+      DEDUCTIONS: 'Deductions',
+      BUSINESS: 'Business',
+      CREDITS: 'Credits',
+      ENTITY: 'Entity',
+      TIMING: 'Timing',
+      INVESTMENT: 'Investment',
+      ESTATE_OTHER: 'Estate & Other',
+    };
+    const strategies = kept
+      ? kept.strategies
+      : p.strategies.filter((s) => s.selected && s.status !== 'DECLINED');
+    const note = (kept ? kept.clientNotes : p.clientNotes)?.trim();
+    return {
+      firmName: 'LVP Accounting & Taxes',
+      clientName: p.client.name,
+      planName: kept?.planName ?? p.name,
+      taxYear: kept?.taxYear ?? p.planYear,
+      version: kept?.version ?? null,
+      draft: !kept,
+      workingCopy: working,
+      finalVersion: working ? (final ?? null) : null,
+      date: (kept?.createdAt ?? new Date().toISOString()).slice(0, 10),
+      clientNotes: note ? note : null,
+      strategies: strategies.map((s) => ({
+        name: s.name,
+        category: (s.category && label[s.category]) || 'Other',
+        estimateCents: s.estimate.cents,
+      })),
+      projectedSavingsCents: kept ? kept.projectedSavingsCents : p.projectedSavingsCents,
+      disclaimer: kept?.disclaimer ?? p.disclaimer,
+      brandColor: '#0a5c8f',
+      logo: mockLogo(),
+    };
   };
   const CONTENT_FROZEN: readonly string[] = [
     'FINALIZED',
@@ -2184,6 +2240,48 @@ export function createTaxPlanningMock({
             ],
             !kept,
             working,
+          ),
+        };
+      }),
+    // Review 3 (R02): the plan's document view and Word file, from the same content as the PDF: a
+    // kept version as it was kept; without one, the newest kept version while the content is
+    // frozen, else the plan as it is now, marked Draft.
+    planDocument: (pid, v) => run(() => documentOf(pid, v)),
+    planDocx: (pid, v, layout = {}) =>
+      run(() => {
+        const d = documentOf(pid, v);
+        const margins = { narrow: 720, normal: 1440, wide: 2160 }[layout.margins ?? 'normal'];
+        const label = d.workingCopy
+          ? 'Working copy (not the sent version)'
+          : d.draft
+            ? 'Draft'
+            : `Version ${d.version}`;
+        const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString('en-US')}`;
+        return {
+          name: mockPlanPdfName(d.planName, d.taxYear, d.version, d.workingCopy).replace(
+            /\.pdf$/,
+            '.docx',
+          ),
+          type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          bytes: mockPlanDocx(
+            [
+              d.firmName,
+              `Logo: ${layout.logo ?? 'left'}`,
+              d.planName,
+              `Prepared for ${d.clientName}`,
+              `Tax year ${d.taxYear} - ${label}`,
+              ...(d.clientNotes ? ['Notes for you', d.clientNotes] : []),
+              'Recommended strategies',
+              ...d.strategies.map(
+                (s) =>
+                  `${s.name} - ${s.category}: ${s.estimateCents === null ? 'Not estimated' : usd(s.estimateCents)}`,
+              ),
+              ...(d.projectedSavingsCents === null
+                ? []
+                : [`Projected savings (estimated): ${usd(d.projectedSavingsCents)}`]),
+              d.disclaimer,
+            ],
+            margins,
           ),
         };
       }),

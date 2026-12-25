@@ -23,6 +23,7 @@ import {
   ArrowRight,
   ArrowDown,
   ArrowUp,
+  FileDoc,
   FileText,
   Plus,
   Trash,
@@ -143,14 +144,24 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
         </div>
         {p ? <PlanPill status={p.status} conflict={p.statusConflict} /> : null}
         {p ? (
-          <button
-            type="button"
-            className={outlined}
-            data-testid="preview-as-client"
-            onClick={() => setPreviewOpen(true)}
-          >
-            Preview as Client
-          </button>
+          <span className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={outlined}
+              data-testid="preview-as-client"
+              onClick={() => setPreviewOpen(true)}
+            >
+              Preview as Client
+            </button>
+            {/* Review 3 (R02): the same plan as a Word-style document, from the builder's data. */}
+            <Link
+              href={`/tax-planning/plans/${encodeURIComponent(p.id)}/document`}
+              className={outlined}
+              data-testid="open-document-view"
+            >
+              Document View
+            </Link>
+          </span>
         ) : null}
       </header>
       {message ? (
@@ -2130,6 +2141,25 @@ function StepReview({
                 <PlanPdfButtons pdf={pdf} />
               </div>
             </div>
+            {/*
+          Review 3 (R02): the plan as a Word-style document, read from what the builder holds, with
+          its layout and an editable .docx. Nothing is sent.
+        */}
+            <div data-testid="plan-word">
+              <h3 className="mb-1 text-sm font-semibold text-heading">Word Document</h3>
+              <p className="mb-2 text-sm text-muted">
+                See the plan laid out as pages, choose where the logo goes and the margins, and
+                download it as an editable Word file (.docx). It uses what is entered here; nothing
+                is typed again and nothing is sent to the client.
+              </p>
+              <Link
+                href={`/tax-planning/plans/${encodeURIComponent(plan.id)}/document`}
+                className={subtle}
+                data-testid="plan-word-open"
+              >
+                <FileDoc aria-hidden weight="bold" className="size-4" /> Open Document View
+              </Link>
+            </div>
             <div data-testid="plan-versions" id="plan-version-history" className="scroll-mt-24">
               <h3 className="mb-1 text-sm font-semibold text-heading">Version History</h3>
               {versions.data?.length === 0 ? (
@@ -2156,6 +2186,14 @@ function StepReview({
                         View
                       </button>
                       <PlanPdfButtons pdf={pdf} version={v.version} compact />
+                      <Link
+                        href={`/tax-planning/plans/${encodeURIComponent(plan.id)}/document?version=${v.version}`}
+                        className={linkBtn}
+                        aria-label={`Document View of version ${v.version}`}
+                        data-testid="version-document"
+                      >
+                        Document View
+                      </Link>
                     </span>
                   </li>
                 ))}
