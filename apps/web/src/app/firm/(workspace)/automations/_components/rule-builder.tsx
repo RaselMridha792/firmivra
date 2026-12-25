@@ -32,6 +32,7 @@ import {
   ArrowUp,
   ArrowDown,
 } from '@phosphor-icons/react';
+import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -328,6 +329,7 @@ function Builder({
   catalog: AutomationCatalog;
 }) {
   const router = useRouter();
+  const qc = useQueryClient();
   const [saved, setSaved] = useState<AutomationRuleDetail | undefined>(initial);
   const [f, setF] = useState<Form>(() => (initial ? fromDetail(initial, catalog) : blank()));
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
@@ -501,6 +503,8 @@ function Builder({
     save.mutate(activate, {
       onSuccess: (r) => {
         setSaved(r);
+        // Reopening the rule shows what was saved, even before the refetch lands.
+        qc.setQueryData([...AUTOMATIONS_KEY, 'rule', r.id], r);
         setMessage({
           text: activate ? `${r.name} is active.` : 'Rule saved as a draft.',
           tone: 'success',
