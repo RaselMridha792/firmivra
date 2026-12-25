@@ -177,7 +177,7 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     currentStatus: 'STARTING',
     businessType: 'LLC',
     hasNameInMind: false,
-    accountingYear: 'CALENDAR',
+    businessTaxYear: 'CALENDAR',
     usesSoftware: 'NOT_YET',
     hasBookkeeper: 'NO',
     productsOrServices: 'Mobile coffee cart',
@@ -378,7 +378,7 @@ describe('the follow-up questions show only for the answer they follow', () => {
       'proposedName',
     ]);
     expect(
-      issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, accountingYear: 'FISCAL' })),
-    ).toEqual(['fiscalStartMonth']);
+      issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, businessTaxYear: 'FISCAL' })),
+    ).toEqual(['fiscalYearEndMonth']);
   });
 });

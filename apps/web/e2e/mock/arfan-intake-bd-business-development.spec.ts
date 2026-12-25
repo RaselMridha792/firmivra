@@ -73,3 +73,27 @@ test("BD-01.2: the final review lists the sections in the form's order", async (
   await rows.nth(3).getByRole('button', { name: /Edit/ }).click();
   await expect(page.getByTestId('step-line')).toHaveText('Step 2 of 4: Business Details');
 });
+
+test('BD-02.1: the tax year is its own question, with the year-end of a fiscal year', async ({
+  page,
+}) => {
+  await startForm(page, 'business-development');
+  await goToStep(page, /Business Details/);
+  const taxYear = page.getByRole('group', { name: /What tax year does your business use/ });
+  const yearEnd = page.getByLabel(/In which month does your fiscal year end/);
+  for (const name of ['Calendar year', 'Not sure']) {
+    await taxYear.getByLabel(name, { exact: true }).check();
+    await expect(yearEnd).toHaveCount(0);
+  }
+  await taxYear.getByLabel('Fiscal year', { exact: true }).check();
+  await yearEnd.selectOption({ label: 'June' });
+  await taxYear.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-021-1440.png' });
+
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  await review.locator('summary', { hasText: 'Business Details' }).click();
+  const answer = (label: string) => review.locator('dl > div', { hasText: label });
+  await expect(answer('What tax year does your business use?')).toContainText('Fiscal year');
+  await expect(answer('In which month does your fiscal year end?')).toContainText('June');
+});

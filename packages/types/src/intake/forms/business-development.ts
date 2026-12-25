@@ -175,24 +175,18 @@ export const BUSINESS_DEVELOPMENT_FORM: IntakeFormDefinition = {
           'accounting',
           'Accounting & Financial Structure',
           [
+            // Intake guide B BD-02.1: the tax year on its own, apart from the accounting method.
             f.radio(
-              'accountingYear',
-              'Which accounting method do you plan to use?',
-              opts({
-                CALENDAR: 'Calendar Year (January - December)',
-                FISCAL: 'Fiscal Year (choose start month)',
-                NOT_SURE: 'Not sure - I need help with this',
-              }),
+              'businessTaxYear',
+              'What tax year does your business use?',
+              opts({ CALENDAR: 'Calendar year', FISCAL: 'Fiscal year', NOT_SURE: 'Not sure' }),
               R,
             ),
             f.select(
-              'fiscalStartMonth',
-              'If you select Fiscal Year, please choose your start month.',
+              'fiscalYearEndMonth',
+              'In which month does your fiscal year end?',
               opts(MONTHS),
-              {
-                ...R,
-                showIf: is('accountingYear', 'FISCAL'),
-              },
+              { ...R, showIf: is('businessTaxYear', 'FISCAL') },
             ),
             f.radio(
               'usesSoftware',
