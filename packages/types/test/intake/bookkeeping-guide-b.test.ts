@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BOOKKEEPING_FORM, checkIntakeAnswers, IntakeFormDefinition } from '../../src/index.js';
+import {
+  BOOKKEEPING_FORM,
+  checkIntakeAnswers,
+  IntakeFormDefinition,
+  outstandingDocuments,
+} from '../../src/index.js';
 
 // Intake guide B: Bookkeeping rows (BK). Synthetic answers only.
 
@@ -54,5 +59,48 @@ describe('BK-02.1 documents now or later', () => {
       }
     }
     expect(IntakeFormDefinition.safeParse(broken).success).toBe(false);
+  });
+});
+
+describe('BK-02.2 outstanding documents', () => {
+  const list = (answers: Record<string, unknown>, received: string[] = []) =>
+    outstandingDocuments(form, answers, new Set(received)).map((d) => [d.key, d.reason]);
+
+  it('lists what the client provides later, in the form order, until its file arrives', () => {
+    const later = { documentsTiming: 'LATER' };
+    expect(list(later)).toEqual([
+      ['formationDocument', null],
+      ['einDocument', null],
+      ['lastYearReturn', null],
+    ]);
+    expect(list(later, ['einDocument'])).toEqual([
+      ['formationDocument', null],
+      ['lastYearReturn', null],
+    ]);
+    expect(list(later, ['formationDocument', 'einDocument', 'lastYearReturn'])).toEqual([]);
+  });
+
+  it("keeps a document the client doesn't have, with the reason, and drops it once uploaded", () => {
+    const answers = { einDocument: { notAvailable: true, reason: ' Waiting for the IRS ' } };
+    const [, ein] = outstandingDocuments(form, answers, new Set());
+    expect(ein).toEqual({
+      key: 'einDocument',
+      label: 'Business EIN Document',
+      notAvailable: true,
+      reason: 'Waiting for the IRS',
+    });
+    expect(list(answers, ['einDocument']).map(([key]) => key)).not.toContain('einDocument');
+  });
+
+  it('never lists an optional or a hidden document', () => {
+    const keys = list({ hasInventory: false }).map(([key]) => key);
+    expect(keys).not.toContain('supportingDocuments');
+    expect(keys).not.toContain('inventoryRecords');
+    // A reason left behind on a question the answers now hide.
+    const hidden = { inventoryRecords: { notAvailable: true, reason: 'None' } };
+    expect(list({ ...hidden, hasInventory: false }).map(([k]) => k)).not.toContain(
+      'inventoryRecords',
+    );
+    expect(list({ ...hidden, hasInventory: true })).toContainEqual(['inventoryRecords', 'None']);
   });
 });

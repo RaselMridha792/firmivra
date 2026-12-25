@@ -10,6 +10,7 @@ import {
   type FormCategory,
   INTAKE_FILE_SIZE_CHOICES,
   INTAKE_FORMS,
+  intakeFields,
   type IntakeAnswers,
   type IntakeFormDetail,
   type IntakeFormKey,
@@ -60,6 +61,34 @@ const formTypeOf = (label: string) => {
   const form = label.split(' ').slice(1, -1).join(' ');
   return form && form !== 'Tax' ? form : null;
 };
+
+/** The files of the submitted sample forms, each with the upload question it answers. */
+const ANNUAL_FILES: [string, string][] = [
+  ['W-2_2025.pdf', 'incomeDocuments'],
+  ['Driver_License.jpg', 'governmentId'],
+  ['Social_Security_Card.pdf', 'socialSecurityCard'],
+  ['Birth_Certificate.pdf', 'dependentDocuments'],
+];
+const BOOKKEEPING_FILES: [string, string][] = [['EIN_Letter.pdf', 'einDocument']];
+const questionOf = (slot: string) =>
+  [INTAKE_FORMS.ANNUAL_TAX!, INTAKE_FORMS.BOOKKEEPING!]
+    .flatMap(intakeFields)
+    .find((f) => f.key === slot)?.label ?? null;
+
+/** A submitted Bookkeeping form of a client who provides some documents later. */
+const bookkeepingAnswers = (r: AssignedFormRecord, base: IntakeAnswers): IntakeAnswers => ({
+  firstName: base['firstName'] ?? null,
+  lastName: base['lastName'] ?? null,
+  email: base['email'] ?? null,
+  phone: base['phone'] ?? null,
+  businessName: `${r.recipient.name.split(' ').at(-1) ?? 'Sample'} Pottery Studio (sample)`,
+  entityType: 'LLC',
+  commonExpenses: ['NONE'],
+  startMonth: '2026-10',
+  needsCatchUp: false,
+  documentsTiming: 'LATER',
+  lastYearReturn: { notAvailable: true, reason: 'The return is still being prepared.' },
+});
 
 /** The categories with a mock service, and the service kind (one of the built-in forms' six). */
 const KIND_OF_CATEGORY: Partial<Record<FormCategory, IntakeFormKey>> = {
@@ -366,17 +395,19 @@ function seed(empty: boolean): Store {
           progress: {
             percent: submitted ? 100 : status === 'IN_PROGRESS' ? 45 : 0,
             allQuestionsAnswered: submitted,
-            requiredDocumentsUploaded: submitted,
+            // BK-02.2: Kendra's Bookkeeping form was sent with two documents still to come.
+            requiredDocumentsUploaded: submitted && name !== 'Kendra Gill',
             submitted,
             readyForReview: status === 'SUBMITTED' || status === 'UNDER_REVIEW',
           },
           documents: submitted
-            ? ['W-2_2025.pdf', 'Driver_License.jpg', 'Prior_Year_Return.pdf', '1099-INT.pdf'].map(
-                (fileName, k) => ({
+            ? (name === 'Kendra Gill' ? BOOKKEEPING_FILES : ANNUAL_FILES).map(
+                ([fileName, slot], k) => ({
                   id: uuid('0d00', i * 10 + k),
                   fileName,
                   contentType: fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
-                  questionLabel: 'Tax documents',
+                  questionLabel: questionOf(slot),
+                  slot,
                   uploadedAt: ago((last ?? 0) + 1),
                   scanStatus: 'CLEAN' as const,
                 }),
@@ -386,7 +417,10 @@ function seed(empty: boolean): Store {
             ? [
                 {
                   id: uuid('0c00', i),
-                  text: 'Client provided all requested documents. Looks complete.',
+                  text:
+                    name === 'Kendra Gill'
+                      ? 'Client will send the remaining documents later.'
+                      : 'Client provided all requested documents. Looks complete.',
                   by: people[who] ?? null,
                   at: ago(last ?? 0),
                 },
@@ -579,8 +613,11 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
    */
   const payroll = (r: AssignedFormRecord) =>
     s.forms.find((f) => f.id === r.form.id)?.category === 'PAYROLL';
+  /** BK-02.2: one record holds a real Bookkeeping form, its documents to be provided later. */
+  const bookkeeping = (r: AssignedFormRecord) => r.recipient.name === 'Kendra Gill';
   const answersOf = (r: AssignedFormRecord): IntakeAnswers => {
     const answers = mockIntakeAnswers(r);
+    if (bookkeeping(r)) return bookkeepingAnswers(r, answers);
     if (!payroll(r) || Object.keys(answers).length === 0) return answers;
     return {
       fullName: r.recipient.name,
@@ -607,7 +644,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     service: {
       id: r.service?.id ?? uuid('0e10', 1),
       name: r.service?.name ?? 'Personal Tax',
-      kind: payroll(r) ? 'PAYROLL' : 'ANNUAL_TAX',
+      kind: bookkeeping(r) ? 'BOOKKEEPING' : payroll(r) ? 'PAYROLL' : 'ANNUAL_TAX',
     },
     engagement: {
       id: uuid('1e00', 1),
@@ -625,13 +662,17 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     returnReceivedAt: returnLinks().get(r.id)?.receivedAt ?? null,
     createdAt: r.sentAt ?? new Date().toISOString(),
     updatedAt: r.lastActivityAt ?? new Date().toISOString(),
-    definition: payroll(r) ? INTAKE_FORMS.PAYROLL! : INTAKE_FORMS.ANNUAL_TAX!,
+    definition: bookkeeping(r)
+      ? INTAKE_FORMS.BOOKKEEPING!
+      : payroll(r)
+        ? INTAKE_FORMS.PAYROLL!
+        : INTAKE_FORMS.ANNUAL_TAX!,
     answers: answersOf(r),
     savedSteps: [],
     locked: !['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(r.status),
     uploads: r.documents.map((d) => ({
       documentId: d.id,
-      slot: 'documents',
+      slot: d.slot ?? '',
       fileName: d.fileName,
       contentType: d.contentType,
       sizeBytes: 120_000,

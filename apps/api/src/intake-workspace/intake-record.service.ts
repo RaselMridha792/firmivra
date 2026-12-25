@@ -394,6 +394,7 @@ export class IntakeRecordService {
         id: d.id,
         fileName: d.fileName,
         contentType: d.contentType,
+        slot: d.intakeSlot,
         questionLabel: d.intakeSlot ? (labelOf.get(d.intakeSlot) ?? null) : null,
         uploadedAt: d.createdAt.toISOString(),
         scanStatus: d.scanStatus,

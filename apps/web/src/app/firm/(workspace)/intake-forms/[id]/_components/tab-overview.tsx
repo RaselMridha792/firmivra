@@ -10,6 +10,7 @@ import {
 import type { TileTone } from '@firmivra/ui';
 import {
   Bank,
+  FileDashed,
   CheckCircle,
   Flag,
   ClipboardText,
@@ -23,6 +24,7 @@ import Link from 'next/link';
 import { GridTable, GroupTable, InfoCard, SectionRows } from './detail-cards';
 import { useDetail } from './detail-frame';
 import { Quiet, answerText, isPlain } from './detail-shared';
+import { OutstandingList, useOutstanding } from './outstanding-list';
 import { Rail } from './detail-rail';
 
 /** How many answers a section's Overview card shows; Responses has every one. */
@@ -114,6 +116,7 @@ function SectionCard({
  */
 export function OverviewTab() {
   const { id, record, responses } = useDetail();
+  const outstanding = useOutstanding();
   const answers: IntakeAnswers = responses?.answers ?? {};
   const sections: IntakeSection[] = (responses?.definition.steps ?? [])
     .flatMap((s) => s.sections)
@@ -132,6 +135,25 @@ export function OverviewTab() {
         ) : null}
         {responses ? (
           <FlagsCard id={id} definition={responses.definition} answers={answers} />
+        ) : null}
+        {outstanding.length > 0 ? (
+          <div className="@6xl:col-span-2">
+            <InfoCard
+              icon={FileDashed}
+              tone="amber"
+              title="Outstanding Items"
+              edit={false}
+              testId="card-outstanding"
+            >
+              <OutstandingList items={outstanding} />
+              <Link
+                href={`/intake-forms/${id}/documents`}
+                className="mt-2 inline-block text-sm text-link"
+              >
+                See the uploaded documents on the Documents tab
+              </Link>
+            </InfoCard>
+          </div>
         ) : null}
         {withAnswers.map((section, i) => (
           <SectionCard key={section.key} section={section} answers={answers} index={i} />
@@ -164,11 +186,17 @@ export function OverviewTab() {
           />
           <div className="flex flex-col gap-1">
             <p className="text-base font-bold text-heading">
-              {ready ? 'Form is complete and ready for review' : 'Waiting for the client'}
+              {!ready
+                ? 'Waiting for the client'
+                : outstanding.length > 0
+                  ? 'Form is ready for review, with outstanding documents'
+                  : 'Form is complete and ready for review'}
             </p>
             <p className="text-sm text-text">
               {ready
-                ? 'All required information has been submitted by the client.'
+                ? outstanding.length > 0
+                  ? 'The client submitted the form. The documents under Outstanding Items are still missing.'
+                  : 'All required information has been submitted by the client.'
                 : record
                   ? 'The form is not submitted yet. It can be reviewed once the client sends it.'
                   : 'The status of this form is not available right now.'}

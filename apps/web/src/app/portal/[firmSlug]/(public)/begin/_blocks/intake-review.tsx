@@ -6,6 +6,7 @@ import {
   type IntakeScalarField,
   type IntakeStep,
   type IntakeUpload,
+  outstandingUpload,
   US_STATES,
 } from '@firmivra/types';
 import { Button } from '@firmivra/ui';
@@ -869,12 +870,11 @@ function OutstandingItems({
   onEdit: (stepKey: string) => void;
 }) {
   const items = slots.flatMap(({ step, f }) => {
-    if (uploads.some((u) => u.slot === f.key)) return [];
-    const answer = values[f.key] as ScreenUpload | undefined;
-    if (answer?.notAvailable) {
-      return [{ step, f, text: answer.reason.trim() || 'No reason given yet' }];
-    }
-    return f.required ? [{ step, f, text: 'Not uploaded yet' }] : [];
+    const received = uploads.some((u) => u.slot === f.key);
+    const open = outstandingUpload(f, values[f.key], received);
+    if (!open) return [];
+    const text = open.notAvailable ? (open.reason ?? 'No reason given yet') : 'Not uploaded yet';
+    return [{ step, f, text }];
   });
   if (items.length === 0) return null;
   return (
