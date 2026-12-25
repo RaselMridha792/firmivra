@@ -702,8 +702,9 @@ describe('R3/R10: a $0 order', () => {
       data: { packageName: pkg.name, status: 'Confirmed — no payment due' },
     });
     expect(JSON.stringify(confirmations[0]!.data)).not.toMatch(/cancel|invoice/i);
+    // The email opens the order itself, which reads the same status.
     expect((confirmations[0]!.data as { link: string }).link).toMatch(
-      new RegExp(`/${ids.slugA}/services$`),
+      new RegExp(`/${ids.slugA}/packages/${pkg.id}/checkout\\?order=${first.id}$`),
     );
 
     // The same key again (a double click, a retry) is the same order: no second order or invoice.

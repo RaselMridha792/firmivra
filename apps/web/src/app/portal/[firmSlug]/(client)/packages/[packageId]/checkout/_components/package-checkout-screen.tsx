@@ -28,6 +28,10 @@ const ERRORS: Record<string, string> = {
   IDEMPOTENCY_KEY_REUSED: 'This order was already placed. Reload the page to start a new one.',
   NOT_FOUND: 'This package is not available. Check the link, or contact the firm.',
 };
+const ORDER_ERRORS: Record<string, string> = {
+  NOT_FOUND: 'This order is not available. Check the link, or contact the firm.',
+  VALIDATION_FAILED: 'This order is not available. Check the link, or contact the firm.',
+};
 
 const newKey = () => crypto.randomUUID();
 
@@ -40,15 +44,36 @@ const newKey = () => crypto.randomUUID();
  * whole subtotal. A $0 total needs no card: Place Order completes it, and the order reads
  * "Confirmed — no payment due" (never an invoice, never "Canceled"). Anything else makes an
  * invoice the client pays with Pay Now. One key per choice, so a second click never makes a
- * second order.
+ * second order. A placed order stays at `?order=`: a reload, or the confirmation email's link,
+ * shows the same order with its final pricing and its status.
  */
-export function PackageCheckoutScreen({ packageId }: { packageId: string }) {
+export function PackageCheckoutScreen({
+  packageId,
+  orderId = null,
+}: {
+  packageId: string;
+  orderId?: string | null;
+}) {
   const { business } = usePortal();
   const slug = business.slug;
   const pkg = useApiQuery(['public-package', slug, packageId], () =>
     api.publicPackages(slug).get(packageId),
   );
   const details = pkg.data?.state === 'LIVE' ? pkg.data.details : null;
+  if (orderId) {
+    // The order is the client's own record: it shows whatever became of the package since.
+    return (
+      <div className="mx-auto grid max-w-3xl gap-4" data-testid="package-checkout">
+        <Link
+          href={`/${slug}/packages/${packageId}`}
+          className="inline-flex items-center gap-2 text-firm-text underline"
+        >
+          <ArrowLeft aria-hidden className="size-4" /> Back to the package
+        </Link>
+        <SavedOrder orderId={orderId} />
+      </div>
+    );
+  }
   return (
     <div className="mx-auto grid max-w-3xl gap-4" data-testid="package-checkout">
       <Link
@@ -95,7 +120,17 @@ function Checkout({ packageId, details }: { packageId: string; details: PublicPa
       api
         .packageCheckout(slug)
         .placeOrder(packageId, { addOnIds, promoCode: code, idempotencyKey: key }),
-    { onSuccess: setOrder },
+    {
+      onSuccess: (placed) => {
+        setOrder(placed);
+        // The order's own address: a reload shows this order, never a second checkout.
+        window.history.replaceState(
+          null,
+          '',
+          `/${slug}/packages/${packageId}/checkout?order=${placed.id}`,
+        );
+      },
+    },
   );
   // A changed choice is a new order, with a new key.
   const choose = (change: () => void) => {
@@ -317,32 +352,100 @@ function Totals({ quote: q }: { quote: PackageCheckoutQuote }) {
   );
 }
 
+/** One of the client's own orders, read again from the API (a reload, or the email's link). */
+function SavedOrder({ orderId }: { orderId: string }) {
+  const { business } = usePortal();
+  const order = useApiQuery(['package-order', business.slug, orderId], () =>
+    api.packageCheckout(business.slug).order(orderId),
+  );
+  if (order.data) return <Placed order={order.data} />;
+  return (
+    <Card className="grid gap-3" data-testid="checkout-order-loading">
+      {order.isError ? (
+        <>
+          <h1 className="font-display text-3xl font-bold text-heading">Your Order</h1>
+          <p role="alert" className="text-text" data-testid="checkout-order-error">
+            {errorMessage(order.error, ORDER_ERRORS)}
+          </p>
+        </>
+      ) : (
+        <>
+          <Skeleton className="h-8 w-1/2" />
+          <Skeleton className="h-32 w-full" />
+        </>
+      )}
+    </Card>
+  );
+}
+
 function Placed({ order }: { order: PackageOrder }) {
   const { business } = usePortal();
   const slug = business.slug;
   const paid = order.status === 'PAID';
+  const canceled = order.status === 'CANCELLED';
+  const free = paid && order.totalCents === 0;
+  const row = 'flex flex-wrap justify-between gap-2';
+  const baseCents = order.subtotalCents - order.addOns.reduce((sum, a) => sum + a.priceCents, 0);
   return (
     <Card className="grid gap-4" data-testid="checkout-placed">
       <div role="status" className="grid gap-2">
         <h1 className="flex items-center gap-2 font-display text-3xl font-bold text-heading">
-          <CircleCheck aria-hidden className="size-7 text-success" />
-          {paid ? 'Order Confirmed' : 'Order Placed'}
+          {canceled ? null : <CircleCheck aria-hidden className="size-7 text-success" />}
+          {canceled ? 'Order Canceled' : paid ? 'Order Confirmed' : 'Order Placed'}
         </h1>
-        {paid ? (
-          <p
-            className="w-fit rounded-lg bg-success-soft px-3 py-1 text-sm font-semibold text-success"
-            data-testid="order-status"
-          >
-            {packageOrderStatusLabel(order)}
-          </p>
-        ) : null}
+        <p
+          className={`w-fit rounded-lg px-3 py-1 text-sm font-semibold ${paid ? 'bg-success-soft text-success' : 'bg-warning-soft text-text'}`}
+          data-testid="order-status"
+        >
+          {packageOrderStatusLabel(order)}
+        </p>
         <p className="text-text">
-          {paid
-            ? `Your order for ${order.packageName} is complete. The total was ${money(order.totalCents)}, so there was nothing to pay and no card was needed.`
-            : `Your order for ${order.packageName} is placed. Pay invoice ${order.invoiceNumber ?? ''} for ${money(order.totalCents)} to complete it.`}
+          {canceled
+            ? `Your order for ${order.packageName} was canceled. Contact the firm if you have a question about it.`
+            : free
+              ? `Your order for ${order.packageName} is complete. The total was ${money(order.totalCents)}, so there was nothing to pay and no card was needed.`
+              : paid
+                ? `Your order for ${order.packageName} is complete. Invoice ${order.invoiceNumber ?? ''} for ${money(order.totalCents)} is paid.`
+                : `Your order for ${order.packageName} is placed. Pay invoice ${order.invoiceNumber ?? ''} for ${money(order.totalCents)} to complete it.`}
         </p>
       </div>
-      {!paid && order.invoiceId ? (
+      {/* R3/R10: the final pricing as it was ordered, kept with the order. */}
+      <dl className="grid gap-2 rounded-card border border-border p-4" data-testid="order-totals">
+        <div className={row} data-testid="order-base">
+          <dt className="text-text">{order.packageName}</dt>
+          <dd className="text-heading">{money(baseCents)}</dd>
+        </div>
+        {order.addOns.map((a) => (
+          <div key={a.name} className={row} data-testid="order-add-on">
+            <dt className="text-text">Add-on: {a.name}</dt>
+            <dd className="text-heading">{money(a.priceCents)}</dd>
+          </div>
+        ))}
+        <div className={`${row} border-t border-border pt-2`} data-testid="order-subtotal">
+          <dt className="text-text">Subtotal</dt>
+          <dd className="text-heading">{money(order.subtotalCents)}</dd>
+        </div>
+        {order.discountCents > 0 ? (
+          <div className={row} data-testid="order-discount">
+            <dt className="text-text">
+              Discount{order.discountReason ? `: ${order.discountReason}` : ''}
+            </dt>
+            <dd className="text-success">−{money(order.discountCents)}</dd>
+          </div>
+        ) : null}
+        <div className={row} data-testid="order-tax">
+          <dt className="text-text">Tax</dt>
+          <dd className="text-heading">{money(order.taxCents)}</dd>
+        </div>
+        <div
+          className={`${row} border-t border-border pt-2 text-lg font-bold`}
+          data-testid="order-total"
+        >
+          <dt className="text-heading">Total</dt>
+          <dd className="text-heading">{money(order.totalCents)}</dd>
+        </div>
+      </dl>
+      {order.status === 'AWAITING_PAYMENT' && order.invoiceId ? (
         <ButtonLink href={`/${slug}/invoices/${order.invoiceId}`}>Pay the Invoice</ButtonLink>
       ) : (
         <ButtonLink variant="outline" href={`/${slug}/services`}>

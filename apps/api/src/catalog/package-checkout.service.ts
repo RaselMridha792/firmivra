@@ -564,7 +564,8 @@ export class PackageCheckoutService {
           name: login.user.name,
           packageName: order.packageName,
           status: NO_PAYMENT_DUE_LABEL,
-          link: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${login.business.slug}/services`,
+          // The order itself, which reads the same status as this email.
+          link: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${login.business.slug}/packages/${order.packageId}/checkout?order=${placed.id}`,
         },
       });
     } catch (error) {
