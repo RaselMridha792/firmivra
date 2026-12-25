@@ -55,6 +55,20 @@ import { mockPlanRef } from './tax-planning';
 import { taxReturnMockOf, taxReturnMockRef } from './tax-return-workspace';
 
 /**
+ * Invoices Review 3 R11 (mock mode): an invoice by id, from the invoices mock. Loaded when the
+ * first tasks mock is made, not imported: the invoices mock imports the tasks mock, which imports
+ * this one.
+ */
+let invoiceRefOf:
+  ((id: string) => { id: string; number: string; clientId: string } | undefined) | null = null;
+const loadInvoiceRefs = () => {
+  if (invoiceRefOf) return;
+  void import('./invoices').then((m) => {
+    invoiceRefOf = m.mockInvoiceRef;
+  });
+};
+
+/**
  * Mock data for `api.taskWork` (R55 contract, the Tasks module). Synthetic people and tasks only,
  * dated around today so Overdue, Upcoming and the calendar are always full. It checks input with
  * the contract's schemas and answers its codes: DUPLICATE_NAME, REQUIRED_ITEMS_OPEN,
@@ -185,6 +199,7 @@ const rowFields = (t: Partial<TaskDetail> & { id: string; title: string }): Task
     deadline: null,
     taxPlan: null,
     taxReturn: null,
+    invoice: null,
     relatedText: null,
     priority: 'MEDIUM',
     status: 'OPEN',
@@ -584,6 +599,7 @@ const takeMockTaskUpdateFailure = (): string => {
 
 /** `api.taskWork` in mock mode. */
 export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
+  loadInvoiceRefs();
   const role = options.role ?? 'OWNER';
   stores ??= new Map();
   const key = options.empty ? 'empty' : 'full';
@@ -804,6 +820,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     taxPlan: t.taxPlan,
     deadline: t.deadline,
     taxReturn: t.taxReturn,
+    invoice: t.invoice,
     relatedText: t.relatedText,
     progress: t.progress,
     startOn: t.startOn,
@@ -858,6 +875,7 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
       taxPlanId?: string | null | undefined;
       deadlineId?: string | null | undefined;
       taxReturnId?: string | null | undefined;
+      invoiceId?: string | null | undefined;
       relatedText?: string | null | undefined;
     },
   ) => {
@@ -890,6 +908,15 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
         t.taxReturn = { id: b.taxReturnId, name: `Tax return ${ref.taxYear}` };
       } else t.taxReturn = null;
     }
+    // Invoices Review 3 R11, as the API: one of the client's own invoices, kept by its number.
+    if (b.invoiceId !== undefined && b.invoiceId !== t.invoice?.id) {
+      if (b.invoiceId) {
+        if (!clientId) throw fail(400, 'VALIDATION_FAILED', 'Choose the client first');
+        const ref = invoiceRefOf?.(b.invoiceId);
+        if (!ref || ref.clientId !== clientId) throw fail(404, 'NOT_FOUND', 'Not found');
+        t.invoice = { id: ref.id, name: ref.number };
+      } else t.invoice = null;
+    }
     if (b.relatedText !== undefined) t.relatedText = b.relatedText;
     if (t.engagement && t.relatedText)
       throw new ApiRequestError(
@@ -917,9 +944,10 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
           x.t.engagementId = null;
           x.t.engagement = null;
         }
-        // T-C10: the old client's plan and deadline go too.
+        // T-C10: the old client's plan and deadline go too (R11: and its invoice).
         x.t.taxPlan = null;
         x.t.deadline = null;
+        x.t.invoice = null;
         if (!has('attachments')) x.t.attachments = [];
       }
       if (next) x.t.client = next;

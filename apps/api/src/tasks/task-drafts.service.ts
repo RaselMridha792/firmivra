@@ -46,6 +46,7 @@ const FIELDS = [
   'taxPlanId',
   'deadlineId',
   'taxReturnId',
+  'invoiceId',
   'relatedText',
   'details',
   'dueOn',

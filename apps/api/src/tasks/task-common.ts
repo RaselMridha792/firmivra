@@ -490,6 +490,8 @@ export const rowInclude = {
   taxPlan: { select: { id: true, name: true } },
   // F03 (R56): the exact tax return.
   taxReturn: { select: { id: true, taxYear: true, formType: true } },
+  // Invoices Review 3 R11: the invoice it is about, by number.
+  invoice: { select: { id: true, number: true } },
   dependsOn: { select: { id: true, title: true, status: true } },
   taskOccurrence: { select: { seriesId: true } },
   _count: { select: { assignees: true } },
@@ -577,6 +579,7 @@ export function toRow(t: RowShape, ctx: RowContext): TaskRow {
     deadline: t.deadline ? { id: t.deadline.id, name: t.deadline.name } : null,
     taxPlan: t.taxPlan ? { id: t.taxPlan.id, name: t.taxPlan.name } : null,
     taxReturn: returnLink(t.taxReturn),
+    invoice: t.invoice ? { id: t.invoice.id, name: t.invoice.number } : null,
     relatedText: t.relatedText,
     priority: t.priority,
     status: liveStatus(t.status),
@@ -701,6 +704,7 @@ export function toDraft(t: DetailShape, names: Map<string, string>): TaskDraft {
     taxPlan: t.taxPlan ? { id: t.taxPlan.id, name: t.taxPlan.name } : null,
     deadline: t.deadline ? { id: t.deadline.id, name: t.deadline.name } : null,
     taxReturn: returnLink(t.taxReturn),
+    invoice: t.invoice ? { id: t.invoice.id, name: t.invoice.number } : null,
     relatedText: t.relatedText,
     progress: t.progress,
     startOn: day(t.startOn),

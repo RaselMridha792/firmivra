@@ -2193,6 +2193,110 @@ describe('a task names its exact tax return (Tax Returns Review Two F03)', () =>
   });
 });
 
+describe('a task keeps a link to the invoice it is about (Invoices Review 3 R11)', () => {
+  /** An invoice of the client, as Create Invoice makes it (a draft is enough for a link). */
+  const invoice = (firm: 'a' | 'b', clientId: string) =>
+    inFirm(firm, async (tx) => {
+      const row = await tx.invoice.create({
+        data: {
+          businessId: firms[firm],
+          clientId,
+          number: `INV-R11-${randomUUID().slice(0, 8)}`,
+        },
+        select: { id: true, number: true },
+      });
+      return row;
+    });
+
+  it('saves the link, reopens with it, refuses another client’s or firm’s, and clears', async () => {
+    const mine = await invoice('a', clients.c1);
+    const t = await create({
+      clientId: clients.c1,
+      title: `Follow up on ${mine.number}`,
+      details: `About invoice ${mine.number}.`,
+      invoiceId: mine.id,
+    });
+    expect(t.invoice).toEqual({ id: mine.id, name: mine.number });
+    // Reopened (Edit, the task page), the link is still there.
+    expect((await get(t.id)).invoice).toEqual({ id: mine.id, name: mine.number });
+    // Staff reaching the client read it too.
+    expect((await get(t.id, people.staffA)).invoice?.id).toBe(mine.id);
+    // Another invoice of the same client replaces it.
+    const second = await invoice('a', clients.c1);
+    expect((await patch(t.id, { invoiceId: second.id })).invoice?.name).toBe(second.number);
+    // Another client's invoice, or another firm's: not found, and nothing changes.
+    const theirs = await invoice('a', clients.c2);
+    expectError(
+      await call('post', '/tasks', people.ownerA, {
+        clientId: clients.c1,
+        title: mark('Wrong invoice'),
+        invoiceId: theirs.id,
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    const firmB = await invoice('b', clients.cB);
+    expectError(
+      await call('patch', `/tasks/${t.id}`, people.ownerA, { invoiceId: firmB.id }),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await get(t.id)).invoice?.id).toBe(second.id);
+    expect((await patch(t.id, { invoiceId: null })).invoice).toBeNull();
+    // The change is audited by the invoice's number, never its id alone.
+    const audits = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: t.id, action: 'task.updated' },
+        select: { metadata: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+    );
+    expect(JSON.stringify(audits.map((a) => a.metadata))).toContain(second.number);
+  });
+
+  it('a draft keeps the invoice through publish; another client drops it', async () => {
+    const mine = await invoice('a', clients.c1);
+    const saved = ok(
+      await call('post', '/tasks/drafts', people.ownerA, {
+        clientId: clients.c1,
+        invoiceId: mine.id,
+        title: mark('Draft on an invoice'),
+      }),
+      201,
+    ) as { id: string; invoice: { id: string; name: string } | null };
+    expect(saved.invoice).toEqual({ id: mine.id, name: mine.number });
+    const reopened = ok(await call('get', `/tasks/drafts/${saved.id}`, people.ownerA)) as {
+      invoice: { id: string } | null;
+    };
+    expect(reopened.invoice?.id).toBe(mine.id);
+    const published = detail(
+      await call('post', `/tasks/drafts/${saved.id}/publish`, people.ownerA, {}),
+    );
+    expect(published.invoice?.id).toBe(mine.id);
+    const other = ok(
+      await call('post', '/tasks/drafts', people.ownerA, {
+        clientId: clients.c1,
+        invoiceId: mine.id,
+        title: mark('Draft moved to another client'),
+      }),
+      201,
+    ) as { id: string };
+    const moved = ok(
+      await call('patch', `/tasks/drafts/${other.id}`, people.ownerA, { clientId: clients.c2 }),
+    ) as { invoice: unknown };
+    expect(moved.invoice).toBeNull();
+    // A draft with no client takes no invoice.
+    expectError(
+      await call('post', '/tasks/drafts', people.ownerA, {
+        invoiceId: mine.id,
+        title: mark('No client yet'),
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+});
+
 // Octavia's Tasks Review 3 (Tumit): Show to Client shares a staff-only file when asked (R01), a
 // change keeps its before and after and a refused one is logged apart (R05), Duplicate starts
 // with reminders and client visibility off (R06).

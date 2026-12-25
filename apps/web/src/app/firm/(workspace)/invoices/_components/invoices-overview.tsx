@@ -1033,8 +1033,9 @@ function InvoiceTable({
                 newTaskHref({
                   clientId: i.client.id,
                   engagementId: i.service?.id,
-                  // I-P01: the task is about this invoice.
+                  // I-P01: the task is about this invoice; R11: and keeps a link to it.
                   invoice: i.number,
+                  invoiceId: i.id,
                 }),
               ),
           },

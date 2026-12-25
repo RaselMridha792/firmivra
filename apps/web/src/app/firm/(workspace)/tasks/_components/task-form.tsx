@@ -75,6 +75,8 @@ export interface TaskPrefill {
   period?: string;
   /** I-P01: "INV-2026-0106": a task opened from an invoice is named and described by it. */
   invoice?: string;
+  /** Invoices Review 3 R11: that invoice's id: the saved task keeps a link to it. */
+  invoiceId?: string;
   /** Tax Returns Review Two F03 (R56): the exact tax return Create Task was opened from. */
   taxReturnId?: string;
 }
@@ -246,8 +248,17 @@ function Form({
   );
   const taxReturnName =
     seed?.taxReturn?.name ?? (prefill?.period ? `Tax return, ${prefill.period}` : 'Tax return');
-  /** Edit sends the return only when it changed. */
-  const returnChange = () => (taxReturnId !== (seed?.taxReturn?.id ?? null) ? { taxReturnId } : {});
+  // Invoices Review 3 R11: the invoice the task is about (Create Task on an invoice), kept as a
+  // link that opens the invoice, apart from Related To.
+  const [invoiceId, setInvoiceId] = useState<string | null>(
+    seed ? (seed.invoice?.id ?? null) : (prefill?.invoiceId ?? null),
+  );
+  const invoiceName = seed?.invoice?.name ?? prefill?.invoice ?? 'the invoice';
+  /** Edit sends the return and the invoice only when they changed. */
+  const returnChange = () => ({
+    ...(taxReturnId !== (seed?.taxReturn?.id ?? null) ? { taxReturnId } : {}),
+    ...(invoiceId !== (seed?.invoice?.id ?? null) ? { invoiceId } : {}),
+  });
   // The note's box shows until its Save keeps it.
   const [noteOpen, setNoteOpen] = useState(!saved.note);
   const chosen = splitRelated(related);
@@ -528,6 +539,7 @@ function Form({
     taxPlanId: chosen.kind === 'taxPlan' ? chosen.id : null,
     deadlineId: chosen.kind === 'deadline' ? chosen.id : null,
     taxReturnId,
+    invoiceId,
     relatedText: noteText || null,
   });
   /** Related To of a new task or draft: only what is chosen. */
@@ -536,6 +548,7 @@ function Form({
     ...(chosen.kind === 'taxPlan' ? { taxPlanId: chosen.id } : {}),
     ...(chosen.kind === 'deadline' ? { deadlineId: chosen.id } : {}),
     ...(taxReturnId ? { taxReturnId } : {}),
+    ...(invoiceId ? { invoiceId } : {}),
     ...(noteText ? { relatedText: noteText } : {}),
   });
   /**
@@ -926,13 +939,18 @@ function Form({
                     setClientId(c.id);
                     setRelated('');
                     // F03: a return is its client's; another client drops it.
-                    if (c.id !== clientId) setTaxReturnId(null);
+                    if (c.id !== clientId) {
+                      setTaxReturnId(null);
+                      // R11: an invoice is its client's too.
+                      setInvoiceId(null);
+                    }
                     setClientSearch('');
                   }}
                   onClear={() => {
                     setClientId('');
                     setRelated('');
                     setTaxReturnId(null);
+                    setInvoiceId(null);
                     setClientSearch('');
                   }}
                 />
@@ -1040,6 +1058,31 @@ function Form({
                     type="button"
                     className="font-medium text-link underline"
                     onClick={() => setTaxReturnId(null)}
+                  >
+                    Remove
+                  </button>
+                </p>
+              ) : null}
+              {/* Invoices Review 3 R11: the invoice this task is about, kept as a link. */}
+              {invoiceId ? (
+                <p
+                  className="flex flex-wrap items-center gap-2 text-sm text-text"
+                  data-testid="task-invoice"
+                >
+                  <span>Invoice:</span>
+                  <a
+                    href={`/invoices/${invoiceId}`}
+                    target="_blank"
+                    rel="noopener"
+                    className="font-medium text-link underline"
+                  >
+                    {invoiceName}
+                  </a>
+                  <button
+                    type="button"
+                    className="font-medium text-link underline"
+                    onClick={() => setInvoiceId(null)}
+                    aria-label={`Remove the link to ${invoiceName}`}
                   >
                     Remove
                   </button>

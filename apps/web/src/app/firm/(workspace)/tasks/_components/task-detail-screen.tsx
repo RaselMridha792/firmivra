@@ -836,6 +836,10 @@ function CarryOver({ task: t, checklist }: { task: TaskDetail; checklist: boolea
     ...(t.taxReturn
       ? [[`Related To: ${t.taxReturn.name}`, `The tax return. ${onePeriod}`] as [string, string]]
       : []),
+    // Invoices Review 3 R11: an invoice is one bill, never copied to the next task.
+    ...(t.invoice
+      ? [[`Related To: Invoice ${t.invoice.name}`, `The invoice. ${onePeriod}`] as [string, string]]
+      : []),
     // Tasks Review 3 R03: the series now keeps the tax plan and the custom note (carried above).
     ...(t.deadline
       ? [

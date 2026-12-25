@@ -621,6 +621,7 @@ export function createComplianceMock({
           details: '',
           engagementId: null,
           engagement: null,
+          invoice: null,
           deadline: { id: d.id, name: d.name },
           taxPlan: null,
           taxReturn: null,

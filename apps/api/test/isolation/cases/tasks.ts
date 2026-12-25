@@ -253,6 +253,8 @@ const NEW_TASK_IDS = {
   deadlineId: 'complianceDeadline',
   // F03 (R56): the exact tax return, one of the client's.
   taxReturnId: 'taxReturn',
+  // Invoices Review 3 R11: the invoice it is about, one of the client's.
+  invoiceId: 'invoice',
   assignedUserId: 'adminUser',
   typeId: 'taskType',
   serviceId: 'service',
@@ -271,6 +273,8 @@ const draftChangeIds = (step: string) => ({
   deadlineId: 'complianceDeadline',
   // F03 (R56): the exact tax return, one of the client's.
   taxReturnId: 'taxReturn',
+  // Invoices Review 3 R11: the invoice it is about, one of the client's.
+  invoiceId: 'invoice',
   assignedUserId: 'adminUser',
   typeId: 'taskType',
   serviceId: 'service',
@@ -306,6 +310,7 @@ export const cases: CaseModule['cases'] = {
       taxPlanId: 'taxPlan',
       deadlineId: 'complianceDeadline',
       taxReturnId: 'taxReturn',
+      invoiceId: 'invoice',
       assignedUserId: 'adminUser',
       typeId: 'taskType',
       serviceId: 'service',
