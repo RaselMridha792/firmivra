@@ -5,6 +5,8 @@ import {
   type PackageCheckoutErrorCode,
   type PackageCheckoutQuote,
   type PackageOrder,
+  type PackageOrderKind,
+  type PackageOrderList,
   type PackageOrderSummary,
   type PlaceTestOrderRequest,
   type PromotionCodeCheck,
@@ -159,6 +161,7 @@ const orderInclude = {
   package: { select: { name: true } },
   invoice: { select: { number: true, status: true, paidAt: true } },
   client: { select: { displayName: true } },
+  promotion: { select: { name: true, promoCode: true } },
 } satisfies Prisma.PackageOrderInclude;
 type OrderRow = Prisma.PackageOrderGetPayload<{ include: typeof orderInclude }>;
 
@@ -306,9 +309,20 @@ export class PackageCheckoutService {
         _count: { _all: true },
         _sum: { totalCents: true },
       });
+      // Orders that used a promotion, by kind: a test order's use is counted here and nowhere
+      // else (it is never a redemption and never moves a usage limit).
+      const promo = await tx.packageOrder.groupBy({
+        by: ['isTest'],
+        where: { businessId, packageId, status: { not: 'CANCELLED' }, promotionId: { not: null } },
+        _count: { _all: true },
+      });
       const of = (isTest: boolean) => {
         const g = groups.find((x) => x.isTest === isTest);
-        return { count: g?._count._all ?? 0, totalCents: g?._sum.totalCents ?? 0 };
+        return {
+          count: g?._count._all ?? 0,
+          totalCents: g?._sum.totalCents ?? 0,
+          promoUses: promo.find((x) => x.isTest === isTest)?._count._all ?? 0,
+        };
       };
       const recent = await tx.packageOrder.findMany({
         where: { businessId, packageId, isTest: true },
@@ -321,6 +335,42 @@ export class PackageCheckoutService {
         test: of(true),
         recentTest: recent.map((o) => ({ ...toOrder(o), clientName: o.client.displayName })),
       };
+    });
+  }
+
+  /**
+   * R9: the package's latest orders of one kind, newest first. Sales (REAL) never hold a test
+   * order; test orders are read only under their own filter (TEST).
+   */
+  orders(businessId: string, packageId: string, kind: PackageOrderKind): Promise<PackageOrderList> {
+    return inFirm(this.database, businessId, async (tx) => {
+      const pkg = await tx.servicePackage.findFirst({
+        where: { businessId, id: packageId },
+        select: { id: true },
+      });
+      if (!pkg) throw errors.notFound();
+      const where = { businessId, packageId, isTest: kind === 'TEST' };
+      const [total, rows] = await Promise.all([
+        tx.packageOrder.count({ where }),
+        tx.packageOrder.findMany({
+          where,
+          include: orderInclude,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 50,
+        }),
+      ]);
+      const items = [];
+      for (const row of rows) {
+        const o = await this.settle(tx, row);
+        items.push({
+          ...toOrder(o),
+          clientId: o.clientId,
+          clientName: o.client.displayName,
+          promoCode: o.promotion?.promoCode ?? null,
+          promotionName: o.promotion?.name ?? null,
+        });
+      }
+      return { kind, total, items };
     });
   }
 

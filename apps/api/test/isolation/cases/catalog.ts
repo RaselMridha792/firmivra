@@ -311,6 +311,7 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { addOnIds: 'catalogCheckoutAddOn', clientId: 'client' },
   },
   [`GET ${BASE}/packages/:id/orders/summary`]: { params: { id: 'catalogPackage' } },
+  [`GET ${BASE}/packages/:id/orders`]: { params: { id: 'catalogPackage' } },
 
   // ---------- Promotions ----------
   [`PUT ${BASE}/promotions/:id`]: {

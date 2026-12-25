@@ -359,6 +359,8 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 14,
+        // Two test checkouts tried this code: shown apart, never part of the 14.
+        testUsageCount: 2,
         usageLimit: 100,
         updatedAt: ago(10),
       },
@@ -378,6 +380,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 31,
+        testUsageCount: 0,
         usageLimit: null,
         updatedAt: ago(40),
       },
@@ -397,6 +400,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 6,
+        testUsageCount: 0,
         usageLimit: 6,
         updatedAt: ago(30),
       },
@@ -1254,6 +1258,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         stackable: input.stackable,
         status: input.activate ? activePromotionStatus(input) : 'DRAFT',
         usageCount: 0,
+        testUsageCount: 0,
         usageLimit: input.usageLimit ?? null,
         updatedAt: new Date().toISOString(),
       };

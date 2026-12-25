@@ -41,7 +41,8 @@ const rulesOf = (
 
 const promotionInclude = {
   targets: true,
-  _count: { select: { redemptions: true } },
+  // Review 3 R9: test orders that tried the promotion are counted apart from real redemptions.
+  _count: { select: { redemptions: true, packageOrders: { where: { isTest: true } } } },
 } satisfies Prisma.PromotionInclude;
 type PromotionShape = Prisma.PromotionGetPayload<{ include: typeof promotionInclude }>;
 
@@ -82,6 +83,7 @@ export const toPromotion = (p: PromotionShape): Promotion => ({
   stackable: p.allowStacking,
   status: promotionStatus(p),
   usageCount: p._count.redemptions,
+  testUsageCount: p._count.packageOrders,
   usageLimit: p.usageLimit,
   updatedAt: iso(p.updatedAt),
 });

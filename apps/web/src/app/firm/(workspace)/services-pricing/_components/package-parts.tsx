@@ -1,6 +1,6 @@
 'use client';
 
-import { CheckCircle, Eye, PlusCircle, Warning } from '@phosphor-icons/react';
+import { CheckCircle, Eye, Flask, PlusCircle, Warning } from '@phosphor-icons/react';
 import type { PackagePricing } from '@firmivra/types';
 import { Badge, Button, Checkbox, Modal } from '@firmivra/ui';
 import { useState, type ReactNode } from 'react';
@@ -173,8 +173,18 @@ function FullPage({ data }: { data: PreviewData }) {
   );
 }
 
-/** View Full Page, for a preview panel's header: opens the full client page in a dialog. */
-export function ViewFullPage({ data }: { data: PreviewData }) {
+/**
+ * View Full Page, for a preview panel's header: opens the full client page in a dialog. With
+ * `onTestCheckout` (a saved package, Review 3 R9) the preview offers a labeled Test Checkout: it
+ * closes the preview and starts the package's test order, which charges and sends nothing.
+ */
+export function ViewFullPage({
+  data,
+  onTestCheckout,
+}: {
+  data: PreviewData;
+  onTestCheckout?: (() => void) | undefined;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -186,7 +196,34 @@ export function ViewFullPage({ data }: { data: PreviewData }) {
         <Eye aria-hidden weight="fill" className="size-4" />
         Preview as Client
       </Button>
-      <Modal open={open} title="Package Preview (Client View)" onClose={() => setOpen(false)}>
+      <Modal
+        open={open}
+        title="Package Preview (Client View)"
+        onClose={() => setOpen(false)}
+        footer={
+          onTestCheckout ? (
+            <div
+              className="flex w-full flex-wrap items-center justify-between gap-3"
+              data-testid="preview-test-checkout"
+            >
+              <p className="flex min-w-0 flex-1 basis-56 items-center gap-2 text-sm text-text">
+                <Badge tone="warning">Test mode</Badge>
+                Try the checkout a client gets. No charge is made and the client is not told.
+              </p>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setOpen(false);
+                  onTestCheckout();
+                }}
+                data-testid="preview-test-checkout-open"
+              >
+                <Flask aria-hidden weight="bold" className="size-4" /> Test Checkout
+              </Button>
+            </div>
+          ) : undefined
+        }
+      >
         {open ? <FullPage data={data} /> : null}
       </Modal>
     </>

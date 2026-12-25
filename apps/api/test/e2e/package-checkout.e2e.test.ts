@@ -21,6 +21,7 @@ import {
   NotificationList,
   PackageCheckoutQuote,
   PackageOrder,
+  PackageOrderList,
   packageOrderStatusLabel,
   PackageOrderSummary,
   Promotion,
@@ -989,6 +990,8 @@ describe("R9: the firm's test order", () => {
     // The promotion's one use is still free: a client can use the code after the test.
     const listed = exact(PromotionList, await firm('get', '/promotions', people.ownerA)).items;
     expect(listed.find((p) => p.id === promotion.id)?.usageCount).toBe(0);
+    // The test's use of the promotion is counted apart, once (the repeated key added none).
+    expect(listed.find((p) => p.id === promotion.id)?.testUsageCount).toBe(1);
     expect((await quote(pkg.id, { promoCode })).promo?.result).toBe('APPLIES');
     // The client never sees it among their orders.
     expectError(
@@ -1003,9 +1006,72 @@ describe("R9: the firm's test order", () => {
       PackageOrderSummary,
       await firm('get', `/packages/${pkg.id}/orders/summary`, people.staffA),
     );
-    expect(summary.real).toEqual({ count: 1, totalCents: real.totalCents });
-    expect(summary.test).toEqual({ count: 1, totalCents: 20_500 });
+    expect(summary.real).toEqual({ count: 1, totalCents: real.totalCents, promoUses: 0 });
+    expect(summary.test).toEqual({ count: 1, totalCents: 20_500, promoUses: 1 });
     expect(summary.recentTest).toEqual([{ ...order, clientName: `Fake checkout clientA ${run}` }]);
+
+    // The orders list is sales only; the test order is read under its own "Test orders" filter.
+    const sales = exact(
+      PackageOrderList,
+      await firm('get', `/packages/${pkg.id}/orders`, people.staffA),
+    );
+    expect(sales).toMatchObject({ kind: 'REAL', total: 1 });
+    expect(sales.items.map((o) => [o.id, o.isTest, o.promoCode])).toEqual([[real.id, false, null]]);
+    expect(sales.items[0]).toMatchObject({
+      clientId: ids.clientA,
+      clientName: `Fake checkout clientA ${run}`,
+      status: 'AWAITING_PAYMENT',
+      invoiceNumber: real.invoiceNumber,
+    });
+    const tests = exact(
+      PackageOrderList,
+      await firm('get', `/packages/${pkg.id}/orders?kind=TEST`, people.staffA),
+    );
+    expect(tests).toMatchObject({ kind: 'TEST', total: 1 });
+    expect(tests.items).toEqual([
+      {
+        ...order,
+        clientId: ids.clientA,
+        clientName: `Fake checkout clientA ${run}`,
+        promoCode,
+        promotionName: promotion.name,
+      },
+    ]);
+    // After the client really uses the code, the real use and the test use are still apart.
+    const used = exact(PackageOrder, await place(pkg.id, { promoCode }));
+    const after = exact(
+      PackageOrderSummary,
+      await firm('get', `/packages/${pkg.id}/orders/summary`, people.ownerA),
+    );
+    expect(after.real).toMatchObject({ count: 2, promoUses: 1 });
+    expect(after.test).toMatchObject({ count: 1, promoUses: 1 });
+    const relisted = exact(PromotionList, await firm('get', '/promotions', people.ownerA)).items;
+    expect(relisted.find((p) => p.id === promotion.id)).toMatchObject({
+      usageCount: 1,
+      testUsageCount: 1,
+    });
+    expect(
+      exact(
+        PackageOrderList,
+        await firm('get', `/packages/${pkg.id}/orders?kind=REAL`, people.ownerA),
+      ).items.map((o) => [o.id, o.promoCode]),
+    ).toEqual([
+      [used.id, promoCode],
+      [real.id, null],
+    ]);
+    // Only the two kinds exist; a client and a signed-out visitor read neither.
+    expectError(
+      await firm('get', `/packages/${pkg.id}/orders?kind=ALL`, people.ownerA),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect((await firm('get', `/packages/${pkg.id}/orders`, people.clientA)).status).toBe(403);
+    expect((await firm('get', `/packages/${pkg.id}/orders`, undefined)).status).toBe(401);
+    expectError(
+      await firm('get', `/packages/${randomUUID()}/orders`, people.ownerA),
+      404,
+      'NOT_FOUND',
+    );
   });
 
   it('allows a full staff discount, and refuses a negative total and a double discount', async () => {
@@ -1449,6 +1515,14 @@ describe('tenant isolation', () => {
       'NOT_FOUND',
     );
     expectError(await asB('get', `/packages/${pkg.id}/orders/summary`), 404, 'NOT_FOUND');
+    for (const kind of ['REAL', 'TEST']) {
+      expectError(await asB('get', `/packages/${pkg.id}/orders?kind=${kind}`), 404, 'NOT_FOUND');
+      expectError(
+        await firm('get', `/packages/${pkg.id}/orders?kind=${kind}`, people.ownerB),
+        404,
+        'NOT_FOUND',
+      );
+    }
     expectError(
       await firm('get', `/packages/${pkg.id}/orders/summary`, people.ownerB),
       404,

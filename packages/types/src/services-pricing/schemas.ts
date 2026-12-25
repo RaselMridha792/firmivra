@@ -581,6 +581,11 @@ export const Promotion = z.object({
   stackable: z.boolean(),
   status: PromotionStatus,
   usageCount: z.number().int(),
+  /**
+   * Review 3 R9: test orders that tried this promotion. They are counted apart: never part of
+   * `usageCount` and never against the limit. Default keeps older API servers compatible.
+   */
+  testUsageCount: z.number().int().default(0),
   /** Null means unlimited. Default keeps a rolling deploy compatible with older API servers. */
   usageLimit: z.number().int().positive().nullable().default(null),
   updatedAt: DateTime,

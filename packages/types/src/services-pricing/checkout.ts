@@ -131,13 +131,46 @@ export function packageOrderStatusLabel(
   return order.totalCents === 0 ? NO_PAYMENT_DUE_LABEL : 'Paid';
 }
 
-/** R9: real and test orders are counted apart; a test order is never part of sales. */
+/**
+ * R9: real and test orders are counted apart; a test order is never part of sales. `promoUses` is
+ * the orders of that kind that used a promotion: a test order's use is counted here only, never
+ * as a redemption. Default keeps older API servers compatible.
+ */
+const OrderCount = z.object({
+  count: z.number().int(),
+  totalCents: z.number().int(),
+  promoUses: z.number().int().default(0),
+});
 export const PackageOrderSummary = z.object({
-  real: z.object({ count: z.number().int(), totalCents: z.number().int() }),
-  test: z.object({ count: z.number().int(), totalCents: z.number().int() }),
+  real: OrderCount,
+  test: OrderCount,
   recentTest: z.array(PackageOrder.extend({ clientName: z.string() })),
 });
 export type PackageOrderSummary = z.infer<typeof PackageOrderSummary>;
+
+/** R9: the firm's list of a package's orders is one kind at a time; test orders have their own. */
+export const PackageOrderKind = z.enum(['REAL', 'TEST']);
+export type PackageOrderKind = z.infer<typeof PackageOrderKind>;
+
+export const PackageOrderListQuery = z.strictObject({ kind: PackageOrderKind.default('REAL') });
+export type PackageOrderListQuery = z.input<typeof PackageOrderListQuery>;
+
+/** One order as the firm lists it: who it is for and the promo code it used, if any. */
+export const PackageOrderRow = PackageOrder.extend({
+  clientId: z.uuid(),
+  clientName: z.string(),
+  promoCode: z.string().nullable(),
+  promotionName: z.string().nullable(),
+});
+export type PackageOrderRow = z.infer<typeof PackageOrderRow>;
+
+/** The latest orders of one kind (at most 50), newest first, and how many there are in all. */
+export const PackageOrderList = z.object({
+  kind: PackageOrderKind,
+  total: z.number().int(),
+  items: z.array(PackageOrderRow),
+});
+export type PackageOrderList = z.infer<typeof PackageOrderList>;
 
 export const PackageCheckoutErrorCode = z.enum([
   /** 409: the package is not offered online now (hidden, a draft, inactive or archived). */
@@ -198,6 +231,9 @@ export function createPackageTestCheckoutClient(request: ApiRequest) {
     /** The package's orders, real and test counted apart. */
     summary: async (id: string): Promise<PackageOrderSummary> =>
       request(PackageOrderSummary, `${pkg(id)}/orders/summary`),
+    /** The package's latest orders of one kind: sales, or (their own filter) test orders. */
+    orders: async (id: string, kind: PackageOrderKind): Promise<PackageOrderList> =>
+      request(PackageOrderList, `${pkg(id)}/orders?kind=${parseInput(PackageOrderKind, kind)}`),
   };
 }
 export type PackageTestCheckoutClient = ReturnType<typeof createPackageTestCheckoutClient>;
