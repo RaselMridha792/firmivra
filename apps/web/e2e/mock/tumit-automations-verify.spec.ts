@@ -84,10 +84,11 @@ test('R11: a rule follows the firm or takes its own missed-run choice, and keeps
   // The mock keeps its data for the page's life: move inside the app, never reload.
   const openRule = async () => {
     await page.getByRole('searchbox', { name: 'Search rules' }).fill('document upload');
+    // By name, so a click before the search lands never opens another rule.
     await page
       .getByTestId('rules-table')
       .getByTestId('rule-link')
-      .first()
+      .filter({ hasText: 'Document Upload Notification' })
       .click({ timeout: 60_000 });
     await expect(page).toHaveURL(/\/automations\/[0-9a-f-]{36}\/edit$/);
   };
