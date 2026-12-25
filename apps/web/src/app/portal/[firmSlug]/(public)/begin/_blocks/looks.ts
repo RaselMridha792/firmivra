@@ -724,14 +724,6 @@ const TAX_PLANNING: FormLook = {
 /** Business Development: `Development intake 1.png` to `Development Intake 4.png`. */
 const BUSINESS_DEVELOPMENT: FormLook = {
   unnumbered: true,
-  stepperBox: true,
-  heroTail: true,
-  hero: {
-    services: 'Let\u2019s turn your vision into a real business.',
-    details: 'Let\u2019s Build Your Vision Together!',
-    more: 'Let\u2019s Build Your Vision Together!',
-    review: 'Almost Done!',
-  },
   panels: {
     // Step 1, Your Information & Services: headings on the page, the services as cards.
     contact: {
