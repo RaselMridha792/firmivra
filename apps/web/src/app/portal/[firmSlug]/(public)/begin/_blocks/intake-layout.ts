@@ -126,6 +126,11 @@ export interface ReviewLook {
   skipSteps?: string[];
   /** The rows by sections instead of by step: each row's title and the sections it holds. */
   rows?: { title: string; sections: string[]; icon?: LucideIcon; open?: boolean }[];
+  /**
+   * Intake guide B BD-01.2: the rows follow the form's own order, a section the firm added in the
+   * form builder in its place too, instead of after the look's rows.
+   */
+  formOrder?: boolean;
   /** By-step cards two to a row. */
   twoColumns?: boolean;
   /** The review's own panels' titles, numbered with the agreement's (Bookkeeping). */

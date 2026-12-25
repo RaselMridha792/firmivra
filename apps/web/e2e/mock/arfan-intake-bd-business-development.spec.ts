@@ -1,6 +1,6 @@
 // Intake guide B: the Business Development form. Mock mode. Synthetic data only.
 import { expect, test } from '@playwright/test';
-import { fillRest, startForm } from './arfan-intake-helpers';
+import { fillRest, goToStep, startForm } from './arfan-intake-helpers';
 
 test.describe.configure({ timeout: 240_000 });
 
@@ -29,4 +29,47 @@ test('BD-01.1: every screen opens with its own step label, never "Almost Done!"'
     await expect(line).toHaveText(`Step ${String(n)} of 4: ${label}`, { timeout: 30_000 });
     await expect(body).not.toContainText(/almost done/i);
   }
+});
+
+test("BD-01.2: the final review lists the sections in the form's order", async ({ page }) => {
+  // A section the firm added at the end of step 1 (form builder) shows in its place too.
+  await page.addInitScript(() =>
+    sessionStorage.setItem('firmivra-mock:builder-section', 'BUSINESS_DEVELOPMENT'),
+  );
+  await startForm(page, 'business-development');
+  await page.getByLabel('Which bank does the business use?').fill('Sample Community Bank');
+  await goToStep(page, /Review/);
+  const rows = page.getByTestId('intake-review').locator('details > summary');
+  const titles = [
+    'Personal & Business Information',
+    'Selected Services',
+    'Questions From Your Firm',
+    'Business Details',
+    'Additional Information',
+  ];
+  await expect(rows).toHaveCount(titles.length);
+  for (const [i, title] of titles.entries()) await expect(rows.nth(i)).toContainText(title);
+  await expect(rows.filter({ hasText: /\d\. / })).toHaveCount(0);
+
+  // The page's own numbers read 1, 2, 3, each once.
+  const numbered = await page.getByRole('heading', { name: /^\d\. Review/ }).allInnerTexts();
+  expect(numbered.map((t) => t.trim()[0])).toEqual(['1', '2', '3']);
+  await page.screenshot({ path: 'test-results/bd-012-1440.png', fullPage: true });
+
+  // On a phone they stand one under another in the same order.
+  await page.setViewportSize({ width: 390, height: 900 });
+  const tops: number[] = [];
+  for (const row of await rows.all()) tops.push((await row.boundingBox())!.y);
+  expect(tops).toEqual([...tops].sort((a, b) => a - b));
+  await rows.first().scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-012-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+
+  // Edit opens the step the row came from.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await rows.nth(3).getByRole('button', { name: /Edit/ }).click();
+  await expect(page.getByTestId('step-line')).toHaveText('Step 2 of 4: Business Details');
 });

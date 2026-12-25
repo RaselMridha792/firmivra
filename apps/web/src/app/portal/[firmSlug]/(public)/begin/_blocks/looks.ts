@@ -837,18 +837,19 @@ const BUSINESS_DEVELOPMENT: FormLook = {
     reviewNote: { hidden: true },
   },
   review: {
-    byStep: true,
-    twoColumns: true,
+    // Intake guide B BD-01.2: in the form's order, with no numbers of their own: the page's
+    // panels are numbered (1 the answers, 2 the documents, 3 the agreement).
+    formOrder: true,
     rows: [
-      { title: '1. Personal & Business Information', sections: ['contact'], icon: User },
-      { title: '2. Selected Services', sections: ['services'], icon: ClipboardList },
+      { title: 'Personal & Business Information', sections: ['contact'], icon: User },
+      { title: 'Selected Services', sections: ['services'], icon: ClipboardList },
       {
-        title: '3. Business Details',
+        title: 'Business Details',
         sections: ['overview', 'accounting', 'about', 'location', 'branding', 'additional'],
         icon: Building2,
       },
       {
-        title: '4. Additional Information',
+        title: 'Additional Information',
         sections: ['goals', 'stage', 'questions', 'documents'],
         icon: ClipboardList,
       },
@@ -895,6 +896,7 @@ export function payrollFrame(look: FormLook): FormLook {
     agreementTitle: look.agreementTitle ?? PAYROLL.agreementTitle,
     review: {
       ...(review.rows ? { rows: review.rows } : {}),
+      ...(review.formOrder ? { formOrder: true } : {}),
       ...(review.notes ? { notes: review.notes } : {}),
       ...(review.icons ? { icons: review.icons } : {}),
       ...(review.skipSteps ? { skipSteps: review.skipSteps } : {}),
