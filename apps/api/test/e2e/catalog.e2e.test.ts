@@ -1587,7 +1587,11 @@ describe('Check a Code (R9/R13)', () => {
         endsOn: null,
         eligibility: 'ALL_CLIENTS',
         usageLimit: null,
+        startsAt: null,
+        endsAt: null,
       },
+      // The firm's zone, so a start or an end is read with its time (Review 3 R13).
+      timeZone: expect.any(String),
       priceCents: 20_000,
       discountCents: 2_000,
       conflict: null,

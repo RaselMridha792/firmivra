@@ -2,6 +2,7 @@ import {
   ApiRequestError,
   type PackageCheckoutQuote,
   type PackageOrder,
+  PackageOrderKind,
   type PackageTestCheckoutClient,
   parseInput,
   PlaceTestOrderRequest,
@@ -23,7 +24,13 @@ export function createPackageTestCheckoutMock(
   catalog: ServicesPricingClient,
   clientName: (id: string) => Promise<string>,
 ): PackageTestCheckoutClient {
-  const orders: (PackageOrder & { key: string; clientName: string })[] = [];
+  const orders: (PackageOrder & {
+    key: string;
+    clientId: string;
+    clientName: string;
+    promoCode: string | null;
+    promotionName: string | null;
+  })[] = [];
 
   const quoteOf = async (
     id: string,
@@ -117,7 +124,10 @@ export function createPackageTestCheckoutMock(
         createdAt: now,
         paidAt: now,
         key: input.idempotencyKey,
+        clientId: input.clientId,
         clientName: await clientName(input.clientId),
+        promoCode: q.promo?.code ?? null,
+        promotionName: q.promo?.promotion?.name ?? null,
       };
       orders.unshift(order);
       return order;
@@ -127,9 +137,25 @@ export function createPackageTestCheckoutMock(
       const mine = orders.filter((o) => o.packageId === id);
       return {
         // The mock has no real orders: only the API sells.
-        real: { count: 0, totalCents: 0 },
-        test: { count: mine.length, totalCents: mine.reduce((sum, o) => sum + o.totalCents, 0) },
+        real: { count: 0, totalCents: 0, promoUses: 0 },
+        test: {
+          count: mine.length,
+          totalCents: mine.reduce((sum, o) => sum + o.totalCents, 0),
+          // Counted here only: a test order is never a redemption.
+          promoUses: mine.filter((o) => o.promoCode).length,
+        },
         recentTest: mine.slice(0, 5).map(({ key: _key, ...order }) => order),
+      };
+    },
+    // Sales and test orders are never listed together: test orders have their own filter.
+    orders: async (id, kind) => {
+      await mockDelay();
+      const wanted = parseInput(PackageOrderKind, kind);
+      const mine = wanted === 'TEST' ? orders.filter((o) => o.packageId === id) : [];
+      return {
+        kind: wanted,
+        total: mine.length,
+        items: mine.slice(0, 50).map(({ key: _key, ...order }) => order),
       };
     },
   };

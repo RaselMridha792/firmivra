@@ -464,6 +464,7 @@ test('R9: Test Checkout on a package is labeled, charges nothing and is counted 
   // Counted apart: sales stay as they were; the test order is listed with its label.
   await expect(page.getByTestId('orders-test')).toHaveText('1 · $0.00');
   await expect(page.getByTestId('orders-real')).toHaveText('0 · $0.00');
-  await expect(page.getByTestId('recent-test-orders')).toContainText('Jamie Sample');
-  await expect(page.getByTestId('recent-test-orders')).toContainText('Test');
+  await expect(page.getByTestId('package-orders')).toHaveAttribute('data-kind', 'TEST');
+  await expect(page.getByTestId('package-order')).toContainText('Jamie Sample');
+  await expect(page.getByTestId('package-order')).toContainText('Test');
 });

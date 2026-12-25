@@ -4,15 +4,19 @@ import {
   ApiRequestError,
   type PackageCheckoutQuote,
   type PackageOrder,
+  type PackageOrderKind,
+  type PackageOrderList,
+  packageOrderStatusLabel,
   type PackageOrderSummary,
   type ServicePackage,
   type TestCheckoutRequest,
 } from '@firmivra/types';
-import { Badge, Button, Checkbox, Input, Modal, Select } from '@firmivra/ui';
+import { Badge, Button, Checkbox, Input, Modal, Select, Tabs } from '@firmivra/ui';
 import { Flask } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 import { checkText } from '../../../../../lib/promotion-check-text';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { CATALOG_KEY, money, Quiet } from './catalog-shared';
@@ -36,15 +40,31 @@ type DiscountKind = 'NONE' | 'PERCENTAGE' | 'FIXED';
 /**
  * Services & Pricing Review 3 R9: the package's labeled sandbox. A test order runs the same
  * checkout a client gets (add-ons, a promo code, the totals) and completes with no invoice, no
- * charge, no notice to the client and no promotion use. Real and test orders are counted apart.
+ * charge, no notice to the client and no promotion use. Real and test orders are counted apart,
+ * the promotion uses of each too, and the list shows one kind at a time: sales by default, test
+ * orders only under their own "Test orders" filter. `open` is held by the page so Preview as
+ * Client can start a test checkout too.
  */
-export function TestCheckoutPanel({ pkg }: { pkg: ServicePackage | undefined }) {
-  const [open, setOpen] = useState(false);
+export function TestCheckoutPanel({
+  pkg,
+  open,
+  onOpenChange,
+}: {
+  pkg: ServicePackage | undefined;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [kind, setKind] = useState<PackageOrderKind>('REAL');
+  const zone = useFirmZone();
   const key = [...CATALOG_KEY, 'package', pkg?.id ?? '', 'orders'];
   const summary = useApiQuery<PackageOrderSummary | null>(key, () =>
     pkg ? api.packageTestCheckout.summary(pkg.id) : Promise.resolve(null),
   );
+  const list = useApiQuery<PackageOrderList | null>([...key, kind], () =>
+    pkg ? api.packageTestCheckout.orders(pkg.id, kind) : Promise.resolve(null),
+  );
   const s = summary.data;
+  const rows = list.data?.kind === kind ? list.data : null;
   return (
     <Panel
       title="Test Checkout"
@@ -61,43 +81,110 @@ export function TestCheckoutPanel({ pkg }: { pkg: ServicePackage | undefined }) 
           <dd className="text-right text-heading" data-testid="orders-real">
             {s.real.count} · {money(s.real.totalCents)}
           </dd>
+          <dt className="text-text">Promotions used on orders</dt>
+          <dd className="text-right text-heading" data-testid="promo-uses-real">
+            {s.real.promoUses}
+          </dd>
           <dt className="text-text">Test orders (not sales)</dt>
           <dd className="text-right text-heading" data-testid="orders-test">
             {s.test.count} · {money(s.test.totalCents)}
+          </dd>
+          <dt className="text-text">Promotions tried on test orders (not redemptions)</dt>
+          <dd className="text-right text-heading" data-testid="promo-uses-test">
+            {s.test.promoUses}
           </dd>
         </dl>
       ) : summary.isError ? (
         <Quiet>The order counts are not available right now.</Quiet>
       ) : null}
-      {s?.recentTest.length ? (
-        <ul className="mt-3 grid gap-1 text-sm" data-testid="recent-test-orders">
-          {s.recentTest.map((o) => (
-            <li key={o.id} className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex min-w-0 items-center gap-2 text-text">
-                <Badge tone="warning">Test</Badge>
-                <span className="truncate">{o.clientName}</span>
-              </span>
-              <span className="text-heading">{money(o.totalCents)}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
       <div className="mt-3">
         <Button
           variant="outline"
           disabled={!pkg || pkg.status === 'ARCHIVED'}
-          onClick={() => setOpen(true)}
+          onClick={() => onOpenChange(true)}
           data-testid="test-checkout-open"
         >
           <Flask aria-hidden weight="bold" className="size-4" /> Start Test Checkout
         </Button>
       </div>
-      {open && pkg ? <TestCheckoutDialog pkg={pkg} onClose={() => setOpen(false)} /> : null}
+      <section className="mt-4 grid gap-2" aria-label="Orders of this package">
+        <Tabs
+          variant="segmented"
+          label="Orders to show"
+          value={kind}
+          onChange={(id) => setKind(id as PackageOrderKind)}
+          items={[
+            { id: 'REAL', label: 'Orders', ...(s ? { count: s.real.count } : {}) },
+            { id: 'TEST', label: 'Test orders', ...(s ? { count: s.test.count } : {}) },
+          ]}
+        />
+        {rows ? (
+          rows.items.length ? (
+            <>
+              <ul className="grid gap-2 text-sm" data-testid="package-orders" data-kind={kind}>
+                {rows.items.map((o) => (
+                  <li
+                    key={o.id}
+                    className="grid gap-1 rounded-lg border border-border p-2"
+                    data-testid="package-order"
+                  >
+                    <span className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-2 text-heading">
+                        {o.isTest ? <Badge tone="warning">Test</Badge> : null}
+                        <span className="truncate">{o.clientName}</span>
+                      </span>
+                      <span className="font-semibold text-heading">{money(o.totalCents)}</span>
+                    </span>
+                    <span className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                      <span>{zonedWhen(o.createdAt, zone)}</span>
+                      <span>
+                        {o.promoCode ? `Code ${o.promoCode} · ` : ''}
+                        {o.isTest ? 'Test, no charge' : packageOrderStatusLabel(o)}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {rows.total > rows.items.length ? (
+                <Quiet>
+                  Showing the latest {rows.items.length} of {rows.total}.
+                </Quiet>
+              ) : null}
+            </>
+          ) : (
+            <p className="text-sm text-muted" data-testid="package-orders-empty">
+              {kind === 'TEST'
+                ? 'No test orders yet. Start a test checkout to try this package.'
+                : 'No orders yet. Test orders are never listed here; they are under Test orders.'}
+            </p>
+          )
+        ) : list.isError ? (
+          <Quiet>The orders are not available right now.</Quiet>
+        ) : (
+          <Quiet>Loading the orders…</Quiet>
+        )}
+      </section>
+      {open && pkg ? (
+        <TestCheckoutDialog
+          pkg={pkg}
+          onClose={() => onOpenChange(false)}
+          onPlaced={() => setKind('TEST')}
+        />
+      ) : null}
     </Panel>
   );
 }
 
-function TestCheckoutDialog({ pkg, onClose }: { pkg: ServicePackage; onClose: () => void }) {
+function TestCheckoutDialog({
+  pkg,
+  onClose,
+  onPlaced,
+}: {
+  pkg: ServicePackage;
+  onClose: () => void;
+  /** A test order was made: the list turns to the Test orders filter, where it is. */
+  onPlaced: () => void;
+}) {
   const clients = useApiQuery([...CATALOG_KEY, 'test-checkout-clients'], () =>
     api.clients.list({ limit: 100 }),
   );
@@ -129,7 +216,14 @@ function TestCheckoutDialog({ pkg, onClose }: { pkg: ServicePackage; onClose: ()
   );
   const place = useApiMutation(
     () => api.packageTestCheckout.placeOrder(pkg.id, { ...body, idempotencyKey: key }),
-    { onSuccess: setOrder, invalidate: [...CATALOG_KEY, 'package', pkg.id, 'orders'] },
+    {
+      onSuccess: (placed) => {
+        setOrder(placed);
+        onPlaced();
+      },
+      // The package's counts and lists, and the promotions' own test counts.
+      invalidate: [...CATALOG_KEY],
+    },
   );
   const choose = (change: () => void) => {
     change();

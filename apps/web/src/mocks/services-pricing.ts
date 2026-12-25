@@ -57,6 +57,8 @@ const fail = (
 ) => new ApiRequestError(status, code, message, undefined, undefined, details);
 const copy = <T>(value: T): T => structuredClone(value);
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+/** The mock firm's zone: a code's start and end are read in it (Review 3 R13). */
+const MOCK_TIME_ZONE = 'America/New_York';
 type PromotionDates = Pick<SavePromotionRequest, 'startsAt' | 'endsAt' | 'startsOn' | 'endsOn'>;
 const startInstant = (p: PromotionDates) =>
   p.startsAt ?? (p.startsOn ? `${p.startsOn}T00:00:00.000Z` : null);
@@ -359,6 +361,8 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 14,
+        // Two test checkouts tried this code: shown apart, never part of the 14.
+        testUsageCount: 2,
         usageLimit: 100,
         updatedAt: ago(10),
       },
@@ -378,6 +382,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 31,
+        testUsageCount: 0,
         usageLimit: null,
         updatedAt: ago(40),
       },
@@ -397,6 +402,7 @@ function seed(empty: boolean): Store {
         stackable: false,
         status: 'ACTIVE',
         usageCount: 6,
+        testUsageCount: 0,
         usageLimit: 6,
         updatedAt: ago(30),
       },
@@ -1254,6 +1260,7 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
         stackable: input.stackable,
         status: input.activate ? activePromotionStatus(input) : 'DRAFT',
         usageCount: 0,
+        testUsageCount: 0,
         usageLimit: input.usageLimit ?? null,
         updatedAt: new Date().toISOString(),
       };
@@ -1326,7 +1333,13 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
       const none = { discountCents: null, conflict: null, scope: [] as string[] };
       const p = s.promotions.find((x) => x.promoCode === input.code);
       if (!p)
-        return { result: 'UNKNOWN_CODE', promotion: null, priceCents: item.priceCents, ...none };
+        return {
+          result: 'UNKNOWN_CODE',
+          promotion: null,
+          timeZone: MOCK_TIME_ZONE,
+          priceCents: item.priceCents,
+          ...none,
+        };
       const now = new Date().toISOString();
       const covers = (x: Promotion): PromotionCheckResult | null =>
         x.appliesTo === 'ALL'
@@ -1389,7 +1402,10 @@ export function createServicesPricingMock(options: Options = {}): ServicesPricin
           endsOn: p.endsOn,
           eligibility: p.eligibility,
           usageLimit: p.usageLimit,
+          startsAt,
+          endsAt,
         },
+        timeZone: MOCK_TIME_ZONE,
         priceCents: price,
         discountCents: off,
         conflict:

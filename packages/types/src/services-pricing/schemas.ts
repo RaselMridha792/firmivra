@@ -581,6 +581,11 @@ export const Promotion = z.object({
   stackable: z.boolean(),
   status: PromotionStatus,
   usageCount: z.number().int(),
+  /**
+   * Review 3 R9: test orders that tried this promotion. They are counted apart: never part of
+   * `usageCount` and never against the limit. Default keeps older API servers compatible.
+   */
+  testUsageCount: z.number().int().default(0),
   /** Null means unlimited. Default keeps a rolling deploy compatible with older API servers. */
   usageLimit: z.number().int().positive().nullable().default(null),
   updatedAt: DateTime,
@@ -682,8 +687,16 @@ export const PromotionCodeCheck = z.object({
       /** Who may use it; the check has no client, so it is shown, not decided. */
       eligibility: z.enum(['ALL_CLIENTS', 'NEW_CLIENTS', 'EXISTING_CLIENTS']),
       usageLimit: z.number().int().positive().nullable().default(null),
+      /**
+       * Review 3 R13: the exact start and end, so "not started" and "expired" can say the date
+       * and the time in the firm's zone. Defaults keep older API servers compatible.
+       */
+      startsAt: DateTime.nullable().default(null),
+      endsAt: DateTime.nullable().default(null),
     })
     .nullable(),
+  /** The firm's time zone (IANA), for the start and end above; null from an older API server. */
+  timeZone: z.string().nullable().default(null),
   /** The item's current price; null when it is quoted. */
   priceCents: z.number().int().nullable(),
   /** APPLIES: the amount off that price, never more than it; null while the price is a quote. */
