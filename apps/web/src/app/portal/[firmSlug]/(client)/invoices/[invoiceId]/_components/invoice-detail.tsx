@@ -12,6 +12,7 @@ import { api } from '../../../../../../../lib/api';
 import { openLinkInNewTab } from '../../../../../../../lib/open-link';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { FirmLogo } from '../../../_components/firm-logo';
+import { useSupportRecord } from '../../../_components/support-record';
 import { usePortal } from '../../../../layout';
 import {
   InvoiceStatus,
@@ -35,6 +36,7 @@ export function InvoiceDetail() {
   const invoice = useApiQuery(['my-invoices', slug, 'detail', invoiceId], () =>
     api.myInvoices(slug).get(invoiceId),
   );
+  useSupportRecord(invoice.data ? `Invoice ${invoice.data.number}` : null);
   return (
     <div className="mx-auto grid max-w-4xl gap-4">
       <Link

@@ -1,6 +1,6 @@
 // Client Portal Review 3 R13: Help sits beside Log Out on every portal page and opens Contact
 // Support with the firm's contact and Send a Message. Mock mode, as the client. Synthetic data.
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
 test.describe.configure({ timeout: 180_000 });
 
@@ -33,4 +33,66 @@ test('the phone menu has Help too', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: 'Contact Support' })).toBeVisible({
     timeout: 60_000,
   });
+});
+
+async function openInvoice(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/invoices'));
+  await page.getByRole('link', { name: 'View INV-2026-0012' }).click({ timeout: 60_000 });
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoice INV-2026-0012', {
+    timeout: 60_000,
+  });
+  await page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('button', { name: 'Help' })
+    .click();
+  return page.getByTestId('help-dialog');
+}
+
+test('the open record is mentioned only when the client ticks it, and can be edited out', async ({
+  page,
+}) => {
+  const help = await openInvoice(page);
+  await expect(help).toContainText('Receipts & Invoices');
+  const mention = help.getByRole('checkbox', { name: 'Also mention Invoice INV-2026-0012' });
+  await expect(mention).not.toBeChecked();
+  await mention.check();
+  await help.getByRole('link', { name: 'Send a Message' }).click();
+  const message = page.getByRole('dialog', { name: 'Contact Support' }).getByLabel('Message');
+  await expect(message).toHaveValue(/Reference: Invoice INV-2026-0012/, { timeout: 60_000 });
+  // The record's name is never in the address.
+  expect(page.url()).not.toContain('INV-2026-0012');
+  await message.fill('I have a question (synthetic)');
+  await expect(message).toHaveValue('I have a question (synthetic)');
+});
+
+test('left unticked, the message names only the page', async ({ page }) => {
+  const help = await openInvoice(page);
+  await help.getByRole('link', { name: 'Send a Message' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Contact Support' });
+  await expect(dialog.getByLabel('Subject')).toHaveValue('Help with Receipts & Invoices', {
+    timeout: 60_000,
+  });
+  await expect(dialog.getByLabel('Message')).not.toHaveValue(/Reference|INV-/);
+});
+
+test('a page without a record offers no reference', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/calculator/tax-bracket'));
+  await page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('button', { name: 'Help' })
+    .click({ timeout: 60_000 });
+  const help = page.getByTestId('help-dialog');
+  await expect(help).toContainText('Calculators');
+  await expect(help.getByRole('checkbox')).toHaveCount(0);
+});
+
+test('My Services starts a message about My Services', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/services'));
+  await page.getByTestId('services-contact-support').click({ timeout: 60_000 });
+  await expect(
+    page.getByRole('dialog', { name: 'Contact Support' }).getByLabel('Subject'),
+  ).toHaveValue('Help with My Services', { timeout: 60_000 });
 });

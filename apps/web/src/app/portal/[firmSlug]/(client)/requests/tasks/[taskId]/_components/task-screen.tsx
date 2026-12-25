@@ -10,6 +10,7 @@ import { api } from '../../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../../lib/errors';
 import { openLinkInNewTab } from '../../../../../../../../lib/open-link';
 import { useApiMutation, useApiQuery } from '../../../../../../../../lib/query';
+import { useSupportRecord } from '../../../../_components/support-record';
 import { MY_TASK_LABELS, MY_TASK_TONES, taskDue } from '../../../../_components/my-task-shared';
 
 /**
@@ -26,6 +27,7 @@ export function TaskScreen() {
   );
   const [problem, setProblem] = useState<string | null>(null);
   const t = task.data;
+  useSupportRecord(t ? `the task “${t.title}”` : null);
   const back = `/${slug}/documents`;
 
   if (task.isError && task.error instanceof ApiRequestError && task.error.status === 404)

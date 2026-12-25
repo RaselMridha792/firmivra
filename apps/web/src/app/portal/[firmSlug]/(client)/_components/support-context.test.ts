@@ -1,26 +1,38 @@
 import { describe, expect, it } from 'vitest';
-import { supportContext, supportHref } from './support-context';
+import { keepReference, keptReference, supportHref, supportPage } from './support-context';
+
+const memory = () => {
+  const kept = new Map<string, string>();
+  return {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+    keys: () => [...kept.keys()],
+  };
+};
 
 describe('Contact Support context (Client Portal Review 3 R13)', () => {
-  it('names the page and keeps the item open on it as a reference', () => {
-    expect(supportContext('/firm-b/invoices/abc', 'firm-b')).toEqual({
-      page: 'Receipts & Invoices',
-      reference: '/invoices/abc',
-    });
+  it('names the page, with or without a record open on it', () => {
+    expect(supportPage('/firm-b/home', 'firm-b')).toBe('Home');
+    expect(supportPage('/firm-b/invoices/abc', 'firm-b')).toBe('Receipts & Invoices');
+    expect(supportPage('/firm-b/pending-items', 'firm-b')).toBe('Pending Items');
+    expect(supportPage('/firm-b/somewhere', 'firm-b')).toBe('the portal');
   });
 
-  it('has no reference on a list page and a plain name for an unknown one', () => {
-    expect(supportContext('/firm-b/home', 'firm-b')).toEqual({ page: 'Home', reference: null });
-    expect(supportContext('/firm-b/somewhere', 'firm-b').page).toBe('the portal');
-  });
-
-  it('adds the reference only when the client asks', () => {
-    const context = { page: 'Tax Returns', reference: '/taxes/1' };
-    expect(supportHref('firm-b', context, false)).toBe(
+  it('puts only the page in the address, and that a reference was asked for', () => {
+    expect(supportHref('firm-b', 'Tax Returns')).toBe(
       '/firm-b/messages?support=1&page=Tax+Returns',
     );
-    expect(supportHref('firm-b', context, true)).toBe(
-      '/firm-b/messages?support=1&page=Tax+Returns&ref=%2Ftaxes%2F1',
+    expect(supportHref('firm-b', 'Tax Returns', true)).toBe(
+      '/firm-b/messages?support=1&page=Tax+Returns&ref=1',
     );
+  });
+
+  it('keeps the reference for the login that asked, where signing out removes it', () => {
+    const store = memory();
+    keepReference(store, 'firm-b', 'u1', 'Invoice INV-0001');
+    expect(keptReference(store, 'firm-b', 'u1')).toBe('Invoice INV-0001');
+    expect(keptReference(store, 'firm-b', 'u2')).toBeNull();
+    expect(store.keys()[0]).toMatch(/^firmivra\.portal\.message-draft\./);
+    expect(keptReference(null, 'firm-b', 'u1')).toBeNull();
   });
 });

@@ -33,25 +33,25 @@ export function useSharePdf(fileName: string, link: () => Promise<{ url: string 
     () => false,
   );
   const [state, setState] = useState<ShareState>('idle');
-  const file = useRef<File | null>(null);
+  const fileRef = useRef<File | null>(null);
   const share = async () => {
     setState('preparing');
     try {
-      if (!file.current) {
+      if (!fileRef.current) {
         const answer = await fetch((await link()).url);
         if (!answer.ok) throw new Error('NoPdf');
-        file.current = new File([await answer.blob()], fileName, { type: PDF });
+        fileRef.current = new File([await answer.blob()], fileName, { type: PDF });
       }
-      await navigator.share({ files: [file.current], title: fileName });
-      file.current = null;
+      await navigator.share({ files: [fileRef.current], title: fileName });
+      fileRef.current = null;
       setState('idle');
     } catch (error) {
       const name = error instanceof DOMException ? error.name : '';
       // The client closed the share sheet: nothing went wrong.
       if (name === 'AbortError') setState('idle');
-      else if (name === 'NotAllowedError' && file.current) setState('ready');
+      else if (name === 'NotAllowedError' && fileRef.current) setState('ready');
       else {
-        file.current = null;
+        fileRef.current = null;
         setState('failed');
       }
     }
