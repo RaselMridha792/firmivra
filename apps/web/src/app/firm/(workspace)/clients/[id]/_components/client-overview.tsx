@@ -17,7 +17,7 @@ import { BillingCard } from './client-billing';
 import { LinkedProfilesCard } from './client-links';
 import { LocalOfficeCard } from './client-office';
 import { ActiveServicesCard } from './client-services';
-import { ClientSummaryCards } from './client-summary';
+import { ClientSummaryCards, NeedsAttention } from './client-summary';
 import { ClientTabHeader } from './client-tab-header';
 import { ClientTagsCard } from './client-tags';
 import { useClientRecord } from './use-client-record';
@@ -235,6 +235,7 @@ export function ClientOverview() {
       <PageState query={record}>
         {(client) => (
           <div data-testid="client-overview" className="grid gap-5 lg:grid-cols-2">
+            <NeedsAttention clientId={client.id} />
             <ClientSummaryCards clientId={client.id} />
             <Profile client={client} />
             <Contact client={client} />
