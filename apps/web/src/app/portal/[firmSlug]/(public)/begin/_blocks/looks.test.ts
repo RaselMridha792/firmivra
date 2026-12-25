@@ -22,6 +22,7 @@ describe('Business Development look', () => {
     const groups = reviewGroups(steps, look.review!, shown);
     expect(groups.map((g) => g.title)).toEqual([
       'Personal & Business Information',
+      'Authorized Requester',
       'Business Development Services',
       'Business Details',
       'Additional Information',
@@ -41,6 +42,7 @@ describe('Business Development look', () => {
     const moved = [{ ...services!, sections: [...services!.sections, added] }, more!, details!];
     expect(reviewGroups(moved, look.review!, shown).map((g) => g.title)).toEqual([
       'Personal & Business Information',
+      'Authorized Requester',
       'Business Development Services',
       'Questions From Your Firm',
       'Additional Information',

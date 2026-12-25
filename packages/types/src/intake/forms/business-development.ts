@@ -1,6 +1,6 @@
 import type { IntakeFormDefinition } from '../definition.js';
 import { HEARD_ABOUT, MONTHS } from '../options.js';
-import { address, f, has, is, opts, R, section, step } from './build.js';
+import { address, f, has, is, oneOf, opts, R, section, step } from './build.js';
 
 // Business Development: docs/specs/NOTES-begin-online.md section 8, mockups `Development intake
 // 1.png` to `Development Intake 4.png`. Single answers drawn as checkboxes are radios here. "How
@@ -37,6 +37,41 @@ export const BUSINESS_DEVELOPMENT_FORM: IntakeFormDefinition = {
             ...address('business', 'Business Address (if applicable)'),
           ],
           { subtitle: 'Tell us a little about yourself and your business.' },
+        ),
+        // Intake guide B BD-03.2: who may ask for the service, as Payroll asks who approves payroll.
+        section(
+          'requester',
+          'Authorized Requester',
+          [
+            f.radio(
+              'authorizedRequester',
+              'Who is authorized to request these services for the business?',
+              opts({ ME: 'I am, as the person named above', SOMEONE_ELSE: 'Someone else' }),
+              R,
+            ),
+            f.text('requesterRole', 'Your Title or Role', {
+              placeholder: 'e.g., Owner, Founder, Partner',
+              showIf: is('authorizedRequester', 'ME'),
+            }),
+            f.text('authorizedName', 'Authorized Person Name', {
+              ...R,
+              maxLength: 200,
+              placeholder: "Enter the authorized person's full name",
+              showIf: is('authorizedRequester', 'SOMEONE_ELSE'),
+            }),
+            f.text('authorizedTitle', 'Authorized Person Title or Role', {
+              placeholder: 'e.g., Owner, Founder, Partner',
+              showIf: is('authorizedRequester', 'SOMEONE_ELSE'),
+            }),
+            f.email('authorizedEmail', 'Authorized Person Email', {
+              ...R,
+              showIf: is('authorizedRequester', 'SOMEONE_ELSE'),
+            }),
+            f.phone('authorizedPhone', 'Authorized Person Phone', {
+              showIf: is('authorizedRequester', 'SOMEONE_ELSE'),
+            }),
+          ],
+          { subtitle: 'Tell us who can request services on behalf of the business.' },
         ),
         section(
           'services',
@@ -253,12 +288,47 @@ export const BUSINESS_DEVELOPMENT_FORM: IntakeFormDefinition = {
           'Location & Registered Agent Information',
           [
             f.state('primaryState', 'In which state will you primarily operate your business?', R),
+            // BD-03.2: where it is formed or registered, apart from where it operates.
+            f.radio(
+              'formationPlace',
+              'Where is your business formed or registered?',
+              [
+                { value: 'SAME_STATE', label: 'In the state where it primarily operates' },
+                { value: 'ANOTHER_STATE', label: 'In a different state' },
+                { value: 'ELSEWHERE', label: 'Outside the 50 states and Washington, D.C.' },
+                {
+                  value: 'NOT_YET',
+                  label: 'It is not formed or registered yet',
+                  showIf: oneOf('currentStatus', ['STARTING', 'EXPANDING', 'REBRANDING']),
+                },
+                { value: 'NOT_SURE', label: 'Not sure' },
+              ],
+              { ...R, help: 'This can be different from where your business operates.' },
+            ),
+            f.state('formationState', 'In which state is it formed or registered?', {
+              ...R,
+              showIf: is('formationPlace', 'ANOTHER_STATE'),
+            }),
+            f.text(
+              'formationElsewhere',
+              'In which country or territory is it formed or registered?',
+              {
+                ...R,
+                maxLength: 200,
+                showIf: is('formationPlace', 'ELSEWHERE'),
+              },
+            ),
+            f.state(
+              'plannedFormationState',
+              'In which state do you plan to form or register it? (if known)',
+              { showIf: is('formationPlace', 'NOT_YET') },
+            ),
             f.states(
               'registeredAgentStates',
               'Do you need registered agent services in any other state(s)? (Select all that apply)',
             ),
           ],
-          { subtitle: 'Let us know where your business will operate.' },
+          { subtitle: 'Let us know where your business is registered and where it will operate.' },
         ),
         section(
           'branding',

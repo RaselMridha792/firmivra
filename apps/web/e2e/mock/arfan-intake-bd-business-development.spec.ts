@@ -42,6 +42,7 @@ test("BD-01.2: the final review lists the sections in the form's order", async (
   const rows = page.getByTestId('intake-review').locator('details > summary');
   const titles = [
     'Personal & Business Information',
+    'Authorized Requester',
     'Business Development Services',
     'Questions From Your Firm',
     'Business Details',
@@ -70,7 +71,7 @@ test("BD-01.2: the final review lists the sections in the form's order", async (
 
   // Edit opens the step the row came from.
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await rows.nth(3).getByRole('button', { name: /Edit/ }).click();
+  await rows.nth(4).getByRole('button', { name: /Edit/ }).click();
   await expect(page.getByTestId('step-line')).toHaveText('Step 2 of 4: Business Details');
 });
 
@@ -141,6 +142,7 @@ test("BD-02.3: the firm's saved record uses the labels of the client's review", 
     page.getByRole('group', { name: group }).getByLabel(name, { exact: true }).check();
   await pick(/What tax year/, 'Calendar year');
   await pick(/What accounting method/, 'Cash');
+  await pick(/Where is your business formed/, 'In a different state');
   await goToStep(page, /Review/);
   const row = page
     .getByTestId('intake-review')
@@ -210,4 +212,59 @@ test('BD-03.1: the status and the primary operating state are asked and reviewed
     'I already have a registered business',
   );
   await expect(answer('In which state will you primarily operate')).toContainText('Georgia');
+});
+
+test('BD-03.2: the formation state, and who is authorized to request the service', async ({
+  page,
+}) => {
+  await startForm(page, 'business-development');
+  const who = page.getByRole('group', { name: /Who is authorized to request these services/ });
+  const name = page.getByLabel(/Authorized Person Name/);
+  await who.getByLabel('I am, as the person named above').check();
+  await expect(name).toHaveCount(0);
+  await expect(page.getByLabel('Your Title or Role')).toBeVisible();
+  await who.getByLabel('Someone else').check();
+  await expect(page.getByLabel('Your Title or Role')).toHaveCount(0);
+  await name.fill('Riley Example');
+  await page.getByLabel(/Authorized Person Email/).fill('riley@example.test');
+  await who.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-032-requester-1440.png' });
+  await goToStep(page, /Business Details/);
+
+  const place = page.getByRole('group', { name: /Where is your business formed or registered/ });
+  const status = page.getByRole('group', { name: /What best describes your current status/ });
+  const notYet = place.getByLabel('It is not formed or registered yet');
+  await status.getByLabel('I am starting a new business').check();
+  await notYet.check();
+  await expect(page.getByLabel(/plan to form or register it/)).toBeVisible();
+  // A registered business is not offered "not yet", and a choice made before is taken back.
+  await status.getByLabel('I already have a registered business').check();
+  await expect(notYet).toHaveCount(0);
+  await expect(page.getByLabel(/plan to form or register it/)).toHaveCount(0);
+  await place.getByLabel('In a different state').check();
+  await page
+    .getByLabel(/In which state is it formed or registered/)
+    .selectOption({ label: 'Delaware' });
+  await page
+    .getByLabel(/In which state will you primarily operate your business/)
+    .selectOption({ label: 'Georgia' });
+  await place.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-032-1440.png' });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await place.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-032-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  await review.locator('summary', { hasText: 'Authorized Requester' }).click();
+  await review.locator('summary', { hasText: 'Business Details' }).click();
+  const answer = (label: string) => review.locator('dl > div', { hasText: label });
+  await expect(answer('Authorized Person Name')).toContainText('Riley Example');
+  await expect(answer('In which state will you primarily operate')).toContainText('Georgia');
+  await expect(answer('In which state is it formed or registered?')).toContainText('Delaware');
 });

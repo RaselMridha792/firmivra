@@ -84,3 +84,45 @@ describe('BD-03.1 business profile', () => {
     });
   });
 });
+
+describe('BD-03.2 jurisdiction and requester', () => {
+  const formation = (answers: Record<string, unknown>) =>
+    check(answers).paths.filter((p) => /formation/i.test(p));
+
+  it('asks where it is formed or registered apart from where it operates', () => {
+    expect(formation({ primaryState: 'GA' })).toEqual(['formationPlace']);
+    expect(formation({ formationPlace: 'ANOTHER_STATE' })).toEqual(['formationState']);
+    expect(formation({ formationPlace: 'ELSEWHERE' })).toEqual(['formationElsewhere']);
+    for (const formationPlace of ['SAME_STATE', 'NOT_SURE']) {
+      expect(formation({ formationPlace })).toEqual([]);
+    }
+    const both = check({
+      primaryState: 'GA',
+      formationPlace: 'ANOTHER_STATE',
+      formationState: 'DE',
+    }).answers;
+    expect(both).toMatchObject({ primaryState: 'GA', formationState: 'DE' });
+  });
+
+  it('takes "not yet" with an optional planned state, never from a registered business', () => {
+    const starting = { currentStatus: 'STARTING', formationPlace: 'NOT_YET' };
+    expect(formation(starting)).toEqual([]);
+    expect(check({ ...starting, plannedFormationState: 'GA' }).answers).toMatchObject({
+      plannedFormationState: 'GA',
+    });
+    expect(formation({ ...starting, currentStatus: 'REGISTERED' })).toEqual(['formationPlace']);
+  });
+
+  it('asks who is authorized to request the service, and how to reach someone else', () => {
+    const who = (answers: Record<string, unknown>) =>
+      check(answers).paths.filter((p) => /^(authorized|requester)/.test(p));
+    expect(who({})).toEqual(['authorizedRequester']);
+    expect(who({ authorizedRequester: 'ME' })).toEqual([]);
+    expect(who({ authorizedRequester: 'SOMEONE_ELSE' })).toEqual([
+      'authorizedName',
+      'authorizedEmail',
+    ]);
+    const me = check({ authorizedRequester: 'ME', authorizedName: 'Riley Example' }).answers;
+    expect(me).not.toHaveProperty('authorizedName');
+  });
+});

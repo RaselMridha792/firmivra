@@ -732,6 +732,11 @@ const BUSINESS_DEVELOPMENT: FormLook = {
       rows: ['fullName phone email', 'businessName businessAddress'],
       addressLabels: true,
     },
+    requester: {
+      title: 'Authorized Requester',
+      wide: true,
+      rows: ['authorizedName authorizedTitle', 'authorizedEmail authorizedPhone'],
+    },
     services: {
       title: 'Business Development Services',
       wide: true,
@@ -788,7 +793,15 @@ const BUSINESS_DEVELOPMENT: FormLook = {
       iconCircle: true,
       wide: true,
       numberInTitle: true,
-      rows: ['primaryState registeredAgentStates'],
+      columns: [
+        { span: 4, rows: ['primaryState'] },
+        {
+          span: 4,
+          rows: ['formationPlace', 'formationState', 'formationElsewhere', 'plannedFormationState'],
+        },
+        { span: 4, rows: ['registeredAgentStates'] },
+      ],
+      optionColumns: { formationPlace: 1 },
     },
     branding: {
       icon: Palette,
@@ -844,6 +857,7 @@ const BUSINESS_DEVELOPMENT: FormLook = {
     formOrder: true,
     rows: [
       { title: 'Personal & Business Information', sections: ['contact'], icon: User },
+      { title: 'Authorized Requester', sections: ['requester'], icon: User },
       { title: 'Business Development Services', sections: ['services'], icon: ClipboardList },
       {
         title: 'Business Details',
