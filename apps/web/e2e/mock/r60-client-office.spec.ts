@@ -25,7 +25,7 @@ test('the sign-up form asks for the office, with full addresses', async ({ page 
   await form.getByLabel('Phone Number *').fill('(404) 555-0123');
   await form.getByLabel('Create a Password *').fill('Sample-pass-2026');
   await form.getByLabel('Confirm Password *').fill('Sample-pass-2026');
-  await form.getByRole('checkbox').check();
+  await form.getByRole('checkbox', { name: 'I agree to the' }).check();
   await form.getByRole('button', { name: 'Create Account' }).click();
   await expect(offices).toContainText('Choose the office you will work with');
   await offices.getByRole('radio', { name: /Lawrenceville Office/ }).check();

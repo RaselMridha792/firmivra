@@ -338,6 +338,109 @@ export function NotAMatchDialog({
   );
 }
 
+/**
+ * R04, Override Match (Owner and Admin): the sign-up gets its own client record although it shares
+ * a phone number or a business contact with another. The reason and what was checked are kept with
+ * the member's name and the time.
+ */
+export function OverrideMatchDialog({
+  request,
+  open,
+  onClose,
+  onDone,
+}: {
+  request: ClientSignUpDetail;
+  open: boolean;
+  onClose: () => void;
+  onDone: (text: string) => void;
+}) {
+  const key = useKey();
+  const [reason, setReason] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const override = useApiMutation(
+    async (words: { reason: string; evidence: string }) => {
+      const done = await api.clientSignUps.overrideMatch(request.clientAccountId, {
+        ...words,
+        version: request.version,
+        idempotencyKey: key.get(),
+      });
+      key.clear();
+      return done;
+    },
+    { invalidate: SIGN_UPS },
+  );
+  const reset = () => {
+    override.reset();
+    key.clear();
+    setReason('');
+    setEvidence('');
+  };
+  const close = () => {
+    reset();
+    onClose();
+  };
+  const ready = !!reason.trim() && !!evidence.trim();
+  return (
+    <Modal open={open} title="Override Match" onClose={close}>
+      <form
+        noValidate
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!ready) return;
+          override.mutate(
+            { reason: reason.trim(), evidence: evidence.trim() },
+            {
+              onSuccess: () => {
+                reset();
+                onDone(
+                  `The possible match for ${request.name} is overridden. You can now approve the request.`,
+                );
+              },
+            },
+          );
+        }}
+      >
+        <p className="text-sm text-text">
+          {request.name} gets a client record of their own, even though it shares a phone number or
+          a business contact with a record you have. Your name, the time, the reason and what you
+          checked are kept in the activity. Nothing is approved yet.
+        </p>
+        <TextArea
+          label="Reason for the override"
+          rows={3}
+          maxLength={300}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        <TextArea
+          label="What you checked"
+          rows={3}
+          maxLength={500}
+          value={evidence}
+          onChange={(e) => setEvidence(e.target.value)}
+        />
+        <p className="text-xs text-muted">
+          Describe the evidence in words. Leave out ID, SSN, EIN and bank numbers.
+        </p>
+        {override.error ? (
+          <p role="alert" className="text-sm text-danger">
+            {errorMessage(override.error, SIGN_UP_ERRORS)}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-3">
+          <Button type="button" variant="secondary" onClick={close}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={!ready || override.isPending}>
+            Override Match
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 /** Keep Pending: nothing changes; an optional note for the firm goes in the activity. */
 export function KeepPendingDialog({
   request,

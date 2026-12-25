@@ -1,5 +1,5 @@
 import type { TxClient } from '@firmivra/db';
-import type { AccountType } from '@firmivra/types';
+import type { AccountType, EinStatus } from '@firmivra/types';
 
 /** What a new client record is made from: the approved portal sign-up. */
 export interface SignUpDetails {
@@ -9,6 +9,28 @@ export interface SignUpDetails {
   accountType: AccountType;
   /** The office chosen at registration (client_accounts.selected_office_id). */
   officeId?: string | null;
+  /** R04: what a Business sign-up says about the business (client_accounts.business_*). */
+  business: SignUpBusinessColumns;
+}
+
+/** R04: a sign-up's business columns on client_accounts; all null for an Individual one. */
+export const BUSINESS_COLUMNS = {
+  businessName: true,
+  businessAddressLine1: true,
+  businessAddressLine2: true,
+  businessCity: true,
+  businessState: true,
+  businessPostalCode: true,
+  businessEinStatus: true,
+} as const;
+export interface SignUpBusinessColumns {
+  businessName: string | null;
+  businessAddressLine1: string | null;
+  businessAddressLine2: string | null;
+  businessCity: string | null;
+  businessState: string | null;
+  businessPostalCode: string | null;
+  businessEinStatus: EinStatus | null;
 }
 
 /**
@@ -84,7 +106,25 @@ export async function createClientFromSignUp(
     },
     select: { id: true },
   });
-  await tx.clientProfile.create({ data: { businessId, clientId: client.id } });
+  // R04: the business's name, address and EIN answer (never a number) start the profile.
+  const b = signUp.business;
+  await tx.clientProfile.create({
+    data: {
+      businessId,
+      clientId: client.id,
+      ...(signUp.accountType === 'BUSINESS'
+        ? {
+            businessName: b.businessName,
+            addressLine1: b.businessAddressLine1,
+            addressLine2: b.businessAddressLine2,
+            city: b.businessCity,
+            state: b.businessState,
+            postalCode: b.businessPostalCode,
+            einStatus: b.businessEinStatus,
+          }
+        : {}),
+    },
+  });
   return client.id;
 }
 
