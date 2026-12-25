@@ -840,10 +840,11 @@ const BUSINESS_DEVELOPMENT: FormLook = {
   review: {
     // Intake guide B BD-01.2: in the form's order, with no numbers of their own: the page's
     // panels are numbered (1 the answers, 2 the documents, 3 the agreement).
+    // BD-02.3: each title is the form's own, as the firm's saved record shows it.
     formOrder: true,
     rows: [
       { title: 'Personal & Business Information', sections: ['contact'], icon: User },
-      { title: 'Selected Services', sections: ['services'], icon: ClipboardList },
+      { title: 'Business Development Services', sections: ['services'], icon: ClipboardList },
       {
         title: 'Business Details',
         sections: ['overview', 'accounting', 'about', 'location', 'branding', 'additional'],

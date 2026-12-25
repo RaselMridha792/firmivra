@@ -22,7 +22,7 @@ describe('Business Development look', () => {
     const groups = reviewGroups(steps, look.review!, shown);
     expect(groups.map((g) => g.title)).toEqual([
       'Personal & Business Information',
-      'Selected Services',
+      'Business Development Services',
       'Business Details',
       'Additional Information',
     ]);
@@ -41,10 +41,21 @@ describe('Business Development look', () => {
     const moved = [{ ...services!, sections: [...services!.sections, added] }, more!, details!];
     expect(reviewGroups(moved, look.review!, shown).map((g) => g.title)).toEqual([
       'Personal & Business Information',
-      'Selected Services',
+      'Business Development Services',
       'Questions From Your Firm',
       'Additional Information',
       'Business Details',
     ]);
+  });
+
+  it("BD-02.3: each review row has the form's own title, which the firm's record shows", () => {
+    for (const row of look.review!.rows!) {
+      const step = steps.find((s) => s.sections.some((x) => row.sections.includes(x.key)))!;
+      const own =
+        row.sections.length === 1
+          ? step.sections.find((x) => x.key === row.sections[0])!.title
+          : step.title;
+      expect(row.title).toBe(own);
+    }
   });
 });

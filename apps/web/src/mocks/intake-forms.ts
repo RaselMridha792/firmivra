@@ -91,6 +91,31 @@ const bookkeepingAnswers = (r: AssignedFormRecord, base: IntakeAnswers): IntakeA
   lastYearReturn: { notAvailable: true, reason: 'The return is still being prepared.' },
 });
 
+/** A submitted Business Development form (BD-02.3), its answers as the client gave them. */
+const advisoryAnswers = (r: AssignedFormRecord, base: IntakeAnswers): IntakeAnswers => ({
+  fullName: r.recipient.name,
+  phone: base['phone'] ?? null,
+  email: base['email'] ?? null,
+  services: ['FORMATION', 'EIN'],
+  currentStatus: 'STARTING',
+  businessType: 'LLC',
+  hasNameInMind: false,
+  businessTaxYear: 'CALENDAR',
+  accountingMethod: 'CASH',
+  usesSoftware: 'NOT_YET',
+  hasBookkeeper: 'NO',
+  productsOrServices: 'Mobile coffee cart (sample)',
+  targetMarket: 'Office parks',
+  unique: 'Locally roasted beans',
+  nearTermVision: 'Two carts',
+  primaryState: 'GA',
+  registeredAgentStates: ['AL', 'FL'],
+  mainGoals: 'Launch by spring',
+  timeframe: 'ASAP',
+  longTermVision: 'A storefront',
+  stage: 'IDEA',
+});
+
 /** The categories with a mock service, and the service kind (one of the built-in forms' six). */
 const KIND_OF_CATEGORY: Partial<Record<FormCategory, IntakeFormKey>> = {
   PERSONAL_TAX: 'ANNUAL_TAX',
@@ -308,7 +333,7 @@ function seed(empty: boolean): Store {
     ['Ravi Greenwood', 1, 'EXPIRED', 400, 330, 1],
     ['Kendra Gill', 2, 'COMPLETED', 150, 130, 0],
     ['Jonah Yates', 0, 'IN_PROGRESS', 40, 10, 1],
-    ['Clara Voss', 1, 'SUBMITTED', 30, 12, 2],
+    ['Clara Voss', 7, 'SUBMITTED', 30, 12, 2],
     ['Owen Hartley', 4, 'SENT', 20, null, 3],
     ['Grace Pruitt', 3, 'UNDER_REVIEW', 90, 30, 0],
   ];
@@ -402,17 +427,20 @@ function seed(empty: boolean): Store {
             readyForReview: status === 'SUBMITTED' || status === 'UNDER_REVIEW',
           },
           documents: submitted
-            ? (name === 'Kendra Gill' ? BOOKKEEPING_FILES : ANNUAL_FILES).map(
-                ([fileName, slot], k) => ({
-                  id: uuid('0d00', i * 10 + k),
-                  fileName,
-                  contentType: fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
-                  questionLabel: questionOf(slot),
-                  slot,
-                  uploadedAt: ago((last ?? 0) + 1),
-                  scanStatus: 'CLEAN' as const,
-                }),
-              )
+            ? (name === 'Kendra Gill'
+                ? BOOKKEEPING_FILES
+                : name === 'Clara Voss'
+                  ? []
+                  : ANNUAL_FILES
+              ).map(([fileName, slot], k) => ({
+                id: uuid('0d00', i * 10 + k),
+                fileName,
+                contentType: fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
+                questionLabel: questionOf(slot),
+                slot,
+                uploadedAt: ago((last ?? 0) + 1),
+                scanStatus: 'CLEAN' as const,
+              }))
             : [],
           notes: submitted
             ? [
@@ -616,9 +644,12 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     s.forms.find((f) => f.id === r.form.id)?.category === 'PAYROLL';
   /** BK-02.2: one record holds a real Bookkeeping form, its documents to be provided later. */
   const bookkeeping = (r: AssignedFormRecord) => r.recipient.name === 'Kendra Gill';
+  /** BD-02.3: one record holds a real Business Development form. */
+  const advisory = (r: AssignedFormRecord) => r.recipient.name === 'Clara Voss';
   const answersOf = (r: AssignedFormRecord): IntakeAnswers => {
     const answers = mockIntakeAnswers(r);
     if (bookkeeping(r)) return bookkeepingAnswers(r, answers);
+    if (advisory(r)) return advisoryAnswers(r, answers);
     if (!payroll(r) || Object.keys(answers).length === 0) return answers;
     return {
       fullName: r.recipient.name,
@@ -645,7 +676,13 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     service: {
       id: r.service?.id ?? uuid('0e10', 1),
       name: r.service?.name ?? 'Personal Tax',
-      kind: bookkeeping(r) ? 'BOOKKEEPING' : payroll(r) ? 'PAYROLL' : 'ANNUAL_TAX',
+      kind: bookkeeping(r)
+        ? 'BOOKKEEPING'
+        : advisory(r)
+          ? 'BUSINESS_DEVELOPMENT'
+          : payroll(r)
+            ? 'PAYROLL'
+            : 'ANNUAL_TAX',
     },
     engagement: {
       id: uuid('1e00', 1),
@@ -665,9 +702,11 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     updatedAt: r.lastActivityAt ?? new Date().toISOString(),
     definition: bookkeeping(r)
       ? INTAKE_FORMS.BOOKKEEPING!
-      : payroll(r)
-        ? INTAKE_FORMS.PAYROLL!
-        : INTAKE_FORMS.ANNUAL_TAX!,
+      : advisory(r)
+        ? INTAKE_FORMS.BUSINESS_DEVELOPMENT!
+        : payroll(r)
+          ? INTAKE_FORMS.PAYROLL!
+          : INTAKE_FORMS.ANNUAL_TAX!,
     answers: answersOf(r),
     savedSteps: [],
     locked: !['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(r.status),

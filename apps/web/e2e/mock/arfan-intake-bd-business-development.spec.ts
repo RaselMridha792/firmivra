@@ -42,7 +42,7 @@ test("BD-01.2: the final review lists the sections in the form's order", async (
   const rows = page.getByTestId('intake-review').locator('details > summary');
   const titles = [
     'Personal & Business Information',
-    'Selected Services',
+    'Business Development Services',
     'Questions From Your Firm',
     'Business Details',
     'Additional Information',
@@ -130,4 +130,59 @@ test('BD-02.2: the accounting method is its own question', async ({ page }) => {
   const answer = (label: string) => review.locator('dl > div', { hasText: label });
   await expect(answer('What accounting method does your business use?')).toContainText('Other');
   await expect(answer('Please specify the accounting method')).toContainText('Hybrid method');
+});
+
+test("BD-02.3: the firm's saved record uses the labels of the client's review", async ({
+  page,
+}) => {
+  await startForm(page, 'business-development');
+  await goToStep(page, /Business Details/);
+  const pick = (group: RegExp, name: string) =>
+    page.getByRole('group', { name: group }).getByLabel(name, { exact: true }).check();
+  await pick(/What tax year/, 'Calendar year');
+  await pick(/What accounting method/, 'Cash');
+  await goToStep(page, /Review/);
+  const row = page
+    .getByTestId('intake-review')
+    .locator('details')
+    .filter({ hasText: 'Business Details' });
+  await row.locator('summary').click();
+  const clean = (texts: string[]) => texts.map((t) => t.trim().replace(/:$/, ''));
+  const review = clean(await row.locator('dt').allInnerTexts());
+  expect(review).toContain('What tax year does your business use?');
+  expect(review).toContain('What accounting method does your business use?');
+
+  const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+  await page.goto(
+    `http://app.localhost:${port}/intake-forms/0199c0d0-0a00-7000-8000-000000000008/responses`,
+  );
+  const accounting = page.getByTestId('section-accounting');
+  await expect(accounting).toContainText('Calendar year', { timeout: 60_000 });
+  await expect(accounting).toContainText('Cash');
+  await expect(accounting).not.toContainText('In which month does your fiscal year end?');
+  // Every label of the client's review stands in the record, word for word, and in its order.
+  const record: string[] = [];
+  for (const key of ['overview', 'accounting', 'about', 'location', 'branding', 'additional'])
+    record.push(...clean(await page.getByTestId(`section-${key}`).locator('dt').allInnerTexts()));
+  const always = (labels: string[]) => labels.filter((l) => !/^If yes/.test(l));
+  expect(always(record)).toEqual(always(review));
+
+  // The review step asks nothing, so it has no empty heading.
+  await expect(page.getByRole('heading', { name: 'Review & Submit' })).toHaveCount(0);
+
+  // The same section names, and the states by name, several of them too.
+  await expect(page.getByTestId('section-services').getByRole('heading', { name: /./ })).toHaveText(
+    'Business Development Services',
+  );
+  const location = page.getByTestId('section-location');
+  await expect(location).toContainText('Georgia');
+  await expect(location).toContainText('Alabama, Florida');
+  await page.screenshot({ path: 'test-results/bd-023-record-1440.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await accounting.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-023-record-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
 });
