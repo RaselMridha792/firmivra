@@ -2044,7 +2044,31 @@ export function createAutomationsMock({
         const input = parseInput(ImportAutomationTemplateRequest, body);
         if (templates.some((t) => t.d.name.toLowerCase() === input.template.name.toLowerCase()))
           throw fail(409, 'DUPLICATE_NAME', 'A template with this name already exists.');
-        const v = viewOf(parseInput(AutomationDefinition, input.template.definition));
+        const definition = parseInput(AutomationDefinition, input.template.definition);
+        // Automations Review 3 R34, as the API does: a template names no record (an id typed
+        // into an action's text is refused), another firm's own choices (a person, a template,
+        // tags) are left out, and a connection the firm lacks is flagged.
+        const recordId = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+        definition.actions.forEach((a, i) => {
+          const fields = ACTIONS.find((x) => x.type === a.type)?.fields ?? [];
+          for (const [key, value] of Object.entries(a.config)) {
+            const kind = fields.find((f) => f.key === key)?.type;
+            if (kind === 'TEMPLATE' || kind === 'MEMBER' || kind === 'MEMBERS' || kind === 'TAGS') {
+              delete a.config[key];
+            } else if (typeof value === 'string' && recordId.test(value)) {
+              throw new ApiRequestError(
+                400,
+                'INVALID_DEFINITION',
+                'The definition is not valid',
+                undefined,
+                undefined,
+                [{ path: `actions.${i}.config.${key}`, message: 'A template names no record' }],
+              );
+            }
+          }
+        });
+        const v = viewOf(definition);
+        const required = input.template.requiredIntegrations ?? [];
         const t: Starter = {
           id: id('a200'),
           d: {
@@ -2053,8 +2077,8 @@ export function createAutomationsMock({
             description: input.template.description ?? null,
             category: input.template.category,
             starter: false,
-            requiredIntegrations: input.template.requiredIntegrations ?? [],
-            integrationsMissing: [],
+            requiredIntegrations: required,
+            integrationsMissing: required.filter((x) => !catalog().connectedProviders.includes(x)),
             triggerSummary: triggerText(v.trigger),
             actionsSummary: actionsText(v),
             archived: false,

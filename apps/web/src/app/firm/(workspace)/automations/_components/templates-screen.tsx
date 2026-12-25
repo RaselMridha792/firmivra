@@ -82,6 +82,14 @@ export function TemplatesScreen() {
               {t.description ? (
                 <span className="block text-xs text-muted">{t.description}</span>
               ) : null}
+              {t.integrationsMissing.length > 0 ? (
+                <span
+                  className="block text-xs text-warning"
+                  data-testid="template-needs-connection"
+                >
+                  Needs a connection first: {t.integrationsMissing.join(', ')}
+                </span>
+              ) : null}
             </span>
           </span>
         );
@@ -219,7 +227,9 @@ export function TemplatesScreen() {
                   <button
                     type="button"
                     className="rounded-control border border-action px-3 py-1 text-xs font-medium text-action hover:bg-accent-soft disabled:opacity-50"
-                    disabled={t.archived || use.isPending || t.integrationsMissing.length > 0}
+                    // Automations Review 3 R34: a template that needs a connection still opens its
+                    // preview, which says what to connect (its own Use Template stays off).
+                    disabled={t.archived || use.isPending}
                     aria-label={`Use template ${t.name}`}
                     onClick={() => setPreviewing(t)}
                   >

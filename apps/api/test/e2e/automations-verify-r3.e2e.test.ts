@@ -2339,6 +2339,399 @@ describe('R34 manual confirmation and import', () => {
     );
     expect(await rulesNow()).toBe(before);
   });
+
+  const switchTo = async (on: boolean) =>
+    ok(await call('put', '/settings', ownerA, { manualConfirmationEnabled: on }));
+  const documentFor = (clientId: string) =>
+    inFirm('a', async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: firms.a, kind: 'ANNUAL_TAX', name: mark('R34 service') },
+        select: { id: true },
+      });
+      const engagement = await tx.engagement.create({
+        data: { businessId: firms.a, clientId, serviceId: service.id, title: 'Tax (fake)' },
+        select: { id: true },
+      });
+      const tag = randomUUID();
+      const doc = await tx.document.create({
+        data: {
+          businessId: firms.a,
+          clientId,
+          engagementId: engagement.id,
+          direction: 'CLIENT_TO_FIRM',
+          fileName: 'Fake acknowledgment.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          sha256: tag.replace(/-/g, '').padEnd(64, '0'),
+          s3Key: `tenant/${firms.a}/e2e/${tag}.pdf`,
+        },
+        select: { id: true },
+      });
+      return doc.id;
+    });
+
+  it('R34 one occurrence at a time: no list is taken, each occurrence is its own confirmation, and another firm’s record is never found', async () => {
+    await switchTo(true);
+    try {
+      const client = await freshClient('R34 One at a time');
+      const other = await freshClient('R34 Second return');
+      const [first, second] = [await taxReturn(client), await taxReturn(other)];
+      const body = { event: 'tax_return.accepted', recordId: first, occurrence: '2025' };
+      // One record and one occurrence per request: a list in any shape is refused.
+      for (const many of [
+        [body, { ...body, recordId: second }],
+        { ...body, recordId: [first, second] },
+        { ...body, recordIds: [first, second] },
+        { ...body, occurrence: ['2024', '2025'] },
+        { confirmations: [body] },
+      ]) {
+        expect((await confirm(many)).status).toBe(400);
+      }
+      expect(
+        AutomationConfirmationList.parse(
+          ok(await call('get', `/confirmations?recordId=${first}`, ownerA)),
+        ).items,
+      ).toEqual([]);
+
+      const manual = await createRule(
+        {
+          trigger: { module: 'TAX_RETURNS', event: 'tax_return.accepted' },
+          actions: [note()],
+          // No duplicate window, so a second year of the same return is not held back by it.
+          settings: { preventDuplicatesDays: 0 },
+        },
+        { name: mark('R34 each occurrence'), category: 'TAX_RETURNS' },
+      );
+      ok(await activate(manual.id));
+      try {
+        // One by one: the first return's 2025, then the second return's, then another year.
+        ok(await confirm(body), 201);
+        ok(await confirm({ ...body, recordId: second }), 201);
+        ok(await confirm({ ...body, occurrence: '2024' }), 201);
+        expectError(await confirm(body), 409, 'ALREADY_CONFIRMED');
+        expect(await engine.scanRule(firms.a, manual.id)).toMatchObject({ started: 3 });
+        expect(await engine.scanRule(firms.a, manual.id)).toMatchObject({ started: 0 });
+        // One run per confirmed occurrence: two for the first client, one for the second.
+        expect(await notesOf(client)).toBe(2);
+        expect(await notesOf(other)).toBe(1);
+        const keys = (await runs(`?ruleId=${manual.id}&pageSize=10`)).items.map((r) => r.id);
+        expect(keys).toHaveLength(3);
+      } finally {
+        ok(await pause(manual.id));
+      }
+
+      // Firm B can neither confirm firm A's return nor see its confirmations.
+      ok(await call('put', '/settings', ownerB, { manualConfirmationEnabled: true }, 'b'));
+      expect((await call('post', '/confirmations', ownerB, body, 'b')).status).toBe(404);
+      expect(
+        AutomationConfirmationList.parse(
+          ok(await call('get', `/confirmations?recordId=${first}`, ownerB, undefined, 'b')),
+        ).items,
+      ).toEqual([]);
+      ok(await call('put', '/settings', ownerB, { manualConfirmationEnabled: false }, 'b'));
+    } finally {
+      await switchTo(false);
+    }
+  });
+
+  it('R34 who may confirm, and what is kept: the switch, the roles, the client’s own evidence, and an audit row without the typed text', async () => {
+    const client = await freshClient('R34 Evidence');
+    const stranger = await freshClient('R34 Someone else');
+    const id = await taxReturn(client);
+    const mine = await documentFor(client);
+    const theirs = await documentFor(stranger);
+    const body = {
+      event: 'tax_return.accepted',
+      recordId: id,
+      occurrence: '2025',
+      reference: `ACK-${run}`,
+      note: `Called the fake agency ${run}`,
+    };
+    // Off (the default): nobody confirms, not even the Owner.
+    expectError(await confirm(body), 409, 'MANUAL_CONFIRMATION_OFF');
+    await switchTo(true);
+    try {
+      // Staff and the view-only roles are refused; nothing is recorded for them.
+      for (const who of [staffA, managerA, preparerA, readOnlyA])
+        expect([who.email, (await confirm(body, who)).status]).toEqual([who.email, 403]);
+      // Evidence must be a document of the same client, in this firm.
+      expect((await confirm({ ...body, evidenceDocumentId: theirs })).status).toBe(404);
+      expect((await confirm({ ...body, evidenceDocumentId: randomUUID() })).status).toBe(404);
+      expect(
+        AutomationConfirmationList.parse(
+          ok(await call('get', `/confirmations?recordId=${id}`, ownerA)),
+        ).items,
+      ).toEqual([]);
+
+      // An Admin confirms, with the client's own document as evidence.
+      const made = AutomationEventConfirmation.parse(
+        ok(await confirm({ ...body, evidenceDocumentId: mine }, adminA), 201),
+      );
+      expect(made).toMatchObject({
+        recordKind: 'tax_return',
+        recordId: id,
+        occurrence: '2025',
+        client: { id: client },
+        confirmedBy: { userId: adminA.id },
+        reference: body.reference,
+        note: body.note,
+        evidenceDocumentId: mine,
+        providerEvidence: null,
+      });
+      expect(Date.parse(made.confirmedAt)).toBeGreaterThan(Date.now() - 60_000);
+      // The audit row: who, what record and occurrence, and that there was a reference and
+      // evidence. Never the reference or the note themselves.
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { businessId: firms.a, action: 'automation_event.confirmed', entityId: made.id },
+          select: { metadata: true, actorUserId: true },
+        }),
+      );
+      expect(audit.actorUserId).toBe(adminA.id);
+      expect(audit.metadata).toMatchObject({
+        event: 'tax_return.accepted',
+        recordId: id,
+        clientId: client,
+        occurrence: '2025',
+        hasReference: true,
+        hasEvidence: true,
+      });
+      const text = JSON.stringify(audit.metadata);
+      expect(text).not.toContain(body.reference);
+      expect(text).not.toContain('fake agency');
+      // A member who can't see every client can't list confirmations they could not make.
+      const listed = await call('get', `/confirmations?recordId=${id}`, readOnlyA);
+      expect(listed.status).toBe(403);
+    } finally {
+      await switchTo(false);
+    }
+  });
+
+  it('R34 the same event from both sides: a member confirms, the provider confirms later, and each rule (Manual, Integration verified, Either) runs once', async () => {
+    await switchTo(true);
+    const onAccepted = (source: string | undefined, name: string) =>
+      createRule(
+        {
+          trigger: {
+            module: 'TAX_RETURNS',
+            event: 'tax_return.accepted',
+            ...(source ? { source } : {}),
+          },
+          actions: [note({ config: { body: name } })],
+        },
+        { name: mark(name), category: 'TAX_RETURNS' },
+      );
+    const manual = await onAccepted(undefined, 'R34 manual');
+    const verified = await onAccepted('INTEGRATION_VERIFIED', 'R34 verified');
+    const either = await onAccepted('EITHER', 'R34 either source');
+    const all = [manual, verified, either];
+    for (const r of all) ok(await activate(r.id));
+    const scanAll = async () => {
+      let started = 0;
+      for (const r of all) started += (await engine.scanRule(firms.a, r.id)).started;
+      return started;
+    };
+    try {
+      const client = await freshClient('R34 Both sides');
+      const id = await taxReturn(client);
+      // Nothing confirmed: nothing runs.
+      expect(await scanAll()).toBe(0);
+      ok(await confirm({ event: 'tax_return.accepted', recordId: id, occurrence: '2025' }), 201);
+      // Manual and Either run now; Integration verified waits.
+      expect(await scanAll()).toBe(2);
+      expect(await scanAll()).toBe(0);
+      expect((await runs(`?ruleId=${verified.id}`)).total).toBe(0);
+      // The provider confirms the same event, and (as providers do) sends it twice.
+      const evidence = () =>
+        inFirm('a', (tx) =>
+          attachProviderEvidence(tx, firms.a, `tax_return.accepted:${id}:2025`, {
+            provider: 'fake_efile',
+            reference: 'PRV-R34-BOTH',
+            verifiedAt: new Date(),
+          }),
+        );
+      expect(await evidence()).toBe(true);
+      expect(await evidence()).toBe(false);
+      // Only the rule that was waiting runs; the two that already ran never run again.
+      expect(await scanAll()).toBe(1);
+      expect(await scanAll()).toBe(0);
+      for (const r of all)
+        expect([r.name, (await runs(`?ruleId=${r.id}`)).total]).toEqual([r.name, 1]);
+      expect(await notesOf(client)).toBe(3);
+      // Still one confirmation for the occurrence, with the evidence beside it.
+      const list = AutomationConfirmationList.parse(
+        ok(await call('get', `/confirmations?recordId=${id}`, ownerA)),
+      );
+      expect(list.items).toHaveLength(1);
+      expect(list.items[0]?.providerEvidence).toMatchObject({ reference: 'PRV-R34-BOTH' });
+      // Evidence for an occurrence nobody confirmed attaches to nothing and starts nothing.
+      expect(
+        await inFirm('a', (tx) =>
+          attachProviderEvidence(tx, firms.a, `tax_return.accepted:${id}:2031`, {
+            provider: 'fake_efile',
+            reference: 'PRV-NONE',
+            verifiedAt: new Date(),
+          }),
+        ),
+      ).toBe(false);
+      expect(await scanAll()).toBe(0);
+    } finally {
+      for (const r of all) ok(await pause(r.id));
+      await switchTo(false);
+    }
+  });
+
+  it('R34 import, the other cases: pasted text as it was exported, a rule or a broken file refused, another firm’s choices left out, and what is missing blocks activation', async () => {
+    const tagId = await inFirm(
+      'a',
+      async (tx) =>
+        (await tx.tag.create({ data: { businessId: firms.a, name: mark('R34 tag') } })).id,
+    );
+    const source = AutomationTemplateDetail.parse(
+      ok(
+        await call('post', '/templates', ownerA, {
+          name: mark('R34 source two'),
+          category: 'CLIENTS',
+          definition: clientCreated([
+            note({ config: { body: 'Welcome {{client.name}}' } }),
+            { id: 'tags', type: 'ADD_CLIENT_TAGS', config: { tagIds: [tagId] } },
+          ]),
+        }),
+        201,
+      ),
+    );
+    type Exported = {
+      format: string;
+      schemaVersion: number;
+      template: {
+        name: string;
+        category: string;
+        definition: {
+          conditions?: object[];
+          actions: { id: string; type: string; config: Record<string, unknown> }[];
+          settings?: Record<string, unknown>;
+        };
+      };
+    };
+    const exported = ok(await call('get', `/templates/${source.id}/export`, ownerA)) as Exported;
+    // The file names none of the firm's records: the tag it added is not in it.
+    expect(JSON.stringify(exported)).not.toContain(tagId);
+    const imp = (body: unknown) => call('post', '/templates/import', ownerA, body as object);
+    const named = (over: (e: Exported) => void = () => undefined) => {
+      const e = structuredClone(exported);
+      e.template.name = mark('R34 pasted');
+      over(e);
+      return e;
+    };
+    const rulesNow = () =>
+      inFirm('a', (tx) => tx.automationRule.count({ where: { businessId: firms.a } }));
+    const before = await rulesNow();
+
+    // Pasted text is the file's own text: read back from its JSON, it imports the same.
+    const pasted = AutomationTemplateDetail.parse(
+      ok(await imp(JSON.parse(JSON.stringify(named(), null, 2))), 201),
+    );
+    expect(pasted.definition.actions.map((x) => x.type)).toEqual([
+      'ADD_CLIENT_NOTE',
+      'ADD_CLIENT_TAGS',
+    ]);
+    expect(pasted.createdBy?.userId).toBe(ownerA.id);
+
+    // Not a template file: a rule's own JSON, an empty object, a list, a newer or older
+    // version, a version as text, an unknown extra part.
+    const asRule = { name: mark('R34 a rule'), category: 'CLIENTS', definition: clientCreated() };
+    for (const [what, body] of [
+      ['a rule', asRule],
+      ['an empty object', {}],
+      ['a list', [named()]],
+      [
+        'version 0',
+        named((e) => {
+          e.schemaVersion = 0;
+        }),
+      ],
+      [
+        'version 3',
+        named((e) => {
+          e.schemaVersion = 3;
+        }),
+      ],
+      ['version as text', { ...named(), schemaVersion: '1' }],
+      ['an extra part', { ...named(), activate: true }],
+      ['a status inside', { ...named(), template: { ...named().template, status: 'ACTIVE' } }],
+      [
+        'no actions',
+        named((e) => {
+          e.template.definition.actions = [];
+        }),
+      ],
+      [
+        'an unknown action',
+        named((e) => {
+          e.template.definition.actions[0]!.type = 'RUN_SCRIPT';
+        }),
+      ],
+    ] as const) {
+      const res = await imp(body);
+      expect([what, res.status]).toEqual([what, 400]);
+    }
+
+    // Another firm's choices typed into the file (a tag, a member, a message template) are
+    // left out; a value that looks like a key is left out too.
+    const foreign = AutomationTemplateDetail.parse(
+      ok(
+        await imp(
+          named((e) => {
+            e.template.definition.actions = [
+              { id: 'tags', type: 'ADD_CLIENT_TAGS', config: { tagIds: [randomUUID()] } },
+              {
+                id: 'assign',
+                type: 'ASSIGN_CLIENT',
+                config: { assigneeUserId: ownerB.id },
+              },
+              {
+                id: 'msg',
+                type: 'SEND_CLIENT_MESSAGE',
+                config: { templateId: randomUUID(), body: 'Hello {{client.name}}' },
+              },
+            ];
+            e.template.definition.conditions = [
+              { field: 'tags', operator: 'INCLUDES', value: [randomUUID()] },
+              { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+            ];
+          }),
+        ),
+        201,
+      ),
+    );
+    expect(foreign.definition.actions.map((x) => [x.type, x.config])).toEqual([
+      ['ADD_CLIENT_TAGS', {}],
+      ['ASSIGN_CLIENT', {}],
+      ['SEND_CLIENT_MESSAGE', { body: 'Hello {{client.name}}' }],
+    ]);
+    expect(foreign.definition.conditions).toEqual([
+      { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+    ]);
+    expect(JSON.stringify(foreign)).not.toContain(ownerB.id);
+
+    // Importing made templates only. Using one makes a draft that says what is still to choose
+    // and can't be turned on until it is chosen.
+    expect(await rulesNow()).toBe(before);
+    const draft = AutomationRuleDetail.parse(
+      ok(await call('post', `/templates/${foreign.id}/use`, ownerA, {}), 201),
+    );
+    expect(draft.status).toBe('DRAFT');
+    expect(draft.activationBlockers.length).toBeGreaterThanOrEqual(2);
+    expectError(await activate(draft.id), 409, 'NOT_READY');
+    expect((await rule(draft.id)).status).toBe('DRAFT');
+    expect(await rulesNow()).toBe(before + 1);
+    // Firm B never sees firm A's imported templates.
+    expectError(
+      await call('get', `/templates/${foreign.id}`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
 });
 
 // ---------- R35: dashboard and export accuracy ----------

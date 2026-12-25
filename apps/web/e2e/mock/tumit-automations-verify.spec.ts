@@ -371,3 +371,141 @@ test('R33: an Owner still has every action the view-only member lacks', async ({
   await expect(page.getByTestId('save-draft')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId('builder-read-only')).toHaveCount(0);
 });
+
+test('R34: an outcome is confirmed for one record and one occurrence; the same one again is refused, and off means off', async ({
+  page,
+}) => {
+  await page.goto(base);
+  // Off (the default): the dialog says so and can't confirm.
+  await page.getByRole('button', { name: 'Confirm an External Event' }).click({ timeout: 60_000 });
+  let dialog = page.getByTestId('confirm-event');
+  await expect(dialog.getByRole('alert')).toContainText('Manual Event Confirmation is off.');
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeDisabled();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+
+  // An Owner turns it on in Automation Settings (reached inside the app: the mock keeps it).
+  await page.getByRole('link', { name: 'Automation Logs' }).first().click();
+  await page.getByRole('button', { name: 'View Automation Settings' }).click();
+  await page.getByLabel('Manual Event Confirmation').check();
+  await page.getByRole('button', { name: 'Save Settings' }).click();
+  await expect(page.getByText('Settings saved.')).toBeVisible();
+  await page
+    .getByRole('navigation', { name: 'Breadcrumb' })
+    .getByRole('link', { name: 'Automation', exact: true })
+    .click();
+
+  const confirmOnce = async (occurrence: string) => {
+    await page.getByRole('button', { name: 'Confirm an External Event' }).click();
+    dialog = page.getByTestId('confirm-event');
+    await expect(dialog).toContainText('once per occurrence');
+    await expect(dialog).toContainText('never files, submits, charges or changes the record');
+    await dialog.getByLabel('Outcome *').selectOption({ label: 'Custom event confirmed' });
+    const client = dialog.getByRole('combobox', { name: 'Client' });
+    await client.fill('Northwind');
+    await dialog.getByRole('option', { name: 'Northwind Bakery LLC (fake)' }).click();
+    await dialog.getByLabel('Occurrence *').fill(occurrence);
+    await dialog.getByLabel('Event name *').fill('Signed in person');
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  };
+  // One record at a time: a single client, a single record list (never a multi-select).
+  await page.getByRole('button', { name: 'Confirm an External Event' }).click();
+  dialog = page.getByTestId('confirm-event');
+  await expect(dialog.getByLabel('Outcome *')).toBeVisible();
+  await expect(dialog.locator('select[multiple]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeDisabled();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+
+  await confirmOnce('2026-12-01');
+  await expect(page.getByText('Outcome confirmed.')).toBeVisible();
+  // The same occurrence again: refused, and it says a confirmation can't be changed.
+  await confirmOnce('2026-12-01');
+  await expect(dialog.getByRole('alert')).toContainText(
+    'This occurrence is confirmed already; a confirmation can’t be changed.',
+  );
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  // Another occurrence is its own confirmation.
+  await confirmOnce('2026-12-02');
+  await expect(page.getByText('Outcome confirmed.')).toBeVisible();
+});
+
+test('R34: importing pasted text adds a template only; a record id is refused, another firm’s choices are left out, and a missing connection is flagged and explained', async ({
+  page,
+}) => {
+  await page.goto(`${base}/templates`);
+  await page
+    .getByRole('button', { name: 'Export Payroll Tax Filing Workflow' })
+    .click({ timeout: 60_000 });
+  const exported = JSON.parse(await page.getByTestId('exported').locator('pre').innerText());
+  expect(exported).toMatchObject({ format: 'firmivra.automation-template', schemaVersion: 1 });
+  const paste = async (body: object | string) => {
+    if ((await page.getByTestId('import-form').count()) === 0)
+      await page.getByRole('button', { name: 'Import Template' }).click();
+    await page
+      .getByTestId('import-form')
+      .getByLabel('Template file')
+      .fill(typeof body === 'string' ? body : JSON.stringify(body, null, 2));
+    await page.getByRole('button', { name: 'Import', exact: true }).click();
+  };
+  const problem = page.getByTestId('import-form').getByTestId('import-error');
+  const named = (name: string, over: (t: typeof exported) => void = () => undefined) => {
+    const copy = structuredClone(exported);
+    copy.template.name = name;
+    over(copy);
+    return copy;
+  };
+
+  // Pasted text that is not a template, a rule's own JSON, and an older version: each says why.
+  await paste('{"name": "A rule", ');
+  await expect(problem).toHaveText(
+    'This is not a template file: it is not the text Firmivra exports.',
+  );
+  await paste({ name: 'A rule', category: 'CLIENTS', definition: exported.template.definition });
+  await expect(problem).toContainText('This is not a Firmivra automation template.');
+  await paste(
+    named('Older', (t) => {
+      t.schemaVersion = 0;
+    }),
+  );
+  await expect(problem).toContainText('another version of Firmivra (version 0)');
+  // A part the file must not carry (it would turn a rule on) is refused.
+  await paste({ ...named('Sneaky'), activate: true });
+  await expect(problem).toContainText('This template cannot be used here');
+  // A record id typed into an action's text: a template names no record.
+  await paste(
+    named('Names a record', (t) => {
+      t.template.definition.actions = [
+        {
+          id: 'note',
+          type: 'ADD_CLIENT_NOTE',
+          config: { body: 'For 01a14c08-b3bc-71b9-8871-3093128ae2be' },
+        },
+      ];
+    }),
+  );
+  await expect(problem).toContainText('A template names no record');
+
+  // The pasted export itself imports, as a template; the rules list is untouched.
+  await paste(named('Pasted template'));
+  await expect(page.getByText('Pasted template imported.')).toBeVisible();
+  const table = page.getByTestId('template-table');
+  await expect(table).toContainText('Pasted template');
+
+  // A connection this firm lacks: imported, flagged in the list, and the preview says what to
+  // connect before the template can be used.
+  await paste(
+    named('Needs QuickBooks', (t) => {
+      t.template.requiredIntegrations = ['quickbooks'];
+    }),
+  );
+  await expect(page.getByText('Needs QuickBooks imported.')).toBeVisible();
+  const row = table.getByRole('row').filter({ hasText: 'Needs QuickBooks' });
+  await expect(row.getByTestId('template-needs-connection')).toHaveText(
+    'Needs a connection first: quickbooks',
+  );
+  await row.getByRole('button', { name: 'Use template Needs QuickBooks' }).click();
+  const preview = page.getByRole('dialog');
+  await expect(preview.getByRole('alert')).toContainText(
+    'Connect quickbooks in Integrations first.',
+  );
+  await expect(page.getByTestId('template-preview-use')).toBeDisabled();
+});
