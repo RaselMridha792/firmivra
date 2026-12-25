@@ -141,7 +141,7 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
   {
     param: 'version',
     value: '1',
-    routes: /\/tax-planning\/plans\/:id\/versions\/:version(\/pdf)?$/,
+    routes: /\/tax-planning\/plans\/:id\/versions\/:version(\/(pdf|document|docx))?$/,
   },
   // A resource of the approved catalog (kept in code), not a record.
   {
