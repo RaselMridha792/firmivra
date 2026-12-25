@@ -1,7 +1,7 @@
 // R12 step 4: the audit log viewer's pure helpers (range, action filter, cursor, actor, entry).
 import { createHmac } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
-import { AuditEntry, AuditLogQuery } from '@firmivra/types';
+import { AUDIT_LOG_MAX_RANGE_DAYS, AuditEntry, AuditLogQuery } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
 import {
   actionFilter,
@@ -14,7 +14,9 @@ import {
   likeEscape,
   metadataOf,
   outcomeOf,
+  DEFAULT_RETENTION_DAYS,
   resolveRange,
+  retentionDaysOf,
   signerActor,
   toEntry,
   viewedMetadata,
@@ -386,5 +388,49 @@ describe('toEntry links (AL-R02)', () => {
       false,
     );
     expect(toEntry({ ...base, entityId: 'thing-1' }, known, names, true).entity.linked).toBe(false);
+  });
+});
+
+describe('retention and retrieval (AL-R12)', () => {
+  it('reads the days from the policy, else the 7-year default', () => {
+    expect(DEFAULT_RETENTION_DAYS).toBe(2555);
+    expect(retentionDaysOf({ retentionDays: 3650, archiveAfterDays: 365 })).toBe(3650);
+    for (const bad of [
+      undefined,
+      null,
+      {},
+      [],
+      'x',
+      { retentionDays: 0 },
+      { retentionDays: -30 },
+      { retentionDays: 30.5 },
+      { retentionDays: '2555' },
+    ]) {
+      expect(retentionDaysOf(bad), JSON.stringify(bad)).toBe(DEFAULT_RETENTION_DAYS);
+    }
+  });
+
+  it('takes any range back to the oldest kept day, at most 366 days per read', () => {
+    expect(AUDIT_LOG_MAX_RANGE_DAYS).toBe(366);
+    const DAY = 24 * 60 * 60_000;
+    const end = Date.parse('2026-11-16T18:00:00.000Z');
+    const read = (from: number, to: number) =>
+      AuditLogQuery.safeParse({
+        from: new Date(from).toISOString(),
+        to: new Date(to).toISOString(),
+      });
+    // A 366-day window ending on the oldest kept day, nearly 7 years ago.
+    const oldest = end - DEFAULT_RETENTION_DAYS * DAY;
+    expect(read(oldest, oldest + 366 * DAY).success).toBe(true);
+    const tooLong = read(oldest, oldest + 366 * DAY + 1);
+    expect(tooLong.success).toBe(false);
+    expect(tooLong.error?.issues[0]?.message).toBe('Use a range of at most 366 days');
+    // The range reaches the database as asked: no hidden 30-day or one-year floor.
+    expect(
+      resolveRange(
+        { from: new Date(oldest).toISOString(), to: new Date(end).toISOString() },
+        new Date(end),
+      ).from.getTime(),
+    ).toBe(oldest);
   });
 });

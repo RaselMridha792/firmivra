@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AUDIT_LOG_MAX_RANGE_DAYS } from './constants.js';
 
 // Audit log viewer (R12): the firm's own audit log, read-only, newest first.
 // Firm route: /api/v1/business/audit-log, Owner and Admin (the roles matrix; 403 FORBIDDEN for
@@ -127,8 +128,8 @@ export const AuditLogQuery = z
       !q.from ||
       !q.to ||
       Date.parse(q.to) < Date.parse(q.from) ||
-      Date.parse(q.to) - Date.parse(q.from) <= 366 * DAY_MS,
-    { message: 'Use a range of at most 366 days', path: ['to'] },
+      Date.parse(q.to) - Date.parse(q.from) <= AUDIT_LOG_MAX_RANGE_DAYS * DAY_MS,
+    { message: `Use a range of at most ${AUDIT_LOG_MAX_RANGE_DAYS} days`, path: ['to'] },
   );
 export type AuditLogQuery = z.input<typeof AuditLogQuery>;
 

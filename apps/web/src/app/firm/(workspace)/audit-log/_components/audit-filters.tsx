@@ -1,6 +1,6 @@
 'use client';
 
-import { AuditLogQuery } from '@firmivra/types';
+import { AUDIT_LOG_MAX_RANGE_DAYS, AuditLogQuery } from '@firmivra/types';
 import { Button, Input, Select } from '@firmivra/ui';
 import { CaretDown } from '@phosphor-icons/react';
 import { useEffect, useId, useState, type FormEvent } from 'react';
@@ -117,13 +117,20 @@ function toQuery(
   return { errors };
 }
 
-/** AL-R12: "Entries are kept for 7 years …" (whole years when the days are). */
-export function retentionText(days: number): string {
+/** "7 years" (whole years when the days are), else "400 days". */
+function retentionSpan(days: number): string {
   const years = days / 365;
-  const span = Number.isInteger(years)
-    ? `${years} ${years === 1 ? 'year' : 'years'}`
-    : `${days} days`;
-  return `Entries are kept for ${span} under Firmivra's audit retention policy, and the app cannot change or remove one.`;
+  return Number.isInteger(years) ? `${years} ${years === 1 ? 'year' : 'years'}` : `${days} days`;
+}
+
+/** AL-R12: "Entries are kept for 7 years …". */
+export function retentionText(days: number): string {
+  return `Entries are kept for ${retentionSpan(days)} under Firmivra's audit retention policy, and the app cannot change or remove one.`;
+}
+
+/** AL-R12: how an authorized reader reaches entries older than the default view. */
+export function olderEntriesText(days: number): string {
+  return `To read older entries, choose Custom date range: any dates in the last ${retentionSpan(days)}, up to ${AUDIT_LOG_MAX_RANGE_DAYS} days at a time.`;
 }
 
 /** The draft a view starts from: its dates as the firm's days. */
@@ -419,10 +426,15 @@ export function AuditLogFilters({
           </p>
         </div>
       </div>
-      {kept ? (
-        <p data-testid="audit-retention" className="text-xs text-muted">
-          {kept}
-        </p>
+      {kept && retentionDays ? (
+        <div className="flex flex-col gap-1">
+          <p data-testid="audit-retention" className="text-xs text-muted">
+            {kept}
+          </p>
+          <p data-testid="audit-retention-older" className="text-xs text-muted">
+            {olderEntriesText(retentionDays)}
+          </p>
+        </div>
       ) : null}
       <div className="flex flex-wrap gap-2">
         <Button type="submit">Apply filters</Button>

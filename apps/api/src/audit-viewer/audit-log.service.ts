@@ -19,6 +19,7 @@ import {
   type KnownActors,
   outcomeOf,
   resolveRange,
+  retentionDaysOf,
   toEntry,
   viewedMetadata,
   zonedTime,
@@ -40,9 +41,6 @@ export interface AuditLogReader {
 
 /** AL-R02, AL-R04: the firm's Owner and Admins reach every client and every record page. */
 const MANAGERS = new Set(['OWNER', 'ADMIN']);
-
-/** AL-R12: Firmivra's audit retention when the policy row has none (7 years). */
-const DEFAULT_RETENTION_DAYS = 2555;
 
 /**
  * A Super Admin's read under a support grant (R8): `read` opens the firm's read-only support
@@ -135,18 +133,7 @@ export class AuditLogViewerService {
     const policy = await this.database.withScope({ kind: 'platform' }, (tx) =>
       tx.platformSecurityPolicy.findUnique({ where: { id: 1 }, select: { auditRetention: true } }),
     );
-    const value = policy?.auditRetention;
-    const days =
-      value && typeof value === 'object' && !Array.isArray(value)
-        ? (value as Record<string, unknown>)['retentionDays']
-        : undefined;
-    return {
-      days:
-        typeof days === 'number' && Number.isInteger(days) && days > 0
-          ? days
-          : DEFAULT_RETENTION_DAYS,
-      appDeletes: false,
-    };
+    return { days: retentionDaysOf(policy?.auditRetention), appDeletes: false };
   }
 
   /**

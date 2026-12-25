@@ -39,6 +39,24 @@ export function resolveRange(q: Pick<AuditLogFilters, 'from' | 'to'>, now: Date)
   return { from: new Date(now.getTime() - DEFAULT_RANGE_DAYS * DAY_MS), to: now };
 }
 
+/** AL-R12: Firmivra's audit retention when the policy row has none (7 years). */
+export const DEFAULT_RETENTION_DAYS = 2555;
+
+/**
+ * AL-R12: the days a firm's entries are kept, from the platform security policy's
+ * `audit_retention` (`{ retentionDays }`); a missing or unusable value falls back to the
+ * 7-year default.
+ */
+export function retentionDaysOf(policy: unknown): number {
+  const days =
+    policy && typeof policy === 'object' && !Array.isArray(policy)
+      ? (policy as Record<string, unknown>)['retentionDays']
+      : undefined;
+  return typeof days === 'number' && Number.isInteger(days) && days > 0
+    ? days
+    : DEFAULT_RETENTION_DAYS;
+}
+
 /** LIKE wildcards in the action prefix are plain characters (Prisma's `startsWith` does not escape). */
 export function likeEscape(term: string): string {
   return term.replace(/[\\%_]/g, (c) => `\\${c}`);

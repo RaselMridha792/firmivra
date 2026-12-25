@@ -144,6 +144,43 @@ export function auditFixtures(): readonly AuditEntry[] {
   return fixtures;
 }
 
+const DAY_MS = 24 * 60 * 60_000;
+/** The API's default view without from and to: the last 30 days (audit-log.logic.ts). */
+const DEFAULT_RANGE_DAYS = 30;
+/** Firmivra's audit retention policy, as the API reads it (7 years). */
+const RETENTION_DAYS = 2555;
+
+let retained: readonly AuditEntry[] | undefined;
+
+/**
+ * AL-R12: two entries kept from long before the default view (one 400 days old, one about three
+ * years old), built on first use like the others. Only a range that reaches back to them shows
+ * them, as in the API.
+ */
+export function retainedFixtures(): readonly AuditEntry[] {
+  const base = auditFixtures()[2]!;
+  const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString();
+  retained ??= [
+    AuditEntry.parse({
+      ...base,
+      id: entryId(201),
+      at: daysAgo(400),
+      action: 'client.updated',
+      metadata: { changes: { phone: { from: null, to: 'added' } } },
+      requestId: 'mock-request-201',
+    }),
+    AuditEntry.parse({
+      ...base,
+      id: entryId(202),
+      at: daysAgo(1100),
+      action: 'client.created',
+      metadata: { from: 'firm' },
+      requestId: 'mock-request-202',
+    }),
+  ];
+  return retained;
+}
+
 const copy = <T>(value: T): T => structuredClone(value);
 
 /** The fixtures a query matches, as the API filters them. */
@@ -185,7 +222,12 @@ function matching(q: ReturnType<typeof parseInput<typeof AuditLogQuery>>) {
           }),
         ]
       : null;
-  const source = legacyDenied ?? pageRestore ?? exportCap ?? auditFixtures();
+  const source = legacyDenied ??
+    pageRestore ??
+    exportCap ?? [...auditFixtures(), ...retainedFixtures()];
+  // Without from and to, the last 30 days, as the API reads it.
+  const from = q.from ?? new Date(Date.now() - DEFAULT_RANGE_DAYS * DAY_MS).toISOString();
+  const to = q.to ?? new Date().toISOString();
   return source.filter(
     (e) =>
       (!q.action ||
@@ -198,8 +240,8 @@ function matching(q: ReturnType<typeof parseInput<typeof AuditLogQuery>>) {
         e.entity.id === q.clientId ||
         e.metadata['clientId'] === q.clientId ||
         (e.actor?.kind === 'CLIENT' && e.entity.id === q.clientId)) &&
-      (!q.from || e.at >= q.from) &&
-      (!q.to || e.at <= q.to),
+      Date.parse(e.at) >= Date.parse(from) &&
+      Date.parse(e.at) <= Date.parse(to),
   );
 }
 
@@ -248,7 +290,7 @@ export function createAuditLogMock(options: { role?: MockFirmRole } = {}): Audit
         ...(q.action === 'access.'
           ? {}
           : { total: q.action === 'mock.exportcap.' ? 12_345 : all.length }),
-        retention: { days: 2555, appDeletes: false as const },
+        retention: { days: RETENTION_DAYS, appDeletes: false as const },
         client: chosen ? { id: chosen.id, name: chosen.displayName } : null,
       });
     },
