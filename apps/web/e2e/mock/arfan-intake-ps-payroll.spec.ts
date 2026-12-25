@@ -265,3 +265,68 @@ test('PS-02.3: the first pay date and who is authorized to approve payroll', asy
   await expect(approval).toContainText('Riley Example');
   await expect(approval).toContainText('riley@example.test');
 });
+
+test('PS-03.1: answers, documents, agreement, then confirmation and signature', async ({
+  page,
+}) => {
+  await start(page);
+  await next(page, 2);
+  await page
+    .getByTestId('intake-page')
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({
+      name: 'employee-list.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4\n%synthetic\n'),
+    });
+  await expect(page.getByText('employee-list.pdf').first()).toBeVisible({ timeout: 30_000 });
+  await next(page, 3);
+
+  const agreement = page.getByRole('region', { name: /^Client Intake Agreement/ });
+  const signature = page.getByLabel('Signature (type your full name) *');
+  await expect(agreement).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('intake-review')).toContainText('employee-list.pdf');
+
+  // The reviewed sequence, in reading order (what a phone and a screen reader follow).
+  const sequence = [
+    page.getByRole('heading', { name: /Review Your Information/ }),
+    page.getByRole('heading', { name: /Review Your Uploaded Documents/ }),
+    page.getByRole('heading', { name: /Review Our Service Agreement/ }),
+    agreement,
+    page.getByLabel('I have read the agreement *').first(),
+    signature,
+    page.getByTestId('intake-next'),
+  ];
+  const inOrder = async () => {
+    for (let i = 1; i < sequence.length; i += 1) {
+      const before = await sequence[i - 1]!.elementHandle();
+      const after = await sequence[i]!.elementHandle();
+      const follows = await page.evaluate(
+        ([a, b]) => Boolean(a!.compareDocumentPosition(b!) & Node.DOCUMENT_POSITION_FOLLOWING),
+        [before, after],
+      );
+      expect(follows, `part ${String(i + 1)} follows part ${String(i)}`).toBe(true);
+    }
+  };
+  await inOrder();
+  await page.screenshot({ path: 'test-results/ps-03-review-1440.png', fullPage: true });
+
+  // One under another on a phone, top to bottom.
+  await page.setViewportSize({ width: 390, height: 900 });
+  const tops: number[] = [];
+  for (const part of sequence) tops.push((await part.boundingBox())!.y);
+  expect(tops).toEqual([...tops].sort((a, b) => a - b));
+  await page.screenshot({ path: 'test-results/ps-03-review-390.png', fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  // Not sent until it is confirmed and signed.
+  await page.getByTestId('intake-next').click();
+  await expect(page.getByText('Please tick each required box to continue.').first()).toBeVisible();
+  for (const box of await page.getByRole('checkbox', { name: /\*$/ }).all()) await box.check();
+  await page.getByLabel('Full Name *').fill('Avery Example');
+  await signature.fill('Avery Example');
+  await page.getByTestId('intake-next').click();
+  await expect(page.getByTestId('intake-next')).toHaveCount(0, { timeout: 30_000 });
+  await page.screenshot({ path: 'test-results/ps-03-sent-1440.png' });
+});
