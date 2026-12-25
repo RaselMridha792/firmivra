@@ -11,8 +11,12 @@ test('Send Now opens a scheduled invoice from its page', async ({ page }) => {
   // INV-2026-0106 (mock row 5): scheduled.
   await page.goto(app('/invoices/0199b6e1-0000-7000-8000-000000000005'));
   await expect(page.getByTestId('page-title')).toHaveText('INV-2026-0106', { timeout: 60_000 });
+  // Invoices Review 3 R08: Send Now asks first, showing where the invoice goes and how.
   await page.getByRole('button', { name: 'Send Now' }).click();
-  await expect(page.getByTestId('invoice-notice')).toHaveText('INV-2026-0106 sent to the client.');
+  await page.getByRole('dialog').getByRole('button', { name: 'Send Now' }).click();
+  await expect(page.getByTestId('invoice-notice')).toHaveText(
+    'INV-2026-0106 sent to the client: an email and a notice in their portal.',
+  );
   await expect(page.getByRole('button', { name: 'Send Now' })).toHaveCount(0);
   // Now sent with all of it to pay: Resend instead.
   await expect(page.getByRole('button', { name: 'Resend' })).toBeVisible();
@@ -24,7 +28,10 @@ test('the list offers Send Now on a scheduled invoice', async ({ page }) => {
   await page.getByLabel('Search invoices').fill('0106');
   await page.getByRole('button', { name: 'Actions for INV-2026-0106' }).click({ timeout: 60_000 });
   await page.getByRole('menuitem', { name: 'Send Now' }).click();
-  await expect(page.getByText('INV-2026-0106 sent.')).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Send Now' }).click();
+  await expect(
+    page.getByText('INV-2026-0106 sent to the client: an email and a notice in their portal.'),
+  ).toBeVisible();
 });
 
 test('a sent invoice with a balance: Resend, Send Reminder and Copy Payment Link on its page', async ({

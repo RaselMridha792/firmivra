@@ -1460,10 +1460,18 @@ export class InvoicesService {
    * Now): a SCHEDULED invoice opens now the same way (audited `invoice.sent` with `sentNow`). Opening
    * sends `invoice.sent` to the client after the change commits.
    */
-  async send(businessId: string, actor: ClientsActor, id: string): Promise<Invoice> {
+  async send(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    /** Invoices Review 3 R08: the channel this send names (left out: the invoice's own). */
+    body: { emailClient?: boolean | undefined } = {},
+  ): Promise<Invoice> {
     const { invoice, opened } = await this.inFirm(businessId, async (tx) => {
       const first = await this.load(tx, businessId, actor, id);
-      if (first.status === 'SCHEDULED') return this.sendNow(tx, businessId, actor, id);
+      if (first.status === 'SCHEDULED') {
+        return this.sendNow(tx, businessId, actor, id, body.emailClient);
+      }
       const current = await this.loadDraft(tx, businessId, actor, id);
       if (await this.checkClient(tx, businessId, current.clientId, null)) throw archived();
       if (current.totalCents === 0) {
@@ -1478,9 +1486,13 @@ export class InvoicesService {
       }
       await tx.invoice.update({
         where: { businessId_id: { businessId, id } },
-        data: later
-          ? { status: 'SCHEDULED' }
-          : { status: 'OPEN', issuedAt: new Date(), scheduledFor: null },
+        data: {
+          ...(later
+            ? { status: 'SCHEDULED' as const }
+            : { status: 'OPEN' as const, issuedAt: new Date(), scheduledFor: null }),
+          // R08: Send to Client (email too) or Publish to Portal (no email), kept on the invoice.
+          ...(body.emailClient === undefined ? {} : { emailClient: body.emailClient }),
+        },
       });
       await startRecurrence(
         tx,
@@ -1494,7 +1506,13 @@ export class InvoicesService {
         tx,
         later ? 'invoice.scheduled' : 'invoice.sent',
         { type: 'invoice', id },
-        { clientId: row.clientId, number: row.number, totalCents: row.totalCents },
+        {
+          clientId: row.clientId,
+          number: row.number,
+          totalCents: row.totalCents,
+          // R08: how it goes: the email and the portal notice, or the portal notice only.
+          channel: row.emailClient ? 'EMAIL_AND_PORTAL' : 'PORTAL_ONLY',
+        },
       );
       return { invoice: await invoiceOf(tx, businessId, row, today), opened: !later };
     });
@@ -1508,7 +1526,13 @@ export class InvoicesService {
    * `invoice.sent` with `sentNow` and the day it was scheduled for. A recurring schedule keeps the
    * days it started with. One the job (or a cancel) changed meanwhile is answered as it is now.
    */
-  private async sendNow(tx: TxClient, businessId: string, actor: ClientsActor, id: string) {
+  private async sendNow(
+    tx: TxClient,
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    emailClient?: boolean,
+  ) {
     await lockInvoice(tx, businessId, id);
     const current = await this.load(tx, businessId, actor, id);
     const { today } = await firmToday(tx, businessId);
@@ -1522,7 +1546,12 @@ export class InvoicesService {
     }
     await tx.invoice.update({
       where: { businessId_id: { businessId, id } },
-      data: { status: 'OPEN', issuedAt: new Date(), scheduledFor: null },
+      data: {
+        status: 'OPEN',
+        issuedAt: new Date(),
+        scheduledFor: null,
+        ...(emailClient === undefined ? {} : { emailClient }),
+      },
     });
     await this.audit.logIn(
       tx,
@@ -1532,6 +1561,7 @@ export class InvoicesService {
         clientId: current.clientId,
         number: current.number,
         totalCents: current.totalCents,
+        channel: (emailClient ?? current.emailClient) ? 'EMAIL_AND_PORTAL' : 'PORTAL_ONLY',
         sentNow: true,
         scheduledFor: day(current.scheduledFor),
       },

@@ -12,8 +12,11 @@ test('nothing on to start; the tip follows Settings, and nothing asks for paymen
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto(`http://app.localhost:${port}/invoices/new`);
   const options = page.getByRole('region', { name: 'Additional Settings' });
-  await expect(options.getByLabel('Send email notification to client')).not.toBeChecked();
-  await expect(options).toContainText("No email: the invoice opens in the client's portal only.");
+  // Invoices Review 3 R08: a new invoice has no email switch; the button that sends it chooses.
+  await expect(options.getByLabel('Send email notification to client')).toHaveCount(0);
+  await expect(options.getByTestId('channel-note')).toContainText(
+    'Send to Client emails it, Publish to Portal does not.',
+  );
   await expect(options.getByLabel('Allow client to add a tip')).toHaveCount(0);
   await expect(options).toContainText('Tipping shows here once turned on in Settings > Payments.');
   await expect(options.getByRole('link', { name: 'Settings > Payments' })).toBeVisible();

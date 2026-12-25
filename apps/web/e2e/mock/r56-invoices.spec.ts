@@ -77,7 +77,9 @@ test('Create Invoice: a two-line draft, then send it', async ({ page }) => {
   await page.getByRole('button', { name: 'Save Draft' }).click();
   await expect(page.getByTestId('invoice-detail')).toContainText('Draft');
   await expect(page.getByTestId('invoice-balance')).toHaveText('$500.00');
-  await page.getByRole('button', { name: 'Send Invoice' }).click();
+  // Invoices Review 3 R08: Send to Client asks first.
+  await page.getByRole('button', { name: 'Send to Client' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Send to Client' }).click();
   await expect(page.getByTestId('invoice-detail')).toContainText('Sent');
 });
 

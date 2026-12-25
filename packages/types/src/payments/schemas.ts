@@ -1053,6 +1053,15 @@ export const InvoicePdfLink = z.object({ url: z.string(), expiresAt: DateTime })
 export type InvoicePdfLink = z.infer<typeof InvoicePdfLink>;
 export type UpdateInvoiceRequest = z.input<typeof UpdateInvoiceRequest>;
 
+/**
+ * POST /business/invoices/{id}/send (Owner and Admin). Invoices Review 3 R08: the send names its
+ * channel. `emailClient: true` is Send to Client (the email and the portal notice); `false` is
+ * Publish to Portal (the portal notice only, no email). It is kept on the invoice, so a scheduled
+ * send and the later reminders follow it. Left out: the invoice's own setting, as before.
+ */
+export const SendInvoiceRequest = z.strictObject({ emailClient: z.boolean().optional() });
+export type SendInvoiceRequest = z.input<typeof SendInvoiceRequest>;
+
 /** POST /business/invoices/{id}/cancel (Owner and Admin). The reason stays with the firm. */
 export const CancelInvoiceRequest = z.strictObject({
   reason: text(500, 'many', 'Say why the invoice is canceled'),

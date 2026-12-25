@@ -9,6 +9,7 @@ import {
   Invoice,
   InvoiceHistory,
   InvoiceTimeline,
+  SendInvoiceRequest,
   InvoiceHistoryItem,
   InvoiceId,
   InvoiceList,
@@ -128,9 +129,14 @@ export function createInvoicesClient(request: ApiRequest) {
      * Sends a draft to the client: OPEN now, or SCHEDULED (Upcoming) when its scheduled day is
      * later. Q24 (I-N03, Send Now): a SCHEDULED invoice opens now instead of on its day. 409
      * NOT_DRAFT (sent, paid or canceled), CLIENT_ARCHIVED, ZERO_TOTAL or DUE_DATE_PASSED.
+     * Invoices Review 3 R08: `emailClient` true sends the email too (Send to Client), false is a
+     * portal notice only (Publish to Portal); left out, the invoice's own setting.
      */
-    send: async (id: string): Promise<Invoice> =>
-      request(Invoice, `${one(id)}/send`, { method: 'POST', body: {} }),
+    send: async (id: string, body: SendInvoiceRequest = {}): Promise<Invoice> =>
+      request(Invoice, `${one(id)}/send`, {
+        method: 'POST',
+        body: parseInput(SendInvoiceRequest, body),
+      }),
     /**
      * IP-F10: an open invoice with something still to pay goes to the client again (its email and
      * bell item, as on Send). Owner and Admin. 409 NOT_RESENDABLE or CLIENT_ARCHIVED.

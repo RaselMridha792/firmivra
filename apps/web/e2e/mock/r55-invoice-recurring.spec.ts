@@ -79,7 +79,9 @@ test('a custom schedule waits as a draft and starts when the invoice is sent', a
     'true',
   );
   await expect(page.getByTestId('invoice-recurring').getByLabel('Repeat every')).toHaveValue('3');
-  await page.getByRole('button', { name: 'Send Invoice' }).click();
+  // Invoices Review 3 R08: Send to Client asks first.
+  await page.getByRole('button', { name: 'Send to Client' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Send to Client' }).click();
   // The schedule starts on the firm's today (the card above previews from this computer's).
   await expect(page.getByText(`Every 3 weeks · next ${us(firmInDays(21))}`)).toBeVisible();
 });

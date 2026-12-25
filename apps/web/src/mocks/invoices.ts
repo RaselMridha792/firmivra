@@ -39,6 +39,7 @@ import {
   PaymentMethodsQuery,
   RecordOfflinePaymentRequest,
   RefundPaymentRequest,
+  SendInvoiceRequest,
   UpdateInvoiceRequest,
   VoidOfflinePaymentRequest,
   type PaymentTerm,
@@ -1248,10 +1249,13 @@ export function createInvoicesMock(
       addSend(r, now());
       return view;
     },
-    send: async (id) => {
+    send: async (id, body = {}) => {
       await mockDelay();
       manager();
       const r = find(parseInput(InvoiceId, id));
+      // R08: Send to Client (email too) or Publish to Portal (no email), kept on the invoice.
+      const channel = parseInput(SendInvoiceRequest, body).emailClient;
+      const chosen = channel === undefined ? {} : { emailClient: channel };
       // Q24 (I-N03, Send Now): a scheduled invoice opens now; its schedule keeps its days.
       if (r.status === 'SCHEDULED') {
         if (isArchived(r)) throw archived();
@@ -1260,7 +1264,14 @@ export function createInvoicesMock(
           throw fail(409, 'DUE_DATE_PASSED', 'The due date has passed; change it first');
         }
         const at = now();
-        Object.assign(r, { status: 'OPEN', issuedAt: at, scheduledFor: null, updatedAt: at });
+        Object.assign(r, {
+          status: 'OPEN',
+          issuedAt: at,
+          scheduledFor: null,
+          updatedAt: at,
+          ...chosen,
+        });
+        timelines.set(r.id, [timelineItem(r, 'INVOICE_SENT', at)]);
         return toInvoice(r, day);
       }
       if (r.status !== 'DRAFT') throw notDraft();
@@ -1278,8 +1289,8 @@ export function createInvoicesMock(
       const recurring = startSchedule(r.recurring ?? null, later ? r.scheduledFor! : day);
       // A scheduled one opens on its day (the API's daily job); otherwise it opens now.
       const change: Partial<Row> = later
-        ? { status: 'SCHEDULED', recurring, updatedAt: at }
-        : { status: 'OPEN', issuedAt: at, scheduledFor: null, recurring, updatedAt: at };
+        ? { status: 'SCHEDULED', recurring, updatedAt: at, ...chosen }
+        : { status: 'OPEN', issuedAt: at, scheduledFor: null, recurring, updatedAt: at, ...chosen };
       Object.assign(r, change);
       if (!later) timelines.set(r.id, [timelineItem(r, 'INVOICE_SENT', at)]);
       return toInvoice(r, day);

@@ -30,6 +30,7 @@ import {
   type RecurringInvoiceList,
   type PaymentMethodsSummary,
   UpdateInvoiceRequest,
+  SendInvoiceRequest,
 } from '@firmivra/types';
 import {
   Access,
@@ -60,7 +61,8 @@ import { INVOICE_LOGO_PROVIDERS } from './invoice-logo.js';
 
 const idPipe = new ZodValidationPipe(InvoiceId);
 /** send takes no fields at all. */
-const SendInvoiceRequest = z.strictObject({});
+/** Resend takes no choices: it goes the way the invoice was sent. */
+const ResendInvoiceRequest = z.strictObject({});
 
 export function actorOf(auth: AuthContext, tenant: TenantContext): ClientsActor {
   if (tenant.kind !== 'staff') throw new Error('firm routes are for firm members');
@@ -142,9 +144,9 @@ export class InvoicesController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
-    @Body(new ZodValidationPipe(SendInvoiceRequest)) _body: z.output<typeof SendInvoiceRequest>,
+    @Body(new ZodValidationPipe(SendInvoiceRequest)) body: z.output<typeof SendInvoiceRequest>,
   ): Promise<Invoice> {
-    return this.invoices.send(tenant.businessId, actorOf(auth, tenant), id);
+    return this.invoices.send(tenant.businessId, actorOf(auth, tenant), id, body);
   }
 
   /** IP-F10: the invoice's email to the client again (open, with something to pay). */
@@ -155,7 +157,8 @@ export class InvoicesController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
-    @Body(new ZodValidationPipe(SendInvoiceRequest)) _body: z.output<typeof SendInvoiceRequest>,
+    @Body(new ZodValidationPipe(ResendInvoiceRequest))
+    _body: z.output<typeof ResendInvoiceRequest>,
   ): Promise<Invoice> {
     return this.invoices.resend(tenant.businessId, actorOf(auth, tenant), id);
   }
