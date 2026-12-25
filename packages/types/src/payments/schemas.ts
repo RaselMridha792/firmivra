@@ -239,6 +239,12 @@ export const InvoiceLine = z.object({
   amountCents: Cents,
   /** IP-F03: the invoice's tax rate applies to this line. */
   taxable: z.boolean(),
+  /**
+   * Invoices Review 3 R03: the package or plan (Services & Pricing) the line bills, with the name
+   * it had when the line was written; a later rename or price change never rewrites the invoice.
+   * Null for a service or a custom line.
+   */
+  package: z.object({ id: z.uuid(), name: z.string() }).nullable().optional(),
 });
 export type InvoiceLine = z.infer<typeof InvoiceLine>;
 
@@ -600,6 +606,13 @@ const LineInput = z.strictObject({
   unitAmountCents: Amount,
   /** IP-F03: the invoice's tax rate applies to it; not taxable when left out. */
   taxable: z.boolean().optional().default(false),
+  /**
+   * Invoices Review 3 R03: one of the firm's packages or plans (Services & Pricing), for any
+   * client: active and not archived (404 otherwise, though a line keeps the one it already has).
+   * The line keeps the reference and the package's name; its description and price stay the
+   * line's own. Null or left out: a service or a custom line.
+   */
+  packageId: z.uuid().nullable().optional(),
 });
 
 /** A note on an invoice: up to 1,000 characters; empty is none. */
@@ -930,6 +943,8 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
       quantity: z.number(),
       unitAmountCents: z.number().int(),
       taxable: z.boolean(),
+      /** R03: the package or plan the line bills, as on the invoice it started from. */
+      package: z.object({ id: z.uuid(), name: z.string() }).nullable().optional(),
     }),
   ),
   discountCents: Cents.default(0),

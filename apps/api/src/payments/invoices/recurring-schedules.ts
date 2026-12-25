@@ -71,7 +71,14 @@ const select = {
   delivery: true,
   client: { select: { id: true, displayName: true } },
   lines: {
-    select: { description: true, quantity: true, unitAmountCents: true, taxable: true },
+    select: {
+      description: true,
+      quantity: true,
+      unitAmountCents: true,
+      taxable: true,
+      packageId: true,
+      itemName: true,
+    },
     orderBy: { sortOrder: 'asc' as const },
   },
   discountType: true,
@@ -198,6 +205,7 @@ export class RecurringSchedulesService {
         quantity: Number(l.quantity),
         unitAmountCents: l.unitAmountCents,
         taxable: l.taxable,
+        package: l.packageId ? { id: l.packageId, name: l.itemName ?? l.description } : null,
       })),
       invoices: r.invoices
         .filter((i) => i.recurringPeriodOn !== null)

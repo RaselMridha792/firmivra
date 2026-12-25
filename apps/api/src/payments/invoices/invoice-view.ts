@@ -266,6 +266,9 @@ export const invoiceSelect = {
       unitAmountCents: true,
       amountCents: true,
       taxable: true,
+      // R03: the package or plan the line bills, and the name it had then.
+      packageId: true,
+      itemName: true,
     },
   },
   payments: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: paymentSelect },
@@ -495,6 +498,12 @@ export function toInvoice(
   return {
     ...toListItem(row, today, sentAt),
     ...amountDetail(row),
+    // R03: the package or plan each line bills, for the firm only (the client's copy and the PDF
+    // print the line as written).
+    lines: row.lines.map((l) => ({
+      ...lineOf(l),
+      package: l.packageId ? { id: l.packageId, name: l.itemName ?? l.description } : null,
+    })),
     payments: shownPayments(row).map(toFirmPayment),
     offlinePayments: row.offlinePayments.map(toOffline),
     cancelReason: row.cancelReason,

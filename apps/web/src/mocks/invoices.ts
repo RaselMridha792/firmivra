@@ -50,7 +50,7 @@ import { mockMe } from './appointments';
 import lvpLogoLight from './assets/lvp-logo-light.png';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { engagementFixtures } from './engagements';
-import { catalogServiceRef } from './services-pricing';
+import { catalogPackageRef, catalogServiceRef } from './services-pricing';
 import { documentFixtures } from './documents';
 import {
   mockLiveDepositAccount,
@@ -126,6 +126,8 @@ interface Row {
     quantity: number;
     unitAmountCents: number;
     taxable?: boolean;
+    /** R03: the package or plan the line bills, with the name it had then. */
+    package?: { id: string; name: string } | null;
   }[];
   discountCents: number;
   discountReason?: string | null;
@@ -760,7 +762,11 @@ function toMyDetail(r: Row, day: string, paymentsEnabled: boolean): MyInvoiceDet
   return copy({
     ...toMine(r, day, paymentsEnabled),
     ...f,
-    issuer: invoiceIssuer(),
+    // R03, as the API: the package reference is the firm's; the client's lines carry none.
+    lines: f.lines.map(({ package: _p, ...l }) => l),
+    issuer: invoiceIssuer(templateText(r).showLogo),
+    memo: templateText(r).memo,
+    footer: templateText(r).footer,
     // The client's: never the firm's internal note.
     paymentTerms: r.paymentTerms ?? null,
     notesToClient: r.notesToClient ?? null,
@@ -808,8 +814,26 @@ function store() {
       return r;
     },
     /** A draft's fields from a parsed create or update body. */
-    draft: (b: ReturnType<typeof UpdateInvoiceRequest.parse>, currentReason?: string | null) => ({
-      lines: b.lines.map((l) => ({ ...l, id: lineId(nextLine++) })),
+    draft: (
+      b: ReturnType<typeof UpdateInvoiceRequest.parse>,
+      currentReason?: string | null,
+      current: Row['lines'] = [],
+    ) => ({
+      // R03, as the API: a live package of the firm, or the one the invoice already carries.
+      lines: b.lines.map(({ packageId, ...l }) => {
+        const kept = current.find((c) => c.package?.id === packageId)?.package;
+        const found = packageId ? catalogPackageRef(packageId) : undefined;
+        if (packageId && !(found?.live || kept)) throw fail(404, 'NOT_FOUND', 'Not found');
+        return {
+          ...l,
+          id: lineId(nextLine++),
+          package: packageId
+            ? found?.live
+              ? { id: found.id, name: found.name }
+              : (kept ?? null)
+            : null,
+        };
+      }),
       discountCents: b.discountCents,
       discountReason: b.discountCents === 0 ? null : (b.discountReason ?? currentReason ?? null),
       dueOn: b.dueOn,
@@ -1195,7 +1219,7 @@ export function createInvoicesMock(
       const before = figures(r).totalCents;
       const was = { ...r };
       const change: Partial<Row> = {
-        ...s.draft(b, r.discountReason),
+        ...s.draft(b, r.discountReason, r.lines),
         ...extras(r.clientId, r, b),
         ...(sent
           ? {}

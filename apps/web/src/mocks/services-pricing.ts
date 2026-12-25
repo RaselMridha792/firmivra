@@ -1406,6 +1406,12 @@ export function catalogServiceRef(id: string) {
   return sv ? { id: sv.id, name: sv.name } : undefined;
 }
 
+/** Invoices Review 3 R03 (mock mode): a package by id, and whether it can go on a new line. */
+export function catalogPackageRef(id: string) {
+  const p = storeFor({}).packages.find((x) => x.id === id);
+  return p ? { id: p.id, name: p.name, live: p.status === 'ACTIVE' } : undefined;
+}
+
 /** SH9 (mock mode): an active catalog service of `kind` by id, as the plan endpoints read it. */
 export function catalogPlanRef(id: string, kind: CatalogService['kind']) {
   const sv = storeFor({}).services.find(

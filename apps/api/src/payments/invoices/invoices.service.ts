@@ -50,7 +50,7 @@ import {
 import { STRIPE_GATEWAY, type StripeGateway } from '../stripe/stripe-gateway.js';
 import { requestedEngagement } from '../../engagements/requested-engagement.js';
 import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
-import { checkDraftExtras, writeAttachments } from './invoice-extras.js';
+import { checkDraftExtras, linePackages, writeAttachments } from './invoice-extras.js';
 import { InvoiceNotices } from './invoice-notices.js';
 import {
   INVOICE_LOGO_READER,
@@ -461,6 +461,8 @@ export class InvoicesService {
         ? await this.entityIdForDraft(tx, businessId, body)
         : current.entityId;
     await checkDraftExtras(tx, businessId, current, body);
+    // R03: read before the lines are replaced, so a line keeps the package it already carries.
+    const packageNames = await linePackages(tx, businessId, id, body.lines);
     await tx.invoice.update({ where, data: { discountCents: 0 } });
     await tx.invoiceLine.deleteMany({ where: { businessId, invoiceId: id } });
     await tx.invoiceLine.createMany({
@@ -471,6 +473,9 @@ export class InvoicesService {
         quantity: l.quantity,
         unitAmountCents: l.unitAmountCents,
         taxable: l.taxable,
+        ...(l.packageId
+          ? { packageId: l.packageId, itemName: packageNames.get(l.packageId) ?? null }
+          : {}),
         sortOrder: i,
       })),
     });
@@ -782,6 +787,8 @@ export class InvoicesService {
           unitAmountCents: l.unitAmountCents,
           taxable: l.taxable,
           serviceId: l.serviceId,
+          // R03: each invoice the schedule makes bills the same package.
+          packageId: l.packageId,
           itemName: l.itemName,
           sortOrder: i,
         })),

@@ -68,6 +68,22 @@ const PAYMENT_STATUS: Record<string, string> = {
   REFUNDED: 'Refunded',
 };
 
+/**
+ * Invoices Review 3 R03: the package or plan a line bills, by the name it had then, opening it in
+ * Services & Pricing. For the firm only: the client's copy shows the line as written.
+ */
+function LinePackage({ line }: { line: Invoice['lines'][number] }) {
+  if (!line.package) return null;
+  return (
+    <span className="mt-1 block text-xs font-normal text-muted" data-testid="line-package">
+      Package:{' '}
+      <Link href={`/services-pricing/packages/${line.package.id}`} className="text-link">
+        {line.package.name}
+      </Link>
+    </span>
+  );
+}
+
 /** /invoices/[invoiceId]: one invoice with its lines, totals and every payment. */
 export function InvoiceDetail({
   invoiceId,
@@ -350,6 +366,7 @@ export function InvoiceDetail({
                       <p className="wrap-anywhere text-sm font-semibold text-heading">
                         {l.description}
                       </p>
+                      <LinePackage line={l} />
                       <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
                         <div>
                           <dt className="text-muted">Qty</dt>
@@ -380,7 +397,10 @@ export function InvoiceDetail({
                     <tbody>
                       {i.lines.map((l) => (
                         <tr key={l.id} className="border-b border-divider">
-                          <td className="p-2 wrap-anywhere">{l.description}</td>
+                          <td className="p-2 wrap-anywhere">
+                            {l.description}
+                            <LinePackage line={l} />
+                          </td>
                           <td className="p-2 text-right">{l.quantity}</td>
                           <td className="p-2 text-right">{money(l.unitAmountCents, i.currency)}</td>
                           <td className="p-2 text-right">{money(l.amountCents, i.currency)}</td>

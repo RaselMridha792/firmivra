@@ -59,6 +59,13 @@ interface LineDraft {
   rate: string;
   /** The Services & Pricing offering the line came from; '' for a custom one-time item. */
   serviceId: string;
+  /**
+   * Invoices Review 3 R03: the package or plan the line bills (Services & Pricing), kept on the
+   * saved line with its name; '' for a service or a custom item.
+   */
+  packageId: string;
+  /** The name a saved line keeps for its package, for one the catalog no longer lists. */
+  packageName: string;
   /** IP-F03: the invoice's tax rate applies to this line. */
   taxable: boolean;
 }
@@ -69,6 +76,8 @@ const blankLine = (): LineDraft => ({
   quantity: '1',
   rate: '',
   serviceId: '',
+  packageId: '',
+  packageName: '',
   taxable: false,
 });
 /** 825 basis points: "8.25%". */
@@ -78,6 +87,8 @@ const centsText = (cents: number) => (cents / 100).toFixed(2);
 const CUSTOM = 'custom';
 /** I-N01: the header Service's value for a catalog service (an engagement's is its own id). */
 const CATALOG = 'catalog:';
+/** R03: a package or plan in a selector, beside the services' own ids. */
+const PACKAGE = 'package:';
 /** `/invoices/new?copyFrom=<id>`: start a new invoice from a copy of that one (Duplicate). */
 export const COPY_PARAM = 'copyFrom';
 /** The due date for terms, counted from the day the invoice is sent (Send On, else today). */
@@ -159,6 +170,8 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
           quantity: String(l.quantity),
           rate: centsText(l.unitAmountCents),
           serviceId: '',
+          packageId: l.package?.id ?? '',
+          packageName: l.package?.name ?? '',
           taxable: l.taxable,
         }))
       : [blankLine()],
@@ -239,6 +252,14 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const catalog = useApiQuery(['catalog-services', 'invoice-lines'], () =>
     api.servicesPricing.services({ status: 'active', pageSize: 100, sort: 'name' }),
   );
+  // Invoices Review 3 R03: every active package and plan of the firm too, whatever the client is
+  // assigned: both selectors offer them, and a line keeps the one it bills.
+  const packageList = useApiQuery(['catalog-packages', 'invoice-lines'], () =>
+    api.servicesPricing.packages({ status: 'active' }),
+  );
+  const packages = packageList.data ?? [];
+  // The header's choice of a package: it fills line 1, and is not a service of the client.
+  const [headerPackageId, setHeaderPackageId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const assigned = new Set((services.data ?? []).map((s) => s.service.id));
   // I-N01: the header lists the client's services, then the rest of the catalog: the services
@@ -250,6 +271,19 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   );
   const requestable = (catalog.data?.items ?? []).filter((o) => !enrolled.has(o.id));
   const chooseService = (value: string) => {
+    // R03: a package or plan is not a service of the client: it fills line 1 and stays on it.
+    if (value.startsWith(PACKAGE)) {
+      const packageId = value.slice(PACKAGE.length);
+      setHeaderPackageId(packageId);
+      setCatalogId('');
+      setEngagementId('');
+      setPlan('');
+      setEnrolledPlan(null);
+      const first = lines[0];
+      if (first) pick(first.key, value);
+      return;
+    }
+    setHeaderPackageId('');
     const id = value.startsWith(CATALOG) ? value.slice(CATALOG.length) : '';
     setCatalogId(id);
     setEngagementId(id ? '' : value);
@@ -271,15 +305,38 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   );
   const categories = [
     ...new Map(
-      offerings.flatMap((o) => (o.category ? [[o.category.id, o.category.name] as const] : [])),
+      [...offerings, ...packages].flatMap((o) =>
+        o.category ? [[o.category.id, o.category.name] as const] : [],
+      ),
     ),
   ];
   const pickable = offerings.filter((o) => !categoryId || o.category?.id === categoryId);
-  /** Fills the line from the offering: its name and short description, and its price. */
-  const pick = (key: number, serviceId: string) => {
+  const pickablePackages = packages.filter((p) => !categoryId || p.category?.id === categoryId);
+  const packageLabel = (p: { name: string; packagePriceCents: number | null }) =>
+    `${p.name} (package)${p.packagePriceCents === null ? ' · no price set' : ` · ${money(p.packagePriceCents)}`}`;
+  /**
+   * Fills the line from the offering: its name and short description, and its price. R03: a
+   * package or plan the same way, and the line keeps its reference.
+   */
+  const pick = (key: number, value: string) => {
+    if (value.startsWith(PACKAGE)) {
+      const p = packages.find((x) => x.id === value.slice(PACKAGE.length));
+      if (!p) return;
+      update(key, {
+        serviceId: '',
+        packageId: p.id,
+        packageName: p.name,
+        description: p.shortDescription ? `${p.name} — ${p.shortDescription}` : p.name,
+        ...(p.packagePriceCents === null ? {} : { rate: centsText(p.packagePriceCents) }),
+      });
+      return;
+    }
+    const serviceId = value;
     const o = offerings.find((x) => x.id === serviceId);
     update(key, {
       serviceId,
+      packageId: '',
+      packageName: '',
       ...(o
         ? {
             description: o.shortDescription ? `${o.name} — ${o.shortDescription}` : o.name,
@@ -294,6 +351,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
     quantity: Number(l.quantity),
     unitAmountCents: toCents(l.rate || '0'),
     taxable: l.taxable,
+    ...(l.packageId ? { packageId: l.packageId } : {}),
   }));
   const valid = parsed.map((l) => ({
     quantity: Number.isFinite(l.quantity) && l.quantity > 0 ? l.quantity : 0,
@@ -462,6 +520,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   onChange={(e) => {
                     setClientId(e.target.value);
                     setEngagementId('');
+                    setHeaderPackageId('');
                     setCatalogId('');
                     setPlan('');
                     setEnrolledPlan(null);
@@ -481,7 +540,13 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
               <div className="flex flex-col gap-1">
                 <Select
                   label="Service"
-                  value={catalogId ? `${CATALOG}${catalogId}` : engagementId}
+                  value={
+                    headerPackageId
+                      ? `${PACKAGE}${headerPackageId}`
+                      : catalogId
+                        ? `${CATALOG}${catalogId}`
+                        : engagementId
+                  }
                   disabled={!clientId}
                   onChange={(e) => chooseService(e.target.value)}
                   options={[
@@ -491,9 +556,19 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                       value: `${CATALOG}${o.id}`,
                       label: `${o.name} (new for this client)`,
                     })),
+                    // R03: the firm's packages and plans, for any client.
+                    ...packages.map((p) => ({
+                      value: `${PACKAGE}${p.id}`,
+                      label: packageLabel(p),
+                    })),
                   ]}
                 />
-                {catalogId ? (
+                {headerPackageId ? (
+                  <p className="text-xs text-muted" data-testid="service-package-hint">
+                    A package or plan from Services &amp; Pricing: line 1 is filled with its name
+                    and price, and the invoice keeps the reference.
+                  </p>
+                ) : catalogId ? (
                   <>
                     <p className="text-xs text-muted" data-testid="service-requested-hint">
                       Not yet a service for this client: saving adds it as Requested.
@@ -599,8 +674,9 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   />
                 </div>
                 <p className="max-w-xl text-xs text-muted">
-                  Pick a service to fill a line with its details and price, or type a custom item. A
-                  custom item is for this invoice only; add lasting services in Services & Pricing.
+                  Pick a service, package or plan to fill a line with its details and price, or type
+                  a custom item. A custom item is for this invoice only; add lasting services and
+                  packages in Services & Pricing.
                 </p>
               </div>
             )}
@@ -615,7 +691,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                     <div className="sm:col-span-6">
                       <Select
                         label={`Service ${i + 1}`}
-                        value={l.serviceId}
+                        value={l.packageId ? `${PACKAGE}${l.packageId}` : l.serviceId}
                         onChange={(e) => pick(l.key, e.target.value)}
                         options={[
                           { value: '', label: 'Custom item' },
@@ -625,6 +701,20 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                               o.price.amountCents === null ? ' · custom quote' : ''
                             }`,
                           })),
+                          // R03: packages and plans, after the services.
+                          ...pickablePackages.map((p) => ({
+                            value: `${PACKAGE}${p.id}`,
+                            label: packageLabel(p),
+                          })),
+                          // A saved line keeps a package the catalog no longer lists.
+                          ...(l.packageId && !pickablePackages.some((p) => p.id === l.packageId)
+                            ? [
+                                {
+                                  value: `${PACKAGE}${l.packageId}`,
+                                  label: `${l.packageName || 'Package'} (package)`,
+                                },
+                              ]
+                            : []),
                         ]}
                       />
                     </div>

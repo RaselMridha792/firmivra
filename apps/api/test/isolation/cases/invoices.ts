@@ -5,6 +5,8 @@ import type { CaseModule, SeedContext } from '../world.js';
 
 const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 const ref = () => randomUUID().replace(/-/g, '');
+/** A body id the test fills in (bodyIds); any uuid passes validation until then. */
+const PLACEHOLDER = randomUUID();
 
 async function openInvoice({ tx, businessId, get }: SeedContext): Promise<string> {
   const row = await tx.invoice.create({
@@ -153,8 +155,13 @@ export const cases: CaseModule['cases'] = {
       assignedUserId: 'staffUser',
       templateId: 'invoiceTemplate',
       documentIds: 'document',
+      // Invoices Review 3 R03: the package or plan a line bills is the firm's own too.
+      'lines.packageId': 'catalogPackage',
     },
-    body: { lines: [{ description: 'Fake service', unitAmountCents: 5_000 }], dueOn: day(20) },
+    body: {
+      lines: [{ description: 'Fake service', unitAmountCents: 5_000, packageId: PLACEHOLDER }],
+      dueOn: day(20),
+    },
   },
   'GET /api/v1/business/invoices/:id': { params: { id: 'invoice' } },
   'PUT /api/v1/business/invoices/:id': {
@@ -167,10 +174,11 @@ export const cases: CaseModule['cases'] = {
       assignedUserId: 'staffUser',
       templateId: 'invoiceTemplate',
       documentIds: 'document',
+      'lines.packageId': 'catalogPackage',
     },
     // I-N06: a reason (needed once it is scheduled or sent; a draft takes it too).
     body: {
-      lines: [{ description: 'Fake service', unitAmountCents: 5_000 }],
+      lines: [{ description: 'Fake service', unitAmountCents: 5_000, packageId: PLACEHOLDER }],
       dueOn: day(20),
       reason: 'Fake correction',
     },

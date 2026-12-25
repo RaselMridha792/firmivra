@@ -105,3 +105,39 @@ export async function writeAttachments(
     skipDuplicates: true,
   });
 }
+
+/**
+ * Invoices Review 3 R03: the packages and plans (Services & Pricing) a draft's lines bill, by id,
+ * with the name each line keeps. Any of the firm's own, whatever the client is assigned: active
+ * and not archived, or one the invoice's lines already carry (a draft keeps a package the firm
+ * archived since). 404 for any other id, another firm's included (the scope shows none of those).
+ */
+export async function linePackages(
+  tx: TxClient,
+  businessId: string,
+  invoiceId: string,
+  lines: readonly { packageId?: string | null | undefined }[],
+): Promise<Map<string, string>> {
+  const ids = [...new Set(lines.map((l) => l.packageId).filter((id): id is string => !!id))];
+  const names = new Map<string, string>();
+  if (ids.length === 0) return names;
+  const [packages, kept] = await Promise.all([
+    tx.servicePackage.findMany({
+      where: { businessId, id: { in: ids } },
+      select: { id: true, name: true, status: true, archivedAt: true },
+    }),
+    tx.invoiceLine.findMany({
+      where: { businessId, invoiceId, packageId: { in: ids } },
+      select: { packageId: true, itemName: true },
+    }),
+  ]);
+  const before = new Map(kept.map((l) => [l.packageId, l.itemName]));
+  for (const id of ids) {
+    const found = packages.find((p) => p.id === id);
+    if (!found) throw notFound();
+    const live = found.status === 'ACTIVE' && found.archivedAt === null;
+    if (!live && !before.has(id)) throw notFound();
+    names.set(id, before.get(id) ?? found.name);
+  }
+  return names;
+}

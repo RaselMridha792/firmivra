@@ -126,6 +126,9 @@ export async function syncDraftRecurrence(
       quantity: l.quantity,
       unitAmountCents: l.unitAmountCents,
       taxable: l.taxable,
+      // R03: the package or plan the line bills goes on every invoice the schedule makes.
+      packageId: l.packageId,
+      itemName: l.packageId ? l.itemName : null,
       sortOrder: i,
     })),
   });
