@@ -29,3 +29,35 @@ test('TP-01.1: "Review. Sign. Submit." is on the last screen, not the first', as
   );
   expect(wide).toBe(false);
 });
+
+test('TP-01.2: every screen has its own step heading and a progress that moves', async ({
+  page,
+}) => {
+  await startForm(page, 'tax-planning');
+  const titles = [
+    'Client, Business & Tax Profile',
+    'Income & Financial Information',
+    'Planning Goals & Opportunities',
+    'Review & Submit',
+  ];
+  const line = page.getByTestId('step-line');
+  const steps = page.getByRole('list', { name: 'Intake progress' }).locator('li');
+  await expect(steps).toHaveCount(titles.length);
+  for (const [i, title] of titles.entries()) {
+    if (i > 0) {
+      await fillRest(page);
+      await page.getByTestId('intake-next').click();
+    }
+    // The heading, the step's banner and the progress say the same step.
+    await expect(line).toHaveText(`Step ${String(i + 1)} of 4: ${title}`, { timeout: 30_000 });
+    await expect(page.getByRole('heading', { name: title, level: 2, exact: true })).toBeVisible();
+    const current = page.locator('li[aria-current="step"]');
+    await expect(current).toHaveCount(1);
+    await expect(current.getByTestId('step-title')).toHaveText(title);
+    await expect(steps.nth(i)).toHaveAttribute('aria-current', 'step');
+  }
+  // At phone width the step and the progress still show.
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(line).toBeVisible();
+  await expect(steps.first()).toBeVisible();
+});

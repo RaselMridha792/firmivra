@@ -197,7 +197,8 @@ export function StepBanner({
         {number}
       </span>
       <div className="min-w-0">
-        <p className="font-display text-2xl leading-tight font-bold sm:text-3xl">{title}</p>
+        {/* Intake guide B TP-01.2: the step's heading, also for a screen reader. */}
+        <h2 className="font-display text-2xl leading-tight font-bold sm:text-3xl">{title}</h2>
         {subtitle && <p className="text-sm">{subtitle}</p>}
       </div>
     </div>
