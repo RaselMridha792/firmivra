@@ -59,10 +59,12 @@ import {
 import {
   AUTOMATIONS_KEY,
   AUTOMATION_ERRORS,
+  MISSED_POLICY_HINT,
   card,
   filled,
   outlined,
   quiet,
+  replayWindowError,
   subtle,
 } from './automations-shared';
 
@@ -325,7 +327,9 @@ function Builder({
   const [saved, setSaved] = useState<AutomationRuleDetail | undefined>(initial);
   const [f, setF] = useState<Form>(() => (initial ? fromDetail(initial, catalog) : blank()));
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
-  const [errors, setErrors] = useState<Partial<Record<'name' | 'event' | 'actions', string>>>({});
+  const [errors, setErrors] = useState<
+    Partial<Record<'name' | 'event' | 'actions' | 'missedWindow', string>>
+  >({});
   const [template, setTemplate] = useState(false);
   const [matching, setMatching] = useState(false);
   // Automations Review 3 R27: Activate first shows one review; Test Only shows it without saving.
@@ -467,6 +471,10 @@ function Builder({
     if (!f.name.trim()) e.name = 'Enter the rule name';
     if (!f.event) e.event = 'Choose what starts the automation';
     if (f.actions.length === 0) e.actions = 'Add at least one action';
+    // Automations Review 3 R11: the rule's own replay window, as the API takes it.
+    const windowError =
+      f.missedPolicy === 'REPLAY_WINDOW' ? replayWindowError(f.missedWindowDays) : undefined;
+    if (windowError) e.missedWindow = windowError;
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -1263,9 +1271,15 @@ function Builder({
                     min={1}
                     max={90}
                     value={f.missedWindowDays}
+                    {...(errors.missedWindow ? { error: errors.missedWindow } : {})}
                     onChange={(e) => set({ missedWindowDays: e.target.value })}
                   />
                 ) : null}
+                <p className="text-xs text-muted" data-testid="rule-missed-policy-hint">
+                  {f.missedPolicy === 'FIRM_DEFAULT'
+                    ? 'This rule follows the firm’s choice in Automation Settings.'
+                    : MISSED_POLICY_HINT[f.missedPolicy]}
+                </p>
               </div>
               <Checkbox
                 label="Add to calendar"

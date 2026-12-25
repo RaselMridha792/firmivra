@@ -549,6 +549,171 @@ describe('R11 missed-run recovery', () => {
       ok(await pause(live.id));
     }
   });
+
+  const firmMissed = (missedRunPolicy: string, missedRunWindowDays = 7) =>
+    call('put', '/settings', ownerA, { missedRunPolicy, missedRunWindowDays });
+  const explain = async (ruleId: string, clientId: string) =>
+    ok(await call('get', `/rules/${ruleId}/explain?clientId=${clientId}`, ownerA)) as {
+      outcome: string;
+      message: string;
+      runId: string | null;
+    };
+
+  it('R11 the firm default decides for a rule with no choice of its own, and a rule’s own choice wins over it', async () => {
+    // The firm skips missed runs. One rule follows the firm; the other chose Run once.
+    ok(await firmMissed('SKIP'));
+    const follows = await createRule(clientCreated(), { name: mark('R11 follows firm') });
+    const own = await createRule(
+      clientCreated([note()], { settings: { missedRunPolicy: 'RUN_ONCE' } }),
+      { name: mark('R11 own choice') },
+    );
+    expect((await rule(follows.id)).definition?.settings.missedRunPolicy).toBeNull();
+    for (const r of [follows, own]) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R11 Firm default');
+      // The outage: the next scan is 20 minutes after the change.
+      const later = new Date(Date.now() + 20 * 60_000);
+      expect(await engine.scanRule(firms.a, follows.id, later)).toMatchObject({
+        started: 0,
+        skipped: 1,
+      });
+      expect(await engine.scanRule(firms.a, own.id, later)).toMatchObject({
+        started: 1,
+        skipped: 0,
+      });
+      // Only the rule with its own Run once acted.
+      expect(await notesOf(id)).toBe(1);
+      const skipped = (await runs(`?ruleId=${follows.id}&pageSize=10`)).items[0]!;
+      const detail = await runDetail(skipped.id);
+      expect(detail.status).toBe('SKIPPED');
+      expect(detail.error?.code).toBe('MISSED_RUN');
+      expect(detail.error?.message).toContain('Missed runs is set to Skip');
+      // "Why didn't it run?" gives the same reason, with the run to open.
+      const why = await explain(follows.id, id);
+      expect(why).toMatchObject({ outcome: 'SKIPPED', runId: skipped.id });
+      expect(why.message).toContain('Missed runs is set to Skip');
+
+      // The firm changes to Run once: the next missed change runs for the rule that follows it.
+      ok(await firmMissed('RUN_ONCE'));
+      const next = await freshClient('R11 Firm run once');
+      expect(await engine.scanRule(firms.a, follows.id, later)).toMatchObject({ started: 1 });
+      expect(await notesOf(next)).toBe(1);
+      // A change already skipped is never brought back by the new setting.
+      expect(await notesOf(id)).toBe(1);
+      expect((await runDetail(skipped.id)).status).toBe('SKIPPED');
+    } finally {
+      for (const r of [follows, own]) ok(await pause(r.id));
+      ok(await firmMissed('RUN_ONCE'));
+    }
+  });
+
+  it('R11 the firm’s replay window is the bound: a change found inside it runs once, one found after it is skipped', async () => {
+    ok(await firmMissed('REPLAY_WINDOW', 2));
+    const live = await createRule(clientCreated(), { name: mark('R11 firm window') });
+    ok(await activate(live.id));
+    try {
+      const inside = await freshClient('R11 Window inside');
+      // Found 47 hours late, inside the firm's 2 days: replayed once.
+      const late = new Date(Date.now() + 47 * 3_600_000);
+      expect(await engine.scanRule(firms.a, live.id, late)).toMatchObject({
+        started: 1,
+        skipped: 0,
+      });
+      expect(await engine.scanRule(firms.a, live.id, late)).toMatchObject({ started: 0 });
+      expect(await notesOf(inside)).toBe(1);
+      const outside = await freshClient('R11 Window outside');
+      // Found 49 hours late, past the 2 days: skipped, and the run says which window.
+      const tooLate = new Date(Date.now() + 49 * 3_600_000);
+      expect(await engine.scanRule(firms.a, live.id, tooLate)).toMatchObject({
+        started: 0,
+        skipped: 1,
+      });
+      const skip = (await runs(`?ruleId=${live.id}&clientId=${outside}`)).items[0]!;
+      const detail = await runDetail(skip.id);
+      expect(detail.error?.code).toBe('MISSED_RUN');
+      expect(detail.error?.message).toContain('more than 2 days');
+      expect(detail.error?.message).toContain('replay window');
+      expect(await notesOf(outside)).toBe(0);
+      // Later scans, even back inside the window's reach, never run what was skipped.
+      expect(await engine.scanRule(firms.a, live.id, tooLate)).toMatchObject({ started: 0 });
+      expect(await notesOf(outside)).toBe(0);
+    } finally {
+      ok(await pause(live.id));
+      ok(await firmMissed('RUN_ONCE'));
+    }
+  });
+
+  it('R11 the replay window takes 1 to 90 days on the firm and on a rule; the change is audited and Staff can’t make it', async () => {
+    for (const days of [0, 91, 1.5]) {
+      expectError(await firmMissed('REPLAY_WINDOW', days), 400, 'VALIDATION_FAILED');
+      expectError(
+        await call('post', '/rules', ownerA, {
+          name: mark('R11 bad window'),
+          category: 'CLIENTS',
+          definition: clientCreated([note()], {
+            settings: { missedRunPolicy: 'REPLAY_WINDOW', missedRunWindowDays: days },
+          }),
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+    }
+    expectError(await firmMissed('REPLAY_EVERYTHING'), 400, 'VALIDATION_FAILED');
+    expectError(
+      await call('put', '/settings', staffA, { missedRunPolicy: 'SKIP' }),
+      403,
+      'FORBIDDEN',
+    );
+    try {
+      for (const days of [1, 90]) {
+        expect(
+          AutomationSettingsView.parse(ok(await firmMissed('REPLAY_WINDOW', days))),
+        ).toMatchObject({ missedRunPolicy: 'REPLAY_WINDOW', missedRunWindowDays: days });
+      }
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { businessId: firms.a, action: 'automation_settings.updated' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { metadata: true, actorUserId: true },
+        }),
+      );
+      expect(audit.actorUserId).toBe(ownerA.id);
+      expect((audit.metadata as { fields: string[] }).fields).toEqual(
+        expect.arrayContaining(['missedRunPolicy', 'missedRunWindowDays']),
+      );
+      // What the settings screen reads back is what was saved.
+      expect(
+        AutomationSettingsView.parse(ok(await call('get', '/settings', ownerA))),
+      ).toMatchObject({ missedRunPolicy: 'REPLAY_WINDOW', missedRunWindowDays: 90 });
+    } finally {
+      ok(await firmMissed('RUN_ONCE'));
+    }
+  });
+
+  it('R11 an action that was waiting when the scheduler stopped runs once when it is back', async () => {
+    const live = await createRule(clientCreated([{ ...note(), delayMinutes: 60 }]), {
+      name: mark('R11 queued'),
+    });
+    ok(await activate(live.id));
+    try {
+      const id = await freshClient('R11 Queued');
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      expect((await actionsOf(live.id, id))[0]).toMatchObject({ status: 'PENDING' });
+      // Its time passed while nothing ran.
+      await makeDue(live.id);
+      expect(await notesOf(id)).toBe(0);
+      // Back up: the due action runs, and a second pass (or a second worker) repeats nothing.
+      await engine.runDue(firms.a);
+      await engine.runDue(firms.a);
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+      expect((await actionsOf(live.id, id)).map((a) => a.status)).toEqual(['SUCCESS']);
+      expect(await notesOf(id)).toBe(1);
+      const r = (await runs(`?ruleId=${live.id}&clientId=${id}`)).items[0]!;
+      expect(r).toMatchObject({ status: 'SUCCESS', actionCount: 1, actionsSucceeded: 1 });
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
 });
 
 // ---------- R12: conflicting rules ----------
