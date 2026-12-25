@@ -12,6 +12,14 @@ export const STAFF_PHOTO_LIMITS = {
   types: ['image/jpeg', 'image/png', 'image/webp'],
 } as const;
 
+/**
+ * A chosen file that is not a JPG, PNG or WebP image, whatever its name says. The screen says it
+ * before sending by the file's type; the API says it on confirm by the file's content, as a
+ * VALIDATION_FAILED detail on `STAFF_PHOTO_FIELD`, so it shows under the photo field.
+ */
+export const STAFF_PHOTO_FIELD = 'photo';
+export const STAFF_PHOTO_NOT_AN_IMAGE = 'Choose a JPG, PNG or WebP image.';
+
 /** Step 1 of three (a PUT ticket, the PUT, then confirm), as the location photo. */
 export const CreateStaffPhotoUploadRequest = z.strictObject({
   fileName: z.string().trim().min(1).max(200),

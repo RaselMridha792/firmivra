@@ -7,7 +7,7 @@ import {
   type StaffMyProfileClient,
   UpdateStaffMyProfileRequest,
 } from '@firmivra/types';
-import { MOCK_PHOTO_URL } from './staff-management';
+import { MOCK_PHOTO_URL, mockPhotoToken, refuseMockPhoto } from './staff-management';
 
 /**
  * An in-memory `api.staffProfile` (Dashboard Review 2, R2 NEW2): the signed-in member's own name,
@@ -64,7 +64,7 @@ export function createStaffProfileMock({
       await pause();
       const input = parseInput(CreateStaffPhotoUploadRequest, body);
       return {
-        uploadToken: 'mock-my-photo',
+        uploadToken: mockPhotoToken('mock-my-photo', input.fileName),
         method: 'PUT',
         url: 'mock:staff-photo/me',
         headers: { 'content-type': input.contentType },
@@ -73,7 +73,7 @@ export function createStaffProfileMock({
     },
     confirmPhotoUpload: async (body) => {
       await pause();
-      parseInput(ConfirmStaffPhotoUploadRequest, body);
+      refuseMockPhoto(parseInput(ConfirmStaffPhotoUploadRequest, body).uploadToken);
       s.avatarUrl = MOCK_PHOTO_URL;
       return { avatarUrl: s.avatarUrl };
     },

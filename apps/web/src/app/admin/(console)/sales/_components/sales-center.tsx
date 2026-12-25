@@ -29,6 +29,7 @@ import {
   type QuickAction,
 } from './center-widgets';
 import { ActivityDrawer, AppointmentsDrawer } from './feed-drawers';
+import { EditPlanModal } from './edit-plan-modal';
 import { ComparePackagesModal, PlanDetailsModal, PlansPricing } from './plans-pricing';
 import { SalesActionDialog, type SalesAction } from './sales-action-dialog';
 import {
@@ -120,6 +121,7 @@ export function SalesCenter() {
   const [action, setAction] = useState<{ kind: SalesAction; plan?: PlanId } | null>(null);
   const [drawer, setDrawer] = useState<'activity' | 'follow-ups' | null>(null);
   const [details, setDetails] = useState<SalesPlan | null>(null);
+  const [editing, setEditing] = useState<PlanId | null>(null);
   const [compare, setCompare] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
   const kpis = useApiQuery([...SALES_KEY, 'center-kpis', period], () =>
@@ -323,6 +325,20 @@ export function SalesCenter() {
           onContactSales={(plan) => {
             setDetails(null);
             setAction({ kind: 'PROPOSAL', plan });
+          }}
+          onEdit={(plan) => {
+            setDetails(null);
+            setEditing(plan);
+          }}
+        />
+      ) : null}
+      {editing ? (
+        <EditPlanModal
+          code={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(plan) => {
+            setEditing(null);
+            setToast({ message: `${plan.name} was saved.`, tone: 'success' });
           }}
         />
       ) : null}
