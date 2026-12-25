@@ -218,7 +218,14 @@ export const AutomationCatalog = z.object({
   events: z.array(AutomationEvent),
   actions: z.array(AutomationActionTypeInfo),
   /** Approved merge fields a template or message may use. */
-  variables: z.array(z.object({ key: z.string(), label: z.string() })),
+  /**
+   * The merge fields a message or note may use. One with a `recordKind` (Automations Review 3
+   * R15: an invoice's number, balance still owed, total and due date) only works on a trigger
+   * about that kind of record.
+   */
+  variables: z.array(
+    z.object({ key: z.string(), label: z.string(), recordKind: z.string().optional() }),
+  ),
   /** Providers with a working firm connection, so integration triggers can be explained accurately. */
   connectedProviders: z.array(z.string()).default([]),
 });

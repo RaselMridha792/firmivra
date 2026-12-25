@@ -366,6 +366,11 @@ function Builder({
   // AU-F07: the firm's time zone, which every timing uses.
   const zone = useApiQuery([...AUTOMATIONS_KEY, 'settings'], () => api.automations.settings());
   const timezone = zone.data?.timezone ?? '';
+  // Automations Review 3 R15: the merge fields this trigger's record has (an invoice's balance
+  // still owed only on an invoice trigger).
+  const mergeFields = catalog.variables.filter(
+    (v) => !v.recordKind || v.recordKind === ev?.recordKind,
+  );
 
   /** A condition as the API takes it (the rule's, or an action's Only if). */
   const condOut = (c: Cond) =>
@@ -1002,6 +1007,7 @@ function Builder({
                           key={fld.key}
                           field={fld}
                           actionLabel={`Action ${i + 1}`}
+                          variables={mergeFields}
                           value={a.config[fld.key]}
                           members={members.map((m) => ({ value: m.user.id, label: m.user.name }))}
                           onChange={(v) => setAct(a.id, { config: { ...a.config, [fld.key]: v } })}
@@ -1549,12 +1555,15 @@ const appliesLine = (f: Form, ev: AutomationCatalog['events'][number] | undefine
 function ActionField({
   field,
   actionLabel,
+  variables,
   value,
   members,
   onChange,
 }: {
   field: AutomationActionField;
   actionLabel: string;
+  /** Automations Review 3 R15: the merge fields a message or note may use on this trigger. */
+  variables: AutomationCatalog['variables'];
   value: string | number | boolean | string[] | null | undefined;
   members: { value: string; label: string }[];
   onChange: (v: string | number | boolean | string[] | null) => void;
@@ -1792,7 +1801,29 @@ function ActionField({
     );
   if (field.type === 'LONG_TEXT')
     return (
-      <Textarea label={label} value={text} rows={3} onChange={(e) => onChange(e.target.value)} />
+      <div className="flex flex-col gap-1">
+        <Textarea label={label} value={text} rows={3} onChange={(e) => onChange(e.target.value)} />
+        {variables.length > 0 ? (
+          <div
+            role="group"
+            aria-label={`Merge fields for ${label}`}
+            className="flex flex-wrap items-center gap-1"
+            data-testid="merge-fields"
+          >
+            <span className="text-xs text-muted">Insert:</span>
+            {variables.map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                className="inline-flex min-h-9 items-center rounded-control border border-border bg-surface px-2 text-xs text-action hover:bg-canvas"
+                onClick={() => onChange(`${text}{{${v.key}}}`)}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
     );
   if (field.type === 'NUMBER')
     return (

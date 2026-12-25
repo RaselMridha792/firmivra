@@ -67,6 +67,8 @@ type Outcome =
   | { ok: false; code: string; retryable: boolean; detail: string };
 
 const DAY = 86_400_000;
+/** A firm day as an occurrence key ("2026-12-01"). */
+const DAY_KEY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 /** Automations Review 3 R15: events about money still owed on an invoice. */
 const UNPAID_INVOICE_EVENTS = new Set(['invoice.overdue', 'invoice.partially_paid']);
 const short = (s: string) => s.slice(0, 280);
@@ -901,21 +903,29 @@ export class AutomationEngine {
       }
       // Automations Review 3 R15: a message about an unpaid invoice stops once it is paid in full
       // or canceled (a delayed reminder never chases money that is no longer owed).
-      if (
+      const outdated =
         actionOf(action.type)?.contactsClient &&
         run.recordId &&
-        UNPAID_INVOICE_EVENTS.has(run.sourceEventKey.split(':')[0] ?? '') &&
-        !(await this.invoiceStillOwed(businessId, run.recordId))
-      ) {
+        UNPAID_INVOICE_EVENTS.has(run.sourceEventKey.split(':')[0] ?? '')
+          ? await this.invoiceReminderOutdated(businessId, run.recordId, run.sourceEventKey)
+          : null;
+      if (outdated) {
         await this.finish(
           businessId,
           e.id,
-          {
-            ok: false,
-            code: 'INVOICE_SETTLED',
-            retryable: false,
-            detail: 'The invoice was paid or canceled, so this reminder stopped',
-          },
+          outdated === 'SETTLED'
+            ? {
+                ok: false,
+                code: 'INVOICE_SETTLED',
+                retryable: false,
+                detail: 'The invoice was paid or canceled, so this reminder stopped',
+              }
+            : {
+                ok: false,
+                code: 'INVOICE_DUE_DATE_CHANGED',
+                retryable: false,
+                detail: 'The invoice’s due date was changed, so this reminder stopped',
+              },
           'SKIPPED',
         );
         state.set(e.actionKey, 'SKIPPED');
@@ -1111,6 +1121,9 @@ export class AutomationEngine {
             'firm.name': firm?.name ?? '',
             'record.label': found,
             'date.today': today,
+            ...(run.recordKind === 'invoice' && run.recordId
+              ? await this.invoiceValues(tx, businessId, run.recordId)
+              : {}),
           } as Record<string, string>,
           client,
         };
@@ -2050,18 +2063,70 @@ export class AutomationEngine {
     return !!row && row.status === 'SCHEDULED' && row.startsAt.toISOString() === startsAt;
   }
 
-  /** Automations Review 3 R15: the invoice is still open with something owed on it. */
-  private async invoiceStillOwed(businessId: string, invoiceId: string): Promise<boolean> {
+  /**
+   * Automations Review 3 R15: why a reminder about an unpaid invoice is out of date, or null while
+   * it still stands. SETTLED: paid in full or canceled. DUE_DATE_CHANGED (an overdue reminder
+   * only): the due date it was counted from was moved, so it is no longer late for that date (a
+   * new due date that passes starts its own run).
+   */
+  private async invoiceReminderOutdated(
+    businessId: string,
+    invoiceId: string,
+    sourceEventKey: string,
+  ): Promise<'SETTLED' | 'DUE_DATE_CHANGED' | null> {
     return this.inFirm(businessId, async (tx) => {
       const invoice = await tx.invoice.findFirst({
         where: { businessId, id: invoiceId },
-        select: { status: true, totalCents: true },
+        select: { status: true, totalCents: true, dueOn: true },
       });
-      if (!invoice || invoice.status !== 'OPEN') return false;
+      if (!invoice || invoice.status !== 'OPEN') return 'SETTLED';
       const [row] = await tx.$queryRaw<{ paid: string }[]>`
         SELECT app_invoice_paid_cents(${invoiceId}::uuid)::text AS paid`;
-      return Number(row?.paid ?? 0) < invoice.totalCents;
+      if (Number(row?.paid ?? 0) >= invoice.totalCents) return 'SETTLED';
+      const [event, , ...occurrence] = sourceEventKey.split(':');
+      const countedFrom = occurrence.join(':');
+      const dueOn = invoice.dueOn ? invoice.dueOn.toISOString().slice(0, 10) : '';
+      return event === 'invoice.overdue' && DAY_KEY.test(countedFrom) && dueOn !== countedFrom
+        ? 'DUE_DATE_CHANGED'
+        : null;
     });
+  }
+
+  /**
+   * Automations Review 3 R15: an invoice's merge fields as they are when the action runs: its
+   * number, what is still owed (the total less every payment, online and offline), the total and
+   * the due date. A follow-up after a part payment so names the remaining balance only.
+   */
+  private async invoiceValues(
+    tx: TxClient,
+    businessId: string,
+    invoiceId: string,
+  ): Promise<Record<string, string>> {
+    const invoice = await tx.invoice.findFirst({
+      where: { businessId, id: invoiceId },
+      select: { number: true, totalCents: true, dueOn: true },
+    });
+    if (!invoice) return {};
+    const [row] = await tx.$queryRaw<{ paid: string }[]>`
+      SELECT app_invoice_paid_cents(${invoiceId}::uuid)::text AS paid`;
+    const usd = (cents: number) =>
+      `$${(cents / 100).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+    return {
+      'invoice.number': invoice.number,
+      'invoice.balanceDue': usd(Math.max(invoice.totalCents - Number(row?.paid ?? 0), 0)),
+      'invoice.total': usd(invoice.totalCents),
+      'invoice.dueDate': invoice.dueOn
+        ? new Intl.DateTimeFormat('en-US', {
+            timeZone: 'UTC',
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          }).format(invoice.dueOn)
+        : '',
+    };
   }
 
   private async stillHolds(

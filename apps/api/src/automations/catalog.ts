@@ -1375,8 +1375,16 @@ export const VARIABLES: { key: string; label: string; recordKind?: string }[] = 
   { key: 'firm.name', label: 'Firm name' },
   { key: 'record.label', label: 'The record (invoice number, task title...)' },
   { key: 'date.today', label: 'Today’s date' },
+  // Automations Review 3 R15: an invoice trigger's own values, read when the action runs, so a
+  // follow-up names what is still owed then (never the full amount after a part payment).
+  { key: 'invoice.number', label: 'Invoice number', recordKind: 'invoice' },
+  { key: 'invoice.balanceDue', label: 'Invoice balance still owed', recordKind: 'invoice' },
+  { key: 'invoice.total', label: 'Invoice total', recordKind: 'invoice' },
+  { key: 'invoice.dueDate', label: 'Invoice due date', recordKind: 'invoice' },
 ];
 export const VARIABLE_KEYS = new Set(VARIABLES.map((v) => v.key));
+/** The record kind a merge field belongs to (absent: it works on every trigger). */
+export const variableRecordKind = (key: string) => VARIABLES.find((v) => v.key === key)?.recordKind;
 
 export const ACTIONS: AutomationActionTypeInfo[] = [
   {

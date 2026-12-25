@@ -284,6 +284,34 @@ const buildEvents = (): [
     ['IMMEDIATE'],
     [],
   ],
+  // Automations Review 3 R15: Invoices' own changes, as the API's catalog has them.
+  [
+    'invoice.partially_paid',
+    'INVOICES_PAYMENTS',
+    'Invoice partially paid',
+    'When a payment is recorded and part of the invoice is still owed',
+    'partial payment',
+    ['IMMEDIATE', 'AFTER'],
+    [COND('balanceCents', 'Balance due', 'MONEY'), COND('paymentCents', 'Payment amount', 'MONEY')],
+  ],
+  [
+    'invoice.paid_in_full',
+    'INVOICES_PAYMENTS',
+    'Invoice paid in full',
+    'When an invoice is fully paid, online or offline',
+    'payment in full',
+    ['IMMEDIATE', 'AFTER'],
+    [COND('balanceCents', 'Balance due', 'MONEY')],
+  ],
+  [
+    'invoice.canceled',
+    'INVOICES_PAYMENTS',
+    'Invoice canceled',
+    'When an invoice is canceled',
+    'cancellation',
+    ['IMMEDIATE', 'AFTER'],
+    [COND('balanceCents', 'Balance due', 'MONEY')],
+  ],
   [
     'payroll.run_completed',
     'PAYROLL',
@@ -482,6 +510,16 @@ const ACTIONS: Omit<AutomationActionTypeInfo, 'needsClient'>[] = [
         templateKind: 'EMAIL',
         help: 'Only active email templates that are included in automations.',
       },
+      // The email written in the rule itself, with merge fields, as the API's action has it.
+      {
+        key: 'body',
+        label: 'Email',
+        type: 'LONG_TEXT',
+        required: false,
+        choices: [],
+        templateKind: null,
+        help: 'Merge fields like {{client.name}} are filled in.',
+      },
     ],
   },
   {
@@ -607,10 +645,15 @@ const ACTIONS: Omit<AutomationActionTypeInfo, 'needsClient'>[] = [
     ],
   },
 ];
-const VARIABLES = [
+const VARIABLES: AutomationCatalog['variables'] = [
   { key: 'client.name', label: 'Client name' },
   { key: 'deadline.name', label: 'Deadline name' },
   { key: 'deadline.dueOn', label: 'Deadline due date' },
+  // Automations Review 3 R15: an invoice trigger's own values, as the API's catalog has them.
+  { key: 'invoice.number', label: 'Invoice number', recordKind: 'invoice' },
+  { key: 'invoice.balanceDue', label: 'Invoice balance still owed', recordKind: 'invoice' },
+  { key: 'invoice.total', label: 'Invoice total', recordKind: 'invoice' },
+  { key: 'invoice.dueDate', label: 'Invoice due date', recordKind: 'invoice' },
 ];
 
 const buildCatalog = (): AutomationCatalog => ({

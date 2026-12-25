@@ -60,3 +60,63 @@ test('R03: with no app that reports events, "Provider event received" is not off
     'Provider event received',
   ]);
 });
+
+test('R15: the four invoice triggers are listed, and a follow-up can name the balance still owed', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Trigger Category *').selectOption({ label: 'Invoices & Payments' });
+  const event = page.getByLabel('Trigger Event *');
+  for (const label of [
+    'Invoice Overdue',
+    'Invoice partially paid',
+    'Invoice paid in full',
+    'Invoice canceled',
+  ])
+    await expect(event.locator('option', { hasText: label })).toHaveCount(1);
+  await event.selectOption({ label: 'Invoice partially paid' });
+  await expect(page.getByTestId('trigger-sentence')).toContainText(
+    'When a payment is recorded and part of the invoice is still owed',
+  );
+
+  // The balance still owed is a condition and a merge field of the follow-up.
+  await page.getByRole('button', { name: 'Add Condition' }).click();
+  await expect(page.getByLabel('Condition 1 field').locator('option')).toContainText([
+    'Balance due',
+    'Payment amount',
+  ]);
+  await page.getByRole('button', { name: 'Add Action' }).click();
+  await page.getByLabel('Action 1', { exact: true }).selectOption({ label: 'Send client email' });
+  const email = page.getByLabel('Action 1: Email', { exact: true });
+  await email.fill('You still owe ');
+  const fields = page.getByRole('group', { name: 'Merge fields for Action 1: Email' });
+  await expect(fields.getByRole('button')).toHaveText([
+    'Client name',
+    'Deadline name',
+    'Deadline due date',
+    'Invoice number',
+    'Invoice balance still owed',
+    'Invoice total',
+    'Invoice due date',
+  ]);
+  await fields.getByRole('button', { name: 'Invoice balance still owed' }).click();
+  await expect(email).toHaveValue('You still owe {{invoice.balanceDue}}');
+  await email.fill(`${await email.inputValue()} on invoice `);
+  await fields.getByRole('button', { name: 'Invoice number' }).click();
+  await expect(email).toHaveValue(
+    'You still owe {{invoice.balanceDue}} on invoice {{invoice.number}}',
+  );
+});
+
+test('R15: an invoice’s merge fields are offered only on an invoice trigger', async ({ page }) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Trigger Event *').selectOption({ label: 'Deadline Approaching' });
+  await page.getByRole('button', { name: 'Add Action' }).click();
+  await page.getByLabel('Action 1', { exact: true }).selectOption({ label: 'Send client email' });
+  const fields = page.getByRole('group', { name: 'Merge fields for Action 1: Email' });
+  await expect(fields.getByRole('button')).toHaveText([
+    'Client name',
+    'Deadline name',
+    'Deadline due date',
+  ]);
+});
