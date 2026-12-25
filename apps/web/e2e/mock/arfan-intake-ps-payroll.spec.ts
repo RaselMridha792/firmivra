@@ -1,0 +1,101 @@
+// Intake guide B, PS rows: the Payroll form. Mock mode. Synthetic data only.
+import { expect, test, type Page } from '@playwright/test';
+
+test.describe.configure({ timeout: 180_000 });
+
+const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+const origin = `http://portal.localhost:${port}`;
+
+async function start(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/lvp/begin/payroll`);
+  await page.getByLabel('First Name *').fill('Avery');
+  await page.getByLabel('Last Name *').fill('Example');
+  await page.getByLabel('Email Address *').fill('avery@example.test');
+  await page.getByRole('button', { name: 'Start My Form' }).click();
+  await expect(page.getByTestId('step-line')).toHaveText(/^Step 1 of 3/, { timeout: 60_000 });
+}
+
+/** Answers every empty shown field of the step with made-up values, leaving the choices made. */
+async function fillRest(page: Page) {
+  const root = page.getByTestId('intake-page').locator('form');
+  for (let round = 0; round < 3; round += 1) {
+    for (const input of await root.locator('input:visible').all()) {
+      const type = (await input.getAttribute('type')) ?? 'text';
+      if (['radio', 'checkbox', 'file'].includes(type) || (await input.inputValue())) continue;
+      const kind = (await input.getAttribute('data-type')) ?? type;
+      const values: Record<string, string> = {
+        date: '2026-06-01',
+        email: 'owner@example.test',
+        tel: '4045550123',
+        password: '123456789',
+        url: 'example.test',
+        zip: '30303',
+        number: '3',
+      };
+      const numeric = (await input.getAttribute('inputmode')) === 'numeric';
+      await input.fill(values[kind] ?? values[type] ?? (numeric ? '3' : 'Synthetic answer'));
+    }
+    for (const area of await root.locator('textarea:visible').all()) {
+      if (!(await area.inputValue())) await area.fill('Synthetic details.');
+    }
+    for (const select of await root.locator('select:visible').all()) {
+      const first = (await select.locator('option').first().textContent()) ?? '';
+      if (/Add another/.test(first)) continue;
+      if (!(await select.inputValue())) await select.selectOption({ index: 1 });
+    }
+    for (const set of await root.locator('fieldset:visible').all()) {
+      const choices = set.locator('input[type=radio], input[type=checkbox]');
+      if ((await choices.count()) === 0 || (await set.locator('input:checked').count()) > 0)
+        continue;
+      await choices.first().check();
+    }
+  }
+}
+
+/** Fills the step and goes on to the numbered one. */
+async function next(page: Page, step: number) {
+  await fillRest(page);
+  await page.getByTestId('intake-next').click();
+  await expect(page.getByTestId('step-line')).toHaveText(new RegExp(`^Step ${String(step)} of 3`), {
+    timeout: 30_000,
+  });
+}
+
+test('PS-01.1: Step 2 keeps its fields, and the schedule reaches the review', async ({ page }) => {
+  await start(page);
+  await next(page, 2);
+
+  for (const name of [
+    'Employee Information',
+    'Payroll Schedule & Timing',
+    'Current Payroll Setup',
+    'Payment & Tax Information',
+    'Employee Pay & Deductions',
+    'Additional Payroll Information',
+    'Payroll Documents & Employee Information',
+  ]) {
+    await expect(page.getByRole('heading', { name }).first()).toBeVisible();
+  }
+  await page
+    .getByLabel('Payroll frequency *')
+    .selectOption({ label: 'Every two weeks (bi-weekly)' });
+  await page.getByLabel('Preferred pay day *').selectOption({ label: 'Friday' });
+  await page.screenshot({ path: 'test-results/ps-01-step2-1440.png', fullPage: true });
+  await next(page, 3);
+
+  const row = page
+    .getByTestId('intake-review')
+    .locator('details')
+    .filter({
+      has: page.getByRole('button', { name: 'Edit Payroll Details' }),
+    });
+  await row.locator('summary').click({ position: { x: 20, y: 15 } });
+  await expect(row).toContainText('Payroll frequency:Every two weeks (bi-weekly)');
+  await expect(row).toContainText('Preferred pay day:Friday');
+
+  // Back on Step 2 the answers are still there.
+  await row.getByRole('button', { name: 'Edit Payroll Details' }).click();
+  await expect(page.getByLabel('Payroll frequency *')).toHaveValue('BIWEEKLY');
+  await expect(page.getByLabel('Preferred pay day *')).toHaveValue('FRI');
+});
