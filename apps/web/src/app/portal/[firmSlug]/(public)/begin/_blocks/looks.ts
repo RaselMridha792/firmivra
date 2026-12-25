@@ -520,6 +520,7 @@ const PAYROLL: FormLook = {
 
 /** Tax Planning: `Tax Planning intake 1.png` to `Tax planning intake 4.png`. */
 const TAX_PLANNING: FormLook = {
+  viewFullAgreement: true,
   unnumbered: true,
   panels: {
     // Step 1, Client, Business & Tax Profile.

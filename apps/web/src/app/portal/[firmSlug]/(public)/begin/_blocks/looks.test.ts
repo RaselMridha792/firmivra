@@ -72,4 +72,9 @@ describe('Tax Planning look', () => {
     expect(said.map((s) => s.key)).toEqual([form.steps.at(-1)!.key]);
     expect(`${form.title} ${form.subtitle ?? ''}`).not.toContain('Review. Sign. Submit.');
   });
+
+  it('TP-03.1: its agreement can be opened in full', () => {
+    expect(formLook('TAX_PLANNING').viewFullAgreement).toBe(true);
+    expect(formLook('PAYROLL').viewFullAgreement).toBeUndefined();
+  });
 });

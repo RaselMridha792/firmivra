@@ -160,6 +160,8 @@ export interface FormLook {
   banners?: string[];
   /** The agreement panel's title ("4. Review & Sign Our Agreement"). */
   agreementTitle?: string;
+  /** Intake guide B TP-03.1: each agreement can be opened whole, beside its scroll box. */
+  viewFullAgreement?: boolean;
   /**
    * Intake guide B PS-03.2: the review step's sections to confirm after reading the agreement
    * (by key), set between it and the signature. With nothing to sign they stay after the files.

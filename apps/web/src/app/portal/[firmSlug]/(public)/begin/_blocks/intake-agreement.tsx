@@ -9,7 +9,7 @@ import {
   type LegalKind,
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal } from '@firmivra/ui';
-import { Download, FileSignature } from 'lucide-react';
+import { Download, FileSignature, FileText } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
@@ -123,13 +123,16 @@ function AgreementCard({
   agreement,
   value,
   onChange,
+  viewFull,
 }: {
   firmSlug: string;
   agreement: IntakeAgreement;
   value: AgreementState;
   onChange: (value: AgreementState) => void;
+  viewFull: boolean;
 }) {
   const [pdfError, setPdfError] = useState('');
+  const [open, setOpen] = useState(false);
   async function download() {
     setPdfError('');
     try {
@@ -145,13 +148,34 @@ function AgreementCard({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold text-heading">{agreement.title}</p>
-        {agreement.pdf.available && (
-          <Button variant="outline" onClick={() => void download()} className="text-sm! sm:min-h-7">
-            <Download aria-hidden="true" className="size-4" />
-            Download original (PDF)
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {viewFull && (
+            <Button variant="outline" onClick={() => setOpen(true)} className="text-sm! sm:min-h-7">
+              <FileText aria-hidden="true" className="size-4" />
+              View Full Agreement
+            </Button>
+          )}
+          {agreement.pdf.available && (
+            <Button
+              variant="outline"
+              onClick={() => void download()}
+              className="text-sm! sm:min-h-7"
+            >
+              <Download aria-hidden="true" className="size-4" />
+              Download original (PDF)
+            </Button>
+          )}
+        </div>
       </div>
+      {viewFull && (
+        <Modal open={open} title={agreement.title} onClose={() => setOpen(false)}>
+          {open && (
+            <div className="text-sm">
+              <AgreementText body={agreement.bodyMarkdown} />
+            </div>
+          )}
+        </Modal>
+      )}
       {agreement.effectiveDate && (
         <p className="text-sm text-muted">Effective {usDate(agreement.effectiveDate)}</p>
       )}
@@ -211,6 +235,7 @@ export function AgreementPanel({
   error,
   title = 'Service Agreement',
   stacked = false,
+  viewFull = false,
   confirm,
 }: {
   firmSlug: string;
@@ -225,6 +250,8 @@ export function AgreementPanel({
   title?: string | undefined;
   /** The signature fields one under another (the agreement in a narrow column). */
   stacked?: boolean;
+  /** A button that opens each agreement's whole text in a window (TP-03.1). */
+  viewFull?: boolean | undefined;
   /** The form's own confirmations, between the agreement and the signature (PS-03.2). */
   confirm?: ReactNode;
 }) {
@@ -277,6 +304,7 @@ export function AgreementPanel({
             agreement={a}
             value={value}
             onChange={onChange}
+            viewFull={viewFull}
           />
         ))}
         {confirm}

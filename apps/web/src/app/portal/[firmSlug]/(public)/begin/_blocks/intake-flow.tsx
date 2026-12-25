@@ -1202,6 +1202,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 onChange={setAgreement}
                 error={agreementError}
                 title={look.agreementTitle}
+                viewFull={look.viewFullAgreement}
                 stacked={agreementRight}
                 confirm={
                   confirm.sections.length > 0 && (

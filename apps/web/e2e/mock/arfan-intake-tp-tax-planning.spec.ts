@@ -201,3 +201,45 @@ test('TP-02.3: the multi-state question and its states are asked once', async ({
   await expect(rows).toContainText('Georgia');
   await expect(question).toHaveCount(1);
 });
+
+test('TP-03.1: the full agreement can be read before it is confirmed and signed', async ({
+  page,
+}) => {
+  await startForm(page, 'tax-planning');
+  await goToStep(page, /Review/);
+  const box = page.getByRole('region', { name: /^Client Intake Agreement/ });
+  await expect(box).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: 'Download original (PDF)' })).toBeVisible();
+  const view = page.getByRole('button', { name: 'View Full Agreement' });
+  const read = page.getByLabel('I have read the agreement *');
+  await read.check();
+  await page.screenshot({ path: 'test-results/tp-031-1440.png', fullPage: true });
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await view.click();
+    const dialog = page.getByRole('dialog', { name: /^Client Intake Agreement/ });
+    await expect(dialog).toBeVisible();
+    // From its first words to its last, the same text as the box beside the signature.
+    await expect(dialog.getByText('1. Services')).toBeVisible();
+    const last = dialog.getByRole('link', { name: 'the office' });
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
+    for (const part of await box.locator('p, td, th').allInnerTexts())
+      await expect(dialog).toContainText(part);
+    await page.screenshot({ path: `test-results/tp-031-full-${String(width)}.png` });
+    await dialog.getByRole('button', { name: 'Close dialog' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(view).toBeFocused();
+  }
+
+  // Reading it keeps what was ticked and sends nothing; then it is signed and sent.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(read).toBeChecked();
+  await expect(page.getByTestId('step-line')).toHaveText(/^Step 4 of 4/);
+  for (const tick of await page.getByRole('checkbox', { name: /\*$/ }).all()) await tick.check();
+  await page.getByLabel('Full Name *', { exact: true }).fill('Avery Example');
+  await page.getByLabel('Signature (type your full name) *').fill('Avery Example');
+  await page.getByTestId('intake-next').click();
+  await expect(page).toHaveURL(/\/begin\/done\?form=tax-planning/, { timeout: 30_000 });
+});

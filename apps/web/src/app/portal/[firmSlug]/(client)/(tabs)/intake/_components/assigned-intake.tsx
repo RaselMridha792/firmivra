@@ -660,6 +660,7 @@ function IntakeFlow({
                 }}
                 error={agreementShown}
                 title={look.agreementTitle}
+                viewFull={look.viewFullAgreement}
               />
             )}
             {unsigned && agreements.data?.legal ? (
