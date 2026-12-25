@@ -272,11 +272,10 @@ export class TaxReturnsService {
       if (!canDelete(current)) throw returnLocked();
       // The database's delete rule (never filed) is the last line: it removes nothing then.
       // R09: a file, request or form that names the return keeps it (their keys are RESTRICT).
-      const { count } = await tx.taxReturn
-        .deleteMany({ where: { businessId, id: current.id } })
-        .catch((e: unknown) => {
-          throw isForeignKeyViolation(e) ? returnInUse() : e;
-        });
+      const removal = tx.taxReturn.deleteMany({ where: { businessId, id: current.id } });
+      const { count } = await removal.catch((e: unknown) => {
+        throw isForeignKeyViolation(e) ? returnInUse() : e;
+      });
       if (count !== 1) throw returnLocked();
       return current;
     });
