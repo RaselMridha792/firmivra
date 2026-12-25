@@ -19,6 +19,10 @@ for (const path of ['/lvp/home', '/lvp/services']) {
     const dialog = page.getByRole('dialog', { name: 'Contact Support' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('link', { name: /Send a Message/ })).toBeVisible();
+    // A dialog in the middle of the page, not squeezed into the phone menu's drawer.
+    const box = await dialog.boundingBox();
+    expect(box!.x).toBeGreaterThan(240);
+    expect(box!.width).toBeGreaterThan(300);
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
   });
@@ -30,9 +34,13 @@ test('the phone menu has Help too', async ({ page }) => {
   await page.getByRole('button', { name: 'Open menu' }).click();
   const drawer = page.getByRole('dialog', { name: 'Portal menu' });
   await drawer.getByRole('button', { name: 'Help' }).click();
-  await expect(page.getByRole('dialog', { name: 'Contact Support' })).toBeVisible({
-    timeout: 60_000,
-  });
+  const dialog = page.getByRole('dialog', { name: 'Contact Support' });
+  await expect(dialog).toBeVisible({ timeout: 60_000 });
+  // The menu gives way to it, and it fits the phone.
+  await expect(drawer).toBeHidden();
+  const box = await dialog.boundingBox();
+  expect(box!.width).toBeGreaterThan(300);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(390);
 });
 
 async function openInvoice(page: Page) {
