@@ -124,3 +124,56 @@ for (const kind of ['Business', 'Both']) {
     await expect(page.getByLabel('Consider S-Corp election')).toBeVisible();
   });
 }
+
+test('TP-02.2: more than one state asks where they lived and worked, and when', async ({
+  page,
+}) => {
+  await startForm(page, 'tax-planning');
+  await goToStep(page, /Income & Financial/);
+  const question = page.getByRole('group', { name: /multiple states of residence or income/ });
+  const details = page.getByRole('heading', { name: /State Residence & Work Details/ });
+  await question.getByLabel('No', { exact: true }).check();
+  await expect(details).toHaveCount(0);
+  await question.getByLabel('Yes', { exact: true }).check();
+  await expect(details).toBeVisible();
+  const add = page.locator('select[data-field="incomeStates"]');
+  await add.selectOption('GA');
+  await add.selectOption('AL');
+
+  const georgia = page.getByTestId('stateDetails-1');
+  const alabama = page.getByTestId('stateDetails-2');
+  await expect(georgia).toContainText('Georgia');
+  await expect(alabama).toContainText('Alabama');
+  // Dates only when they apply.
+  await expect(page.getByLabel(/Lived there from/)).toHaveCount(0);
+  await georgia.getByLabel('I live or lived there').check();
+  await georgia
+    .getByRole('group', { name: /How long did you live there/ })
+    .getByLabel('Part of the tax year')
+    .check();
+  await georgia.getByLabel(/Lived there from/).fill('2026-01-01');
+  await georgia.getByLabel(/Lived there until/).fill('2026-06-30');
+  await expect(georgia.getByLabel(/Worked there from/)).toHaveCount(0);
+  await alabama.getByLabel(/I work or worked there/).check();
+  await alabama
+    .getByRole('group', { name: /How long did you work there/ })
+    .getByLabel('The full tax year')
+    .check();
+  await expect(alabama.getByLabel(/Worked there from/)).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/tp-022-1440.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await details.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/tp-022-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  for (const row of await review.locator('details > summary').all()) await row.click();
+  await expect(review).toContainText('Part of the tax year');
+  await expect(review).toContainText('06/30/2026');
+  await review.screenshot({ path: 'test-results/tp-022-review.png' });
+});

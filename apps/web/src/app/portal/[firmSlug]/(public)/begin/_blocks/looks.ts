@@ -584,6 +584,22 @@ const TAX_PLANNING: FormLook = {
         'otherIncome',
       ],
     },
+    stateDetails: {
+      icon: MapPin,
+      iconCircle: true,
+      wide: true,
+      numberInTitle: true,
+      groups: {
+        stateDetails: {
+          rows: [
+            'connections',
+            'residencePeriod residenceFrom residenceUntil',
+            'workPeriod workFrom workUntil',
+          ],
+          optionColumns: { connections: 3, residencePeriod: 1, workPeriod: 1 },
+        },
+      },
+    },
     businessFinances: {
       icon: BriefcaseBusiness,
       iconCircle: true,

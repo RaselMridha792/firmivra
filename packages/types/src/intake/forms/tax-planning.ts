@@ -3,6 +3,7 @@ import {
   ACCOUNTING_METHODS,
   BUSINESS_STRUCTURES,
   FILING_STATUSES,
+  US_STATES,
   YES_NO_PREVIOUSLY,
 } from '../options.js';
 import { f, has, is, oneOf, opts, R, section, step } from './build.js';
@@ -24,6 +25,10 @@ const forBusiness = (options: IntakeOption[], codes: readonly string[]): IntakeO
   options.map((o) => (codes.includes(o.value) ? { ...o, showIf: business } : o));
 const other = (field: string, key: string) =>
   f.text(key, 'Please specify', { placeholder: 'Please specify', showIf: has(field, ['OTHER']) });
+const TAX_YEAR_PERIODS = opts({
+  FULL_YEAR: 'The full tax year',
+  PART_YEAR: 'Part of the tax year',
+});
 const money = (key: string, label: string) => f.currency(key, label);
 
 export const TAX_PLANNING_FORM: IntakeFormDefinition = {
@@ -230,6 +235,7 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
             money('otherIncome', 'Other income (alimony, etc.)'),
             f.yesNo('multipleStates', 'Do you have multiple states of residence or income?', R),
             f.states('incomeStates', 'If yes, please list the state(s):', {
+              ...R,
               showIf: is('multipleStates', true),
             }),
             f.select('filingStatus', 'Filing status (current)', opts(FILING_STATUSES)),
@@ -240,6 +246,66 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
             ),
           ],
           { subtitle: 'Tell us about your personal income sources.' },
+        ),
+        // Intake guide B TP-02.2: a "Yes" above is followed by where they lived and worked, and
+        // when. One row per state listed there, so no state is asked for twice (TP-02.3).
+        section(
+          'stateDetails',
+          'State Residence & Work Details',
+          [
+            f.group(
+              'stateDetails',
+              'Residence and work by state',
+              [
+                f.state('state', 'State', R),
+                f.checkboxes(
+                  'connections',
+                  'What applies to you in this state? (Select all that apply)',
+                  opts({
+                    LIVED: 'I live or lived there',
+                    WORKED: 'I work or worked there, including remotely',
+                    OTHER_INCOME: 'I have other income from there',
+                  }),
+                  R,
+                ),
+                f.radio('residencePeriod', 'How long did you live there?', TAX_YEAR_PERIODS, {
+                  ...R,
+                  showIf: has('connections', ['LIVED']),
+                }),
+                f.date('residenceFrom', 'Lived there from', {
+                  ...R,
+                  showIf: is('residencePeriod', 'PART_YEAR'),
+                }),
+                f.date('residenceUntil', 'Lived there until', {
+                  help: 'Leave blank if you still live there.',
+                  showIf: is('residencePeriod', 'PART_YEAR'),
+                }),
+                f.radio('workPeriod', 'How long did you work there?', TAX_YEAR_PERIODS, {
+                  ...R,
+                  showIf: has('connections', ['WORKED']),
+                }),
+                f.date('workFrom', 'Worked there from', {
+                  ...R,
+                  showIf: is('workPeriod', 'PART_YEAR'),
+                }),
+                f.date('workUntil', 'Worked there until', {
+                  help: 'Leave blank if you still work there.',
+                  showIf: is('workPeriod', 'PART_YEAR'),
+                }),
+              ],
+              {
+                ...R,
+                itemLabel: 'State',
+                addLabel: 'Add Another State',
+                maxItems: Object.keys(US_STATES).length,
+                rowsFrom: { field: 'incomeStates', key: 'state' },
+              },
+            ),
+          ],
+          {
+            subtitle: 'For each state you listed, tell us when you lived or worked there.',
+            showIf: is('multipleStates', true),
+          },
         ),
         section(
           'businessFinances',

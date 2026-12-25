@@ -71,3 +71,43 @@ describe('TP-02.1 client type', () => {
     expect(answers).not.toHaveProperty('businessRevenue');
   });
 });
+
+describe('TP-02.2 states of residence and work', () => {
+  const paths = (answers: Record<string, unknown>) =>
+    check({ planningFor: 'INDIVIDUAL', ...answers }).paths.filter((p) =>
+      /multipleStates|incomeStates|stateDetails/.test(p),
+    );
+  const states = (rows: Record<string, unknown>[]) => ({
+    multipleStates: true,
+    incomeStates: ['GA', 'AL'],
+    stateDetails: rows.map((row, i) => ({ id: `r${String(i + 1)}`, ...row })),
+  });
+  const alabama = { state: 'AL', connections: ['OTHER_INCOME'] };
+
+  it('asks nothing more after "No"', () => {
+    expect(paths({ multipleStates: false })).toEqual([]);
+    const { fields } = shownIntakeKeys(form, { multipleStates: false });
+    expect(fields.has('incomeStates')).toBe(false);
+    expect(fields.has('stateDetails')).toBe(false);
+  });
+
+  it('asks which states after "Yes", then about each one', () => {
+    expect(paths({ multipleStates: true })).toContain('incomeStates');
+    expect(paths(states([{ state: 'GA' }, alabama]))).toEqual(['stateDetails.0.connections']);
+  });
+
+  it('asks when they lived or worked there only where they did', () => {
+    const georgia = { state: 'GA', connections: ['LIVED', 'WORKED'] };
+    expect(paths(states([georgia, alabama]))).toEqual([
+      'stateDetails.0.residencePeriod',
+      'stateDetails.0.workPeriod',
+    ]);
+    const part = { ...georgia, residencePeriod: 'PART_YEAR', workPeriod: 'FULL_YEAR' };
+    expect(paths(states([part, alabama]))).toEqual(['stateDetails.0.residenceFrom']);
+    // A leftover "part of the year" asks nothing once they no longer say they lived there.
+    const moved = { ...part, connections: ['OTHER_INCOME'] };
+    expect(paths(states([moved, alabama]))).toEqual([]);
+    // Still living there: no end date is needed.
+    expect(paths(states([{ ...part, residenceFrom: '2026-06-01' }, alabama]))).toEqual([]);
+  });
+});
