@@ -799,6 +799,28 @@ describe('reschedule and cancel', () => {
     });
   });
 
+  it('R17: a move that fails leaves the original as it was: time, member, status, history', async () => {
+    const mine = await book(people.clientA, consult.id, at(46, '09:00'));
+    const second = await book(people.clientA, consult.id, at(46, '11:00'));
+    const before = await firmDetail(mine.id);
+    outbox.length = 0;
+    // Outside working hours; then over the client's own other appointment.
+    for (const [startsAt, code] of [
+      [at(46, '13:00'), 'SLOT_UNAVAILABLE'],
+      [second.startsAt, 'SLOT_TAKEN'],
+    ] as const) {
+      expectError(
+        await portal('post', `/${mine.id}/reschedule`, people.clientA, { startsAt }),
+        409,
+        code,
+      );
+    }
+    expect(await firmDetail(mine.id)).toEqual(before);
+    expect(outbox).toEqual([]);
+    const listed = exact(MyAppointmentList, await portal('get', '', people.clientA)).items;
+    expect(listed.find((i) => i.id === mine.id)).toEqual(mine);
+  });
+
   it('cancels with a reason the firm reads; final after that (409 APPOINTMENT_CLOSED)', async () => {
     const mine = await book(people.clientA, long.id, at(11, '09:00'));
     outbox.length = 0;
