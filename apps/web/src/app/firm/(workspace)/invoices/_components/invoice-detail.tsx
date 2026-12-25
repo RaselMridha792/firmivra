@@ -11,7 +11,9 @@ import { Button, Input, Modal } from '@firmivra/ui';
 import {
   ArrowLeft,
   BellRinging,
+  Clock,
   FileMagnifyingGlass,
+  Globe,
   Invoice as InvoiceIcon,
   LinkSimple,
   PaperPlaneTilt,
@@ -34,6 +36,7 @@ import {
   card,
   dayText,
   INV_KEY,
+  localToday,
   money,
   OFFLINE_METHOD,
   canEditInvoice,
@@ -46,6 +49,8 @@ import {
 } from './inv-shared';
 import { clearSaved, savedText } from './invoice-flash';
 import { InvoiceHistoryCard } from './invoice-history';
+import { type SendAction, SendInvoiceDialog } from './invoice-send-dialog';
+import { InvoiceTimelineCard, ResendDialog } from './invoice-timeline';
 import { InvoicePreviewDialog } from './invoice-preview';
 import { NewMessageDialog } from '../../messages/_components/messages-screen';
 
@@ -86,34 +91,19 @@ export function InvoiceDetail({
   const [refunding, setRefunding] = useState<Invoice['payments'][number]>();
   const [voiding, setVoiding] = useState<Invoice['offlinePayments'][number]>();
   const [failure, setFailure] = useState('');
-  const [busy, setBusy] = useState(false);
   const i = q.data;
   const refresh = () => qc.invalidateQueries({ queryKey: [...INV_KEY] });
   // Invoices Review 3 R02: what the edit form just saved, said once (invoice-flash.ts).
   const [notice, setNotice] = useState(() => savedText(invoiceId));
   useEffect(() => clearSaved(), []);
   const [reminding, setReminding] = useState(false);
-  const act = async (call: () => Promise<unknown>, done: string) => {
-    setBusy(true);
-    setFailure('');
-    setNotice('');
-    try {
-      await call();
-      await refresh();
-      setNotice(done);
-    } catch (e) {
-      setFailure(errorMessage(e, INVOICE_ERRORS));
-    }
-    setBusy(false);
-  };
-  const send = () =>
-    act(() => api.invoices.send(invoiceId), `${i?.number ?? 'The invoice'} sent to the client.`);
+  // Invoices Review 3 R08: every send asks first (SendInvoiceDialog): where, how and when.
+  const [sending, setSending] = useState<SendAction | null>(null);
   // Q24 (I-N03): the list's Resend, Send Reminder and Copy Payment Link on the invoice page too.
-  const resend = () =>
-    act(
-      () => api.invoices.resend(invoiceId),
-      `${i?.number ?? 'The invoice'} sent to the client again.`,
-    );
+  // Invoices Review 3 R07: Resend first shows the last send and its recipient (ResendDialog).
+  const [resending, setResending] = useState(false);
+  // A send or resend step is open: the other send buttons wait for it.
+  const busy = sending !== null || resending;
   const payLink =
     portalBase && firm ? `${portalBase.replace(/\/$/, '')}/${firm.slug}/invoices/${invoiceId}` : '';
   const copyLink = async () => {
@@ -169,17 +159,48 @@ export function InvoiceDetail({
         {i ? (
           <div className="flex flex-wrap gap-2">
             <RequireRole roles={['OWNER', 'ADMIN']}>
-              {i.status === 'DRAFT' || i.status === 'SCHEDULED' ? (
+              {i.status === 'SCHEDULED' ? (
                 <button
                   type="button"
                   className={primary}
                   disabled={busy}
-                  onClick={() => void send()}
+                  onClick={() => setSending('SEND_NOW')}
                 >
                   <PaperPlaneTilt aria-hidden weight="fill" className="size-5" />{' '}
                   {/* Q24 (I-N03): a scheduled invoice can go now instead of on its day. */}
-                  {i.status === 'DRAFT' ? 'Send Invoice' : 'Send Now'}
+                  Send Now
                 </button>
+              ) : null}
+              {/* R08: a draft with a later send day is scheduled; any other is sent or published. */}
+              {i.status === 'DRAFT' && i.scheduledFor && i.scheduledFor > localToday() ? (
+                <button
+                  type="button"
+                  className={primary}
+                  disabled={busy}
+                  onClick={() => setSending('SCHEDULE')}
+                >
+                  <Clock aria-hidden weight="fill" className="size-5" /> Schedule Send
+                </button>
+              ) : i.status === 'DRAFT' ? (
+                <>
+                  <button
+                    type="button"
+                    className={primary}
+                    disabled={busy}
+                    onClick={() => setSending('SEND')}
+                  >
+                    <PaperPlaneTilt aria-hidden weight="fill" className="size-5" /> Send to Client
+                  </button>
+                  <button
+                    type="button"
+                    className={outlined}
+                    disabled={busy}
+                    onClick={() => setSending('PUBLISH')}
+                  >
+                    <Globe aria-hidden weight="fill" className="size-5 text-action" /> Publish to
+                    Portal
+                  </button>
+                </>
               ) : null}
               {/* Q24 (I-N03): as in the list, for a sent invoice with something still to pay. */}
               {i.status === 'OPEN' && i.balanceDueCents > 0 ? (
@@ -188,7 +209,7 @@ export function InvoiceDetail({
                     type="button"
                     className={outlined}
                     disabled={busy}
-                    onClick={() => void resend()}
+                    onClick={() => setResending(true)}
                   >
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-5 text-action" />{' '}
                     Resend
@@ -484,6 +505,7 @@ export function InvoiceDetail({
           </section>
 
           {/* IP-F09: the firm's notes and logged activity. */}
+          {i ? <InvoiceTimelineCard invoiceId={i.id} /> : null}
           {i ? <InvoiceHistoryCard invoiceId={i.id} /> : null}
         </div>
 
@@ -563,6 +585,35 @@ export function InvoiceDetail({
             setReminding(false);
             setFailure('');
             setNotice('Reminder sent.');
+          }}
+        />
+      ) : null}
+      {sending && i ? (
+        <SendInvoiceDialog
+          invoice={{
+            id: i.id,
+            number: i.number,
+            clientName: i.client.displayName,
+            sendOn: i.scheduledFor,
+          }}
+          action={sending}
+          onClose={() => setSending(null)}
+          onDone={(_what, text) => {
+            setSending(null);
+            setFailure('');
+            setNotice(text);
+            void refresh();
+          }}
+        />
+      ) : null}
+      {resending && i ? (
+        <ResendDialog
+          invoice={i}
+          onClose={() => setResending(false)}
+          onDone={(text) => {
+            setFailure('');
+            setNotice(text);
+            void refresh();
           }}
         />
       ) : null}

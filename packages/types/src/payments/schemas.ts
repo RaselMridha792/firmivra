@@ -845,6 +845,76 @@ export const AddInvoiceHistoryRequest = z.strictObject({
 });
 export type AddInvoiceHistoryRequest = z.input<typeof AddInvoiceHistoryRequest>;
 
+// ---------- Invoices Review 3 R07: the invoice's activity timeline ----------
+/** What went to the client: the invoice, the same invoice again, a reminder, or a receipt. */
+export const InvoiceTimelineEvent = z.enum([
+  'INVOICE_SENT',
+  'INVOICE_RESENT',
+  'REMINDER',
+  'OVERDUE_NOTICE',
+  'RECEIPT',
+]);
+export type InvoiceTimelineEvent = z.infer<typeof InvoiceTimelineEvent>;
+export const INVOICE_TIMELINE_EVENT_LABELS: Readonly<Record<InvoiceTimelineEvent, string>> = {
+  INVOICE_SENT: 'Invoice sent',
+  INVOICE_RESENT: 'Invoice resent',
+  REMINDER: 'Payment reminder',
+  OVERDUE_NOTICE: 'Overdue notice',
+  RECEIPT: 'Receipt',
+};
+
+/**
+ * What became of it. QUEUED: the email waits to go out. SENT: the email was handed to the mail
+ * service (never "delivered": the mail service does not confirm that to us). FAILED: the email
+ * could not be sent. NOT_EMAILED: no email was made for it (email is off for the invoice, the
+ * client turned the email off, or nobody could be reached).
+ */
+export const InvoiceTimelineOutcome = z.enum(['QUEUED', 'SENT', 'FAILED', 'NOT_EMAILED']);
+export type InvoiceTimelineOutcome = z.infer<typeof InvoiceTimelineOutcome>;
+export const INVOICE_TIMELINE_OUTCOME_LABELS: Readonly<Record<InvoiceTimelineOutcome, string>> = {
+  QUEUED: 'Queued',
+  SENT: 'Sent',
+  FAILED: 'Failed',
+  NOT_EMAILED: 'Not emailed',
+};
+
+/** Where it went: an email address (masked), or only the notice in the client's portal. */
+export const InvoiceTimelineChannel = z.enum(['EMAIL', 'PORTAL']);
+export type InvoiceTimelineChannel = z.infer<typeof InvoiceTimelineChannel>;
+
+/** One send to one recipient (firm only). */
+export const InvoiceTimelineItem = z.object({
+  id: z.uuid(),
+  event: InvoiceTimelineEvent,
+  /** Who did it; null with `automatic` for the system (a schedule, a reminder), else not recorded. */
+  actor: MemberRef.nullable(),
+  automatic: z.boolean(),
+  at: DateTime,
+  channel: InvoiceTimelineChannel,
+  /** A masked email address (`j•••@example.test`), or words for a portal-only notice. */
+  destination: z.string(),
+  outcome: InvoiceTimelineOutcome,
+});
+export type InvoiceTimelineItem = z.infer<typeof InvoiceTimelineItem>;
+
+/**
+ * GET /business/invoices/{id}/timeline: every invoice, reminder and receipt send, newest first
+ * (at most 200), the latest send of the invoice itself (shown before a resend), or null, and where
+ * a send would go now (shown before any send).
+ */
+export const InvoiceTimeline = z.object({
+  items: z.array(InvoiceTimelineItem),
+  lastSend: InvoiceTimelineItem.nullable(),
+  /**
+   * Who a send reaches now: the masked address of each of the client's active primary portal
+   * logins. Empty: the client has no login to notify, so a send reaches nobody yet.
+   */
+  recipients: z.array(z.string()).default([]),
+  /** The invoice's "Send email notification to client": false, a send is a portal notice only. */
+  emailClient: z.boolean().default(true),
+});
+export type InvoiceTimeline = z.infer<typeof InvoiceTimeline>;
+
 // ---------- IP-F17: View All Payments and Recurring Invoices ----------
 /** GET /business/invoices/payments: both days included, the firm's calendar; this year by default. */
 export const ListPaymentsQuery = z

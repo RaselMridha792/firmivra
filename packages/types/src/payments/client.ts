@@ -8,6 +8,7 @@ import {
   CreateInvoiceRequest,
   Invoice,
   InvoiceHistory,
+  InvoiceTimeline,
   InvoiceHistoryItem,
   InvoiceId,
   InvoiceList,
@@ -97,6 +98,12 @@ export function createInvoicesClient(request: ApiRequest) {
     /** IP-F09: the invoice's history (notes and logged activity), newest first. Firm only. */
     history: async (id: string): Promise<InvoiceHistory> =>
       request(InvoiceHistory, `${one(id)}/history`),
+    /**
+     * Invoices Review 3 R07: every invoice, reminder and receipt send with who, when, where to
+     * and what became of it, newest first; and the latest send, for the resend step. Firm only.
+     */
+    timeline: async (id: string): Promise<InvoiceTimeline> =>
+      request(InvoiceTimeline, `${one(id)}/timeline`),
     /** IP-F09: Add Note or Log Activity (Owner and Admin). */
     addHistory: async (id: string, body: AddInvoiceHistoryRequest): Promise<InvoiceHistoryItem> =>
       request(InvoiceHistoryItem, `${one(id)}/history`, {

@@ -37,7 +37,9 @@ test('a sent invoice with a balance: Resend, Send Reminder and Copy Payment Link
   await expect(page.getByTestId('page-title')).toHaveText('INV-2026-0098', { timeout: 60_000 });
   await expect(page.getByRole('button', { name: 'Send Now' })).toHaveCount(0);
 
+  // Invoices Review 3 R07: Resend shows the last send first, and sends on its own button.
   await page.getByRole('button', { name: 'Resend' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Resend' }).click();
   await expect(page.getByTestId('invoice-notice')).toHaveText(
     'INV-2026-0098 sent to the client again.',
   );

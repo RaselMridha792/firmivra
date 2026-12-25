@@ -66,6 +66,10 @@ export class InvoiceNotices {
     eventKey?: string,
   ): Promise<boolean> {
     try {
+      // Invoices Review 3 R07: the send is kept in the invoice's own events first (who, when;
+      // the first is the send, a later one a resend), so its timeline shows it even when nobody
+      // could be reached. The notices written next are its recipients and outcomes.
+      if (event === 'invoice.sent') await this.recordSend(businessId, invoiceId, actorUserId);
       // The invoice's "Send email notification to client" decides its reminders' emails too.
       // A dispute's notices are bell items for the firm only (no email copy either way).
       const email =
@@ -90,6 +94,39 @@ export class InvoiceNotices {
       const name = error instanceof Error ? error.name : 'Error';
       this.logger.warn(`${event} for invoice ${invoiceId} failed (${name})`);
       return false;
+    }
+  }
+
+  /** R07: one SENT (the first) or RESENT event per send; a failure here never stops the notice. */
+  private async recordSend(
+    businessId: string,
+    invoiceId: string,
+    actorUserId: string | null,
+  ): Promise<void> {
+    try {
+      await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
+        const before =
+          (await tx.invoiceEvent.findFirst({
+            where: { businessId, invoiceId, type: { in: ['SENT', 'RESENT'] } },
+            select: { id: true },
+          })) ??
+          (await tx.notification.findFirst({
+            where: { businessId, entityType: 'invoice', entityId: invoiceId, type: 'invoice.sent' },
+            select: { id: true },
+          }));
+        await tx.invoiceEvent.create({
+          data: {
+            businessId,
+            invoiceId,
+            type: before ? 'RESENT' : 'SENT',
+            actorKind: actorUserId ? 'STAFF' : 'SYSTEM',
+            actorUserId,
+          },
+        });
+      });
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'Error';
+      this.logger.warn(`send event for invoice ${invoiceId} was not kept (${name})`);
     }
   }
 

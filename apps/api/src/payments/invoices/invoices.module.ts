@@ -20,6 +20,7 @@ import {
   InvoiceId,
   type InvoiceHistory,
   type InvoiceHistoryItem,
+  type InvoiceTimeline,
   type InvoiceList,
   type InvoicePdfLink,
   ListInvoicesQuery,
@@ -203,6 +204,16 @@ export class InvoicesController {
     @Body(new ZodValidationPipe(CancelInvoiceRequest)) body: z.output<typeof CancelInvoiceRequest>,
   ): Promise<Invoice> {
     return this.invoices.cancel(tenant.businessId, actorOf(auth, tenant), id, body);
+  }
+
+  /** Invoices Review 3 R07: every invoice, reminder and receipt send, with its outcome. */
+  @Get(':id/timeline')
+  timeline(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<InvoiceTimeline> {
+    return this.invoices.timeline(tenant.businessId, actorOf(auth, tenant), id);
   }
 
   /** IP-F09: the invoice's history (notes and logged activity). */

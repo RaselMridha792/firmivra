@@ -215,6 +215,8 @@ export const cases: CaseModule['cases'] = {
   // IP-F09: an invoice's history (notes, logged activity) and its PDF (the suite has no file
   // store, so found and then 503, as the intake PDF).
   'GET /api/v1/business/invoices/:id/history': { params: { id: 'invoice' } },
+  // Invoices Review 3 R07: the invoice's activity timeline (sends, reminders, receipts).
+  'GET /api/v1/business/invoices/:id/timeline': { params: { id: 'invoice' } },
   'POST /api/v1/business/invoices/:id/history': {
     params: { id: 'invoice' },
     body: { type: 'NOTE', body: 'Fake note' },

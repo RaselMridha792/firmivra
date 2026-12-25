@@ -76,6 +76,8 @@ import { InvoiceCancelForm } from './invoice-cancel-form';
 import { InvoiceCorrectForm } from './invoice-correct-form';
 import { InvoicePreviewDialog } from './invoice-preview';
 import { InvoiceHistoryForm } from './invoice-history';
+import { type SendAction, SendInvoiceDialog } from './invoice-send-dialog';
+import { ResendDialog } from './invoice-timeline';
 import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
 import { NewMessageDialog } from '../../messages/_components/messages-screen';
 import { newTaskHref } from '../../tasks/_components/new-task-href';
@@ -827,24 +829,15 @@ function InvoiceTable({
       problem ? 'error' : 'success',
     );
   };
-  const send = async (i: InvoiceListItem) => {
-    try {
-      await api.invoices.send(i.id);
-      await refresh();
-      onNotice(`${i.number} sent.`, 'success');
-    } catch (e) {
-      onNotice(errorMessage(e, INVOICE_ERRORS), 'error');
-    }
-  };
+  // Invoices Review 3 R08: a send from the list asks first (SendInvoiceDialog): where it goes,
+  // by which channel and when. A draft with a later send day is scheduled, not sent.
+  const [sending, setSending] = useState<{ invoice: InvoiceListItem; action: SendAction } | null>(
+    null,
+  );
+  const later = (i: InvoiceListItem) => !!i.scheduledFor && i.scheduledFor > localToday();
   // IP-F10 (Octavia, Oct 27): the invoice again to its client, and its payment page's link.
-  const resend = async (i: InvoiceListItem) => {
-    try {
-      await api.invoices.resend(i.id);
-      onNotice(`${i.number} sent to the client again.`, 'success');
-    } catch (e) {
-      onNotice(errorMessage(e, INVOICE_ERRORS), 'error');
-    }
-  };
+  // Invoices Review 3 R07: Resend first shows the last send and its recipient (ResendDialog).
+  const [resending, setResending] = useState<InvoiceListItem | null>(null);
   const payLink = (i: InvoiceListItem) =>
     portalBase && firm ? `${portalBase.replace(/\/$/, '')}/${firm.slug}/invoices/${i.id}` : '';
   const copyLink = async (i: InvoiceListItem) => {
@@ -928,15 +921,40 @@ function InvoiceTable({
             {
               title: 'Send & Collect',
               items: draft
-                ? [{ label: 'Send Invoice', icon: PaperPlaneTilt, onSelect: () => void send(i) }]
+                ? later(i)
+                  ? [
+                      {
+                        label: 'Schedule Send',
+                        icon: PaperPlaneTilt,
+                        onSelect: () => setSending({ invoice: i, action: 'SCHEDULE' }),
+                      },
+                    ]
+                  : [
+                      {
+                        label: 'Send to Client',
+                        icon: PaperPlaneTilt,
+                        onSelect: () => setSending({ invoice: i, action: 'SEND' }),
+                      },
+                      {
+                        label: 'Publish to Portal',
+                        icon: PaperPlaneTilt,
+                        onSelect: () => setSending({ invoice: i, action: 'PUBLISH' }),
+                      },
+                    ]
                 : scheduled
                   ? // Q24 (I-N03): a scheduled invoice can go now instead of on its day.
-                    [{ label: 'Send Now', icon: PaperPlaneTilt, onSelect: () => void send(i) }]
+                    [
+                      {
+                        label: 'Send Now',
+                        icon: PaperPlaneTilt,
+                        onSelect: () => setSending({ invoice: i, action: 'SEND_NOW' }),
+                      },
+                    ]
                   : [
                       {
                         label: 'Resend Invoice',
                         icon: PaperPlaneTilt,
-                        onSelect: () => void resend(i),
+                        onSelect: () => setResending(i),
                       },
                       ...(payLink(i)
                         ? [
@@ -1382,6 +1400,30 @@ function InvoiceTable({
           invoice={historyFor.i}
           kind={historyFor.kind}
           onClose={() => setHistoryFor(undefined)}
+          onDone={(text) => onNotice(text, 'success')}
+        />
+      ) : null}
+      {sending ? (
+        <SendInvoiceDialog
+          invoice={{
+            id: sending.invoice.id,
+            number: sending.invoice.number,
+            clientName: sending.invoice.client.displayName,
+            sendOn: sending.invoice.scheduledFor,
+          }}
+          action={sending.action}
+          onClose={() => setSending(null)}
+          onDone={(_what, text) => {
+            setSending(null);
+            void refresh();
+            onNotice(text, 'success');
+          }}
+        />
+      ) : null}
+      {resending ? (
+        <ResendDialog
+          invoice={resending}
+          onClose={() => setResending(null)}
           onDone={(text) => onNotice(text, 'success')}
         />
       ) : null}

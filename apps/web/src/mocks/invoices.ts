@@ -7,6 +7,9 @@ import {
   type FirmInvoicePayment,
   Invoice,
   type InvoiceHistoryItem,
+  type InvoiceTimelineEvent,
+  type InvoiceTimelineItem,
+  type InvoiceTimelineOutcome,
   InvoiceId,
   INVOICE_LIMITS,
   PayInvoiceRequest,
@@ -832,6 +835,69 @@ export function createInvoicesMock(
     !staffOnly ||
     clientFixtures().some((c) => c.id === r.clientId && c.assignedTo?.userId === mockStaff.userId);
   const histories = new Map<string, InvoiceHistoryItem[]>();
+  // Invoices Review 3 R07: each invoice's sends (the invoice, reminders, receipts), newest first.
+  const timelines = new Map<string, InvoiceTimelineItem[]>();
+  /** The client's address, masked as the API masks it. */
+  const maskedEmail = (clientId: string) => {
+    const email = clientFixtures().find((c) => c.id === clientId)?.email ?? 'client@example.test';
+    return `${email[0]}\u2022\u2022\u2022${email.slice(email.lastIndexOf('@'))}`;
+  };
+  const timelineItem = (
+    r: Row,
+    event: InvoiceTimelineEvent,
+    at: string,
+    extra: { automatic?: boolean; outcome?: InvoiceTimelineOutcome } = {},
+  ): InvoiceTimelineItem => {
+    // As the API: an invoice with its email off reaches the client in the portal only.
+    const emailed = (r.emailClient ?? true) || event === 'RECEIPT';
+    return {
+      id: crypto.randomUUID(),
+      event,
+      actor: extra.automatic ? null : { userId: mockMe.userId, name: mockMe.name },
+      automatic: extra.automatic ?? false,
+      at,
+      channel: emailed ? 'EMAIL' : 'PORTAL',
+      destination: emailed ? maskedEmail(r.clientId) : 'Client portal notice',
+      outcome: emailed ? (extra.outcome ?? 'SENT') : 'NOT_EMAILED',
+    };
+  };
+  /** The invoice's timeline: what the fixtures imply (it was sent when issued) until it changes. */
+  const timelineOf = (r: Row): InvoiceTimelineItem[] => {
+    const known = timelines.get(r.id);
+    if (known) return known;
+    const items: InvoiceTimelineItem[] = [];
+    if (r.issuedAt) items.push(timelineItem(r, 'INVOICE_SENT', r.issuedAt));
+    // The overdue fixture (INV-2026-0098) has one of each outcome, oldest first.
+    if (r.id === invoiceId(3) && r.dueOn) {
+      const sys = { automatic: true };
+      items.push(
+        timelineItem(r, 'REMINDER', noonOn(addDays(r.dueOn, -3)), sys),
+        timelineItem(r, 'OVERDUE_NOTICE', noonOn(addDays(r.dueOn, 1)), {
+          ...sys,
+          outcome: 'FAILED',
+        }),
+        {
+          ...timelineItem(r, 'OVERDUE_NOTICE', noonOn(addDays(r.dueOn, 8)), sys),
+          channel: 'PORTAL',
+          destination: 'Client portal notice',
+          outcome: 'NOT_EMAILED',
+        },
+        timelineItem(r, 'OVERDUE_NOTICE', noonOn(addDays(r.dueOn, 15)), {
+          ...sys,
+          outcome: 'QUEUED',
+        }),
+      );
+    }
+    items.reverse();
+    timelines.set(r.id, items);
+    return items;
+  };
+  /** A send made here goes on top; the first for the invoice is the send, later ones resends. */
+  const addSend = (r: Row, at: string) => {
+    const items = timelineOf(r);
+    const again = items.some((i) => i.event === 'INVOICE_SENT' || i.event === 'INVOICE_RESENT');
+    items.unshift(timelineItem(r, again ? 'INVOICE_RESENT' : 'INVOICE_SENT', at));
+  };
   const find = (id: string) => {
     const r = s.rows.find((x) => x.id === id && visible(x));
     if (!r) throw notFound();
@@ -1114,6 +1180,8 @@ export function createInvoicesMock(
       const link = linkOf(r.clientId, b);
       const before = figures(r).totalCents;
       const was = { ...r };
+      // R07: the earlier sends keep the channel they went by, whatever this edit sets.
+      timelineOf(r);
       const change: Partial<Row> = {
         ...s.draft(b, r.discountReason),
         ...extras(r.clientId, r, b),
@@ -1160,6 +1228,8 @@ export function createInvoicesMock(
         histories.set(key, [item, ...(histories.get(key) ?? [])]);
       }
       link.keep();
+      // R07: Save & Notify sends the updated invoice again (the API's default for a sent one).
+      if (sent && b.sendUpdate !== false) addSend(r, now());
       return toInvoice(r, today());
     },
     resend: async (id) => {
@@ -1175,6 +1245,7 @@ export function createInvoicesMock(
         );
       }
       if (isArchived(r)) throw archived();
+      addSend(r, now());
       return view;
     },
     send: async (id) => {
@@ -1210,6 +1281,7 @@ export function createInvoicesMock(
         ? { status: 'SCHEDULED', recurring, updatedAt: at }
         : { status: 'OPEN', issuedAt: at, scheduledFor: null, recurring, updatedAt: at };
       Object.assign(r, change);
+      if (!later) timelines.set(r.id, [timelineItem(r, 'INVOICE_SENT', at)]);
       return toInvoice(r, day);
     },
     // IP-F17: every payment in the range, as the API lists them (mock Stripe payments are card).
@@ -1392,6 +1464,18 @@ export function createInvoicesMock(
       await mockDelay();
       find(parseInput(InvoiceId, id));
       return copy({ items: histories.get(id) ?? [] });
+    },
+    timeline: async (id) => {
+      await mockDelay();
+      const r = find(parseInput(InvoiceId, id));
+      const items = timelineOf(r);
+      return copy({
+        items,
+        lastSend:
+          items.find((i) => i.event === 'INVOICE_SENT' || i.event === 'INVOICE_RESENT') ?? null,
+        recipients: [maskedEmail(r.clientId)],
+        emailClient: r.emailClient ?? true,
+      });
     },
     addHistory: async (id, body) => {
       await mockDelay();
@@ -1648,6 +1732,7 @@ export function createInvoicesMock(
         }
         receiptsSent().set(p.id, at);
       }
+      timelineOf(r).unshift(timelineItem(r, 'RECEIPT', at));
       return toInvoice(r, today());
     },
   };

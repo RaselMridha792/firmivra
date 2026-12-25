@@ -17,6 +17,7 @@ import type {
   Invoice,
   InvoiceHistory,
   InvoiceHistoryItem,
+  InvoiceTimeline,
   InvoiceList,
   InvoicePdfLink,
   ListPaymentsQuery,
@@ -51,6 +52,7 @@ import { STRIPE_GATEWAY, type StripeGateway } from '../stripe/stripe-gateway.js'
 import { requestedEngagement } from '../../engagements/requested-engagement.js';
 import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
 import { checkDraftExtras, writeAttachments } from './invoice-extras.js';
+import { invoiceTimeline, SEND_EVENT_TYPES } from './invoice-timeline.js';
 import { InvoiceNotices } from './invoice-notices.js';
 import {
   INVOICE_LOGO_READER,
@@ -1270,7 +1272,8 @@ export class InvoicesService {
     const items = await this.inFirm(businessId, async (tx) => {
       await this.load(tx, businessId, actor, id);
       const rows = await tx.invoiceEvent.findMany({
-        where: { businessId, invoiceId: id },
+        // R07: the sends themselves are on the activity timeline, with where they went.
+        where: { businessId, invoiceId: id, type: { notIn: [...SEND_EVENT_TYPES] } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 100,
         select: historySelect,
@@ -1283,6 +1286,28 @@ export class InvoicesService {
       { count: items.length },
     );
     return { items };
+  }
+
+  /**
+   * Invoices Review 3 R07: the invoice's activity timeline: each time the invoice, a reminder or a
+   * receipt went to the client, with who did it, when, where it went (a masked address) and what
+   * became of it. Staff reach their own clients' invoices only (404 otherwise); the read is audited.
+   */
+  async timeline(businessId: string, actor: ClientsActor, id: string): Promise<InvoiceTimeline> {
+    const timeline = await this.inFirm(businessId, async (tx) => {
+      const row = await this.load(tx, businessId, actor, id);
+      return invoiceTimeline(tx, businessId, {
+        id,
+        clientId: row.clientId,
+        emailClient: row.emailClient,
+      });
+    });
+    await this.audit.log(
+      'invoice.history_viewed',
+      { type: 'invoice', id },
+      { timeline: true, count: timeline.items.length },
+    );
+    return timeline;
   }
 
   /** IP-F09: Add Note or Log Activity: firm only, kept in the invoice's history and audited. */
