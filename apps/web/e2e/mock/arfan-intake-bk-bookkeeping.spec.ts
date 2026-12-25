@@ -101,10 +101,72 @@ test('BK-03.1: catch-up and cleanup are explained and asked separately', async (
   expect(wide).toBe(false);
   await page.setViewportSize({ width: 1440, height: 1000 });
 
+  // "No" goes on with no month asked for.
+  await cleanup.getByLabel('No', { exact: true }).check();
   await goToStep(page, /Review/);
   const review = page.getByTestId('intake-review');
   await review.locator('summary', { hasText: 'Business Background Details' }).click();
   const answer = review.locator('dl > div', { hasText: 'need to be cleaned up' });
-  await expect(answer).toContainText('Yes');
+  await expect(answer).toContainText('No');
   await expect(answer).toBeVisible();
+});
+
+test('BK-03.2: the months to clean up and the last reconciled month', async ({ page }) => {
+  await startForm(page, 'bookkeeping');
+  await goToStep(page, /Business Background/);
+  const cleanup = page.getByRole('group', { name: /already in your books need to be cleaned up/ });
+  const months = page.locator('[data-group="cleanupMonths"]');
+  const reconciled = page.getByLabel(/last month your accounts were reconciled/);
+  await cleanup.getByLabel('No', { exact: true }).check();
+  await expect(months).toHaveCount(0);
+  await expect(reconciled).toHaveCount(0);
+  await cleanup.getByLabel('Not sure').check();
+  await expect(months).toHaveCount(0);
+  await expect(reconciled).toBeVisible();
+
+  await cleanup.getByLabel('Yes', { exact: true }).check();
+  await expect(months).toBeVisible();
+  // The first period is open already, also after changing the answer back and forth.
+  await expect(months).toHaveAttribute('data-rows', '1');
+  await months
+    .getByLabel(/^From month/)
+    .first()
+    .fill('2026-01');
+  await months
+    .getByLabel(/^Through month/)
+    .first()
+    .fill('2026-03');
+  await months.getByRole('button', { name: 'Add Another Period' }).click();
+  await expect(months).toHaveAttribute('data-rows', '2');
+  await months
+    .getByLabel(/^From month/)
+    .nth(1)
+    .fill('2026-06');
+  await months
+    .getByLabel(/^Through month/)
+    .nth(1)
+    .fill('2026-06');
+  await months.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bk-032-1440.png' });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await months.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bk-032-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  // The last reconciled month stays blank ("if known"): the form still goes on without it.
+  await fillRest(page);
+  await reconciled.fill('');
+  await continueForm(page);
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  await review.locator('summary', { hasText: 'Business Background Details' }).click();
+  await expect(review).toContainText('01/2026');
+  await expect(review).toContainText('03/2026');
+  await expect(review).toContainText('06/2026');
+  await review.getByText('01/2026').first().scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bk-032-review.png' });
 });

@@ -1,6 +1,6 @@
 import type { IntakeFormDefinition } from '../definition.js';
 import { ACCOUNTING_METHODS } from '../options.js';
-import { address, f, fullName, has, is, opts, R, section, step } from './build.js';
+import { address, f, fullName, has, is, oneOf, opts, R, section, step } from './build.js';
 
 // Business Bookkeeping: docs/specs/NOTES-begin-online.md section 5, mockups `Bookkeeping
 // intake.png`, `Bookkeeping Background intake.png`, `Bookkeeping Document Upload intake .png` and
@@ -298,6 +298,25 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
             opts({ YES: 'Yes', NO: 'No', NOT_SURE: 'Not sure' }),
             R,
           ),
+          // BK-03.2: the months may have gaps, so each run of months is a row of its own.
+          f.group(
+            'cleanupMonths',
+            'Which months need cleanup?',
+            [f.month('from', 'From month', R), f.month('through', 'Through month', R)],
+            {
+              ...R,
+              help: 'For a single month, choose the same month in both boxes.',
+              itemLabel: 'Cleanup period',
+              addLabel: 'Add Another Period',
+              minItems: 1,
+              maxItems: 20,
+              showIf: is('needsCleanup', 'YES'),
+            },
+          ),
+          f.month('lastReconciledMonth', 'What was the last month your accounts were reconciled?', {
+            help: 'If you know it. Leave this blank if you are not sure.',
+            showIf: oneOf('needsCleanup', ['YES', 'NOT_SURE']),
+          }),
           yes(
             'hadBookkeeperBefore',
             'Have you worked with another bookkeeper or accounting firm before?',

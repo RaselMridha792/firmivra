@@ -134,3 +134,43 @@ describe('BK-03.1 cleanup scope', () => {
     expect(check({ needsCleanup: 'MAYBE' }).paths).toContain('needsCleanup');
   });
 });
+
+describe('BK-03.2 cleanup months', () => {
+  const months = (answers: Record<string, unknown>) =>
+    check(answers).paths.filter((p) => /^(cleanupMonths|lastReconciledMonth)/.test(p));
+  const row = (id: string, from: string, through: string) => ({ id, from, through });
+
+  it('needs the months only for Yes; the last reconciled month is never required', () => {
+    expect(months({ needsCleanup: 'YES' })).toEqual(['cleanupMonths']);
+    expect(months({ needsCleanup: 'NO' })).toEqual([]);
+    expect(months({ needsCleanup: 'NOT_SURE' })).toEqual([]);
+  });
+
+  it('takes several periods, each with both months', () => {
+    const periods = [row('p1', '2026-01', '2026-03'), row('p2', '2026-06', '2026-06')];
+    const both = check({
+      needsCleanup: 'YES',
+      cleanupMonths: periods,
+      lastReconciledMonth: '2025-12',
+    });
+    expect(both.paths.filter((p) => p.startsWith('cleanupMonths'))).toEqual([]);
+    expect(both.answers['cleanupMonths']).toEqual(periods);
+    expect(both.answers['lastReconciledMonth']).toBe('2025-12');
+    expect(months({ needsCleanup: 'YES', cleanupMonths: [{ id: 'p1', from: '2026-01' }] })).toEqual(
+      ['cleanupMonths.0.through'],
+    );
+  });
+
+  it('keeps the last reconciled month for Not sure, and drops hidden answers for No', () => {
+    const filled = {
+      cleanupMonths: [row('p1', '2026-01', '2026-03')],
+      lastReconciledMonth: '2025-12',
+    };
+    const unsure = check({ ...filled, needsCleanup: 'NOT_SURE' }).answers;
+    expect(unsure['lastReconciledMonth']).toBe('2025-12');
+    expect(unsure).not.toHaveProperty('cleanupMonths');
+    const no = check({ ...filled, needsCleanup: 'NO' }).answers;
+    expect(no).not.toHaveProperty('cleanupMonths');
+    expect(no).not.toHaveProperty('lastReconciledMonth');
+  });
+});
