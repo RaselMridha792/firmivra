@@ -9,7 +9,7 @@ import { useApiQuery } from '../../../../../lib/query';
 import { stepHref } from './plan-progress';
 import { rememberPosition } from './plan-steps';
 import { Disclaimer } from './tp-shell';
-import { CATEGORY_LABEL, TP_KEY, dateTimeText, money, outlined, quiet } from './tp-shared';
+import { CATEGORY_LABEL, TP_KEY, useWhen, money, outlined, quiet } from './tp-shared';
 
 /** The note for the client is at most this long (as the API takes it). */
 const CLIENT_NOTE_MAX = 2000;
@@ -29,6 +29,7 @@ export function ClientPlan({
   /** Runs a change of the plan, with its saved notice or its failure. */
   run: (work: () => Promise<unknown>, done: string) => Promise<boolean>;
 }) {
+  const when = useWhen();
   const view = useApiQuery([...TP_KEY, 'client-view', plan.id, plan.etag], () =>
     api.taxPlanning.clientView(plan.id),
   );
@@ -52,8 +53,8 @@ export function ClientPlan({
             : v.sent === null
               ? 'Not sent yet. The client sees nothing of this plan until you send it.'
               : v.sent.changedSince
-                ? `The client has version ${v.sent.version}, sent ${dateTimeText(v.sent.sentAt)}. What is shown here has changed since then: it reaches the client with the next version you send.`
-                : `The client has version ${v.sent.version}, sent ${dateTimeText(v.sent.sentAt)}. It matches what is shown here.`}
+                ? `The client has version ${v.sent.version}, sent ${when(v.sent.sentAt)}. What is shown here has changed since then: it reaches the client with the next version you send.`
+                : `The client has version ${v.sent.version}, sent ${when(v.sent.sentAt)}. It matches what is shown here.`}
       </p>
 
       <div data-testid="client-plan-note">

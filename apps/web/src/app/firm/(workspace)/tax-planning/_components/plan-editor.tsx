@@ -32,6 +32,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { ClientPlan } from './client-plan';
@@ -53,7 +54,7 @@ import {
   PriorityPill,
   TP_KEY,
   card,
-  dateTimeText,
+  useWhen,
   dollars,
   linkBtn,
   money,
@@ -1912,6 +1913,7 @@ function StepReview({
   onBack,
   onDone,
 }: StepProps & { onDone: () => void; side: ReviewSide; onSide: (side: ReviewSide) => void }) {
+  const when = useWhen();
   const versions = useApiQuery([...TP_KEY, 'versions', plan.id, plan.version, plan.etag], () =>
     api.taxPlanning.versions(plan.id),
   );
@@ -2144,7 +2146,7 @@ function StepReview({
                       Version {v.version} · {v.event.toLowerCase()}
                     </span>
                     <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
-                      {v.createdBy?.name} · {dateTimeText(v.createdAt)}
+                      {v.createdBy?.name} · {when(v.createdAt)}
                       <button
                         type="button"
                         className="font-medium text-link"
@@ -2179,7 +2181,7 @@ function StepReview({
                       ) : null}
                     </span>
                     <span className="text-muted">
-                      {e.actor?.name ?? 'Former staff'} · {dateTimeText(e.createdAt)}
+                      {e.actor?.name ?? 'Former staff'} · {when(e.createdAt)}
                     </span>
                   </li>
                 ))}
@@ -2273,11 +2275,14 @@ const EVENT_LABEL: Record<string, string> = {
 function PlanDiscussions({ plan }: { plan: TaxPlanDetail }) {
   const overview = useApiQuery([...TP_KEY, 'overview'], () => api.taxPlanning.overview());
   const from = `/tax-planning/plans/${plan.id}/edit/implementation`;
+  // R03: a discussion is shown in its own time zone, else the firm's; never the device's.
+  const firmZone = useFirmZone();
   const when = (d: TaxPlanDetail['discussions'][number]) =>
     new Date(d.startsAt).toLocaleString('en-US', {
       dateStyle: 'medium',
       timeStyle: 'short',
-      ...(d.timeZone ? { timeZone: d.timeZone, timeZoneName: 'short' } : {}),
+      timeZoneName: 'short',
+      ...((d.timeZone ?? firmZone) ? { timeZone: d.timeZone ?? firmZone } : {}),
     });
   return (
     <section
@@ -2520,6 +2525,7 @@ function VersionView({
   onDownloadPdf: () => void;
   pdfBusy: boolean;
 }) {
+  const when = useWhen();
   const v = useApiQuery([...TP_KEY, 'version', planId, version], () =>
     api.taxPlanning.version(planId, version),
   );
@@ -2559,13 +2565,13 @@ function VersionView({
           <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[10rem_1fr]">
             <dt className="text-muted">Kept by</dt>
             <dd className="text-heading">
-              {d.createdBy?.name ?? 'Former staff'} · {dateTimeText(d.createdAt)}
+              {d.createdBy?.name ?? 'Former staff'} · {when(d.createdAt)}
             </dd>
             <dt className="text-muted">Tax year</dt>
             <dd className="text-heading">{d.taxYear}</dd>
             <dt className="text-muted">Figures as of</dt>
             <dd className="text-heading">
-              {d.sourceDataAsOf ? dateTimeText(d.sourceDataAsOf) : 'No dated figures'}
+              {d.sourceDataAsOf ? when(d.sourceDataAsOf) : 'No dated figures'}
             </dd>
             <dt className="text-muted">Projected savings</dt>
             <dd className="text-heading">
@@ -2607,7 +2613,7 @@ function VersionView({
                     <span className="text-muted">
                       · {i.amountCents !== null ? money(i.amountCents) : (i.textValue ?? '—')} ·{' '}
                       {i.source}
-                      {i.asOf ? `, as of ${dateTimeText(i.asOf)}` : ''}
+                      {i.asOf ? `, as of ${when(i.asOf)}` : ''}
                     </span>
                   </li>
                 ))}
@@ -2651,7 +2657,7 @@ function VersionView({
                 .map((h) => (
                   <li key={`${h.event}${h.createdAt}`} className="text-muted">
                     {VERSION_EVENT[h.event] ?? h.event.toLowerCase()} by{' '}
-                    {h.createdBy?.name ?? 'Former staff'}, {dateTimeText(h.createdAt)}
+                    {h.createdBy?.name ?? 'Former staff'}, {when(h.createdAt)}
                   </li>
                 ))}
               {approvals
@@ -2663,7 +2669,7 @@ function VersionView({
                       ? 'in the portal'
                       : `documented manual approval${a.manualMethod ? `, ${TAX_PLAN_APPROVAL_METHOD_LABELS[a.manualMethod].toLowerCase()}` : ''}`}
                     ){a.note ? `: ${a.note}` : ''}. Recorded by {a.recordedBy?.name ?? 'the client'}
-                    , {dateTimeText(a.createdAt)}.
+                    , {when(a.createdAt)}.
                   </li>
                 ))}
             </ul>

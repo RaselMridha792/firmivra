@@ -12,8 +12,9 @@ import { Badge, Button, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import { useRouter } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { useFirmZone, zonedDayKey } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
-import { TP_KEY, card, dateTimeText, dayText, outlined, planError, primary } from './tp-shared';
+import { TP_KEY, card, useWhen, dayText, outlined, planError, primary } from './tp-shared';
 import { NextFields } from './plan-steps';
 
 /**
@@ -71,6 +72,7 @@ export function PlanWorkflow({
   onNotice: Notice;
   onSaved: () => Promise<unknown>;
 }) {
+  const when = useWhen();
   const router = useRouter();
   const w = plan.workflow;
   const [dialog, setDialog] = useState<Dialog>();
@@ -163,7 +165,7 @@ export function PlanWorkflow({
             <dt className="text-muted">Reviewer</dt>
             <dd className="text-heading" data-testid="workflow-reviewer">
               {w.reviewer.name}
-              {w.reviewRequestedAt ? ` · asked ${dateTimeText(w.reviewRequestedAt)}` : ''}
+              {w.reviewRequestedAt ? ` · asked ${when(w.reviewRequestedAt)}` : ''}
             </dd>
           </>
         ) : null}
@@ -174,7 +176,7 @@ export function PlanWorkflow({
               Version {sent} sent for review
               {w.approvedVersion !== null ? ` · version ${w.approvedVersion} approved` : ''}
               {w.delivered
-                ? ` · version ${w.delivered.version} delivered ${dateTimeText(w.delivered.at)}`
+                ? ` · version ${w.delivered.version} delivered ${when(w.delivered.at)}`
                 : ''}
             </dd>
           </>
@@ -233,7 +235,7 @@ export function PlanWorkflow({
                     <span className="text-heading">
                       Version {a.version} signed off by {a.approvedBy?.name ?? 'a staff member'}
                       {' · '}
-                      {dateTimeText(a.approvedAt)}
+                      {when(a.approvedAt)}
                     </span>
                   </li>
                 ))}
@@ -258,7 +260,7 @@ export function PlanWorkflow({
                     </span>
                     {a.note ? <span className="block text-muted">{a.note}</span> : null}
                     <span className="block text-xs text-muted">
-                      Recorded by {a.recordedBy?.name ?? 'the client'} · {dateTimeText(a.createdAt)}
+                      Recorded by {a.recordedBy?.name ?? 'the client'} · {when(a.createdAt)}
                     </span>
                   </li>
                 ))}
@@ -428,6 +430,7 @@ function Requests({
   onAnswer: (r: PlanRequest) => void;
   onClose: (r: PlanRequest) => void;
 }) {
+  const when = useWhen();
   const items = plan.workflow.requests;
   if (items.length === 0) return null;
   return (
@@ -448,12 +451,12 @@ function Requests({
               {r.response ? (
                 <span className="block break-words text-muted">
                   Answer: {r.response}
-                  {r.answeredAt ? ` · answered ${dateTimeText(r.answeredAt)}` : ''}
+                  {r.answeredAt ? ` · answered ${when(r.answeredAt)}` : ''}
                 </span>
               ) : null}
               <span className="block text-xs text-muted">
                 {r.requestedBy ? `${r.requestedBy.name} · ` : ''}
-                {dateTimeText(r.createdAt)}
+                {when(r.createdAt)}
               </span>
             </span>
             <span className="flex flex-wrap items-center gap-2">
@@ -698,8 +701,12 @@ function ApprovalDialog({
 }) {
   // R11: the approval is of the version sent last, the one the client has in front of them.
   const version = plan.workflow.sentVersion;
-  const [today] = useState(() => new Date().toLocaleDateString('en-CA'));
-  const [on, setOn] = useState(today);
+  // R03: today in the firm's time zone, the day the API checks the approval date against.
+  const zone = useFirmZone();
+  const [now] = useState(() => new Date().toISOString());
+  const today = zonedDayKey(now, zone);
+  const [picked, setPicked] = useState<string>();
+  const on = picked ?? today;
   const [method, setMethod] = useState<TaxPlanApprovalManualMethod | ''>('');
   const [note, setNote] = useState('');
   const [tried, setTried] = useState(false);
@@ -750,7 +757,7 @@ function ApprovalDialog({
         max={today}
         value={on}
         error={tried && !on ? 'Choose the day the client approved' : undefined}
-        onChange={(e) => setOn(e.target.value)}
+        onChange={(e) => setPicked(e.target.value)}
       />
       <Select
         label="Approval method *"

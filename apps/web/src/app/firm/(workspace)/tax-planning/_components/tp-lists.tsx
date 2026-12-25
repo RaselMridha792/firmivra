@@ -36,6 +36,7 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { useFirmZone, zonedDay } from '../../../../../lib/firm-zone';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import {
@@ -124,6 +125,8 @@ const KPI_FILTERS: Record<string, string> = {
 /** /tax-planning/clients: every client with their current plan. */
 export function PlanningClients() {
   const router = useRouter();
+  // R03: the appointment's day in the firm's time zone, not UTC's or the device's.
+  const zone = useFirmZone();
   const pathname = usePathname();
   const params = useSearchParams();
   const year = new Date().getFullYear();
@@ -255,7 +258,7 @@ export function PlanningClients() {
     {
       id: 'next',
       label: 'Next Appointment',
-      cell: (r) => (r.nextAppointmentAt ? dayText(r.nextAppointmentAt.slice(0, 10)) : '—'),
+      cell: (r) => (r.nextAppointmentAt ? zonedDay(r.nextAppointmentAt, zone) : '—'),
     },
     { id: 'opp', label: 'Open Opportunities', cell: (r) => r.openOpportunities },
     {

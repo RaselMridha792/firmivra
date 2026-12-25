@@ -24,7 +24,7 @@ import {
   PlanPill,
   TP_KEY,
   card,
-  dateTimeText,
+  useWhen,
   dayText,
   linkBtn,
   money,
@@ -52,6 +52,7 @@ const trend = (k: {
 
 /** /tax-planning: the overview: KPIs, quick actions, recent planning clients, top opportunities, deadlines and resources. */
 export function PlanningOverview() {
+  const when = useWhen();
   const q = useApiQuery([...TP_KEY, 'overview'], () => api.taxPlanning.overview());
   const o = q.data;
 
@@ -80,7 +81,7 @@ export function PlanningOverview() {
     {
       id: 'next',
       label: 'Next Appointment',
-      cell: (r) => (r.nextAppointmentAt ? dateTimeText(r.nextAppointmentAt) : '—'),
+      cell: (r) => (r.nextAppointmentAt ? when(r.nextAppointmentAt) : '—'),
     },
     { id: 'status', label: 'Status', cell: (r) => <PlanPill status={r.status} /> },
     {
