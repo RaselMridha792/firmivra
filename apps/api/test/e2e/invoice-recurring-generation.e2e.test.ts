@@ -1,0 +1,174 @@
+// Invoices Review 3 R13: a recurring schedule's next invoice, proven on a controlled clock. The
+// daily run makes the period's invoice from the start of its day in the firm's time zone and not
+// before; earlier invoices and the schedule's history stay; by default the new invoice waits as a
+// draft and nothing goes to the client (Auto-send is never turned on by itself); a retried or
+// overlapping run never makes a period twice; a paused or ended schedule makes nothing.
+// Synthetic data only.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { zonedInstant } from '../../src/appointments/calendar.js';
+import { InvoiceJobs } from '../../src/payments/invoices/invoice-jobs.js';
+import { expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
+
+const NY = 'America/New_York';
+const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
+
+let t: Awaited<ReturnType<typeof startInvoiceApp>>;
+beforeAll(async () => {
+  t = await startInvoiceApp('r13gen');
+});
+afterAll(async () => {
+  await t.app.close();
+});
+
+const EVERY_3_WEEKS = { frequency: 'CUSTOM', intervalCount: 3, intervalUnit: 'WEEK' } as const;
+/** A started schedule (its first invoice sent today), then moved so its next period is `on`. */
+const startedDueOn = async (on: string) => {
+  const draft = Invoice.parse(
+    expectOk(
+      await t.firm('post', '', t.people.ownerA, {
+        clientId: t.ids.one,
+        lines: [{ description: 'Monthly bookkeeping (fake)', unitAmountCents: 40_000 }],
+        dueOn: nyDay(14),
+        recurring: { ...EVERY_3_WEEKS, maxOccurrences: 6 },
+      }),
+    ).body,
+  );
+  const first = Invoice.parse(
+    expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {})).body,
+  );
+  const id = first.recurring!.id;
+  const startOn = new Date(Date.parse(`${on}T00:00:00Z`) - 21 * 86_400_000);
+  await t.inScope(t.ids.firmA, async (tx) => {
+    await tx.invoice.update({
+      where: { businessId_id: { businessId: t.ids.firmA, id: first.id } },
+      data: { recurringPeriodOn: startOn },
+    });
+    await tx.recurringInvoice.update({
+      where: { businessId_id: { businessId: t.ids.firmA, id } },
+      data: { startOn, nextSendOn: new Date(`${on}T00:00:00Z`) },
+    });
+  });
+  return { id, first };
+};
+const made = (id: string) =>
+  t.inScope(t.ids.firmA, (tx) =>
+    tx.invoice.findMany({
+      where: { businessId: t.ids.firmA, recurringInvoiceId: id },
+      orderBy: { recurringPeriodOn: 'asc' },
+      select: { id: true, number: true, status: true, recurringPeriodOn: true, issuedAt: true },
+    }),
+  );
+const scheduleOf = (id: string) =>
+  t.inScope(t.ids.firmA, (tx) =>
+    tx.recurringInvoice.findUniqueOrThrow({
+      where: { businessId_id: { businessId: t.ids.firmA, id } },
+      select: { status: true, nextSendOn: true, occurrences: true, autoSend: true },
+    }),
+  );
+/** One run of the daily job for firm A at `now`; another test file may hold the lock a moment. */
+const runAt = async (now?: Date) => {
+  for (let i = 0; i < 50; i += 1) {
+    const r = await t.app
+      .get(InvoiceJobs)
+      .run({ businessIds: [t.ids.firmA], ...(now ? { now } : {}) });
+    if (!r.skipped) return r;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('the invoice job stayed locked');
+};
+/** `minutes` after midnight of `date` in New York (the test firm's zone). */
+const nyAt = (date: string, minutes: number) => new Date(zonedInstant(NY, date, minutes));
+
+describe('recurring generation on a controlled clock (Invoices Review 3 R13)', () => {
+  it('makes the next invoice from the start of its day in the firm, and not the minute before', async () => {
+    const tomorrow = nyDay(1);
+    const { id } = await startedDueOn(tomorrow);
+    // 23:59 today in New York (already tomorrow in UTC): not yet.
+    await runAt(nyAt(nyDay(0), 23 * 60 + 59));
+    expect(await made(id)).toHaveLength(1);
+    expect(day((await scheduleOf(id)).nextSendOn)).toBe(tomorrow);
+    // 00:01 tomorrow in New York: the period is made, once.
+    await runAt(nyAt(tomorrow, 1));
+    const invoices = await made(id);
+    expect(invoices).toHaveLength(2);
+    expect(day(invoices[1]!.recurringPeriodOn)).toBe(tomorrow);
+    expect((await scheduleOf(id)).occurrences).toBe(2);
+    expect(day((await scheduleOf(id)).nextSendOn)).toBe(nyDay(22));
+  });
+
+  it('keeps the earlier invoice and the schedule history when the next one is made', async () => {
+    const { id, first } = await startedDueOn(nyDay(0));
+    await runAt();
+    const invoices = await made(id);
+    expect(invoices.map((i) => i.id)).toEqual([first.id, expect.any(String)]);
+    // The first invoice is unchanged: same number, still open (sent).
+    expect(invoices[0]).toMatchObject({ number: first.number, status: 'OPEN' });
+    expect(invoices[1]!.number).not.toBe(first.number);
+    const detail = expectOk(await t.firm('get', `/recurring/${id}`, t.people.ownerA)).body as {
+      occurrences: number;
+      invoices: { id: string; periodOn: string }[];
+      history: { action: string }[];
+    };
+    expect(detail.occurrences).toBe(2);
+    expect(detail.invoices.map((i) => i.id).sort()).toEqual(invoices.map((i) => i.id).sort());
+    expect(detail.history.map((h) => h.action)).toEqual(
+      expect.arrayContaining(['created', 'started', 'invoice_made']),
+    );
+  });
+
+  it('by default the new invoice waits as a draft, nothing goes to the client, Auto-send stays off', async () => {
+    const { id } = await startedDueOn(nyDay(0));
+    expect((await scheduleOf(id)).autoSend).toBe(false);
+    await runAt();
+    const next = (await made(id)).find((i) => day(i.recurringPeriodOn) === nyDay(0))!;
+    expect(next).toMatchObject({ status: 'DRAFT', issuedAt: null });
+    const notices = await t.inScope(t.ids.firmA, (tx) =>
+      tx.notification.count({
+        where: { businessId: t.ids.firmA, entityType: 'invoice', entityId: next.id },
+      }),
+    );
+    expect(notices).toBe(0);
+    // No run ever turns Auto-send on for an existing schedule.
+    const autoSendOn = await t.inScope(t.ids.firmA, (tx) =>
+      tx.recurringInvoice.count({ where: { businessId: t.ids.firmA, autoSend: true } }),
+    );
+    expect(autoSendOn).toBe(0);
+    expect((await scheduleOf(id)).autoSend).toBe(false);
+  });
+
+  it('never makes a period twice: overlapping runs, a rerun and a retry after a crash', async () => {
+    const { id } = await startedDueOn(nyDay(0));
+    // Two runs at once: the job's lock lets one through; the other skips.
+    await Promise.all([runAt(), t.app.get(InvoiceJobs).run({ businessIds: [t.ids.firmA] })]);
+    await runAt();
+    expect(await made(id)).toHaveLength(2);
+    // As if a run made the invoice and failed before it moved the schedule on.
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.recurringInvoice.update({
+        where: { businessId_id: { businessId: t.ids.firmA, id } },
+        data: { nextSendOn: new Date(`${nyDay(0)}T00:00:00Z`), occurrences: 1 },
+      }),
+    );
+    await runAt();
+    const invoices = await made(id);
+    expect(invoices.filter((i) => day(i.recurringPeriodOn) === nyDay(0))).toHaveLength(1);
+    expect(day((await scheduleOf(id)).nextSendOn)).toBe(nyDay(21));
+  });
+
+  it('makes nothing while paused or after it ended', async () => {
+    const paused = await startedDueOn(nyDay(0));
+    expectOk(await t.firm('post', `/recurring/${paused.id}/pause`, t.people.ownerA, {}));
+    const ended = await startedDueOn(nyDay(0));
+    expectOk(await t.firm('post', `/recurring/${ended.id}/end`, t.people.ownerA, {}));
+    await runAt();
+    await runAt(nyAt(nyDay(30), 12 * 60));
+    expect(await made(paused.id)).toHaveLength(1);
+    expect(await made(ended.id)).toHaveLength(1);
+    expect(await scheduleOf(paused.id)).toMatchObject({ status: 'PAUSED', occurrences: 1 });
+    expect(await scheduleOf(ended.id)).toMatchObject({
+      status: 'ENDED',
+      occurrences: 1,
+      nextSendOn: null,
+    });
+  });
+});
