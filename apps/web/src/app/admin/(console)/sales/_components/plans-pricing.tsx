@@ -4,6 +4,7 @@ import { Button, Modal } from '@firmivra/ui';
 import {
   ArrowRight,
   BuildingOffice,
+  PencilSimple,
   Check,
   Crown,
   FileText,
@@ -205,17 +206,19 @@ export function PlansPricing({
   );
 }
 
-/** One plan in full: outcome, capacity, every feature and when to move up. */
+/** One plan in full: outcome, capacity, every feature and when to move up; Edit Plan opens here. */
 export function PlanDetailsModal({
   plan,
   onClose,
   onTrial,
   onContactSales,
+  onEdit,
 }: {
   plan: SalesPlan;
   onClose: () => void;
   onTrial: (plan: PlanId) => void;
   onContactSales: (plan: PlanId) => void;
+  onEdit: (plan: PlanId) => void;
 }) {
   const annualTotalCents = Math.round(plan.priceCents * 12 * 0.85);
   const monthlyEquivalentCents = Math.round(annualTotalCents / 12);
@@ -242,6 +245,10 @@ export function PlanDetailsModal({
         <>
           <Button variant="secondary" onClick={onClose}>
             Close
+          </Button>
+          <Button variant="outline" onClick={() => onEdit(plan.id)}>
+            <PencilSimple aria-hidden weight="fill" className="size-4" />
+            Edit Plan
           </Button>
           <Button onClick={() => (plan.trial ? onTrial(plan.id) : onContactSales(plan.id))}>
             {plan.trial ? 'Start 14-Day Trial' : 'Contact Sales'}

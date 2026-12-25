@@ -8,11 +8,10 @@ import {
 } from '@firmivra/types';
 import { Avatar, Button } from '@firmivra/ui';
 import { Trash, UploadSimple } from '@phosphor-icons/react';
-import { useRef, useState } from 'react';
-import { errorMessage } from '../../../../../lib/errors';
+import { useId, useRef, useState } from 'react';
 import { useApiMutation } from '../../../../../lib/query';
 import { uploadFile } from '../../../../../lib/upload';
-import { PHOTO_RULE, photoProblem } from './staff-photo-parts';
+import { PHOTO_RULE, photoFailure, photoProblem } from './staff-photo-parts';
 
 /** The three calls of one member's photo: `api.staffProfile` (their own) or `api.staff` (by id). */
 export interface PhotoCalls {
@@ -42,6 +41,7 @@ export function StaffPhotoControl({
   invalidate: readonly string[];
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const errorId = useId();
   const [problem, setProblem] = useState('');
   const [done, setDone] = useState('');
   const upload = useApiMutation(
@@ -59,7 +59,7 @@ export function StaffPhotoControl({
   });
   const busy = upload.isPending || remove.isPending;
   const failed = upload.error ?? remove.error;
-  const error = problem || (failed ? errorMessage(failed) : '');
+  const error = problem || (failed ? photoFailure(failed) : '');
   const choose = (file: File | undefined) => {
     setDone('');
     upload.reset();
@@ -112,6 +112,8 @@ export function StaffPhotoControl({
               ref={inputRef}
               type="file"
               aria-label="Profile photo file"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? errorId : undefined}
               accept={STAFF_PHOTO_LIMITS.types.join(',')}
               className="sr-only"
               onChange={(e) => {
@@ -130,7 +132,12 @@ export function StaffPhotoControl({
               : 'No photo yet: the initials show. This person or an Owner or Admin adds one.'}
         </p>
         {error ? (
-          <p role="alert" data-testid="staff-photo-error" className="text-sm text-danger">
+          <p
+            id={errorId}
+            role="alert"
+            data-testid="staff-photo-error"
+            className="text-sm text-danger"
+          >
             {error}
           </p>
         ) : done ? (

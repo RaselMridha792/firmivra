@@ -30,7 +30,7 @@ export function RoleChip({ role }: { role: MembershipRole }) {
   return (
     <span
       data-testid="staff-role"
-      className={`${chip} min-w-28 justify-center ${ROLE_CHIPS[role]}`}
+      className={`${chip} justify-center xl:min-w-28 ${ROLE_CHIPS[role]}`}
     >
       {FIRM_ROLE_LABELS[role]}
     </span>
@@ -67,7 +67,8 @@ const time = (d: Date, timeZone?: string) =>
 
 /**
  * Last Login as the design writes it: "Today 9:12 AM" or "Sep 28, 2026 4:15 PM". Someone not yet
- * joined shows their invite instead ("Invited Sep 25, 2026", or "Invite expired").
+ * joined shows their invite instead ("Invited Sep 25, 2026", or "Invite expired"). One line from
+ * the xl width up; below it the text may wrap, so the directory's table fits a laptop (R05).
  */
 export function LastLogin({ member, now }: { member: StaffListItem; now: number }) {
   // SM38: the firm's time zone, the header's, never the browser's.
@@ -76,9 +77,9 @@ export function LastLogin({ member, now }: { member: StaffListItem; now: number 
     const invite = member.invite;
     // R01: a link nobody was emailed has not expired for anyone; it was never sent.
     if (invite?.sentAt && Date.parse(invite.expiresAt) < now)
-      return <span className="whitespace-nowrap text-danger">Invite expired</span>;
+      return <span className="xl:whitespace-nowrap text-danger">Invite expired</span>;
     return (
-      <span className="whitespace-nowrap">
+      <span className="xl:whitespace-nowrap">
         {/* SM21: "Invited" only once the email went out. */}
         {invite?.sentAt
           ? `Invited ${day(new Date(invite.sentAt), timeZone)}`
@@ -86,10 +87,10 @@ export function LastLogin({ member, now }: { member: StaffListItem; now: number 
       </span>
     );
   }
-  if (!member.lastLoginAt) return <span className="whitespace-nowrap text-muted">Never</span>;
+  if (!member.lastLoginAt) return <span className="xl:whitespace-nowrap text-muted">Never</span>;
   const at = new Date(member.lastLoginAt);
   const today = day(at, timeZone) === day(new Date(now), timeZone);
   return (
-    <span className="whitespace-nowrap">{`${today ? 'Today' : day(at, timeZone)} ${time(at, timeZone)}`}</span>
+    <span className="xl:whitespace-nowrap">{`${today ? 'Today' : day(at, timeZone)} ${time(at, timeZone)}`}</span>
   );
 }

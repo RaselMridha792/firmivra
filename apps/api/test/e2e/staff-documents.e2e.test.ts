@@ -702,17 +702,19 @@ describe('Bulk Upload Staff', () => {
             row('no-dept', { Department: 'Nowhere' }),
             row('admin', { Role: 'ADMIN' }),
             row('date', { Hired: '2026-02-30' }),
+            row('formula', { Email: '=1+1' }),
           ],
         }),
       ),
     );
-    expect(preview).toMatchObject({ toCreate: 2, toUpdate: 1, invalid: 5 });
+    expect(preview).toMatchObject({ toCreate: 2, toUpdate: 1, invalid: 6 });
     expect(preview.errors.map((e) => [e.row, e.field])).toEqual([
       [4, 'email'],
       [5, 'email'],
       [6, 'department'],
       [7, 'role'],
       [8, 'hireDate'],
+      [9, 'email'],
     ]);
     // Only its author imports it.
     expectError(
@@ -731,11 +733,11 @@ describe('Bulk Upload Staff', () => {
         }),
       ),
     );
-    // Review 3, R04: the five rows the preview refused are skipped, never failures.
+    // Review 3, R04: the six rows the preview refused are skipped, never failures.
     expect(result).toMatchObject({
       created: 2,
       updated: 1,
-      skipped: 5,
+      skipped: 6,
       failed: 0,
       invitationsSent: 2,
       invitationsNotSent: 0,
@@ -746,11 +748,16 @@ describe('Bulk Upload Staff', () => {
       [6, 'SKIPPED'],
       [7, 'SKIPPED'],
       [8, 'SKIPPED'],
+      [9, 'SKIPPED'],
     ]);
     // The problem rows download as one file, each with its outcome and reason.
     const problemCsv = Buffer.from(result.errorFileUrl!.split(',')[1]!, 'base64').toString();
     expect(problemCsv).toContain('row,email,outcome,error');
     expect(problemCsv).toContain('6,r55d-import-no-dept-');
+    // Review 3, R05: a row with an invalid email keeps what the file had, so it can be found;
+    // one that would open as a spreadsheet formula is written as text.
+    expect(problemCsv).toContain('4,not-an-email,Skipped,Enter a valid email address');
+    expect(problemCsv).toContain("9,'=1+1,Skipped,Enter a valid email address");
     expect(problemCsv).toContain('Skipped,No active department has this name');
     expect(problemCsv).not.toContain('Failed');
     const made = await inFirm('a', (tx) =>
