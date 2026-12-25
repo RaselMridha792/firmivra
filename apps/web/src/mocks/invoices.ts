@@ -1146,7 +1146,14 @@ export function createInvoicesMock(
         const item = {
           id: crypto.randomUUID(),
           type: 'ACTIVITY_LOGGED' as const,
-          body: `Invoice edited${total}: ${b.reason ?? ''}`,
+          // Invoices Review 3 R02: a sent invoice's history says whether the client was told.
+          body: `Invoice edited${total}: ${b.reason ?? ''}${
+            sent
+              ? b.sendUpdate === false
+                ? ' (saved only, client not notified)'
+                : ' (saved and sent to the client)'
+              : ''
+          }`,
           actor: { userId: mockMe.userId, name: mockMe.name },
           createdAt: now(),
         };

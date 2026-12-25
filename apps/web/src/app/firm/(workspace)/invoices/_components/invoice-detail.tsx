@@ -22,7 +22,7 @@ import {
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { RequireRole } from '../../../../../components/require-role';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
@@ -44,6 +44,7 @@ import {
   toCents,
   ViewPill,
 } from './inv-shared';
+import { clearSaved, savedText } from './invoice-flash';
 import { InvoiceHistoryCard } from './invoice-history';
 import { InvoicePreviewDialog } from './invoice-preview';
 import { NewMessageDialog } from '../../messages/_components/messages-screen';
@@ -88,7 +89,9 @@ export function InvoiceDetail({
   const [busy, setBusy] = useState(false);
   const i = q.data;
   const refresh = () => qc.invalidateQueries({ queryKey: [...INV_KEY] });
-  const [notice, setNotice] = useState('');
+  // Invoices Review 3 R02: what the edit form just saved, said once (invoice-flash.ts).
+  const [notice, setNotice] = useState(() => savedText(invoiceId));
+  useEffect(() => clearSaved(), []);
   const [reminding, setReminding] = useState(false);
   const act = async (call: () => Promise<unknown>, done: string) => {
     setBusy(true);

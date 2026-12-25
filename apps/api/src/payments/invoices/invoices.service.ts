@@ -101,12 +101,24 @@ function changesOf(before: InvoiceRow, after: InvoiceRow) {
 }
 
 /** I-N06: the history line of a correction: the total before and after, and the reason. */
-function editedText(before: InvoiceRow, after: InvoiceRow, reason: string): string {
+function editedText(
+  before: InvoiceRow,
+  after: InvoiceRow,
+  reason: string,
+  /** Invoices Review 3 R02: a sent invoice's history says whether the client was told. */
+  notified?: boolean,
+): string {
   const total =
     before.totalCents === after.totalCents
       ? ''
       : ` (total ${usd(before.totalCents)} to ${usd(after.totalCents)})`;
-  return `Invoice edited${total}: ${reason}`;
+  const told =
+    notified === undefined
+      ? ''
+      : notified
+        ? ' (saved and sent to the client)'
+        : ' (saved only, client not notified)';
+  return `Invoice edited${total}: ${reason}${told}`;
 }
 
 type ListQuery = z.output<typeof ListInvoicesQuery>;
@@ -454,13 +466,20 @@ export class InvoicesService {
         templateId: true,
         allowTip: true,
         discountReason: true,
+        assignedUserId: true,
+        attachments: { select: { documentId: true } },
       },
     });
     const entityId =
       current.status === 'DRAFT' || current.status === 'SCHEDULED'
         ? await this.entityIdForDraft(tx, businessId, body)
         : current.entityId;
-    await checkDraftExtras(tx, businessId, current, body);
+    await checkDraftExtras(
+      tx,
+      businessId,
+      { ...current, attachedDocumentIds: current.attachments.map((a) => a.documentId) },
+      body,
+    );
     await tx.invoice.update({ where, data: { discountCents: 0 } });
     await tx.invoiceLine.deleteMany({ where: { businessId, invoiceId: id } });
     await tx.invoiceLine.createMany({
@@ -1030,7 +1049,12 @@ export class InvoicesService {
           type: 'ACTIVITY_LOGGED',
           actorKind: 'STAFF',
           actorUserId: actor.userId,
-          body: editedText(current, row, body.reason ?? ''),
+          body: editedText(
+            current,
+            row,
+            body.reason ?? '',
+            sent ? body.sendUpdate !== false : undefined,
+          ),
         },
       });
     }

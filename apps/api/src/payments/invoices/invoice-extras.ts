@@ -22,6 +22,13 @@ interface Current {
   taxRateId: string | null;
   templateId: string | null;
   allowTip: boolean;
+  /**
+   * Invoices Review 3 R02: what the invoice already has stays when it is saved again, as its tax
+   * rate and template do, so an edit of something else is never refused over a staff member who
+   * left or a file archived since. Left out (a new invoice): everything named is checked.
+   */
+  assignedUserId?: string | null;
+  attachedDocumentIds?: string[];
 }
 
 /**
@@ -50,7 +57,7 @@ export async function checkDraftExtras(
     });
     if (!rate) throw notFound();
   }
-  if (body.assignedUserId) {
+  if (body.assignedUserId && body.assignedUserId !== current.assignedUserId) {
     const member = await tx.membership.findFirst({
       where: { businessId, userId: body.assignedUserId, status: 'ACTIVE' },
       select: { userId: true },
@@ -64,7 +71,8 @@ export async function checkDraftExtras(
     });
     if (!template) throw notFound();
   }
-  const ids = body.documentIds ?? [];
+  const kept = new Set(current.attachedDocumentIds ?? []);
+  const ids = (body.documentIds ?? []).filter((id) => !kept.has(id));
   if (ids.length > 0) {
     const docs = await tx.document.findMany({
       where: {
@@ -95,13 +103,24 @@ export async function writeAttachments(
   await tx.invoiceAttachment.deleteMany({
     where: { businessId, invoiceId, documentId: { notIn: documentIds } },
   });
+  // Only the new ones are written: one already attached stays as it is.
+  const attached = new Set(
+    (
+      await tx.invoiceAttachment.findMany({
+        where: { businessId, invoiceId },
+        select: { documentId: true },
+      })
+    ).map((a) => a.documentId),
+  );
   await tx.invoiceAttachment.createMany({
-    data: documentIds.map((documentId) => ({
-      businessId,
-      invoiceId,
-      documentId,
-      addedByUserId: actorUserId,
-    })),
+    data: [...new Set(documentIds)]
+      .filter((documentId) => !attached.has(documentId))
+      .map((documentId) => ({
+        businessId,
+        invoiceId,
+        documentId,
+        addedByUserId: actorUserId,
+      })),
     skipDuplicates: true,
   });
 }

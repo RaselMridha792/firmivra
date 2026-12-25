@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ApiRequestError,
   CreateInvoiceRequest,
   INVOICE_ERRORS,
   type Invoice,
@@ -16,7 +17,9 @@ import { Checkbox, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import {
   Bank,
   Calculator,
+  Clock,
   CreditCard,
+  Globe,
   Info,
   Money,
   PaperPlaneTilt,
@@ -48,9 +51,52 @@ import {
   canEditInvoice,
 } from './inv-shared';
 import { InvoiceAttachments } from './invoice-attachments';
+import { flashSaved } from './invoice-flash';
+import { type SendAction, SendInvoiceDialog, type SendTarget } from './invoice-send-dialog';
 import { PreviewLogo } from './invoice-preview';
 import { InvoiceServicePlan, type PlanLine } from './invoice-service-plan';
 import { RecurringCard, recurringBody, recurringDraftOf, upcomingDays } from './recurring-card';
+
+/** Where a problem shows: the form's own key for a request field (`lines.0.quantity`: `qty0`). */
+function errorKey(path: readonly PropertyKey[]): string {
+  const [field, index, sub] = path;
+  const row = typeof index === 'number' ? index : /^\d+$/.test(String(index)) ? Number(index) : -1;
+  if (field === 'lines' && row >= 0) {
+    return `${sub === 'description' ? 'desc' : sub === 'quantity' ? 'qty' : 'rate'}${row}`;
+  }
+  if (field === 'recurring') return `recurring.${String(index)}`;
+  const key = String(field ?? 'form');
+  return key === 'lines' ? 'form' : key;
+}
+
+const ERROR_LABELS: Record<string, string> = {
+  client: 'Client',
+  reason: 'Reason for the change',
+  dueOn: 'Due Date',
+  scheduledFor: 'Send On',
+  paymentTerms: 'Payment Terms',
+  discountCents: 'Discount',
+  discountReason: 'Discount reason',
+  taxRateId: 'Tax rate',
+  notesToClient: 'Notes to client',
+  internalNote: 'Internal note',
+  documentIds: 'Attachments',
+  assignedUserId: 'Assigned Staff',
+  templateId: 'Invoice template',
+  engagementId: 'Service',
+  serviceId: 'Service',
+  form: 'Line items',
+};
+/** The field's name for the list of problems ("Line 2 quantity", "Due Date"). */
+function errorLabel(key: string): string {
+  const line = /^(desc|qty|rate)(\d+)$/.exec(key);
+  if (line) {
+    const what = line[1] === 'desc' ? 'description' : line[1] === 'qty' ? 'quantity' : 'rate';
+    return `Line ${Number(line[2]) + 1} ${what}`;
+  }
+  if (key.startsWith('recurring.')) return 'Recurring';
+  return ERROR_LABELS[key] ?? 'Invoice';
+}
 
 interface LineDraft {
   key: number;
@@ -137,11 +183,11 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   );
   const editing = invoiceId ? source : null;
   // I-N06: a scheduled invoice, or a sent one with nothing paid, changes on the same number with
-  // a reason; a sent one's update goes to the client unless the box is cleared.
+  // a reason. Invoices Review 3 R02: a sent one is saved with Save Only (the client is told
+  // nothing) or Save & Notify (the updated invoice goes to the client), two buttons, never a box.
   const correcting = !!editing && editing.status !== 'DRAFT';
   const sentOne = editing?.status === 'OPEN';
   const [reason, setReason] = useState('');
-  const [sendUpdate, setSendUpdate] = useState(true);
   const [clientId, setClientId] = useState(source?.client.id ?? '');
   const [engagementId, setEngagementId] = useState(editing?.service?.id ?? '');
   // I-N01: a catalog service the client isn't enrolled in (saving adds it as Requested), and its plan.
@@ -230,6 +276,13 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
+  // Invoices Review 3 R08: Send to Client, Publish to Portal and Schedule Send save the draft and
+  // then ask (SendInvoiceDialog) before anything goes out. `savedId` is that draft, so saving
+  // again changes it instead of making a second one.
+  const [savedId, setSavedId] = useState(invoiceId);
+  const [sending, setSending] = useState<{ target: SendTarget; action: SendAction } | null>(null);
+  const [draftNote, setDraftNote] = useState('');
+  const future = !!scheduledFor && scheduledFor > localToday();
   const services = useApiQuery(['engagements', clientId], () =>
     clientId ? api.engagements.listForClient(clientId) : Promise.resolve([]),
   );
@@ -316,10 +369,11 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const update = (key: number, patch: Partial<LineDraft>) =>
     setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
-  const save = async (andSend: boolean) => {
+  const save = async (action: SendAction | null, notify = false) => {
     setFailure('');
+    setDraftNote('');
     const next: Record<string, string> = {};
-    if (!invoiceId && !clientId) next['client'] = 'Choose a client';
+    if (!savedId && !clientId) next['client'] = 'Choose a client';
     parsed.forEach((l, i) => {
       if (Number.isNaN(l.unitAmountCents)) next[`rate${i}`] = 'Enter an amount like 125.50';
       if (!(l.quantity > 0)) next[`qty${i}`] = 'Enter a quantity greater than zero';
@@ -359,36 +413,50 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
       documentIds,
       emailClient,
       allowTip: tipOffered && allowTip,
-      ...(correcting ? { reason: reason.trim(), ...(sentOne ? { sendUpdate } : {}) } : {}),
+      ...(correcting ? { reason: reason.trim(), ...(sentOne ? { sendUpdate: notify } : {}) } : {}),
     };
-    const check = invoiceId
+    const check = savedId
       ? UpdateInvoiceRequest.safeParse(body)
       : CreateInvoiceRequest.safeParse({ clientId, ...body });
     if (!check.success) {
-      for (const issue of check.error.issues) {
-        const [field, index, sub] = issue.path;
-        const key =
-          field === 'lines' && typeof index === 'number'
-            ? `${sub === 'description' ? 'desc' : sub === 'quantity' ? 'qty' : 'rate'}${index}`
-            : field === 'recurring'
-              ? `recurring.${String(index)}`
-              : String(field ?? 'form');
-        next[key === 'lines' ? 'form' : key] ??= issue.message;
-      }
+      for (const issue of check.error.issues) next[errorKey(issue.path)] ??= issue.message;
     }
     setErrors(next);
     if (Object.keys(next).length > 0) return;
     setBusy(true);
     try {
-      const saved = invoiceId
-        ? await api.invoices.update(invoiceId, body)
+      const saved = savedId
+        ? await api.invoices.update(savedId, body)
         : await api.invoices.create({ clientId, ...body });
-      if (andSend && !correcting) await api.invoices.send(saved.id);
+      setSavedId(saved.id);
       await qc.invalidateQueries({ queryKey: [...INV_KEY] });
       // I-N01: a catalog service may have added a Requested engagement to the client.
       if (catalogId) await qc.invalidateQueries({ queryKey: ['engagements'] });
+      // R08: the draft is saved; the send itself waits for the confirm step.
+      if (action && !correcting) {
+        setSending({
+          target: {
+            id: saved.id,
+            number: saved.number,
+            clientName: saved.client.displayName,
+            sendOn: saved.scheduledFor,
+          },
+          action,
+        });
+        setBusy(false);
+        return;
+      }
+      if (!correcting) flashSaved(saved.id, 'draft');
+      // R02: the invoice page says what was saved and whether the client was told.
+      if (correcting) flashSaved(saved.id, sentOne ? (notify ? 'notified' : 'only') : 'changes');
       router.push(`/invoices/${saved.id}`);
     } catch (e) {
+      // R02: what the API refused goes beside its field and in the list by the buttons.
+      if (e instanceof ApiRequestError && e.code === 'VALIDATION_FAILED' && e.details?.length) {
+        const refused: Record<string, string> = {};
+        for (const d of e.details) refused[errorKey(d.path.split('.'))] ??= d.message;
+        setErrors(refused);
+      }
       setFailure(errorMessage(e, INVOICE_ERRORS));
       setBusy(false);
     }
@@ -559,8 +627,8 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
               />
             </div>
             <p className="mt-2 text-xs text-muted">
-              Leave Send On empty to send it as soon as you press Send Invoice; a later day
-              schedules it.
+              Leave Send On empty to send or publish it right away. With a later day, Schedule Send
+              holds it back until then.
             </p>
           </section>
 
@@ -873,10 +941,42 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                 <dd>{money(Math.max(0, totalCents))}</dd>
               </div>
             </dl>
-            {failure ? (
-              <p role="alert" className="mt-3 text-sm text-danger">
-                {failure}
+            {draftNote ? (
+              <p
+                role="status"
+                className="mt-3 text-sm text-success"
+                data-testid="invoice-draft-note"
+              >
+                {draftNote}
               </p>
+            ) : null}
+            {failure ? (
+              <p
+                role="alert"
+                className="mt-3 text-sm text-danger"
+                data-testid="invoice-save-failure"
+              >
+                {failure}
+                {correcting ? ' Nothing was changed on the invoice.' : ''}
+              </p>
+            ) : null}
+            {/* R02: when an invoice the client may already have is edited, every problem is named
+                here too, so none hides in a part of the form that is out of sight. */}
+            {correcting && Object.keys(errors).length > 0 ? (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg bg-danger-soft p-3 text-sm text-danger"
+                data-testid="invoice-save-errors"
+              >
+                <p className="font-semibold">Nothing was saved yet. Fix this and save again:</p>
+                <ul className="mt-1 list-disc pl-5">
+                  {Object.entries(errors).map(([key, message]) => (
+                    <li key={key}>
+                      {errorLabel(key)}: {message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : null}
             {correcting ? (
               <div className="mt-4 grid gap-3" data-testid="invoice-correction">
@@ -889,36 +989,85 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   onChange={(e) => setReason(e.target.value)}
                 />
                 {sentOne ? (
-                  <Checkbox
-                    label="Send the updated invoice to the client"
-                    checked={sendUpdate}
-                    onChange={(e) => setSendUpdate(e.target.checked)}
-                  />
+                  <p className="text-xs text-muted" data-testid="invoice-save-help">
+                    <strong>Save Only</strong> keeps the change here and tells the client nothing.{' '}
+                    <strong>Save &amp; Notify</strong> also sends the updated invoice to the client:{' '}
+                    {emailClient
+                      ? 'by email and in their portal.'
+                      : 'in their portal only, because email is off for this invoice (Additional Settings).'}
+                  </p>
                 ) : null}
               </div>
             ) : null}
             <div className="mt-4 flex flex-col gap-2">
-              {correcting ? (
+              {sentOne ? (
+                <>
+                  <button
+                    type="button"
+                    className={`${primary} w-full`}
+                    disabled={busy}
+                    onClick={() => void save(null, true)}
+                  >
+                    <PaperPlaneTilt aria-hidden weight="fill" className="size-5" /> Save &amp;
+                    Notify
+                  </button>
+                  <button
+                    type="button"
+                    className={`${outlined} w-full`}
+                    disabled={busy}
+                    onClick={() => void save(null, false)}
+                  >
+                    <FloppyDisk aria-hidden weight="fill" className="size-5 text-action" /> Save
+                    Only
+                  </button>
+                </>
+              ) : correcting ? (
                 <button
                   type="button"
                   className={`${primary} w-full`}
                   disabled={busy}
-                  onClick={() => void save(false)}
+                  onClick={() => void save(null)}
                 >
                   <FloppyDisk aria-hidden weight="fill" className="size-5" /> Save Changes
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className={`${primary} w-full`}
-                  disabled={busy}
-                  onClick={() => void save(true)}
-                >
-                  <PaperPlaneTilt aria-hidden weight="fill" className="size-5" />
-                  {scheduledFor && scheduledFor > localToday()
-                    ? 'Schedule Invoice'
-                    : 'Send Invoice'}
-                </button>
+                // R08: three ways out, each with its own name and its own confirm step.
+                <>
+                  <button
+                    type="button"
+                    className={`${primary} w-full`}
+                    disabled={busy || future}
+                    onClick={() => void save('SEND')}
+                  >
+                    <PaperPlaneTilt aria-hidden weight="fill" className="size-5" /> Send to Client
+                  </button>
+                  <button
+                    type="button"
+                    className={`${outlined} w-full`}
+                    disabled={busy || future}
+                    onClick={() => void save('PUBLISH')}
+                  >
+                    <Globe aria-hidden weight="fill" className="size-5 text-action" /> Publish to
+                    Portal
+                  </button>
+                  <button
+                    type="button"
+                    className={`${outlined} w-full`}
+                    disabled={busy || !future}
+                    onClick={() => void save('SCHEDULE')}
+                  >
+                    <Clock aria-hidden weight="fill" className="size-5 text-action" /> Schedule Send
+                  </button>
+                  <p className="text-xs text-muted" data-testid="send-help">
+                    <strong>Send to Client</strong> emails the invoice and shows it in the
+                    client&apos;s portal. <strong>Publish to Portal</strong> shows it in the portal
+                    only, with no email.{' '}
+                    {future
+                      ? `Send On is ${dayText(scheduledFor)}, so use Schedule Send; clear Send On to send or publish now.`
+                      : 'To use Schedule Send, choose a Send On date after today.'}{' '}
+                    Each one asks you to confirm first.
+                  </p>
+                </>
               )}
               <button
                 type="button"
@@ -932,7 +1081,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   type="button"
                   className={`${outlined} w-full`}
                   disabled={busy}
-                  onClick={() => void save(false)}
+                  onClick={() => void save(null)}
                 >
                   <FloppyDisk aria-hidden weight="fill" className="size-5 text-action" /> Save Draft
                 </button>
@@ -953,17 +1102,27 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
               <GearSix aria-hidden weight="fill" className="size-6 text-action" /> Additional
               Settings
             </h2>
-            <Checkbox
-              label="Send email notification to client"
-              checked={emailClient}
-              onChange={(e) => setEmailClient(e.target.checked)}
-              className="text-sm"
-            />
-            {!emailClient ? (
-              <p className="text-xs text-muted">
-                No email: the invoice opens in the client&apos;s portal only.
+            {correcting ? (
+              <>
+                <Checkbox
+                  label="Send email notification to client"
+                  checked={emailClient}
+                  onChange={(e) => setEmailClient(e.target.checked)}
+                  className="text-sm"
+                />
+                {!emailClient ? (
+                  <p className="text-xs text-muted">
+                    No email: the invoice opens in the client&apos;s portal only.
+                  </p>
+                ) : null}
+              </>
+            ) : (
+              // R08: a new invoice's channel is chosen by the button that sends it.
+              <p className="text-sm text-text" data-testid="channel-note">
+                Email or portal only is chosen when the invoice goes out: Send to Client emails it,
+                Publish to Portal does not.
               </p>
-            ) : null}
+            )}
             {tipOffered ? (
               <>
                 <Checkbox
@@ -1038,6 +1197,23 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
           />
         </aside>
       </div>
+      {sending ? (
+        <SendInvoiceDialog
+          invoice={sending.target}
+          action={sending.action}
+          onClose={() => {
+            // The draft stays; the form stays open for more changes.
+            setSending(null);
+            setDraftNote(
+              `${sending.target.number} is saved as a draft. Nothing went to the client.`,
+            );
+          }}
+          onDone={(what) => {
+            flashSaved(sending.target.id, what);
+            router.push(`/invoices/${sending.target.id}`);
+          }}
+        />
+      ) : null}
       <Modal
         open={previewing}
         title="Invoice preview"
