@@ -56,7 +56,7 @@ export const INVOICE_LIMITS = {
   maxCents: 99_999_999,
 } as const;
 
-/** An open invoice shows "Due Soon" this many days before its due date, and once it is past due. */
+/** An open invoice shows "Due Soon" from this many days before its due date (to 2 days before). */
 export const DUE_SOON_DAYS = 7;
 
 // ---------- What the client sees ----------
@@ -153,6 +153,43 @@ export function invoiceDueState(
   if (days === 0) return 'DUE_TODAY';
   if (days === 1) return 'DUE_TOMORROW';
   return days <= DUE_SOON_DAYS ? 'DUE_SOON' : null;
+}
+
+/** The words for each due state, the same in the firm's Invoices and in the client portal. */
+export const INVOICE_DUE_STATE_LABELS: Readonly<Record<InvoiceDueState, string>> = {
+  DUE_SOON: 'Due Soon',
+  DUE_TOMORROW: 'Due Tomorrow',
+  DUE_TODAY: 'Due Today',
+  OVERDUE: 'Overdue',
+};
+
+/**
+ * Invoices Review 3 R01: the one status the portal shows for an invoice. An open invoice shows
+ * the firm's due state (Due Soon 7 to 2 days before, Due Tomorrow, Due Today, Overdue from the
+ * next midnight on the firm's calendar), else Pending; Paid, Upcoming and Canceled as they are,
+ * so a paid or canceled invoice is never in a due bucket.
+ */
+export const MyInvoiceShownStatus = z.enum([
+  'PENDING',
+  'DUE_SOON',
+  'DUE_TOMORROW',
+  'DUE_TODAY',
+  'OVERDUE',
+  'PAID',
+  'UPCOMING',
+  'CANCELED',
+]);
+export type MyInvoiceShownStatus = z.infer<typeof MyInvoiceShownStatus>;
+export const MY_INVOICE_SHOWN_STATUS_LABELS: Readonly<Record<MyInvoiceShownStatus, string>> = {
+  ...MY_INVOICE_STATUS_LABELS,
+  ...INVOICE_DUE_STATE_LABELS,
+};
+export function myInvoiceShownStatus(invoice: {
+  status: MyInvoiceStatus;
+  dueState: InvoiceDueState | null;
+}): MyInvoiceShownStatus {
+  if (invoice.status !== 'PENDING' && invoice.status !== 'DUE_SOON') return invoice.status;
+  return invoice.dueState ?? 'PENDING';
 }
 
 // ---------- Amounts (computed by the database; these only preview them) ----------
@@ -1058,8 +1095,13 @@ export const MyInvoice = z.object({
   /** The day it was issued, or (Upcoming, or canceled while Upcoming) its scheduled day. */
   issuedOn: CalendarDate,
   dueOn: CalendarDate.nullable(),
-  /** Open and past its due date: for styling the date only (the status stays Due Soon). */
+  /** Open with a balance and past its due date on the firm's calendar (`dueState` OVERDUE). */
   overdue: z.boolean(),
+  /**
+   * Invoices Review 3 R01: Due Soon, Due Tomorrow, Due Today or Overdue on the firm's calendar,
+   * by the same rule as the firm's Invoices (`invoiceDueState`); null when none applies.
+   */
+  dueState: InvoiceDueState.nullable().default(null),
   paidAt: DateTime.nullable(),
   canceledAt: DateTime.nullable(),
   /** A payment was submitted and waits for Stripe's confirmation: show "Processing", not Paid. */

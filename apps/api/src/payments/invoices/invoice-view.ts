@@ -547,6 +547,11 @@ export function toMyInvoice(
   if (status === null) return null;
   const { balanceDueCents } = money(row);
   const isProcessing = processing(row);
+  // Invoices Review 3 R01: the firm's due rule, so staff and the portal never disagree.
+  const dueState = invoiceDueState(
+    { status: row.status, dueOn: state.dueOn, balanceDueCents },
+    today,
+  );
   const issuedOn = row.issuedAt ? dateIn(timeZone, row.issuedAt) : state.scheduledFor;
   return {
     id: row.id,
@@ -560,7 +565,8 @@ export function toMyInvoice(
     balanceDueCents,
     issuedOn: issuedOn ?? dateIn(timeZone, row.createdAt),
     dueOn: state.dueOn,
-    overdue: isInvoiceOverdue(state, today),
+    overdue: dueState === 'OVERDUE',
+    dueState,
     paidAt: iso(row.paidAt),
     canceledAt: iso(row.canceledAt),
     paymentProcessing: isProcessing,

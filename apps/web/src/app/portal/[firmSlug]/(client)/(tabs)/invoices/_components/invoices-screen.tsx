@@ -2,8 +2,10 @@
 
 import {
   CheckoutReturn,
-  MY_INVOICE_STATUS_LABELS,
+  MY_INVOICE_SHOWN_STATUS_LABELS,
+  MyInvoiceShownStatus,
   MyInvoiceStatus,
+  myInvoiceShownStatus,
   type MyInvoice,
   type MyInvoiceView,
   type MyInvoiceSection,
@@ -28,19 +30,20 @@ import {
   usePay,
 } from './invoice-parts';
 
-/** "Overdue" is not an API status (it is Due Soon past its due date), so it is filtered here. */
-const OVERDUE = 'OVERDUE';
-
 /**
- * Client Portal Review 3 R10: each Status choice lists only the rows that show that status. An
- * overdue invoice shows "Overdue" (InvoiceStatus), so it is under Overdue, not Due Soon.
+ * Client Portal Review 3 R10, Invoices Review 3 R01: each Status choice lists only the rows that
+ * show that status (`myInvoiceShownStatus`, the firm's due rule), so an overdue invoice is under
+ * Overdue and one due today under Due Today, never under Due Soon.
  */
 function shown(rows: MyInvoice[], status: string): MyInvoice[] {
-  const late = (i: MyInvoice) => i.overdue && i.status !== 'PAID' && i.status !== 'CANCELED';
-  if (status === OVERDUE) return rows.filter(late);
-  if (status === 'DUE_SOON') return rows.filter((i) => !late(i));
-  return rows;
+  return status ? rows.filter((i) => myInvoiceShownStatus(i) === status) : rows;
 }
+
+/** The API's status that holds a shown status: the due states are all its open invoices. */
+const apiStatus = (status: string): MyInvoiceStatus | undefined =>
+  MyInvoiceStatus.safeParse(status).success && status !== 'PENDING' && status !== 'DUE_SOON'
+    ? MyInvoiceStatus.parse(status)
+    : undefined;
 
 const VIEWS: [MyInvoiceView, string][] = [
   ['ALL', 'All Invoices'],
@@ -69,8 +72,7 @@ export function InvoicesScreen() {
   const setView = (next: MyInvoiceView) =>
     list$.set({ show: next === 'ALL' ? null : next, page: null, pastPage: null });
   const askedStatus = list$.get('status');
-  const status =
-    askedStatus === OVERDUE || MyInvoiceStatus.safeParse(askedStatus).success ? askedStatus : '';
+  const status = MyInvoiceShownStatus.safeParse(askedStatus).success ? askedStatus : '';
   const setStatus = (next: string) => list$.set({ status: next, page: null, pastPage: null });
   const [search, setSearchText] = useState(() => list$.get('q'));
   const setSearch = (next: string) => {
@@ -80,7 +82,7 @@ export function InvoicesScreen() {
   const term = useDeferredValue(search.trim());
   const query = {
     view,
-    status: status && status !== OVERDUE ? MyInvoiceStatus.parse(status) : undefined,
+    status: apiStatus(status),
     search: term || undefined,
     limit: 100,
   };
@@ -133,11 +135,10 @@ export function InvoicesScreen() {
           onChange={(e) => setStatus(e.target.value)}
           options={[
             { value: '', label: 'All Statuses' },
-            ...MyInvoiceStatus.options.map((s) => ({
+            ...MyInvoiceShownStatus.options.map((s) => ({
               value: s,
-              label: MY_INVOICE_STATUS_LABELS[s],
+              label: MY_INVOICE_SHOWN_STATUS_LABELS[s],
             })),
-            { value: OVERDUE, label: 'Overdue' },
           ]}
         />
         <Input

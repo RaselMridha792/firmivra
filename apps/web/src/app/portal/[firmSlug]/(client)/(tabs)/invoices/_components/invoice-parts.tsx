@@ -2,9 +2,10 @@
 
 import {
   INVOICE_ERRORS,
-  MY_INVOICE_STATUS_LABELS,
+  MY_INVOICE_SHOWN_STATUS_LABELS,
   type MyInvoice,
-  type MyInvoiceStatus,
+  type MyInvoiceShownStatus,
+  myInvoiceShownStatus,
 } from '@firmivra/types';
 import { Badge, type BadgeTone, Button } from '@firmivra/ui';
 import { ArrowRight } from 'lucide-react';
@@ -14,10 +15,14 @@ import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { TipDialog } from './tip-dialog';
 
-// Invoices Review 2 I-N07: Canceled is solid navy, as in the firm's Invoices.
-const TONE: Record<MyInvoiceStatus, BadgeTone> = {
-  PENDING: 'warning',
-  DUE_SOON: 'danger',
+// Invoices Review 2 I-N07: Canceled is solid navy, as in the firm's Invoices. Invoices Review 3
+// R01: the due states have the firm's colours too (amber until the due date, red once overdue).
+const TONE: Record<MyInvoiceShownStatus, BadgeTone> = {
+  PENDING: 'neutral',
+  DUE_SOON: 'warning',
+  DUE_TOMORROW: 'warning',
+  DUE_TODAY: 'warning',
+  OVERDUE: 'danger',
   PAID: 'success',
   UPCOMING: 'info',
   CANCELED: 'navy',
@@ -35,15 +40,27 @@ export const day = (date: string) =>
     year: 'numeric',
   });
 
-/** The client's status, or "Processing" while Stripe confirms a payment. */
+/** Some of an open invoice is paid and some is still due. */
+export const partlyPaid = (invoice: MyInvoice) =>
+  (invoice.status === 'PENDING' || invoice.status === 'DUE_SOON') &&
+  invoice.balanceDueCents > 0 &&
+  invoice.balanceDueCents < invoice.totalCents;
+
+/**
+ * The client's status, or "Processing" while Stripe confirms a payment. Invoices Review 3 R01:
+ * the due state is the firm's (Due Soon, Due Tomorrow, Due Today, Overdue on the firm's calendar,
+ * `myInvoiceShownStatus`), so this page and the firm's Invoices say the same; a part payment
+ * shows beside it, as a payment state of its own.
+ */
 export function InvoiceStatus({ invoice }: { invoice: MyInvoice }) {
   if (invoice.paymentProcessing) return <Badge tone="info">Processing</Badge>;
-  // Client Portal Review 3 R10: an invoice past its due date is Overdue here too, as My Services
-  // says, not Due Soon.
-  if (invoice.overdue && invoice.status !== 'PAID' && invoice.status !== 'CANCELED') {
-    return <Badge tone="danger">Overdue</Badge>;
-  }
-  return <Badge tone={TONE[invoice.status]}>{MY_INVOICE_STATUS_LABELS[invoice.status]}</Badge>;
+  const shown = myInvoiceShownStatus(invoice);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1" data-testid="invoice-status">
+      <Badge tone={TONE[shown]}>{MY_INVOICE_SHOWN_STATUS_LABELS[shown]}</Badge>
+      {partlyPaid(invoice) ? <Badge tone="purple">Partially Paid</Badge> : null}
+    </span>
+  );
 }
 
 /**

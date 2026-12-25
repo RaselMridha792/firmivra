@@ -712,6 +712,11 @@ function toMine(r: Row, day: string, paymentsEnabled: boolean): MyInvoice {
   if (!status) throw notFound();
   const f = figures(r);
   const paymentProcessing = processing(r);
+  // Invoices Review 3 R01: the firm's due rule, as the API.
+  const dueState = invoiceDueState(
+    { status: r.status, dueOn: r.dueOn, balanceDueCents: f.balanceDueCents },
+    day,
+  );
   return {
     id: r.id,
     number: r.number,
@@ -724,7 +729,8 @@ function toMine(r: Row, day: string, paymentsEnabled: boolean): MyInvoice {
     balanceDueCents: f.balanceDueCents,
     issuedOn: r.issuedAt ? dateOf(r.issuedAt) : (r.scheduledFor ?? day),
     dueOn: r.dueOn,
-    overdue: isInvoiceOverdue(r, day),
+    overdue: dueState === 'OVERDUE',
+    dueState,
     paidAt: r.paidAt,
     canceledAt: r.canceledAt,
     paymentProcessing,

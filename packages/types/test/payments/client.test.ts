@@ -587,8 +587,9 @@ describe('api.myInvoices(slug) (portal)', () => {
       paymentProcessing: false,
       canPay: true,
     };
-    // Q22: a list from before tips still parses; no tip is offered.
-    expect(MyInvoice.parse(invoice)).toEqual({ ...invoice, tipOffered: false });
+    // Q22: a list from before tips still parses; no tip is offered. Invoices Review 3 R01: nor a
+    // due state, until the API gives one.
+    expect(MyInvoice.parse(invoice)).toEqual({ ...invoice, tipOffered: false, dueState: null });
     expect(MyInvoice.parse({ ...invoice, tipOffered: true }).tipOffered).toBe(true);
     for (const status of ['DRAFT', 'OPEN', 'SCHEDULED']) {
       expect(MyInvoice.safeParse({ ...invoice, status }).success).toBe(false);
