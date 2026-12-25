@@ -138,6 +138,8 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     payFrequency: 'BIWEEKLY',
     payDay: 'FRI',
     startDate: '2026-11-01',
+    firstPayDate: '2026-11-13',
+    payrollApprover: 'PRIMARY_CONTACT',
     processesPayroll: false,
     usesPayrollSystem: false,
     transitioning: false,

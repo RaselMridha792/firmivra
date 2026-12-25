@@ -596,6 +596,9 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         { id: 'w2', state: 'AL', workTypes: ['REMOTE'], localities: null },
       ],
       multiStateEmployees: 'NO',
+      startDate: '2026-10-01',
+      firstPayDate: '2026-10-16',
+      payrollApprover: 'PRIMARY_CONTACT',
     };
   };
   const toView = (r: AssignedFormRecord): IntakeView => ({

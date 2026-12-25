@@ -214,3 +214,54 @@ test('PS-02.2: the work locations stay separate from the business address', asyn
   await expect(rows).toHaveAttribute('data-rows', '1');
   await expect(page.getByTestId('workLocations-1')).toContainText('Texas');
 });
+
+/** A review row, by its Edit button. */
+const reviewRow = (page: Page, title: string) =>
+  page
+    .getByTestId('intake-review')
+    .locator('details')
+    .filter({ has: page.getByRole('button', { name: `Edit ${title}`, exact: true }) });
+
+test('PS-02.3: the first pay date and who is authorized to approve payroll', async ({ page }) => {
+  await start(page);
+  await next(page, 2);
+  // Two dates, each its own question.
+  await page.getByLabel('Desired start date for payroll services *').fill('2026-11-01');
+  await page.getByLabel(/^First actual pay date/).fill('2026-11-13');
+  await expect(page.getByText(/will first be paid through our payroll service/)).toBeVisible();
+
+  // The approver's details show only when it is not the primary contact.
+  const who = page.getByRole('group', { name: /authorized to approve payroll/ });
+  const name = page.getByLabel('Approver Name *');
+  await who.getByLabel('The primary contact listed in Business Details').check();
+  await expect(name).toHaveCount(0);
+  await who.getByLabel('Someone else').check();
+  await expect(name).toBeVisible();
+
+  // Continue needs the name and email.
+  await page.getByTestId('intake-next').click();
+  await expect(name).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByTestId('step-line')).toHaveText(/^Step 2 of 3/);
+  await name.fill('Riley Example');
+  await page.getByLabel('Approver Title or Role').fill('Controller');
+  await page.getByLabel('Approver Email *').fill('riley@example.test');
+  await page.getByLabel('Approver Phone').fill('4045550199');
+  await page.screenshot({ path: 'test-results/ps-023-step2-1440.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await who.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/ps-023-step2-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await next(page, 3);
+
+  const details = reviewRow(page, 'Payroll Details');
+  await expect(details).toContainText('Desired start date for payroll services:11/01/2026');
+  await expect(details).toContainText('First actual pay date:11/13/2026');
+  const approval = reviewRow(page, 'Payroll Approval');
+  await expect(approval).toContainText('Someone else');
+  await expect(approval).toContainText('Riley Example');
+  await expect(approval).toContainText('riley@example.test');
+});

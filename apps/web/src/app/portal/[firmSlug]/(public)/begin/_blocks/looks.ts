@@ -473,6 +473,12 @@ const PAYROLL: FormLook = {
         workLocations: { rows: ['workTypes localities'], optionColumns: { workTypes: 1 } },
       },
     },
+    approval: {
+      icon: User,
+      iconCircle: true,
+      wide: true,
+      rows: ['approverName approverTitle', 'approverEmail approverPhone'],
+    },
     paymentTax: { icon: CircleDollarSign, iconCircle: true, optionColumns: { payrollTaxes: 1 } },
     payDeductions: {
       icon: ClipboardList,
@@ -508,6 +514,7 @@ const PAYROLL: FormLook = {
       },
       { title: 'Payroll Details', sections: ['employees', 'schedule', 'setup', 'documents'] },
       { title: 'Employee Work Locations', sections: ['workLocations'] },
+      { title: 'Payroll Approval', sections: ['approval'] },
       { title: 'Payment & Tax Information', sections: ['paymentTax'] },
       { title: 'Employee Pay & Deductions', sections: ['payDeductions'] },
       { title: 'Additional Payroll Information', sections: ['additionalPayroll'] },

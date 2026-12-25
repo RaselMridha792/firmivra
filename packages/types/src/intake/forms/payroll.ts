@@ -193,6 +193,11 @@ export const PAYROLL_FORM: IntakeFormDefinition = {
               R,
             ),
             f.date('startDate', 'Desired start date for payroll services', R),
+            // Intake guide B PS-02.3: the day employees are paid, not the day the service starts.
+            f.date('firstPayDate', 'First actual pay date', {
+              ...R,
+              help: 'The date your employees will first be paid through our payroll service. It can be later than the start date.',
+            }),
             f.yesNo('processesPayroll', 'Do you currently process payroll?', R),
             f.date('lastPayrollDate', 'If yes, what is your last payroll date?', {
               past: true,
@@ -300,6 +305,39 @@ export const PAYROLL_FORM: IntakeFormDefinition = {
             subtitle:
               'Tell us where your employees actually work, not your business mailing address. Choose every state where someone works or will work, including from home.',
           },
+        ),
+        section(
+          'approval',
+          'Payroll Approval',
+          [
+            f.radio(
+              'payrollApprover',
+              'Who is authorized to approve payroll?',
+              opts({
+                PRIMARY_CONTACT: 'The primary contact listed in Business Details',
+                SOMEONE_ELSE: 'Someone else',
+              }),
+              R,
+            ),
+            f.text('approverName', 'Approver Name', {
+              ...R,
+              maxLength: 200,
+              placeholder: "Enter the approver's full name",
+              showIf: is('payrollApprover', 'SOMEONE_ELSE'),
+            }),
+            f.text('approverTitle', 'Approver Title or Role', {
+              placeholder: 'e.g., Owner, Controller, Office manager',
+              showIf: is('payrollApprover', 'SOMEONE_ELSE'),
+            }),
+            f.email('approverEmail', 'Approver Email', {
+              ...R,
+              showIf: is('payrollApprover', 'SOMEONE_ELSE'),
+            }),
+            f.phone('approverPhone', 'Approver Phone', {
+              showIf: is('payrollApprover', 'SOMEONE_ELSE'),
+            }),
+          ],
+          { subtitle: 'Tell us who can approve each payroll before it is processed.' },
         ),
         section(
           'paymentTax',

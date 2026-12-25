@@ -148,3 +148,31 @@ describe('PS-02.2 the work locations are separate from the business address', ()
     expect(both.answers).toMatchObject({ ...mailing, workStates: ['TX'] });
   });
 });
+
+describe('PS-02.3 the first pay date and who approves payroll', () => {
+  const keys = ['startDate', 'firstPayDate', 'payrollApprover', 'approverName', 'approverEmail'];
+  const issues = (answers: Record<string, unknown>) =>
+    checkIntakeAnswers(form, answers, { mode: 'submit', today: '2026-10-08' })
+      .issues.map((i) => i.path.join('.'))
+      .filter((path) => keys.includes(path));
+
+  it('asks the first pay date apart from the service start date', () => {
+    const base = { payrollApprover: 'PRIMARY_CONTACT' };
+    expect(issues({ ...base, startDate: '2026-11-01' })).toEqual(['firstPayDate']);
+    expect(issues({ ...base, firstPayDate: '2026-11-13' })).toEqual(['startDate']);
+    const both = { ...base, startDate: '2026-11-01', firstPayDate: '2026-11-13' };
+    expect(issues(both)).toEqual([]);
+  });
+
+  it("asks for the approver's name and email only when it is not the primary contact", () => {
+    const dates = { startDate: '2026-11-01', firstPayDate: '2026-11-13' };
+    expect(issues(dates)).toEqual(['payrollApprover']);
+    const other = { ...dates, payrollApprover: 'SOMEONE_ELSE' };
+    expect(issues(other)).toEqual(['approverName', 'approverEmail']);
+    expect(
+      issues({ ...other, approverName: 'Riley Example', approverEmail: 'riley@example.test' }),
+    ).toEqual([]);
+    const contact = shownIntakeKeys(form, { payrollApprover: 'PRIMARY_CONTACT' }).fields;
+    expect(contact.has('approverName')).toBe(false);
+  });
+});
