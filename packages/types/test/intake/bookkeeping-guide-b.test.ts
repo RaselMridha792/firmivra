@@ -174,3 +174,29 @@ describe('BK-03.2 cleanup months', () => {
     expect(no).not.toHaveProperty('lastReconciledMonth');
   });
 });
+
+describe('BK-03.3 accountant access', () => {
+  const systems = form.steps.flatMap((s) => s.sections).find((s) => s.key === 'systems');
+
+  it('asks for an invitation, never for a login', () => {
+    const group = systems?.fields.find((x) => x.type === 'group');
+    const labels = group?.type === 'group' ? group.fields.map((x) => x.label) : [];
+    expect(labels).toEqual(['System / Platform', 'Who can send the invitation?', 'Notes (if any)']);
+    expect(labels.join(' ')).not.toMatch(/user ?name|password|log ?in/i);
+    expect(systems?.subtitle).not.toMatch(/provide login/i);
+    const note = systems?.fields.find((x) => x.key === 'noPasswords');
+    expect(JSON.stringify(note)).toMatch(/invite \{firmName\} as an authorized accountant/);
+  });
+
+  it('keeps the rows of a form already started, and stays optional', () => {
+    const rows = [
+      { id: 's1', system: 'QuickBooks Online', username: 'Avery Example', notes: null },
+    ];
+    const kept = check({ systems: rows });
+    expect(kept.paths.filter((p) => p.startsWith('systems'))).toEqual([]);
+    expect(kept.answers['systems']).toMatchObject([
+      { system: 'QuickBooks Online', username: 'Avery Example' },
+    ]);
+    expect(check({}).paths).not.toContain('systems');
+  });
+});

@@ -170,3 +170,38 @@ test('BK-03.2: the months to clean up and the last reconciled month', async ({ p
   await review.getByText('01/2026').first().scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'test-results/bk-032-review.png' });
 });
+
+test('BK-03.3: access is by accountant invitation, with no login asked for', async ({ page }) => {
+  await startForm(page, 'bookkeeping');
+  const panel = page.locator('section', {
+    has: page.getByRole('heading', { name: /System Access/ }),
+  });
+  await expect(panel).toContainText('You will invite us as your accountant');
+  await expect(panel).toContainText('please do not enter passwords on this form');
+  await expect(panel).toContainText('as an authorized accountant or user in each system');
+  await expect(panel).not.toContainText('{firmName}');
+  await expect(panel.getByLabel(/username|password|log ?in/i)).toHaveCount(0);
+
+  const systems = page.locator('[data-group="systems"]');
+  if ((await systems.getAttribute('data-rows')) === '0')
+    await systems.getByRole('button', { name: 'Add Another System' }).click();
+  await systems.getByLabel('System / Platform').first().fill('QuickBooks Online');
+  await systems.getByLabel('Who can send the invitation?').first().fill('Avery Example, owner');
+  await systems.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bk-033-1440.png' });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await systems.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bk-033-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  await review.locator('summary', { hasText: 'Personal and Business Information' }).click();
+  await expect(review).toContainText('QuickBooks Online');
+  await expect(review).toContainText('Who can send the invitation?');
+  await expect(review).toContainText('Avery Example, owner');
+});

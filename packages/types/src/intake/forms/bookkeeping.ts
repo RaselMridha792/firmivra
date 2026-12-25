@@ -244,19 +244,23 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
           'systems',
           'System Access (if applicable)',
           [
+            // Intake guide B BK-03.3: access is an accountant invitation, never a shared login.
             f.info(
               'noPasswords',
               'For your security, please do not enter passwords on this form.',
-              'After you submit this intake form, we will send you secure instructions on how to provide access to your accounting systems (e.g., invite {firmName} as an accountant/user).',
+              'You never need to share your login. After you submit this intake form, we will send you instructions to invite {firmName} as an authorized accountant or user in each system. You choose the access, and you can remove it at any time.',
             ),
             f.group(
               'systems',
               'Systems',
               [
                 f.text('system', 'System / Platform', { placeholder: 'e.g., QuickBooks Online' }),
-                f.text('username', 'Username / Email', { placeholder: 'Enter username or email' }),
+                // The key stays `username`: a form already started keeps its rows.
+                f.text('username', 'Who can send the invitation?', {
+                  placeholder: 'Name or email of the account owner or admin',
+                }),
                 f.text('notes', 'Notes (if any)', {
-                  placeholder: 'e.g., admin access, read only, etc.',
+                  placeholder: 'e.g., need help sending the invitation',
                 }),
               ],
               { itemLabel: 'System', addLabel: 'Add Another System', maxItems: 20 },
@@ -264,7 +268,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
           ],
           {
             subtitle:
-              'Provide login information for any systems you currently use that are related to your bookkeeping.',
+              'List the systems you use for your bookkeeping. You will invite us as your accountant, so we never need your username or password.',
           },
         ),
       ],
