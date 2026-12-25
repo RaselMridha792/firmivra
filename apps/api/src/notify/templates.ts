@@ -1025,7 +1025,7 @@ const TEMPLATES: { [T in NotifyTemplate]: Build<T> } = {
       text(`Your order for ${required(d, 'packageName')} with ${b.name} is complete.`),
       { kind: 'facts', rows: [['Order status', required(d, 'status')]] },
       text('There is nothing to pay and no card was needed.'),
-      button('Go to My Services', link(d, 'link', o)),
+      button('View Your Order', link(d, 'link', o)),
     ],
   }),
 

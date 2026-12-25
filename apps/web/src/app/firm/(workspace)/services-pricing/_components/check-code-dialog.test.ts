@@ -30,6 +30,29 @@ describe('promotion code guidance (R13)', () => {
     expect(checkText(check('EXPIRED'))).toContain('Jan 31, 2030');
   });
 
+  it('says the date and the time in the firm zone when the API sends the exact start or end', () => {
+    const timed = (edge: object) =>
+      check('NOT_STARTED', {
+        timeZone: 'America/Chicago',
+        promotion: { ...promotion, startsAt: null, endsAt: null, ...edge },
+      });
+    // 10:30 AM in Chicago on Jan 15.
+    expect(
+      checkText(timed({ startsAt: '2030-01-15T16:30:00.000Z' })).replace(/\s/g, ' '),
+    ).toContain('it starts on Jan 15, 2030, 10:30 AM CST');
+    // 11:45 PM in Chicago on Jan 31 is already Feb 1 in UTC: the firm's day is shown.
+    expect(
+      checkText({
+        ...timed({ endsOn: '2030-02-01', endsAt: '2030-02-01T05:45:00.000Z' }),
+        result: 'EXPIRED',
+      }).replace(/\s/g, ' '),
+    ).toContain('it ended on Jan 31, 2030, 11:45 PM CST');
+    // Without a zone (an older API server) the calendar day is used, as before.
+    expect(
+      checkText({ ...timed({ startsAt: '2030-01-15T16:30:00.000Z' }), timeZone: null }),
+    ).toContain('it starts on Jan 15, 2030.');
+  });
+
   it('names the eligible scope and suggests choosing an eligible item', () => {
     const text = checkText(check('WRONG_PACKAGE', { scope: ['Annual Tax Package'] }));
     expect(text).toContain('Choose an eligible package');

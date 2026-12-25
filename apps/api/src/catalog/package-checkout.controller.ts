@@ -1,10 +1,12 @@
-import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import type { z } from 'zod';
 import {
   PackageCheckoutRequest,
   type PackageCheckoutQuote,
   type PackageOrder,
   PackageOrderId,
+  type PackageOrderList,
+  PackageOrderListQuery,
   type PackageOrderSummary,
   PlacePackageOrderRequest,
   PlaceTestOrderRequest,
@@ -113,6 +115,16 @@ export class PackageTestCheckoutController {
     @Body(pipe(PlaceTestOrderRequest)) body: z.output<typeof PlaceTestOrderRequest>,
   ): Promise<PackageOrder> {
     return this.checkout.placeTest(tenant.businessId, auth.userId, id, body);
+  }
+
+  /** The package's orders of one kind: sales, or test orders under their own filter. */
+  @Get(':id/orders')
+  orders(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', packageId) id: string,
+    @Query(pipe(PackageOrderListQuery)) query: z.output<typeof PackageOrderListQuery>,
+  ): Promise<PackageOrderList> {
+    return this.checkout.orders(tenant.businessId, id, query.kind);
   }
 
   @Get(':id/orders/summary')

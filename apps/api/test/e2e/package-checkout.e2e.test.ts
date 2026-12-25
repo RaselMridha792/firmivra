@@ -21,6 +21,7 @@ import {
   NotificationList,
   PackageCheckoutQuote,
   PackageOrder,
+  PackageOrderList,
   packageOrderStatusLabel,
   PackageOrderSummary,
   Promotion,
@@ -701,8 +702,9 @@ describe('R3/R10: a $0 order', () => {
       data: { packageName: pkg.name, status: 'Confirmed — no payment due' },
     });
     expect(JSON.stringify(confirmations[0]!.data)).not.toMatch(/cancel|invoice/i);
+    // The email opens the order itself, which reads the same status.
     expect((confirmations[0]!.data as { link: string }).link).toMatch(
-      new RegExp(`/${ids.slugA}/services$`),
+      new RegExp(`/${ids.slugA}/packages/${pkg.id}/checkout\\?order=${first.id}$`),
     );
 
     // The same key again (a double click, a retry) is the same order: no second order or invoice.
@@ -768,6 +770,8 @@ describe('R13: every promo state is named and the choice is kept', () => {
           select: { id: true, name: true },
         }),
       );
+    const soon = new Date(Date.now() + 7 * day);
+    const ended = new Date(Date.now() - 7 * day);
     const codes = {
       NOT_ACTIVE: code('draft'),
       NOT_STARTED: code('soon'),
@@ -777,10 +781,10 @@ describe('R13: every promo state is named and the choice is kept', () => {
     };
     const rows = {
       NOT_ACTIVE: await row(codes.NOT_ACTIVE, { status: 'DRAFT' }),
-      NOT_STARTED: await row(codes.NOT_STARTED, { startsAt: new Date(Date.now() + 7 * day) }),
+      NOT_STARTED: await row(codes.NOT_STARTED, { startsAt: soon }),
       EXPIRED: await row(codes.EXPIRED, {
         startsAt: new Date(Date.now() - 14 * day),
-        endsAt: new Date(Date.now() - 7 * day),
+        endsAt: ended,
       }),
       WRONG_PACKAGE: await row(codes.WRONG_PACKAGE, { appliesTo: 'PACKAGES' }),
       USAGE_LIMIT_REACHED: await row(codes.USAGE_LIMIT_REACHED, { usageLimit: 1 }),
@@ -829,6 +833,45 @@ describe('R13: every promo state is named and the choice is kept', () => {
       expect(errorOf(refused)?.message, result).toContain(words);
       expect(errorOf(refused)?.message, result).not.toContain('secret promotion');
       expect(errorOf(refused)?.details?.[0]?.path, result).toBe('promoCode');
+    }
+    expect(await orderRows({ packageId: pkg.id })).toEqual([]);
+
+    // "Not started" and "expired" say the date and the time in the firm's zone, with the zone.
+    const timeZone = await asOwner(ids.firmA, async (tx) => {
+      const settings = await tx.businessSettings.findUnique({
+        where: { businessId: ids.firmA },
+        select: { timezone: true },
+      });
+      return settings?.timezone ?? 'America/New_York';
+    });
+    const inZone = (at: Date) =>
+      new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(at);
+    const notStarted = await quote(pkg.id, { promoCode: codes.NOT_STARTED });
+    expect(notStarted.promo).toMatchObject({
+      timeZone,
+      promotion: { startsAt: soon.toISOString(), endsAt: null },
+    });
+    expect(errorOf(await place(pkg.id, { promoCode: codes.NOT_STARTED }))?.message).toContain(
+      `it starts on ${inZone(soon)}`,
+    );
+    const expired = await quote(pkg.id, { promoCode: codes.EXPIRED });
+    expect(expired.promo).toMatchObject({ timeZone, promotion: { endsAt: ended.toISOString() } });
+    expect(errorOf(await place(pkg.id, { promoCode: codes.EXPIRED }))?.message).toContain(
+      `it ended on ${inZone(ended)}`,
+    );
+    // Every refusal says what the client can do next.
+    for (const [, promoCode] of states) {
+      expect(errorOf(await place(pkg.id, { promoCode }))?.message).toMatch(
+        /continue without|Remove the code|Check the spelling|Ask the firm/,
+      );
     }
     expect(await orderRows({ packageId: pkg.id })).toEqual([]);
 
@@ -989,6 +1032,8 @@ describe("R9: the firm's test order", () => {
     // The promotion's one use is still free: a client can use the code after the test.
     const listed = exact(PromotionList, await firm('get', '/promotions', people.ownerA)).items;
     expect(listed.find((p) => p.id === promotion.id)?.usageCount).toBe(0);
+    // The test's use of the promotion is counted apart, once (the repeated key added none).
+    expect(listed.find((p) => p.id === promotion.id)?.testUsageCount).toBe(1);
     expect((await quote(pkg.id, { promoCode })).promo?.result).toBe('APPLIES');
     // The client never sees it among their orders.
     expectError(
@@ -1003,9 +1048,72 @@ describe("R9: the firm's test order", () => {
       PackageOrderSummary,
       await firm('get', `/packages/${pkg.id}/orders/summary`, people.staffA),
     );
-    expect(summary.real).toEqual({ count: 1, totalCents: real.totalCents });
-    expect(summary.test).toEqual({ count: 1, totalCents: 20_500 });
+    expect(summary.real).toEqual({ count: 1, totalCents: real.totalCents, promoUses: 0 });
+    expect(summary.test).toEqual({ count: 1, totalCents: 20_500, promoUses: 1 });
     expect(summary.recentTest).toEqual([{ ...order, clientName: `Fake checkout clientA ${run}` }]);
+
+    // The orders list is sales only; the test order is read under its own "Test orders" filter.
+    const sales = exact(
+      PackageOrderList,
+      await firm('get', `/packages/${pkg.id}/orders`, people.staffA),
+    );
+    expect(sales).toMatchObject({ kind: 'REAL', total: 1 });
+    expect(sales.items.map((o) => [o.id, o.isTest, o.promoCode])).toEqual([[real.id, false, null]]);
+    expect(sales.items[0]).toMatchObject({
+      clientId: ids.clientA,
+      clientName: `Fake checkout clientA ${run}`,
+      status: 'AWAITING_PAYMENT',
+      invoiceNumber: real.invoiceNumber,
+    });
+    const tests = exact(
+      PackageOrderList,
+      await firm('get', `/packages/${pkg.id}/orders?kind=TEST`, people.staffA),
+    );
+    expect(tests).toMatchObject({ kind: 'TEST', total: 1 });
+    expect(tests.items).toEqual([
+      {
+        ...order,
+        clientId: ids.clientA,
+        clientName: `Fake checkout clientA ${run}`,
+        promoCode,
+        promotionName: promotion.name,
+      },
+    ]);
+    // After the client really uses the code, the real use and the test use are still apart.
+    const used = exact(PackageOrder, await place(pkg.id, { promoCode }));
+    const after = exact(
+      PackageOrderSummary,
+      await firm('get', `/packages/${pkg.id}/orders/summary`, people.ownerA),
+    );
+    expect(after.real).toMatchObject({ count: 2, promoUses: 1 });
+    expect(after.test).toMatchObject({ count: 1, promoUses: 1 });
+    const relisted = exact(PromotionList, await firm('get', '/promotions', people.ownerA)).items;
+    expect(relisted.find((p) => p.id === promotion.id)).toMatchObject({
+      usageCount: 1,
+      testUsageCount: 1,
+    });
+    expect(
+      exact(
+        PackageOrderList,
+        await firm('get', `/packages/${pkg.id}/orders?kind=REAL`, people.ownerA),
+      ).items.map((o) => [o.id, o.promoCode]),
+    ).toEqual([
+      [used.id, promoCode],
+      [real.id, null],
+    ]);
+    // Only the two kinds exist; a client and a signed-out visitor read neither.
+    expectError(
+      await firm('get', `/packages/${pkg.id}/orders?kind=ALL`, people.ownerA),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect((await firm('get', `/packages/${pkg.id}/orders`, people.clientA)).status).toBe(403);
+    expect((await firm('get', `/packages/${pkg.id}/orders`, undefined)).status).toBe(401);
+    expectError(
+      await firm('get', `/packages/${randomUUID()}/orders`, people.ownerA),
+      404,
+      'NOT_FOUND',
+    );
   });
 
   it('allows a full staff discount, and refuses a negative total and a double discount', async () => {
@@ -1449,6 +1557,14 @@ describe('tenant isolation', () => {
       'NOT_FOUND',
     );
     expectError(await asB('get', `/packages/${pkg.id}/orders/summary`), 404, 'NOT_FOUND');
+    for (const kind of ['REAL', 'TEST']) {
+      expectError(await asB('get', `/packages/${pkg.id}/orders?kind=${kind}`), 404, 'NOT_FOUND');
+      expectError(
+        await firm('get', `/packages/${pkg.id}/orders?kind=${kind}`, people.ownerB),
+        404,
+        'NOT_FOUND',
+      );
+    }
     expectError(
       await firm('get', `/packages/${pkg.id}/orders/summary`, people.ownerB),
       404,
