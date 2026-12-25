@@ -1,0 +1,215 @@
+'use client';
+
+import type { TaxPlanDetail } from '@firmivra/types';
+import { Badge, Textarea } from '@firmivra/ui';
+import Link from 'next/link';
+import { useState } from 'react';
+import { api } from '../../../../../lib/api';
+import { useApiQuery } from '../../../../../lib/query';
+import { stepHref } from './plan-progress';
+import { rememberPosition } from './plan-steps';
+import { Disclaimer } from './tp-shell';
+import { CATEGORY_LABEL, TP_KEY, dateTimeText, money, outlined, quiet } from './tp-shared';
+
+/** The note for the client is at most this long (as the API takes it). */
+const CLIENT_NOTE_MAX = 2000;
+
+/**
+ * Tax Planning Review 3 R04: the Client Plan, next to the Internal Work. Exactly what the client
+ * is given if the plan is sent as it stands (the same content the PDF and the portal show): the
+ * note written for them, the strategies with their estimates, the projected savings, the
+ * disclaimer and the files staff shared. It also says what the client has now, and what never
+ * leaves the firm. The note for the client is written here.
+ */
+export function ClientPlan({
+  plan,
+  run,
+}: {
+  plan: TaxPlanDetail;
+  /** Runs a change of the plan, with its saved notice or its failure. */
+  run: (work: () => Promise<unknown>, done: string) => Promise<boolean>;
+}) {
+  const view = useApiQuery([...TP_KEY, 'client-view', plan.id, plan.etag], () =>
+    api.taxPlanning.clientView(plan.id),
+  );
+  const [note, setNote] = useState(plan.clientNotes ?? '');
+  const [saving, setSaving] = useState(false);
+  const noteChanged = (note.trim() || null) !== (plan.clientNotes?.trim() || null);
+  const v = view.data;
+  const withClient = new Set(v?.sent?.documents.map((d) => d.documentId) ?? []);
+  const unshared = plan.documents.filter((d) => !d.sharedWithClient).length;
+  return (
+    <div className="flex flex-col gap-4" data-testid="client-plan">
+      <p
+        className="rounded-lg bg-info-soft px-3 py-2 text-sm text-text"
+        role="status"
+        data-testid="client-plan-sent"
+      >
+        {view.isError
+          ? 'What the client has now could not be loaded.'
+          : !v
+            ? 'Loading what the client has now…'
+            : v.sent === null
+              ? 'Not sent yet. The client sees nothing of this plan until you send it.'
+              : v.sent.changedSince
+                ? `The client has version ${v.sent.version}, sent ${dateTimeText(v.sent.sentAt)}. What is shown here has changed since then: it reaches the client with the next version you send.`
+                : `The client has version ${v.sent.version}, sent ${dateTimeText(v.sent.sentAt)}. It matches what is shown here.`}
+      </p>
+
+      <div data-testid="client-plan-note">
+        <Textarea
+          label="Note for the client"
+          hint="Shown to the client at the top of the plan and on its PDF. Internal notes are never shown."
+          rows={3}
+          maxLength={CLIENT_NOTE_MAX}
+          value={note}
+          disabled={!plan.canEdit || saving}
+          placeholder="Write a short note for the client…"
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            className={outlined}
+            disabled={!plan.canEdit || saving || !noteChanged}
+            data-testid="client-note-save"
+            onClick={async () => {
+              setSaving(true);
+              await run(
+                () =>
+                  api.taxPlanning.updatePlan(plan.id, {
+                    clientNotes: note.trim() || null,
+                    etag: plan.etag,
+                  }),
+                'Note for the client saved.',
+              );
+              setSaving(false);
+            }}
+          >
+            {saving ? 'Saving…' : 'Save Note'}
+          </button>
+          {plan.canEdit ? null : (
+            <span className="text-sm text-muted" data-testid="client-note-locked">
+              The plan&apos;s content is locked in this status. Revise the plan to change the note.
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div
+        className="rounded-xl border border-divider bg-surface p-4"
+        aria-label="What the client is given"
+        role="group"
+        data-testid="client-plan-preview"
+      >
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="font-display text-lg font-bold text-heading">
+              {v?.planName ?? plan.name}
+            </h3>
+            <p className="text-sm text-muted">
+              {plan.planYear} · {plan.client.name}
+            </p>
+          </div>
+          <Badge tone="info">Client view</Badge>
+        </div>
+        {view.isError ? (
+          <p className={quiet} data-testid="client-plan-error">
+            The client plan could not be loaded. Reload the page to try again.
+          </p>
+        ) : !v ? (
+          <p className={quiet}>Loading the client plan…</p>
+        ) : (
+          <div className="flex flex-col gap-3 text-sm">
+            <div>
+              <h4 className="mb-1 font-semibold text-heading">A note from the firm</h4>
+              {v.clientNotes ? (
+                <p className="whitespace-pre-wrap text-text" data-testid="client-plan-note-text">
+                  {v.clientNotes}
+                </p>
+              ) : (
+                <p className="text-muted">No note is written for the client.</p>
+              )}
+            </div>
+            <div>
+              <h4 className="mb-1 font-semibold text-heading">Strategies</h4>
+              {v.strategies.length === 0 ? (
+                <p className="text-muted">No strategy is selected yet.</p>
+              ) : (
+                <ul data-testid="client-plan-strategies">
+                  {v.strategies.map((s) => (
+                    <li
+                      key={s.name}
+                      className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-divider py-1.5 first:border-t-0"
+                    >
+                      <span className="min-w-0 flex-1 font-medium text-heading">{s.name}</span>
+                      <span className="text-muted">{CATEGORY_LABEL[s.category] ?? s.category}</span>
+                      <span className="text-text">
+                        {s.estimatedSavingsCents === null
+                          ? 'Not estimated'
+                          : `Estimated savings ${money(s.estimatedSavingsCents)}`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <p className="font-semibold text-heading" data-testid="client-plan-total">
+              Projected savings:{' '}
+              {v.projectedSavingsCents === null
+                ? 'N/A'
+                : `${money(v.projectedSavingsCents)} (estimated)`}
+            </p>
+            <div data-testid="client-plan-files">
+              <h4 className="mb-1 font-semibold text-heading">Files shared with the client</h4>
+              {v.documents.length === 0 ? (
+                <p className="text-muted">
+                  No file is shared with the client.{' '}
+                  <Link
+                    href={stepHref(plan.id, 4)}
+                    className="font-medium text-link hover:underline"
+                    onClick={() => rememberPosition(plan.id, 4)}
+                  >
+                    Share files in Implementation Plan
+                  </Link>
+                </p>
+              ) : (
+                <ul>
+                  {v.documents.map((d) => (
+                    <li
+                      key={d.documentId}
+                      className="flex flex-wrap items-center justify-between gap-2 border-t border-divider py-1.5 first:border-t-0"
+                      data-testid="client-plan-file"
+                    >
+                      <span className="min-w-0 break-words text-heading">{d.fileName}</span>
+                      {withClient.has(d.documentId) ? (
+                        <Badge tone="success">With the client now</Badge>
+                      ) : (
+                        <Badge tone="warning">Goes with the next version sent</Badge>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <Disclaimer text={v.disclaimer} />
+          </div>
+        )}
+      </div>
+
+      <div data-testid="client-plan-internal">
+        <h3 className="mb-1 text-sm font-semibold text-heading">Stays with the firm</h3>
+        <ul className="list-disc pl-5 text-sm text-muted">
+          <li>Internal notes</li>
+          <li>The figures, their sources and their notes</li>
+          <li>Assumptions and the reasons for overridden estimates</li>
+          <li>
+            {unshared === 0
+              ? 'Files attached to the plan that are not shared (none now)'
+              : `${unshared} attached ${unshared === 1 ? 'file that is' : 'files that are'} not shared`}
+          </li>
+        </ul>
+      </div>
+    </div>
+  );
+}

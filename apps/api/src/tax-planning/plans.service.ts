@@ -1,9 +1,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
 import {
+  type PlanClientFile,
+  type PlanningGoal,
   type PlanVersionDetail,
   type PlanVersionRow,
   type SavingsEstimate,
+  type TaxPlanClientView,
   type TaxPlanDetail,
   type TaxPlanEventList,
   type TaxPlanPage,
@@ -30,6 +33,7 @@ import {
   sentFields,
   toDay,
 } from '../workspaces/common.js';
+import { LIVE_DOCUMENT } from '../storage/document-records.js';
 import { inputDef } from './catalog.js';
 import {
   type PlanShape,
@@ -55,6 +59,7 @@ import type {
   SaveInputsBody,
   SendBody,
   SetStatusBody,
+  ShareDocumentBody,
   TaxPlansListQuery,
   UpdatePlanBody,
   UpdateStrategyBody,
@@ -216,6 +221,11 @@ export type Snapshot = Omit<
    */
   clientName?: string | null;
   clientNotes?: string | null;
+  /**
+   * Review 3 R04: the plan's files shared with the client when the version was kept. A version
+   * kept before R04 has none on record.
+   */
+  sharedDocuments?: PlanClientFile[];
 };
 
 /** The plans: list, create, change, figures, strategies, documents, status, versions and delivery. */
@@ -963,6 +973,112 @@ export class TaxPlansService {
     });
   }
 
+  /**
+   * Review 3 R04: staff decide, file by file, whether the client sees a file attached to the
+   * plan. A firm-only (internal) document is never shared. The client gets the shared files with
+   * the next version sent; a file no longer shared is gone for them at once.
+   */
+  shareDocument(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    documentId: string,
+    body: Out<typeof ShareDocumentBody>,
+  ): Promise<TaxPlanDetail> {
+    return this.run(businessId, tenant, userId, async (ctx) => {
+      if (!ctx.perms.edit) throw tpErrors.forbidden();
+      const { tx } = ctx;
+      const plan = await this.editable(ctx, id);
+      const row = await tx.taxPlanDocument.findFirst({
+        where: { businessId, planId: id, documentId },
+        select: { sharedWithClient: true, document: { select: { direction: true } } },
+      });
+      if (!row) throw notFound();
+      if (body.sharedWithClient && row.document.direction === 'INTERNAL')
+        throw tpErrors.documentInternal();
+      if (row.sharedWithClient === body.sharedWithClient) return this.read.detailById(ctx, id);
+      await tx.taxPlanDocument.update({
+        where: { businessId_planId_documentId: { businessId, planId: id, documentId } },
+        data: { sharedWithClient: body.sharedWithClient },
+      });
+      await this.touch(ctx, id);
+      await this.audit.logIn(
+        tx,
+        body.sharedWithClient ? 'tax_plan.document_shared' : 'tax_plan.document_unshared',
+        { type: 'tax_plan', id },
+        { clientId: plan.clientId, documentId },
+      );
+      return this.read.detailById(ctx, id);
+    });
+  }
+
+  /**
+   * Review 3 R04: the Client Plan. Exactly what the client is given if the plan is sent as it
+   * stands (the content the PDF and the portal show), next to what they have now.
+   */
+  async clientView(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<TaxPlanClientView> {
+    const out = await this.run(businessId, tenant, userId, async (ctx) => {
+      const plan = await this.read.load(ctx, id);
+      const { snapshot } = await this.snapshotOf(ctx, plan);
+      const given = await ctx.tx.taxPlanVersion.findFirst({
+        where: { businessId, planId: id, event: { in: ['SENT', 'DELIVERED'] } },
+        orderBy: { version: 'desc' },
+        select: { version: true, createdAt: true, snapshot: true },
+      });
+      const documents = snapshot.sharedDocuments ?? [];
+      const sentSnapshot = given ? (given.snapshot as unknown as Snapshot) : null;
+      const shared = new Map(documents.map((d) => [d.documentId, d]));
+      const sentWith = sentSnapshot?.sharedDocuments ?? [];
+      // What the client can open now: the files sent with that version that are still shared.
+      const sentDocuments = sentWith.flatMap((d) => shared.get(d.documentId) ?? []);
+      const ids = (files: PlanClientFile[]) =>
+        files
+          .map((d) => d.documentId)
+          .sort()
+          .join();
+      const view = {
+        planName: snapshot.planName,
+        planYear: plan.planYear,
+        clientName: plan.client.displayName,
+        clientNotes: snapshot.clientNotes?.trim() || null,
+        strategies: snapshot.strategies.map((s) => ({
+          name: s.name,
+          category: s.category,
+          estimatedSavingsCents: s.estimate.cents,
+        })),
+        projectedSavingsCents: snapshot.projectedSavingsCents,
+        disclaimer: snapshot.disclaimer,
+        documents,
+        sent:
+          given && sentSnapshot
+            ? {
+                version: given.version,
+                sentAt: given.createdAt.toISOString(),
+                documents: sentDocuments,
+                changedSince:
+                  planContent(sentSnapshot) !== planContent(snapshot) ||
+                  (sentSnapshot.clientNotes?.trim() || null) !==
+                    (snapshot.clientNotes?.trim() || null) ||
+                  ids(sentWith) !== ids(documents),
+              }
+            : null,
+      } satisfies TaxPlanClientView;
+      return { view, clientId: plan.clientId };
+    });
+    await this.audit.log(
+      'tax_plan.client_view_viewed',
+      { type: 'tax_plan', id },
+      { clientId: out.clientId },
+    );
+    return out.view;
+  }
+
   // ---------- Status, archive ----------
 
   setStatus(
@@ -1149,6 +1265,7 @@ export class TaxPlansService {
         planName: plan.name,
         clientName: plan.client.displayName,
         clientNotes: plan.clientNotes,
+        sharedDocuments: await this.sharedDocuments(ctx, plan.id),
         strategies,
         inputs: rows.map((r) => ({
           key: r.key,
@@ -1167,6 +1284,28 @@ export class TaxPlansService {
         disclaimer: DISCLAIMER,
       },
     };
+  }
+
+  /**
+   * Review 3 R04: the plan's files the client is given: shared by staff, still in Documents (not
+   * trashed, archived or replaced) and never a firm-only one. In the order they were attached.
+   */
+  private async sharedDocuments(ctx: TaxCtx, planId: string): Promise<PlanClientFile[]> {
+    const rows = await ctx.tx.taxPlanDocument.findMany({
+      where: {
+        businessId: ctx.businessId,
+        planId,
+        sharedWithClient: true,
+        document: { ...LIVE_DOCUMENT, direction: { not: 'INTERNAL' } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { documentId: true, category: true, document: { select: { fileName: true } } },
+    });
+    return rows.map((r) => ({
+      documentId: r.documentId,
+      fileName: r.document.fileName,
+      category: r.category,
+    }));
   }
 
   private async keepVersion(
@@ -1286,8 +1425,13 @@ export class TaxPlansService {
           throw tpErrors.invalidStatus(
             "Deliver to Client comes after the client's approval: use Record Client Approval first",
           );
+        // R04: the files go as they are shared at the delivery (a file shared for the
+        // implementation since the approval reaches the client with it).
         kept = {
-          snapshot: approvedVersion.snapshot as unknown as Snapshot,
+          snapshot: {
+            ...(approvedVersion.snapshot as unknown as Snapshot),
+            sharedDocuments: await this.sharedDocuments(ctx, id),
+          },
           asOf: approvedVersion.sourceDataAsOf,
         };
       } else {
@@ -1987,6 +2131,8 @@ export class TaxPlansService {
           inputs: ctx.perms.viewInputs ? snap.inputs : null,
           projectedSavingsCents: snap.projectedSavingsCents,
           disclaimer: snap.disclaimer,
+          clientNotes: snap.clientNotes?.trim() || null,
+          sharedDocuments: snap.sharedDocuments ?? [],
         } satisfies PlanVersionDetail,
       };
     });

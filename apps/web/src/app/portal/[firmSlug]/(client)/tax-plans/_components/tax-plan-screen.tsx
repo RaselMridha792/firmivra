@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
+import { openLinkInNewTab } from '../../../../../../lib/open-link';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { FirmRequests } from './firm-requests';
 import { STATE_TONE, dayText } from './tax-plans-screen';
@@ -109,6 +110,13 @@ function PlanView({
         <p className="mb-3 text-sm text-muted" data-testid="read-only-note">
           Read-only: version {p.version}, exactly as the firm sent it.
         </p>
+        {/* Review 3 R04: the note the firm wrote for the client with this version. */}
+        {p.clientNotes ? (
+          <div className="mb-3 rounded-card bg-info-soft px-4 py-3" data-testid="plan-client-note">
+            <p className="text-sm font-semibold text-heading">A note from the firm</p>
+            <p className="text-sm whitespace-pre-wrap text-text">{p.clientNotes}</p>
+          </div>
+        ) : null}
         {p.strategies.length === 0 ? (
           <p className="text-sm text-muted">This version lists no strategies.</p>
         ) : (
@@ -136,6 +144,8 @@ function PlanView({
         ) : null}
         <p className="mt-3 text-xs text-muted">{p.disclaimer}</p>
       </Card>
+
+      <PlanFiles plan={p} slug={slug} />
 
       <FirmRequests
         items={p.firmRequests}
@@ -215,6 +225,68 @@ function PlanView({
         />
       ) : null}
     </>
+  );
+}
+
+/**
+ * Review 3 R04: the plan's files the firm shared with the client, as sent with this version. Only
+ * these are listed and only these open; the firm's other files on the plan never show.
+ */
+function PlanFiles({ plan: p, slug }: { plan: MyTaxPlan; slug: string }) {
+  const [failed, setFailed] = useState('');
+  const open = async (documentId: string, view: boolean) => {
+    setFailed('');
+    try {
+      if (view)
+        await openLinkInNewTab(() => api.myTaxPlans(slug).documentLink(p.id, documentId, true));
+      else window.location.assign((await api.myTaxPlans(slug).documentLink(p.id, documentId)).url);
+    } catch (error) {
+      setFailed(errorMessage(error));
+    }
+  };
+  return (
+    <Card title="Files from the firm">
+      {p.documents.length === 0 ? (
+        <p className="text-sm text-muted" data-testid="plan-files-empty">
+          The firm shared no files with this plan.
+        </p>
+      ) : (
+        <ul className="flex flex-col" aria-label="Files from the firm" data-testid="plan-files">
+          {p.documents.map((d) => (
+            <li
+              key={d.documentId}
+              className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-divider py-2 first:border-t-0"
+            >
+              <span className="min-w-0 flex-1 basis-48">
+                <span className="block font-semibold break-words text-heading">{d.fileName}</span>
+                {d.category ? <span className="text-sm text-muted">{d.category}</span> : null}
+              </span>
+              <span className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  aria-label={`View ${d.fileName}`}
+                  onClick={() => void open(d.documentId, true)}
+                >
+                  View
+                </Button>
+                <Button
+                  variant="secondary"
+                  aria-label={`Download ${d.fileName}`}
+                  onClick={() => void open(d.documentId, false)}
+                >
+                  Download
+                </Button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {failed ? (
+        <p role="alert" className="mt-2 text-sm text-danger" data-testid="plan-files-error">
+          {failed}
+        </p>
+      ) : null}
+    </Card>
   );
 }
 

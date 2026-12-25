@@ -18,6 +18,7 @@ import {
   TaxOpportunityDetail,
   UpdatePlanStrategyRequest,
   UpdateTaxOpportunityRequest,
+  SharePlanDocumentRequest,
   UpdateTaxPlanRequest,
   createBinaryDownload,
   createRequest,
@@ -92,6 +93,16 @@ describe('plans', () => {
     expect(CreateTaxPlanRequest.safeParse({ ...base, customGoals: ['a', 'A'] }).success).toBe(
       false,
     );
+  });
+
+  it('sharing a plan file is one yes or no (R04)', () => {
+    expect(SharePlanDocumentRequest.safeParse({ sharedWithClient: true }).success).toBe(true);
+    expect(SharePlanDocumentRequest.safeParse({ sharedWithClient: false }).success).toBe(true);
+    expect(SharePlanDocumentRequest.safeParse({}).success).toBe(false);
+    expect(SharePlanDocumentRequest.safeParse({ sharedWithClient: 'yes' }).success).toBe(false);
+    expect(
+      SharePlanDocumentRequest.safeParse({ sharedWithClient: true, businessId: id }).success,
+    ).toBe(false);
   });
 
   it('a change names the version it started from and at least one field', () => {

@@ -167,7 +167,7 @@ export class TaxPlanReadService {
       tx.taxPlanDocument.findMany({
         where: { businessId, planId: plan.id },
         orderBy: { createdAt: 'asc' },
-        include: { document: { select: { fileName: true } } },
+        include: { document: { select: { fileName: true, direction: true } } },
       }),
       // C15 (Review 2): the plan's implementation tasks, due first.
       tx.task.findMany({
@@ -261,6 +261,9 @@ export class TaxPlanReadService {
         fileName: d.document.fileName,
         category: d.category,
         planStrategyId: d.planStrategyId,
+        sharedWithClient: d.sharedWithClient,
+        // R04: a firm-only document is never shown to a client.
+        shareable: d.document.direction !== 'INTERNAL',
         addedBy: memberRef(names, d.addedByUserId),
         addedAt: d.createdAt.toISOString(),
       })),

@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { type ApiRequest, parseInput } from '../client.js';
 import { portalMe } from '../clients/client.js';
 import { CalendarDate } from '../clients/schemas.js';
-import { TaxPlanId } from './schemas.js';
+import { DownloadLink } from '../documents/schemas.js';
+import { PlanClientFile, TaxPlanId } from './schemas.js';
 
 /**
  * P4-8 (Tax Planning Review 2, approved workflow: information requests and client approval): the
@@ -15,6 +16,10 @@ import { TaxPlanId } from './schemas.js';
  * Review 3 R12: what the firm asked of the client (information or a document) shows in the portal
  * too, on a plan not sent yet as well, and the client answers it there: the answer is kept with
  * the request, the plan moves to Needs Review and the assigned staff get a bell item.
+ *
+ * Review 3 R04: the plan shows the note the firm wrote for the client and the plan's files the
+ * firm shared with them, as they were when the version was sent; a file the firm stops sharing is
+ * gone at once. A file the firm did not share is never listed and never opens (404).
  */
 
 const DateTime = z.iso.datetime({ offset: true });
@@ -105,6 +110,10 @@ export const MyTaxPlan = MyTaxPlanRow.extend({
   ),
   projectedSavingsCents: z.number().int().nullable(),
   disclaimer: z.string(),
+  /** R04: the note the firm wrote for the client with this version; null when there is none. */
+  clientNotes: z.string().nullable(),
+  /** R04: the plan's files the firm shared with the client, as sent with this version. */
+  documents: z.array(PlanClientFile),
   /** The client's approval of this plan, of exactly one version. */
   approval: z
     .object({
@@ -178,6 +187,15 @@ export function createMyTaxPlansClient(request: ApiRequest, firmSlug: string) {
       request(MyTaxPlan, `${one(id)}/requests`, post(parseInput(CreateMyTaxPlanRequest, body))),
     approve: (id: string, body: ApproveMyTaxPlanRequest): Promise<MyTaxPlan> =>
       request(MyTaxPlan, `${one(id)}/approve`, post(parseInput(ApproveMyTaxPlanRequest, body))),
+    /**
+     * R04: a short-lived link to a file the firm shared with the plan. `view` opens a PDF or an
+     * image in the tab. 404 for a file not shared with this client.
+     */
+    documentLink: (id: string, documentId: string, view = false): Promise<DownloadLink> =>
+      request(
+        DownloadLink,
+        `${one(id)}/documents/${parseInput(z.uuid(), documentId)}/download${view ? '?view=1' : ''}`,
+      ),
     /** What the firm asked of the client, on every plan of theirs (sent or not), newest first. */
     firmRequests: async (): Promise<MyTaxPlanFirmRequest[]> =>
       (await request(MyTaxPlanFirmRequestList, `${base()}/firm-requests`)).items,

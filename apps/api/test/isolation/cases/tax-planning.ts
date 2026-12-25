@@ -101,6 +101,49 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /**
+   * Review 3 R04: a plan sent to client X with one file shared: the firm's own clean `document`,
+   * linked to the plan, shared, and named in the sent version's snapshot. The portal opens it.
+   */
+  taxPlanSentWithFile: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const documentId = await get('document');
+      const row = await tx.taxPlan.create({
+        data: {
+          businessId,
+          clientId: await get('client'),
+          name: `Fake sent plan with a file ${tag()}`,
+          planYear: 2026,
+          filingStatus: 'SINGLE',
+          status: 'AWAITING_CLIENT',
+          createdByUserId: owner.id,
+        },
+      });
+      await tx.taxPlanDocument.create({
+        data: { businessId, planId: row.id, documentId, sharedWithClient: true },
+      });
+      await tx.taxPlanVersion.create({
+        data: {
+          businessId,
+          planId: row.id,
+          version: 1,
+          event: 'SENT',
+          taxYear: 2026,
+          snapshot: {
+            planName: row.name,
+            strategies: [],
+            inputs: [],
+            projectedSavingsCents: null,
+            disclaimer: 'Fake',
+            sharedDocuments: [{ documentId, fileName: 'fake.pdf', category: null }],
+          },
+          createdByUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
   /** Review 3 R12: what the firm asked of client X on the sent plan, for the portal's answer. */
   taxPlanFirmRequest: {
     clientPrivate: true,
@@ -236,6 +279,12 @@ export const records: CaseModule['records'] = {
 export const cases: CaseModule['cases'] = {
   // ---------- P4-8: the portal's Tax Plans, client X's own sent plan ----------
   'GET /api/v1/portal/:firmSlug/me/tax-plans/:id': { params: { id: 'taxPlanSent' } },
+  // Review 3 R04: a file the firm shared with the sent plan. No file store in tests: found, then
+  // 503. Another firm's or another client's plan, or a file not shared on it, is 404.
+  'GET /api/v1/portal/:firmSlug/me/tax-plans/:id/documents/:documentId/download': {
+    params: { id: 'taxPlanSentWithFile', documentId: 'document' },
+    expect: 503,
+  },
   'POST /api/v1/portal/:firmSlug/me/tax-plans/:id/requests': {
     params: { id: 'taxPlanSent' },
     body: { kind: 'QUESTION', body: 'Fake question' },
@@ -298,6 +347,12 @@ export const cases: CaseModule['cases'] = {
   [`DELETE ${BASE}/plans/:id/documents/:documentId`]: {
     params: { id: 'taxPlan', documentId: 'taxPlanDocument' },
   },
+  // Review 3 R04: sharing a plan file with the client, and the Client Plan.
+  [`PATCH ${BASE}/plans/:id/documents/:documentId`]: {
+    params: { id: 'taxPlan', documentId: 'taxPlanDocument' },
+    body: { sharedWithClient: true },
+  },
+  [`GET ${BASE}/plans/:id/client-view`]: { params: { id: 'taxPlan' } },
   [`POST ${BASE}/plans/:id/status`]: {
     params: { id: 'taxPlan' },
     body: { etag: ETAG, status: 'IN_PROGRESS' },

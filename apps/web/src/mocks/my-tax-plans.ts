@@ -30,6 +30,14 @@ export const MY_TAX_PLAN_IDS = {
   unsent: '0199d500-0000-7000-8000-000000000004',
 } as const;
 
+/** R04: the files the firm shared with the plan under review (fake ids). */
+export const MY_TAX_PLAN_FILE_IDS = {
+  summary: '0199d502-0000-7000-8000-000000000001',
+  worksheet: '0199d502-0000-7000-8000-000000000002',
+  /** Attached to the plan but never shared: it never opens for the client. */
+  internal: '0199d502-0000-7000-8000-000000000009',
+} as const;
+
 export const MY_TAX_PLAN_REQUEST_IDS = {
   information: '0199d501-0000-7000-8000-000000000001',
   document: '0199d501-0000-7000-8000-000000000002',
@@ -45,6 +53,8 @@ function seed(): Plan[] {
   const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
   const base = {
     disclaimer: DISCLAIMER,
+    clientNotes: null,
+    documents: [],
     requests: [],
     firmRequests: [],
     approval: null,
@@ -69,6 +79,21 @@ function seed(): Plan[] {
         { name: 'Charitable bunching', category: 'Charitable', estimatedSavingsCents: null },
       ],
       projectedSavingsCents: 535_000,
+      // R04: the note the firm wrote for the client and the files it shared with this version.
+      clientNotes:
+        'We focused on your retirement accounts this year. Please read the summary before our call. (sample)',
+      documents: [
+        {
+          documentId: MY_TAX_PLAN_FILE_IDS.summary,
+          fileName: 'Plan_Summary_2026_sample.pdf',
+          category: 'Summary',
+        },
+        {
+          documentId: MY_TAX_PLAN_FILE_IDS.worksheet,
+          fileName: 'Retirement_Worksheet_sample.pdf',
+          category: null,
+        },
+      ],
       awaiting: 2,
     },
     {
@@ -193,6 +218,16 @@ export function createMyTaxPlansMock(): MyTaxPlansClient {
       // As the API: a plan waiting on the client (or approved by them) goes to the firm.
       if (p.state === 'AWAITING_REVIEW' || p.state === 'APPROVED') p.state = 'REQUEST_WITH_FIRM';
       return view(p);
+    },
+    // R04: only a file the firm shared with the plan opens; any other id is 404.
+    documentLink: async (id, documentId) => {
+      await mockDelay();
+      const file = find(id).documents.find((d) => d.documentId === documentId);
+      if (!file) throw notFound();
+      return {
+        url: `data:application/pdf,${encodeURIComponent(file.fileName)}`,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
     },
     firmRequests: async () => {
       await mockDelay();

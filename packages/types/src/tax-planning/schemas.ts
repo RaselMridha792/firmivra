@@ -358,6 +358,13 @@ export const PlanDocument = z.object({
   fileName: z.string(),
   category: z.string().nullable(),
   planStrategyId: PlanStrategyId.nullable(),
+  /**
+   * Review 3 R04: the client sees this file with the plan. Off until staff share it; a version
+   * sent to the client keeps the files shared at that moment.
+   */
+  sharedWithClient: z.boolean(),
+  /** False for a firm-only (internal) document: it is never shown to a client. */
+  shareable: z.boolean(),
   addedBy: MemberRef.nullable(),
   addedAt: DateTime,
 });
@@ -756,6 +763,62 @@ export const AttachPlanDocumentRequest = z.strictObject({
 export type AttachPlanDocumentRequest = z.input<typeof AttachPlanDocumentRequest>;
 
 /**
+ * Review 3 R04: PATCH .../plans/{id}/documents/{documentId}. Staff decide, file by file, whether
+ * the client sees a file attached to the plan. A firm-only (internal) document is never shared:
+ * 409 DOCUMENT_NOT_ALLOWED. The client sees the files shared when the version they have was sent;
+ * unsharing takes a file away from them at once.
+ */
+export const SharePlanDocumentRequest = z.strictObject({ sharedWithClient: z.boolean() });
+export type SharePlanDocumentRequest = z.input<typeof SharePlanDocumentRequest>;
+
+/** A file the client gets with a plan (Review 3 R04). */
+export const PlanClientFile = z.object({
+  documentId: z.uuid(),
+  fileName: z.string(),
+  category: z.string().nullable(),
+});
+export type PlanClientFile = z.infer<typeof PlanClientFile>;
+
+/**
+ * Review 3 R04: GET .../plans/{id}/client-view, the Client Plan: exactly what the client is given
+ * if the plan is sent as it stands (the same content the PDF and the portal show), next to what
+ * they have now. Never the internal notes, the figures, the assumptions or an unshared file.
+ */
+export const TaxPlanClientView = z.object({
+  planName: z.string(),
+  planYear: z.number().int(),
+  clientName: z.string(),
+  /** The note written for the client; null when there is none. */
+  clientNotes: z.string().nullable(),
+  strategies: z.array(
+    z.object({
+      name: z.string(),
+      category: StrategyCategory,
+      /** Null: no estimate could be made. */
+      estimatedSavingsCents: z.number().int().nullable(),
+    }),
+  ),
+  projectedSavingsCents: z.number().int().nullable(),
+  disclaimer: z.string(),
+  /** The files shared with the client now: they go with the next version sent. */
+  documents: z.array(PlanClientFile),
+  /**
+   * What the client has in the portal now: the newest version sent or delivered and the files they
+   * can open with it. Null when the plan was never sent.
+   */
+  sent: z
+    .object({
+      version: z.number().int().min(1),
+      sentAt: DateTime,
+      documents: z.array(PlanClientFile),
+      /** The plan as it stands differs from that version (content, note or shared files). */
+      changedSince: z.boolean(),
+    })
+    .nullable(),
+});
+export type TaxPlanClientView = z.infer<typeof TaxPlanClientView>;
+
+/**
  * POST .../plans/{id}/status: moves the plan along. IMPLEMENTED needs a strategy in progress or
  * done, CLOSED stops further work; going back to DRAFT is for a plan never finalized. 409
  * INVALID_STATUS otherwise.
@@ -911,6 +974,12 @@ export const PlanVersionDetail = PlanVersionRow.extend({
   inputs: z.array(PlanInput).nullable(),
   projectedSavingsCents: z.number().int().nullable(),
   disclaimer: z.string(),
+  /**
+   * Review 3 R04: the note written for the client and the files shared with them when the version
+   * was kept. A version kept before R04 has no files on record.
+   */
+  clientNotes: z.string().nullable(),
+  sharedDocuments: z.array(PlanClientFile),
 });
 export type PlanVersionDetail = z.infer<typeof PlanVersionDetail>;
 

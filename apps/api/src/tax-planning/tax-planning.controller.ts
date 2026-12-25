@@ -35,6 +35,7 @@ import {
   type TaxOpportunityEventList,
   TaxOpportunityId,
   type TaxOpportunityPage,
+  type TaxPlanClientView,
   type TaxPlanDetail,
   TaxPlanId,
   type TaxPlanPage,
@@ -86,6 +87,7 @@ import {
   SendBody,
   SendResourceBody,
   SetStatusBody,
+  ShareDocumentBody,
   StrategiesQuery,
   TaxPlansListQuery,
   UpdatePlanBody,
@@ -281,6 +283,30 @@ export class TaxPlanningController {
   ): Promise<TaxPlanDetail> {
     const w = who(auth, tenant);
     return this.plans.detachDocument(w.businessId, w.tenant, w.userId, id, documentId);
+  }
+
+  /** Review 3 R04: share a plan file with the client, or stop sharing it. */
+  @Patch('plans/:id/documents/:documentId')
+  shareDocument(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('documentId', documentPipe) documentId: string,
+    @Body(new ZodValidationPipe(ShareDocumentBody)) body: Out<typeof ShareDocumentBody>,
+  ): Promise<TaxPlanDetail> {
+    const w = who(auth, tenant);
+    return this.plans.shareDocument(w.businessId, w.tenant, w.userId, id, documentId, body);
+  }
+
+  /** Review 3 R04: the Client Plan, exactly what the client is given. */
+  @Get('plans/:id/client-view')
+  clientView(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<TaxPlanClientView> {
+    const w = who(auth, tenant);
+    return this.plans.clientView(w.businessId, w.tenant, w.userId, id);
   }
 
   @Post('plans/:id/status')

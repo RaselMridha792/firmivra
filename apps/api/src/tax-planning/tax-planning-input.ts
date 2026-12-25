@@ -12,6 +12,7 @@ import {
   PlanReviewRequest,
   StaffApprovePlanRequest,
   RecordPlanApprovalRequest,
+  SharePlanDocumentRequest,
   CreatePlanRequestRequest,
   UpdatePlanRequestRequest,
   DuplicatePlanRequest,
@@ -87,6 +88,7 @@ export const AddStrategyBody = clean(AddPlanStrategyRequest);
 export const UpdateStrategyBody = clean(UpdatePlanStrategyRequest);
 export const ReorderBody = clean(ReorderPlanStrategiesRequest);
 export const AttachDocumentBody = clean(AttachPlanDocumentRequest);
+export const ShareDocumentBody = clean(SharePlanDocumentRequest);
 export const SetStatusBody = clean(SetPlanStatusRequest);
 export const FinalizeBody = clean(FinalizePlanRequest);
 export const SendBody = clean(SendPlanRequest);

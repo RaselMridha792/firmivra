@@ -43,11 +43,13 @@ import {
   SendPlanRequest,
   SendPlanningResourceRequest,
   SetPlanStatusRequest,
+  SharePlanDocumentRequest,
   TaxOpportunitiesQuery,
   TaxOpportunityDetail,
   TaxOpportunityEventList,
   TaxOpportunityId,
   TaxOpportunityPage,
+  TaxPlanClientView,
   TaxPlanDetail,
   TaxPlanEventList,
   UpdatePlanningResourceRequest,
@@ -159,6 +161,19 @@ export function createTaxPlanningClient(request: ApiRequest, binary: ApiBinaryDo
       request(TaxPlanDetail, `${plan(id)}/documents/${parseInput(PlanDocumentId, documentId)}`, {
         method: 'DELETE',
       }),
+    /** Review 3 R04: share a plan file with the client, or stop sharing it. */
+    shareDocument: async (
+      id: string,
+      documentId: string,
+      body: SharePlanDocumentRequest,
+    ): Promise<TaxPlanDetail> =>
+      request(TaxPlanDetail, `${plan(id)}/documents/${parseInput(PlanDocumentId, documentId)}`, {
+        method: 'PATCH',
+        body: parseInput(SharePlanDocumentRequest, body),
+      }),
+    /** Review 3 R04: the Client Plan, exactly what the client is given. */
+    clientView: async (id: string): Promise<TaxPlanClientView> =>
+      request(TaxPlanClientView, `${plan(id)}/client-view`),
     /** 409 INVALID_STATUS. */
     setStatus: async (id: string, body: SetPlanStatusRequest): Promise<TaxPlanDetail> =>
       request(TaxPlanDetail, `${plan(id)}/status`, post(parseInput(SetPlanStatusRequest, body))),

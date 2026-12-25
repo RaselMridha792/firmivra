@@ -53,6 +53,12 @@ export const tpErrors = {
   planArchived: () => refusal('PLAN_ARCHIVED', 'Restore the plan before changing it'),
   documentNotAllowed: () =>
     refusal('DOCUMENT_NOT_ALLOWED', 'Only the plan client’s own documents can be linked'),
+  /** Review 3 R04: a firm-only document is never shown to a client. */
+  documentInternal: () =>
+    refusal(
+      'DOCUMENT_NOT_ALLOWED',
+      'A firm-only (internal) document cannot be shared with the client. Change it in Documents first.',
+    ),
   overrideNotAllowed: () =>
     new ForbiddenException({
       code: 'OVERRIDE_NOT_ALLOWED',

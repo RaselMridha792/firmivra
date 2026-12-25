@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MessagesModule } from '../messages/messages.module.js';
 import { NotificationsModule } from '../notifications/notifications.controller.js';
+import { DocumentsModule } from '../storage/documents.controller.js';
 import { INVOICE_LOGO_PROVIDERS } from '../payments/invoices/invoice-logo.js';
 import { TaxCalculatorService } from './calculator.service.js';
 import { MyTaxPlansController } from './my-tax-plans.controller.js';
@@ -24,7 +25,8 @@ import { TaxPlanningController } from './tax-planning.controller.js';
  * screening rules and resource catalog live in code (docs/work/R55-tax-planning.md).
  */
 @Module({
-  imports: [MessagesModule, NotificationsModule],
+  // R04: the client's link to a plan file shared with them is Documents' own download link.
+  imports: [MessagesModule, NotificationsModule, DocumentsModule],
   // P4-8: the client's own plans in the portal.
   controllers: [TaxPlanningController, ProjectDeadlinesController, MyTaxPlansController],
   providers: [

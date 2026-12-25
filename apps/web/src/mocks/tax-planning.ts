@@ -24,6 +24,7 @@ import {
   SendPlanRequest,
   SendPlanningResourceRequest,
   SetPlanStatusRequest,
+  SharePlanDocumentRequest,
   TAX_PLANNING_DISCLAIMER,
   TaxOpportunitiesQuery,
   TaxPlansQuery,
@@ -609,7 +610,22 @@ export function createTaxPlanningMock({
       clientNotes: null,
       inputs,
       strategies,
-      documents: [],
+      // Review 3 R04: the first client's current plan has one file attached and not yet shared.
+      documents:
+        clientIdx === 0 && name === `${YEAR} Tax Plan`
+          ? [
+              {
+                documentId: uid('d5f0', 1),
+                fileName: 'Client_Document.pdf',
+                category: null,
+                planStrategyId: null,
+                sharedWithClient: false,
+                shareable: true,
+                addedBy: mockMe,
+                addedAt: at,
+              },
+            ]
+          : [],
       overlapNotes: [],
       staleData: false,
       disclaimer: TAX_PLANNING_DISCLAIMER,
@@ -1054,6 +1070,8 @@ export function createTaxPlanningMock({
       inputs: p.inputs,
       projectedSavingsCents: p.projectedSavingsCents,
       disclaimer: TAX_PLANNING_DISCLAIMER,
+      clientNotes: p.clientNotes,
+      sharedDocuments: [],
     };
     p._versions = [
       { ...kept, event: 'SENT' },
@@ -1096,6 +1114,8 @@ export function createTaxPlanningMock({
       inputs: left.inputs,
       projectedSavingsCents: left.projectedSavingsCents,
       disclaimer: TAX_PLANNING_DISCLAIMER,
+      clientNotes: left.clientNotes,
+      sharedDocuments: [],
     };
     left.version = 2;
     left._versions = [
@@ -1112,6 +1132,11 @@ export function createTaxPlanningMock({
     ...goals.filter((g) => g !== 'OTHER'),
     ...(custom.length > 0 ? (['OTHER'] as const) : []),
   ];
+  /** R04: the plan's files shared with the client now. */
+  const sharedFiles = (p: TaxPlanDetail) =>
+    p.documents
+      .filter((d) => d.sharedWithClient && d.shareable)
+      .map((d) => ({ documentId: d.documentId, fileName: d.fileName, category: d.category }));
   const findPlan = (pid: string) => {
     const p = plans.find((x) => x.id === pid);
     if (!p) throw fail(404, 'NOT_FOUND', 'That plan was not found.');
@@ -1195,7 +1220,28 @@ export function createTaxPlanningMock({
       etag: _et,
       ...row
     } = strip(p as TaxPlanDetail & { _versions?: never }) as TaxPlanDetail;
-    void [_f, _e, _g, _o, _n, _c, _i, _s, _d, _ov, _sd, _di, _ce, _ch, _co, _cs, _ca, _et, _wf];
+    void [
+      _cg,
+      _f,
+      _e,
+      _g,
+      _o,
+      _n,
+      _c,
+      _i,
+      _s,
+      _d,
+      _ov,
+      _sd,
+      _di,
+      _ce,
+      _ch,
+      _co,
+      _cs,
+      _ca,
+      _et,
+      _wf,
+    ];
     return row;
   };
   const clientRow = (c: (typeof refs)[number], term?: string): PlanningClientRow => {
@@ -1654,10 +1700,71 @@ export function createTaxPlanningMock({
           fileName: 'Client_Document.pdf',
           category: input.category ?? null,
           planStrategyId: input.planStrategyId ?? null,
+          sharedWithClient: false,
+          shareable: true,
           addedBy: mockMe,
           addedAt: nowIso(),
         });
         return strip(p);
+      }),
+    // Review 3 R04: staff share a plan file with the client, or stop sharing it.
+    shareDocument: (pid, did, body) =>
+      run(() => {
+        const input = parseInput(SharePlanDocumentRequest, body);
+        const p = findPlan(pid);
+        editable(p);
+        const d = p.documents.find((x) => x.documentId === did);
+        if (!d) throw fail(404, 'NOT_FOUND', 'That document is not attached to the plan.');
+        if (input.sharedWithClient && !d.shareable)
+          throw fail(
+            409,
+            'DOCUMENT_NOT_ALLOWED',
+            'A firm-only (internal) document cannot be shared with the client. Change it in Documents first.',
+          );
+        d.sharedWithClient = input.sharedWithClient;
+        p.etag = `e${next++}`;
+        return strip(p);
+      }),
+    // Review 3 R04: the Client Plan, exactly what the client is given.
+    clientView: (pid) =>
+      run(() => {
+        const p = findPlan(pid);
+        const documents = sharedFiles(p);
+        const given = p._versions.find((v) => v.event === 'SENT' || v.event === 'DELIVERED');
+        const strategies = p.strategies.filter((x) => x.selected && x.status !== 'DECLINED');
+        const ids = (files: { documentId: string }[]) =>
+          files
+            .map((d) => d.documentId)
+            .sort()
+            .join();
+        return {
+          planName: p.name,
+          planYear: p.planYear,
+          clientName: p.client.name,
+          clientNotes: p.clientNotes?.trim() || null,
+          strategies: strategies.map((x) => ({
+            name: x.name,
+            category: x.category,
+            estimatedSavingsCents: x.estimate.cents,
+          })),
+          projectedSavingsCents: p.projectedSavingsCents,
+          disclaimer: TAX_PLANNING_DISCLAIMER,
+          documents,
+          sent: given
+            ? {
+                version: given.version,
+                sentAt: given.createdAt,
+                documents: given.sharedDocuments.filter((d) =>
+                  documents.some((x) => x.documentId === d.documentId),
+                ),
+                changedSince:
+                  ids(given.sharedDocuments) !== ids(documents) ||
+                  (given.clientNotes ?? null) !== (p.clientNotes?.trim() || null) ||
+                  given.strategies.map((x) => x.name).join() !==
+                    strategies.map((x) => x.name).join(),
+              }
+            : null,
+        };
       }),
     detachDocument: (pid, did) =>
       run(() => {
@@ -1744,6 +1851,8 @@ export function createTaxPlanningMock({
           inputs: p.inputs,
           projectedSavingsCents: p.projectedSavingsCents,
           disclaimer: TAX_PLANNING_DISCLAIMER,
+          clientNotes: p.clientNotes,
+          sharedDocuments: sharedFiles(p),
         });
         return strip(recompute(p));
       }),
@@ -1765,6 +1874,7 @@ export function createTaxPlanningMock({
             version: v,
             event: 'DELIVERED',
             createdAt: nowIso(),
+            sharedDocuments: sharedFiles(p),
           });
           flowOf(p.id).delivered = { at: nowIso(), version: v };
           planEvent(p, 'DELIVERED', p.status, p.status, null);
@@ -1777,6 +1887,8 @@ export function createTaxPlanningMock({
           version: p.version,
           event: 'SENT',
           createdAt: nowIso(),
+          // R04: the files shared with the client when it is sent go with the version.
+          sharedDocuments: sharedFiles(p),
         });
         // C09: a plan sent for the client's review is Awaiting Client Review.
         const sentFrom = p.status;
