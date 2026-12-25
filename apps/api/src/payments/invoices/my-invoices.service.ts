@@ -19,7 +19,8 @@ import {
   pdfLogoKeys,
   readPdfLogo,
 } from './invoice-logo.js';
-import { invoicePdfLink } from './invoice-pdf-link.js';
+import { invoicePdfLink, savePdfLink } from './invoice-pdf-link.js';
+import { receiptFileName, receiptOf, renderReceiptPdf } from './receipt-pdf.js';
 import {
   firmToday,
   invoiceIssuer,
@@ -194,6 +195,64 @@ export class MyInvoicesService {
       await readPdfLogo(this.readLogo, businessId, logoKeys, this.logger),
     );
     await this.audit.log('my_invoice.pdf_exported', { type: 'invoice', id });
+    return link;
+  }
+
+  /**
+   * Invoices Review 3 R09: Download Receipt. One payment's receipt as a PDF, apart from the
+   * invoice's: for a card payment that went through or a payment the firm recorded, on one of the
+   * client's own shown invoices (404 otherwise: a pending or failed payment, a voided one, another
+   * invoice's, another client's). Branded as the invoice PDF is (R04).
+   */
+  async receiptPdf(
+    businessId: string,
+    clientAccountId: string,
+    id: string,
+    paymentId: string,
+  ): Promise<InvoicePdfLink> {
+    const found = await this.inFirm(businessId, async (tx) => {
+      const { row, mine } = await this.mine(tx, businessId, clientAccountId, id);
+      const issuer = await invoiceIssuer(tx, businessId, row);
+      const detail = toMyInvoiceDetail(row, mine, issuer);
+      const receipt = receiptOf(detail, paymentId);
+      if (!receipt) throw notFound();
+      const business = await tx.business.findUniqueOrThrow({
+        where: { id: businessId },
+        select: { name: true },
+      });
+      const { timeZone } = await firmToday(tx, businessId);
+      return {
+        detail,
+        receipt,
+        issuer,
+        timeZone,
+        firm: business.name,
+        clientName: row.client.displayName,
+        logoKeys:
+          row.template?.showLogo === false ? [] : await pdfLogoKeys(tx, businessId, row.entityId),
+      };
+    });
+    const bytes = await renderReceiptPdf({
+      invoice: found.detail,
+      receipt: found.receipt,
+      clientName: found.clientName,
+      firmName: found.firm,
+      issuer: found.issuer,
+      timeZone: found.timeZone,
+      logo: await readPdfLogo(this.readLogo, businessId, found.logoKeys, this.logger),
+    });
+    const link = await savePdfLink(
+      this.files,
+      businessId,
+      bytes,
+      'receipt',
+      receiptFileName(found.detail.number, found.receipt.id),
+    );
+    await this.audit.log(
+      'my_invoice.receipt_pdf_exported',
+      { type: 'invoice', id },
+      { paymentId: found.receipt.id },
+    );
     return link;
   }
 

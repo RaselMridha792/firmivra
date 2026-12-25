@@ -270,6 +270,12 @@ export const cases: CaseModule['cases'] = {
     params: { id: 'openInvoice' },
     expect: 503,
   },
+  // Invoices Review 3 R09: Download Receipt for one of the invoice's recorded payments; found,
+  // then the test's file store is not set up (as the invoice's PDF).
+  'GET /api/v1/portal/:firmSlug/me/invoices/:id/receipts/:paymentId/pdf': {
+    params: { id: 'openInvoice', paymentId: 'offlinePayment' },
+    expect: 503,
+  },
   // Found, but firm P has no Stripe account that takes charges.
   'POST /api/v1/portal/:firmSlug/me/invoices/:id/checkout': {
     params: { id: 'openInvoice' },

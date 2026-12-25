@@ -18,14 +18,30 @@ export async function invoicePdfLink(
   logo: PdfLogo | null = null,
 ): Promise<InvoicePdfLink> {
   const bytes = await renderInvoicePdf(invoice, firmName, logo);
-  const key = `tenant/${businessId}/reports/invoice-${randomUUID()}.pdf`;
+  return savePdfLink(
+    files,
+    businessId,
+    bytes,
+    'invoice',
+    `${invoice.number.replace(/[^A-Za-z0-9-]+/g, '-')}.pdf`,
+  );
+}
+
+/**
+ * A PDF under the firm's own reports prefix (`<kind>-<uuid>.pdf`), behind a 5-minute link that
+ * saves it as `fileName`. Invoices Review 3 R09's receipt uses it too.
+ */
+export async function savePdfLink(
+  files: ReportFiles,
+  businessId: string,
+  bytes: Uint8Array,
+  kind: 'invoice' | 'receipt',
+  fileName: string,
+): Promise<InvoicePdfLink> {
+  const key = `tenant/${businessId}/reports/${kind}-${randomUUID()}.pdf`;
   try {
     await files.put(key, bytes, 'application/pdf');
-    const url = await files.presignDownload({
-      key,
-      fileName: `${invoice.number.replace(/[^A-Za-z0-9-]+/g, '-')}.pdf`,
-      contentType: 'application/pdf',
-    });
+    const url = await files.presignDownload({ key, fileName, contentType: 'application/pdf' });
     return { url, expiresAt: new Date(Date.now() + 300_000).toISOString() };
   } catch {
     throw new HttpException(

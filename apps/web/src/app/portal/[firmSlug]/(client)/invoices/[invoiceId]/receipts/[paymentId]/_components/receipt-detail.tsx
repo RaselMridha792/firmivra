@@ -2,7 +2,7 @@
 
 import type { MyInvoiceDetail } from '@firmivra/types';
 import { Button, Card } from '@firmivra/ui';
-import { ArrowLeft, Printer } from 'lucide-react';
+import { ArrowLeft, Download, Printer } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { PageState } from '../../../../../../../../../components/page-state';
@@ -11,11 +11,13 @@ import { useApiQuery } from '../../../../../../../../../lib/query';
 import { FirmLogo } from '../../../../../_components/firm-logo';
 import { usePortal } from '../../../../../../layout';
 import { day, money } from '../../../../../(tabs)/invoices/_components/invoice-parts';
+import { ReceiptDownloadError, useReceiptDownload } from '../../../_components/receipt-download';
 import { receiptFor } from '../../../_components/receipts';
 
 /**
- * Client Portal Review 3 R10: one payment's receipt, apart from the invoice. "Download" is the
- * browser's print of this page (Save as PDF), as on the invoice; the portal's menus are left out.
+ * Client Portal Review 3 R10: one payment's receipt, apart from the invoice. Invoices Review 3 R09:
+ * Download Receipt saves the firm's receipt PDF from the API; Print is the browser's print of this
+ * page, without the portal's menus.
  */
 export function ReceiptDetail() {
   const {
@@ -39,15 +41,24 @@ export function ReceiptDetail() {
         <ArrowLeft aria-hidden className="size-4" /> Back to Invoice
       </Link>
       <PageState query={invoice}>
-        {(i) => <ReceiptCard invoice={i} paymentId={paymentId} />}
+        {(i) => <ReceiptCard slug={slug} invoice={i} paymentId={paymentId} />}
       </PageState>
     </div>
   );
 }
 
-function ReceiptCard({ invoice: i, paymentId }: { invoice: MyInvoiceDetail; paymentId: string }) {
+function ReceiptCard({
+  slug,
+  invoice: i,
+  paymentId,
+}: {
+  slug: string;
+  invoice: MyInvoiceDetail;
+  paymentId: string;
+}) {
   const { business } = usePortal();
   const receipt = receiptFor(i, paymentId);
+  const receiptPdf = useReceiptDownload(slug, i);
   if (!receipt) {
     return (
       <Card>
@@ -99,7 +110,16 @@ function ReceiptCard({ invoice: i, paymentId }: { invoice: MyInvoiceDetail; paym
         ))}
       </dl>
       <p className="text-sm text-text">Thank you for your payment.</p>
+      <ReceiptDownloadError receipt={receiptPdf} />
       <div className="flex flex-wrap gap-2 print:hidden">
+        <Button
+          onClick={() => void receiptPdf.download(receipt.id)}
+          disabled={receiptPdf.saving !== null}
+          className="cursor-pointer"
+        >
+          <Download aria-hidden className="size-4" />{' '}
+          {receiptPdf.saving ? 'Preparing receipt…' : 'Download Receipt'}
+        </Button>
         <Button variant="secondary" onClick={() => window.print()} className="cursor-pointer">
           <Printer aria-hidden className="size-4" /> Print or save as PDF
         </Button>

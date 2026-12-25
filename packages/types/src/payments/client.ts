@@ -237,6 +237,13 @@ export function createMyInvoicesClient(request: ApiRequest, firmSlug: string) {
      */
     pdf: async (id: string): Promise<InvoicePdfLink> => request(InvoicePdfLink, `${mine(id)}/pdf`),
     /**
+     * Download Receipt (Invoices Review 3 R09): one payment's receipt as a PDF behind a 5-minute
+     * link, apart from the invoice's PDF. `paymentId` is a card payment that went through or a
+     * payment the firm recorded; 404 for any other. 503 FILE_STORE_UNAVAILABLE when not saved.
+     */
+    receiptPdf: async (id: string, paymentId: string): Promise<InvoicePdfLink> =>
+      request(InvoicePdfLink, `${mine(id)}/receipts/${parseInput(PaymentId, paymentId)}/pdf`),
+    /**
      * A Stripe checkout for what is due on this invoice, plus the tip when one is given (Q22); it
      * marks nothing paid. 409 NOT_PAYABLE, PAYMENT_IN_PROGRESS, PAYMENTS_NOT_SET_UP or
      * TIP_NOT_OFFERED; 400 for a tip over the limit; 503 PAYMENT_PROVIDER_UNAVAILABLE.

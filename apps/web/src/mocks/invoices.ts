@@ -1981,6 +1981,24 @@ export function createMyInvoicesMock(
         expiresAt: new Date(Date.now() + 300_000).toISOString(),
       };
     },
+    // Invoices Review 3 R09: as the API, one payment's receipt PDF: a card payment that went
+    // through or one the firm recorded, on one of this client's invoices; any other is 404.
+    receiptPdf: async (id, paymentId) => {
+      await mockDelay();
+      const day = today();
+      const d = toMyDetail(findMine(parseInput(InvoiceId, id), day), day, paymentsEnabled);
+      const wanted = paymentId.toLowerCase();
+      const has =
+        d.payments.some(
+          (p) => p.id === wanted && (p.status === 'SUCCEEDED' || p.status === 'REFUNDED'),
+        ) || d.offlinePayments.some((p) => p.id === wanted);
+      if (!has) throw notFound();
+      const short = wanted.replace(/-/g, '').slice(-8).toUpperCase();
+      return {
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock receipt ${short} for ${d.number}`)}`,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+    },
     pay: async (id, body = {}) => {
       await mockDelay();
       const day = today();

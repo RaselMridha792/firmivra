@@ -21,6 +21,7 @@ import {
   money,
   usePay,
 } from '../../../(tabs)/invoices/_components/invoice-parts';
+import { ReceiptDownloadError, useReceiptDownload } from './receipt-download';
 import { alreadyPaid, receiptsOf } from './receipts';
 
 /**
@@ -49,6 +50,8 @@ export function InvoiceDetail() {
 function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDetail }) {
   const { business } = usePortal();
   const pay = usePay(slug);
+  // Invoices Review 3 R09: each recorded payment's receipt as its own PDF.
+  const receiptPdf = useReceiptDownload(slug, i);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   // R10: the PDF behind a 5-minute link that saves it under the invoice's number.
@@ -134,12 +137,24 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
             invoice.
           </span>
           {receipts[0] ? (
-            <Link
-              href={`/${slug}/invoices/${i.id}/receipts/${receipts[0].id}`}
-              className="inline-flex items-center gap-1 font-semibold text-link underline"
-            >
-              <ReceiptText aria-hidden className="size-4" /> View Receipt
-            </Link>
+            <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <Link
+                href={`/${slug}/invoices/${i.id}/receipts/${receipts[0].id}`}
+                className="inline-flex items-center gap-1 font-semibold text-link underline"
+              >
+                <ReceiptText aria-hidden className="size-4" /> View Receipt
+              </Link>
+              <button
+                type="button"
+                data-testid="already-paid-download-receipt"
+                onClick={() => void receiptPdf.download(receipts[0]!.id)}
+                disabled={receiptPdf.saving !== null}
+                className="inline-flex cursor-pointer items-center gap-1 font-semibold text-link underline disabled:text-muted print:hidden"
+              >
+                <Download aria-hidden className="size-4" />
+                {receiptPdf.saving === receipts[0].id ? 'Preparing receipt…' : 'Download Receipt'}
+              </button>
+            </span>
           ) : null}
         </div>
       ) : null}
@@ -314,6 +329,17 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
                   >
                     Receipt
                   </Link>
+                  {/* R09: this payment's receipt as a PDF, apart from the invoice's. */}
+                  <button
+                    type="button"
+                    onClick={() => void receiptPdf.download(r.id)}
+                    disabled={receiptPdf.saving !== null}
+                    className="inline-flex cursor-pointer items-center gap-1 text-link underline disabled:text-muted print:hidden"
+                    aria-label={`Download Receipt for the ${money(r.amountCents, r.currency)} payment on ${day(r.paidOn)}`}
+                  >
+                    <Download aria-hidden className="size-3.5" />
+                    {receiptPdf.saving === r.id ? 'Preparing…' : 'Download Receipt'}
+                  </button>
                 </span>
               </li>
             ))}
@@ -321,6 +347,7 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
         </section>
       ) : null}
       <PayError pay={pay} />
+      <ReceiptDownloadError receipt={receiptPdf} />
       {saveFailed ? (
         <p role="alert" className="text-sm text-danger print:hidden">
           The PDF could not be made just now. Try again shortly.
