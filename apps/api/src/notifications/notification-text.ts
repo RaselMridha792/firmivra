@@ -291,6 +291,11 @@ const TEXT: Record<NotificationEvent, Writer> = {
       body: `The dispute of ${who(p)}'s payment for ${invoice} is closed. Stripe shows how it ended.`,
     };
   },
+  // A real package order, for the firm: the package and the client, never an amount.
+  'package-order.placed': (p) => ({
+    title: 'New package order',
+    body: `${who(p)} ordered ${text(p, 'package') ?? 'a package'}.${text(p, 'number') ? ` Invoice ${text(p, 'number')}.` : ''}`,
+  }),
   'account.password-changed': () => ({
     title: 'Password changed',
     body: "Your password was changed. If this wasn't you, contact your firm right away.",
@@ -344,6 +349,11 @@ const TEXT: Record<NotificationEvent, Writer> = {
     title: 'Tax plan approved',
     body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} was approved in the portal.`),
   }),
+  // Review 3 (R11-R12): the plan's name and its client, as the other tax plan items.
+  'tax-plan.review-requested': (p) => ({
+    title: 'Tax plan sent for your review',
+    body: forClient(p, `${text(p, 'title') ?? 'A tax plan'} is waiting for your internal review.`),
+  }),
   // B10: the business plan's name and its client.
   'advisory-plan.client-approved': (p) => ({
     title: 'Business plan approved',
@@ -357,10 +367,11 @@ const TEXT: Record<NotificationEvent, Writer> = {
   // Integrations Review 3 (R07): the tool the member asked for and its new status, in plain words.
   'integration-request.decided': (p) => {
     const tool = text(p, 'title') ?? 'the tool you asked for';
+    // Octavia (Dec 24): the requester's final words are Available or Unavailable.
     return text(p, 'status') === 'DECLINED'
       ? {
-          title: 'Integration request declined',
-          body: `Firmivra declined your integration request for ${tool}.`,
+          title: 'Integration unavailable',
+          body: `Your integration request for ${tool} is Unavailable.`,
         }
       : {
           title: 'Integration available',

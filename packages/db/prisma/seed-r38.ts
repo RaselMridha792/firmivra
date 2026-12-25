@@ -1,6 +1,7 @@
 // Synthetic LVP rows for the R38 work modules (Tasks, Compliance & Deadlines, Automations,
 // Bookkeeping, Tax Planning). Called once from seed.ts inside LVP's business scope; every row has
 // a fixed id or a natural key, so running the seed again changes nothing.
+import { createHash } from 'node:crypto';
 import type { TxClient } from '../src/client.js';
 
 export interface WorkSeedContext {
@@ -109,8 +110,13 @@ export const SEED_C1_IDS = {
   txRefund: id(210),
   refund: id(211),
   settlement: id(212),
+  /** Flow-N11: a bank statement of the bookkeeping client, attached to the September P&L. */
+  evidenceDocument: id(224),
+  reportEvidence: id(225),
   reportVersion: id(213),
   terms: id(214),
+  /** Flow-N10: a draft adjustment on the September P&L (in progress). */
+  reportAdjustment: id(223),
 } as const;
 
 export async function seedWorkModules(tx: TxClient, c: WorkSeedContext): Promise<void> {
@@ -1075,6 +1081,36 @@ async function seedBookkeepingLedger(tx: TxClient, c: WorkSeedContext) {
       matchedByUserId: c.staffId,
     },
   });
+  // Flow-N11: the in-progress P&L carries the client's September statement as evidence.
+  await tx.document.create({
+    data: {
+      ...base,
+      id: ids.evidenceDocument,
+      clientId: c.clientId,
+      direction: 'CLIENT_TO_FIRM',
+      fileName: 'September 2026 bank statement (sample).pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 64_200,
+      sha256: createHash('sha256').update('sample September statement').digest('hex'),
+      s3Key: `tenant/${businessId}/documents/${ids.evidenceDocument}`,
+      uploadedByUserId: c.staffId,
+    },
+  });
+  // New documents start unscanned; mark it clean once.
+  await tx.document.update({
+    where: { id: ids.evidenceDocument },
+    data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+  });
+  await tx.bookkeepingReportEvidence.create({
+    data: {
+      ...base,
+      id: ids.reportEvidence,
+      reportId: SEED_R38_IDS.bkReport1,
+      documentId: ids.evidenceDocument,
+      note: 'Shows the Stripe payout of September 5',
+      createdByUserId: c.staffId,
+    },
+  });
   await tx.bookkeepingReportVersion.create({
     data: {
       ...base,
@@ -1084,6 +1120,19 @@ async function seedBookkeepingLedger(tx: TxClient, c: WorkSeedContext) {
       parameters: { period: '2026-09', basis: 'ACCRUAL', compare: 'PRIOR_MONTH' },
       summary: { incomeCents: 482_500, expensesCents: 20_749, netCents: 461_751 },
       generatedByUserId: c.staffId,
+    },
+  });
+  // Flow-N10: the in-progress P&L moves a misfiled charge in its draft; the ledger is unchanged.
+  await tx.bookkeepingReportAdjustment.create({
+    data: {
+      ...base,
+      id: ids.reportAdjustment,
+      reportId: SEED_R38_IDS.bkReport1,
+      debitCategoryId: ids.catSoftware,
+      creditCategoryId: ids.catSupplies,
+      amountCents: 4_999n,
+      reason: 'A software subscription was filed as office supplies',
+      createdByUserId: c.staffId,
     },
   });
   await tx.bookkeepingTerms.create({
@@ -1365,6 +1414,7 @@ async function seedTaxPlanDetails(tx: TxClient, c: WorkSeedContext) {
       planId: SEED_R38_IDS.plan,
       version: 1,
       method: 'MANUAL',
+      manualMethod: 'PHONE',
       approvedOn: new Date('2026-10-20'),
       note: 'Approved by phone; the call notes are in the client file (sample).',
       recordedByUserId: c.ownerId,

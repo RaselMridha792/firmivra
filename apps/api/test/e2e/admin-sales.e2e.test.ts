@@ -27,6 +27,7 @@ import {
   SalesPipeline,
   SalesPipelineList,
   SalesPipelineSummary,
+  SalesPlan,
   SalesPlanList,
   SalesRevenueByPlan,
   SalesStageCounts,
@@ -50,6 +51,7 @@ const member = { id: randomUUID(), email: `r60-sales-member-${run}@firmivra.test
 const ids = {
   plan: '',
   oldPlan: '',
+  editPlan: '',
   closedTeam: '',
   firmA: '',
   firmB: '',
@@ -227,6 +229,25 @@ beforeAll(async () => {
         },
       })
     ).id;
+    ids.editPlan = (
+      await tx.platformPlan.create({
+        data: {
+          code: `FAKE_EDIT_${RUN}`,
+          name: `Fake Edit Plan ${run}`,
+          basePriceCents: 5_900,
+          includedSeats: 1,
+          maxSeats: 1,
+          displayOrder: 902,
+          features: {
+            create: [
+              { featureKey: 'fake_a', label: 'Fake A', createdAt: new Date(Date.now() - 3_000) },
+              { featureKey: 'fake_b', label: 'Fake B', createdAt: new Date(Date.now() - 2_000) },
+              { featureKey: 'fake_c', label: 'Fake C', createdAt: new Date(Date.now() - 1_000) },
+            ],
+          },
+        },
+      })
+    ).id;
     ids.oldPlan = (
       await tx.platformPlan.create({
         data: {
@@ -316,6 +337,8 @@ describe('the pickers', () => {
       maxSeats: 10,
       seatPriceCents: 2_900,
       features: [{ key: 'fake_feature', label: 'Fake feature' }],
+      // The two trials pay the listed price; the active firm has a negotiated price.
+      firmsOnPrice: 2,
     });
   });
 
@@ -337,6 +360,114 @@ describe('the pickers', () => {
       requires: ['TRANSACTION'],
       tone: 'teal',
     });
+  });
+});
+
+describe('Edit Plan', () => {
+  const body = (over: Record<string, unknown> = {}) => ({
+    name: `Fake Edited Plan ${run}`,
+    priceCents: 6_900,
+    includedSeats: 1,
+    maxSeats: 3,
+    seatPriceCents: 1_500,
+    includedLocations: 1,
+    locationPriceCents: null,
+    features: [
+      { key: 'fake_c', label: 'Fake C' },
+      { key: 'fake_a', label: 'Fake A, renamed' },
+      { key: 'fake_b', label: 'Fake B' },
+      { key: null, label: 'Fake new line' },
+    ],
+    ...over,
+  });
+
+  it('a firm Owner’s session gets 401', async () => {
+    const res = await call('patch', `/plans/${ids.editPlan}`, body(), fx.users.ownerA.email);
+    expect(res.status).toBe(401);
+  });
+
+  it('PATCH /plans/:id: name, price, limits and feature lines, in the order sent, audited', async () => {
+    const res = await call('patch', `/plans/${ids.editPlan}`, body());
+    expectStatus(res, 200);
+    const saved = SalesPlan.parse(res.body);
+    expect(saved).toMatchObject({
+      id: ids.editPlan,
+      code: `FAKE_EDIT_${RUN}`,
+      name: `Fake Edited Plan ${run}`,
+      priceCents: 6_900,
+      includedSeats: 1,
+      maxSeats: 3,
+      seatPriceCents: 1_500,
+      locationPriceCents: null,
+      billingCycle: 'MONTHLY',
+      displayOrder: 902,
+      active: true,
+      firmsOnPrice: 0,
+    });
+    expect(saved.features.map((f) => f.label)).toEqual([
+      'Fake C',
+      'Fake A, renamed',
+      'Fake B',
+      'Fake new line',
+    ]);
+    expect(saved.features.slice(0, 3).map((f) => f.key)).toEqual(['fake_c', 'fake_a', 'fake_b']);
+    expect(saved.features[3]!.key).toBe('custom_fake_new_line');
+
+    const listed = SalesPlanList.parse((await call('get', '/plans')).body).items.find(
+      (p) => p.id === ids.editPlan,
+    );
+    expect(listed?.features).toEqual(saved.features);
+
+    const audit = await owner('admin', (tx) =>
+      tx.auditLog.findMany({
+        where: { entityId: ids.editPlan, action: 'sales.plan.updated' },
+        select: { businessId: true, metadata: true },
+      }),
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.businessId).toBeNull();
+    expect(audit[0]!.metadata).toMatchObject({
+      code: `FAKE_EDIT_${RUN}`,
+      changed: {
+        name: { from: `Fake Edit Plan ${run}`, to: `Fake Edited Plan ${run}` },
+        priceCents: { from: 5_900, to: 6_900 },
+        maxSeats: { from: 1, to: 3 },
+        seatPriceCents: { from: null, to: 1_500 },
+      },
+      featuresAdded: ['Fake A, renamed', 'Fake new line'],
+      featuresRemoved: ['Fake A'],
+    });
+  });
+
+  it('PATCH /plans/:id: refuses what the form must fix, and an unknown plan', async () => {
+    const refused = async (over: Record<string, unknown>) => {
+      const res = await call('patch', `/plans/${ids.editPlan}`, body(over));
+      expectStatus(res, 400);
+      expect(code(res)).toBe('VALIDATION_FAILED');
+    };
+    await refused({ maxSeats: 0 });
+    await refused({ includedSeats: 5, maxSeats: 3 });
+    await refused({ priceCents: -1 });
+    await refused({ priceCents: 59.5 });
+    await refused({ features: [] });
+    await refused({
+      features: [
+        { key: null, label: 'Same' },
+        { key: null, label: 'same' },
+      ],
+    });
+    // A saved line left out: features are renamed or moved, never removed.
+    await refused({ features: [{ key: 'fake_b', label: 'Fake B' }] });
+    // A key the plan never had.
+    await refused({ features: [...body().features, { key: 'fake_z', label: 'Fake Z' }] });
+    await refused({ code: 'NEW_CODE' });
+    const unknown = await call('patch', `/plans/${randomUUID()}`, body());
+    expectStatus(unknown, 404);
+    // Nothing changed by the refusals.
+    const plan = SalesPlanList.parse((await call('get', '/plans')).body).items.find(
+      (p) => p.id === ids.editPlan,
+    );
+    expect(plan).toMatchObject({ priceCents: 6_900, maxSeats: 3 });
   });
 });
 

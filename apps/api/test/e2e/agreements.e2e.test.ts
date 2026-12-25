@@ -343,8 +343,31 @@ describe('firm agreements', () => {
       id: firms.a.serviceId,
       name: 'Books',
       kind: 'BOOKKEEPING',
+      agreementOff: false,
     });
     expect(list.services.map((s) => s.id)).not.toContain(firms.b.serviceId);
+    // Appointments Review 4 (R10): a service whose client agreement is turned off says so, on the
+    // list's services and on its own agreements (Settings > Legal's "Signing off" badge).
+    const setOff = async (agreementOff: boolean) => {
+      const owner = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+      await runInScope(owner, { kind: 'business', businessId: firms.a.id }, (tx) =>
+        tx.service.update({ where: { id: firms.a.serviceId }, data: { agreementOff } }),
+      );
+      await owner.$disconnect();
+    };
+    await setOff(true);
+    try {
+      const off = FirmAgreementList.parse((await asA('get', '')).body);
+      expect(off.services.find((s) => s.id === firms.a.serviceId)?.agreementOff).toBe(true);
+      expect(off.items.find((i) => i.id === service)?.service).toEqual({
+        id: firms.a.serviceId,
+        name: 'Books',
+        agreementOff: true,
+      });
+      expect(off.items.find((i) => i.id === firmWide)?.service).toBeNull();
+    } finally {
+      await setOff(false);
+    }
 
     const fw = await asA('post', `/${firmWide}/archive`);
     expect([fw.status, codeOf(fw)]).toEqual([409, 'FIRM_WIDE_REQUIRED']);

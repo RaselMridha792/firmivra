@@ -1,8 +1,11 @@
 import {
   type MembershipRole,
   type StaffAccessLevel,
+  type StaffDocumentType,
   StaffDraftData,
   type StaffEmploymentType,
+  type StaffPayFrequency,
+  type StaffPayType,
 } from '@firmivra/types';
 
 /** The four steps of Create Staff (guide §2), each its own page; the draft travels in `?draft=`. */
@@ -47,6 +50,33 @@ export const EMPLOYMENT_TYPES: Record<StaffEmploymentType, string> = {
   TEMPORARY: 'Temporary',
   SEASONAL: 'Seasonal',
   INTERN: 'Intern',
+  OTHER: 'Other',
+};
+
+export const PAY_TYPES: Record<StaffPayType, string> = {
+  SALARY: 'Salary',
+  HOURLY: 'Hourly',
+  COMMISSION: 'Commission',
+  PER_PROJECT: 'Per Project',
+  OTHER: 'Other',
+};
+
+export const PAY_FREQUENCIES: Record<StaffPayFrequency, string> = {
+  WEEKLY: 'Weekly',
+  BIWEEKLY: 'Every two weeks',
+  SEMIMONTHLY: 'Twice a month',
+  MONTHLY: 'Monthly',
+  ANNUALLY: 'Annually',
+};
+
+export const DOCUMENT_TYPES: Record<StaffDocumentType, string> = {
+  EMPLOYMENT_AGREEMENT: 'Employment Agreement',
+  CONTRACTOR_AGREEMENT: 'Contractor Agreement',
+  W4: 'W-4 Form',
+  DIRECT_DEPOSIT: 'Direct Deposit Form',
+  NDA: 'NDA',
+  CREDENTIAL_LICENSE: 'Credential / License',
+  TRAINING_ACKNOWLEDGMENT: 'Training Acknowledgment',
   OTHER: 'Other',
 };
 

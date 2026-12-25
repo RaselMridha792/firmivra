@@ -109,6 +109,63 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** A package the firm shows online, with an add-on a client may choose: the checkout's. */
+  catalogCheckoutPackage: {
+    async create({ tx, businessId, get }) {
+      const row = await tx.servicePackage.create({
+        data: {
+          businessId,
+          name: `Fake package ${tag()}`,
+          shortDescription: 'A fake package',
+          status: 'ACTIVE',
+          packagePriceCents: 1_500,
+          visibleToClients: true,
+          displayOnPortal: true,
+          allowClientAddOns: true,
+          categoryId: await get('catalogCategory'),
+        },
+      });
+      await tx.servicePackageItem.create({
+        data: { businessId, packageId: row.id, serviceId: await get('catalogPackageService') },
+      });
+      return row.id;
+    },
+  },
+  catalogCheckoutAddOn: {
+    async create({ tx, businessId, get }) {
+      const row = await tx.servicePackageAddOn.create({
+        data: {
+          businessId,
+          packageId: await get('catalogCheckoutPackage'),
+          name: 'Fake checkout add-on',
+          priceCents: 100,
+        },
+      });
+      return row.id;
+    },
+  },
+  /** Client X's order of that package, waiting for its invoice to be paid. */
+  catalogPackageOrder: {
+    clientPrivate: true,
+    async create({ tx, businessId, get }) {
+      const clientId = await get('client');
+      const invoice = await tx.invoice.create({
+        data: { businessId, clientId, number: `PKG-${tag()}` },
+      });
+      const row = await tx.packageOrder.create({
+        data: {
+          businessId,
+          clientId,
+          packageId: await get('catalogCheckoutPackage'),
+          invoiceId: invoice.id,
+          subtotalCents: 1_500,
+          totalCents: 1_500,
+          idempotencyKey: randomUUID(),
+        },
+      });
+      return row.id;
+    },
+  },
   catalogPromotion: {
     async create({ tx, businessId }) {
       const row = await tx.promotion.create({
@@ -229,6 +286,32 @@ export const cases: CaseModule['cases'] = {
     },
     bodyIds: { 'services.serviceId': 'catalogService' },
   },
+
+  // ---------- Package checkout (S&P Review 3) ----------
+  // The key is new on each request, so no request is answered with an earlier one's order.
+  'POST /api/v1/portal/:firmSlug/me/packages/:id/checkout/quote': {
+    params: { id: 'catalogCheckoutPackage' },
+    bodyIds: { addOnIds: 'catalogCheckoutAddOn' },
+  },
+  'POST /api/v1/portal/:firmSlug/me/packages/:id/orders': {
+    params: { id: 'catalogCheckoutPackage' },
+    body: () => ({ idempotencyKey: randomUUID() }),
+    bodyIds: { addOnIds: 'catalogCheckoutAddOn' },
+  },
+  'GET /api/v1/portal/:firmSlug/me/package-orders/:orderId': {
+    params: { orderId: 'catalogPackageOrder' },
+  },
+  [`POST ${BASE}/packages/:id/test-checkout/quote`]: {
+    params: { id: 'catalogCheckoutPackage' },
+    bodyIds: { addOnIds: 'catalogCheckoutAddOn', clientId: 'client' },
+  },
+  [`POST ${BASE}/packages/:id/test-orders`]: {
+    params: { id: 'catalogCheckoutPackage' },
+    body: () => ({ idempotencyKey: randomUUID() }),
+    bodyIds: { addOnIds: 'catalogCheckoutAddOn', clientId: 'client' },
+  },
+  [`GET ${BASE}/packages/:id/orders/summary`]: { params: { id: 'catalogPackage' } },
+  [`GET ${BASE}/packages/:id/orders`]: { params: { id: 'catalogPackage' } },
 
   // ---------- Promotions ----------
   [`PUT ${BASE}/promotions/:id`]: {

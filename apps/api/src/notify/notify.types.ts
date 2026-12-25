@@ -362,6 +362,27 @@ export interface NotifyTemplates {
   'payment.received': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
   /** Q23 (IP-041): a bank payment did not go through; the portal link to pay again. */
   'payment.failed': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
+  /**
+   * Services & Pricing Review 3: to a member (Owner, Admin, the client's assigned member), a
+   * client placed a package order. The package's name and the invoice's number; never the
+   * client's name or an amount. `link` is the client's invoices on the firm's app site.
+   */
+  'package-order.placed': IgnoredFirmName & {
+    name: string;
+    packageName: string;
+    invoiceNumber: string;
+    link: string;
+  };
+  /**
+   * To the client: their $0 package order is complete. `status` is what their screen says
+   * ("Confirmed — no payment due"); never "Canceled", never an invoice. `link` is the portal.
+   */
+  'package-order.confirmed': IgnoredFirmName & {
+    name: string;
+    packageName: string;
+    status: string;
+    link: string;
+  };
 
   // ----- Firm Sign (R13): titles, names, dates, links and the sender's own note on a request;
   // never a field value, document content or a decline or void reason -----
@@ -398,6 +419,9 @@ export interface NotifyTemplates {
     waitingOn?: string[] | null;
     link: string;
   };
+  /** R3-R03: a template test send, carrying the already rendered subject and body. */
+  'template.test-email': { subject: string; body: string };
+  'template.test-sms': { body: string };
 }
 
 /** The person the email is for (their name, or empty for "Hello,") and the request's title. */
@@ -462,6 +486,8 @@ export type NotifyChannel = 'email' | 'sms';
 
 /** The channel each template goes out on. */
 export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> = {
+  'template.test-email': 'email',
+  'template.test-sms': 'sms',
   'staff.invite': 'email',
   'staff.phone-code': 'sms',
   'staff.mfa-reset': 'email',
@@ -506,6 +532,8 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
   'invoice.overdue': 'email',
   'payment.received': 'email',
   'payment.failed': 'email',
+  'package-order.placed': 'email',
+  'package-order.confirmed': 'email',
   'esign.request': 'email',
   'esign.code': 'email',
   'esign.reminder': 'email',
@@ -540,6 +568,8 @@ export const TEMPLATE_CHANNEL: Readonly<Record<NotifyTemplate, NotifyChannel>> =
 export type NotifySender = 'firm' | 'platform';
 
 export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
+  'template.test-email': 'firm',
+  'template.test-sms': 'firm',
   'staff.invite': 'firm',
   'staff.phone-code': 'firm',
   'staff.mfa-reset': 'firm',
@@ -584,6 +614,8 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
   'invoice.overdue': 'firm',
   'payment.received': 'firm',
   'payment.failed': 'firm',
+  'package-order.placed': 'firm',
+  'package-order.confirmed': 'firm',
   'esign.request': 'firm',
   'esign.code': 'firm',
   'esign.reminder': 'firm',
@@ -615,6 +647,8 @@ export const TEMPLATE_SENDER: Readonly<Record<NotifyTemplate, NotifySender>> = {
  * (they are part of signing in or of a decision about them).
  */
 export const ALWAYS_SENT: ReadonlySet<NotifyTemplate> = new Set<NotifyTemplate>([
+  'template.test-email',
+  'template.test-sms',
   'staff.invite',
   'staff.phone-code',
   'staff.mfa-reset',
@@ -661,6 +695,8 @@ export const ALWAYS_SENT: ReadonlySet<NotifyTemplate> = new Set<NotifyTemplate>(
  * ignore preferences, like ALWAYS_SENT: the database keeps no preference for them.
  */
 export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCategory>> = {
+  'template.test-email': 'ACCOUNT',
+  'template.test-sms': 'ACCOUNT',
   'staff.invite': 'ACCOUNT',
   'staff.phone-code': 'ACCOUNT',
   'staff.mfa-reset': 'ACCOUNT',
@@ -705,6 +741,8 @@ export const TEMPLATE_CATEGORY: Readonly<Record<NotifyTemplate, NotificationCate
   'invoice.overdue': 'BILLING',
   'payment.received': 'BILLING',
   'payment.failed': 'BILLING',
+  'package-order.placed': 'BILLING',
+  'package-order.confirmed': 'BILLING',
   // No e-sign category yet: Firm Sign notices are document notices, except the always-sent ones.
   'esign.request': 'ACCOUNT',
   'esign.code': 'ACCOUNT',
@@ -772,6 +810,8 @@ export interface SendResult {
 }
 
 export interface NotifyService {
+  /** False when the firm has no SMS provider (a log-only stand-in). */
+  readonly smsConfigured?: boolean;
   /**
    * Sends one message. Resolves once the provider (or, in a log mode, the API log) has it.
    * Rejects with NotifyDeliveryError when the provider refuses it or cannot be reached, and with

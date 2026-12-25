@@ -5,7 +5,8 @@ import { expect, test } from '@playwright/test';
 // (mocks/communications.ts, `?mockState=email-held`) as the Owner. Synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/communications`;
-const NOTE = 'On this test site, emails go only to your firm’s own team addresses.';
+const NOTE =
+  'On this test site, emails go only to your firm’s own team addresses. Firmivra’s administrators turn client email on for the live site.';
 
 test('the builder and the results say emails go only to the firm’s own team', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });

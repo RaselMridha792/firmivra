@@ -28,13 +28,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { DATABASE } from '../database/database.module.js';
-import {
-  checkAssignee,
-  isUniqueViolation,
-  memberNames,
-  notAMember,
-  sentFields,
-} from '../workspaces/common.js';
+import { checkAssignee, isUniqueViolation, memberNames, sentFields } from '../workspaces/common.js';
 import {
   addActivity,
   type BookkeepingActor,
@@ -76,6 +70,7 @@ import {
 import { BookkeepingStatusService, readSettings } from './bookkeeping-status.service.js';
 import { effectivePortalDefaults } from './portal-defaults.js';
 import { providerNotReady, providerSetupOf } from './provider-setup.js';
+import { checkReviewerMember } from './review-routing.js';
 
 type ClientsQuery = z.output<typeof BookkeepingClientsQuery>;
 /** What the list's rows depend on: its tab and filters, not its order or page. */
@@ -642,7 +637,8 @@ export class BookkeepingClientsService {
       });
       if (!client) throw errors.notFound();
       if (body.assignedUserId) await checkAssignee(tx, businessId, body.assignedUserId, client);
-      if (body.reviewerUserId) await this.checkReviewer(tx, businessId, body.reviewerUserId);
+      if (body.reviewerUserId)
+        await this.checkReviewer(tx, businessId, body.reviewerUserId, client.assignedUserId);
       let engagement = await tx.engagement.findFirst({
         where: {
           businessId,
@@ -741,13 +737,18 @@ export class BookkeepingClientsService {
     return this.get(businessId, actor, id, false);
   }
 
-  /** A reviewer is an active member of this firm (FOR SHARE keeps them so until the change commits). */
-  private async checkReviewer(tx: TxClient, businessId: string, userId: string) {
-    const [member] = await tx.$queryRaw<{ status: string }[]>`
-      SELECT status::text AS status FROM memberships
-      WHERE business_id = ${businessId}::uuid AND user_id = ${userId}::uuid
-      FOR SHARE`;
-    if (!member || member.status !== 'ACTIVE') throw notAMember();
+  /**
+   * A reviewer is an active member of this firm whose role may review and who can open this
+   * client's work (FOR SHARE keeps them so until the change commits): the same rule as Choose
+   * Reviewer (review-routing.ts).
+   */
+  private checkReviewer(
+    tx: TxClient,
+    businessId: string,
+    userId: string,
+    clientAssigneeUserId: string | null,
+  ) {
+    return checkReviewerMember(tx, businessId, userId, clientAssigneeUserId);
   }
 
   // ---------- Workspace ----------
@@ -976,7 +977,14 @@ export class BookkeepingClientsService {
         recompute = true;
       }
       if (body.reviewerUserId !== undefined) {
-        if (body.reviewerUserId) await this.checkReviewer(tx, businessId, body.reviewerUserId);
+        if (body.reviewerUserId) {
+          await this.checkReviewer(
+            tx,
+            businessId,
+            body.reviewerUserId,
+            await this.clientAssignee(tx, businessId, p.engagement.clientId),
+          );
+        }
         data.reviewerUserId = body.reviewerUserId;
       }
       if (body.portalDefaults !== undefined) {

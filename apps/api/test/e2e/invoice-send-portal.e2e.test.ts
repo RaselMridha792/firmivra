@@ -238,6 +238,39 @@ describe('invoice.sent', () => {
 });
 
 describe('portal pages', () => {
+  // Client Portal Review 3 R09: the Taxes tab's payment card lists every invoice to pay
+  // (view=DUE, section=CURRENT), a Payroll service's invoice too, not only the tax ones.
+  it('lists a Payroll service invoice with the others to pay', async () => {
+    const payroll = await t.inScope(t.ids.firmA, async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: t.ids.firmA, kind: 'PAYROLL', name: `Payroll ${Date.now()}` },
+      });
+      return (
+        await tx.engagement.create({
+          data: {
+            businessId: t.ids.firmA,
+            clientId: t.ids.one,
+            serviceId: service.id,
+            title: 'Payroll processing',
+          },
+        })
+      ).id;
+    });
+    const tax = await create(t.ids.one, { engagementId: t.ids.engagementOne });
+    const pay = await create(t.ids.one, {
+      engagementId: payroll,
+      lines: [{ description: 'Payroll processing, December', unitAmountCents: 15_000 }],
+    });
+    expectOk(await send(tax.id));
+    expectOk(await send(pay.id));
+    const due = MyList.parse(
+      expectOk(await t.portal('get', '?view=DUE&section=CURRENT&limit=100', t.people.primary)).body,
+    );
+    const ids = due.items.map((i) => i.id);
+    expect(ids).toContain(tax.id);
+    expect(ids).toContain(pay.id);
+  });
+
   it('a cursor still works after the invoice it ends on has left the view', async () => {
     const ids: string[] = [];
     for (const due of [5, 6, 7]) {

@@ -17,7 +17,7 @@ interface Kpi {
   rise?: number;
   note: string;
   noteTone: string;
-  /** Where the card opens (Octavia's SM9): the matching list, or Teams & Departments. */
+  /** Where the card opens (Octavia's SM9, R02): the list of exactly the records it counts. */
   href: string;
 }
 
@@ -74,7 +74,7 @@ export function StaffKpis() {
       value: s?.departments,
       note: 'Across your organization',
       noteTone: 'text-link',
-      href: '/team/departments',
+      href: '/team/departments?status=active',
     },
   ];
   return (

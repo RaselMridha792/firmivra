@@ -43,6 +43,7 @@ export const TeamMember = z.object({
   workload: z
     .object({
       activeClients: z.number().int().min(0),
+      /** Null without a maximum, and while the member's Workload Limit switch is off (R06). */
       maxActiveClients: z.number().int().nullable(),
       acceptsNewClients: z.boolean(),
     })

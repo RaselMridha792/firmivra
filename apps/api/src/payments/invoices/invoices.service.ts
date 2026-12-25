@@ -658,7 +658,7 @@ export class InvoicesService {
    * firm take their numbers one at a time (a transaction-scoped advisory lock), so two at once
    * never pick the same one.
    */
-  private async nextNumber(tx: TxClient, businessId: string): Promise<string> {
+  async nextNumber(tx: TxClient, businessId: string): Promise<string> {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`invoice-number:${businessId}`}, 0))`;
     const year = (await firmToday(tx, businessId)).today.slice(0, 4);
     const [row] = await tx.$queryRaw<{ n: number | null }[]>`

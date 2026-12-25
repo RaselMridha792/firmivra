@@ -89,10 +89,10 @@ test('a request opens with every field; an interim status tells nobody', async (
   await drawer.getByLabel('Status', { exact: true }).selectOption('REVIEWING');
   await drawer.getByRole('button', { name: 'Save' }).click();
   await expect(drawer.getByRole('status')).toContainText(
-    `Saved ${GUSTO}: In review. The firm sees the new status on its My requests; no notice is sent.`,
+    `Saved ${GUSTO}: Under Review. The firm sees "Under Review" on its My requests; no notice is sent to it. Super Admins are notified.`,
   );
   const history = drawer.getByTestId('request-history');
-  await expect(history).toContainText('Morgan Admin changed the status from New to In review');
+  await expect(history).toContainText('Morgan Admin changed the status from New to Under Review');
   await expect(history).not.toContainText('was told');
   await expect(drawer.getByRole('button', { name: 'Save' })).toBeDisabled();
 });
@@ -124,6 +124,6 @@ test('a requester who left the firm is not told, and the history says why', asyn
   await drawer.getByLabel('Status', { exact: true }).selectOption('DECLINED');
   await drawer.getByRole('button', { name: 'Save' }).click();
   await expect(drawer.getByTestId('request-history')).toContainText(
-    'No Declined notice sent: the requester is no longer an active member of the firm',
+    'No Unavailable notice sent: the requester is no longer an active member of the firm',
   );
 });

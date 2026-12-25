@@ -8,6 +8,7 @@ import {
   StaffEmploymentType,
   type StaffImportField,
   type StaffImportPreview,
+  type StaffImportProblemRow,
   type StaffImportResult,
   type StaffImportRowError,
 } from '@firmivra/types';
@@ -23,10 +24,15 @@ import { requireManager, type StaffActor } from './staff.common.js';
 type Out<S extends z.ZodType> = z.output<S>;
 type Values = Partial<Record<StaffImportField, string>>;
 
-/** A previewed row the import acts on (staff_import_previews.rows). */
+/**
+ * A previewed row (staff_import_previews.rows). 'skip' (Review 3, R04) is a row the preview found
+ * invalid: kept with its reason so the results can count and list it, never tried by the import.
+ */
 interface PlannedRow {
   row: number;
-  action: 'create' | 'update';
+  action: 'create' | 'update' | 'skip';
+  /** Why a 'skip' row was left out. */
+  message?: string;
   /** The member an update changes. */
   membershipId?: string;
   email: string;
@@ -81,7 +87,13 @@ const rowKey = (previewId: string, row: number) => {
   const h = createHash('sha256').update(`staff-import:${previewId}:${row}`).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 };
-const csvCell = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+/** The most of an invalid email cell kept for the problem-rows file. */
+const EMAIL_KEPT = 254;
+const csvCell = (raw: string) => {
+  // A cell the file brought (an email that is not one) never opens as a spreadsheet formula.
+  const v = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+};
 const messageOf = (e: unknown) => {
   if (e instanceof HttpException) {
     const body = e.getResponse() as { message?: unknown };
@@ -136,6 +148,7 @@ export class StaffImportService {
       const seen = new Set<string>();
       const errors: StaffImportRowError[] = [];
       const planned: PlannedRow[] = [];
+      const skipped: PlannedRow[] = [];
       body.rows.forEach((source, i) => {
         const row = i + 1;
         const v: Values = {};
@@ -200,6 +213,13 @@ export class StaffImportService {
         }
         if (rowErrors.length) {
           errors.push(...rowErrors);
+          skipped.push({
+            row,
+            action: 'skip',
+            // What the file had, valid or not: the problem-rows file names the row by it.
+            email: address || (v.email ?? '').slice(0, EMAIL_KEPT),
+            message: [...new Set(rowErrors.map((e) => e.message))].join('; ').slice(0, 400),
+          });
           return;
         }
         planned.push({
@@ -225,7 +245,7 @@ export class StaffImportService {
             data: {
               businessId,
               createdById: by,
-              rows: planned as unknown as Prisma.InputJsonValue,
+              rows: [...planned, ...skipped] as unknown as Prisma.InputJsonValue,
             },
             select: { id: true },
           })
@@ -259,6 +279,7 @@ export class StaffImportService {
    * Imports a preview once, as its author (400 IMPORT_PREVIEW_EXPIRED otherwise, or after an
    * hour). Each row goes through Create Staff (invited when `sendInvitations`, else NOT_SENT) or
    * Edit Staff; a row that fails is counted and listed in the error file, and the rest go on.
+   * Rows the preview found invalid are counted apart as skipped (R04), never as failures.
    */
   async import(
     tenant: TenantContext,
@@ -299,8 +320,12 @@ export class StaffImportService {
     let created = 0;
     let updated = 0;
     let invitationsSent = 0;
+    let invitationsNotSent = 0;
     const failures: { row: number; email: string; message: string }[] = [];
+    // R04: rows the preview left out are reported as skipped; they were never tried.
+    const skipped = rows.filter((r) => r.action === 'skip');
     for (const r of rows) {
+      if (r.action === 'skip') continue;
       try {
         if (r.action === 'create') {
           const out = await this.write.create(tenant, actor, {
@@ -323,6 +348,7 @@ export class StaffImportService {
           });
           created++;
           if (out.invitation.status === 'SENT') invitationsSent++;
+          else invitationsNotSent++;
         } else if (r.membershipId) {
           const now = await this.read.get(tenant, actor.userId, r.membershipId);
           const departmentIds = r.departmentId
@@ -350,20 +376,48 @@ export class StaffImportService {
     await this.audit.log(
       'staff.imported',
       { type: 'staff_import_preview', id: previewId },
-      { fileName, created, updated, failed: failures.length, invitationsSent },
+      {
+        fileName,
+        created,
+        updated,
+        skipped: skipped.length,
+        failed: failures.length,
+        invitationsSent,
+        invitationsNotSent,
+      },
       { businessId },
     );
-    const csv = failures.length
-      ? `${String.fromCharCode(0xfeff)}row,email,error\r\n${failures
-          .map((f) => [String(f.row), f.email, f.message].map(csvCell).join(','))
+    const problems = [
+      ...skipped.map((r) => ({
+        row: r.row,
+        email: r.email,
+        outcome: 'SKIPPED' as const,
+        message: r.message ?? 'This row was not valid',
+      })),
+      ...failures.map((f) => ({ ...f, outcome: 'FAILED' as const })),
+    ].sort((a, b) => a.row - b.row);
+    const csv = problems.length
+      ? `${String.fromCharCode(0xfeff)}row,email,outcome,error\r\n${problems
+          .map((p) =>
+            [String(p.row), p.email, p.outcome === 'SKIPPED' ? 'Skipped' : 'Failed', p.message]
+              .map(csvCell)
+              .join(','),
+          )
           .join('\r\n')}\r\n`
       : null;
     return {
       created,
       updated,
+      skipped: skipped.length,
       failed: failures.length,
       invitationsSent,
-      // Built here and handed to the browser: the failed rows are the firm's own, never stored.
+      invitationsNotSent,
+      problems: problems.map(({ row, outcome, message }): StaffImportProblemRow => ({
+        row,
+        outcome,
+        message,
+      })),
+      // Built here and handed to the browser: the rows are the firm's own, never stored.
       errorFileUrl: csv ? `data:text/csv;base64,${Buffer.from(csv).toString('base64')}` : null,
     };
   }

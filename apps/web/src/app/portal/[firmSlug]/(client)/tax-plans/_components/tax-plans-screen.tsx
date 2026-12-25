@@ -4,10 +4,12 @@ import { MY_TAX_PLAN_STATE_LABELS, type MyTaxPlanState } from '@firmivra/types';
 import { Badge, Card } from '@firmivra/ui';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
+import { useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
 import { PortalPageHeader } from '../../_components/portal-page-header';
+import { FirmRequests } from './firm-requests';
 
 export const STATE_TONE: Record<MyTaxPlanState, 'warning' | 'info' | 'success' | 'neutral'> = {
   AWAITING_REVIEW: 'warning',
@@ -27,11 +29,32 @@ export const dayText = (iso: string) => DAY.format(new Date(iso));
 export function TaxPlansScreen() {
   const { firmSlug } = useParams<{ firmSlug: string }>();
   const plans = useApiQuery(['my-tax-plans', firmSlug], () => api.myTaxPlans(firmSlug).list());
+  // R12: what the firm asked, also about a plan it has not sent yet.
+  const asked = useApiQuery(['my-tax-plans', firmSlug, 'firm-requests'], () =>
+    api.myTaxPlans(firmSlug).firmRequests(),
+  );
+  const [notice, setNotice] = useState('');
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
       <PortalPageHeader
         title="Tax Plans"
         subtitle="The tax plans your firm sent you. Open one to review it, approve it or ask about it."
+      />
+      {notice ? (
+        <p
+          role="status"
+          data-testid="plans-notice"
+          className="rounded-card bg-success-soft px-4 py-3 text-sm text-text"
+        >
+          {notice}
+        </p>
+      ) : null}
+      <FirmRequests
+        items={asked.data ?? []}
+        slug={firmSlug}
+        queryKey={['my-tax-plans', firmSlug]}
+        showPlan
+        onAnswered={() => setNotice('Your answer was sent to the firm.')}
       />
       <PageState
         query={plans}

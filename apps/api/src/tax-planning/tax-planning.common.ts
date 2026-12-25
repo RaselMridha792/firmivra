@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { Prisma } from '@firmivra/db';
+import type { Prisma, TxClient } from '@firmivra/db';
 import {
   isGridFirmRole,
   roleCan,
@@ -12,6 +12,7 @@ import {
   type TaxPlanningErrorCode,
 } from '@firmivra/types';
 import type { TenantContext } from '../common/request-context.js';
+import { approvableVersion } from './workflow.js';
 
 /**
  * C27 (Review 2): the statuses in which a plan's content is frozen (what the client sees and
@@ -288,3 +289,38 @@ export const CLOSED_OPPORTUNITY_STATUSES = [
   'IMPLEMENTED',
   'CLOSED',
 ] as const;
+
+/**
+ * Review 3 R11: the version an approval may be recorded for now (workflow.ts approvableVersion),
+ * read from the plan's kept versions and history: the newest sent for review, unless the plan was
+ * opened for work since. The same rule for the client's Approve and Record Client Approval.
+ */
+export async function versionAwaitingApproval(
+  tx: TxClient,
+  businessId: string,
+  planId: string,
+  status: string,
+): Promise<number | null> {
+  if (status !== 'AWAITING_CLIENT' && status !== 'READY_FOR_REVIEW') return null;
+  const [sent, reopened] = await Promise.all([
+    tx.taxPlanVersion.findFirst({
+      where: { businessId, planId, event: 'SENT' },
+      orderBy: { version: 'desc' },
+      select: { version: true, createdAt: true },
+    }),
+    tx.taxPlanEvent.findFirst({
+      where: {
+        businessId,
+        planId,
+        OR: [{ kind: { in: ['REVISE', 'REOPEN'] } }, { toStatus: 'IN_PROGRESS' }],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    }),
+  ]);
+  return approvableVersion({
+    status,
+    sent: sent ? { version: sent.version, at: sent.createdAt } : null,
+    reopenedAt: reopened?.createdAt ?? null,
+  });
+}

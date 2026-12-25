@@ -69,16 +69,20 @@ test('the directory filters, and the row menu acts as the status allows', async 
   await page.getByLabel('Department', { exact: true }).selectOption({ label: 'All Departments' });
   await page.getByLabel('Search staff').fill('whitley');
   await expect(names).toHaveCount(1);
-  await expect(page.getByRole('row').filter({ hasText: 'Sam Whitley' })).toContainText('Invited');
+  await expect(page.getByRole('row').filter({ hasText: 'Sam Whitley' })).toContainText(
+    'Invitation sent',
+  );
 
   // The invited person: resend (the old page's Resend invite).
   await page.getByRole('button', { name: 'Actions for Sam Whitley' }).click();
   await expect(page.getByRole('menuitem', { name: 'Revoke Invitation' })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Lock Account' })).toHaveCount(0);
   await page.getByRole('menuitem', { name: 'Resend Invitation' }).click();
-  await expect(page.getByTestId('staff-result')).toHaveText(
-    'A fresh invitation was emailed to Sam Whitley.',
-  );
+  // Staff Review 3, R01: the recipient is confirmed before the email goes out.
+  const confirm = page.getByRole('dialog');
+  await expect(confirm.getByTestId('invite-recipient')).toContainText('Sam Whitley');
+  await confirm.getByRole('button', { name: 'Confirm & Send Invitation' }).click();
+  await expect(page.getByTestId('staff-result')).toContainText('The invitation was emailed to');
 
   // An active person: deactivate asks first, then the row and the cards follow.
   await page.getByLabel('Search staff').fill('');

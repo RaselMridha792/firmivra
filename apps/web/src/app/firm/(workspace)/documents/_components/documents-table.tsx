@@ -88,7 +88,7 @@ export function DocumentsTable({
           <span className="min-w-0">
             <Link
               href={`/documents/${row.id}`}
-              className="block truncate font-semibold text-heading hover:text-action hover:underline"
+              className="block truncate font-semibold text-heading hover:text-action hover:underline focus-visible:whitespace-normal focus-visible:wrap-anywhere"
               data-testid="document-name"
               title={row.fileName}
             >

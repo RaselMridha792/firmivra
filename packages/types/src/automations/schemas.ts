@@ -8,6 +8,7 @@ import {
   AutomationRunStatus,
   AutomationStatus,
   AutomationTiming,
+  AutomationCustomFieldType,
   MatchMode,
   OffsetUnit,
   TaskPriority,
@@ -52,6 +53,27 @@ export const AutomationEventCode = z
 export const AutomationActionType = z
   .string()
   .regex(/^[A-Z][A-Z0-9_]{1,39}$/, 'Use an action type code');
+
+/** A firm-defined client profile field used by the custom-field trigger. */
+export const AutomationCustomFieldDefinition = z.object({
+  id: z.uuid(),
+  key: z.string().regex(/^[a-z][a-zA-Z0-9_]{0,39}$/),
+  label: z.string().min(1).max(80),
+  valueType: AutomationCustomFieldType,
+  archivedAt: DateTime.nullable(),
+  createdAt: DateTime,
+});
+export type AutomationCustomFieldDefinition = z.infer<typeof AutomationCustomFieldDefinition>;
+
+/** A firm may define at most this many client fields. */
+export const MAX_AUTOMATION_CUSTOM_FIELDS = 50;
+
+export const CreateAutomationCustomFieldRequest = z.strictObject({
+  key: z.string().regex(/^[a-z][a-zA-Z0-9_]{0,39}$/),
+  label: z.string().trim().min(1).max(80),
+  valueType: AutomationCustomFieldType,
+});
+export type CreateAutomationCustomFieldRequest = z.input<typeof CreateAutomationCustomFieldRequest>;
 
 // ---------- The catalog (data, from the API) ----------
 
@@ -216,6 +238,9 @@ const ConfigValue = z.union([
 export const AutomationEventSource = z.enum(['INTEGRATION_VERIFIED', 'MANUAL', 'EITHER']);
 export type AutomationEventSource = z.infer<typeof AutomationEventSource>;
 
+/** Maximum business-day offset accepted by automation trigger definitions. */
+export const MAX_BUSINESS_DAY_OFFSET = 260;
+
 /** Step 1: what starts the rule. BEFORE and AFTER need an offset; IMMEDIATE and SCHEDULED have none. */
 export const AutomationTrigger = z
   .strictObject({
@@ -250,6 +275,17 @@ export const AutomationTrigger = z
         code: 'custom',
         path: ['offsetValue'],
         message: 'An immediate or scheduled rule has no offset',
+      });
+    }
+    if (
+      t.offsetUnit === 'BUSINESS_DAY' &&
+      t.offsetValue != null &&
+      t.offsetValue > MAX_BUSINESS_DAY_OFFSET
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['offsetValue'],
+        message: `Use at most ${MAX_BUSINESS_DAY_OFFSET} business days`,
       });
     }
   });

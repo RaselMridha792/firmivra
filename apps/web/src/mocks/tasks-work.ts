@@ -1282,6 +1282,9 @@ export function createTaskWorkMock(options: Options = {}): TaskWorkClient {
     create: async (body) => {
       await mockDelay();
       const b = parseInput(CreateTaskDetailRequest, body);
+      // C15 (Tax Planning Review 3 R08): as the API, only an active member may own a task.
+      if (b.assignedUserId && !members.some((m) => m.userId === b.assignedUserId))
+        throw fail(409, 'NOT_A_MEMBER', 'The assignee is not an active member of the firm');
       const first = keyed(b.idempotencyKey, 'create');
       if (first) return copy(touchless(find(first.id)));
       const client = CLIENTS.find((c) => c.id === b.clientId) ?? {

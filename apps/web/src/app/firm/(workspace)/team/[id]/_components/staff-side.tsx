@@ -9,7 +9,6 @@ import {
   EnvelopeSimple,
   type Icon,
   Key,
-  Lightning,
   LockSimple,
   MapPin,
   NotePencil,
@@ -27,8 +26,14 @@ import { type ReactNode, createElement, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { ApartBlock } from '../../_components/profile-sections';
 import { NOT_LOADED } from '../../_components/quiet-card';
 import { RowMenu } from '../../_components/row-menu';
+import {
+  invitationLabel,
+  inviteActionLabel,
+  SendInvitationModal,
+} from '../../_components/send-invitation';
 import { CAPABILITY_ORDER } from '../../roles/_components/role-parts';
 import { mayDo, type StaffAction } from './staff-actions';
 import { MEMBER_ERRORS, STATUS_LOOKS, longDate } from './staff-parts';
@@ -118,7 +123,7 @@ export function ProfileCard({
           <p className="text-lg font-bold break-words text-heading">{member.name}</p>
           <span className="flex w-fit flex-wrap gap-1.5">
             <Badge tone={status.tone} dot>
-              {status.label}
+              {invitationLabel(member, status.label)}
             </Badge>
             {/* SM14: the firm's Original Owner, apart from delegated Owners. */}
             {member.authority.originalOwner ? (
@@ -174,8 +179,12 @@ function fits(action: StaffAction | 'resend', member: StaffDetail): boolean {
   return signedIn;
 }
 
-/** Reset Password, Reset MFA, Resend Invite, Sign Out All Sessions, Deactivate and Delete. */
-export function QuickActions({
+/**
+ * Reset Password, Reset MFA, Resend Invite, Sign Out All Sessions, Deactivate and Delete. Staff
+ * Review 3 R03: the security actions sit apart inside Access & Security, away from the everyday
+ * fields. Each one asks first and takes effect on its own; Save Changes never runs them.
+ */
+export function SecurityActions({
   member,
   enabled,
   onAction,
@@ -186,13 +195,16 @@ export function QuickActions({
   onAction: (action: StaffAction) => void;
   message: { text: string; error?: boolean } | null;
 }) {
-  const resend = useApiMutation((id: string) => api.staff.resendInvite(id), {
-    invalidate: ['staff'],
-  });
+  // R01: Send Invitation asks who it goes to before anything is emailed.
+  const [inviting, setInviting] = useState(false);
   const [sent, setSent] = useState('');
   return (
-    <SideCard title="Quick Actions" icon={Lightning} testId="quick-actions">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+    <ApartBlock
+      title="Security Actions"
+      note="Each action asks first and takes effect at once. Save Changes does not run them."
+      testId="quick-actions"
+    >
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {TILES.map((tile) => {
           const on =
             enabled &&
@@ -203,14 +215,12 @@ export function QuickActions({
             <button
               key={tile.action}
               type="button"
-              disabled={!on || resend.isPending}
+              disabled={!on}
               onClick={() => {
                 if (!member) return;
                 if (tile.action === 'resend') {
                   setSent('');
-                  resend.mutate(member.id, {
-                    onSuccess: () => setSent(`A fresh invitation was emailed to ${member.name}.`),
-                  });
+                  setInviting(true);
                 } else onAction(tile.action);
               }}
               className="flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-lg border border-divider bg-surface p-2 text-center text-xs font-medium text-text hover:bg-canvas disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-surface"
@@ -220,16 +230,24 @@ export function QuickActions({
                 weight: 'fill',
                 className: `size-6 ${tile.danger ? 'text-danger' : 'text-heading'}`,
               })}
-              {tile.label}
+              {tile.action === 'resend' && member
+                ? inviteActionLabel(member, tile.label)
+                : tile.label}
             </button>
           );
         })}
       </div>
-      {resend.error ? (
-        <p role="alert" className="text-sm text-danger">
-          {errorMessage(resend.error, MEMBER_ERRORS)}
-        </p>
-      ) : sent || message ? (
+      {inviting && member ? (
+        <SendInvitationModal
+          member={member}
+          onClose={() => setInviting(false)}
+          onDone={(text) => {
+            setInviting(false);
+            setSent(text);
+          }}
+        />
+      ) : null}
+      {sent || message ? (
         <p
           role={message?.error ? 'alert' : 'status'}
           data-testid="action-result"
@@ -238,7 +256,7 @@ export function QuickActions({
           {sent || message?.text}
         </p>
       ) : null}
-    </SideCard>
+    </ApartBlock>
   );
 }
 

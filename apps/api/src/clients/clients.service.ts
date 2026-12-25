@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
 import {
   clearedFieldIssues,
+  serviceIdsOf,
   zipStateCheck,
   type BulkClientsRequest,
   type BulkClientsResponse,
@@ -97,6 +98,17 @@ const duplicateEmail = () =>
   new ConflictException({ code: 'DUPLICATE_EMAIL', message: 'Another client has this email' });
 const archived = () =>
   new ConflictException({ code: 'CLIENT_ARCHIVED', message: 'Restore the client first' });
+
+function customFieldValueMatches(type: string, value: string | number | boolean | null): boolean {
+  if (value === null) return true;
+  if (type === 'TEXT') return typeof value === 'string';
+  if (type === 'NUMBER') return typeof value === 'number' && Number.isFinite(value);
+  if (type === 'BOOLEAN') return typeof value === 'boolean';
+  if (type !== 'DATE' || typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+    return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
 
 /**
  * Clients Review 2: what else a list search finds. The Client ID: "CL-10024" or "10024", or the
@@ -270,6 +282,7 @@ function toRecord(row: RecordRow, dob: DateOfBirthView, taxIdFullView: boolean):
         postalCode: p?.postalCode ?? null,
         country: p?.country ?? 'US',
       },
+      customFields: customFieldValues(p?.customFields),
       preferredContactMethod: p?.preferredContactMethod ?? null,
       referralSource: p?.referralSource ?? null,
       additionalInfo: p?.additionalInfo ?? null,
@@ -303,11 +316,49 @@ function toRecord(row: RecordRow, dob: DateOfBirthView, taxIdFullView: boolean):
   };
 }
 
+function customFieldValues(value: Prisma.JsonValue | null | undefined) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([key, field]) =>
+        /^[a-z][a-zA-Z0-9_]{0,39}$/.test(key) &&
+        (field === null ||
+          typeof field === 'string' ||
+          typeof field === 'boolean' ||
+          (typeof field === 'number' && Number.isFinite(field))),
+    ),
+  ) as Record<string, string | number | boolean | null>;
+}
+
 /**
  * An advisory workstream the client is enrolled in (Octavia's E3): the counterpart of a PENDING or
  * ACTIVE engagement. Interested, proposed, completed and declined ones are not enrolments.
  */
 const ENROLLED_WORKSTREAMS = ['ACCEPTED', 'IN_PROGRESS', 'AWAITING_CLIENT', 'ON_HOLD'] as const;
+
+/**
+ * Clients enrolled in any of these services, as the service tabs count one (Clients Review 3 R07:
+ * More Filters takes several).
+ */
+const enrolledIn = (serviceIds: string[]): Prisma.ClientWhereInput => ({
+  OR: [
+    {
+      // N8-23: as the tab's count, a requested (pending) service is not enrolled.
+      engagements: { some: { serviceId: { in: serviceIds }, status: 'ACTIVE' } },
+    },
+    // Octavia's E3: an advisory enrollment is a workstream, not an engagement.
+    {
+      advisoryRecords: {
+        some: {
+          archivedAt: null,
+          workstreams: {
+            some: { serviceId: { in: serviceIds }, status: { in: [...ENROLLED_WORKSTREAMS] } },
+          },
+        },
+      },
+    },
+  ],
+});
 /** N8-12: an intake form sent and not finished (the client's or the firm's turn). */
 const OPEN_INTAKES = [
   'SENT',
@@ -321,6 +372,7 @@ const OPEN_INTAKES = [
 function profileData(body: ProfileBody): Prisma.ClientProfileUncheckedUpdateInput {
   const {
     address,
+    customFields: _customFields,
     ssn: _s,
     ein: _e,
     dateOfBirth: _d,
@@ -605,29 +657,8 @@ export class ClientsService {
                 },
               },
             }
-          : q.serviceId
-            ? {
-                OR: [
-                  {
-                    // N8-23: as the tab's count, a requested (pending) service is not enrolled.
-                    engagements: { some: { serviceId: q.serviceId, status: 'ACTIVE' } },
-                  },
-                  // Octavia's E3: an advisory enrollment is a workstream, not an engagement.
-                  {
-                    advisoryRecords: {
-                      some: {
-                        archivedAt: null,
-                        workstreams: {
-                          some: {
-                            serviceId: q.serviceId,
-                            status: { in: [...ENROLLED_WORKSTREAMS] },
-                          },
-                        },
-                      },
-                    },
-                  },
-                ],
-              }
+          : q.serviceId || q.serviceIds
+            ? enrolledIn(q.serviceId ? [q.serviceId] : serviceIdsOf(q.serviceIds))
             : {},
       active ? { id: { in: active } } : {},
       owing ? { id: { in: owing } } : {},
@@ -823,6 +854,8 @@ export class ClientsService {
         filters: Object.keys(q)
           .filter((k) => q[k as keyof ExportBody] !== undefined)
           .sort(),
+        // Clients Review 3 R15: how many clients were chosen for Export Selected (ids stay out).
+        ...(only ? { selected: only.length } : {}),
       },
     );
     return {
@@ -1253,20 +1286,40 @@ export class ClientsService {
       });
       if (!tag) throw notFound();
     }
+    // R18: who is already so. An archived client still goes to ASSIGN, TAG and STAGE, which skip
+    // it with CLIENT_ARCHIVED.
+    const before = new Map(
+      (
+        await this.database.forBusiness(businessId).client.findMany({
+          where: { businessId, id: { in: ids } },
+          select: { id: true, assignedUserId: true, archivedAt: true },
+        })
+      ).map((c) => [c.id, c]),
+    );
     let updated = 0;
+    let unchanged = 0;
     const skipped: BulkClientsResponse['skipped'] = [];
     for (const id of ids) {
       try {
+        const was = before.get(id);
+        let changed = true;
         if (body.action === 'ASSIGN') {
-          await this.update(businessId, actor, id, { assignedUserId: body.assignedUserId });
+          if (was && !was.archivedAt && was.assignedUserId === body.assignedUserId) {
+            changed = false;
+          } else {
+            await this.update(businessId, actor, id, { assignedUserId: body.assignedUserId });
+          }
         } else if (body.action === 'TAG') {
-          await this.addTag(businessId, actor, id, body.tagId);
+          changed = await this.addTag(businessId, actor, id, body.tagId);
         } else if (body.action === 'STAGE') {
-          await this.setStage(businessId, actor, id, body.status);
+          changed = await this.setStage(businessId, actor, id, body.status);
+        } else if (was && !!was.archivedAt === (body.action === 'ARCHIVE')) {
+          changed = false;
         } else {
           await this.setArchived(businessId, actor, id, body.action === 'ARCHIVE');
         }
-        updated += 1;
+        if (changed) updated += 1;
+        else unchanged += 1;
       } catch (e) {
         if (!(e instanceof NotFoundException) && !(e instanceof ConflictException)) throw e;
         const code = (e.getResponse() as { code?: string }).code ?? 'CONFLICT';
@@ -1276,9 +1329,9 @@ export class ClientsService {
     await this.audit.log(
       'clients.bulk_changed',
       { type: 'client' },
-      { action: body.action, updated, skipped: skipped.length },
+      { action: body.action, updated, unchanged, skipped: skipped.length },
     );
-    return { updated, skipped };
+    return { updated, unchanged, skipped };
   }
 
   /**
@@ -1286,7 +1339,12 @@ export class ClientsService {
    * it is), audited as the client's tags set, as the client's own Tags card does. An archived
    * client is skipped (CLIENT_ARCHIVED).
    */
-  private async addTag(businessId: string, actor: ClientsActor, id: string, tagId: string) {
+  private async addTag(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+    tagId: string,
+  ): Promise<boolean> {
     const added = await this.inFirm(businessId, async (tx) => {
       const current = await this.findForChange(tx, businessId, actor, id);
       if (current.archivedAt) throw archived();
@@ -1303,6 +1361,7 @@ export class ClientsService {
         { added, removed: 0, bulk: true, addedTagIds: [tagId], removedTagIds: [] },
       );
     }
+    return added > 0;
   }
 
   /**
@@ -1315,15 +1374,15 @@ export class ClientsService {
     actor: ClientsActor,
     id: string,
     to: BulkStage,
-  ): Promise<void> {
-    await this.inFirm(businessId, async (tx) => {
+  ): Promise<boolean> {
+    return this.inFirm(businessId, async (tx) => {
       const current = await this.findForChange(tx, businessId, actor, id);
       if (current.archivedAt) throw archived();
       const was = await tx.client.findUniqueOrThrow({
         where: { businessId_id: { businessId, id: current.id } },
         select: { status: true },
       });
-      if (was.status === to) return;
+      if (was.status === to) return false;
       await tx.client.update({
         where: { businessId_id: { businessId, id: current.id } },
         data: { status: to, updatedByUserId: actor.userId },
@@ -1335,6 +1394,7 @@ export class ClientsService {
         { fields: ['status'], from: was.status, to, bulk: true },
         { businessId },
       );
+      return true;
     });
   }
 
@@ -1505,7 +1565,7 @@ export class ClientsService {
     const reachable = await this.inFirm(businessId, (tx) => this.find(tx, businessId, actor, id));
     if (reachable.archivedAt) throw archived();
     const secrets = await secretColumns(this.fe, businessId, reachable.id, body);
-    const row = await this.inFirm(businessId, async (tx) => {
+    const updated = await this.inFirm(businessId, async (tx) => {
       const current = await this.findForChange(tx, businessId, actor, id);
       if (current.archivedAt) throw archived();
       // E5: a Business keeps its responsible party; it is changed, never cleared.
@@ -1525,6 +1585,44 @@ export class ClientsService {
         'profile',
       );
       const data = { ...profileData(body), ...secrets };
+      const changedCustomFieldKeys: string[] = [];
+      if (body.customFields !== undefined) {
+        const entries = Object.entries(body.customFields);
+        const definitions = await tx.automationCustomField.findMany({
+          where: { businessId, key: { in: entries.map(([key]) => key) }, archivedAt: null },
+          select: { key: true, valueType: true },
+        });
+        const byKey = new Map(definitions.map((definition) => [definition.key, definition]));
+        const stored = current.profile?.customFields;
+        const next =
+          stored && typeof stored === 'object' && !Array.isArray(stored)
+            ? ({ ...stored } as Record<string, Prisma.JsonValue>)
+            : ({} as Record<string, Prisma.JsonValue>);
+        for (const [key, value] of entries) {
+          const definition = byKey.get(key);
+          if (!definition || !customFieldValueMatches(definition.valueType, value)) {
+            throw new BadRequestException({
+              code: 'VALIDATION_FAILED',
+              message: 'The request is not valid',
+              details: [
+                {
+                  path: `customFields.${key}`,
+                  message: definition
+                    ? 'Use a value that matches this field type'
+                    : 'Unknown custom field',
+                },
+              ],
+            });
+          }
+          const previous = next[key];
+          if (value === null ? previous === undefined || previous === null : previous === value)
+            continue;
+          changedCustomFieldKeys.push(key);
+          if (value === null) delete next[key];
+          else next[key] = value;
+        }
+        data['customFields'] = next as Prisma.InputJsonValue;
+      }
       await tx.clientProfile.upsert({
         where: { clientId: current.id },
         create: {
@@ -1535,15 +1633,27 @@ export class ClientsService {
         update: data,
       });
       await syncComplianceFacts(tx, businessId, current.id, body, actor.userId);
-      return this.find(tx, businessId, actor, id);
+      for (const fieldKey of changedCustomFieldKeys) {
+        await this.audit.logIn(
+          tx,
+          'client.custom_field_changed',
+          { type: 'client', id: current.id },
+          { fieldKey },
+        );
+      }
+      return {
+        row: await this.find(tx, businessId, actor, id),
+        changedCustomFieldKeys,
+      };
     });
-    await this.audit.log(
-      'client.profile_updated',
-      { type: 'client', id },
-      { fields: changedFields(body) },
-    );
-    const profile = (await this.record(businessId, actor, row, { dateOfBirth: body.dateOfBirth }))
-      .profile;
+    const fields = changedFields(body).filter((field) => field !== 'customFields');
+    if (updated.changedCustomFieldKeys.length > 0) fields.push('customFields');
+    if (fields.length > 0) {
+      await this.audit.log('client.profile_updated', { type: 'client', id }, { fields });
+    }
+    const profile = (
+      await this.record(businessId, actor, updated.row, { dateOfBirth: body.dateOfBirth })
+    ).profile;
     // P4-6: the address just saved, checked as the forms check it; a warning never blocks.
     const warnings = body.address ? addressWarnings(profile, '') : null;
     return warnings ? { ...profile, warnings } : profile;

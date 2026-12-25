@@ -181,6 +181,15 @@ export function OpportunityDetail({ id }: { id: string }) {
             <OppPill status={o.status} />
           </div>
           <p className="text-sm text-muted">{o.description}</p>
+          {/* R13 (Review 3): the library strategy the opportunity was made from. */}
+          {o.strategy ? (
+            <p className="mt-1 text-sm text-muted" data-testid="opp-strategy">
+              Strategy template:{' '}
+              <Link href="/tax-planning/strategies" className="font-medium text-link">
+                {o.strategy.name}
+              </Link>
+            </p>
+          ) : null}
         </div>
         <div className="rounded-xl bg-info-soft p-4" data-testid="estimate">
           <p className="text-sm font-semibold text-heading">Estimated Tax Savings</p>
@@ -315,8 +324,8 @@ export function OpportunityDetail({ id }: { id: string }) {
             Eligibility &amp; Assumptions
           </h2>
           <ul className="flex flex-col gap-2">
-            {o.eligibility.map((e) => (
-              <li key={e.text} className="flex items-start gap-2 text-sm text-heading">
+            {o.eligibility.map((e, i) => (
+              <li key={`${i}-${e.text}`} className="flex items-start gap-2 text-sm text-heading">
                 {e.met ? (
                   <CheckCircle
                     aria-hidden
@@ -326,9 +335,15 @@ export function OpportunityDetail({ id }: { id: string }) {
                 ) : (
                   <Circle aria-hidden className="mt-0.5 size-5 shrink-0 text-muted" />
                 )}
-                <span>
+                <span className="min-w-0">
                   {e.text}
                   {e.met ? '' : ' (not met)'}
+                  {/* R13 (Review 3): the reason kept with the check. */}
+                  {e.reason ? (
+                    <span className="block text-xs text-muted" data-testid="eligibility-reason">
+                      Reason: {e.reason}
+                    </span>
+                  ) : null}
                 </span>
               </li>
             ))}

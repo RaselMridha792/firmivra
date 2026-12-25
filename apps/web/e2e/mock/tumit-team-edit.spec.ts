@@ -78,7 +78,7 @@ test('keeps every frame when the member is not found', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`http://app.localhost:${port}/team/0199c0a0-0a00-7000-8000-000000000999`);
   await expect(page.getByText('This staff member was not found.').first()).toBeVisible();
-  for (const heading of ['1. Account Information', '4. Additional Details', 'Quick Actions']) {
+  for (const heading of ['1. Profile', '4. Documents', 'Security Actions']) {
     await expect(page.getByRole('heading', { name: heading })).toBeVisible();
   }
   await expect(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();

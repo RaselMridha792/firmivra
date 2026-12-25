@@ -189,7 +189,8 @@ describe('GET /business/clients/{id}/services (E4)', () => {
     expect(items.map((s) => [s.service.name, s.status, s.workspace])).toEqual([
       ['Notary', 'ACTIVE', null],
       // The client's newest tax plan.
-      ['Tax Planning', 'ACTIVE', { module: 'TAX_PLANNING', id: ids.plan }],
+      // Review 3 R10: its status and record agree, so no "Check status" note.
+      ['Tax Planning', 'ACTIVE', { module: 'TAX_PLANNING', id: ids.plan, statusConflict: null }],
       ['Payroll', 'ACTIVE', { module: 'PAYROLL', id: ids.payrollClient }],
       ['Bookkeeping', 'ACTIVE', { module: 'BOOKKEEPING', id: ids.profile }],
       // The engagement's newest return.
@@ -224,5 +225,45 @@ describe('GET /business/clients/{id}/services (E4)', () => {
     expect((await services(ids.c1!, people.ownerB, 'b')).status).toBe(404);
     expect((await services(randomUUID(), people.ownerA)).status).toBe(404);
     expect((await services('not-a-uuid', people.ownerA)).status).toBe(400);
+  });
+});
+
+describe('Clients Review 3 (R05, R06)', () => {
+  it("a service enrolled on the Services tab opens the client's own Bookkeeping record, with its chosen dates", async () => {
+    // Enroll on the Services tab makes only the engagement; the profile hangs on the older one.
+    const again = await inFirm('a', async (tx) => {
+      const books = await tx.service.findFirstOrThrow({
+        where: { businessId: firms.a, kind: 'BOOKKEEPING' },
+        select: { id: true },
+      });
+      return (
+        await tx.engagement.create({
+          data: {
+            businessId: firms.a,
+            clientId: ids.c1!,
+            serviceId: books.id,
+            title: 'Fake books again',
+            status: 'ACTIVE',
+            periodStart: new Date('2026-12-05T00:00:00Z'),
+            periodEnd: new Date('2027-01-31T00:00:00Z'),
+          },
+        })
+      ).id;
+    });
+    const items = await ok(ids.c1!, people.ownerA);
+    const row = items.find((s) => s.id === again);
+    // Never the module's list: the client's existing Bookkeeping record.
+    expect(row?.workspace).toEqual({ module: 'BOOKKEEPING', id: ids.profile });
+    // The calendar days as chosen, not shifted by a time zone.
+    expect(row).toMatchObject({ periodStart: '2026-12-05', periodEnd: '2027-01-31' });
+    // An engagement with no dates, and an advisory enrollment, have none.
+    expect(items.find((s) => s.id === ids.other)).toMatchObject({
+      periodStart: null,
+      periodEnd: null,
+    });
+    expect(items.find((s) => s.id === ids.workstream)).toMatchObject({
+      periodStart: null,
+      periodEnd: null,
+    });
   });
 });

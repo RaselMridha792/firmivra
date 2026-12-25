@@ -1,9 +1,11 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import {
+  type AnswerMyTaxPlanRequest,
   type ApproveMyTaxPlanRequest,
   type CreateMyTaxPlanRequest,
   type MyTaxPlan,
+  type MyTaxPlanFirmRequest,
   type MyTaxPlanRow,
   type MyTaxPlanState,
   TAX_PLANNING_DISCLAIMER,
@@ -12,13 +14,39 @@ import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { Notifier } from '../notifications/notifier.js';
+import { portalLogin } from '../storage/document-records.js';
+import { visible } from '../storage/my-documents.service.js';
 import { notFound } from '../workspaces/common.js';
-import { todayIn, tpErrors } from './tax-planning.common.js';
+import { todayIn, tpErrors, versionAwaitingApproval } from './tax-planning.common.js';
+import { clientRequestMoves } from './workflow.js';
 
 /** The versions the client was given: sent for their review, or delivered. */
 const GIVEN = ['SENT', 'DELIVERED'] as const;
-/** A client's request moves a plan waiting on them to Needs Review (as one staff record). */
-const CLIENT_REQUEST_MOVES: readonly string[] = ['AWAITING_CLIENT', 'CLIENT_APPROVED'];
+
+const firmRequestSelect = {
+  id: true,
+  planId: true,
+  kind: true,
+  body: true,
+  status: true,
+  response: true,
+  documentId: true,
+  createdAt: true,
+  answeredAt: true,
+  plan: { select: { name: true, planYear: true, status: true, archivedAt: true } },
+} as const;
+interface FirmRequestRow {
+  id: string;
+  planId: string;
+  kind: string;
+  body: string;
+  status: 'OPEN' | 'ANSWERED' | 'CLOSED';
+  response: string | null;
+  documentId: string | null;
+  createdAt: Date;
+  answeredAt: Date | null;
+  plan: { name: string; planYear: number; status: string; archivedAt: Date | null };
+}
 
 interface Snapshot {
   planName?: string;
@@ -167,7 +195,7 @@ export class MyTaxPlansService {
     id: string,
   ): Promise<MyTaxPlan> {
     const { plan, given } = await this.plan(tx, businessId, clientId, id);
-    const [kept, approval, requests, sentForReview] = await Promise.all([
+    const [kept, approval, requests, sentForReview, firmRequests] = await Promise.all([
       tx.taxPlanVersion.findFirst({
         where: { businessId, planId: id, version: given.version },
         select: { snapshot: true },
@@ -183,6 +211,7 @@ export class MyTaxPlansService {
         select: { id: true, kind: true, body: true, status: true, createdAt: true },
       }),
       this.awaitingReview(tx, businessId, id),
+      this.firmRequestRows(tx, businessId, clientId, id),
     ]);
     const snapshot = (kept?.snapshot ?? {}) as Snapshot;
     const open = !plan.archivedAt && plan.status !== 'CLOSED';
@@ -216,6 +245,7 @@ export class MyTaxPlansService {
         status: r.status,
         createdAt: r.createdAt.toISOString(),
       })),
+      firmRequests: firmRequests.map((r) => this.firmRequestView(r, true)),
       can: {
         approve:
           open &&
@@ -229,20 +259,197 @@ export class MyTaxPlansService {
 
   /**
    * The version awaiting the client's approval: the newest sent for review, while the plan is
-   * Awaiting Client Review or Needs Review (as Record Client Approval allows), else null.
+   * Awaiting Client Review or Needs Review (as Record Client Approval allows), else null. R11:
+   * never once the plan was opened for work after that send (a revision is on its way).
    */
   private async awaitingReview(tx: TxClient, businessId: string, id: string) {
     const plan = await tx.taxPlan.findFirst({
       where: { businessId, id },
       select: { status: true },
     });
-    if (plan?.status !== 'AWAITING_CLIENT' && plan?.status !== 'READY_FOR_REVIEW') return null;
-    const sent = await tx.taxPlanVersion.findFirst({
-      where: { businessId, planId: id, event: 'SENT' },
-      orderBy: { version: 'desc' },
-      select: { version: true },
+    return plan ? versionAwaitingApproval(tx, businessId, id, plan.status) : null;
+  }
+
+  // ---------- R12: what the firm asked of the client ----------
+
+  /** The firm's requests to this client, on one plan or on every plan not archived. */
+  private firmRequestRows(
+    tx: TxClient,
+    businessId: string,
+    clientId: string,
+    planId?: string,
+  ): Promise<FirmRequestRow[]> {
+    return tx.taxPlanRequest.findMany({
+      where: {
+        businessId,
+        clientId,
+        direction: 'FIRM_TO_CLIENT',
+        ...(planId ? { planId } : { plan: { archivedAt: null } }),
+      },
+      orderBy: { createdAt: 'desc' },
+      select: firmRequestSelect,
     });
-    return sent?.version ?? null;
+  }
+
+  /** A request as the client reads it; the plan's name and link only once the plan was sent. */
+  private firmRequestView(r: FirmRequestRow, given: boolean): MyTaxPlanFirmRequest {
+    return {
+      id: r.id,
+      onPlanId: r.planId,
+      planId: given ? r.planId : null,
+      planName: given ? r.plan.name : null,
+      planYear: r.plan.planYear,
+      kind: r.kind as MyTaxPlanFirmRequest['kind'],
+      body: r.body,
+      status: r.status,
+      response: r.response,
+      documentId: r.documentId,
+      createdAt: r.createdAt.toISOString(),
+      answeredAt: r.answeredAt?.toISOString() ?? null,
+      canAnswer: r.status === 'OPEN' && !r.plan.archivedAt && r.plan.status !== 'CLOSED',
+    };
+  }
+
+  /**
+   * What the firm asked of the signed-in client, on every plan of theirs: also on a plan not sent
+   * yet, of which only the year shows (never its name or content).
+   */
+  firmRequests(businessId: string, clientAccountId: string): Promise<MyTaxPlanFirmRequest[]> {
+    return this.inFirm(businessId, async (tx) => {
+      const clientId = await this.clientOf(tx, businessId, clientAccountId);
+      if (!clientId) return [];
+      const rows = await this.firmRequestRows(tx, businessId, clientId);
+      if (rows.length === 0) return [];
+      const given = await tx.taxPlanVersion.findMany({
+        where: {
+          businessId,
+          planId: { in: [...new Set(rows.map((r) => r.planId))] },
+          event: { in: [...GIVEN] },
+        },
+        distinct: ['planId'],
+        select: { planId: true },
+      });
+      const sent = new Set(given.map((g) => g.planId));
+      return rows.map((r) => this.firmRequestView(r, sent.has(r.planId)));
+    });
+  }
+
+  /**
+   * The client's answer to what the firm asked (R12): kept with the request (Answered), with one
+   * of the client's own portal documents when given, and recorded as the client's own information
+   * on the plan. The plan moves to Needs Review (workflow.ts clientRequestMoves); history, audit
+   * with ids only, and a bell item for the assigned staff. Another client's request, or a document
+   * that is not the login's own, is 404; one already answered or closed is 409.
+   */
+  async answer(
+    caller: { businessId: string; clientAccountId: string; userId: string },
+    id: string,
+    requestId: string,
+    body: AnswerMyTaxPlanRequest,
+  ): Promise<MyTaxPlanFirmRequest> {
+    const { businessId } = caller;
+    const done = await this.inFirm(businessId, async (tx) => {
+      const login = await portalLogin(tx, caller);
+      const clientId = login.clientId;
+      if (!clientId) throw notFound();
+      await tx.$queryRaw`
+        SELECT 1 FROM tax_plans
+        WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid AND client_id = ${clientId}::uuid
+        FOR UPDATE`;
+      const plan = await tx.taxPlan.findFirst({
+        where: { businessId, id, clientId, archivedAt: null },
+        select: {
+          id: true,
+          name: true,
+          planYear: true,
+          status: true,
+          archivedAt: true,
+          assignedUserId: true,
+        },
+      });
+      const row = plan
+        ? await tx.taxPlanRequest.findFirst({
+            where: { businessId, clientId, planId: id, id: requestId, direction: 'FIRM_TO_CLIENT' },
+            select: { id: true, status: true },
+          })
+        : null;
+      if (!plan || !row) throw notFound();
+      if (body.documentId) {
+        const mine = visible(login, 'MINE');
+        const doc = mine
+          ? await tx.document.findFirst({
+              where: { AND: [{ id: body.documentId }, mine] },
+              select: { id: true },
+            })
+          : null;
+        if (!doc) throw notFound();
+      }
+      if (plan.status === 'CLOSED')
+        throw tpErrors.invalidStatus('This plan is closed: send the firm a message instead');
+      if (row.status !== 'OPEN')
+        throw tpErrors.invalidStatus('This request was already answered: reload the page');
+      const response = body.response.trim();
+      const documentId = body.documentId ?? null;
+      await tx.taxPlanRequest.update({
+        where: { businessId_id: { businessId, id: requestId } },
+        data: { status: 'ANSWERED', response, documentId, answeredAt: new Date() },
+      });
+      // The answer is the client's own information on the plan, for the staff to work from.
+      const info = await tx.taxPlanRequest.create({
+        data: {
+          businessId,
+          clientId,
+          planId: id,
+          direction: 'CLIENT_TO_FIRM',
+          kind: 'INFORMATION',
+          body: response,
+          documentId,
+        },
+        select: { id: true },
+      });
+      const moves = clientRequestMoves(plan.status, 'INFORMATION');
+      if (moves) {
+        await tx.taxPlan.update({
+          where: { businessId_id: { businessId, id } },
+          data: { status: 'READY_FOR_REVIEW' },
+        });
+      }
+      await tx.taxPlanEvent.create({
+        data: {
+          businessId,
+          planId: id,
+          kind: 'CLIENT_REQUEST',
+          fromStatus: moves ? (plan.status as 'AWAITING_CLIENT') : null,
+          toStatus: moves ? 'READY_FOR_REVIEW' : null,
+          version: null,
+          reason: null,
+          actorUserId: null,
+        },
+      });
+      await this.audit.logIn(
+        tx,
+        'tax_plan.information_provided',
+        { type: 'tax_plan', id },
+        {
+          clientId,
+          requestId,
+          informationId: info.id,
+          documentId,
+          by: 'CLIENT',
+          ...(moves ? { from: plan.status, to: 'READY_FOR_REVIEW' } : {}),
+        },
+      );
+      const given = await tx.taxPlanVersion.findFirst({
+        where: { businessId, planId: id, event: { in: [...GIVEN] } },
+        select: { version: true },
+      });
+      const [saved] = (await this.firmRequestRows(tx, businessId, clientId, id)).filter(
+        (r) => r.id === requestId,
+      );
+      return { plan, view: this.firmRequestView(saved!, given !== null) };
+    });
+    await this.tellStaff('tax-plan.client-request', businessId, done.plan, `answer:${requestId}`);
+    return done.view;
   }
 
   /**
@@ -273,7 +480,7 @@ export class MyTaxPlansService {
         },
         select: { id: true },
       });
-      const moves = CLIENT_REQUEST_MOVES.includes(plan.status);
+      const moves = clientRequestMoves(plan.status, body.kind);
       if (moves) {
         await tx.taxPlan.update({
           where: { businessId_id: { businessId, id } },

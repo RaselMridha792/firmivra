@@ -114,10 +114,11 @@ export function PromotionsScreen() {
               <p className="text-sm text-muted">
                 Changes apply to future use only. Completed invoices keep their price.
               </p>
-              {/* R9/R13 (decided Nov 19): said plainly, with the way to test a code. */}
+              {/* R9/R13: said plainly, with the ways to test a code (Review 3: codes apply at checkout). */}
               <p className="text-sm text-muted" data-testid="promotions-redeem-note">
-                Promo codes are not yet redeemed at payment. Use Check a Code to test whether a code
-                applies to a service or package.
+                Promo codes are used when a client checks out a package. Use Check a Code to test
+                whether a code applies, or Test Checkout on a package to try a whole order with no
+                charge.
               </p>
             </div>
           </div>
@@ -170,10 +171,19 @@ export function PromotionsScreen() {
                     </td>
                     <td
                       className="px-4 py-3 text-heading"
-                      aria-label={`${p.usageCount} of ${p.usageLimit ?? 'unlimited'} redemptions`}
+                      aria-label={`${p.usageCount} of ${p.usageLimit ?? 'unlimited'} redemptions${p.testUsageCount ? `; ${p.testUsageCount} in test orders, not counted` : ''}`}
                     >
                       {p.usageCount}
                       {p.usageLimit === null ? '' : ` / ${p.usageLimit}`}
+                      {p.testUsageCount ? (
+                        // R9: a test order's use is shown apart and never counts as a redemption.
+                        <span
+                          className="block text-xs font-normal whitespace-nowrap text-muted"
+                          data-testid="promotion-test-uses"
+                        >
+                          + {p.testUsageCount} in test orders
+                        </span>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3">
                       <Badge tone={STATUS[p.status].tone}>{STATUS[p.status].label}</Badge>

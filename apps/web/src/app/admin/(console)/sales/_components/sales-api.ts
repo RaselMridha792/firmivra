@@ -23,6 +23,7 @@ import {
   SaveSalesNoteRequest,
   SaveSalesPipelineRequest,
   UpdateSalesOpportunityRequest,
+  UpdateSalesPlanRequest,
   type PlatformBillingCycle,
   type PlatformSubscriptionStatus,
   type SalesActivityKind,
@@ -54,6 +55,7 @@ import {
   maxExtraUsers as mockMaxExtraUsers,
   monthlyCents as mockMonthlyCents,
   PLAN_IDS,
+  planPricing as mockPlanPricing,
   planName as mockPlanName,
   SalesDuplicateError,
   SalesFieldError,
@@ -184,6 +186,23 @@ export interface RevenueByPlan {
 }
 /** The API stores no plan copy (note 1): the card's highlights come from the plan's numbers. */
 export type SalesPlan = Omit<Mock.SalesPlan, 'highlights'> & { highlights: string[] };
+/** Edit Plan's form: the stored plan as it stands (prices per billing cycle, in cents). */
+export interface EditablePlan {
+  code: PlanId;
+  name: string;
+  billingCycle: PlatformBillingCycle;
+  priceCents: number;
+  includedSeats: number;
+  maxSeats: number | null;
+  seatPriceCents: number | null;
+  includedLocations: number;
+  locationPriceCents: number | null;
+  /** In the order shown; `key` null for a line added in the form. */
+  features: { key: string | null; label: string }[];
+  /** Firms on this plan that pay its listed price (no negotiated price). */
+  firmsOnPrice: number;
+}
+export type EditPlanInput = Omit<EditablePlan, 'code' | 'billingCycle' | 'firmsOnPrice'>;
 
 // ---------- Constants and labels ----------
 
@@ -482,6 +501,34 @@ function planOut(plan: ApiPlan & { code: PlanId }): SalesPlan {
   };
 }
 
+/**
+ * Edit Plan's checks before sending: each message next to its field (`feature-<n>` for a feature
+ * line, `features` for the list).
+ */
+function checkPlan(body: EditPlanInput): void {
+  check(UpdateSalesPlanRequest, body, (path) => {
+    const [key, index] = path;
+    if (key === 'features') return typeof index === 'number' ? `feature-${index}` : 'features';
+    return typeof key === 'string' ? key : undefined;
+  });
+}
+
+function editableOut(plan: ApiPlan & { code: PlanId }): EditablePlan {
+  return {
+    code: plan.code,
+    name: plan.name,
+    billingCycle: plan.billingCycle,
+    priceCents: plan.priceCents,
+    includedSeats: plan.includedSeats,
+    maxSeats: plan.maxSeats,
+    seatPriceCents: plan.seatPriceCents,
+    includedLocations: plan.includedLocations,
+    locationPriceCents: plan.locationPriceCents,
+    features: plan.features.map(({ key, label }) => ({ key, label })),
+    firmsOnPrice: plan.firmsOnPrice,
+  };
+}
+
 // ---------- Records ----------
 
 const typeOut = (type: SalesStageType): StageType =>
@@ -755,6 +802,23 @@ const real = {
     (await loadPlans(true)).flatMap((plan) =>
       plan.active && isPlanId(plan.code) ? [planOut({ ...plan, code: plan.code })] : [],
     ),
+
+  /** Edit Plan: the stored plan, read fresh. */
+  planForEdit: async (code: PlanId): Promise<EditablePlan> => {
+    const plan = (await loadPlans(true)).find((item) => item.code === code);
+    if (!plan) throw new SalesInputError('This plan is no longer listed. Refresh.');
+    return editableOut({ ...plan, code });
+  },
+
+  /** Edit Plan: saves the plan (audited) and reads the plans again. */
+  updatePlan: async (code: PlanId, body: EditPlanInput): Promise<EditablePlan> => {
+    checkPlan(body);
+    const id = (await loadPlans()).find((item) => item.code === code)?.id;
+    if (!id) throw new SalesInputError('This plan is no longer listed. Refresh.');
+    const saved = await api.adminSales.updatePlan(id, body);
+    await loadPlans(true);
+    return editableOut({ ...saved, code });
+  },
 
   centerKpis: async (period: SalesPeriod): Promise<CenterKpis> => {
     const kpis = await api.adminSales.centerKpis({ period });
@@ -1309,8 +1373,62 @@ const real = {
  * Mock mode: the mock as it is, plus the two calls it never had (the transaction picker). The
  * mock has no firm subscriptions, so its picker stays empty.
  */
+const mockEdits = new Map<PlanId, EditablePlan>();
+
+/** Mock mode's plan as stored: the mock's prices and features, or the last Edit Plan save. */
+async function mockEditable(code: PlanId): Promise<EditablePlan> {
+  const saved = mockEdits.get(code);
+  if (saved) return saved;
+  const card = (await mockSales.plans()).find((plan) => plan.id === code);
+  if (!card) throw new SalesInputError('This plan is no longer listed. Refresh.');
+  const price = mockPlanPricing(code);
+  return {
+    code,
+    name: card.name,
+    billingCycle: 'MONTHLY',
+    priceCents: price.base,
+    includedSeats: price.users,
+    maxSeats: price.maxUsers,
+    seatPriceCents: price.perUser > 0 ? price.perUser : null,
+    includedLocations: 1,
+    locationPriceCents: price.perLocation > 0 ? price.perLocation : null,
+    features: card.features.map((label, n) => ({ key: `mock_${n}`, label })),
+    firmsOnPrice: 0,
+  };
+}
+
 const mockMode: typeof real = {
   ...(mockSales as unknown as typeof real),
+  plans: async (): Promise<SalesPlan[]> =>
+    (await mockSales.plans()).map((plan) => {
+      const saved = mockEdits.get(plan.id);
+      if (!saved) return plan;
+      return {
+        ...plan,
+        name: saved.name,
+        priceCents: saved.priceCents,
+        features: saved.features.map((feature) => feature.label),
+      };
+    }),
+  planForEdit: (code: PlanId) => mockEditable(code),
+  updatePlan: async (code: PlanId, body: EditPlanInput): Promise<EditablePlan> => {
+    checkPlan(body);
+    const was = await mockEditable(code);
+    const sent = new Set(body.features.map((feature) => feature.key));
+    if (was.features.some((feature) => !sent.has(feature.key)))
+      throw new SalesInputError('A saved feature can be renamed or moved, not removed.');
+    let next = was.features.length;
+    const saved: EditablePlan = {
+      ...was,
+      ...body,
+      features: body.features.map((feature) => ({
+        key: feature.key ?? `mock_${(next += 1)}`,
+        label: feature.label.trim(),
+      })),
+    };
+    mockEdits.set(code, saved);
+    return saved;
+  },
   subscriptions: async (): Promise<SalesLinkableSubscription[]> => [],
   linkTransaction: async (): Promise<SalesOpportunity> => {
     throw notYet('Linking a subscription needs the Sales API.');

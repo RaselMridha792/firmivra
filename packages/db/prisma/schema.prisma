@@ -81,6 +81,8 @@ enum SignupCandidateResolution {
   OPEN
   NOT_A_MATCH
   VERIFIED
+  /// Approved as a new client despite this match, with a reason and evidence (R04).
+  OVERRIDDEN
 }
 
 /// Which contact on the firm's own client record was called: never the value, never a sign-up's.
@@ -116,6 +118,7 @@ enum SignupOperationKind {
   INVITE_DELIVERY
   RECOVERY_DELIVERY
   POLICY_CHANGE
+  OVERRIDE_MATCH
 }
 
 enum SignupOperationStatus {
@@ -398,6 +401,7 @@ enum OffsetUnit {
   MINUTE
   HOUR
   DAY
+  BUSINESS_DAY
 }
 
 enum MatchMode {
@@ -555,6 +559,15 @@ enum BookkeepingReportType {
   /// Review 2 (RP01, R1's handoff Nov 14): the period's refunds, and its settlements and payouts.
   REFUND
   SETTLEMENT
+}
+
+/// Bookkeeping Review 3 (Flow-N4): who reviews a report or reconciliation. ASSIGNED: the chosen
+/// reviewer (never the preparer; Owner and Admin may also act). SELF: the preparer approves their
+/// own work (Owner and Admin only). NONE: no review step (Owner and Admin only).
+enum ReviewRouting {
+  ASSIGNED
+  SELF
+  NONE
 }
 
 /// The work and review of one report: not started, being prepared, in review, approved, delivered
@@ -1017,6 +1030,7 @@ model Business {
   serviceCategories    ServiceCategory[]
   servicePackages      ServicePackage[]
   promotions           Promotion[]
+  packageOrders        PackageOrder[]
   messageSettings      MessageSettings?
   outboundMessages     OutboundMessage[]
   portalVisibility     PortalModuleVisibility[]
@@ -1031,6 +1045,8 @@ model Business {
   complianceSettings           ComplianceSettings[]
   automationSettings           AutomationSettings[]
   automationEventConfirmations AutomationEventConfirmation[]
+  automationCustomFields       AutomationCustomField[]
+  automationIntegrationEvents  AutomationIntegrationEvent[]
   bookkeepingSettings          BookkeepingSettings[]
   intakeSettings               IntakeSettings?
   intakeTemplates              IntakeTemplate[]
@@ -1096,6 +1112,13 @@ model Business {
 
   dataDownloadGrants        FirmDataDownloadGrant[]
   exceptionalAccessRequests FirmExceptionalAccessRequest[]
+  esignTemplateLinks        EsignTemplateLink[]
+  audienceGroups            CommunicationAudienceGroup[]
+  optOuts                   CommunicationOptOut[]
+  unsubscribeTokens         AnnouncementUnsubscribeToken[]
+  workflowLinks             TemplateWorkflowLink[]
+  serviceTemplateLinks      ServiceTemplateLink[]
+  draftApprovals            BookkeepingDraftApproval[]
 
   @@map("businesses")
 }
@@ -1185,6 +1208,9 @@ model Membership {
   /// R1 (Oct 21): the firm's own role this member has; `role` then equals its `based_on`, and
   /// the custom role's permissions apply (database rule).
   customRoleId    String?          @map("custom_role_id") @db.Uuid
+  /// Staff Review 3 R05: the member's profile photo, a key under the firm's own
+  /// `tenant/{businessId}/staff-photos/` prefix (database CHECK); null shows the initials.
+  photoKey        String?          @map("photo_key")
   createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -1268,6 +1294,9 @@ model Membership {
   automationRules              AutomationRule[]
   automationEventConfirmations AutomationEventConfirmation[]
   bookkeepingProfiles          BookkeepingProfile[]
+  /// Flow-N4: the reports and reconciliations this member reviews.
+  bookkeepingReportReviews     BookkeepingReport[]           @relation("BookkeepingReportReviewer")
+  bookkeepingReconReviews      BookkeepingReconciliation[]   @relation("BookkeepingReconciliationReviewer")
   taxPlans                     TaxPlan[]                     @relation("TaxPlanAssignee")
   taxPlansReviewing            TaxPlan[]                     @relation("TaxPlanReviewer")
   taxPlanApprovalsRecorded     TaxPlanApproval[]             @relation("TaxPlanApprovalRecordedBy")
@@ -1386,7 +1415,9 @@ model Membership {
   leadUploads                LeadUpload[]
   mfaExceptionsApproved      StaffSecurityDefaults[]     @relation("StaffSecurityMfaExceptionApprovedBy")
 
-  dataDownloadGrants FirmDataDownloadGrant[]
+  dataDownloadGrants        FirmDataDownloadGrant[]
+  audienceGroupsCreated     CommunicationAudienceGroup[]
+  draftApprovalsRecorded    BookkeepingDraftApproval[]
 
   @@unique([businessId, userId])
   // Target of same-firm foreign keys (see Invite).
@@ -1428,6 +1459,19 @@ model ClientAccount {
   /// locations; the client record takes it as its office when the sign-up is approved.
   selectedOfficeId      String?             @map("selected_office_id") @db.Uuid
   selectedOffice        FirmOffice?         @relation("ClientAccountSelectedOffice", fields: [businessId, selectedOfficeId], references: [businessId, id], onDelete: Restrict)
+  /// Client Portal Review 3 R04: what a Business sign-up says about the business, kept here until an
+  /// approval copies it to the new client's profile. The API requires the name and the address.
+  businessName          String?             @map("business_name")
+  businessAddressLine1  String?             @map("business_address_line1")
+  businessAddressLine2  String?             @map("business_address_line2")
+  businessCity          String?             @map("business_city")
+  /// Two capital letters.
+  businessState         String?             @map("business_state")
+  businessPostalCode    String?             @map("business_postal_code")
+  /// The answer to "Does the business have an EIN?", never the number (asked for later in the portal).
+  businessEinStatus     EinStatus?          @map("business_ein_status")
+  /// The account type the person chose may be wrong: the firm reviews it, Automatic Approval skips it.
+  classificationReview  Boolean             @default(false) @map("classification_review")
 
   business                 Business                     @relation(fields: [businessId], references: [id])
   user                     User                         @relation(fields: [userId], references: [id])
@@ -3148,10 +3192,11 @@ model FirmLegalDocument {
   publishedByUserId String            @map("published_by_user_id") @db.Uuid
   publishedAt       DateTime          @default(now()) @map("published_at") @db.Timestamptz(3)
 
-  business          Business          @relation(fields: [businessId], references: [id])
-  termsSignatures   IntakeSignature[] @relation("IntakeSignatureTerms")
-  privacySignatures IntakeSignature[] @relation("IntakeSignaturePrivacy")
+  business          Business                @relation(fields: [businessId], references: [id])
+  termsSignatures   IntakeSignature[]       @relation("IntakeSignatureTerms")
+  privacySignatures IntakeSignature[]       @relation("IntakeSignaturePrivacy")
   acceptances       LegalAcceptance[]
+  intakeAcceptances IntakeLegalAcceptance[]
 
   @@unique([businessId, kind, version])
   // Target of same-firm foreign keys (legal acceptances).
@@ -3277,6 +3322,7 @@ model Client {
   recurringInvoices              RecurringInvoice[]
   paymentMethods                 ClientPaymentMethod[]
   promotionRedemptions           PromotionRedemption[]
+  packageOrders                  PackageOrder[]
   outboundRecipients             OutboundMessageRecipient[]
   portalVisibility               PortalModuleVisibility[]
   portalTabTargets               PortalTabTarget[]
@@ -3288,6 +3334,7 @@ model Client {
   complianceApplicabilityRecords ComplianceApplicabilityRecord[]
   automationRuns                 AutomationRun[]
   automationEventConfirmations   AutomationEventConfirmation[]
+  automationIntegrationEvents    AutomationIntegrationEvent[]
   taxPlans                       TaxPlan[]
   taxSavingsScenarios            TaxSavingsScenario[]
   taxOpportunities               TaxOpportunity[]
@@ -3320,6 +3367,8 @@ model Client {
   timelineEntries ClientTimelineEntry[]
 
   bookkeepingOpeningBalances BookkeepingOpeningBalance[]
+  optOuts           CommunicationOptOut[]
+  unsubscribeTokens AnnouncementUnsubscribeToken[]
 
   @@unique([businessId, id])
   @@unique([businessId, email])
@@ -3454,9 +3503,10 @@ model BusinessEntity {
   logoKey      String?   @map("logo_key")
   logoLightKey String?   @map("logo_light_key")
 
-  business Business  @relation(fields: [businessId], references: [id], onDelete: Restrict)
-  services Service[]
-  invoices Invoice[]
+  business      Business       @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  services      Service[]
+  invoices      Invoice[]
+  packageOrders PackageOrder[]
 
   @@unique([businessId, id])
   @@index([businessId, archivedAt])
@@ -3506,6 +3556,10 @@ model Service {
   /// ADDITIVE: the line items add up to the price; INFORMATIONAL: they only describe what the base price covers.
   lineItemMode           ServiceLineItemMode @default(INFORMATIONAL) @map("line_item_mode")
   updatedByUserId        String?             @map("updated_by_user_id") @db.Uuid
+  /// Appointments Review 4 (R10): staff turned this service's client agreement off, so its intakes
+  /// submit without signing (portal, secure link, Begin Online), even with the firm's Require
+  /// Signature on. false (the default) keeps the firm's signing rules. The submit trigger reads it.
+  agreementOff           Boolean             @default(false) @map("agreement_off")
 
   business         Business               @relation(fields: [businessId], references: [id])
   businessEntity   BusinessEntity?        @relation(fields: [businessId, entityId], references: [businessId, id], onDelete: Restrict)
@@ -3543,6 +3597,7 @@ model Service {
   dashboardCards DashboardCardTemplate[]
 
   bookkeepingTerms BookkeepingTerms[] @relation("BookkeepingTermsCatalogService")
+  templateLinks    ServiceTemplateLink[]
 
   @@unique([businessId, name])
   @@unique([businessId, id])
@@ -3724,6 +3779,10 @@ model Task {
   /// Where the key was used: 'create', 'draft', 'duplicate:<source task id>' or, for a deadline's
   /// Create Task, 'deadline:<deadline id>'.
   idempotencyScope  String?      @map("idempotency_scope")
+  /// Invoices & Payments Review 3 R11 (Dec 24): the invoice this task is about, one of the firm's
+  /// own (same-firm foreign key), so the task opens it by id and never by a typed number. An
+  /// invoice is never deleted. The API checks that it is the task's client's.
+  invoiceId         String?      @map("invoice_id") @db.Uuid
 
   client             Client?                  @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
   engagement         Engagement?              @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
@@ -3745,6 +3804,7 @@ model Task {
   deadline           ComplianceDeadline?      @relation(fields: [businessId, deadlineId], references: [businessId, id], onDelete: Restrict)
   template           TaskTemplate?            @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
   lead               Lead?                    @relation(fields: [businessId, leadId], references: [businessId, id], onDelete: Restrict)
+  invoice            Invoice?                 @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
   /// TX-F24: the rejected e-file attempts this task corrects.
   correctsAttempts   TaxReturnFilingAttempt[] @relation("TaxAttemptCorrectiveTask")
 
@@ -3759,6 +3819,7 @@ model Task {
   @@index([businessId, dependsOnTaskId])
   @@index([businessId, deadlineId])
   @@index([businessId, taxReturnId])
+  @@index([businessId, invoiceId])
   @@map("tasks")
 }
 
@@ -3892,6 +3953,9 @@ model Document {
   /// Firm Sign's filed copy (the final PDF or the certificate) of this completed request: the one
   /// kind of document that starts CLEAN (the scan exception), set on insert only.
   esignRequestId   String?           @map("esign_request_id") @db.Uuid
+  /// Client Portal Review 3 R09: the client's own return this general upload is for (the client
+  /// picked it in Tax Returns). Only that same client's return (the composite key).
+  taxReturnId      String?           @map("tax_return_id") @db.Uuid
   createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -3907,7 +3971,9 @@ model Document {
   reports                      EngagementReport[]
   messageAttachments           MessageAttachment[]
   invoiceAttachments           InvoiceAttachment[]
-  taxReturns                   TaxReturn[]
+  taxReturns                   TaxReturn[]                   @relation("TaxReturnPdf")
+  /// R09: the return this upload is for.
+  taxReturn                    TaxReturn?                    @relation("DocumentTaxReturn", fields: [businessId, clientId, taxReturnId], references: [businessId, clientId, id], onDelete: Restrict)
   taskAttachments              TaskAttachment[]
   complianceDeadlineDocuments  ComplianceDeadlineDocument[]
   automationEventConfirmations AutomationEventConfirmation[]
@@ -3949,13 +4015,18 @@ model Document {
 
   // Target of message attachments.
   /// R0 stage C1
-  bookkeepingReceiptFor     BookkeepingTransaction[]   @relation("BookkeepingTransactionReceipt")
-  bookkeepingReportFiles    BookkeepingReportVersion[] @relation("BookkeepingReportVersionFile")
-  bookkeepingTermsAgreement BookkeepingTerms[]         @relation("BookkeepingTermsAgreement")
-  bookkeepingTermsSigned    BookkeepingTerms[]         @relation("BookkeepingTermsSignedAgreement")
+  bookkeepingReceiptFor     BookkeepingTransaction[]      @relation("BookkeepingTransactionReceipt")
+  bookkeepingReportFiles    BookkeepingReportVersion[]    @relation("BookkeepingReportVersionFile")
+  /// Flow-N10: the report adjustments it is evidence for.
+  bookkeepingAdjustments    BookkeepingReportAdjustment[] @relation("BookkeepingAdjustmentEvidence")
+  bookkeepingTermsAgreement BookkeepingTerms[]            @relation("BookkeepingTermsAgreement")
+  bookkeepingTermsSigned    BookkeepingTerms[]            @relation("BookkeepingTermsSignedAgreement")
 
   // R1 (Oct 21): secure share links to this document.
   links DocumentLink[]
+
+  // Flow-N11: the bookkeeping reports it is evidence for.
+  bookkeepingReportEvidence BookkeepingReportEvidence[] @relation("BookkeepingReportEvidenceDocument")
 
   // R1 (Nov 14, Tax Planning Review 2 workflow): proof of a manual approval, and a request's answer.
   taxPlanApprovals TaxPlanApproval[] @relation("TaxPlanApprovalDocument")
@@ -3980,6 +4051,7 @@ model Document {
   @@index([businessId, categoryId])
   @@index([businessId, clientId, sha256])
   @@index([businessId, expiresOn])
+  @@index([businessId, taxReturnId])
   @@map("documents")
 }
 
@@ -4188,8 +4260,10 @@ model IntakeSubmission {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  intake    Intake           @relation(fields: [businessId, intakeId], references: [businessId, id], onDelete: Restrict)
-  signature IntakeSignature?
+  intake           Intake                  @relation(fields: [businessId, intakeId], references: [businessId, id], onDelete: Restrict)
+  signature        IntakeSignature?
+  /// Appointments Review 4 (R10): a lead's Terms and Privacy acceptance on an unsigned submit.
+  legalAcceptances IntakeLegalAcceptance[]
 
   @@unique([businessId, intakeId, version])
   // Target of same-firm foreign keys (intake signatures).
@@ -4625,6 +4699,10 @@ model Appointment {
   /// Minutes kept free around it for the staff member (copied from the type when booked).
   bufferBeforeMinutes  Int            @default(0) @map("buffer_before_minutes")
   bufferAfterMinutes   Int            @default(0) @map("buffer_after_minutes")
+  /// Invoices & Payments Review 3 R06 (Dec 24): the invoice this appointment is about, one of the
+  /// firm's own (same-firm foreign key), so the calendar opens it by id. An invoice is never
+  /// deleted. The API checks that it is the appointment's client's.
+  invoiceId            String?        @map("invoice_id") @db.Uuid
 
   client      Client?                @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
   lead        Lead?                  @relation(fields: [businessId, leadId], references: [businessId, id], onDelete: Restrict)
@@ -4643,6 +4721,7 @@ model Appointment {
   equipment   AppointmentEquipment[]
   series      AppointmentSeries?     @relation(fields: [businessId, seriesId], references: [businessId, id], onDelete: Restrict)
   type        AppointmentType?       @relation(fields: [businessId, typeId], references: [businessId, id], onDelete: Restrict)
+  invoice     Invoice?               @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
 
   intakes         Intake[]
   /// R55 (Appointments A1): the other clients in this appointment.
@@ -4660,6 +4739,7 @@ model Appointment {
   @@index([businessId, clientId, startsAt])
   @@index([businessId, leadId])
   @@index([businessId, startsAt])
+  @@index([businessId, invoiceId])
   @@map("appointments")
 }
 
@@ -4898,6 +4978,10 @@ model Invoice {
   payments             Payment[]
   offlinePayments      OfflinePayment[]
   promotionRedemptions PromotionRedemption[]
+  packageOrder         PackageOrder?
+  /// Invoices & Payments Review 3 R11 and R06: the tasks and appointments about this invoice.
+  tasks                Task[]
+  appointments         Appointment[]
 
   @@unique([businessId, number])
   @@unique([businessId, id])
@@ -4930,14 +5014,20 @@ model InvoiceLine {
   taxable        Boolean @default(false)
   /// The add-on of that service the line came from, if it did.
   serviceAddOnId String? @map("service_add_on_id") @db.Uuid
+  /// Invoices & Payments Review 3 R03 (Dec 24): the package or plan the line came from, one of the
+  /// firm's own (same-firm foreign key). `itemName` keeps the name it had then. A package on a line
+  /// cannot be deleted (it is archived instead).
+  packageId      String? @map("package_id") @db.Uuid
 
-  invoice Invoice       @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
-  service Service?      @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
-  addOn   ServiceAddOn? @relation(fields: [businessId, serviceAddOnId], references: [businessId, id], onDelete: Restrict)
+  invoice Invoice         @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
+  service Service?        @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
+  addOn   ServiceAddOn?   @relation(fields: [businessId, serviceAddOnId], references: [businessId, id], onDelete: Restrict)
+  package ServicePackage? @relation(fields: [businessId, packageId], references: [businessId, id], onDelete: Restrict)
 
   @@index([businessId, invoiceId])
   @@index([businessId, serviceId])
   @@index([businessId, serviceAddOnId])
+  @@index([businessId, packageId])
   @@map("invoice_lines")
 }
 
@@ -5352,9 +5442,11 @@ model TaxReturn {
   /// Review 3 Missing 05: the intake forms linked to this return.
   intakes          Intake[]
 
-  client     Client      @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
-  engagement Engagement? @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
-  document   Document?   @relation(fields: [businessId, documentId], references: [businessId, id], onDelete: Restrict)
+  client        Client      @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+  engagement    Engagement? @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
+  document      Document?   @relation("TaxReturnPdf", fields: [businessId, documentId], references: [businessId, id], onDelete: Restrict)
+  /// R09: client uploads made for this return.
+  clientUploads Document[]  @relation("DocumentTaxReturn")
 
   // R37: target of the amendment and child-table keys; the list's filters and sorts.
   @@unique([businessId, clientId, id])
@@ -5468,6 +5560,9 @@ model IntakeSignature {
   printedName       String          @map("printed_name")
   signatureText     String          @map("signature_text")
   signatureMethod   SignatureMethod @default(TYPED) @map("signature_method")
+  /// Intake guide A SH-04.1: the drawn signature, a PNG of at most 200 KB (as Firm Sign keeps it). Only
+  /// for DRAWN, and always then; signature_text is still the printed name.
+  signaturePng      Bytes?          @map("signature_png")
   signerTitle       String?         @map("signer_title")
   signerEmail       String?         @map("signer_email")
   acknowledgments   Json            @default("[]")
@@ -5496,6 +5591,29 @@ model IntakeSignature {
   @@unique([businessId, id])
   @@index([businessId, intakeId])
   @@map("intake_signatures")
+}
+
+/// Appointments Review 4 (R10): a lead's acceptance of the firm's Terms of Service and Privacy Policy
+/// on a Begin Online or lead's-link submit that is not signed (the service's client agreement is
+/// off). A signed submit keeps it on the signature (termsDocumentId, privacyDocumentId) instead.
+/// One row per document version accepted, for the version submitted; insert-only, RLS by firm. The
+/// database sets acceptedAt (the transaction's time) and refuses a lead's unsigned submit for such
+/// a service without both current versions, accepted in the same transaction, when the firm has
+/// published both.
+model IntakeLegalAcceptance {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  submissionId    String   @map("submission_id") @db.Uuid
+  legalDocumentId String   @map("legal_document_id") @db.Uuid
+  acceptedAt      DateTime @default(now()) @map("accepted_at") @db.Timestamptz(3)
+  ip              String?  @db.Inet
+  userAgent       String?  @map("user_agent")
+
+  submission    IntakeSubmission  @relation(fields: [businessId, submissionId], references: [businessId, id], onDelete: Restrict)
+  legalDocument FirmLegalDocument @relation(fields: [businessId, legalDocumentId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([submissionId, legalDocumentId])
+  @@map("intake_legal_acceptances")
 }
 
 /// One agreement version an intake signature covers, with the hashes the signer saw (they must
@@ -5765,6 +5883,7 @@ model EsignTemplate {
   owner    Membership             @relation("EsignTemplateOwner", fields: [businessId, ownerUserId], references: [businessId, userId], onDelete: Restrict)
   versions EsignTemplateVersion[]
   requests EsignRequest[]
+  templateLinks EsignTemplateLink[]
 
   @@unique([businessId, id])
   @@index([businessId, updatedAt])
@@ -6612,11 +6731,16 @@ model RecurringInvoiceLine {
   sortOrder          Int      @default(0) @map("sort_order")
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  /// Invoices & Payments Review 3 R03 (Dec 24): the package or plan the line came from, as on
+  /// invoice_lines; `itemName` keeps the name it had then.
+  packageId          String?  @map("package_id") @db.Uuid
 
   recurring RecurringInvoice @relation(fields: [businessId, recurringInvoiceId], references: [businessId, id], onDelete: Restrict)
   service   Service?         @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
+  package   ServicePackage?  @relation(fields: [businessId, packageId], references: [businessId, id], onDelete: Restrict)
 
   @@index([businessId, recurringInvoiceId])
+  @@index([businessId, packageId])
   @@map("recurring_invoice_lines")
 }
 
@@ -6807,13 +6931,18 @@ model ServicePackage {
   createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  business         Business              @relation(fields: [businessId], references: [id])
-  category         ServiceCategory?      @relation(fields: [businessId, categoryId], references: [businessId, id], onDelete: Restrict)
-  updatedBy        Membership?           @relation("PackageUpdatedBy", fields: [businessId, updatedByUserId], references: [businessId, userId], onDelete: Restrict)
-  appointmentType  AppointmentType?      @relation(fields: [businessId, appointmentTypeId], references: [businessId, id], onDelete: Restrict)
+  business         Business               @relation(fields: [businessId], references: [id])
+  category         ServiceCategory?       @relation(fields: [businessId, categoryId], references: [businessId, id], onDelete: Restrict)
+  updatedBy        Membership?            @relation("PackageUpdatedBy", fields: [businessId, updatedByUserId], references: [businessId, userId], onDelete: Restrict)
+  appointmentType  AppointmentType?       @relation(fields: [businessId, appointmentTypeId], references: [businessId, id], onDelete: Restrict)
   items            ServicePackageItem[]
   addOns           ServicePackageAddOn[]
   promotionTargets PromotionTarget[]
+  templateLinks    ServiceTemplateLink[]
+  orders           PackageOrder[]
+  /// Invoices & Payments Review 3 R03: the invoice lines and recurring lines made from it.
+  invoiceLines     InvoiceLine[]
+  recurringLines   RecurringInvoiceLine[]
 
   @@unique([businessId, name])
   @@unique([businessId, id])
@@ -6886,6 +7015,13 @@ enum PromotionStatus {
   INACTIVE
 }
 
+/// The lifecycle of a client package order. Test orders complete without an invoice or charge.
+enum PackageOrderStatus {
+  AWAITING_PAYMENT
+  PAID
+  CANCELLED
+}
+
 /// A date-limited or rule-based discount (Discounts and Promotions). Changing or ending one never
 /// rewrites a completed invoice: the discount an invoice got is on the invoice and in its
 /// redemption. By default a promotion does not stack with another on the same invoice.
@@ -6912,9 +7048,10 @@ model Promotion {
   createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  business    Business              @relation(fields: [businessId], references: [id])
-  targets     PromotionTarget[]
-  redemptions PromotionRedemption[]
+  business      Business              @relation(fields: [businessId], references: [id])
+  targets       PromotionTarget[]
+  redemptions   PromotionRedemption[]
+  packageOrders PackageOrder[]
 
   @@unique([businessId, id])
   @@index([businessId, status])
@@ -6960,6 +7097,51 @@ model PromotionRedemption {
   @@index([businessId, invoiceId])
   @@index([businessId, clientId])
   @@map("promotion_redemptions")
+}
+
+/// A client purchase of one package. Prices and optional add-ons are snapshots so later catalog
+/// changes cannot change the order. Test orders complete locally without an invoice, charge, client
+/// notice or effect on real promotion usage.
+model PackageOrder {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  businessId     String             @map("business_id") @db.Uuid
+  clientId       String             @map("client_id") @db.Uuid
+  packageId      String             @map("package_id") @db.Uuid
+  promotionId    String?            @map("promotion_id") @db.Uuid
+  invoiceId      String?            @map("invoice_id") @db.Uuid
+  entityId       String?            @map("entity_id") @db.Uuid
+  /// The selected add-ons with the names and prices the client accepted.
+  addOns         Json               @default("[]") @map("add_ons")
+  subtotalCents  Int                @map("subtotal_cents")
+  discountCents  Int                @default(0) @map("discount_cents")
+  discountReason String?            @map("discount_reason")
+  taxCents       Int                @default(0) @map("tax_cents")
+  totalCents     Int                @map("total_cents")
+  status         PackageOrderStatus @default(AWAITING_PAYMENT)
+  isTest         Boolean            @default(false) @map("is_test")
+  idempotencyKey String             @map("idempotency_key") @db.Uuid
+  /// The client or staff actor. It is not a foreign key because either kind of account can place it.
+  placedByUserId String?            @map("placed_by_user_id") @db.Uuid
+  paidAt         DateTime?          @map("paid_at") @db.Timestamptz(3)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business       Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  client         Client          @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+  package        ServicePackage  @relation(fields: [businessId, packageId], references: [businessId, id], onDelete: Restrict)
+  promotion      Promotion?      @relation(fields: [businessId, promotionId], references: [businessId, id], onDelete: Restrict)
+  invoice        Invoice?        @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
+  businessEntity BusinessEntity? @relation(fields: [businessId, entityId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, idempotencyKey])
+  @@unique([businessId, invoiceId])
+  @@index([businessId, clientId])
+  @@index([businessId, packageId])
+  @@index([businessId, promotionId])
+  @@index([businessId, entityId])
+  @@index([businessId, isTest, createdAt])
+  @@map("package_orders")
 }
 
 /// Where a message goes: the client portal, email or a text message.
@@ -7592,6 +7774,9 @@ model MessageTemplate {
   communications Communication[]
 
   outboundMessages OutboundMessage[]
+  esignLinks    EsignTemplateLink[]
+  workflowLinks TemplateWorkflowLink[]
+  serviceLinks  ServiceTemplateLink[]
 
   taskTemplate            TaskTemplate?            @relation(fields: [businessId, taskTemplateId], references: [businessId, id], onDelete: Restrict)
   documentRequestTemplate DocumentRequestTemplate? @relation(fields: [businessId, documentRequestTemplateId], references: [businessId, id], onDelete: Restrict)
@@ -7793,10 +7978,11 @@ model IntegrationConnection {
   createdAt         DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  mappings       IntegrationFieldMapping[]
-  syncRuns       IntegrationSyncRun[]
-  communications Communication[]
-  payrollClients PayrollClient[]
+  mappings         IntegrationFieldMapping[]
+  syncRuns         IntegrationSyncRun[]
+  automationEvents AutomationIntegrationEvent[]
+  communications   Communication[]
+  payrollClients   PayrollClient[]
 
   @@unique([businessId, id])
   @@unique([businessId, provider, environment])
@@ -9702,40 +9888,43 @@ enum StaffPayFrequency {
 /// Employment, assignment and internal-note details of one member. Dates are calendar dates
 /// (no time); `time_zone` is an IANA name.
 model StaffProfile {
-  membershipId      String               @map("membership_id") @db.Uuid
-  businessId        String               @map("business_id") @db.Uuid
+  membershipId         String               @map("membership_id") @db.Uuid
+  businessId           String               @map("business_id") @db.Uuid
   /// SM20: the first and last name kept apart (users.name stays, kept in sync by the API).
-  firstName         String?              @map("first_name")
-  lastName          String?              @map("last_name")
-  employmentType    StaffEmploymentType? @map("employment_type")
+  firstName            String?              @map("first_name")
+  lastName             String?              @map("last_name")
+  employmentType       StaffEmploymentType? @map("employment_type")
   /// Company-defined or custom ("Full-Time", "Mon-Thu"), up to 80 characters.
-  workSchedule      String?              @map("work_schedule")
+  workSchedule         String?              @map("work_schedule")
   /// The office or branch, up to 100 characters.
-  office            String?
-  hireDate          DateTime?            @map("hire_date") @db.Date
+  office               String?
+  hireDate             DateTime?            @map("hire_date") @db.Date
   /// The day the person starts work, apart from hireDate and accessStartsOn (R60's request 10, SM11).
-  workStartDate     DateTime?            @map("work_start_date") @db.Date
-  endDate           DateTime?            @map("end_date") @db.Date
-  supervisorId      String?              @map("supervisor_membership_id") @db.Uuid
-  timeZone          String?              @map("time_zone")
+  workStartDate        DateTime?            @map("work_start_date") @db.Date
+  endDate              DateTime?            @map("end_date") @db.Date
+  supervisorId         String?              @map("supervisor_membership_id") @db.Uuid
+  timeZone             String?              @map("time_zone")
   /// Unique per firm, ignoring case (SQL-only partial index).
-  employeeId        String?              @map("employee_id")
+  employeeId           String?              @map("employee_id")
   /// A service code (like `TAX_PREPARATION`): the member's main specialty.
-  primarySpecialty  String?              @map("primary_specialty")
+  primarySpecialty     String?              @map("primary_specialty")
   /// Service codes that limit the member to those areas of work; empty means no limit.
-  serviceAreas      String[]             @default([]) @map("service_areas")
+  serviceAreas         String[]             @default([]) @map("service_areas")
   /// Clients or tasks the member can carry at once (1 to 10,000); null means no limit.
-  maxWorkload       Int?                 @map("max_workload")
-  acceptsNewClients Boolean              @default(true) @map("accepts_new_clients")
-  accessLevel       StaffAccessLevel     @default(STANDARD_USER) @map("access_level")
+  maxWorkload          Int?                 @map("max_workload")
+  /// Staff Review 3 R06: the workload limit's on/off switch. On only with a maxWorkload (database
+  /// CHECK): a warning when an assignment goes over, never a block. Off: no warning.
+  workloadLimitEnabled Boolean              @default(false) @map("workload_limit_enabled")
+  acceptsNewClients    Boolean              @default(true) @map("accepts_new_clients")
+  accessLevel          StaffAccessLevel     @default(STANDARD_USER) @map("access_level")
   /// The member signs in from this date (inclusive, in their time zone) and not before.
-  accessStartsOn    DateTime?            @map("access_starts_on") @db.Date
+  accessStartsOn       DateTime?            @map("access_starts_on") @db.Date
   /// Internal notes for Owners and Admins, up to 500 characters.
-  notes             String?
-  notesUpdatedAt    DateTime?            @map("notes_updated_at") @db.Timestamptz(3)
-  notesUpdatedById  String?              @map("notes_updated_by_membership_id") @db.Uuid
-  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  notes                String?
+  notesUpdatedAt       DateTime?            @map("notes_updated_at") @db.Timestamptz(3)
+  notesUpdatedById     String?              @map("notes_updated_by_membership_id") @db.Uuid
+  createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   member         Membership  @relation("StaffProfileMember", fields: [businessId, membershipId], references: [businessId, id], onDelete: Restrict)
   supervisor     Membership? @relation("StaffSupervisor", fields: [businessId, supervisorId], references: [businessId, id], onDelete: Restrict)
@@ -9846,6 +10035,9 @@ model ClientSignupMatchCandidate {
   reviewedAt        DateTime?                 @map("reviewed_at") @db.Timestamptz(3)
   /// At most 500 characters.
   rationale         String?
+  /// Client Portal Review 3 R04: what the member checked before an override, in words. At most 500
+  /// characters; never a document, a recording or an ID number.
+  evidence          String?
   createdAt         DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -11134,6 +11326,58 @@ model AutomationEventConfirmation {
   @@map("automation_event_confirmations")
 }
 
+enum AutomationCustomFieldType {
+  TEXT
+  NUMBER
+  DATE
+  BOOLEAN
+}
+
+/// A firm's definition for a value kept in ClientProfile.customFields. The key is stable and the
+/// label is editable display text; values themselves stay on the client profile.
+model AutomationCustomField {
+  id         String                    @id @default(uuid(7)) @db.Uuid
+  businessId String                    @map("business_id") @db.Uuid
+  key        String
+  label      String
+  labelKey   String                    @map("label_key")
+  valueType  AutomationCustomFieldType @map("value_type")
+  archivedAt DateTime?                 @map("archived_at") @db.Timestamptz(3)
+  createdAt  DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@unique([businessId, id])
+  @@unique([businessId, key])
+  @@unique([businessId, labelKey])
+  @@index([businessId, archivedAt, label])
+  @@map("automation_custom_fields")
+}
+
+/// A normalized provider event. Provider payloads, secrets and client values are deliberately
+/// omitted; adapters keep only the event code, a hashed idempotency key and the client occurrence.
+model AutomationIntegrationEvent {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  connectionId      String   @map("connection_id") @db.Uuid
+  clientId          String   @map("client_id") @db.Uuid
+  eventType         String   @map("event_type")
+  providerEventHash String   @map("provider_event_hash") @db.Char(64)
+  occurredAt        DateTime @map("occurred_at") @db.Timestamptz(3)
+  receivedAt        DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  business   Business              @relation(fields: [businessId], references: [id])
+  connection IntegrationConnection @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  client     Client                @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, connectionId, providerEventHash])
+  @@index([businessId, receivedAt, id])
+  @@index([businessId, eventType, receivedAt])
+  @@index([businessId, clientId, receivedAt])
+  @@map("automation_integration_events")
+}
+
 /// A firm's Bookkeeping settings (the Bookkeeping Settings button): the defaults new bookkeeping
 /// clients start with. The Json fields are arrays or objects the API validates: statusRules
 /// {missingDocumentsAfterDays, overdueAfterDays...}, reminderDefaults [{daysBefore, channels}],
@@ -11462,9 +11706,14 @@ model BookkeepingReconciliation {
   discrepancyNote       String?              @map("discrepancy_note")
   discrepancyNoteBy     String?              @map("discrepancy_note_by") @db.Uuid
   discrepancyNoteAt     DateTime?            @map("discrepancy_note_at") @db.Timestamptz(3)
+  /// Flow-N4: who reviews it; null until chosen (an Owner or Admin approves, as before). ASSIGNED
+  /// needs reviewerUserId (a CHECK). New rows take the client's reviewer when it has one.
+  reviewRouting         ReviewRouting?       @map("review_routing")
+  reviewerUserId        String?              @map("reviewer_user_id") @db.Uuid
   createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  reviewer            Membership?              @relation("BookkeepingReconciliationReviewer", fields: [businessId, reviewerUserId], references: [businessId, userId], onDelete: Restrict)
   period              BookkeepingPeriod        @relation(fields: [businessId, periodId], references: [businessId, id], onDelete: Restrict)
   account             BookkeepingAccount       @relation(fields: [businessId, accountId], references: [businessId, id], onDelete: Restrict)
   statement           Document?                @relation(fields: [businessId, statementDocumentId], references: [businessId, id], onDelete: Restrict)
@@ -11474,6 +11723,7 @@ model BookkeepingReconciliation {
   @@unique([businessId, id])
   @@unique([businessId, periodId, accountId])
   @@index([businessId, status])
+  @@index([businessId, reviewerUserId])
   @@map("bookkeeping_reconciliations")
 }
 
@@ -11491,6 +11741,10 @@ model BookkeepingReport {
   periodId           String?               @map("period_id") @db.Uuid
   reportType         BookkeepingReportType @map("report_type")
   customName         String?               @map("custom_name")
+  /// Flow-N11 (approved by Rasel Dec 17 on team issue #65, option B): a Custom report's sections
+  /// and filters, as { sections: [...], filters: { accountIds, categoryIds } }. Only a CUSTOM
+  /// report has one; recalculating stores a new version.
+  customDefinition   Json?                 @map("custom_definition")
   /// "September 2026", "Q3 2026", "2026".
   periodLabel        String                @map("period_label")
   basis              AccountingBasis?
@@ -11505,20 +11759,69 @@ model BookkeepingReport {
   deliveredByUserId  String?               @map("delivered_by_user_id") @db.Uuid
   /// The published engagement report the client sees.
   engagementReportId String?               @map("engagement_report_id") @db.Uuid
+  /// Flow-N1: the preparer's note for the reviewer (at most 2,000 characters). reviewNote stays the
+  /// reviewer's own (the reason for sending it back).
+  preparerNote       String?               @map("preparer_note")
+  /// Flow-N4: who reviews it; null until chosen (an Owner or Admin approves, as before). ASSIGNED
+  /// needs reviewerUserId (a CHECK). New rows take the client's reviewer when it has one.
+  reviewRouting      ReviewRouting?        @map("review_routing")
+  reviewerUserId     String?               @map("reviewer_user_id") @db.Uuid
   createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  engagement       Engagement                 @relation(fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
-  period           BookkeepingPeriod?         @relation(fields: [businessId, periodId], references: [businessId, id], onDelete: Restrict)
-  engagementReport EngagementReport?          @relation(fields: [engagementReportId], references: [id], onDelete: Restrict)
+  reviewer         Membership?                   @relation("BookkeepingReportReviewer", fields: [businessId, reviewerUserId], references: [businessId, userId], onDelete: Restrict)
+  engagement       Engagement                    @relation(fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
+  period           BookkeepingPeriod?            @relation(fields: [businessId, periodId], references: [businessId, id], onDelete: Restrict)
+  engagementReport EngagementReport?             @relation(fields: [engagementReportId], references: [id], onDelete: Restrict)
   /// R0 stage C1: every generated version.
   versions         BookkeepingReportVersion[]
+  draftApprovals   BookkeepingDraftApproval[]
+  /// Flow-N10: the balanced changes to its draft figures.
+  adjustments      BookkeepingReportAdjustment[]
+  /// Flow-N11: the client's documents attached as evidence.
+  evidence         BookkeepingReportEvidence[]
 
   @@unique([businessId, id])
   @@unique([engagementReportId])
   @@index([businessId, engagementId, status])
   @@index([businessId, status, dueOn])
+  @@index([businessId, reviewerUserId])
   @@map("bookkeeping_reports")
+}
+
+/// Bookkeeping Review 3, Flow-N1 and Flow-N10 (approved by Rasel Dec 17 on team issue #65): one
+/// balanced change to a report's draft figures. It moves an amount from one of the client's
+/// categories to another (a reclass), so it is its own offset, with a reason and optional
+/// evidence (one of the client's documents). The draft is the source figures plus the live
+/// adjustments; the ledger and the period's entered figures never change. Added or voided only
+/// while the report is IN_PROGRESS; never deleted (voiding keeps the row and who did it).
+model BookkeepingReportAdjustment {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  businessId       String    @map("business_id") @db.Uuid
+  /// The report's client (the database checks it is the report's).
+  engagementId     String    @map("engagement_id") @db.Uuid
+  reportId         String    @map("report_id") @db.Uuid
+  /// The category the amount moves to (debited) and the one it moves from (credited).
+  debitCategoryId  String    @map("debit_category_id") @db.Uuid
+  creditCategoryId String    @map("credit_category_id") @db.Uuid
+  /// Positive; the two categories say which way it moves.
+  amountCents      BigInt    @map("amount_cents")
+  reason           String
+  /// Evidence: one of the client's documents.
+  documentId       String?   @map("document_id") @db.Uuid
+  createdByUserId  String    @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  voidedAt         DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidedByUserId   String?   @map("voided_by_user_id") @db.Uuid
+
+  report         BookkeepingReport   @relation(fields: [businessId, reportId], references: [businessId, id], onDelete: Restrict)
+  debitCategory  BookkeepingCategory @relation("BookkeepingAdjustmentDebit", fields: [businessId, engagementId, debitCategoryId], references: [businessId, engagementId, id], onDelete: Restrict, map: "bookkeeping_report_adjustments_debit_category_fkey")
+  creditCategory BookkeepingCategory @relation("BookkeepingAdjustmentCredit", fields: [businessId, engagementId, creditCategoryId], references: [businessId, engagementId, id], onDelete: Restrict, map: "bookkeeping_report_adjustments_credit_category_fkey")
+  document       Document?           @relation("BookkeepingAdjustmentEvidence", fields: [businessId, engagementId, documentId], references: [businessId, engagementId, id], onDelete: Restrict, map: "bookkeeping_report_adjustments_document_fkey")
+
+  @@unique([businessId, id])
+  @@index([businessId, reportId])
+  @@map("bookkeeping_report_adjustments")
 }
 
 /// The firm's strategy library (Strategies & Recommendations): a named strategy with its category,
@@ -11573,6 +11876,10 @@ model TaxPlan {
   goals              PlanningGoal[]   @default([])
   /// The client's own goal, with OTHER.
   otherGoal          String?          @map("other_goal")
+  /// Tax Planning Review 3 R13: the client's own goals, in their own words. At most 20, each with
+  /// something in it and at most 200 characters, no two the same ignoring case (database CHECK).
+  /// Backfilled from other_goal, which stays for now.
+  customGoals        String[]         @default([]) @map("custom_goals")
   /// Staff only.
   notes              String?
   /// Shown to the client only when set.
@@ -11758,22 +12065,33 @@ enum TaxPlanApprovalMethod {
   MANUAL
 }
 
+/// Tax Planning Review 3 R11-R12: how a manual approval reached the firm.
+enum TaxPlanApprovalManualMethod {
+  EMAIL
+  PHONE
+  IN_PERSON
+  SIGNED_DOCUMENT
+  OTHER
+}
+
 /// R1 (Nov 14, Tax Planning Review 2 approved workflow): the client's approval of one exact plan
 /// version (tax_plan_versions), with its date. One per version, append-only (no update or delete).
 /// MANUAL needs the staff member who recorded it and a note on how it was documented, with an
 /// optional proof document; approved_on is never after today (database rules).
 model TaxPlanApproval {
-  id               String                @id @default(uuid(7)) @db.Uuid
-  businessId       String                @map("business_id") @db.Uuid
-  clientId         String                @map("client_id") @db.Uuid
-  planId           String                @map("plan_id") @db.Uuid
+  id               String                       @id @default(uuid(7)) @db.Uuid
+  businessId       String                       @map("business_id") @db.Uuid
+  clientId         String                       @map("client_id") @db.Uuid
+  planId           String                       @map("plan_id") @db.Uuid
   version          Int
   method           TaxPlanApprovalMethod
-  approvedOn       DateTime              @map("approved_on") @db.Date
+  /// With MANUAL, and only with it (database CHECK).
+  manualMethod     TaxPlanApprovalManualMethod? @map("manual_method")
+  approvedOn       DateTime                     @map("approved_on") @db.Date
   note             String?
-  documentId       String?               @map("document_id") @db.Uuid
-  recordedByUserId String?               @map("recorded_by_user_id") @db.Uuid
-  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  documentId       String?                      @map("document_id") @db.Uuid
+  recordedByUserId String?                      @map("recorded_by_user_id") @db.Uuid
+  createdAt        DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
 
   plan        TaxPlan        @relation(fields: [businessId, clientId, planId], references: [businessId, clientId, id], onDelete: Restrict)
   planVersion TaxPlanVersion @relation(fields: [businessId, planId, version], references: [businessId, planId, version], onDelete: Restrict)
@@ -11868,14 +12186,17 @@ model TaxPlanningResource {
 /// A document attached to a plan (the upload box), with its type and, optionally, the plan
 /// strategy it supports. One of the plan client's documents.
 model TaxPlanDocument {
-  id             String   @id @default(uuid(7)) @db.Uuid
-  businessId     String   @map("business_id") @db.Uuid
-  planId         String   @map("plan_id") @db.Uuid
-  documentId     String   @map("document_id") @db.Uuid
-  planStrategyId String?  @map("plan_strategy_id") @db.Uuid
-  category       String?
-  addedByUserId  String?  @map("added_by_user_id") @db.Uuid
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  id               String   @id @default(uuid(7)) @db.Uuid
+  businessId       String   @map("business_id") @db.Uuid
+  planId           String   @map("plan_id") @db.Uuid
+  documentId       String   @map("document_id") @db.Uuid
+  planStrategyId   String?  @map("plan_strategy_id") @db.Uuid
+  category         String?
+  /// Tax Planning Review 3 R04: the client sees this file with the plan. Off until staff share it.
+  /// A sent version keeps the ids of the files shared then in its snapshot, so it never changes.
+  sharedWithClient Boolean  @default(false) @map("shared_with_client")
+  addedByUserId    String?  @map("added_by_user_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   plan         TaxPlan          @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
   document     Document         @relation(fields: [businessId, documentId], references: [businessId, id], onDelete: Cascade)
@@ -15238,13 +15559,16 @@ model BookkeepingCategory {
   createdAt        DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  engagement   Engagement                    @relation("BookkeepingCategories", fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
-  connection   BookkeepingConnection?        @relation(fields: [businessId, engagementId, connectionId], references: [businessId, engagementId, id], onDelete: Restrict)
-  parent       BookkeepingCategory?          @relation("BookkeepingCategoryParent", fields: [businessId, engagementId, parentId], references: [businessId, engagementId, id], onDelete: Restrict)
-  children     BookkeepingCategory[]         @relation("BookkeepingCategoryParent")
-  transactions BookkeepingTransaction[]
-  splits       BookkeepingTransactionSplit[]
-  refunds      BookkeepingRefund[]
+  engagement          Engagement                    @relation("BookkeepingCategories", fields: [businessId, engagementId], references: [businessId, id], onDelete: Restrict)
+  connection          BookkeepingConnection?        @relation(fields: [businessId, engagementId, connectionId], references: [businessId, engagementId, id], onDelete: Restrict)
+  parent              BookkeepingCategory?          @relation("BookkeepingCategoryParent", fields: [businessId, engagementId, parentId], references: [businessId, engagementId, id], onDelete: Restrict)
+  children            BookkeepingCategory[]         @relation("BookkeepingCategoryParent")
+  transactions        BookkeepingTransaction[]
+  splits              BookkeepingTransactionSplit[]
+  refunds             BookkeepingRefund[]
+  /// Flow-N10: report adjustments that move an amount to or from it.
+  adjustmentsDebited  BookkeepingReportAdjustment[] @relation("BookkeepingAdjustmentDebit")
+  adjustmentsCredited BookkeepingReportAdjustment[] @relation("BookkeepingAdjustmentCredit")
 
   @@unique([businessId, id])
   @@unique([businessId, engagementId, id])
@@ -15446,6 +15770,30 @@ model BookkeepingSettlementItem {
 /// One generated version of a bookkeeping report (the report's history): its parameters, a summary
 /// of its figures, the generated file, and whether and when it was sent. Numbered per report by the
 /// database; what was generated never changes.
+/// Bookkeeping Review 3, Flow-N11 (approved by Rasel Dec 17 on team issue #65, option B): one of
+/// the client's documents attached to a report as evidence, with an optional note. The document
+/// stays while it is attached (a delete is refused). Attached, noted or removed only while the
+/// report is IN_PROGRESS; in review, approved or delivered the evidence is fixed.
+model BookkeepingReportEvidence {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  /// The report's client (the database checks it is the report's).
+  engagementId    String   @map("engagement_id") @db.Uuid
+  reportId        String   @map("report_id") @db.Uuid
+  documentId      String   @map("document_id") @db.Uuid
+  /// What the document shows (at most 1,000 characters).
+  note            String?
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  report   BookkeepingReport @relation(fields: [businessId, reportId], references: [businessId, id], onDelete: Cascade)
+  document Document          @relation("BookkeepingReportEvidenceDocument", fields: [businessId, engagementId, documentId], references: [businessId, engagementId, id], onDelete: Restrict, map: "bookkeeping_report_evidence_document_fkey")
+
+  @@unique([businessId, id])
+  @@unique([businessId, reportId, documentId])
+  @@map("bookkeeping_report_evidence")
+}
+
 model BookkeepingReportVersion {
   id                String                    @id @default(uuid(7)) @db.Uuid
   businessId        String                    @map("business_id") @db.Uuid
@@ -16909,4 +17257,173 @@ model LeadSequenceRun {
   @@index([businessId, leadId])
   @@index([businessId, templateId])
   @@map("lead_sequence_runs")
+}
+
+// Templates Review 3 (Rasel's Dec 20 approved-with-changes schema): every table is tenant-scoped
+// with composite FKs through (business_id, id), RLS on app_current_business_id() and updated_at.
+
+/// R3-R02 / M09 / O02: link an Engagement Agreement message template to a Firm Sign template.
+model EsignTemplateLink {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  templateId      String   @map("template_id") @db.Uuid
+  esignTemplateId String   @map("esign_template_id") @db.Uuid
+  fieldMapping    Json     @default("[]") @map("field_mapping")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business      Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  template      MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+  esignTemplate EsignTemplate   @relation(fields: [businessId, esignTemplateId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, templateId, esignTemplateId])
+  @@index([businessId, templateId])
+  @@map("esign_template_links")
+}
+
+/// R3-R05: a firm-named audience for announcements; criteria is parsed with zod by the API.
+model CommunicationAudienceGroup {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  name        String
+  criteria    Json     @map("criteria")
+  createdBy   String?  @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business        Business    @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  createdByMember Membership? @relation(fields: [businessId, createdBy], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, createdAt])
+  @@map("communication_audience_groups")
+}
+
+/// R3-R05: opt-outs are announcement preferences only, never essential notices.
+enum OptOutChannel {
+  EMAIL
+  SMS
+  PORTAL
+}
+
+enum OptOutCategory {
+  ANNOUNCEMENT
+  CAMPAIGN
+}
+
+enum OptOutSource {
+  SIGNUP
+  SETTINGS
+  LINK
+}
+
+model CommunicationOptOut {
+  id         String         @id @default(uuid(7)) @db.Uuid
+  businessId String         @map("business_id") @db.Uuid
+  clientId   String         @map("client_id") @db.Uuid
+  channel    OptOutChannel
+  category   OptOutCategory
+  source     OptOutSource
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  client   Client   @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, clientId, channel, category])
+  @@index([businessId, channel, category])
+  @@map("communication_opt_outs")
+}
+
+/// R3-R05: only the SHA-256 hash of a no-login unsubscribe token is stored (30-day expiry).
+model AnnouncementUnsubscribeToken {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  businessId  String    @map("business_id") @db.Uuid
+  tokenHash   String    @unique @map("token_hash")
+  recipientId String    @map("recipient_id") @db.Uuid
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt      DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  recipient Client   @relation(fields: [businessId, recipientId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, expiresAt])
+  @@map("announcement_unsubscribe_tokens")
+}
+
+enum TemplateWorkflowModule {
+  TAX
+  BOOKKEEPING
+}
+
+/// R3-R06 / M11: link a structured template to the workflow it instantiates.
+model TemplateWorkflowLink {
+  id          String                @id @default(uuid(7)) @db.Uuid
+  businessId  String                @map("business_id") @db.Uuid
+  templateId  String                @map("template_id") @db.Uuid
+  module      TemplateWorkflowModule
+  workflowKey String                @map("workflow_key")
+  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  template MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, templateId, module])
+  @@index([businessId, module, workflowKey])
+  @@map("template_workflow_links")
+}
+
+enum ServiceTemplateKind {
+  INTAKE
+  AGREEMENT
+  WORKFLOW
+}
+
+/// M18: map either a service or a service package (never both) to an approved template.
+model ServiceTemplateLink {
+  id         String             @id @default(uuid(7)) @db.Uuid
+  businessId String             @map("business_id") @db.Uuid
+  serviceId  String?            @map("service_id") @db.Uuid
+  packageId  String?            @map("package_id") @db.Uuid
+  kind       ServiceTemplateKind
+  templateId String             @map("template_id") @db.Uuid
+  createdAt  DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  service  Service?        @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
+  package  ServicePackage? @relation(fields: [businessId, packageId], references: [businessId, id], onDelete: Restrict)
+  template MessageTemplate @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, serviceId, kind])
+  @@index([businessId, packageId, kind])
+  @@map("service_template_links")
+}
+
+/// B01 / M18: one approval belongs to ONE bookkeeping draft report, not the whole engagement.
+model BookkeepingDraftApproval {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  reportId   String   @map("report_id") @db.Uuid
+  approvedBy String   @map("approved_by") @db.Uuid
+  approvedAt DateTime @map("approved_at") @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business         Business          @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  report           BookkeepingReport @relation(fields: [businessId, reportId], references: [businessId, id], onDelete: Restrict)
+  approvedByMember Membership        @relation(fields: [businessId, approvedBy], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, reportId])
+  @@index([businessId, approvedAt])
+  @@map("bookkeeping_draft_approvals")
 }

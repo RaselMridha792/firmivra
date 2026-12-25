@@ -94,6 +94,10 @@ export class SendingNotifyService implements NotifyService {
     this.logger = deps.logger ?? new Logger('NotifyService');
   }
 
+  get smsConfigured(): boolean {
+    return Boolean(this.deps.sms);
+  }
+
   async send<T extends NotifyTemplate>(message: NotifyMessage<T>): Promise<SendResult | void> {
     const { template, businessId } = message;
     const channel = TEMPLATE_CHANNEL[template] as NotifyChannel | undefined;

@@ -53,7 +53,15 @@ export interface TimelineCarry {
   notes: boolean;
 }
 
-type Kind = 'APPOINTMENT_SCHEDULED' | 'MEETING' | 'CALL' | 'EMAIL_SENT' | 'SMS_SENT' | 'NOTE';
+type Kind =
+  | 'APPOINTMENT_SCHEDULED'
+  | 'MEETING'
+  | 'CALL'
+  | 'EMAIL_SENT'
+  | 'SMS_SENT'
+  | 'NOTE'
+  | 'FOLLOW_UP'
+  | 'FOLLOW_UP_COMPLETED';
 
 /**
  * Each lead activity worth showing, as the client's timeline shows it: its kind there, its title,
@@ -62,7 +70,7 @@ type Kind = 'APPOINTMENT_SCHEDULED' | 'MEETING' | 'CALL' | 'EMAIL_SENT' | 'SMS_S
  */
 const SHOWN: Record<
   Kind,
-  { kind: 'MEETING' | 'CALL' | 'EMAIL' | 'SMS' | 'NOTE'; title: string; summary: boolean }
+  { kind: 'MEETING' | 'CALL' | 'EMAIL' | 'SMS' | 'NOTE' | 'TASK'; title: string; summary: boolean }
 > = {
   APPOINTMENT_SCHEDULED: {
     kind: 'MEETING',
@@ -74,6 +82,9 @@ const SHOWN: Record<
   EMAIL_SENT: { kind: 'EMAIL', title: 'As a lead: email sent', summary: true },
   SMS_SENT: { kind: 'SMS', title: 'As a lead: text message sent', summary: false },
   NOTE: { kind: 'NOTE', title: 'As a lead: note added', summary: false },
+  // Leads Review 3 (Original 17/26): a logged follow-up is manual activity too.
+  FOLLOW_UP: { kind: 'TASK', title: 'As a lead: follow-up', summary: true },
+  FOLLOW_UP_COMPLETED: { kind: 'TASK', title: 'As a lead: follow-up done', summary: true },
 };
 
 const GROUP: Record<Kind, keyof TimelineCarry> = {
@@ -83,6 +94,8 @@ const GROUP: Record<Kind, keyof TimelineCarry> = {
   EMAIL_SENT: 'communications',
   SMS_SENT: 'communications',
   NOTE: 'notes',
+  FOLLOW_UP: 'communications',
+  FOLLOW_UP_COMPLETED: 'communications',
 };
 
 /** A summary the timeline keeps: one line, at most 500 characters, or none. */

@@ -64,6 +64,7 @@ import { FIRM_INFO_REQUESTED } from './firm-info-request.service.js';
 import { FirmKeyJob } from './firm-key-job.js';
 import { openTicketsFor } from '../admin-support/support-context.js';
 import { OWNER_INVITES } from './owner-invites.js';
+import { addStarterStrategies } from '../tax-planning/starter-strategies.js';
 
 /**
  * What `firm_applications.data` holds: the review page's groups, as submit (R4 step 2) stores
@@ -1127,6 +1128,11 @@ export class FirmApplicationsService {
       );
     }
     try {
+      await this.copyStarterStrategies(firmId);
+    } catch (e) {
+      this.logger.warn(`Firm ${firmId}: starter strategies not added (${failureOf(e)})`);
+    }
+    try {
       await this.invites.createInvite({
         businessId: firmId,
         email: row.contactEmail,
@@ -1181,6 +1187,26 @@ export class FirmApplicationsService {
   }
 
   /**
+   * Tax Planning Review 3 (R13): the starter strategies, copied into the new firm's own library
+   * in the firm's own scope (the firm's row is made in platform scope, where its library cannot
+   * be written). Only a firm with no strategy at all gets them, so an existing firm keeps what it
+   * has and a second run adds nothing. The rows are the firm's own, to edit and remove.
+   */
+  private async copyStarterStrategies(firmId: string): Promise<void> {
+    await this.database.withScope({ kind: 'business', businessId: firmId }, async (tx) => {
+      const count = await addStarterStrategies(tx, firmId);
+      if (count === 0) return;
+      await this.audit.logIn(
+        tx,
+        'tax_strategy.starter_set_added',
+        { type: 'business', id: firmId },
+        { count },
+        { businessId: firmId },
+      );
+    });
+  }
+
+  /**
    * "Resend owner invite": a new activation link for the owner of the firm the approval created
    * (the old one stops working), or the first one if approval could not send it. 409
    * INVITE_NOT_NEEDED before the firm exists, for a suspended or closed firm, or once the owner
@@ -1213,6 +1239,15 @@ export class FirmApplicationsService {
     // Only before the owner has joined: no membership yet, or an invite still open (or whose link
     // step failed). An owner the firm deactivated is never brought back from here.
     if (owner && owner.status !== 'INVITED') throw inviteNotNeeded();
+    // The starter strategies, if approval could not add them: only before the owner has joined,
+    // and only for a firm with no strategy at all (R13).
+    if (firm.status === 'PENDING_SETUP') {
+      try {
+        await this.copyStarterStrategies(firm.id);
+      } catch (e) {
+        this.logger.warn(`Firm ${firm.id}: starter strategies not added (${failureOf(e)})`);
+      }
+    }
     // Always to the name and email the applicant typed: an invite whose link step failed has no
     // invite row to read them from, and the person's user row may hold another firm's name. An
     // open invite is replaced (its old link stops working).

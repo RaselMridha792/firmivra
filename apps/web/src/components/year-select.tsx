@@ -9,7 +9,9 @@ const CUSTOM = 'custom';
 /**
  * Advisory B34 (Octavia, Oct 25): a year from the rolling choices (this year, six back, three
  * ahead), the years already stored (`stored`, and the current value, so nothing a record says is
- * lost), or a custom year typed in. `empty` is the first choice's label ("All years", "None").
+ * lost), or a custom year typed in. `empty` is the first choice's label ("All years", "None");
+ * without it a year is always chosen. `min` is the earliest year a typed one may be (Tax Planning
+ * R13: the calculator takes 2000 on, as its API does).
  */
 export function YearSelect({
   label,
@@ -17,6 +19,7 @@ export function YearSelect({
   onChange,
   stored = [],
   empty,
+  min = YEAR_MIN,
   disabled,
   testId,
 }: {
@@ -24,14 +27,16 @@ export function YearSelect({
   value: string;
   onChange: (year: string) => void;
   stored?: readonly (number | string | null | undefined)[];
-  empty: string;
+  empty?: string;
+  min?: number;
   disabled?: boolean;
   testId?: string;
 }) {
   const [custom, setCustom] = useState(false);
   const [typed, setTyped] = useState('');
   const years = yearChoices([...stored, value]);
-  const typedYear = customYear(typed);
+  const parsed = customYear(typed);
+  const typedYear = parsed && Number(parsed) >= min ? parsed : null;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Select
@@ -50,7 +55,7 @@ export function YearSelect({
           onChange(next);
         }}
         options={[
-          { value: '', label: empty },
+          ...(empty === undefined ? [] : [{ value: '', label: empty }]),
           ...years.map((y) => ({ value: y, label: y })),
           { value: CUSTOM, label: 'Custom year…' },
         ]}
@@ -63,15 +68,13 @@ export function YearSelect({
           placeholder="YYYY"
           value={typed}
           error={
-            typed.length === 4 && !typedYear
-              ? `Use a year from ${YEAR_MIN} to ${YEAR_MAX}.`
-              : undefined
+            typed.length === 4 && !typedYear ? `Use a year from ${min} to ${YEAR_MAX}.` : undefined
           }
           onChange={(event) => {
             const next = event.target.value;
             setTyped(next);
             const year = customYear(next);
-            if (year) {
+            if (year && Number(year) >= min) {
               setCustom(false);
               onChange(year);
             }

@@ -30,6 +30,8 @@ export const PublicPackageDetails = z.object({
   /** Only when the firm lets clients add optional add-ons. */
   addOns: z.array(
     z.object({
+      /** What checkout sends back to choose it. */
+      id: z.uuid().optional(),
       name: z.string(),
       description: z.string().nullable(),
       priceCents: z.number().int(),

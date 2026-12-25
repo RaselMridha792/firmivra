@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
-import { UploadTicket } from '../documents/schemas.js';
+import { UploadPutTicket, UploadTicket } from '../documents/schemas.js';
+import {
+  ConfirmStaffPhotoUploadRequest,
+  CreateStaffPhotoUploadRequest,
+  StaffPhoto,
+} from './photo.js';
 import { MembershipRole, OkResponse } from '../schemas.js';
 import {
   CreateDepartmentRequest,
@@ -60,6 +65,7 @@ import {
   CreateStaffResponse,
   LockStaffRequest,
   SaveStaffDraftRequest,
+  SendStaffInvitationRequest,
   SetStaffNoteRequest,
   SetStaffOverridesRequest,
   SetStaffPermissionsRequest,
@@ -202,6 +208,13 @@ export function createStaffClient(request: ApiRequest, baseUrl = '') {
     /** A fresh activation link; the old one stops working. Never a second account. */
     resendInvite: async (id: string): Promise<StaffActionResult> =>
       request(StaffActionResult, `${one(id)}/invite/resend`, post()),
+    /** Review 3, R01: Send Invitation, to the recipient the sender confirmed. */
+    sendInvite: async (id: string, body: SendStaffInvitationRequest): Promise<StaffActionResult> =>
+      request(
+        StaffActionResult,
+        `${one(id)}/invite/send`,
+        post(parseInput(SendStaffInvitationRequest, body)),
+      ),
     revokeInvite: async (id: string): Promise<StaffActionResult> =>
       request(StaffActionResult, `${one(id)}/invite/revoke`, post()),
 
@@ -249,6 +262,28 @@ export function createStaffClient(request: ApiRequest, baseUrl = '') {
         `${one(id)}/compensation`,
         put(parseInput(StaffCompensationInput, body)),
       ),
+
+    // R05: another member's photo (Staff Management EDIT). Their own is api.staffProfile's.
+    createPhotoUpload: async (
+      id: string,
+      body: CreateStaffPhotoUploadRequest,
+    ): Promise<UploadPutTicket> =>
+      request(
+        UploadPutTicket,
+        `${one(id)}/photo/uploads`,
+        post(parseInput(CreateStaffPhotoUploadRequest, body)),
+      ),
+    confirmPhotoUpload: async (
+      id: string,
+      body: ConfirmStaffPhotoUploadRequest,
+    ): Promise<StaffPhoto> =>
+      request(
+        StaffPhoto,
+        `${one(id)}/photo/uploads/confirm`,
+        post(parseInput(ConfirmStaffPhotoUploadRequest, body)),
+      ),
+    removePhoto: async (id: string): Promise<StaffPhoto> =>
+      request(StaffPhoto, `${one(id)}/photo`, { method: 'DELETE' }),
 
     // Staff documents (Owner and Admin only)
     documents: async (id: string): Promise<StaffDocument[]> =>

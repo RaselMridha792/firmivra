@@ -10,6 +10,7 @@ import type {
   TaxPlanningOverview,
   TopOpportunityRow,
 } from '@firmivra/types';
+import { entityPresetFor } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { likeEscape } from '../clients/clients.service.js';
@@ -73,6 +74,8 @@ type ClientLite = Prisma.ClientGetPayload<{ select: typeof clientLite }>;
 const clientLite = {
   ...clientRefSelect,
   assignedMember: { select: { userId: true, user: { select: { name: true } } } },
+  // Review 3 R13: the client's own entity type in Clients, for the plan's entity preset.
+  profile: { select: { entityType: true } },
 } satisfies Prisma.ClientSelect;
 
 /** The overview, the Clients tab, the Tax Calendar and the Resources. */
@@ -101,6 +104,8 @@ export class TaxOverviewService {
     ctx: TaxCtx,
     clients: ClientLite[],
     plans: Map<string, PlanShape | null>,
+    /** C22 (Review 3 R05): every plan of each client, for the row's own plan list. */
+    allPlans?: Map<string, PlanShape[]>,
   ): Promise<PlanningClientRow[]> {
     const { tx, businessId } = ctx;
     const ids = clients.map((c) => c.id);
@@ -128,6 +133,15 @@ export class TaxOverviewService {
     ]);
     const next = new Map(appts.map((a) => [a.clientId, a._min.startsAt]));
     const open = new Map(opps.map((o) => [o.clientId, o._count._all]));
+    // Review 3 R10: the same "Check status" note the plan and the Reports list show, for the
+    // row's plan and for each plan the row lists.
+    const shown = new Map<string, PlanShape>();
+    for (const c of clients) {
+      const plan = plans.get(c.id);
+      if (plan) shown.set(plan.id, plan);
+      for (const p of allPlans?.get(c.id) ?? []) shown.set(p.id, p);
+    }
+    const conflicts = await this.read.statusConflicts(ctx, [...shown.values()]);
     return clients.map((c) => {
       const plan = plans.get(c.id) ?? null;
       return {
@@ -137,12 +151,35 @@ export class TaxOverviewService {
         planName: plan?.name ?? null,
         planYear: plan?.planYear ?? null,
         status: plan?.status ?? null,
+        statusConflict: plan ? (conflicts.get(plan.id)?.message ?? null) : null,
+        // Review 3 R13: prefills a new plan's entity type when the client's own maps to one preset.
+        entityPreset: entityPresetFor(c.accountType, c.profile?.entityType ?? null),
         nextAppointmentAt: next.get(c.id)?.toISOString() ?? null,
         potentialSavingsCents: plan
           ? planTotals(plan.strategies.map((s) => ({ ...s, category: categoryOf(s) }))).cents
           : null,
         assignedTo: assignee(plan?.assignedMember ?? null) ?? assignee(c.assignedMember),
         openOpportunities: open.get(c.id) ?? 0,
+        // C22 (Review 3 R05): the client's own plans, newest year first, with year, status and
+        // version, so the screen lists them and opens any one exactly.
+        ...(allPlans
+          ? {
+              plans: [...(allPlans.get(c.id) ?? [])]
+                .sort(
+                  (a, b) =>
+                    b.planYear - a.planYear || b.updatedAt.getTime() - a.updatedAt.getTime(),
+                )
+                .slice(0, 20)
+                .map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  planYear: p.planYear,
+                  status: p.status,
+                  version: p.taxPlanVersions[0]?.version ?? 0,
+                  statusConflict: conflicts.get(p.id)?.message ?? null,
+                })),
+            }
+          : {}),
       };
     });
   }
@@ -231,6 +268,7 @@ export class TaxOverviewService {
           .map((id) => recentClients.find((c) => c.id === id))
           .filter((c): c is ClientLite => !!c),
         new Map(recentIds.map((id) => [id, this.current(byClient.get(id) ?? [])])),
+        byClient,
       );
 
       // Top planning opportunities: open ones grouped by library strategy.
@@ -353,8 +391,23 @@ export class TaxOverviewService {
       });
       const byClient = new Map<string, PlanShape[]>();
       for (const p of plans) byClient.set(p.clientId, [...(byClient.get(p.clientId) ?? []), p]);
-      const current = new Map(clients.map((c) => [c.id, this.current(byClient.get(c.id) ?? [])]));
-      let rows = await this.rows(ctx, clients, current);
+      // C22 (Review 3 R05): a search that names a plan makes the matching plan the row's plan
+      // (an exact name first), so opening the row opens that plan, not the client's default one.
+      const term = q.search?.trim().toLowerCase();
+      const matched = (list: PlanShape[]): PlanShape | null => {
+        if (!term) return null;
+        const named = list.filter((p) => p.name.toLowerCase().includes(term));
+        if (named.length === 0) return null;
+        const exact = named.filter((p) => p.name.toLowerCase() === term);
+        return this.current(exact.length > 0 ? exact : named);
+      };
+      const current = new Map(
+        clients.map((c) => {
+          const list = byClient.get(c.id) ?? [];
+          return [c.id, matched(list) ?? this.current(list)];
+        }),
+      );
+      let rows = await this.rows(ctx, clients, current, byClient);
       if (q.status) rows = rows.filter((r) => r.status === q.status);
       if (q.hasPlan !== undefined) rows = rows.filter((r) => (r.planId !== null) === q.hasPlan);
       if (q.planYear) rows = rows.filter((r) => r.planYear === q.planYear);

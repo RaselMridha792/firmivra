@@ -286,6 +286,12 @@ export type ConfirmUploadRequest = z.input<typeof ConfirmUploadRequest>;
 export const DownloadLink = z.object({ url: z.string(), expiresAt: DateTime });
 export type DownloadLink = z.infer<typeof DownloadLink>;
 
+/**
+ * Client Portal Review 3 R09: the client's tax return a file is for ("2025 1120 Return"), picked
+ * in a general upload. Both sides see it; the API sends null for a file with none.
+ */
+const ReturnRef = z.object({ id: z.uuid(), label: z.string() });
+
 // ---------- Firm side ----------
 /** A client's document as the firm sees it. */
 export const FirmDocument = z.object({
@@ -309,6 +315,8 @@ export const FirmDocument = z.object({
   /** Who uploaded it: the client (`byClient`) or a firm member. Null for a carried-over file. */
   uploadedBy: z.object({ name: z.string(), byClient: z.boolean() }).nullable(),
   createdAt: DateTime,
+  /** R09: the return the client uploaded it for. Optional for older readers. */
+  taxReturn: ReturnRef.nullable().optional(),
 });
 export type FirmDocument = z.infer<typeof FirmDocument>;
 
@@ -484,6 +492,8 @@ export const MyDocument = z.object({
    */
   version: z.number().int().positive().optional(),
   request: z.object({ id: z.uuid(), title: z.string() }).nullable().optional(),
+  /** R09: the return the client uploaded it for. Optional for older readers. */
+  taxReturn: ReturnRef.nullable().optional(),
 });
 export type MyDocument = z.infer<typeof MyDocument>;
 
@@ -547,6 +557,11 @@ export const UploadTargets = z.object({
    * 100), so the screen checks a file before it goes; the upload ticket refuses a larger one.
    */
   maxFileSizeMb: z.number().int().min(1).max(100),
+  /**
+   * Client Portal Review 3 R09: the client's own tax returns, newest year first, that a tax
+   * upload may name ("For a tax return"). Empty for an AUTHORIZED login. Optional for older readers.
+   */
+  taxReturns: z.array(ReturnRef.extend({ taxYear: z.number().int() })).optional(),
 });
 export type UploadTargets = z.infer<typeof UploadTargets>;
 
@@ -558,7 +573,8 @@ export type UploadTargets = z.infer<typeof UploadTargets>;
  * of an OPEN, unexpired request packet also takes a file while SUBMITTED, another or a
  * replacement; an item of a submitted, completed or expired packet takes none) or
  * CATEGORY_ARCHIVED. An upload with a `requestId` answers it (SUBMITTED). A replacement is a new
- * upload for the same request; the old file stays.
+ * upload for the same request; the old file stays. R09: `taxReturnId` names one of the client's
+ * own returns (404 otherwise, and for an AUTHORIZED login); the file keeps it and takes its year.
  */
 export const CreateMyUploadRequest = z
   .strictObject({
@@ -568,6 +584,7 @@ export const CreateMyUploadRequest = z
     requestId: z.uuid().nullable().optional(),
     categoryId: z.uuid().nullable().optional(),
     taxYear: TaxYear.nullable().optional(),
+    taxReturnId: z.uuid().nullable().optional(),
     ...FileFacts,
   })
   .superRefine(uploadNameFitsType);

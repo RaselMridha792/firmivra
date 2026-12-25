@@ -638,18 +638,34 @@ export const IntegrationRequestList = z.object({ items: z.array(IntegrationReque
 export type IntegrationRequestList = z.infer<typeof IntegrationRequestList>;
 
 /**
- * I-UA03 (Integrations Review Two), and the Super Admin's review (Integrations Review 3, B02): what
- * each status is called, on the firm's My requests and in the Super Admin console alike.
+ * The Super Admin's review (Integrations Review 3, B02): what each status is called in the console.
+ * Octavia (Dec 24): Under Review while it is looked at, then Available or Unavailable.
  */
 export const INTEGRATION_REQUEST_STATUS_LABELS: Readonly<Record<IntegrationRequestStatus, string>> =
   {
     NEW: 'New',
-    REVIEWING: 'In review',
+    REVIEWING: 'Under Review',
     PLANNED: 'Planned',
     IN_DEVELOPMENT: 'In development',
     AVAILABLE: 'Available',
-    DECLINED: 'Declined',
+    DECLINED: 'Unavailable',
   };
+
+/**
+ * I-UA03 (Integrations Review Two), changed by Octavia (Dec 24): what the requesting firm sees on
+ * its My requests. Submitted, then Under Review (Planned and In development are the Super Admin's
+ * own steps and read as Under Review), then the final Available or Unavailable.
+ */
+export const INTEGRATION_REQUEST_REQUESTER_LABELS: Readonly<
+  Record<IntegrationRequestStatus, string>
+> = {
+  NEW: 'Submitted',
+  REVIEWING: 'Under Review',
+  PLANNED: 'Under Review',
+  IN_DEVELOPMENT: 'Under Review',
+  AVAILABLE: 'Available',
+  DECLINED: 'Unavailable',
+};
 
 /**
  * The reference a firm quotes for a request: "IR-" and the first eight characters of its id

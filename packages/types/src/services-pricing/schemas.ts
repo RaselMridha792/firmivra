@@ -157,6 +157,12 @@ export const CatalogService = CatalogServiceRow.extend({
   billingFrequency: BillingFrequency.nullable(),
   taxable: z.boolean(),
   requireClientApproval: z.boolean(),
+  /**
+   * Appointments Review 4 (R10): the service's client agreement is turned off, so its intakes
+   * submit without signing (portal, secure link and Begin Online), even with the firm's Require
+   * Signature on. false: clients sign the agreements that apply (Settings > Legal).
+   */
+  agreementOff: z.boolean(),
   included: z.array(z.string()),
   notIncluded: z.array(z.string()),
   lineItems: z.array(ServiceLineItem),
@@ -212,6 +218,8 @@ const serviceFields = {
   billingFrequency: BillingFrequency.nullable().optional(),
   taxable: z.boolean().optional(),
   requireClientApproval: z.boolean().optional(),
+  /** Appointments Review 4 (R10): see CatalogService.agreementOff. Left out on create: false. */
+  agreementOff: z.boolean().optional(),
   fullDescription: clearable(text(1000, 'many')),
   included: z.array(text(200)).max(30).optional(),
   notIncluded: z.array(text(200)).max(30).optional(),
@@ -573,6 +581,11 @@ export const Promotion = z.object({
   stackable: z.boolean(),
   status: PromotionStatus,
   usageCount: z.number().int(),
+  /**
+   * Review 3 R9: test orders that tried this promotion. They are counted apart: never part of
+   * `usageCount` and never against the limit. Default keeps older API servers compatible.
+   */
+  testUsageCount: z.number().int().default(0),
   /** Null means unlimited. Default keeps a rolling deploy compatible with older API servers. */
   usageLimit: z.number().int().positive().nullable().default(null),
   updatedAt: DateTime,
@@ -640,8 +653,9 @@ export const CheckPromotionCodeRequest = z.strictObject({
 export type CheckPromotionCodeRequest = z.input<typeof CheckPromotionCodeRequest>;
 
 /**
- * A code is checked for existence, live dates, item scope, stacking and an exhausted real-redemption
- * limit, in that order. Otherwise it applies.
+ * A code is checked for existence, live dates, item scope, who the client is (at checkout only:
+ * a check with no client never answers NEW_CLIENTS_ONLY or EXISTING_CLIENTS_ONLY), stacking and an
+ * exhausted real-redemption limit, in that order. Otherwise it applies.
  */
 export const PromotionCheckResult = z.enum([
   'APPLIES',
@@ -652,6 +666,10 @@ export const PromotionCheckResult = z.enum([
   'WRONG_CATEGORY',
   'WRONG_SERVICE',
   'WRONG_PACKAGE',
+  /** The code is for new clients, and this client is not new to the firm. */
+  'NEW_CLIENTS_ONLY',
+  /** The code is for existing clients, and this client is new to the firm. */
+  'EXISTING_CLIENTS_ONLY',
   'DOES_NOT_STACK',
   'USAGE_LIMIT_REACHED',
 ]);
@@ -669,8 +687,16 @@ export const PromotionCodeCheck = z.object({
       /** Who may use it; the check has no client, so it is shown, not decided. */
       eligibility: z.enum(['ALL_CLIENTS', 'NEW_CLIENTS', 'EXISTING_CLIENTS']),
       usageLimit: z.number().int().positive().nullable().default(null),
+      /**
+       * Review 3 R13: the exact start and end, so "not started" and "expired" can say the date
+       * and the time in the firm's zone. Defaults keep older API servers compatible.
+       */
+      startsAt: DateTime.nullable().default(null),
+      endsAt: DateTime.nullable().default(null),
     })
     .nullable(),
+  /** The firm's time zone (IANA), for the start and end above; null from an older API server. */
+  timeZone: z.string().nullable().default(null),
   /** The item's current price; null when it is quoted. */
   priceCents: z.number().int().nullable(),
   /** APPLIES: the amount off that price, never more than it; null while the price is a quote. */

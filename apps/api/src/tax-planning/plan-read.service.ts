@@ -28,7 +28,8 @@ import {
   planTotals,
 } from './tax-planning.common.js';
 import { estimateStrategy } from './tax-tables.js';
-import { workflowOf } from './workflow.js';
+import { loadStatusConflicts } from './status-conflicts.js';
+import { type StatusConflict, workflowOf } from './workflow.js';
 
 /** What a caller is, for every Tax Planning request. */
 export interface TaxCtx {
@@ -120,7 +121,15 @@ export class TaxPlanReadService {
     return plan;
   }
 
-  row(plan: PlanShape): TaxPlanRow {
+  /**
+   * Review 3 R10: each plan's status set against its record (its finalized and sent versions, the
+   * client's approval, the staff sign-off and its history), for the list and the plan alike.
+   */
+  statusConflicts(ctx: TaxCtx, plans: PlanShape[]): Promise<Map<string, StatusConflict>> {
+    return loadStatusConflicts(ctx.tx, ctx.businessId, plans);
+  }
+
+  row(plan: PlanShape, conflict: StatusConflict | null = null): TaxPlanRow {
     return {
       id: plan.id,
       client: clientRef(plan.client),
@@ -137,6 +146,7 @@ export class TaxPlanReadService {
       ).cents,
       strategyCount: plan.strategies.length,
       version: plan.taxPlanVersions[0]?.version ?? 0,
+      statusConflict: conflict?.message ?? null,
       archived: plan.archivedAt !== null,
       updatedAt: plan.updatedAt.toISOString(),
     };
@@ -234,8 +244,9 @@ export class TaxPlanReadService {
           note: r.note,
         }))
       : null;
+    const conflict = (await this.statusConflicts(ctx, [plan])).get(plan.id) ?? null;
     return {
-      ...this.row(plan),
+      ...this.row(plan, conflict),
       filingStatus: plan.filingStatus,
       entityType: plan.entityType,
       goals: plan.goals,
@@ -276,7 +287,7 @@ export class TaxPlanReadService {
         dueOn: day(t.dueOn),
         assignedTo: assignee(t.assignedMember),
       })),
-      workflow: await this.workflow(ctx, plan, rows, discussions.length, names),
+      workflow: await this.workflow(ctx, plan, rows, discussions.length, names, conflict),
       canOverride: ctx.perms.override,
       canSend: ctx.perms.send,
       createdAt: plan.createdAt.toISOString(),
@@ -295,6 +306,7 @@ export class TaxPlanReadService {
     inputs: { key: string; taxYear: number; asOf: Date | null; textValue?: string | null }[],
     discussions: number,
     names: Map<string, string>,
+    conflict: StatusConflict | null,
   ): Promise<PlanWorkflow> {
     const { tx, businessId } = ctx;
     const [finalized, sent, approvals, requests, staffApprovals] = await Promise.all([
@@ -368,9 +380,11 @@ export class TaxPlanReadService {
       openClientRequests: requests.filter(
         (r) => r.direction === 'CLIENT_TO_FIRM' && r.status === 'OPEN',
       ).length,
+      conflict,
     });
     return {
       nextAction: view.nextAction,
+      conflict: conflict?.message ?? null,
       owner:
         view.ownerIs === 'REVIEWER'
           ? (assignee(plan.reviewerMember) ?? assignee(plan.assignedMember))

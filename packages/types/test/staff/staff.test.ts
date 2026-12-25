@@ -1,17 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
   ApiRequestError,
+  CreateStaffPhotoUploadRequest,
   CreateStaffRequest,
   createDepartmentsClient,
   createRequest,
   createRolesClient,
   createStaffClient,
   CreateCustomRoleRequest,
+  SaveStaffDraftRequest,
   SaveStaffSecurityDefaultsRequest,
+  SendStaffInvitationRequest,
   SetStaffOverridesRequest,
   SetStaffTeamMembersRequest,
   StaffAccessInput,
   StaffDraftData,
+  StaffImportResult,
+  STAFF_PHOTO_LIMITS,
   StaffJobTitleListQuery,
   UpdateCustomRoleRequest,
   UpdateStaffRequest,
@@ -67,6 +72,7 @@ const detail = {
     backupTeam: null,
     primarySpecialty: null,
     maxWorkload: null,
+    workloadLimitEnabled: false,
     acceptsNewClients: true,
   },
   mfa: 'ENABLED',
@@ -186,6 +192,58 @@ describe('api.staff', () => {
     const result = await staff(fn).resetMfa(id, { confirm: true, reason: 'Lost phone' });
     expect(calls[0]?.url).toBe(`/api/v1/business/staff/${id}/reset-mfa`);
     expect(result.sessionsRevoked).toBe(2);
+  });
+
+  it('Staff Review 3 R05: sends a photo by ticket, confirm and remove, JPG, PNG or WebP up to 5 MB', async () => {
+    const file = {
+      fileName: 'fake-photo.png',
+      contentType: 'image/png' as const,
+      sizeBytes: 1200,
+      sha256: 'a'.repeat(64),
+    };
+    const ticket = fakeFetch(201, {
+      uploadToken: 'fake-token',
+      method: 'PUT',
+      url: 'https://files.example.test/put',
+      headers: {},
+      expiresAt: at,
+    });
+    await staff(ticket.fn).createPhotoUpload(id, file);
+    expect(ticket.calls[0]?.url).toBe(`/api/v1/business/staff/${id}/photo/uploads`);
+    expect(bodyOf(ticket.calls[0]?.init)).toEqual(file);
+
+    const confirm = fakeFetch(200, { avatarUrl: 'https://files.example.test/photo' });
+    await expect(
+      staff(confirm.fn).confirmPhotoUpload(id, { uploadToken: 'fake-token' }),
+    ).resolves.toEqual({ avatarUrl: 'https://files.example.test/photo' });
+    expect(confirm.calls[0]?.url).toBe(`/api/v1/business/staff/${id}/photo/uploads/confirm`);
+
+    const remove = fakeFetch(200, { avatarUrl: null });
+    await expect(staff(remove.fn).removePhoto(id)).resolves.toEqual({ avatarUrl: null });
+    expect(remove.calls[0]?.init.method).toBe('DELETE');
+
+    expect(
+      CreateStaffPhotoUploadRequest.safeParse({ ...file, contentType: 'image/gif' }).success,
+    ).toBe(false);
+    expect(
+      CreateStaffPhotoUploadRequest.safeParse({
+        ...file,
+        sizeBytes: STAFF_PHOTO_LIMITS.maxBytes + 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateStaffPhotoUploadRequest.safeParse({ ...file, sizeBytes: STAFF_PHOTO_LIMITS.maxBytes })
+        .success,
+    ).toBe(true);
+  });
+
+  it('Staff Review 3 R06: the Workload Limit switch is its own field of the details', () => {
+    const body = { version: at, details: { workloadLimitEnabled: false } };
+    expect(UpdateStaffRequest.safeParse(body).success).toBe(true);
+    expect(
+      UpdateStaffRequest.safeParse({ version: at, details: { workloadLimitEnabled: 'on' } })
+        .success,
+    ).toBe(false);
   });
 
   it('refuses a bad id before sending', async () => {
@@ -434,5 +492,62 @@ describe('security defaults for new accounts (New Accounts & Security)', () => {
     expect(ok({ allowedAuthMethods: ['EMAIL', 'EMAIL'] })).toBe(false);
     expect(ok({ autoLogoutMinutes: 4 })).toBe(false);
     expect(ok({ maxConcurrentSessions: 11 })).toBe(false);
+  });
+});
+
+describe('Staff Review 3 contracts (R01, R04, R07)', () => {
+  it('keeps pay beside the draft form, never inside it', () => {
+    const pay = { payType: 'HOURLY', rateCents: 4250 };
+    expect(SaveStaffDraftRequest.safeParse({ step: 4, data: {}, compensation: pay }).success).toBe(
+      true,
+    );
+    expect(SaveStaffDraftRequest.safeParse({ step: 4, data: {}, compensation: null }).success).toBe(
+      true,
+    );
+    expect(SaveStaffDraftRequest.safeParse({ step: 4, data: {} }).success).toBe(true);
+    expect(StaffDraftData.safeParse({ compensation: pay }).success).toBe(false);
+    expect(
+      SaveStaffDraftRequest.safeParse({ step: 4, data: {}, compensation: { rateCents: -1 } })
+        .success,
+    ).toBe(false);
+  });
+
+  it('sends an invitation only with the confirmed recipient', async () => {
+    expect(SendStaffInvitationRequest.safeParse({}).success).toBe(false);
+    expect(SendStaffInvitationRequest.safeParse({ confirmEmail: 'not-an-email' }).success).toBe(
+      false,
+    );
+    const { fn, calls } = fakeFetch(200, {
+      ok: true,
+      status: 'INVITED',
+      sessionsRevoked: 0,
+      invitation: { status: 'SENT', sentAt: '2026-12-22T08:00:00.000Z', expiresAt: null },
+    });
+    const id = '0190a000-0000-7000-8000-000000000001';
+    const staff = createStaffClient(createRequest({ baseUrl: '/api/v1', fetch: fn }), '/api/v1');
+    await staff.sendInvite(id, { confirmEmail: 'fake.hire@example.test' });
+    expect(calls[0]?.url).toContain(`/business/staff/${id}/invite/send`);
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
+      confirmEmail: 'fake.hire@example.test',
+    });
+  });
+
+  it('reports the four import outcomes apart', () => {
+    const result = {
+      created: 2,
+      updated: 1,
+      skipped: 3,
+      failed: 1,
+      invitationsSent: 0,
+      invitationsNotSent: 2,
+      problems: [
+        { row: 4, outcome: 'SKIPPED', message: 'Enter a valid email address' },
+        { row: 6, outcome: 'FAILED', message: 'Choose an active department' },
+      ],
+      errorFileUrl: 'data:text/csv;base64,AA==',
+    };
+    expect(StaffImportResult.safeParse(result).success).toBe(true);
+    const { skipped: _skipped, ...old } = result;
+    expect(StaffImportResult.safeParse(old).success).toBe(false);
   });
 });

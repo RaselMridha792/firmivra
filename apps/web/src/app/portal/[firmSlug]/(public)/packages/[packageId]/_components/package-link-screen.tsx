@@ -10,7 +10,7 @@ import { errorCode } from '../../../../../../../lib/errors';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
 import { ButtonLink } from '../../../_components/button-link';
-import { FirmContactLinks } from '../../../_components/firm-contact';
+import { FirmContactLinks, PlatformContactLinks } from '../../../_components/firm-contact';
 import { type Benefit, SignUpFrame, StepHeading } from '../../../sign-up/_components/sign-up-frame';
 
 const BENEFITS: Benefit[] = [
@@ -71,6 +71,12 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
   const client = useApiQuery(['portal-me', slug], () => portalAuth(slug).me());
   const inquiry = `/${slug}/messages?askPackage=${encodeURIComponent(packageId)}&packageName=${encodeURIComponent(details.name)}`;
   const askHref = client.data ? inquiry : `/${slug}/sign-in?next=${encodeURIComponent(inquiry)}`;
+  // Services & Pricing Review 3 (R3/R10): a package with a price can be bought here. Checkout is
+  // the client's own page, so a visitor signs in first and lands on it.
+  const checkout = `/${slug}/packages/${packageId}/checkout`;
+  const buyHref = client.data ? checkout : `/${slug}/sign-in?next=${encodeURIComponent(checkout)}`;
+  const canBuy = details.packagePriceCents !== null && !client.isPending;
+  const other = canBuy ? ('outline' as const) : ('primary' as const);
   return (
     <>
       <StepHeading title={details.name}>{details.shortDescription}</StepHeading>
@@ -145,10 +151,16 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
           </ul>
         </section>
       ) : null}
+      {canBuy ? (
+        <ButtonLink href={buyHref} data-testid="package-buy">
+          Buy This Package
+        </ButtonLink>
+      ) : null}
       {details.bookingTypeId && details.packagePriceCents !== null ? (
         // S12: the package's Booking type: its booking link, which signs in (or signs up) first
         // and names this package on the booking.
         <ButtonLink
+          variant={other}
           href={`/${slug}/book/${details.bookingTypeId}?package=${encodeURIComponent(packageId)}`}
         >
           Book This Package
@@ -158,7 +170,9 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
           Checking your portal session…
         </Button>
       ) : (
-        <ButtonLink href={askHref}>Ask About This Package</ButtonLink>
+        <ButtonLink variant={other} href={askHref}>
+          Ask About This Package
+        </ButtonLink>
       )}
       {/* Only for a visitor who is not signed in: a signed-in client already has a portal. */}
       {signUpOpen &&
@@ -176,7 +190,22 @@ function Offered({ details, packageId }: { details: PublicPackageDetails; packag
       <div className="rounded-card border border-border bg-surface p-4">
         <p className="mb-2 font-semibold text-heading">Questions? Contact {business.name}</p>
         <FirmContactLinks />
+        <PlatformSupport />
       </div>
+    </>
+  );
+}
+
+/**
+ * Prelaunch-N1: Firmivra's own support contact under the firm's, on the published and the
+ * unavailable package page alike. The phone and email come from the API; a Super Admin edits
+ * them in System Settings > General.
+ */
+function PlatformSupport() {
+  return (
+    <>
+      <p className="mt-4 mb-2 font-semibold text-heading">Firmivra support</p>
+      <PlatformContactLinks />
     </>
   );
 }
@@ -211,6 +240,7 @@ function Refused({ pkg, failed }: { pkg: PublicPackage | undefined; failed: bool
       <div className="rounded-card border border-border bg-surface p-4">
         <p className="mb-2 font-semibold text-heading">Contact {business.name}</p>
         <FirmContactLinks />
+        <PlatformSupport />
       </div>
       <ButtonLink variant="outline" href={`/${business.slug}`}>
         Return to Homepage

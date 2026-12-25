@@ -804,11 +804,18 @@ export class IntakesService {
       if (!same(files, before.files)) throw changed();
       // Intake Forms Review 3 (R3/Appt-R10): signed only when an agreement applies (see
       // portalSignatureRequired); a form with none is submitted without a signature.
+      // Appointments Review 4 (R10): nor when the form's service has its agreement turned off
+      // (the service the database's submit rule reads).
+      const { form } = await tx.intake.findUniqueOrThrow({
+        where: { id },
+        select: { form: { select: { serviceId: true } } },
+      });
       const signed = await portalSignatureRequired(
         tx,
         businessId,
         (await currentAgreements(tx, service.id)).ready,
         before.row.form.definition,
+        form.serviceId,
       );
       const signature = body.signature;
       if (signed && !signature) throw signatureMissing();

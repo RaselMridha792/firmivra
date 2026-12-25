@@ -97,6 +97,21 @@ test('R25: the logs download as CSV and as PDF, for the runs as filtered', async
   await expect(page.getByText(/automation-logs\.pdf: \d+ runs? exported\./)).toBeVisible();
 });
 
+test('R33: a view-only Automations grant keeps logs readable and hides both exports', async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    window.sessionStorage.setItem('fv-mock-grants', JSON.stringify({ AUTOMATIONS: ['VIEW'] })),
+  );
+  await page.goto(`${base}/logs`);
+  await expect(page.getByTestId('logs-page')).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Automation Logs & Rule Activity' }),
+  ).toBeVisible();
+  await expect(page.getByTestId('export-logs')).toHaveCount(0);
+  await expect(page.getByTestId('export-logs-pdf')).toHaveCount(0);
+});
+
 test('R26: log retention takes 90 to 3,650 days, as the database does', async ({ page }) => {
   await page.goto(`${base}/logs`);
   await page.getByRole('button', { name: 'View Automation Settings' }).click();
@@ -319,6 +334,17 @@ test('R03: "On a date you choose" asks for its day, and the rule keeps it', asyn
   await page.getByTestId('test-only').click();
   await expect(page.getByTestId('activate-review')).toContainText(
     'On a date you choose: 2026-12-31',
+  );
+});
+
+test('R20: a trigger offset can use the firm calendar business days', async ({ page }) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Trigger Event *').selectOption({ label: 'Deadline Approaching' });
+  await page.getByLabel('When *').selectOption('BEFORE');
+  await page.getByLabel('Before *').fill('2');
+  await page.getByLabel('Unit').selectOption('BUSINESS_DAY');
+  await expect(page.getByTestId('trigger-sentence')).toHaveText(
+    'Runs 2 business days before the due date. The firm calendar skips weekends and firm holidays and uses office hours.',
   );
 });
 

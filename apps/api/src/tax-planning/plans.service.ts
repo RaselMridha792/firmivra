@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, Prisma } from '@firmivra/db';
 import {
   type PlanVersionDetail,
@@ -17,6 +17,7 @@ import { likeEscape } from '../clients/clients.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { MessagesService } from '../messages/messages.service.js';
+import { Notifier } from '../notifications/notifier.js';
 import {
   checkAssignee,
   checkMember,
@@ -65,8 +66,10 @@ import {
   planTotals,
   todayIn,
   tpErrors,
+  versionAwaitingApproval,
 } from './tax-planning.common.js';
 import { estimateStrategy } from './tax-tables.js';
+import { clientRequestMoves } from './workflow.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -82,9 +85,6 @@ const SENT_MOVES_TO_AWAITING: readonly string[] = [
 
 /** Review 2 workflow: what Send for Internal Review takes to Under Review. */
 const REVIEWABLE: readonly string[] = ['IN_PROGRESS', 'FINALIZED', 'READY_FOR_REVIEW'];
-
-/** Review 2 workflow: a client's request moves a plan waiting on them to Needs Review. */
-const CLIENT_REQUEST_MOVES: readonly string[] = ['AWAITING_CLIENT', 'CLIENT_APPROVED'];
 
 /** C08, C27 (Review 2): the statuses finalizing moves to Finalized (not one already sent on). */
 const FINALIZE_MOVES: readonly string[] = [
@@ -120,6 +120,12 @@ const CONTENT_FIELDS = [
   'otherGoal',
   'clientNotes',
 ] as const;
+/**
+ * Review 3 R13: tax_plans.custom_goals holds the client's own goals. Until the screen sends
+ * several, it mirrors the one "Other" goal, so the column never falls behind other_goal.
+ */
+const customGoalsOf = (otherGoal: string | null | undefined): string[] =>
+  otherGoal ? [otherGoal] : [];
 /** The strategy fields that are content (the status and date are tracking, but not a decline). */
 const STRATEGY_CONTENT_FIELDS = [
   'selected',
@@ -193,20 +199,30 @@ const money = (cents: number) =>
   }).format(cents / 100);
 
 /** What a version keeps: the plan as it was, in the shape of PlanVersionDetail. */
-type Snapshot = Omit<
+export type Snapshot = Omit<
   PlanVersionDetail,
   'version' | 'event' | 'taxYear' | 'sourceDataAsOf' | 'createdBy' | 'createdAt'
->;
+> & {
+  /**
+   * Review 3 (R01): the client's name and the note written for the client, as they were, for the
+   * version's PDF. A version kept before R01 has neither.
+   */
+  clientName?: string | null;
+  clientNotes?: string | null;
+};
 
 /** The plans: list, create, change, figures, strategies, documents, status, versions and delivery. */
 @Injectable()
 export class TaxPlansService {
+  private readonly logger = new Logger(TaxPlansService.name);
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly read: TaxPlanReadService,
     private readonly audit: AuditService,
     private readonly messages: MessagesService,
     @Inject(ENV) private readonly env: Env,
+    private readonly notifier: Notifier,
   ) {}
 
   /** P4-8: the plan's page in the client's portal (`{PORTAL_BASE_URL}/{slug}/tax-plans/{id}`). */
@@ -342,8 +358,10 @@ export class TaxPlansService {
           take: q.pageSize,
         }),
       ]);
+      // Review 3 R10: the list names the same status conflict the plan itself shows.
+      const conflicts = await this.read.statusConflicts(ctx, rows);
       return {
-        items: rows.map((r) => this.read.row(r)),
+        items: rows.map((r) => this.read.row(r, conflicts.get(r.id) ?? null)),
         total,
         page: q.page,
         pageSize: q.pageSize,
@@ -413,6 +431,7 @@ export class TaxPlansService {
           entityType: body.entityType ?? null,
           goals: body.goals,
           otherGoal: body.otherGoal ?? null,
+          customGoals: customGoalsOf(body.otherGoal),
           assignedUserId: body.assignedUserId ?? null,
           targetCompletionOn: body.targetCompletionOn ? toDay(body.targetCompletionOn) : null,
           nextDiscussionOn: body.nextDiscussionOn ? toDay(body.nextDiscussionOn) : null,
@@ -477,6 +496,7 @@ export class TaxPlansService {
           ...(body.entityType !== undefined ? { entityType: body.entityType } : {}),
           goals,
           otherGoal,
+          customGoals: customGoalsOf(otherGoal),
           ...(body.notes !== undefined ? { notes: body.notes } : {}),
           ...(body.clientNotes !== undefined ? { clientNotes: body.clientNotes } : {}),
           ...(body.assignedUserId !== undefined ? { assignedUserId: body.assignedUserId } : {}),
@@ -942,6 +962,8 @@ export class TaxPlansService {
       if (plan.status === 'CLOSED')
         throw tpErrors.invalidStatus('A closed plan changes only by Reopen, with its reason');
       if (body.status === plan.status) return this.read.detail(ctx, plan);
+      // Review 3 R10: a plan sent before, left in an earlier status, is recorded as sent.
+      if (body.status === 'AWAITING_CLIENT') return this.confirmSent(ctx, plan);
       // Review 2 workflow: implementation only after the client's recorded approval.
       if (body.status === 'IMPLEMENTED' && plan.status !== 'CLIENT_APPROVED')
         throw tpErrors.invalidStatus(
@@ -994,6 +1016,49 @@ export class TaxPlansService {
     });
   }
 
+  /**
+   * Review 3 R10: Awaiting Client Review follows a send. The status route sets it only for a plan
+   * whose record already has that send (an older plan the send left where it was), and only while
+   * the plan is still what was sent; anything else goes through Send to Client.
+   */
+  private async confirmSent(ctx: TaxCtx, plan: PlanShape): Promise<TaxPlanDetail> {
+    const { tx, businessId } = ctx;
+    const conflict = (await this.read.statusConflicts(ctx, [plan])).get(plan.id);
+    const sent =
+      conflict?.kind === 'SENT_NOT_MOVED'
+        ? await tx.taxPlanVersion.findFirst({
+            where: { businessId, planId: plan.id, event: 'SENT' },
+            orderBy: { version: 'desc' },
+            select: { version: true, snapshot: true },
+          })
+        : null;
+    if (!sent)
+      throw tpErrors.invalidStatus(
+        'A plan is Awaiting Client Review once it is sent: use Send to Client',
+      );
+    const now = await this.snapshotOf(ctx, plan);
+    if (planContent(sent.snapshot as unknown as Snapshot) !== planContent(now.snapshot))
+      throw tpErrors.invalidStatus(
+        `The plan changed after version ${sent.version} was sent: finalize it and send it again`,
+      );
+    // As a send does: updated_at stays, so the version sent still matches the plan.
+    await tx.$executeRaw`
+      UPDATE tax_plans SET status = 'AWAITING_CLIENT'
+      WHERE business_id = ${businessId}::uuid AND id = ${plan.id}::uuid`;
+    await this.planEvent(ctx, plan.id, 'STATUS', {
+      fromStatus: plan.status,
+      toStatus: 'AWAITING_CLIENT',
+      version: sent.version,
+    });
+    await this.audit.logIn(
+      tx,
+      'tax_plan.status_changed',
+      { type: 'tax_plan', id: plan.id },
+      { clientId: plan.clientId, from: plan.status, to: 'AWAITING_CLIENT', version: sent.version },
+    );
+    return this.read.detailById(ctx, plan.id);
+  }
+
   archive(
     businessId: string,
     tenant: TenantContext,
@@ -1023,7 +1088,8 @@ export class TaxPlansService {
 
   // ---------- Versions, finalize and send ----------
 
-  private async snapshotOf(
+  /** The plan as it is now, in the shape a version keeps (also what a draft's PDF is drawn from). */
+  async snapshotOf(
     ctx: TaxCtx,
     plan: PlanShape,
   ): Promise<{ snapshot: Snapshot; asOf: Date | null }> {
@@ -1058,6 +1124,8 @@ export class TaxPlansService {
       asOf,
       snapshot: {
         planName: plan.name,
+        clientName: plan.client.displayName,
+        clientNotes: plan.clientNotes,
         strategies,
         inputs: rows.map((r) => ({
           key: r.key,
@@ -1413,8 +1481,38 @@ export class TaxPlansService {
     await this.planEvent(ctx, plan.id, kind, { fromStatus: plan.status, toStatus: to, version });
   }
 
-  /** Send for Internal Review: a chosen reviewer (an active member of the firm), Under Review. */
-  review(
+  /**
+   * Send for Internal Review: a chosen reviewer (an active member of the firm), Under Review.
+   * Review 3 (R11-R12): the reviewer gets a bell item, after the step has committed.
+   */
+  async review(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    body: Out<typeof PlanReviewBody>,
+  ): Promise<TaxPlanDetail> {
+    const detail = await this.reviewStep(businessId, tenant, userId, id, body);
+    // Never the sender's own bell; a failure is logged and never undoes the step. Each request
+    // has its own key, so a plan sent for review again tells the reviewer again.
+    try {
+      await this.notifier.notify({
+        businessId,
+        event: 'tax-plan.review-requested',
+        recordId: id,
+        toUserIds: [body.reviewerUserId],
+        actorUserId: userId,
+        eventKey: `tax-plan.review-requested:${id}:${detail.etag}`,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `tax-plan.review-requested for plan ${id} failed (${error instanceof Error ? error.name : 'Error'})`,
+      );
+    }
+    return detail;
+  }
+
+  private reviewStep(
     businessId: string,
     tenant: TenantContext,
     userId: string,
@@ -1535,6 +1633,17 @@ export class TaxPlansService {
       });
       if (!sent)
         throw tpErrors.invalid('version', "Choose a version that was sent for the client's review");
+      // R11 (Review 3): only the version the client has in front of them now is approved. Never an
+      // earlier one a revision replaced, and never while a revision is being worked on.
+      const awaiting = await versionAwaitingApproval(tx, businessId, id, plan.status);
+      if (awaiting === null)
+        throw tpErrors.invalidStatus(
+          `The plan was opened for revision after version ${sent.version} was sent: send the revised version to the client before recording an approval`,
+        );
+      if (sent.version !== awaiting)
+        throw tpErrors.invalidStatus(
+          `Version ${sent.version} was replaced by version ${awaiting}: record the approval of version ${awaiting}, the one sent last`,
+        );
       if (body.approvedOn > todayIn(ctx.timezone))
         throw tpErrors.invalid('approvedOn', 'The approval date cannot be after today');
       const already = await tx.taxPlanApproval.findFirst({
@@ -1550,6 +1659,9 @@ export class TaxPlansService {
           planId: id,
           version: sent.version,
           method: 'MANUAL',
+          // Review 3 R11-R12: the database wants how a manual approval came. Until the screen
+          // sends it, it is OTHER and the note says how.
+          manualMethod: body.manualMethod ?? 'OTHER',
           approvedOn: toDay(body.approvedOn),
           note: body.note,
           documentId: body.documentId ?? null,
@@ -1600,7 +1712,7 @@ export class TaxPlansService {
       });
       if (firm) {
         await this.planEvent(ctx, id, 'INFO_REQUESTED');
-      } else if (CLIENT_REQUEST_MOVES.includes(plan.status)) {
+      } else if (clientRequestMoves(plan.status, body.kind)) {
         await this.moveTo(ctx, plan, 'READY_FOR_REVIEW', 'CLIENT_REQUEST');
       } else {
         await this.planEvent(ctx, id, 'CLIENT_REQUEST');
@@ -1611,7 +1723,9 @@ export class TaxPlansService {
         { type: 'tax_plan', id },
         { clientId: plan.clientId, requestId: row.id, kind: body.kind },
       );
-      return { plan, firm, actor: ctx.actor };
+      // R12: where the client answers it, in their portal's Tax Plans.
+      const link = firm ? (await this.portalPlanLink(ctx, id)).replace(/\/[^/]+$/, '') : '';
+      return { plan, firm, actor: ctx.actor, link };
     });
     if (made.firm) {
       // The client hears of it in the portal, in the firm's words; they answer there or upload.
@@ -1623,6 +1737,8 @@ export class TaxPlansService {
           body.kind === 'DOCUMENT'
             ? 'Please upload the document in your portal, or reply with it attached.'
             : 'Please reply with the information.',
+          '',
+          `Answer it in your portal under Tax Plans: ${made.link}`,
         ].join('\n'),
         repliesEnabled: true,
       });
@@ -1643,6 +1759,9 @@ export class TaxPlansService {
       if (!ctx.perms.edit) throw tpErrors.forbidden();
       const { tx } = ctx;
       const plan = await this.lockedPlan(ctx, id);
+      // Review 3 R09: a closed plan's requests are closed to changes too.
+      if (plan.status === 'CLOSED')
+        throw tpErrors.invalidStatus('A closed plan changes only by Reopen, with its reason');
       const row = await tx.taxPlanRequest.findFirst({
         where: { businessId, planId: id, id: requestId },
         select: { id: true, status: true, answeredAt: true },
@@ -1703,6 +1822,7 @@ export class TaxPlansService {
           status: 'DRAFT',
           goals: plan.goals,
           otherGoal: plan.otherGoal,
+          customGoals: customGoalsOf(plan.otherGoal),
           notes: plan.notes,
           clientNotes: plan.clientNotes,
           assignedUserId: plan.assignedUserId,

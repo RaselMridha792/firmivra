@@ -14,10 +14,13 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
+import { PlanPdfButtons, usePlanPdf } from './plan-pdf';
+import { FIELD, IDLE, type StepNo, type StepSave, stepHref } from './plan-progress';
+import { PlanSteps, rememberPosition } from './plan-steps';
 import { PlanWorkflow } from './plan-workflow';
 import { Disclaimer } from './tp-shell';
 import {
@@ -47,15 +50,7 @@ import {
   scheduleHref,
 } from './tp-shared';
 
-type Step = 1 | 2 | 3 | 4 | 5;
-const STEPS = [
-  'Client & Plan Details',
-  'Financial Overview',
-  'Goals & Strategies',
-  'Implementation Plan',
-  'Review & Save',
-];
-const PATHS = ['', '/financials', '/goals', '/implementation', '/review'];
+type Step = StepNo;
 
 /** Create / Edit Planning Plan: five steps on one plan. `id` is missing while the plan has not been saved. */
 export function PlanEditor({ id, step }: { id?: string; step: Step }) {
@@ -70,7 +65,13 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const refresh = () => qc.invalidateQueries({ queryKey: [...TP_KEY] });
-  const go = (n: number, pid = id) => router.push(`/tax-planning/plans/${pid}/edit${PATHS[n - 1]}`);
+  // Review 3 R03: what the step on screen reports of its saving, and where the user is working.
+  const [save, setSave] = useState<StepSave>(IDLE);
+  const go = (n: Step, pid = id) => {
+    if (!pid) return;
+    rememberPosition(pid, n);
+    router.push(stepHref(pid, n));
+  };
 
   if (plan.isError)
     return (
@@ -87,7 +88,15 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
   if (id && !p) return <p className={quiet}>Loading…</p>;
 
   return (
-    <div className="flex min-w-0 flex-col gap-5" data-testid="plan-editor">
+    <div
+      className="flex min-w-0 flex-col gap-5"
+      data-testid="plan-editor"
+      // R03: the field being worked on is where the plan resumes.
+      onFocusCapture={(e) => {
+        const field = (e.target as HTMLElement).id;
+        if (id && field.startsWith('plan-')) rememberPosition(id, step, field);
+      }}
+    >
       <Link href="/tax-planning" className="flex items-center gap-2 text-sm font-medium text-link">
         <ArrowLeft aria-hidden weight="bold" className="size-4" /> Back to Tax Planning &amp;
         Strategy
@@ -110,7 +119,7 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
             </p>
           </div>
         </div>
-        {p ? <PlanPill status={p.status} /> : null}
+        {p ? <PlanPill status={p.status} conflict={p.statusConflict} /> : null}
         {p ? (
           <button
             type="button"
@@ -131,7 +140,11 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
         </p>
       ) : null}
       {p && p.status === 'CLOSED' && !p.archived ? (
-        <p role="status" className="rounded-lg bg-warning-soft p-3 text-sm text-warning">
+        <p
+          role="status"
+          data-testid="plan-closed"
+          className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+        >
           This plan is closed and read-only. Use Reopen Plan, with the reason, to change it.
         </p>
       ) : null}
@@ -150,47 +163,14 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
       {p ? (
         <PlanWorkflow plan={p} expanded={step === 5} onNotice={notice} onSaved={refresh} />
       ) : null}
-      <nav
-        aria-label="Plan steps"
-        data-testid="stepper"
-        className="flex flex-wrap gap-2 overflow-x-auto"
-      >
-        {STEPS.map((s, i) => {
-          const n = i + 1;
-          const href = id ? `/tax-planning/plans/${id}/edit${PATHS[i]}` : undefined;
-          const cls = `flex min-h-10 items-center gap-2 rounded-pill px-3 text-sm whitespace-nowrap ${step === n ? 'bg-action font-semibold text-on-action' : 'bg-canvas text-heading hover:bg-accent-soft'}`;
-          return href ? (
-            <Link
-              key={s}
-              href={href}
-              aria-current={step === n ? 'step' : undefined}
-              className={cls}
-            >
-              <span aria-hidden className="font-bold">
-                {n}
-              </span>{' '}
-              {s}
-            </Link>
-          ) : (
-            <span
-              key={s}
-              aria-current={step === n ? 'step' : undefined}
-              className={`${cls} ${step === n ? '' : 'opacity-60'}`}
-            >
-              <span aria-hidden className="font-bold">
-                {n}
-              </span>{' '}
-              {s}
-            </span>
-          );
-        })}
-      </nav>
+      <PlanSteps planId={id} plan={p} step={step} save={save} />
       {step === 1 ? (
         <StepOne
           key={p?.etag ?? 'new'}
           plan={p}
           presetClient={params.get('clientId') ?? ''}
           onNotice={notice}
+          onSave={setSave}
           onSaved={async (pid, next) => {
             await refresh();
             if (next) go(2, pid);
@@ -203,6 +183,7 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
           key={p.etag}
           plan={p}
           onNotice={notice}
+          onSave={setSave}
           onSaved={refresh}
           onNext={() => go(3)}
           onBack={() => go(1)}
@@ -213,6 +194,7 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
           key={p.etag}
           plan={p}
           onNotice={notice}
+          onSave={setSave}
           onSaved={refresh}
           onNext={() => go(4)}
           onBack={() => go(2)}
@@ -223,6 +205,7 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
           key={p.etag}
           plan={p}
           onNotice={notice}
+          onSave={setSave}
           onSaved={refresh}
           onNext={() => go(5)}
           onBack={() => go(3)}
@@ -233,6 +216,7 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
           key={p.etag}
           plan={p}
           onNotice={notice}
+          onSave={setSave}
           onSaved={refresh}
           onBack={() => go(4)}
           onDone={() => router.push('/tax-planning')}
@@ -299,6 +283,8 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
 type StepProps = {
   plan: TaxPlanDetail;
   onNotice: (t: string, tone: 'success' | 'error') => void;
+  /** Review 3 R03: the step's saving, for the saved state and the failed-save notice. */
+  onSave: (s: StepSave) => void;
   onSaved: () => Promise<unknown>;
   onNext?: () => void;
   onBack: () => void;
@@ -308,11 +294,13 @@ function StepOne({
   plan,
   presetClient,
   onNotice,
+  onSave,
   onSaved,
 }: {
   plan: TaxPlanDetail | undefined;
   presetClient: string;
   onNotice: (t: string, tone: 'success' | 'error') => void;
+  onSave: (s: StepSave) => void;
   onSaved: (id: string, next: boolean) => Promise<void>;
 }) {
   const clients = useApiQuery([...TP_KEY, 'pick-clients'], () =>
@@ -326,7 +314,14 @@ function StepOne({
   const [clientId, setClientId] = useState(plan?.client.id ?? presetClient);
   const [planYear, setPlanYear] = useState(String(plan?.planYear ?? year));
   const [filing, setFiling] = useState(plan?.filingStatus ?? '');
-  const [entity, setEntity] = useState(plan?.entityType ?? '');
+  // Review 3 R13: a new plan's entity type starts from the client's own entity type in Clients
+  // when that maps to exactly one preset (`entityPreset`); otherwise it is empty and the staff
+  // member picks it. `entityOwn` is what the staff member chose (null: nothing yet).
+  const [entityOwn, setEntityOwn] = useState<string | null>(plan ? (plan.entityType ?? '') : null);
+  const entityPrefill = plan
+    ? ''
+    : (clients.data?.items.find((x) => x.client.id === clientId)?.entityPreset ?? '');
+  const entity = entityOwn ?? entityPrefill;
   const [name, setName] = useState(plan?.name ?? '');
   const [type, setType] = useState(plan?.planType ?? 'COMPREHENSIVE');
   const [goals, setGoals] = useState<string[]>(plan?.goals ?? []);
@@ -339,6 +334,17 @@ function StepOne({
   const [busy, setBusy] = useState(false);
   // C05 (Review 2): the required fields, named, once Next is tried.
   const [tried, setTried] = useState(false);
+  // R03: a link to an unfinished field brought the user here, so the fields say what they need.
+  // The address is read after the navigation has settled.
+  const saved = !!plan;
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => {
+      if (window.location.hash.startsWith('#plan-')) setTried(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
+  const [failure, setFailure] = useState<string | null>(null);
   const [initial] = useState(() =>
     JSON.stringify([
       plan?.client.id ?? presetClient,
@@ -361,7 +367,8 @@ function StepOne({
       clientId,
       planYear,
       filing,
-      entity,
+      // A prefill alone is not the staff member's change.
+      entityOwn ?? '',
       name,
       type,
       goals,
@@ -396,6 +403,7 @@ function StepOne({
       return false;
     }
     setBusy(true);
+    setFailure(null);
     try {
       if (plan) {
         await api.taxPlanning.updatePlan(plan.id, {
@@ -436,14 +444,16 @@ function StepOne({
       setBusy(false);
       return true;
     } catch (e) {
-      onNotice(planError(e), 'error');
+      // R03: a save that failed is not an unfinished field: it has its own notice, with Try Again.
+      setFailure(planError(e));
       setBusy(false);
       return false;
     }
   };
   // A draft keeps unfinished work: only the client, year and name are needed to save one.
   const ready = !!clientId && !!name.trim() && !!planYear;
-  const leave = useLeave(dirty && editable, () => save(false));
+  const leave = useLeave(dirty && editable, () => save(false), failure);
+  useStepSave(onSave, dirty && editable, busy, failure, () => save(false));
   const actions = (
     <div className="flex flex-wrap gap-2">
       <button
@@ -467,7 +477,9 @@ function StepOne({
   return (
     <>
       <div className="flex justify-end">{actions}</div>
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
+      {/* Review 3 R09: every field is disabled together while the plan cannot be changed (closed,
+          archived, or frozen from Finalized on), so nothing reads as editable that a save refuses. */}
+      <fieldset disabled={!editable} className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-4">
           <section
             className={`${card} flex flex-col gap-3`}
@@ -483,6 +495,7 @@ function StepOne({
             <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
               <Select
                 label="Client *"
+                id={FIELD.client}
                 value={clientId}
                 error={shown('client')}
                 disabled={!!plan}
@@ -490,7 +503,9 @@ function StepOne({
                   setClientId(e.target.value);
                   const c = clients.data?.items.find((x) => x.client.id === e.target.value);
                   if (c && !name) setName(`${year} Tax Strategy Plan - ${c.client.name}`);
-                  if (c?.entityLabel) setEntity(c.entityLabel);
+                  // R13: the new client's own preset replaces what was there; a client whose
+                  // entity type maps to no preset leaves the staff member's own choice alone.
+                  if (c?.entityPreset) setEntityOwn(null);
                 }}
                 options={[
                   {
@@ -523,6 +538,7 @@ function StepOne({
             <div className="grid gap-3 sm:grid-cols-3">
               <Select
                 label="Planning Year *"
+                id={FIELD.year}
                 value={planYear}
                 error={shown('year')}
                 onChange={(e) => setPlanYear(e.target.value)}
@@ -533,6 +549,7 @@ function StepOne({
               />
               <Select
                 label="Filing Status *"
+                id={FIELD.filing}
                 value={filing}
                 error={shown('filing')}
                 onChange={(e) => setFiling(e.target.value as never)}
@@ -541,11 +558,27 @@ function StepOne({
                   ...Object.entries(FILING).map(([value, label]) => ({ value, label })),
                 ]}
               />
-              <EntityField value={entity} onChange={setEntity} error={shown('entity')} />
+              <div className="flex flex-col gap-1">
+                <EntityField
+                  // Another client (or its prefill arriving) starts the field again, so a
+                  // half-typed custom type of the last client does not hold the new preset.
+                  key={`${clientId}:${entityPrefill}`}
+                  value={entity}
+                  onChange={setEntityOwn}
+                  error={shown('entity')}
+                />
+                {entityOwn === null && entityPrefill ? (
+                  <p className="text-xs text-muted" data-testid="entity-prefill-note">
+                    From the client&rsquo;s entity type in Clients. Change it if this plan needs
+                    another.
+                  </p>
+                ) : null}
+              </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
               <Input
                 label="Plan Name *"
+                id={FIELD.name}
                 value={name}
                 error={shown('name')}
                 onChange={(e) => setName(e.target.value)}
@@ -573,6 +606,8 @@ function StepOne({
             className={`${card} flex flex-col gap-2`}
             aria-label="Planning goals"
             data-testid="step-goals-box"
+            id={FIELD.goals}
+            tabIndex={-1}
           >
             <h2 className="font-display text-xl font-bold text-heading">
               Planning Goals <span className="text-danger">*</span>
@@ -600,6 +635,7 @@ function StepOne({
             {goals.includes('OTHER') ? (
               <Input
                 label="Other goal *"
+                id={FIELD.otherGoal}
                 value={other}
                 error={shown('other')}
                 onChange={(e) => setOther(e.target.value)}
@@ -691,6 +727,7 @@ function StepOne({
             <div className="grid gap-3 sm:grid-cols-3">
               <Select
                 label="Assigned To *"
+                id={FIELD.assigned}
                 value={assigned}
                 error={shown('assigned')}
                 onChange={(e) => setAssigned(e.target.value)}
@@ -701,6 +738,7 @@ function StepOne({
               />
               <Input
                 label="Target Completion Date *"
+                id={FIELD.target}
                 type="date"
                 value={target}
                 error={shown('target')}
@@ -715,7 +753,7 @@ function StepOne({
             </div>
           </section>
         </div>
-      </div>
+      </fieldset>
       <p className="text-xs text-muted">
         <span className="text-danger">*</span> Required. Notes and planning strategies are optional.
       </p>
@@ -749,6 +787,7 @@ function EntityField({
     <div className="flex flex-col gap-2">
       <Select
         label="Entity Type *"
+        id={custom ? undefined : FIELD.entity}
         value={custom ? 'OTHER' : value}
         error={custom ? undefined : error}
         onChange={(e) => {
@@ -769,6 +808,7 @@ function EntityField({
       {custom ? (
         <Input
           label="Custom entity type *"
+          id={FIELD.entity}
           value={value}
           error={error}
           maxLength={60}
@@ -785,7 +825,11 @@ type Leave = { go: (to: () => void) => void; prompt: ReactNode };
  * C07 (Review 2): leaving a step with unsaved changes asks first: Save Draft, Discard or Keep
  * Editing. `save` answers whether it saved. A Back out of the page (the origin bar) asks too.
  */
-function useLeave(dirty: boolean, save: () => Promise<boolean>): Leave {
+function useLeave(
+  dirty: boolean,
+  save: () => Promise<boolean>,
+  failure: string | null = null,
+): Leave {
   const [pending, setPending] = useState<(() => void) | null>(null);
   const [saving, setSaving] = useState(false);
   useUnsavedChanges(dirty);
@@ -831,9 +875,40 @@ function useLeave(dirty: boolean, save: () => Promise<boolean>): Leave {
         This step has changes that are not saved. Save them as a draft, discard them, or keep
         editing.
       </p>
+      {/* R03: Save Draft did not go through: said here too, since the prompt covers the page. */}
+      {failure ? (
+        <p
+          role="alert"
+          data-testid="leave-save-failed"
+          className="mt-3 rounded-lg bg-danger-soft p-3 text-sm text-danger"
+        >
+          <span className="font-semibold">Not saved.</span> {failure} Your changes are still here:
+          try Save Draft again, or keep editing.
+        </p>
+      ) : null}
     </Modal>
   ) : null;
   return { go, prompt };
+}
+
+/**
+ * Review 3 R03: tells the editor how the step's saving stands (unsaved changes, saving, or a save
+ * that failed, with the way to try it again).
+ */
+function useStepSave(
+  onSave: (s: StepSave) => void,
+  dirty: boolean,
+  saving: boolean,
+  failure: string | null,
+  retry: () => Promise<boolean>,
+) {
+  const retryRef = useRef(retry);
+  useEffect(() => {
+    retryRef.current = retry;
+  });
+  useEffect(() => {
+    onSave({ dirty, saving, failure, retry: () => void retryRef.current() });
+  }, [onSave, dirty, saving, failure]);
 }
 
 /** C07 (Review 2): Cancel on every step, back to Tax Planning, asking first when work is unsaved. */
@@ -857,7 +932,7 @@ type Meta = { source: string; asOf: string };
  * Financial Overview. C06 (Review 2): each figure keeps where it came from and its as-of date,
  * and Add takes the firm's own additional items (an amount each), shown and kept with the rest.
  */
-function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
+function StepFinancial({ plan, onNotice, onSave, onSaved, onNext, onBack }: StepProps) {
   const router = useRouter();
   const catalog = useApiQuery([...TP_KEY, 'input-catalog'], () => api.taxPlanning.inputCatalog());
   const year = plan.planYear;
@@ -888,6 +963,7 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
   const [initial] = useState(() => JSON.stringify([startVals(), startMeta(), startCustom()]));
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
   const dirty = JSON.stringify([vals, meta, custom]) !== initial;
   const rows = [
     ...(catalog.data ?? []).map((c) => ({
@@ -905,6 +981,7 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
   ];
   const save = async (go: boolean): Promise<boolean> => {
     setBusy(true);
+    setFailure(null);
     try {
       const inputs = rows.flatMap((c) =>
         (['HISTORICAL', 'PROJECTED'] as const).flatMap((kind) => {
@@ -942,12 +1019,13 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
       if (go) onNext?.();
       return true;
     } catch (e) {
-      onNotice(planError(e), 'error');
+      setFailure(planError(e));
       setBusy(false);
       return false;
     }
   };
-  const leave = useLeave(dirty && plan.canEdit, () => save(false));
+  const leave = useLeave(dirty && plan.canEdit, () => save(false), failure);
+  useStepSave(onSave, dirty && plan.canEdit, busy, failure, () => save(false));
   if (plan.inputs === null)
     return (
       <section className={card}>
@@ -976,6 +1054,8 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
         className={`${card} flex flex-col gap-3`}
         aria-label="Financial overview"
         data-testid="step-financial"
+        id={FIELD.figures}
+        tabIndex={-1}
       >
         <h2 className="font-display text-xl font-bold text-heading">Financial Overview</h2>
         <p className="-mt-2 text-sm text-muted">
@@ -988,14 +1068,23 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
             Some of the client&apos;s figures are more than a year old. Update them.
           </p>
         ) : null}
-        {/* Tax Planning 390 px: `relative`, so the grid's hidden labels stay inside its scroll. */}
+        {!plan.canEdit ? (
+          <p className="text-sm text-muted" data-testid="figures-locked">
+            {plan.status === 'CLOSED'
+              ? 'These figures are read-only while the plan is closed.'
+              : 'These figures are read-only.'}
+          </p>
+        ) : null}
+        {/* Tax Planning 390 px: `relative`, so the grid's hidden labels stay inside its scroll.
+            Review 3 R09: a fieldset, so every figure (a custom item too) is disabled with the plan. */}
         {groups.map((g) => (
-          <div key={g} className="relative overflow-x-auto">
+          <fieldset key={g} disabled={!plan.canEdit} className="relative min-w-0 overflow-x-auto">
             <h3 className="mb-1 text-sm font-semibold text-action">{g}</h3>
             <div className="grid min-w-[44rem] grid-cols-[1.4fr_1fr_1fr_1.2fr_1fr] gap-x-3 gap-y-2">
               <span className="text-xs font-semibold text-muted">Figure</span>
-              <span className="text-xs font-semibold text-muted">{year - 1} (prior year, $)</span>
-              <span className="text-xs font-semibold text-muted">{year} (projected, $)</span>
+              {/* R13 (Review 3): the amount headings are blue, with their year and currency. */}
+              <span className="text-xs font-semibold text-action">{year - 1} (prior year, $)</span>
+              <span className="text-xs font-semibold text-action">{year} (projected, $)</span>
               <span className="text-xs font-semibold text-muted">Source</span>
               <span className="text-xs font-semibold text-muted">As of</span>
               {rows
@@ -1053,7 +1142,7 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
                   </div>
                 ))}
             </div>
-          </div>
+          </fieldset>
         ))}
         {plan.canEdit ? (
           <div className="flex flex-wrap items-end gap-2" data-testid="add-figure">
@@ -1103,7 +1192,7 @@ function StepFinancial({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
   );
 }
 
-function StepStrategies({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
+function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: StepProps) {
   const library = useApiQuery([...TP_KEY, 'library-pick'], () =>
     api.taxPlanning.strategies({ pageSize: 100 }),
   );
@@ -1112,10 +1201,12 @@ function StepStrategies({ plan, onNotice, onSaved, onNext, onBack }: StepProps) 
   const run = async (work: () => Promise<unknown>, done?: string) => {
     try {
       await work();
+      onSave(IDLE);
       if (done) onNotice(done, 'success');
       await onSaved();
     } catch (e) {
-      onNotice(planError(e), 'error');
+      // R03: this step saves each change as it is made; one that did not save says so.
+      onSave({ ...IDLE, failure: planError(e) });
     }
   };
   const move = (i: number, by: number) => {
@@ -1140,6 +1231,7 @@ function StepStrategies({ plan, onNotice, onSaved, onNext, onBack }: StepProps) 
           <button
             type="button"
             className={outlined}
+            id={FIELD.strategies}
             disabled={!plan.canEdit}
             onClick={() => setAdding(true)}
           >
@@ -1221,7 +1313,7 @@ function StepStrategies({ plan, onNotice, onSaved, onNext, onBack }: StepProps) 
                 <button
                   type="button"
                   aria-label={`Move ${s.name} up`}
-                  disabled={i === 0}
+                  disabled={i === 0 || !plan.canEdit}
                   onClick={() => move(i, -1)}
                   className="flex size-8 items-center justify-center rounded text-muted hover:bg-canvas disabled:opacity-40"
                 >
@@ -1230,7 +1322,7 @@ function StepStrategies({ plan, onNotice, onSaved, onNext, onBack }: StepProps) 
                 <button
                   type="button"
                   aria-label={`Move ${s.name} down`}
-                  disabled={i === plan.strategies.length - 1}
+                  disabled={i === plan.strategies.length - 1 || !plan.canEdit}
                   onClick={() => move(i, 1)}
                   className="flex size-8 items-center justify-center rounded text-muted hover:bg-canvas disabled:opacity-40"
                 >
@@ -1539,7 +1631,7 @@ function OverrideDialog({
   );
 }
 
-function StepImplementation({ plan, onNotice, onSaved, onNext, onBack }: StepProps) {
+function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }: StepProps) {
   const docs = useApiQuery([...TP_KEY, 'client-docs', plan.client.id], () =>
     api.documents.list(plan.client.id, { limit: 50 }),
   );
@@ -1547,10 +1639,12 @@ function StepImplementation({ plan, onNotice, onSaved, onNext, onBack }: StepPro
   const run = async (work: () => Promise<unknown>, done?: string) => {
     try {
       await work();
+      onSave(IDLE);
       if (done) onNotice(done, 'success');
       await onSaved();
     } catch (e) {
-      onNotice(planError(e), 'error');
+      // R03: this step saves each change as it is made; one that did not save says so.
+      onSave({ ...IDLE, failure: planError(e) });
     }
   };
   const chosen = plan.strategies.filter((s) => s.selected);
@@ -1660,10 +1754,11 @@ function StepImplementation({ plan, onNotice, onSaved, onNext, onBack }: StepPro
               <button
                 type="button"
                 aria-label={`Remove ${d.fileName}`}
+                disabled={!plan.canTrack}
                 onClick={() =>
                   void run(() => api.taxPlanning.detachDocument(plan.id, d.documentId), 'Removed.')
                 }
-                className="flex size-8 items-center justify-center rounded text-danger hover:bg-danger-soft"
+                className="flex size-8 items-center justify-center rounded text-danger hover:bg-danger-soft disabled:opacity-40"
               >
                 <Trash aria-hidden weight="bold" className="size-4" />
               </button>
@@ -1677,7 +1772,7 @@ function StepImplementation({ plan, onNotice, onSaved, onNext, onBack }: StepPro
               value={docId}
               onChange={(e) => setDocId(e.target.value)}
               // C14: "no documents" only once the list has loaded.
-              disabled={docs.isPending}
+              disabled={docs.isPending || !plan.canTrack}
               options={[
                 {
                   value: '',
@@ -1731,6 +1826,7 @@ function StepImplementation({ plan, onNotice, onSaved, onNext, onBack }: StepPro
 function StepReview({
   plan,
   onNotice,
+  onSave,
   onSaved,
   onBack,
   onDone,
@@ -1741,22 +1837,34 @@ function StepReview({
   const run = async (work: () => Promise<unknown>, done: string) => {
     try {
       await work();
+      onSave(IDLE);
       onNotice(done, 'success');
       await onSaved();
       return true;
     } catch (e) {
-      onNotice(planError(e), 'error');
+      onSave({ ...IDLE, failure: planError(e) });
       return false;
     }
   };
   const chosen = plan.strategies.filter((s) => s.selected);
   const [viewing, setViewing] = useState<number>();
+  // Review 3 (R01): the plan's PDF, as it is now and of each kept version.
+  const pdf = usePlanPdf(plan.id, onNotice);
+  // While the content is frozen the plan is its newest kept version; else it is a draft.
+  const keptNow = FROZEN_STATUSES.includes(plan.status) && (versions.data?.length ?? 0) > 0;
+  // Review 3 (R01, the owner's answer): a closed plan as it stands is a working copy, not what the
+  // client was sent; its final PDF is the newest version sent (or else the newest kept).
+  const workingCopy = plan.status === 'CLOSED';
+  const finalVersion = workingCopy
+    ? ((versions.data ?? []).find((v) => v.event === 'SENT')?.version ??
+      versions.data?.[0]?.version)
+    : undefined;
   const history = useApiQuery([...TP_KEY, 'plan-events', plan.id, plan.etag], () =>
     api.taxPlanning.planEvents(plan.id),
   );
   // C08 (Review 2): what the plan still needs, each with where to fix it. Finalizing checks the
   // strategies and the figures' age again on the server.
-  const checks: { done: boolean; text: string; fix: string; step: number }[] = [
+  const checks: { done: boolean; text: string; fix: string; step: Step }[] = [
     {
       done: !!plan.filingStatus && !!plan.entityType && plan.goals.length > 0,
       text: 'Filing status, entity type and at least one planning goal',
@@ -1803,8 +1911,9 @@ function StepReview({
                 <span className="text-heading">{c.text}</span>
                 {c.done ? null : (
                   <Link
-                    href={`/tax-planning/plans/${plan.id}/edit${PATHS[c.step - 1]}`}
+                    href={stepHref(plan.id, c.step)}
                     className="font-medium text-link"
+                    onClick={() => rememberPosition(plan.id, c.step)}
                   >
                     Fix in {c.fix}
                   </Link>
@@ -1847,8 +1956,57 @@ function StepReview({
           <dt className="text-muted">Version</dt>
           <dd className="text-heading">{plan.version}</dd>
         </dl>
-        <div>
-          <h3 className="mb-1 text-sm font-semibold text-heading">Versions</h3>
+        {/*
+          Review 3 (R01): the plan as a PDF, as the client would read it (no staff notes, figures
+          or files). Making one never sends it.
+        */}
+        <div data-testid="plan-pdf">
+          <h3 className="mb-1 text-sm font-semibold text-heading">Plan PDF</h3>
+          <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-note">
+            {keptNow ? (
+              `Version ${plan.version}, as it was kept.`
+            ) : workingCopy ? (
+              <>
+                <span className="font-semibold text-heading" data-testid="plan-pdf-working-copy">
+                  Working copy (not the sent version).
+                </span>{' '}
+                The plan as it stands now, since it was closed.
+              </>
+            ) : (
+              'The plan as it is now, marked Draft until it is finalized.'
+            )}{' '}
+            Client-facing content only. Nothing is sent to the client.
+          </p>
+          {workingCopy && versions.data ? (
+            <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-final">
+              {finalVersion === undefined ? (
+                'No final version was kept for this plan.'
+              ) : (
+                <>
+                  The final PDF is Version {finalVersion} in{' '}
+                  <a href="#plan-version-history" className="font-medium text-link hover:underline">
+                    Version History
+                  </a>
+                  :{' '}
+                  <button
+                    type="button"
+                    className={linkBtn}
+                    disabled={pdf.busy !== undefined}
+                    onClick={() => pdf.preview(finalVersion)}
+                    data-testid="plan-pdf-final-open"
+                  >
+                    Open the final PDF (Version {finalVersion})
+                  </button>
+                </>
+              )}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            <PlanPdfButtons pdf={pdf} />
+          </div>
+        </div>
+        <div data-testid="plan-versions" id="plan-version-history" className="scroll-mt-24">
+          <h3 className="mb-1 text-sm font-semibold text-heading">Version History</h3>
           {versions.data?.length === 0 ? (
             <p className={quiet}>No version has been kept yet. Finalizing keeps one.</p>
           ) : null}
@@ -1856,12 +2014,13 @@ function StepReview({
             {(versions.data ?? []).map((v) => (
               <li
                 key={`${v.version}${v.event}${v.createdAt}`}
-                className="flex justify-between gap-2 border-t border-divider py-1 text-sm first:border-t-0"
+                className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-t border-divider py-1 text-sm first:border-t-0"
+                data-testid="version-row"
               >
                 <span className="text-heading">
                   Version {v.version} · {v.event.toLowerCase()}
                 </span>
-                <span className="flex items-center gap-3 text-muted">
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
                   {v.createdBy?.name} · {dateTimeText(v.createdAt)}
                   <button
                     type="button"
@@ -1871,6 +2030,7 @@ function StepReview({
                   >
                     View
                   </button>
+                  <PlanPdfButtons pdf={pdf} version={v.version} compact />
                 </span>
               </li>
             ))}
@@ -1942,11 +2102,28 @@ function StepReview({
           history={versions.data ?? []}
           approvals={plan.workflow.approvals}
           onClose={() => setViewing(undefined)}
+          onPreviewPdf={() => {
+            // One dialog at a time: the preview takes the version view's place.
+            setViewing(undefined);
+            pdf.preview(viewing);
+          }}
+          onDownloadPdf={() => pdf.download(viewing)}
+          pdfBusy={pdf.busy !== undefined}
         />
       ) : null}
+      {pdf.dialog}
     </>
   );
 }
+
+/** C27: the statuses in which the plan's content is frozen, so the plan is its newest version. */
+const FROZEN_STATUSES: readonly string[] = [
+  'FINALIZED',
+  'AWAITING_CLIENT',
+  'READY_FOR_REVIEW',
+  'CLIENT_APPROVED',
+  'IMPLEMENTED',
+];
 
 const EVENT_LABEL: Record<string, string> = {
   STATUS: 'Status changed',
@@ -1989,6 +2166,7 @@ function PlanDiscussions({ plan }: { plan: TaxPlanDetail }) {
           <Link
             href={scheduleHref(overview.data?.planningServiceId, from, plan.client.id, plan.id)}
             className={subtle}
+            id={FIELD.discussion}
             data-testid="schedule-discussion"
           >
             <Plus aria-hidden weight="bold" className="size-4" /> Schedule Client Discussion
@@ -2034,12 +2212,15 @@ function PlanTasks({
   onNotice: (t: string, tone: 'success' | 'error') => void;
   onSaved: () => Promise<unknown>;
 }) {
-  const team = useApiQuery([...TP_KEY, 'team'], () => api.team.list());
+  // C15 (Review 3 R08): the same owner list Central Tasks offers (active members who may be
+  // assigned a task), never the whole team directory with former and invited members.
+  const team = useApiQuery([...TP_KEY, 'task-assignees'], () => api.taskWork.assignees());
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState('');
   const [owner, setOwner] = useState('');
   const [due, setDue] = useState('');
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
   const from = `/tax-planning/plans/${plan.id}/edit/implementation`;
   return (
     <section
@@ -2096,16 +2277,26 @@ function PlanTasks({
           open
           title="Add Implementation Task"
           subtitle={`${plan.name} · ${plan.client.name}`}
-          onClose={() => setAdding(false)}
+          onClose={() => {
+            setAdding(false);
+            setProblem(undefined);
+          }}
           footer={
             <>
-              <Button variant="secondary" onClick={() => setAdding(false)}>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setAdding(false);
+                  setProblem(undefined);
+                }}
+              >
                 Cancel
               </Button>
               <Button
                 disabled={busy || !title.trim()}
                 onClick={async () => {
                   setBusy(true);
+                  setProblem(undefined);
                   try {
                     await api.taskWork.create({
                       clientId: plan.client.id,
@@ -2121,7 +2312,9 @@ function PlanTasks({
                     setDue('');
                     await onSaved();
                   } catch (e) {
-                    onNotice(planError(e), 'error');
+                    // R08 (C15): the dialog says what went wrong and what to do; a toast behind
+                    // the dialog read as a silent failure.
+                    setProblem(planError(e));
                   }
                   setBusy(false);
                 }}
@@ -2144,7 +2337,7 @@ function PlanTasks({
               onChange={(e) => setOwner(e.target.value)}
               options={[
                 { value: '', label: 'Unassigned' },
-                ...(team.data ?? []).map((m) => ({ value: m.user.id, label: m.user.name })),
+                ...(team.data?.items ?? []).map((m) => ({ value: m.userId, label: m.name })),
               ]}
             />
             <Input
@@ -2153,6 +2346,11 @@ function PlanTasks({
               value={due}
               onChange={(e) => setDue(e.target.value)}
             />
+            {problem ? (
+              <p role="alert" data-testid="plan-task-error" className="text-sm text-danger">
+                {problem} The task was not added.
+              </p>
+            ) : null}
           </div>
         </Modal>
       ) : null}
@@ -2177,6 +2375,9 @@ function VersionView({
   history,
   approvals,
   onClose,
+  onPreviewPdf,
+  onDownloadPdf,
+  pdfBusy,
 }: {
   planId: string;
   version: number;
@@ -2189,6 +2390,10 @@ function VersionView({
   /** C25 (Review 2): the client's approvals, each of one exact version. */
   approvals: TaxPlanDetail['workflow']['approvals'];
   onClose: () => void;
+  /** Review 3 (R01): this version's PDF, drawn as the version was kept. */
+  onPreviewPdf: () => void;
+  onDownloadPdf: () => void;
+  pdfBusy: boolean;
 }) {
   const v = useApiQuery([...TP_KEY, 'version', planId, version], () =>
     api.taxPlanning.version(planId, version),
@@ -2201,9 +2406,26 @@ function VersionView({
       subtitle={d ? `${d.planName}: ${d.event.toLowerCase()}, read-only` : undefined}
       onClose={onClose}
       footer={
-        <Button variant="secondary" onClick={onClose}>
-          Close
-        </Button>
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={pdfBusy}
+            onClick={onPreviewPdf}
+            data-testid="version-view-pdf-preview"
+          >
+            Preview PDF
+          </Button>
+          <Button
+            disabled={pdfBusy}
+            onClick={onDownloadPdf}
+            data-testid="version-view-pdf-download"
+          >
+            Download PDF
+          </Button>
+        </>
       }
     >
       {v.isError ? <p className={quiet}>This version could not be loaded.</p> : null}

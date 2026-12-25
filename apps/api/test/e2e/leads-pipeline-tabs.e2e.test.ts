@@ -353,14 +353,15 @@ describe('Convert Lead to Client (POST :id/convert-to-client)', () => {
       inviteSent: true,
       carried: {
         notes: 1,
-        communications: 0,
+        // The follow-up set on the lead goes to the client's Activity (Leads Review 3, Original 17/26).
+        communications: 1,
         appointments: 0,
         tasks: 0,
         documents: 0,
         intakeForms: 0,
       },
     });
-    expect(outbox.map((m) => m.template)).toEqual(['client.portal-invite']);
+    expect(outbox.map((m) => m.template)).toEqual(['client.portal-invitation']);
 
     const after = Profile.parse(ok(await call('get', `/${lead.id}/profile`, people.ownerA)));
     expect(after).toMatchObject({
@@ -383,6 +384,13 @@ describe('Convert Lead to Client (POST :id/convert-to-client)', () => {
             phone: true,
           },
         }),
+        // Leads Review 3 (Original 17/26): where the client page shows where a client came from.
+        referral: (
+          await tx.clientProfile.findFirstOrThrow({
+            where: { clientId: result.clientId },
+            select: { referralSource: true },
+          })
+        ).referralSource,
         notes: await tx.note.count({ where: { clientId: result.clientId } }),
         tags: await tx.clientTag.count({ where: { clientId: result.clientId } }),
         engagements: await tx.engagement.count({
@@ -398,6 +406,7 @@ describe('Convert Lead to Client (POST :id/convert-to-client)', () => {
         sourceDetail: 'Spring campaign',
         phone: '+15550100999',
       },
+      referral: 'Facebook Ad: Spring campaign',
       notes: 1,
       tags: 1,
       engagements: 2,
@@ -533,7 +542,7 @@ describe('Convert Lead to Client (POST :id/convert-to-client)', () => {
       expect(rows.sent).toEqual([{ kind: 'LEAD', clientId: null, leadId: lead.id }]);
       // Nothing was sent by converting.
       expect(rows.recipients).toBe(0);
-      expect(outbox.map((m) => m.template)).toEqual(['client.portal-invite']);
+      expect(outbox.map((m) => m.template)).toEqual(['client.portal-invitation']);
     });
 
     it('keeps a campaign the existing client already has, and fills one it lacks', async () => {

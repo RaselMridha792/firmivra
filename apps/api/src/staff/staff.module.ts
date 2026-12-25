@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { poolSecrets } from '../auth/sealed.js';
 import { SignInModule } from '../auth/sign-in.controller.js';
 import { ENV } from '../config/config.module.js';
+import { FieldEncryptionModule } from '../field-encryption/field-encryption.service.js';
 import { NotificationsModule } from '../notifications/notifications.controller.js';
 import type { Env } from '../config/env.js';
 import { DOCUMENTS_CONFIG, type DocumentsConfig, loadDocumentsConfig } from '../storage/config.js';
@@ -29,6 +30,8 @@ import { StaffJobTitlesController } from './staff-job-titles.controller.js';
 import { StaffJobTitlesService } from './staff-job-titles.service.js';
 import { StaffWorkSchedulesController } from './staff-work-schedules.controller.js';
 import { StaffWorkSchedulesService } from './staff-work-schedules.service.js';
+import { MyPhotoController, StaffPhotoController } from './staff-photo.controller.js';
+import { StaffPhotoService, StaffPhotoTokens } from './staff-photo.service.js';
 import { StaffPermissionsService } from './staff-permissions.service.js';
 import { StaffReadService } from './staff-read.service.js';
 import { StaffRecordsService } from './staff-records.service.js';
@@ -52,11 +55,13 @@ import { UsersService } from './users.service.js';
  * must never meet an ':id' route.
  */
 @Module({
-  imports: [SignInModule, ScanRouterModule, NotificationsModule],
+  imports: [SignInModule, ScanRouterModule, NotificationsModule, FieldEncryptionModule],
   controllers: [
     StaffDocumentsController,
     StaffController,
     StaffWriteController,
+    StaffPhotoController,
+    MyPhotoController,
     StaffSecurityController,
     StaffDraftsController,
     StaffJobTitlesController,
@@ -70,6 +75,7 @@ import { UsersService } from './users.service.js';
   providers: [
     StaffReadService,
     StaffWriteService,
+    StaffPhotoService,
     StaffActionsService,
     StaffPermissionsService,
     StaffRecordsService,
@@ -99,10 +105,17 @@ import { UsersService } from './users.service.js';
       useFactory: (env: Env) => new StaffDraftUploadTokens(poolSecrets(env)),
     },
     {
+      provide: StaffPhotoTokens,
+      inject: [ENV],
+      useFactory: (env: Env) => new StaffPhotoTokens(poolSecrets(env)),
+    },
+    {
       provide: StaffUploadTokens,
       inject: [ENV],
       useFactory: (env: Env) => new StaffUploadTokens(poolSecrets(env)),
     },
   ],
+  // My Profile (staff-phone) shows the member's own photo.
+  exports: [StaffPhotoService],
 })
 export class StaffModule {}

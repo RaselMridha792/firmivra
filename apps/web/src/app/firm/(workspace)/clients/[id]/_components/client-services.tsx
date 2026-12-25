@@ -10,7 +10,8 @@ import { useFirm } from '../../../../../../components/firm-context';
 import { OriginLink } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
-import { dateText } from '../../_components/client-parts';
+import { StatusConflictFlag } from '../../../tax-planning/_components/tp-shared';
+import { startedText } from '../../_components/client-parts';
 import { EnrollDialog, type ServiceDialog, ServiceRowActions } from './service-manage';
 import { ClientTabHeader } from './client-tab-header';
 import { useClientRecord } from './use-client-record';
@@ -52,7 +53,9 @@ export function workspaceHref(w: ClientServiceWorkspace): string {
     case 'PAYROLL':
       return w.id ? `/payroll/clients/${w.id}` : '/payroll';
     case 'TAX_PLANNING':
-      return w.id ? `/tax-planning/plans/${w.id}` : '/tax-planning';
+      // C20 (Tax Planning Review 3 R06): the plan opens where the module opens it (the editor);
+      // /tax-planning/plans/{id} alone had no page, so Open Tax Planning said "Page not found".
+      return w.id ? `/tax-planning/plans/${w.id}/edit` : '/tax-planning';
     case 'BUSINESS_ADVISORY':
       return w.id ? `/business-advisory/clients/${w.id}` : '/business-advisory';
   }
@@ -79,15 +82,25 @@ export function serviceTabs(items: ClientService[] | undefined): { label: string
   }));
 }
 
+/**
+ * Clients Review 3 R05: "Open Bookkeeping" / "Open Payroll" only go to this client's own record.
+ * With no record in that module yet, the link says so instead of opening the module's list as if
+ * it were the client.
+ */
 function OpenLink({ service }: { service: ClientService }) {
-  return service.workspace ? (
+  const w = service.workspace;
+  if (!w) return null;
+  const label = MODULE_LABEL[w.module];
+  const notSetUp = !w.id && (w.module === 'BOOKKEEPING' || w.module === 'PAYROLL');
+  return (
     <OriginLink
-      href={workspaceHref(service.workspace)}
+      href={workspaceHref(w)}
       className="text-sm font-medium text-link hover:underline"
+      {...(notSetUp ? { title: `This client is not set up in ${label} yet` } : {})}
     >
-      Open {MODULE_LABEL[service.workspace.module]}
+      {notSetUp ? `Set up in ${label}` : `Open ${label}`}
     </OriginLink>
-  ) : null;
+  );
 }
 
 /** Overview's Active Services: enrolled services, with their status and the way into each. */
@@ -128,10 +141,11 @@ export function ActiveServicesCard({ clientId }: { clientId: string }) {
                   <span className="block text-sm font-medium wrap-anywhere text-text">
                     {s.service.name}
                   </span>
-                  <span className="block text-xs text-muted">Since {dateText(s.since)}</span>
+                  <span className="block text-xs text-muted">Since {startedText(s)}</span>
                 </span>
                 <span className="flex items-center gap-3">
                   <Badge tone={STATUS[s.status].tone}>{STATUS[s.status].label}</Badge>
+                  <StatusConflictFlag conflict={s.workspace?.statusConflict} />
                   <OpenLink service={s} />
                 </span>
               </li>
@@ -270,11 +284,12 @@ export function ServicesTable({ clientId }: { clientId: string }) {
                             <Badge tone={STATUS[s.status].tone}>{STATUS[s.status].label}</Badge>
                             {/* G8: on hold, any service (the reason is in its History). */}
                             {e?.pausedAt && live ? <Badge tone="warning">Paused</Badge> : null}
+                            {/* Tax Planning Review 3 R10: the plan's status and its record
+                                disagree; the plan (Open Tax Planning) says how to put it right. */}
+                            <StatusConflictFlag conflict={s.workspace?.statusConflict} />
                           </span>
                         </td>
-                        <td className="px-3 py-2 whitespace-nowrap text-text">
-                          {dateText(s.since)}
-                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap text-text">{startedText(s)}</td>
                         <td className="px-3 py-2 text-text">
                           {e && live
                             ? editLink(

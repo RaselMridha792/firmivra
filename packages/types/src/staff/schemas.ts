@@ -67,6 +67,30 @@ export type StaffMfaState = z.infer<typeof StaffMfaState>;
 export const StaffInvite = z.object({ sentAt: DateTime.nullable(), expiresAt: DateTime });
 export type StaffInvite = z.infer<typeof StaffInvite>;
 
+/**
+ * Staff Management Review 3, R01: the three states of someone's access, kept apart on every
+ * screen. A saved record whose invitation email never went out is NOT_SENT (nothing was sent and
+ * nobody can sign in), SENT once the email went out, ACTIVE once they joined.
+ */
+export const StaffInvitationState = z.enum(['NOT_SENT', 'SENT', 'ACTIVE']);
+export type StaffInvitationState = z.infer<typeof StaffInvitationState>;
+
+export const STAFF_INVITATION_STATE_LABELS: Record<StaffInvitationState, string> = {
+  NOT_SENT: 'Invitation not sent',
+  SENT: 'Invitation sent',
+  ACTIVE: 'Active',
+};
+
+/** The state of a member's row; null for Locked and Inactive, which keep their own words. */
+export function staffInvitationState(member: {
+  status: TeamMemberStatus;
+  invite?: { sentAt: string | null } | null;
+}): StaffInvitationState | null {
+  if (member.status === 'ACTIVE') return 'ACTIVE';
+  if (member.status !== 'INVITED') return null;
+  return member.invite?.sentAt ? 'SENT' : 'NOT_SENT';
+}
+
 // ---------- Directory (Staff Management page) ----------
 
 /** Directory filter "All Statuses"; DEACTIVATED shows as Inactive. */
@@ -197,6 +221,12 @@ export const StaffProfileDetails = z.object({
   backupTeam: NamedRef.nullable(),
   primarySpecialty: z.string().nullable(),
   maxWorkload: z.number().int().nullable(),
+  /**
+   * Staff Review 3 R06: the workload limit's switch. On: a warning when an assignment goes over
+   * maxWorkload, never a block. Off: no warning, whatever the saved maximum. Apart from
+   * acceptsNewClients.
+   */
+  workloadLimitEnabled: z.boolean(),
   acceptsNewClients: z.boolean(),
 });
 export type StaffProfileDetails = z.infer<typeof StaffProfileDetails>;
@@ -345,6 +375,12 @@ export const StaffDetailsInput = z.strictObject({
   backupTeamId: z.uuid().nullable().optional(),
   primarySpecialty: clearable(text(40)),
   maxWorkload: z.number().int().min(1).max(10_000).nullable().optional(),
+  /**
+   * R06: the Workload Limit switch, as the screen shows it. On needs a maximum, sent here or saved
+   * before (400 VALIDATION_FAILED on `details.workloadLimitEnabled` otherwise). Left out, the
+   * switch stays as it is, except that removing the maximum turns it off.
+   */
+  workloadLimitEnabled: z.boolean().optional(),
   acceptsNewClients: z.boolean().optional(),
 });
 export type StaffDetailsInput = z.input<typeof StaffDetailsInput>;
@@ -439,7 +475,10 @@ export type UpdateStaffRequest = z.input<typeof UpdateStaffRequest>;
 
 // ---------- Drafts (Save as Draft) ----------
 
-/** What Save as Draft keeps: the form so far, never pay (it is not walled off in a draft). */
+/**
+ * What Save as Draft keeps as the form so far. Pay is not part of it: it travels beside it
+ * (SaveStaffDraftRequest.compensation) and is kept sealed (Review 3, R07).
+ */
 export const StaffDraftData = z.strictObject({
   account: StaffAccountInput.partial().optional(),
   permissions: PermissionGrants.optional(),
@@ -466,6 +505,31 @@ export const StaffDraftAttachment = z.object({
 });
 export type StaffDraftAttachment = z.infer<typeof StaffDraftAttachment>;
 
+/** The parts of Create Staff a draft can hold (Review 3, R04). */
+export const StaffDraftSection = z.enum([
+  'account',
+  'permissions',
+  'access',
+  'details',
+  'compensation',
+]);
+export type StaffDraftSection = z.infer<typeof StaffDraftSection>;
+
+export const STAFF_DRAFT_SECTION_LABELS: Record<StaffDraftSection, string> = {
+  account: 'Account Information',
+  permissions: 'Role & Permissions',
+  access: 'Access & Security',
+  details: 'Additional Details',
+  compensation: 'Compensation',
+};
+
+/** Review 3, R04: what the draft holds now: its sections and how many files are kept with it. */
+export const StaffDraftSaved = z.object({
+  sections: z.array(StaffDraftSection),
+  files: z.number().int(),
+});
+export type StaffDraftSaved = z.infer<typeof StaffDraftSaved>;
+
 export const StaffDraft = z.object({
   id: z.uuid(),
   /** 1 Account Information, 2 Role & Permissions, 3 Access & Security, 4 Additional Details. */
@@ -473,6 +537,13 @@ export const StaffDraft = z.object({
   data: z.record(z.string(), z.unknown()),
   /** SM17: the files saved with it (on GET of one draft; the list leaves them out). */
   attachments: z.array(StaffDraftAttachment).optional(),
+  /** Review 3, R04: which sections and how many files this draft holds. */
+  saved: StaffDraftSaved,
+  /**
+   * Review 3, R07: the pay typed in step 4, only on GET of one draft by its creator (an Owner or
+   * Admin). The list, the audit log and notifications never carry it.
+   */
+  compensation: StaffCompensationInput.nullable().optional(),
   createdBy: z.string().nullable(),
   createdAt: DateTime,
   updatedAt: DateTime,
@@ -485,6 +556,11 @@ export type StaffDraftList = z.infer<typeof StaffDraftList>;
 export const SaveStaffDraftRequest = z.strictObject({
   step: z.number().int().min(1).max(4),
   data: StaffDraftData,
+  /**
+   * Review 3, R07: step 4's pay. Left out: the pay already kept stays. Null: it is removed.
+   * It never makes an account and never sends anything.
+   */
+  compensation: StaffCompensationInput.nullable().optional(),
 });
 export type SaveStaffDraftRequest = z.input<typeof SaveStaffDraftRequest>;
 
@@ -668,6 +744,14 @@ export const StaffActionResult = z.object({
 });
 export type StaffActionResult = z.infer<typeof StaffActionResult>;
 
+/**
+ * POST /business/staff/{id}/invite/send (Review 3, R01): Send Invitation, after the sender
+ * confirmed who it goes to. `confirmEmail` is the address the screen showed; a different one on
+ * the record sends nothing (400).
+ */
+export const SendStaffInvitationRequest = z.strictObject({ confirmEmail: Email });
+export type SendStaffInvitationRequest = z.input<typeof SendStaffInvitationRequest>;
+
 export const SetStaffNoteRequest = z.strictObject({
   /** Empty clears the note. */
   text: z.string().trim().max(500, 'Use at most 500 characters'),
@@ -803,12 +887,32 @@ export const StaffImportRequest = z.strictObject({
 });
 export type StaffImportRequest = z.input<typeof StaffImportRequest>;
 
+/** What became of one row of the file (Review 3, R04). */
+export const StaffImportOutcome = z.enum(['CREATED', 'UPDATED', 'SKIPPED', 'FAILED']);
+export type StaffImportOutcome = z.infer<typeof StaffImportOutcome>;
+
+export const StaffImportProblemRow = z.object({
+  /** 1-based row of the file (after the header). */
+  row: z.number().int(),
+  /** SKIPPED: the preview found it invalid, so it was never tried. FAILED: tried and not saved. */
+  outcome: z.enum(['SKIPPED', 'FAILED']),
+  message: z.string(),
+});
+export type StaffImportProblemRow = z.infer<typeof StaffImportProblemRow>;
+
 export const StaffImportResult = z.object({
   created: z.number().int(),
   updated: z.number().int(),
+  /** Rows the preview found invalid: never tried, so never a failure. */
+  skipped: z.number().int(),
+  /** Rows that were tried and could not be saved. */
   failed: z.number().int(),
   invitationsSent: z.number().int(),
-  /** CSV of the failed rows with their errors; null when none failed. */
+  /** New records saved without an invitation email: they read Invitation not sent. */
+  invitationsNotSent: z.number().int(),
+  /** The skipped and failed rows, for the screen (the file has them all). */
+  problems: z.array(StaffImportProblemRow).max(500),
+  /** CSV of the skipped and failed rows with their reasons; null when there are none. */
   errorFileUrl: z.string().nullable(),
 });
 export type StaffImportResult = z.infer<typeof StaffImportResult>;

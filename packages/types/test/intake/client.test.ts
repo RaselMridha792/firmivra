@@ -17,6 +17,7 @@ import {
   IntakeErrorCode,
   IntakeSigningErrorCode,
   IntakeStatus,
+  LinkSubmitIntakeRequest,
   intakeFileSizeProblem,
   intakeUploadCounts,
   MyIntake,
@@ -247,6 +248,23 @@ describe('the submit body and its errors', () => {
         },
       }).success,
     ).toBe(false);
+  });
+
+  it("a link's submit: unsigned it may carry the Terms and Privacy acceptance, never next to a signature (R10)", () => {
+    const acceptLegal = { termsVersion: 2, privacyVersion: 1 };
+    expect(LinkSubmitIntakeRequest.parse({ answers: {} })).toEqual({ answers: {} });
+    expect(LinkSubmitIntakeRequest.parse({ answers: {}, acceptLegal })).toEqual({
+      answers: {},
+      acceptLegal,
+    });
+    expect(LinkSubmitIntakeRequest.safeParse({ signature, acceptLegal }).success).toBe(false);
+    expect(
+      LinkSubmitIntakeRequest.safeParse({ acceptLegal: { termsVersion: 0, privacyVersion: 1 } })
+        .success,
+    ).toBe(false);
+    expect(LinkSubmitIntakeRequest.safeParse({ acceptLegal: { termsVersion: 1 } }).success).toBe(
+      false,
+    );
   });
 
   it("has a message for every code; R14's signing codes in both modules, no PDF_REQUIRED", () => {

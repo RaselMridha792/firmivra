@@ -44,7 +44,7 @@ export function DocumentsStatCards() {
   return (
     // Clients V-002: five cards in a row only where each label fits beside its icon; below that,
     // fewer per row with the icon above the words, which wrap rather than run past the card.
-    <div className="grid grid-cols-2 gap-4 md:grid-cols-3 2xl:grid-cols-5" data-testid="stat-cards">
+    <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5" data-testid="stat-cards">
       {STATS.map((stat) => (
         <Card key={stat.label} className="flex min-w-0 flex-col items-start gap-3 p-4">
           <span

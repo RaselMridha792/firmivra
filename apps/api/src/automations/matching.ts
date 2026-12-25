@@ -1,10 +1,13 @@
 import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 import type { TxClient } from '@firmivra/db';
+import type { AutomationCondition } from '@firmivra/types';
 import { liveClient } from '../tasks/task-common.js';
 import { AUDIT_EVENTS, clientTypes, loadAuditEvent, providerName } from './audit-events.js';
 import { CONFIRMABLE_EVENTS } from './catalog.js';
 import type { FieldValue } from './logic.js';
 import { withClient } from '../appointments/appointment-party.js';
+import type { BusinessCalendar } from './business-days.js';
+import { businessDateShifted, businessDaysShifted } from './business-days.js';
 
 // The records an event can start a rule for. Each event reads the firm's own tables (the
 // transaction's scope is the firm), puts what a condition can test into `fields`, and gives the
@@ -31,7 +34,7 @@ export interface Candidate {
 export interface Timing {
   timing: 'IMMEDIATE' | 'BEFORE' | 'AFTER' | 'SCHEDULED';
   offsetValue: number | null;
-  offsetUnit: 'MINUTE' | 'HOUR' | 'DAY' | null;
+  offsetUnit: 'MINUTE' | 'HOUR' | 'DAY' | 'BUSINESS_DAY' | null;
 }
 
 export interface Scope {
@@ -49,21 +52,71 @@ export interface Scope {
   onDate?: string;
   /** The firm's time zone: a moment's day (a client added, an appointment) is the firm's day. */
   timezone?: string;
+  /** The firm's hours and holidays, loaded only for a business-day trigger offset. */
+  calendar?: BusinessCalendar;
   /** Audit-backed scans may stop paging after a page of matching occurrences was handled. */
   stopAuditPageIfHandled?: (candidates: Candidate[]) => Promise<boolean>;
+  /** Positive provider conditions are pushed into the event query to keep scans selective. */
+  providerEventFilter?: ProviderEventFilter;
+  /** Stop after a fully handled provider-event page; the hard cap still bounds first scans. */
+  stopProviderPageIfHandled?: (candidates: Candidate[]) => Promise<boolean>;
+}
+
+export interface ProviderEventFilter {
+  connectionIds?: string[];
+  eventTypes?: string[];
 }
 
 const UNIT_MS = { MINUTE: 60_000, HOUR: 3_600_000, DAY: 86_400_000 } as const;
 const DAY = 86_400_000;
 const PAGE_SIZE = 500;
 const LIMIT = 2_000;
+const PROVIDER_EVENT_SCAN_CAP = 2_000;
+const PROVIDER_EVENT_PAGE_SIZE = 500;
+
+/** Push safe, positive equality conditions into the provider-event SQL query. */
+export function providerEventFilterOf(
+  conditions: readonly AutomationCondition[],
+  matchMode: 'ALL' | 'ANY',
+): ProviderEventFilter | undefined {
+  if (matchMode !== 'ALL') return undefined;
+  const connectionIds: string[] = [];
+  const eventTypes: string[] = [];
+  for (const condition of conditions) {
+    if (condition.operator !== 'IS' || typeof condition.value !== 'string') continue;
+    const target =
+      condition.field === 'integrationConnectionId'
+        ? connectionIds
+        : condition.field === 'providerEventType'
+          ? eventTypes
+          : null;
+    if (target && !target.includes(condition.value)) target.push(condition.value);
+  }
+  if (connectionIds.length === 0 && eventTypes.length === 0) return undefined;
+  // Under ALL, two different equality values for the same field can never match.
+  const impossible = (values: string[]) => values.length > 1;
+  return {
+    ...(connectionIds.length
+      ? { connectionIds: impossible(connectionIds) ? [] : connectionIds }
+      : {}),
+    ...(eventTypes.length ? { eventTypes: impossible(eventTypes) ? [] : eventTypes } : {}),
+  };
+}
 
 /** Has the timing's moment come for a record whose reference date is `at`? */
-export function timingHolds(t: Timing, at: Date | null, now: Date, timezone?: string): boolean {
+export function timingHolds(
+  t: Timing,
+  at: Date | null,
+  now: Date,
+  timezone?: string,
+  calendar?: BusinessCalendar,
+  dateOnly = false,
+): boolean {
   if (t.timing === 'IMMEDIATE') return true;
   if (t.timing === 'SCHEDULED' || at === null || t.offsetValue === null || t.offsetUnit === null)
     return false;
-  const moment = dueMoment(t, at, timezone)!;
+  const moment = dueMoment(t, at, timezone, calendar, dateOnly);
+  if (moment === null) return false;
   return t.timing === 'BEFORE'
     ? now.getTime() >= moment && now.getTime() <= at.getTime() + DAY
     : now.getTime() >= moment;
@@ -74,13 +127,27 @@ export function timingHolds(t: Timing, at: Date | null, now: Date, timezone?: st
  * Automations Review 3 R32: in the firm's zone a day offset is calendar days at the same wall time
  * ("1 day before" a 09:00 appointment is 09:00 the day before, even across a clock change).
  */
-export function dueMoment(t: Timing, at: Date | null, timezone?: string): number | null {
+export function dueMoment(
+  t: Timing,
+  at: Date | null,
+  timezone?: string,
+  calendar?: BusinessCalendar,
+  dateOnly = false,
+): number | null {
   if (at === null) return null;
   if (t.timing === 'IMMEDIATE') return at.getTime();
   if (t.timing === 'SCHEDULED' || t.offsetValue === null || t.offsetUnit === null) return null;
   const sign = t.timing === 'BEFORE' ? -1 : 1;
+  if (t.offsetUnit === 'BUSINESS_DAY') {
+    if (!calendar) return null;
+    return (
+      dateOnly
+        ? businessDateShifted(at, sign * t.offsetValue, calendar)
+        : businessDaysShifted(at, sign * t.offsetValue, calendar)
+    ).getTime();
+  }
   return t.offsetUnit === 'DAY' && timezone
-    ? shiftDays(at, sign * t.offsetValue, timezone)
+    ? shiftDays(at, sign * t.offsetValue, timezone, dateOnly)
     : at.getTime() + sign * t.offsetValue * UNIT_MS[t.offsetUnit];
 }
 
@@ -120,20 +187,24 @@ export function missedSince(
   t: Timing,
   c: Pick<Candidate, 'at' | 'changedAt'>,
   timezone: string,
+  calendar?: BusinessCalendar,
 ): number | null {
   if (c.at === null || (t.timing !== 'IMMEDIATE' && t.timing !== 'AFTER')) return null;
   const days = DATE_EVENTS[event];
   if (days !== undefined) {
     const start = zonedInstant(timezone, addDays(dayOf(c.at), days), 0);
     const due =
-      t.timing === 'AFTER' ? Math.max(start, dueMoment(t, c.at, timezone) ?? start) : start;
+      t.timing === 'AFTER'
+        ? Math.max(start, dueMoment(t, c.at, timezone, calendar, true) ?? start)
+        : start;
     return c.changedAt ? Math.max(due, c.changedAt.getTime()) : due;
   }
-  return EVENT_MOMENTS.has(event) ? dueMoment(t, c.at, timezone) : null;
+  return EVENT_MOMENTS.has(event) ? dueMoment(t, c.at, timezone, calendar) : null;
 }
 
 /** The instant `days` calendar days from `at` in `timezone`, at the same wall-clock time. */
-export function shiftDays(at: Date, days: number, timezone: string): number {
+export function shiftDays(at: Date, days: number, timezone: string, dateOnly = false): number {
+  if (dateOnly) return zonedInstant(timezone, addDays(dayOf(at), days), 0);
   const date = zonedDate(timezone, at.getTime());
   const wallMinutes = (wallTime(timezone, at.getTime()) - Date.parse(`${date}T00:00:00Z`)) / 60_000;
   return zonedInstant(timezone, addDays(date, days), wallMinutes);
@@ -601,7 +672,6 @@ const LOADERS: Record<string, Loader> = {
       },
     }));
   },
-  // AU-F20: the firm's syncs with a provider that finished, one occurrence per sync run.
   'integration.sync_completed': (tx, s) => syncRuns(tx, s, ['SUCCEEDED', 'PARTIAL']),
   'integration.sync_failed': (tx, s) => syncRuns(tx, s, ['FAILED']),
   'integration.reauthorization_needed': (tx, s) => syncRuns(tx, s, ['FAILED'], REAUTHORIZE),
@@ -620,6 +690,104 @@ const LOADERS: Record<string, Loader> = {
     ]),
   ),
 };
+
+/**
+ * Bounded provider-event reader for future adapters. This event stays out of the live catalog and
+ * LOADERS until an inbound adapter records it; keeping this helper makes the SQL contract and cap
+ * testable without exposing an event that cannot currently occur.
+ */
+export async function loadProviderEventCandidates(tx: TxClient, s: Scope): Promise<Candidate[]> {
+  type ProviderEventRow = {
+    id: string;
+    connectionId: string;
+    eventType: string;
+    providerEventHash: string;
+    receivedAt: Date;
+    client: {
+      id: string;
+      displayName: string;
+      accountType: string;
+      status: string;
+      assignedUserId: string | null;
+      tags: { tagId: string }[];
+    };
+  };
+  const filter = s.providerEventFilter;
+  const where = {
+    businessId: s.businessId,
+    receivedAt: { gte: s.since, lte: s.now },
+    ...(s.recordId ? { clientId: s.recordId } : {}),
+    ...(filter?.connectionIds ? { connectionId: { in: filter.connectionIds } } : {}),
+    ...(filter?.eventTypes ? { eventType: { in: filter.eventTypes } } : {}),
+  };
+  const select = {
+    id: true,
+    connectionId: true,
+    eventType: true,
+    providerEventHash: true,
+    receivedAt: true,
+    client: {
+      select: {
+        id: true,
+        displayName: true,
+        accountType: true,
+        status: true,
+        assignedUserId: true,
+        tags: { select: { tagId: true } },
+      },
+    },
+  } as const;
+  const candidates = (rows: ProviderEventRow[]): Candidate[] =>
+    rows.map((r) => ({
+      recordKind: 'client',
+      recordId: r.client.id,
+      clientId: r.client.id,
+      label: r.client.displayName,
+      at: r.receivedAt,
+      changedAt: r.receivedAt,
+      occurrence: r.providerEventHash,
+      fields: {
+        clientType: r.client.accountType,
+        status: r.client.status,
+        tags: r.client.tags.map((t) => t.tagId),
+        assignedUserId: r.client.assignedUserId,
+        integrationConnectionId: r.connectionId,
+        providerEventType: r.eventType,
+      },
+    }));
+
+  let remaining = Math.min(
+    Math.max(0, s.limit ?? PROVIDER_EVENT_SCAN_CAP),
+    PROVIDER_EVENT_SCAN_CAP,
+  );
+  let cursor: { receivedAt: Date; id: string } | undefined;
+  const selected: ProviderEventRow[] = [];
+  while (remaining > 0) {
+    const take = Math.min(PROVIDER_EVENT_PAGE_SIZE, remaining);
+    const page = await tx.automationIntegrationEvent.findMany({
+      where: cursor
+        ? {
+            ...where,
+            OR: [
+              { receivedAt: { lt: cursor.receivedAt } },
+              { receivedAt: cursor.receivedAt, id: { lt: cursor.id } },
+            ],
+          }
+        : where,
+      select,
+      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
+      take,
+    });
+    selected.push(...page);
+    if (s.stopProviderPageIfHandled && (await s.stopProviderPageIfHandled(candidates(page)))) break;
+    if (page.length < take) break;
+    const last = page.at(-1);
+    if (!last) break;
+    cursor = { receivedAt: last.receivedAt, id: last.id };
+    remaining -= page.length;
+  }
+  return candidates(selected.reverse());
+}
 
 /**
  * The occurrences members confirmed for a confirmable event. Each row is one occurrence, keyed as
@@ -699,7 +867,16 @@ export async function loadCandidates(
   return withClientContext(
     tx,
     scope,
-    rows.filter((c) => timingHolds(timing, c.at, scope.now, scope.timezone)),
+    rows.filter((c) =>
+      timingHolds(
+        timing,
+        c.at,
+        scope.now,
+        scope.timezone,
+        scope.calendar,
+        DATE_EVENTS[event] !== undefined,
+      ),
+    ),
   );
 }
 

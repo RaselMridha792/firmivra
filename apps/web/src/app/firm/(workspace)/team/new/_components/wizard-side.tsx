@@ -27,7 +27,7 @@ const dash = (value: string) => value.trim() || '—';
 export function previewFromDraft(
   base: StaffDraftData,
   options: StaffFormOptions | undefined,
-  status = 'Not Invited',
+  status = 'Invitation not sent',
 ): PreviewValues {
   const a = base.account ?? {};
   const type = base.details?.employmentType;
@@ -118,7 +118,8 @@ export function WizardNotes({
           },
           {
             id: 'email',
-            label: 'A welcome email (and text, if selected) will be sent with login instructions.',
+            label:
+              'Save Staff Record sends nothing. Send Invitation emails the login instructions after you confirm the recipient.',
             done: false,
           },
           {

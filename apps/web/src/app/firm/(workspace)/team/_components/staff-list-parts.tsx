@@ -1,4 +1,5 @@
 import { FIRM_ROLE_LABELS, type MembershipRole, type StaffListItem } from '@firmivra/types';
+import { invitationLabel } from './send-invitation';
 import { useFirmTimeZone } from '../[id]/_components/firm-time';
 
 /** The design's role chips: one tint per role (Administrator amber, Staff blue, Manager purple). */
@@ -29,19 +30,32 @@ export function RoleChip({ role }: { role: MembershipRole }) {
   return (
     <span
       data-testid="staff-role"
-      className={`${chip} min-w-28 justify-center ${ROLE_CHIPS[role]}`}
+      className={`${chip} justify-center xl:min-w-28 ${ROLE_CHIPS[role]}`}
     >
       {FIRM_ROLE_LABELS[role]}
     </span>
   );
 }
 
-export function StatusChip({ status }: { status: StaffListItem['status'] }) {
-  const look = STATUS_CHIPS[status];
+/**
+ * Staff Review 3, R01: someone not yet joined reads "Invitation not sent" (grey, nothing went
+ * out) or "Invitation sent" (amber), never one "Invited" for both.
+ */
+export function StatusChip({
+  status,
+  invite,
+}: {
+  status: StaffListItem['status'];
+  invite?: StaffListItem['invite'];
+}) {
+  const notSent = status === 'INVITED' && !invite?.sentAt;
+  const look = notSent
+    ? { ...STATUS_CHIPS.INVITED, chip: 'bg-disabled text-text', dot: 'bg-muted' }
+    : STATUS_CHIPS[status];
   return (
     <span data-testid="staff-status" className={`${chip} gap-2 ${look.chip}`}>
       <span aria-hidden className={`size-2.5 rounded-full ${look.dot}`} />
-      {look.label}
+      {invitationLabel({ status, invite }, look.label)}
     </span>
   );
 }
@@ -53,17 +67,19 @@ const time = (d: Date, timeZone?: string) =>
 
 /**
  * Last Login as the design writes it: "Today 9:12 AM" or "Sep 28, 2026 4:15 PM". Someone not yet
- * joined shows their invite instead ("Invited Sep 25, 2026", or "Invite expired").
+ * joined shows their invite instead ("Invited Sep 25, 2026", or "Invite expired"). One line from
+ * the xl width up; below it the text may wrap, so the directory's table fits a laptop (R05).
  */
 export function LastLogin({ member, now }: { member: StaffListItem; now: number }) {
   // SM38: the firm's time zone, the header's, never the browser's.
   const timeZone = useFirmTimeZone();
   if (member.status === 'INVITED') {
     const invite = member.invite;
-    if (invite && Date.parse(invite.expiresAt) < now)
-      return <span className="whitespace-nowrap text-danger">Invite expired</span>;
+    // R01: a link nobody was emailed has not expired for anyone; it was never sent.
+    if (invite?.sentAt && Date.parse(invite.expiresAt) < now)
+      return <span className="xl:whitespace-nowrap text-danger">Invite expired</span>;
     return (
-      <span className="whitespace-nowrap">
+      <span className="xl:whitespace-nowrap">
         {/* SM21: "Invited" only once the email went out. */}
         {invite?.sentAt
           ? `Invited ${day(new Date(invite.sentAt), timeZone)}`
@@ -71,10 +87,10 @@ export function LastLogin({ member, now }: { member: StaffListItem; now: number 
       </span>
     );
   }
-  if (!member.lastLoginAt) return <span className="whitespace-nowrap text-muted">Never</span>;
+  if (!member.lastLoginAt) return <span className="xl:whitespace-nowrap text-muted">Never</span>;
   const at = new Date(member.lastLoginAt);
   const today = day(at, timeZone) === day(new Date(now), timeZone);
   return (
-    <span className="whitespace-nowrap">{`${today ? 'Today' : day(at, timeZone)} ${time(at, timeZone)}`}</span>
+    <span className="xl:whitespace-nowrap">{`${today ? 'Today' : day(at, timeZone)} ${time(at, timeZone)}`}</span>
   );
 }

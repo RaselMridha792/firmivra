@@ -35,6 +35,7 @@ import { engagementFixtures } from './engagements';
 import { mockUploadTicket } from './upload-ticket';
 import { serviceEngagement, serviceMockClient } from './service-engagements';
 import { taxReturnMockOf, taxReturnMockRef } from './tax-return-workspace';
+import { taxReturnFixtures } from './tax-returns';
 
 /**
  * Mock data for `api.documents` (firm) and `api.myDocuments(slug)` (portal), R5. Synthetic data
@@ -287,32 +288,70 @@ const yearsOf = (docs: FirmDocument[]) =>
 
 export const PORTAL_PACKET_ID = '0199b6a6-0000-7000-8000-000000000024';
 
-/** The portal's one synthetic request packet: sent, nothing uploaded yet, with a message. */
-function portalPacket(): MyRequestPacket {
+const portalPacketItemId = (n: number) =>
+  `0199b6a6-0000-7000-8000-${String(100 + n).padStart(12, '0')}`;
+/** The portal packet's three items: an upload naming one answers it (as an item's requestId). */
+const isPortalPacketItem = (id: string) => [1, 2, 3].some((n) => portalPacketItemId(n) === id);
+
+/**
+ * The portal's one synthetic request packet, sent with a message. Built from the mock's own state
+ * each time (as the API reads it): an item with a file is SUBMITTED, with its files newest first,
+ * and the progress, view, Submit and Activity follow; Submit for Review makes it SUBMITTED.
+ */
+function portalPacket(
+  filesOf: (itemId: string) => MyDocument[] = () => [],
+  submittedAt: string | null = null,
+): MyRequestPacket {
   const sentAt = at(2);
-  const item = (n: number, title: string, required: boolean, instructions: string | null) => ({
-    id: `0199b6a6-0000-7000-8000-${String(100 + n).padStart(12, '0')}`,
-    title,
-    instructions,
-    required,
-    category: null,
-    status: 'REQUESTED' as const,
-    statusNote: null,
-    files: [],
-    canUpload: true,
-  });
+  const open = submittedAt === null;
+  const item = (n: number, title: string, required: boolean, instructions: string | null) => {
+    const files = filesOf(portalPacketItemId(n));
+    return {
+      id: portalPacketItemId(n),
+      title,
+      instructions,
+      required,
+      category: null,
+      status: files.length > 0 ? ('SUBMITTED' as const) : ('REQUESTED' as const),
+      statusNote: null,
+      files,
+      canUpload: open,
+    };
+  };
+  const items = [
+    item(1, 'W-2 Forms (All Employers)', true, 'All W-2 forms for tax year 2025.'),
+    item(2, '1099 Forms (All Applicable)', true, null),
+    item(3, 'Prior Year Tax Return (2024)', false, 'Upload a copy if available.'),
+  ];
+  const answered = (i: (typeof items)[number]) => i.status === 'SUBMITTED';
+  const required = items.filter((i) => i.required);
+  const ready = required.every(answered);
+  const uploads = items
+    .flatMap((i) => i.files.map((f) => ({ at: f.uploadedAt, title: i.title })))
+    .sort((a, b) => a.at.localeCompare(b.at));
   return {
     id: PORTAL_PACKET_ID,
     reference: 'DR-0024',
     title: '2025 Tax Documents',
     service: { id: engagementFixtures()[0]!.id, title: 'Personal Tax Intake' },
-    status: 'OPEN',
-    view: 'NOT_STARTED',
+    status: open ? 'OPEN' : 'SUBMITTED',
+    view: !open
+      ? 'SUBMITTED'
+      : ready
+        ? 'READY'
+        : items.some(answered)
+          ? 'IN_PROGRESS'
+          : 'NOT_STARTED',
     dueOn: null,
     overdue: false,
-    progress: { requiredTotal: 2, requiredAnswered: 0, itemsTotal: 3, itemsAnswered: 0 },
+    progress: {
+      requiredTotal: required.length,
+      requiredAnswered: required.filter(answered).length,
+      itemsTotal: items.length,
+      itemsAnswered: items.filter(answered).length,
+    },
     sentAt,
-    submittedAt: null,
+    submittedAt,
     message:
       'Hi Jamie Sample,\n\nTo help us with your request, please upload the following documents. You can securely upload your documents through your client portal.\n\nThank you,\nSam Staff\nLVP Accounting & Taxes',
     requestedBy: mockStaff.name,
@@ -320,13 +359,20 @@ function portalPacket(): MyRequestPacket {
     expiresAt: null,
     allowMultipleFiles: true,
     maxFileSizeMb: 100,
-    items: [
-      item(1, 'W-2 Forms (All Employers)', true, 'All W-2 forms for tax year 2025.'),
-      item(2, '1099 Forms (All Applicable)', true, null),
-      item(3, 'Prior Year Tax Return (2024)', false, 'Upload a copy if available.'),
+    items,
+    canSubmit: open && ready,
+    activity: [
+      { at: sentAt, kind: 'SENT', itemTitle: null, by: 'FIRM' },
+      ...uploads.map((u) => ({
+        at: u.at,
+        kind: 'UPLOADED' as const,
+        itemTitle: u.title,
+        by: 'YOU' as const,
+      })),
+      ...(submittedAt
+        ? [{ at: submittedAt, kind: 'SUBMITTED' as const, itemTitle: null, by: 'YOU' as const }]
+        : []),
     ],
-    canSubmit: false,
-    activity: [{ at: sentAt, kind: 'SENT', itemTitle: null, by: 'FIRM' }],
   };
 }
 
@@ -403,13 +449,27 @@ function bookkeepingDocumentFixture(f: Readonly<Fixtures>): FirmDocument {
  * Client Portal Review 3 R08: a spec's switch for a client with more uploads than one page of My
  * Documents holds (sessionStorage 'firmivra-mock:portal-documents' = 'many'): twelve older
  * synthetic uploads of client 1, so a shared file's link can name one past the first page.
+ * R02: = 'shared' adds six older files the firm shared instead, so Business lists more than its
+ * first five and shows "Show all".
  */
 function morePortalDocuments(f: Readonly<Fixtures>): FirmDocument[] {
+  let mode: string | null;
   try {
-    if (sessionStorage.getItem('firmivra-mock:portal-documents') !== 'many') return [];
+    mode = sessionStorage.getItem('firmivra-mock:portal-documents');
   } catch {
     return [];
   }
+  if (mode === 'shared') {
+    return Array.from({ length: 6 }, (_, i) => ({
+      ...structuredClone(f.documents.find((d) => d.direction === 'FIRM_TO_CLIENT')!),
+      id: docId(80 + i),
+      requestId: null,
+      fileName: `Fake_Shared_Letter_${String(i + 1).padStart(2, '0')}.pdf`,
+      scanStatus: 'CLEAN' as const,
+      createdAt: `2026-07-${String(i + 1).padStart(2, '0')}T15:00:00.000Z`,
+    }));
+  }
+  if (mode !== 'many') return [];
   return Array.from({ length: 12 }, (_, i) => ({
     ...structuredClone(f.documents[0]!),
     id: docId(60 + i),
@@ -469,6 +529,8 @@ function store() {
   /** When each new upload's scan finishes (a few seconds after it was stored). */
   const readyAt = new Map<string, number>();
   let next = 100;
+  /** When the client submitted the portal packet (null: still open). */
+  let packetSubmittedAt: string | null = null;
   const scanOf = (d: FirmDocument): FirmDocument['scanStatus'] =>
     d.scanStatus === 'PENDING' && (readyAt.get(d.id) ?? Infinity) <= Date.now()
       ? 'CLEAN'
@@ -481,6 +543,12 @@ function store() {
     },
     get requests() {
       return requests;
+    },
+    get packetSubmittedAt() {
+      return packetSubmittedAt;
+    },
+    submitPacket: () => {
+      packetSubmittedAt ??= now();
     },
     categories,
     scanOf,
@@ -501,11 +569,20 @@ function store() {
         engagementFixtures().find((x) => x.id === ids.serviceId && x.clientId === clientId) ??
         (serviceEngagement(clientId, ids.serviceId) as Engagement | undefined);
       const c = ids.categoryId ? categories.find((x) => x.id === ids.categoryId) : null;
-      const r = ids.requestId
-        ? requests.find((x) => x.id === ids.requestId && x.clientId === clientId)
-        : null;
+      // An item of the portal packet (its service and client), open until the packet is submitted.
+      const packetItem =
+        !!ids.requestId &&
+        isPortalPacketItem(ids.requestId) &&
+        engagementFixtures()[0]?.clientId === clientId;
+      const r =
+        ids.requestId && !packetItem
+          ? requests.find((x) => x.id === ids.requestId && x.clientId === clientId)
+          : null;
       if (!e || c === undefined || r === undefined) throw notFound();
       if (e.status !== 'ACTIVE') throw fail(409, 'NO_OPEN_SERVICE', 'This service is not open');
+      if (packetItem && (e.id !== engagementFixtures()[0]!.id || packetSubmittedAt)) {
+        throw fail(409, 'REQUEST_CLOSED', 'This request is no longer open');
+      }
       // As the API (R07): a request takes a file while open, and once SUBMITTED as a replacement.
       if (r && (r.service.id !== e.id || (!isOpen(r) && r.status !== 'SUBMITTED'))) {
         throw fail(409, 'REQUEST_CLOSED', 'This request is no longer open');
@@ -848,6 +925,16 @@ function documentTab(tabId: string) {
 export function createMyDocumentsMock(): MyDocumentsClient {
   const s = store();
   const me = firstClientId;
+  /** R09: the client's returns as an upload may name them ("2025 1040 Return"), newest first. */
+  const myReturns = () =>
+    taxReturnFixtures()
+      .filter((r) => r.clientId === me)
+      .toSorted((a, b) => b.taxYear - a.taxYear || (a.quarter ?? 0) - (b.quarter ?? 0))
+      .map((r) => ({
+        id: r.id,
+        taxYear: r.taxYear,
+        label: `${r.taxYear} ${r.formType ?? 'Tax'} Return${r.quarter ? ` Q${r.quarter}` : ''}`,
+      }));
   // The client never learns which: BLOCKED shows as "couldn't be checked" (PORTAL_BLOCKED_TEXT).
   const STATUS = {
     PENDING: 'CHECKING',
@@ -872,6 +959,7 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     // The household login's name on its own uploads; never a staff name (the firm's files).
     uploadedBy: sourceOf(d) === 'MINE' && d.uploadedBy ? { name: d.uploadedBy.name } : null,
     uploadedAt: d.createdAt,
+    taxReturn: d.taxReturn ?? null,
   });
   const findMine = (id: string) => {
     const d = mine().find((x) => x.id === parseInput(DocumentId, id));
@@ -879,6 +967,16 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     return d;
   };
   const myRequests = () => s.requests.filter((r) => r.clientId === me && r.status !== 'CANCELLED');
+  // The portal packet as it stands: its items' uploads (newest first) and whether it was submitted.
+  const packetNow = () =>
+    portalPacket(
+      (itemId) =>
+        mine()
+          .filter((d) => d.requestId === itemId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map(toMine),
+      s.packetSubmittedAt,
+    );
   // As the API (Client Portal Review 3 R01): the request list keeps the cancelled ones too.
   const myListedRequests = () => s.requests.filter((r) => r.clientId === me);
 
@@ -923,6 +1021,8 @@ export function createMyDocumentsMock(): MyDocumentsClient {
         tax: open.filter(isTax).map(target),
         business: open.filter((e) => !isTax(e)).map(target),
         maxFileSizeMb: documentLimitMb,
+        // R09: the client's own returns, newest year first, as the API lists them.
+        taxReturns: myReturns().map((r) => ({ id: r.id, label: r.label, taxYear: r.taxYear })),
       };
     },
     createUpload: async (body) => {
@@ -930,6 +1030,8 @@ export function createMyDocumentsMock(): MyDocumentsClient {
       const b = parseInput(CreateMyUploadRequest, body);
       if (b.portalTabId) documentTab(b.portalTabId);
       s.target(me, b);
+      // R09: only one of the client's own returns (404, as the API).
+      if (b.taxReturnId && !myReturns().some((r) => r.id === b.taxReturnId)) throw notFound();
       checkDocumentSize(b.sizeBytes);
       return s.ticket(me, b);
     },
@@ -940,6 +1042,7 @@ export function createMyDocumentsMock(): MyDocumentsClient {
         const b = raw as ReturnType<typeof CreateMyUploadRequest.parse>;
         const e = s.engagement(me, b.serviceId)!;
         if (b.portalTabId) tabOfDocument().set(id, b.portalTabId);
+        const picked = myReturns().find((r) => r.id === b.taxReturnId);
         return {
           id,
           clientId: me,
@@ -950,10 +1053,11 @@ export function createMyDocumentsMock(): MyDocumentsClient {
           fileName: b.fileName,
           contentType: b.contentType,
           sizeBytes: b.sizeBytes,
-          taxYear: b.taxYear ?? e.taxYear,
+          taxYear: picked?.taxYear ?? b.taxYear ?? e.taxYear,
           scanStatus: 'PENDING',
           uploadedBy: { name: 'Jamie Sample', byClient: true },
           createdAt: now(),
+          taxReturn: picked ? { id: picked.id, label: picked.label } : null,
         };
       });
       return toMine(d);
@@ -974,7 +1078,7 @@ export function createMyDocumentsMock(): MyDocumentsClient {
       await mockDelay();
       // As the API: the items of a sent packet are listed too, each naming its packet (the
       // portal shows them as their packet; a link to one opens the packet's page).
-      const packet = portalPacket();
+      const packet = packetNow();
       const packetItems = packet.items.map((i) => ({
         id: i.id,
         service: { ...packet.service },
@@ -1024,18 +1128,26 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     packets: async () => {
       await mockDelay();
       // The row's fields only (zod drops the page's).
-      return [MyRequestPacketRow.parse(portalPacket())];
+      return [MyRequestPacketRow.parse(packetNow())];
     },
     packet: async (id) => {
       await mockDelay();
       parseInput(MyRequestPacketId, id);
       if (id !== PORTAL_PACKET_ID) throw notFound();
-      return { ...portalPacket(), maxFileSizeMb: documentLimitMb };
+      return { ...packetNow(), maxFileSizeMb: documentLimitMb };
     },
     submitPacket: async (id) => {
       await mockDelay();
       parseInput(MyRequestPacketId, id);
-      throw notFound();
+      if (id !== PORTAL_PACKET_ID) throw notFound();
+      // As the API: only an open packet with every required item answered.
+      const p = packetNow();
+      if (p.status !== 'OPEN') throw fail(409, 'PACKET_CLOSED', 'This request is closed');
+      if (!p.canSubmit) {
+        throw fail(409, 'PACKET_INCOMPLETE', 'Upload every required item first');
+      }
+      s.submitPacket();
+      return { ...packetNow(), maxFileSizeMb: documentLimitMb };
     },
     notAvailable: async (id, body) => {
       await mockDelay();

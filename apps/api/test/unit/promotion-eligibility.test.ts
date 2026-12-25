@@ -101,4 +101,32 @@ describe('promotionEligibility', () => {
       conflict: null,
     });
   });
+
+  it('is decided by who the client is, where there is one (the shared new-client rule)', () => {
+    const forNew = promo({ eligibility: 'NEW_CLIENTS' });
+    const forOld = promo({ eligibility: 'EXISTING_CLIENTS' });
+    const by = (p: PromotionRules, isNew?: boolean) =>
+      promotionEligibility(p, service, now, [], isNew).result;
+    expect(by(forNew, true)).toBe('APPLIES');
+    expect(by(forNew, false)).toBe('NEW_CLIENTS_ONLY');
+    expect(by(forOld, false)).toBe('APPLIES');
+    expect(by(forOld, true)).toBe('EXISTING_CLIENTS_ONLY');
+    expect(by(promo({ eligibility: 'ALL_CLIENTS' }), false)).toBe('APPLIES');
+    // A check with no client (staff's Check a Code) shows who it is for and refuses no one.
+    expect(by(forNew)).toBe('APPLIES');
+    expect(by(forOld)).toBe('APPLIES');
+    // Coverage is told first; a clash with an automatic promotion after.
+    expect(
+      promotionEligibility(
+        promo({ eligibility: 'NEW_CLIENTS', appliesTo: 'PACKAGES', targets: [] }),
+        service,
+        now,
+        [],
+        false,
+      ).result,
+    ).toBe('WRONG_PACKAGE');
+    expect(promotionEligibility(forNew, service, now, [promo({ id: 'auto' })], false).result).toBe(
+      'NEW_CLIENTS_ONLY',
+    );
+  });
 });

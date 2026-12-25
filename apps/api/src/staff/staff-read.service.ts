@@ -25,10 +25,13 @@ import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { ROLE_DESCRIPTIONS } from '../roles/roles-catalog.js';
 import { notFound } from '../workspaces/common.js';
 import type { StaffListQ } from './staff-input.js';
+import { StaffPhotoService } from './staff-photo.service.js';
 import { memberGrid, toPermissions } from './staff-permissions.service.js';
 import { lastLoginsOf, originalOwnerOf } from './staff.common.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
+/** What a transaction read, with each member's photo key (never returned). */
+type Keyed<T> = { value: T; keys: Map<string, string | null> };
 
 /** The work schedules the form offers; a firm's own text is allowed too. */
 export const WORK_SCHEDULES = [
@@ -78,6 +81,7 @@ export class StaffReadService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly grants: PermissionGrantsService,
     private readonly custom: CustomRolesService,
+    private readonly photos: StaffPhotoService,
   ) {}
 
   /**
@@ -132,6 +136,28 @@ export class StaffReadService {
     searchRoles: MembershipRole[] = [],
     ids?: readonly string[],
   ): Promise<StaffListResponse> {
+    return this.withPhotos(this.listIn(tenant, userId, q, searchRoles, ids));
+  }
+
+  /** Staff Review 3 R05: the photo links, signed once the transaction is over. */
+  private async withPhotos(reading: Promise<Keyed<StaffListResponse>>): Promise<StaffListResponse> {
+    const { value, keys } = await reading;
+    const items = await Promise.all(
+      value.items.map(async (item) => ({
+        ...item,
+        avatarUrl: await this.photos.link(keys.get(item.id)),
+      })),
+    );
+    return { ...value, items };
+  }
+
+  private listIn(
+    tenant: TenantContext,
+    userId: string,
+    q: Out<typeof StaffListQ> & { customRoleId?: string },
+    searchRoles: MembershipRole[],
+    ids?: readonly string[],
+  ): Promise<Keyed<StaffListResponse>> {
     return this.inFirm(tenant, async (tx) => {
       const businessId = tenant.businessId;
       const and: Prisma.MembershipWhereInput[] = [{ businessId }];
@@ -182,7 +208,7 @@ export class StaffReadService {
           rows.map((r) => r.id),
         ),
       ]);
-      return {
+      const value: StaffListResponse = {
         items: rows.map((r) => ({
           id: r.id,
           userId: r.userId,
@@ -206,6 +232,7 @@ export class StaffReadService {
         page: q.page,
         pageSize: q.pageSize,
       };
+      return { value, keys: new Map(rows.map((r) => [r.id, r.photoKey])) };
     });
   }
 
@@ -223,7 +250,8 @@ export class StaffReadService {
       const n = (s: string) => by.find((b) => b.status === s)?._count._all ?? 0;
       const [added, departments] = await Promise.all([
         tx.membership.count({ where: { businessId, createdAt: { gte: monthStart } } }),
-        tx.department.count({ where: { businessId, status: { not: 'ARCHIVED' } } }),
+        // The contract's count (ACTIVE departments): the card opens the list of exactly these.
+        tx.department.count({ where: { businessId, status: 'ACTIVE' } }),
       ]);
       return {
         total: by.reduce((a, b) => a + b._count._all, 0),
@@ -305,7 +333,16 @@ export class StaffReadService {
     });
   }
 
-  get(tenant: TenantContext, userId: string, id: string): Promise<StaffDetail> {
+  async get(tenant: TenantContext, userId: string, id: string): Promise<StaffDetail> {
+    const { value, key } = await this.getIn(tenant, userId, id);
+    return { ...value, avatarUrl: await this.photos.link(key) };
+  }
+
+  private getIn(
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<{ value: StaffDetail; key: string | null }> {
     return this.inFirm(tenant, async (tx) => {
       const businessId = tenant.businessId;
       const m = await tx.membership.findFirst({
@@ -343,7 +380,7 @@ export class StaffReadService {
       // SM20: the names as kept apart, while they still match users.name.
       const { firstName, lastName } = namesOf(m.user.name, p);
       const day = (d: Date | null | undefined) => d?.toISOString().slice(0, 10) ?? null;
-      return {
+      const value: StaffDetail = {
         id: m.id,
         userId: m.userId,
         name: m.user.name,
@@ -378,6 +415,7 @@ export class StaffReadService {
           backupTeam: team('BACKUP'),
           primarySpecialty: p?.primarySpecialty ?? null,
           maxWorkload: p?.maxWorkload ?? null,
+          workloadLimitEnabled: p?.workloadLimitEnabled ?? false,
           acceptsNewClients: p?.acceptsNewClients ?? true,
         },
         mfa: mfaOf(m.status),
@@ -402,6 +440,7 @@ export class StaffReadService {
         ),
         version: (p && p.updatedAt > m.updatedAt ? p.updatedAt : m.updatedAt).toISOString(),
       };
+      return { value, key: m.photoKey };
     });
   }
 

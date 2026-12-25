@@ -14,6 +14,7 @@ import { DATABASE } from '../database/database.module.js';
 import { day, memberNames, memberRef, notFound } from '../workspaces/common.js';
 import { actionOf, eventOf, RESOURCE_PAGES } from './catalog.js';
 import { type Perms, autoErrors, hhmm, iso, mayAct, permsOf } from './automations.common.js';
+import { type BusinessCalendar, businessCalendarLookbackStart, hoursOf } from './business-days.js';
 import {
   actionSummary,
   actionsSummary,
@@ -95,6 +96,36 @@ const dayFor = (def: Def, today: string) =>
 @Injectable()
 export class AutomationsReadService {
   constructor(@Inject(DATABASE) private readonly database: Database) {}
+
+  /** The firm's office hours and holidays, shared by runtime scans and every read-only preview. */
+  async businessCalendar(
+    tx: TxClient,
+    businessId: string,
+    timezone: string,
+    from: Date,
+  ): Promise<BusinessCalendar> {
+    const office = await tx.firmOffice.findFirst({
+      where: { businessId, archivedAt: null },
+      orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+      select: { id: true },
+    });
+    const hours = office
+      ? await tx.firmOfficeHours.findMany({
+          where: { businessId, officeId: office.id },
+          select: { weekday: true, opensAt: true, closesAt: true },
+        })
+      : [];
+    // Newest first, so with over 500 firm-wide blocks in the window the current and future
+    // holidays always load and only the oldest fall off. isBusinessDay reads the list as a
+    // set, so the order itself does not matter.
+    const closed = await tx.blockedTime.findMany({
+      where: { businessId, userId: null, endsAt: { gte: from } },
+      select: { startsAt: true, endsAt: true },
+      orderBy: [{ startsAt: 'desc' }, { id: 'desc' }],
+      take: 500,
+    });
+    return { timezone, hours: hoursOf(hours), closed };
+  }
 
   inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
     return this.database.withScope({ kind: 'business', businessId }, fn);
@@ -438,6 +469,16 @@ export class AutomationsReadService {
     since: Date,
   ): Promise<AutomationMatches> {
     const { tx, businessId } = ctx;
+    const now = new Date();
+    const calendar =
+      def.trigger.offsetUnit === 'BUSINESS_DAY'
+        ? await this.businessCalendar(
+            tx,
+            businessId,
+            ctx.timezone,
+            businessCalendarLookbackStart(now, ctx.timezone),
+          )
+        : undefined;
     const found = await loadCandidates(
       tx,
       def.trigger.event,
@@ -448,11 +489,12 @@ export class AutomationsReadService {
       },
       {
         businessId,
-        now: new Date(),
+        now,
         // Automations Review 3 R03: a day still ahead is previewed as of that day.
         today: dayFor(def, ctx.today),
         timezone: ctx.timezone,
         since,
+        ...(calendar ? { calendar } : {}),
         ...(def.trigger.onDate ? { onDate: def.trigger.onDate } : {}),
         ...(def.trigger.source ? { source: def.trigger.source } : {}),
       },
@@ -495,6 +537,15 @@ export class AutomationsReadService {
     const { tx, businessId } = ctx;
     const event = eventOf(def.trigger.event);
     const now = new Date();
+    const calendar =
+      def.trigger.offsetUnit === 'BUSINESS_DAY'
+        ? await this.businessCalendar(
+            tx,
+            businessId,
+            ctx.timezone,
+            businessCalendarLookbackStart(now, ctx.timezone),
+          )
+        : undefined;
     const found = await loadCandidates(
       tx,
       def.trigger.event,
@@ -510,6 +561,7 @@ export class AutomationsReadService {
         today: dayFor(def, ctx.today),
         timezone: ctx.timezone,
         since,
+        ...(calendar ? { calendar } : {}),
         ...(def.trigger.onDate ? { onDate: def.trigger.onDate } : {}),
         // R02: the trigger's source too, as the count and the runtime use it.
         ...(def.trigger.source ? { source: def.trigger.source } : {}),

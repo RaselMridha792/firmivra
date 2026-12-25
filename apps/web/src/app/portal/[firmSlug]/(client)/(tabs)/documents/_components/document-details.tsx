@@ -71,6 +71,8 @@ export function DocumentDetailsDialog({
             </Row>
             <Row label="Service">{doc.service.title}</Row>
             <Row label="Request">{doc.request?.title ?? 'Not part of a request'}</Row>
+            {/* R09: the return the client uploaded it for. */}
+            {doc.taxReturn ? <Row label="Tax return">{doc.taxReturn.label}</Row> : null}
             <Row label="Category">{doc.category?.name ?? 'Uncategorized'}</Row>
             <Row label="Tax year">{doc.taxYear ?? 'N/A'}</Row>
             <Row label="Version">

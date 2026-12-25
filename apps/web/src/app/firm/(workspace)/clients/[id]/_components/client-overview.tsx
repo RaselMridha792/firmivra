@@ -9,6 +9,7 @@ import { type ReactNode, useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { TaxIdReveal } from '../../../../../../components/tax-id-reveal';
 import { api } from '../../../../../../lib/api';
+import { useApiQuery } from '../../../../../../lib/query';
 import { PortalAccessCard } from '../../../business-advisory/_components/portal-invitation';
 import { clientKey, dateText, formatPhone } from '../../_components/client-parts';
 import { RecentActivityCard } from '../activity/_components/client-activity-screen';
@@ -88,6 +89,9 @@ function TaxId({ client, field }: { client: ClientRecord; field: 'ssn' | 'ein' }
 
 function Profile({ client }: { client: ClientRecord }) {
   const { profile } = client;
+  const customFields = useApiQuery(['automations', 'custom-fields'], () =>
+    api.automations.customFields(),
+  );
   const legalName = [profile.firstName, profile.middleName, profile.lastName]
     .filter(Boolean)
     .join(' ');
@@ -130,6 +134,16 @@ function Profile({ client }: { client: ClientRecord }) {
             </Field>
           </>
         )}
+        {customFields.data
+          ?.filter((definition) => !definition.archivedAt)
+          .map((definition) => {
+            const value = profile.customFields[definition.key];
+            return value === undefined || value === null ? null : (
+              <Field key={definition.key} label={definition.label}>
+                {String(value)}
+              </Field>
+            );
+          })}
       </dl>
     </Card>
   );

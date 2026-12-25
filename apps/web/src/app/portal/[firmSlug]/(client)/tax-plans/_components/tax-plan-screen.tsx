@@ -14,6 +14,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { FirmRequests } from './firm-requests';
 import { STATE_TONE, dayText } from './tax-plans-screen';
 
 const MONEY = new Intl.NumberFormat('en-US', {
@@ -135,6 +136,14 @@ function PlanView({
         ) : null}
         <p className="mt-3 text-xs text-muted">{p.disclaimer}</p>
       </Card>
+
+      <FirmRequests
+        items={p.firmRequests}
+        slug={slug}
+        queryKey={['my-tax-plans', slug]}
+        showPlan={false}
+        onAnswered={() => setNotice('Your answer was sent to the firm.')}
+      />
 
       <Card title="Approve or ask">
         {p.approval ? (

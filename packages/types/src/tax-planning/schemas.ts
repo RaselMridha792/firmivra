@@ -13,6 +13,7 @@ import {
   StrategyCategory,
   TaskPriority,
   TaxFilingStatus,
+  TaxPlanApprovalManualMethod,
   TaxPlanEventKind,
   TaxPlanStatus,
   TaxPlanType,
@@ -94,20 +95,54 @@ export const PlanningKpi = z.object({
 });
 export type PlanningKpi = z.infer<typeof PlanningKpi>;
 
+/** C22 (Review 3 R05): one of the client's own plans, so a row can open the exact one. */
+export const PlanningClientPlan = z.object({
+  id: TaxPlanId,
+  name: z.string(),
+  planYear: PlanYear,
+  status: TaxPlanStatus,
+  /** The newest kept version (0 before any is kept). */
+  version: z.number().int(),
+  /** Review 3 R10: the same conflict the plan itself shows (TaxPlanRow.statusConflict), or null. */
+  statusConflict: z.string().nullable().optional(),
+});
+export type PlanningClientPlan = z.infer<typeof PlanningClientPlan>;
+
 /** A client in planning: the Recent Planning Clients rows and the Clients tab. */
 export const PlanningClientRow = z.object({
   client: ClientRef,
   /** "Individual", "Small Business", "Corporate"...: the client's entity type as the screen shows it. */
   entityLabel: z.string().nullable(),
+  /**
+   * C22 (Review 3 R05): the plan the row stands for. Searching by a plan's name makes the
+   * matching plan the row's plan, so opening the row opens that exact plan, never the client's
+   * default one.
+   */
   planId: z.uuid().nullable(),
   planName: z.string().nullable(),
   planYear: z.number().int().nullable(),
   status: TaxPlanStatus.nullable(),
+  /**
+   * Review 3 R10: the row's plan's status set against its record: the same note the plan and the
+   * Reports list show ("Check status"), or null when they agree (or there is no plan).
+   */
+  statusConflict: z.string().nullable().optional(),
+  /**
+   * Review 3 R13: the Tax Planning entity preset the client's own entity type in Clients maps to
+   * one-to-one (`entityPresetFor`), to prefill a new plan. Null when it maps to none: the staff
+   * member picks it.
+   */
+  entityPreset: z.string().nullable().optional(),
   nextAppointmentAt: DateTime.nullable(),
   /** Labelled "estimated" in the screen. */
   potentialSavingsCents: z.number().int().nullable(),
   assignedTo: MemberRef.nullable(),
   openOpportunities: z.number().int(),
+  /**
+   * C22 (Review 3 R05): every plan of the client, newest year first (the 20 newest), each with
+   * its year, status and version, so the Clients tab lists them and opens any one exactly.
+   */
+  plans: z.array(PlanningClientPlan).max(20).optional(),
 });
 export type PlanningClientRow = z.infer<typeof PlanningClientRow>;
 
@@ -312,6 +347,8 @@ export const PlanAction = z.enum([
   'STAFF_SIGN_OFF',
   'MARK_IMPLEMENTED',
   'DELIVER',
+  // Review 3 R10: a plan sent before, left in an earlier status, is recorded as sent.
+  'CONFIRM_SENT',
   'REVISE',
   'CLOSE',
   'REOPEN',
@@ -378,6 +415,11 @@ export type PlanRequest = z.infer<typeof PlanRequest>;
 export const PlanWorkflow = z.object({
   /** What to do next, in words, and whose it is (null: the client's, or nobody's). */
   nextAction: z.string(),
+  /**
+   * Review 3 R10: the status and the plan's record disagree (a status with no finalized version,
+   * send or approval behind it, or a send the status missed), in words; null when they agree.
+   */
+  conflict: z.string().nullable(),
   owner: MemberRef.nullable(),
   /** The client is the one to act (Awaiting Client Review). */
   waitingOnClient: z.boolean(),
@@ -413,6 +455,8 @@ export const TaxPlanRow = z.object({
   projectedSavingsCents: z.number().int().nullable(),
   strategyCount: z.number().int(),
   version: z.number().int(),
+  /** Review 3 R10: the same conflict the plan itself shows (PlanWorkflow.conflict), or null. */
+  statusConflict: z.string().nullable(),
   archived: z.boolean(),
   updatedAt: DateTime,
 });
@@ -721,9 +765,11 @@ export type StaffApprovePlanRequest = z.input<typeof StaffApprovePlanRequest>;
  * Review 2 workflow: POST .../plans/{id}/approvals records the client's documented approval of an
  * exact version sent for review (the newest by default), with its date (never after today) and how
  * it was documented, optionally with the proof (a document of the client's): Client Approved.
+ * `manualMethod` is how the approval reached the firm (Review 3 R11-R12); left out, it is OTHER.
  */
 export const RecordPlanApprovalRequest = z.strictObject({
   version: z.number().int().min(1).optional(),
+  manualMethod: TaxPlanApprovalManualMethod.optional(),
   approvedOn: CalendarDate,
   note: text(2_000, 'many'),
   documentId: z.uuid().nullable().optional(),
@@ -822,6 +868,16 @@ export const PlanVersionDetail = PlanVersionRow.extend({
   disclaimer: z.string(),
 });
 export type PlanVersionDetail = z.infer<typeof PlanVersionDetail>;
+
+/**
+ * Review 3 (R01): a plan's PDF, shown (`preview`, the default) or saved as a file (`download`).
+ * Either way it is made for the staff member who asked: nothing is sent to the client.
+ */
+export const PlanPdfQuery = z.strictObject({
+  mode: z.enum(['preview', 'download']).default('preview'),
+});
+export type PlanPdfQuery = z.input<typeof PlanPdfQuery>;
+export type PlanPdfMode = z.output<typeof PlanPdfQuery>['mode'];
 
 // ---------- Strategy library ----------
 
@@ -944,10 +1000,18 @@ export const TaxOpportunityDetail = TaxOpportunityRow.extend({
     effectiveRateAfterBp: z.number().int().nullable(),
   }),
   recommendedActions: z.array(z.string()),
-  eligibility: z.array(z.object({ text: z.string(), met: z.boolean() })),
+  /** R13 (Review 3): each check with the reason staff gave for it (null: none given). */
+  eligibility: z.array(
+    z.object({ text: z.string(), met: z.boolean(), reason: z.string().nullable() }),
+  ),
   documentsNeeded: z.array(
     z.object({ index: z.number().int(), label: z.string(), received: z.boolean() }),
   ),
+  /**
+   * R13 (Review 3): the library strategy this opportunity was made from (its template), by the
+   * name the library has now; null for a custom opportunity.
+   */
+  strategy: z.object({ id: PlanningStrategyId, name: z.string() }).nullable(),
   plan: z.object({ id: TaxPlanId, name: z.string() }).nullable(),
   discussionOn: CalendarDate.nullable(),
   reviewed: z.boolean(),
@@ -1004,8 +1068,15 @@ export const OpportunityDataPointInput = z
     text: clearable(text(200)),
   })
   .refine((d) => d.amountCents != null || d.text != null, 'Enter an amount or a value');
-/** C10 (Review 2): an eligibility check or assumption, and whether the client meets it. */
-export const OpportunityEligibilityInput = z.strictObject({ text: text(300), met: z.boolean() });
+/**
+ * C10 (Review 2): an eligibility check or assumption, and whether the client meets it. R13
+ * (Review 3): `reason` says why it is met or not for this client, and is kept with the check.
+ */
+export const OpportunityEligibilityInput = z.strictObject({
+  text: text(300),
+  met: z.boolean(),
+  reason: clearable(text(300)),
+});
 
 export const CreateTaxOpportunityRequest = z.strictObject({
   clientId: z.uuid(),

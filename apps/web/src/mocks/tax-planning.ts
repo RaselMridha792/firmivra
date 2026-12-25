@@ -47,6 +47,7 @@ import {
   StaffApprovePlanRequest,
   RecordPlanApprovalRequest,
   UpdatePlanRequestRequest,
+  entityPresetFor,
   type PlanningClientRow,
   type PlanningDeadline,
   type PlanningResource,
@@ -60,6 +61,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockPlanPdf, mockPlanPdfName } from './plan-pdf';
 
 /**
  * Mock data for `api.taxPlanning` (R55 contract, Tax Planning & Strategy). Synthetic clients only,
@@ -87,6 +89,7 @@ const uid = (block: string, n: number) =>
 /** A plan's workflow before strip() works it out (see workflowOf in the mock). */
 const EMPTY_WORKFLOW: TaxPlanDetail['workflow'] = {
   nextAction: '',
+  conflict: null,
   owner: null,
   waitingOnClient: false,
   actions: [],
@@ -101,6 +104,33 @@ const EMPTY_WORKFLOW: TaxPlanDetail['workflow'] = {
   approvals: [],
   delivered: null,
   requests: [],
+};
+/** A spec's switch for the older records (see where they are seeded). */
+const olderRecords = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem('firmivra-mock:tax-plan-older') === 'on';
+  } catch {
+    return false;
+  }
+};
+/**
+ * Review 3 R03: a spec's switch for a save that does not go through (sessionStorage
+ * 'firmivra-mock:tax-plan-save-fail' = 'on'): saving the plan's details or figures fails, as when
+ * the API cannot be reached, until the spec turns it off.
+ */
+const saveOffline = (): void => {
+  const on = (): boolean => {
+    try {
+      return (
+        typeof window !== 'undefined' &&
+        window.sessionStorage.getItem('firmivra-mock:tax-plan-save-fail') === 'on'
+      );
+    } catch {
+      return false;
+    }
+  };
+  if (on()) throw fail(503, 'UNAVAILABLE', 'The plan could not be saved. Try again in a moment.');
 };
 const ALEX: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000011', name: 'Alex Rivera' };
 
@@ -323,6 +353,17 @@ const compute = (
     'Uses the standard deduction unless itemized deductions are higher.',
     'Self-employment tax and phase-outs are not included.',
   ];
+  // R13: any year can be typed; a year without tables says so, as the API does.
+  const thisYear = new Date().getUTCFullYear();
+  if (req.taxYear < thisYear - 1 || req.taxYear > thisYear)
+    return {
+      baselineTaxCents: null,
+      modeledTaxCents: null,
+      differenceCents: null,
+      unavailableReason: `Tax tables for ${req.taxYear} are not loaded.`,
+      assumptions,
+      disclaimer: TAX_PLANNING_DISCLAIMER,
+    };
   if (gross <= 0)
     return {
       baselineTaxCents: null,
@@ -371,6 +412,22 @@ export function mockPlanRef(
   return p
     ? { id: p.id, name: p.name, clientId: p.client.id, open: !p.archived && p.status !== 'CLOSED' }
     : null;
+}
+
+/** Review 3 R10: the last mock's own status check, for a plan outside the Tax Planning screens. */
+let liveConflict: (p: TaxPlanDetail) => string | null = () => null;
+/**
+ * C20 (Tax Planning Review 3 R06): the plan the clients mock's Open Tax Planning link opens, so
+ * the Services tab opens a real plan record, with its "Check status" note (Review 3 R10) as the
+ * API's workspace gives it. The newest live plan; when a spec asked for the older
+ * records, the one whose status and record disagree, so the tab has a flag to show.
+ */
+export function mockCurrentPlan(): { id: string; statusConflict: string | null } | null {
+  const live = [...livePlans]
+    .filter((p) => !p.archived)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const p = live.find((x) => liveConflict(x) !== null) ?? live[0];
+  return p ? { id: p.id, statusConflict: liveConflict(p) } : null;
 }
 
 export function createTaxPlanningMock({
@@ -540,6 +597,7 @@ export function createTaxPlanningMock({
       projectedSavingsCents: null,
       strategyCount: 0,
       version: 1,
+      statusConflict: null,
       archived: false,
       updatedAt: at,
       filingStatus: c.ref.accountType === 'INDIVIDUAL' ? 'MARRIED_FILING_JOINTLY' : null,
@@ -627,11 +685,17 @@ export function createTaxPlanningMock({
         `Discuss ${lib.name.toLowerCase()} with the client`,
         'Add it to the plan if it fits',
       ],
-      eligibility: lib.eligibility.map((t, k) => ({ text: t, met: k === 0 || i % 4 !== 0 })),
+      // R13: each check keeps the reason given for it.
+      eligibility: lib.eligibility.map((t, k) => ({
+        text: t,
+        met: k === 0 || i % 4 !== 0,
+        reason: k === 0 ? `Screened from the ${YEAR} plan figures.` : null,
+      })),
       documentsNeeded: [
         { index: 0, label: 'Prior-year tax return', received: i % 2 === 0 },
         { index: 1, label: 'Year-to-date income statement', received: false },
       ],
+      strategy: { id: lib.id, name: lib.name },
       plan: null,
       discussionOn: status === 'DISCUSSION_SCHEDULED' ? day(5) : null,
       reviewed: status !== 'NEW',
@@ -705,6 +769,8 @@ export function createTaxPlanningMock({
     if ('planYear' in rest && 'strategies' in rest) {
       const d = rest as unknown as TaxPlanDetail;
       d.workflow = workflowOf(x as unknown as TaxPlanDetail & { _versions: PlanVersionDetail[] });
+      // Review 3 R10: the list's row names the same conflict as the plan.
+      d.statusConflict = d.workflow.conflict;
       // C27 as the API: content frozen from Finalized on; the implementation tracked until Closed.
       const may = role !== 'STAFF';
       d.canEdit = may && !CONTENT_FROZEN.includes(d.status) && d.status !== 'CLOSED';
@@ -776,6 +842,72 @@ export function createTaxPlanningMock({
     IMPLEMENTED: 'Deliver the approved plan to the client.',
     CLOSED: 'Closed: reopen it, with the reason, to change it.',
   };
+  /**
+   * Review 3 R10 as the API (workflow.ts): a status with no finalized version, send or approval
+   * behind it, or a send the status missed.
+   */
+  const STATUS_LABEL: Record<string, string> = {
+    IN_PROGRESS: 'In Progress',
+    FINALIZED: 'Finalized',
+    AWAITING_CLIENT: 'Awaiting Client Review',
+    READY_FOR_REVIEW: 'Needs Review',
+    CLIENT_APPROVED: 'Client Approved',
+    IMPLEMENTED: 'Implemented',
+  };
+  const STATUS_NEEDS: Record<string, ('finalized' | 'sent' | 'approved')[]> = {
+    FINALIZED: ['finalized'],
+    AWAITING_CLIENT: ['finalized', 'sent'],
+    CLIENT_APPROVED: ['finalized', 'sent', 'approved'],
+    IMPLEMENTED: ['finalized', 'sent', 'approved'],
+  };
+  /** The older records (fake) that were sent and left In Progress. */
+  const olderSent = new Set<string>();
+  const statusConflictOf = (
+    p: TaxPlanDetail,
+    e: {
+      finalizedVersion: number | null;
+      sent: number | null;
+      approved: number | null;
+      signedOff: boolean;
+    },
+  ): { kind: 'MISSING_EVIDENCE' | 'SENT_NOT_MOVED'; message: string; fix: string } | null => {
+    const label = STATUS_LABEL[p.status] ?? p.status;
+    const needs = STATUS_NEEDS[p.status];
+    const has = {
+      finalized: e.finalizedVersion !== null,
+      sent: e.sent !== null,
+      approved: e.approved !== null,
+    };
+    if (needs?.some((n) => !has[n])) {
+      const missing = [
+        ...(has.finalized ? [] : ['finalized version']),
+        ...(needs.includes('sent') && !e.signedOff ? ['staff sign-off'] : []),
+        ...(needs.includes('sent') && !has.sent ? ['send to the client'] : []),
+        ...(needs.includes('approved') && !has.approved ? ['client approval'] : []),
+      ];
+      const words =
+        missing.length < 2
+          ? (missing[0] ?? '')
+          : `${missing.slice(0, -1).join(', ')} or ${missing[missing.length - 1]}`;
+      return {
+        kind: 'MISSING_EVIDENCE',
+        message: `This plan shows ${label}, but it has no recorded ${words}.`,
+        fix: `${
+          p.status === 'READY_FOR_REVIEW'
+            ? 'Use Start Revision'
+            : 'Use Revise Plan (with the reason)'
+        } to take it back to In Progress, then record each step.`,
+      };
+    }
+    // The fake keeps no dated history: an older record's send is marked when it is seeded.
+    if (e.sent !== null && olderSent.has(p.id))
+      return {
+        kind: 'SENT_NOT_MOVED',
+        message: `Version ${e.sent} was sent to the client for review, but this plan still shows ${label}.`,
+        fix: 'If nothing changed since it was sent, use Mark as Awaiting Client Review; otherwise finalize the plan and send it again.',
+      };
+    return null;
+  };
   const workflowOf = (
     p: TaxPlanDetail & { _versions?: PlanVersionDetail[] },
   ): TaxPlanDetail['workflow'] => {
@@ -801,6 +933,19 @@ export function createTaxPlanningMock({
         edit && !(a === 'DELIVER' && f.delivered) && !(a === 'SEND_TO_CLIENT' && !staffApproved),
     );
     if (p.status === 'FINALIZED' && edit && !staffApproved) actions.unshift('STAFF_SIGN_OFF');
+    // Review 3 R10 as the API: the status set against the plan's record.
+    const clash = statusConflictOf(p, {
+      finalizedVersion,
+      sent,
+      approved,
+      signedOff: f.staffApprovals.some((a) => a.version === finalizedVersion),
+    });
+    const back: PlanAction[] = ['REVISE', 'START_REVISION', 'CLOSE', 'DUPLICATE'];
+    const fitting = !clash
+      ? actions
+      : clash.kind === 'MISSING_EVIDENCE'
+        ? actions.filter((a) => back.includes(a))
+        : [...(edit ? (['CONFIRM_SENT'] as const) : []), ...actions];
     const item = (key: string, label: string, done: boolean, fix: string) => ({
       key,
       label,
@@ -808,18 +953,21 @@ export function createTaxPlanningMock({
       fix: done ? null : fix,
     });
     return {
-      nextAction:
-        p.status === 'FINALIZED' && !staffApproved
+      nextAction: clash
+        ? clash.fix
+        : p.status === 'FINALIZED' && !staffApproved
           ? 'Record Staff Sign-off of this finalized version before sending it to the client.'
           : (NEXT[p.status] ?? ''),
-      owner:
-        p.status === 'UNDER_REVIEW'
+      conflict: clash?.message ?? null,
+      owner: clash
+        ? p.assignedTo
+        : p.status === 'UNDER_REVIEW'
           ? f.reviewer
           : ['AWAITING_CLIENT', 'CLOSED'].includes(p.status)
             ? null
             : p.assignedTo,
-      waitingOnClient: p.status === 'AWAITING_CLIENT',
-      actions,
+      waitingOnClient: !clash && p.status === 'AWAITING_CLIENT',
+      actions: fitting,
       readiness: [
         item(
           'assigned',
@@ -922,6 +1070,41 @@ export function createTaxPlanningMock({
         createdAt: nowIso(),
       });
   }
+  // Review 3 R10: two older records, for a spec that asks for them in its tab (sessionStorage
+  // 'firmivra-mock:tax-plan-older' = 'on', set before the page loads): one Implemented with nothing
+  // recorded behind it, and one sent for review that was left In Progress.
+  if (!empty && olderRecords()) {
+    const bare = newPlan(7, `${YEAR - 1} Older Plan`, 'IMPLEMENTED', [260_000]);
+    bare.version = 0;
+    const left = newPlan(8, `${YEAR - 1} Sent Plan`, 'IN_PROGRESS', [330_000]);
+    const kept = {
+      version: 1,
+      taxYear: left.planYear,
+      sourceDataAsOf: nowIso(),
+      createdBy: mockMe,
+      createdAt: nowIso(),
+      planName: left.name,
+      strategies: left.strategies.map((x) => ({
+        name: x.name,
+        category: x.category,
+        priority: x.priority,
+        estimate: x.estimate,
+        assumptions: x.assumptions,
+      })),
+      inputs: left.inputs,
+      projectedSavingsCents: left.projectedSavingsCents,
+      disclaimer: TAX_PLANNING_DISCLAIMER,
+    };
+    left.version = 2;
+    left._versions = [
+      { ...kept, version: 2, event: 'SENT' },
+      { ...kept, event: 'FINALIZED' },
+    ];
+    flowOf(left.id).staffApprovals.push({ version: 1, approvedBy: mockMe, approvedAt: nowIso() });
+    olderSent.add(left.id);
+    plans.push(bare, left);
+  }
+  liveConflict = (p) => workflowOf(p).conflict;
   const findPlan = (pid: string) => {
     const p = plans.find((x) => x.id === pid);
     if (!p) throw fail(404, 'NOT_FOUND', 'That plan was not found.');
@@ -952,6 +1135,8 @@ export function createTaxPlanningMock({
   const editable = (p: TaxPlanDetail) => {
     if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
     if (p.archived) throw fail(409, 'PLAN_ARCHIVED', 'Restore the plan before changing it.');
+    // Review 3 R09 as the API: a closed plan takes no change until Reopen.
+    if (p.status === 'CLOSED') throw fail(409, 'INVALID_STATUS', 'A closed plan cannot be changed');
   };
   /** C27 as the API: from Finalized on, the content changes only through Revise. */
   const frozen = (p: TaxPlanDetail) => {
@@ -1005,10 +1190,14 @@ export function createTaxPlanningMock({
     void [_f, _e, _g, _o, _n, _c, _i, _s, _d, _ov, _sd, _di, _ce, _ch, _co, _cs, _ca, _et, _wf];
     return row;
   };
-  const clientRow = (c: (typeof refs)[number]): PlanningClientRow => {
-    const p = plans
+  const clientRow = (c: (typeof refs)[number], term?: string): PlanningClientRow => {
+    const list = plans
       .filter((x) => x.client.id === c.ref.id && !x.archived)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    // C22 (Review 3 R05): a search that names a plan makes the matching plan the row's plan (an
+    // exact name first), as the API does, so opening the row opens that exact plan.
+    const named = term ? list.filter((x) => x.name.toLowerCase().includes(term)) : [];
+    const p = named.find((x) => x.name.toLowerCase() === term) ?? named[0] ?? list[0];
     return {
       client: c.ref,
       entityLabel: c.label,
@@ -1016,11 +1205,27 @@ export function createTaxPlanningMock({
       planName: p?.name ?? null,
       planYear: p?.planYear ?? null,
       status: p?.status ?? null,
+      // Review 3 R10: the same note the plan and the Reports list show.
+      statusConflict: p ? workflowOf(p).conflict : null,
+      // Review 3 R13: the client's own entity type, when it maps to exactly one preset.
+      entityPreset: entityPresetFor(c.ref.accountType, c.label),
       nextAppointmentAt: p?.nextDiscussionOn ? `${p.nextDiscussionOn}T15:00:00.000Z` : null,
       potentialSavingsCents: p?.projectedSavingsCents ?? null,
       assignedTo: p?.assignedTo ?? null,
       openOpportunities: opps.filter((o) => o.client.id === c.ref.id && OPEN.includes(o.status))
         .length,
+      // C22 (Review 3 R05): the client's own plans, newest year first, with year, status and version.
+      plans: [...list]
+        .sort((a, b) => b.planYear - a.planYear || b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 20)
+        .map((x) => ({
+          id: x.id,
+          name: x.name,
+          planYear: x.planYear,
+          status: x.status,
+          version: x.version,
+          statusConflict: workflowOf(x).conflict,
+        })),
     };
   };
   const page = <T>(items: T[], p: number, size: number) => ({
@@ -1054,7 +1259,7 @@ export function createTaxPlanningMock({
   return {
     overview: () =>
       run(() => {
-        const rows = refs.map(clientRow);
+        const rows = refs.map((c) => clientRow(c));
         const live = plans.filter((p) => !p.archived);
         const inProgress = live.reduce(
           (n, p) =>
@@ -1160,9 +1365,9 @@ export function createTaxPlanningMock({
     clients: (q = {}) =>
       run(() => {
         const query = parseInput(PlanningClientsQuery, q);
-        const term = query.search?.toLowerCase();
+        const term = query.search?.trim().toLowerCase();
         let rows = refs
-          .map(clientRow)
+          .map((c) => clientRow(c, term))
           .filter(
             (r) =>
               (!term || `${r.client.name} ${r.planName ?? ''}`.toLowerCase().includes(term)) &&
@@ -1249,6 +1454,7 @@ export function createTaxPlanningMock({
     plan: (pid) => run(() => strip(findPlan(pid))),
     updatePlan: (pid, body) =>
       run(() => {
+        saveOffline();
         const input = parseInput(UpdateTaxPlanRequest, body);
         const p = findPlan(pid);
         editable(p);
@@ -1273,6 +1479,7 @@ export function createTaxPlanningMock({
     inputCatalog: () => run(() => INPUT_CATALOG),
     saveInputs: (pid, body) =>
       run(() => {
+        saveOffline();
         const input = parseInput(SavePlanInputsRequest, body);
         const p = findPlan(pid);
         editable(p);
@@ -1443,6 +1650,19 @@ export function createTaxPlanningMock({
         const p = findPlan(pid);
         editable(p);
         conflict(p, input.etag);
+        // Review 3 R10 as the API: only a plan already sent, left behind, is recorded as sent.
+        if (input.status === 'AWAITING_CLIENT' && p.status !== 'AWAITING_CLIENT') {
+          if (!olderSent.has(p.id))
+            throw fail(
+              409,
+              'INVALID_STATUS',
+              'A plan is Awaiting Client Review once it is sent: use Send to Client',
+            );
+          olderSent.delete(p.id);
+          planEvent(p, 'STATUS', p.status, 'AWAITING_CLIENT', null);
+          p.status = 'AWAITING_CLIENT';
+          return strip(p);
+        }
         if (input.status === 'IMPLEMENTED' && p.status !== 'CLIENT_APPROVED')
           throw fail(
             409,
@@ -1580,6 +1800,7 @@ export function createTaxPlanningMock({
             'INVALID_STATUS',
             'Only a finalized, sent or implemented plan is revised.',
           );
+        olderSent.delete(p.id);
         planEvent(p, 'REVISE', p.status, 'IN_PROGRESS', input.reason);
         p.status = 'IN_PROGRESS';
         p.etag = `e${next++}`;
@@ -1649,9 +1870,19 @@ export function createTaxPlanningMock({
           );
         const sent = p._versions.find((v) => v.event === 'SENT');
         if (!sent) throw fail(400, 'VALIDATION_FAILED', 'Choose a version that was sent.');
+        // R11: only the version sent last is approved, never one a revision replaced.
+        const newest = Math.max(
+          ...p._versions.filter((v) => v.event === 'SENT').map((v) => v.version),
+        );
+        if ((input.version ?? newest) !== newest)
+          throw fail(
+            409,
+            'INVALID_STATUS',
+            `Version ${input.version} was replaced by version ${newest}: record the approval of version ${newest}, the one sent last`,
+          );
         flowOf(p.id).approvals.unshift({
           id: id('d710'),
-          version: input.version ?? sent.version,
+          version: newest,
           method: 'MANUAL',
           approvedOn: input.approvedOn,
           note: input.note,
@@ -1683,7 +1914,12 @@ export function createTaxPlanningMock({
           closedAt: null,
           createdAt: nowIso(),
         });
-        if (!firm && ['AWAITING_CLIENT', 'CLIENT_APPROVED'].includes(p.status)) {
+        // R12: the missing information reaches a plan still being worked on too.
+        const moves =
+          input.kind === 'INFORMATION'
+            ? !['READY_FOR_REVIEW', 'IMPLEMENTED', 'CLOSED'].includes(p.status)
+            : ['AWAITING_CLIENT', 'CLIENT_APPROVED'].includes(p.status);
+        if (!firm && moves) {
           planEvent(p, 'CLIENT_REQUEST', p.status, 'READY_FOR_REVIEW', null);
           p.status = 'READY_FOR_REVIEW';
         } else planEvent(p, firm ? 'INFO_REQUESTED' : 'CLIENT_REQUEST', p.status, p.status, null);
@@ -1696,6 +1932,12 @@ export function createTaxPlanningMock({
         const p = findPlan(pid);
         const r = flowOf(p.id).requests.find((x) => x.id === rid);
         if (!r) throw fail(404, 'NOT_FOUND', 'That request was not found.');
+        if (p.status === 'CLOSED')
+          throw fail(
+            409,
+            'INVALID_STATUS',
+            'A closed plan changes only by Reopen, with its reason',
+          );
         r.status = input.status;
         if (input.response !== undefined) r.response = input.response;
         if (!r.answeredAt) r.answeredAt = nowIso();
@@ -1755,6 +1997,60 @@ export function createTaxPlanningMock({
         const x = findPlan(pid)._versions.find((r) => r.version === v);
         if (!x) throw fail(404, 'NOT_FOUND', 'That version was not found.');
         return x;
+      }),
+    // Review 3 (R01): the plan's PDF. A kept version as it was kept; without one, the newest
+    // kept version while the content is frozen, else the plan as it is now, marked Draft.
+    planPdf: (pid, v) =>
+      run(() => {
+        const p = findPlan(pid);
+        const kept =
+          v !== undefined
+            ? p._versions.find((r) => r.version === v)
+            : CONTENT_FROZEN.includes(p.status)
+              ? p._versions[0]
+              : undefined;
+        if (v !== undefined && !kept) throw fail(404, 'NOT_FOUND', 'That version was not found.');
+        const strategies = kept
+          ? kept.strategies
+          : p.strategies.filter((s) => s.selected && s.status !== 'DECLINED');
+        const total = kept ? kept.projectedSavingsCents : p.projectedSavingsCents;
+        // Review 3 (R01): a closed plan as it stands is a working copy, with its final version named.
+        const working = !kept && p.status === 'CLOSED';
+        const final =
+          p._versions.find((r) => r.event === 'SENT')?.version ?? p._versions[0]?.version;
+        const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString('en-US')}`;
+        return {
+          name: mockPlanPdfName(
+            kept?.planName ?? p.name,
+            kept?.taxYear ?? p.planYear,
+            kept?.version ?? null,
+            working,
+          ),
+          type: 'application/pdf',
+          bytes: mockPlanPdf(
+            [
+              kept?.planName ?? p.name,
+              `Prepared for ${p.client.name}`,
+              `Tax year ${kept?.taxYear ?? p.planYear} - ${kept ? `Version ${kept.version}` : working ? 'Working copy (not the sent version)' : 'Draft'}`,
+              ...(working
+                ? [
+                    final === undefined
+                      ? 'No final version was kept.'
+                      : `The final PDF is Version ${final} in the plan's Version History.`,
+                  ]
+                : []),
+              '',
+              'Recommended strategies',
+              ...strategies.map(
+                (s) =>
+                  `${s.name}: ${s.estimate.cents === null ? 'Not estimated' : usd(s.estimate.cents)}`,
+              ),
+              ...(total === null ? [] : ['', `Projected savings (estimated): ${usd(total)}`]),
+            ],
+            !kept,
+            working,
+          ),
+        };
       }),
 
     strategies: (q = {}) =>
@@ -1884,6 +2180,7 @@ export function createTaxPlanningMock({
               recommendedActions: _ra,
               eligibility: _el,
               documentsNeeded: _dn,
+              strategy: _st,
               plan: _p,
               discussionOn: _do,
               reviewed: _rv,
@@ -1996,7 +2293,10 @@ export function createTaxPlanningMock({
           amountCents: d.amountCents ?? null,
           text: d.text ?? null,
         }));
-        o.eligibility = input.eligibility;
+        o.eligibility = input.eligibility.map((e) => ({ ...e, reason: e.reason ?? null }));
+        // R13: the library strategy it was made from, or none for a custom one.
+        const from = library.find((l) => l.id === input.strategyId);
+        o.strategy = from ? { id: from.id, name: from.name } : null;
         opps.unshift(o);
         return strip(o);
       }),
@@ -2025,7 +2325,8 @@ export function createTaxPlanningMock({
             text: d.text ?? null,
           }));
         if (input.recommendedActions !== undefined) o.recommendedActions = input.recommendedActions;
-        if (input.eligibility !== undefined) o.eligibility = input.eligibility;
+        if (input.eligibility !== undefined)
+          o.eligibility = input.eligibility.map((e) => ({ ...e, reason: e.reason ?? null }));
         if (input.documentsNeeded !== undefined) {
           const had = new Map(o.documentsNeeded.map((d) => [d.label, d.received]));
           o.documentsNeeded = input.documentsNeeded.map((label, index) => ({
