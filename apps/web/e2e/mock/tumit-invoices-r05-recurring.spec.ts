@@ -33,7 +33,7 @@ test('a $0.00 recurring start saves nothing; a $0.00 one-time invoice is a draft
   await card.getByRole('switch', { name: 'Repeat this invoice' }).click();
   await card.getByLabel('Frequency').selectOption('MONTHLY');
 
-  for (const button of ['Send Invoice', 'Save Draft']) {
+  for (const button of ['Send to Client', 'Publish to Portal', 'Save Draft']) {
     await page.getByRole('button', { name: button }).first().click();
     await expect(
       page.getByText('A recurring invoice needs a total above $0.00. Nothing was saved.'),
@@ -41,9 +41,9 @@ test('a $0.00 recurring start saves nothing; a $0.00 one-time invoice is a draft
     await expect(page).toHaveURL(/\/invoices\/new/);
   }
 
-  // One-time: Send is refused with the reason, and Save Draft keeps it as a draft.
+  // One-time: Send to Client is refused with the reason, and Save Draft keeps it as a draft.
   await card.getByRole('switch', { name: 'Repeat this invoice' }).click();
-  await page.getByRole('button', { name: 'Send Invoice' }).first().click();
+  await page.getByRole('button', { name: 'Send to Client' }).first().click();
   await expect(
     page.getByText('A $0.00 invoice cannot be sent, so nothing was saved.'),
   ).toBeVisible();

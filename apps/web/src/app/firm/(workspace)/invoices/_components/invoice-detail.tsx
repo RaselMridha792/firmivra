@@ -123,6 +123,20 @@ export function InvoiceDetail({
   const busy = sending !== null || resending;
   const payLink =
     portalBase && firm ? `${portalBase.replace(/\/$/, '')}/${firm.slug}/invoices/${invoiceId}` : '';
+  // Invoices Review 3 R04: the client-facing PDF; the button waits while the file is fetched.
+  const [downloading, setDownloading] = useState(false);
+  const downloadPdf = async (invoice: Invoice) => {
+    setDownloading(true);
+    setFailure('');
+    setNotice('');
+    try {
+      await downloadInvoicePdf(invoice);
+      setNotice(`${invoice.number} saved as a PDF.`);
+    } catch (e) {
+      setFailure(errorMessage(e, INVOICE_ERRORS));
+    }
+    setDownloading(false);
+  };
   const copyLink = async () => {
     setFailure('');
     try {
@@ -253,8 +267,8 @@ export function InvoiceDetail({
             <button
               type="button"
               className={outlined}
-              disabled={busy}
-              onClick={() => void act(() => downloadInvoicePdf(i), `${i.number} saved as a PDF.`)}
+              disabled={busy || downloading}
+              onClick={() => void downloadPdf(i)}
             >
               <FilePdf aria-hidden weight="fill" className="size-5 text-action" /> Download PDF
             </button>
