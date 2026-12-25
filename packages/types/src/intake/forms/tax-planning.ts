@@ -304,7 +304,8 @@ export const TAX_PLANNING_FORM: IntakeFormDefinition = {
           ],
           {
             subtitle: 'For each state you listed, tell us when you lived or worked there.',
-            showIf: is('multipleStates', true),
+            // Once a state is listed: never an empty panel.
+            showIf: has('incomeStates', Object.keys(US_STATES)),
           },
         ),
         section(

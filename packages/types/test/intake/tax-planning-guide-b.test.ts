@@ -92,7 +92,8 @@ describe('TP-02.2 states of residence and work', () => {
   });
 
   it('asks which states after "Yes", then about each one', () => {
-    expect(paths({ multipleStates: true })).toContain('incomeStates');
+    // No empty panel before a state is listed.
+    expect(paths({ multipleStates: true })).toEqual(['incomeStates']);
     expect(paths(states([{ state: 'GA' }, alabama]))).toEqual(['stateDetails.0.connections']);
   });
 

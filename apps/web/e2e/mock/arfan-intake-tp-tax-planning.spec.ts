@@ -135,9 +135,11 @@ test('TP-02.2: more than one state asks where they lived and worked, and when', 
   await question.getByLabel('No', { exact: true }).check();
   await expect(details).toHaveCount(0);
   await question.getByLabel('Yes', { exact: true }).check();
-  await expect(details).toBeVisible();
+  // Yes asks which states; their details follow once one is listed.
+  await expect(details).toHaveCount(0);
   const add = page.locator('select[data-field="incomeStates"]');
   await add.selectOption('GA');
+  await expect(details).toBeVisible();
   await add.selectOption('AL');
 
   const georgia = page.getByTestId('stateDetails-1');
