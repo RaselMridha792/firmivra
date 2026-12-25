@@ -86,6 +86,7 @@ const bookkeepingAnswers = (r: AssignedFormRecord, base: IntakeAnswers): IntakeA
   commonExpenses: ['NONE'],
   startMonth: '2026-10',
   needsCatchUp: false,
+  needsCleanup: 'NOT_SURE',
   documentsTiming: 'LATER',
   lastYearReturn: { notAvailable: true, reason: 'The return is still being prepared.' },
 });

@@ -74,3 +74,37 @@ test('BK-02.1: the documents can be provided later, by a choice on the page', as
   await expect(page).toHaveURL(/\/begin\/done\?form=bookkeeping/, { timeout: 30_000 });
   expect(dialogs).toEqual([]);
 });
+
+test('BK-03.1: catch-up and cleanup are explained and asked separately', async ({ page }) => {
+  await startForm(page, 'bookkeeping');
+  await goToStep(page, /Business Background/);
+  await expect(page.getByText('Catch-up or cleanup?')).toBeVisible();
+  await expect(page.getByText(/recording past months that were never entered/)).toBeVisible();
+  const catchUp = page.getByRole('group', { name: /prior months or years caught up/ });
+  const cleanup = page.getByRole('group', { name: /already in your books need to be cleaned up/ });
+  await expect(page.getByText(/What month and year would you like us to begin/)).toBeVisible();
+
+  // Cleanup must be answered, and does not depend on catch-up.
+  await catchUp.getByLabel('No', { exact: true }).check();
+  await page.getByTestId('intake-next').click();
+  await expect(cleanup).toContainText('This is required');
+  await cleanup.getByLabel('Yes', { exact: true }).check();
+  await expect(page.getByText('If yes, from what date should we start?')).toHaveCount(0);
+  await cleanup.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bk-031-1440.png' });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await cleanup.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bk-031-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  await goToStep(page, /Review/);
+  const review = page.getByTestId('intake-review');
+  await review.locator('summary', { hasText: 'Business Background Details' }).click();
+  const answer = review.locator('dl > div', { hasText: 'need to be cleaned up' });
+  await expect(answer).toContainText('Yes');
+  await expect(answer).toBeVisible();
+});

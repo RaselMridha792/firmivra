@@ -653,6 +653,7 @@ export function intakeFixtures(): readonly Row[] {
         startMonth: '2026-08',
         needsCatchUp: true,
         catchUpFrom: '2026-01',
+        needsCleanup: 'NO',
         hadBookkeeperBefore: false,
         checkingAccounts: 1,
         creditCards: 1,

@@ -85,6 +85,7 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     startMonth: '2026-11',
     documentsTiming: 'NOW',
     needsCatchUp: false,
+    needsCleanup: 'NO',
     hadBookkeeperBefore: false,
     checkingAccounts: 1,
     creditCards: 1,

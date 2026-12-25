@@ -3,6 +3,7 @@ import {
   BOOKKEEPING_FORM,
   checkIntakeAnswers,
   IntakeFormDefinition,
+  intakeFields,
   outstandingDocuments,
 } from '../../src/index.js';
 
@@ -102,5 +103,34 @@ describe('BK-02.2 outstanding documents', () => {
       'inventoryRecords',
     );
     expect(list({ ...hidden, hasInventory: true })).toContainEqual(['inventoryRecords', 'None']);
+  });
+});
+
+describe('BK-03.1 cleanup scope', () => {
+  it('keeps the start and catch-up questions and asks about cleanup on its own', () => {
+    const history = form.steps.flatMap((s) => s.sections).find((s) => s.key === 'history');
+    expect(history?.fields.map((x) => x.key).slice(0, 5)).toEqual([
+      'startMonth',
+      'catchUpOrCleanup',
+      'needsCatchUp',
+      'catchUpFrom',
+      'needsCleanup',
+    ]);
+    const label = (key: string) => intakeFields(form).find((x) => x.key === key)?.label;
+    expect(label('startMonth')).toBe(
+      'What month and year would you like us to begin bookkeeping for you?',
+    );
+    expect(label('needsCatchUp')).toBe('Do you need prior months or years caught up?');
+    expect(label('catchUpFrom')).toBe('If yes, from what date should we start?');
+  });
+
+  it('takes Yes, No or Not sure, whatever the catch-up answer is', () => {
+    expect(check({}).paths).toContain('needsCleanup');
+    for (const needsCleanup of ['YES', 'NO', 'NOT_SURE']) {
+      for (const needsCatchUp of [true, false]) {
+        expect(check({ needsCatchUp, needsCleanup }).paths).not.toContain('needsCleanup');
+      }
+    }
+    expect(check({ needsCleanup: 'MAYBE' }).paths).toContain('needsCleanup');
   });
 });

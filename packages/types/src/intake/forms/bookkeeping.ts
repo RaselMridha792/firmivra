@@ -281,11 +281,23 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
             'What month and year would you like us to begin bookkeeping for you?',
             R,
           ),
+          // Intake guide B BK-03.1: catch-up and cleanup are different work, asked separately.
+          f.info(
+            'catchUpOrCleanup',
+            'Catch-up or cleanup?',
+            'Catch-up is recording past months that were never entered in your books. Cleanup is correcting months that are already in your books, such as wrong categories, duplicate entries, or accounts that were not reconciled. You may need one, both, or neither.',
+          ),
           yes('needsCatchUp', 'Do you need prior months or years caught up?'),
           f.month('catchUpFrom', 'If yes, from what date should we start?', {
             ...R,
             showIf: is('needsCatchUp', true),
           }),
+          f.radio(
+            'needsCleanup',
+            'Do any months already in your books need to be cleaned up or corrected?',
+            opts({ YES: 'Yes', NO: 'No', NOT_SURE: 'Not sure' }),
+            R,
+          ),
           yes(
             'hadBookkeeperBefore',
             'Have you worked with another bookkeeper or accounting firm before?',
