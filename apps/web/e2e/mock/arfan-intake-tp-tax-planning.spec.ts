@@ -177,3 +177,27 @@ test('TP-02.2: more than one state asks where they lived and worked, and when', 
   await expect(review).toContainText('06/30/2026');
   await review.screenshot({ path: 'test-results/tp-022-review.png' });
 });
+
+test('TP-02.3: the multi-state question and its states are asked once', async ({ page }) => {
+  await startForm(page, 'tax-planning');
+  await goToStep(page, /Income & Financial/);
+  const question = page.getByRole('group', { name: /multiple states/ });
+  await expect(question).toHaveCount(1);
+  await question.getByLabel('Yes', { exact: true }).check();
+  const states = page.locator('select[data-field="incomeStates"]');
+  await states.selectOption('GA');
+  await states.selectOption('AL');
+  // Each state's panel is titled by it, with no state to choose again and none to add there.
+  const rows = page.locator('[data-group="stateDetails"]');
+  await expect(rows).toHaveAttribute('data-rows', '2');
+  await expect(rows.locator('select')).toHaveCount(0);
+  await expect(rows.getByRole('button', { name: 'Add Another State' })).toHaveCount(0);
+  // Taking a state off the list takes its panel away.
+  await page
+    .getByRole('button', { name: /Alabama/ })
+    .first()
+    .click();
+  await expect(rows).toHaveAttribute('data-rows', '1');
+  await expect(rows).toContainText('Georgia');
+  await expect(question).toHaveCount(1);
+});

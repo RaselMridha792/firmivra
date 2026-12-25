@@ -111,3 +111,22 @@ describe('TP-02.2 states of residence and work', () => {
     expect(paths(states([{ ...part, residenceFrom: '2026-06-01' }, alabama]))).toEqual([]);
   });
 });
+
+describe('TP-02.3 the multi-state question is asked once', () => {
+  it('keeps the one question, worded as before', () => {
+    const asked = intakeFields(form).filter((f) =>
+      /multiple states|more than one state|states? of residence/i.test(f.label),
+    );
+    expect(asked.map((f) => [f.key, f.label])).toEqual([
+      ['multipleStates', 'Do you have multiple states of residence or income?'],
+    ]);
+  });
+
+  it('lists the states once: the rows take theirs from that answer', () => {
+    const { fields } = shownIntakeKeys(form, { planningFor: 'INDIVIDUAL', multipleStates: true });
+    const lists = intakeFields(form).filter((f) => fields.has(f.key) && f.type === 'state');
+    expect(lists.map((f) => f.key)).toEqual(['incomeStates']);
+    const rows = intakeFields(form).find((f) => f.key === 'stateDetails');
+    expect(rows).toMatchObject({ rowsFrom: { field: 'incomeStates', key: 'state' } });
+  });
+});
