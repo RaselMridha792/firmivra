@@ -12,6 +12,8 @@ const svc = (n: number, name: string, status: ClientService['status']): ClientSe
   title: `${name} (fake)`,
   status,
   since: '2026-12-01T10:00:00.000Z',
+  periodStart: null,
+  periodEnd: null,
   assignedTo: null,
   workspace: null,
 });
