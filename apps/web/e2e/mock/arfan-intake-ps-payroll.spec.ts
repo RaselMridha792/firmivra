@@ -99,3 +99,24 @@ test('PS-01.1: Step 2 keeps its fields, and the schedule reaches the review', as
   await expect(page.getByLabel('Payroll frequency *')).toHaveValue('BIWEEKLY');
   await expect(page.getByLabel('Preferred pay day *')).toHaveValue('FRI');
 });
+
+test('PS-01.2: the frequency and the pay day are asked once and reviewed once', async ({
+  page,
+}) => {
+  const frequency = page.getByLabel(/frequency|how often/i);
+  const payDay = page.getByLabel(/pay ?day/i);
+  await start(page);
+  await expect(frequency).toHaveCount(0);
+  await expect(payDay).toHaveCount(0);
+
+  await next(page, 2);
+  await expect(frequency).toHaveCount(1);
+  await expect(payDay).toHaveCount(1);
+
+  await next(page, 3);
+  await expect(frequency).toHaveCount(0);
+  await expect(payDay).toHaveCount(0);
+  const review = page.getByTestId('intake-review');
+  await expect(review.locator('dt', { hasText: 'Payroll frequency' })).toHaveCount(1);
+  await expect(review.locator('dt', { hasText: 'Preferred pay day' })).toHaveCount(1);
+});

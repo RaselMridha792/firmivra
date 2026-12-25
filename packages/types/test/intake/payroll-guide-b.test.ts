@@ -39,3 +39,22 @@ describe('PS-01.1 Step 2 keeps its fields', () => {
     ]);
   });
 });
+
+describe('PS-01.2 nothing is asked twice', () => {
+  const all = form.steps.flatMap((s) => intakeStepFields(s));
+
+  it('has one question for the pay frequency and one for the pay day, on Step 2 only', () => {
+    const about = (words: RegExp) => all.filter((f) => words.test(f.label)).map((f) => f.key);
+    expect(about(/frequency|how often/i)).toEqual(['payFrequency']);
+    expect(about(/pay ?day/i)).toEqual(['payDay']);
+    const elsewhere = form.steps.filter((s) => s.key !== 'payroll').flatMap(intakeStepFields);
+    expect(elsewhere.map((f) => f.key)).not.toContain('payFrequency');
+    expect(elsewhere.map((f) => f.key)).not.toContain('payDay');
+  });
+
+  it('repeats no question on any step', () => {
+    // The "Other" boxes share one label: each belongs to the question above it.
+    const labels = all.map((f) => f.label).filter((label) => label !== 'Please specify');
+    expect(labels.filter((label, i) => labels.indexOf(label) !== i)).toEqual([]);
+  });
+});
