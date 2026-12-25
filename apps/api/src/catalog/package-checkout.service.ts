@@ -5,12 +5,15 @@ import {
   type PackageCheckoutErrorCode,
   type PackageCheckoutQuote,
   type PackageOrder,
+  type PackageOrderKind,
+  type PackageOrderList,
   type PackageOrderSummary,
   type PlaceTestOrderRequest,
   type PromotionCodeCheck,
   type TestOrderDiscount,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
@@ -74,10 +77,27 @@ const DISCOUNT_PROBLEM = {
   MORE_THAN_TOTAL: 'The discount is more than the order costs. The total cannot go below $0.',
 } as const;
 
+/** A moment as "Jan 15, 2030, 10:30 AM CST" in the firm's zone, so the zone is always named. */
+export const whenIn = (timeZone: string, at: string): string =>
+  new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(new Date(at));
+
 /** R13: each state named, with what the buyer can do next. The entered code is never dropped. */
 export function promoStateMessage(check: PromotionCodeCheck): string {
   const name = check.promotion ? `"${check.promotion.name}"` : 'This code';
   const list = check.scope.join(', ');
+  // The exact start or end in the firm's zone; the calendar day when the zone is not known.
+  const at = (exact: string | null | undefined, day: string | null | undefined) =>
+    exact && check.timeZone ? whenIn(check.timeZone, exact) : (day ?? null);
+  const starts = at(check.promotion?.startsAt, check.promotion?.startsOn);
+  const ended = at(check.promotion?.endsAt, check.promotion?.endsOn);
   switch (check.result) {
     case 'APPLIES':
       return `${name} applies.`;
@@ -86,9 +106,9 @@ export function promoStateMessage(check: PromotionCodeCheck): string {
     case 'NOT_ACTIVE':
       return `${name} is not active. Ask the firm for a current code.`;
     case 'NOT_STARTED':
-      return `${name} has not started yet${check.promotion?.startsOn ? ` (it starts on ${check.promotion.startsOn})` : ''}. Try again after it starts, or continue without the code.`;
+      return `${name} has not started yet${starts ? ` (it starts on ${starts})` : ''}. Try again after it starts, or continue without the code.`;
     case 'EXPIRED':
-      return `${name} has expired${check.promotion?.endsOn ? ` (it ended on ${check.promotion.endsOn})` : ''}. Ask the firm for a current code, or continue without it.`;
+      return `${name} has expired${ended ? ` (it ended on ${ended})` : ''}. Ask the firm for a current code, or continue without it.`;
     case 'WRONG_CATEGORY':
     case 'WRONG_SERVICE':
     case 'WRONG_PACKAGE':
@@ -159,6 +179,7 @@ const orderInclude = {
   package: { select: { name: true } },
   invoice: { select: { number: true, status: true, paidAt: true } },
   client: { select: { displayName: true } },
+  promotion: { select: { name: true, promoCode: true } },
 } satisfies Prisma.PackageOrderInclude;
 type OrderRow = Prisma.PackageOrderGetPayload<{ include: typeof orderInclude }>;
 
@@ -306,9 +327,20 @@ export class PackageCheckoutService {
         _count: { _all: true },
         _sum: { totalCents: true },
       });
+      // Orders that used a promotion, by kind: a test order's use is counted here and nowhere
+      // else (it is never a redemption and never moves a usage limit).
+      const promo = await tx.packageOrder.groupBy({
+        by: ['isTest'],
+        where: { businessId, packageId, status: { not: 'CANCELLED' }, promotionId: { not: null } },
+        _count: { _all: true },
+      });
       const of = (isTest: boolean) => {
         const g = groups.find((x) => x.isTest === isTest);
-        return { count: g?._count._all ?? 0, totalCents: g?._sum.totalCents ?? 0 };
+        return {
+          count: g?._count._all ?? 0,
+          totalCents: g?._sum.totalCents ?? 0,
+          promoUses: promo.find((x) => x.isTest === isTest)?._count._all ?? 0,
+        };
       };
       const recent = await tx.packageOrder.findMany({
         where: { businessId, packageId, isTest: true },
@@ -321,6 +353,42 @@ export class PackageCheckoutService {
         test: of(true),
         recentTest: recent.map((o) => ({ ...toOrder(o), clientName: o.client.displayName })),
       };
+    });
+  }
+
+  /**
+   * R9: the package's latest orders of one kind, newest first. Sales (REAL) never hold a test
+   * order; test orders are read only under their own filter (TEST).
+   */
+  orders(businessId: string, packageId: string, kind: PackageOrderKind): Promise<PackageOrderList> {
+    return inFirm(this.database, businessId, async (tx) => {
+      const pkg = await tx.servicePackage.findFirst({
+        where: { businessId, id: packageId },
+        select: { id: true },
+      });
+      if (!pkg) throw errors.notFound();
+      const where = { businessId, packageId, isTest: kind === 'TEST' };
+      const [total, rows] = await Promise.all([
+        tx.packageOrder.count({ where }),
+        tx.packageOrder.findMany({
+          where,
+          include: orderInclude,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 50,
+        }),
+      ]);
+      const items = [];
+      for (const row of rows) {
+        const o = await this.settle(tx, row);
+        items.push({
+          ...toOrder(o),
+          clientId: o.clientId,
+          clientName: o.client.displayName,
+          promoCode: o.promotion?.promoCode ?? null,
+          promotionName: o.promotion?.name ?? null,
+        });
+      }
+      return { kind, total, items };
     });
   }
 
@@ -514,7 +582,8 @@ export class PackageCheckoutService {
           name: login.user.name,
           packageName: order.packageName,
           status: NO_PAYMENT_DUE_LABEL,
-          link: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${login.business.slug}/services`,
+          // The order itself, which reads the same status as this email.
+          link: `${this.env.PORTAL_BASE_URL.replace(/\/+$/, '')}/${login.business.slug}/packages/${order.packageId}/checkout?order=${placed.id}`,
         },
       });
     } catch (error) {
@@ -677,6 +746,7 @@ export class PackageCheckoutService {
       priceCents: baseCents,
     };
     const now = new Date();
+    const timeZone = choice.promoCode ? await firmTimeZone(tx, businessId) : null;
     // The one "new client" rule (new-client.ts), read before this order exists.
     const isNew = await isNewClient(tx, businessId, clientId);
     const codeless = () =>
@@ -720,6 +790,7 @@ export class PackageCheckoutService {
           code,
           result: 'UNKNOWN_CODE',
           promotion: null,
+          timeZone,
           priceCents: baseCents,
           discountCents: null,
           conflict: null,
@@ -746,7 +817,11 @@ export class PackageCheckoutService {
             endsOn: dayOf(p.endsAt),
             eligibility: p.eligibility,
             usageLimit: p.usageLimit,
+            // R13: the exact start and end, read in the firm's zone.
+            startsAt: p.startsAt?.toISOString() ?? null,
+            endsAt: p.endsAt?.toISOString() ?? null,
           },
+          timeZone,
           priceCents: baseCents,
           discountCents: result === 'APPLIES' ? verdict.discountCents : null,
           conflict: verdict.conflict,

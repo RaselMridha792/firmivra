@@ -4,8 +4,11 @@ import {
   createPackageTestCheckoutClient,
   createRequest,
   PackageCheckoutRequest,
+  PackageOrderListQuery,
+  PackageOrderSummary,
   PlacePackageOrderRequest,
   PlaceTestOrderRequest,
+  PromotionCodeCheck,
 } from '../../src/index.js';
 
 function fakeFetch(body: unknown) {
@@ -103,5 +106,51 @@ describe('package checkout contract', () => {
     const placed = await api.placeOrder(pkg, { clientId: client, idempotencyKey: key });
     expect(placed.isTest).toBe(true);
     expect(calls[0]?.url).toBe(`/api/v1/business/catalog/packages/${pkg}/test-orders`);
+  });
+
+  it('lists one kind of order at a time, and reads an older API without the new counts', async () => {
+    const row = {
+      ...order,
+      isTest: true,
+      invoiceId: null,
+      invoiceNumber: null,
+      clientId: client,
+      clientName: 'Fake client',
+      promoCode: 'FREE100',
+      promotionName: 'Fake promotion',
+    };
+    const { fn, calls } = fakeFetch({ kind: 'TEST', total: 1, items: [row] });
+    const api = createPackageTestCheckoutClient(createRequest({ baseUrl: '/api/v1', fetch: fn }));
+    const listed = await api.orders(pkg, 'TEST');
+    expect(calls[0]?.url).toBe(`/api/v1/business/catalog/packages/${pkg}/orders?kind=TEST`);
+    expect(listed.items[0]).toMatchObject({ isTest: true, promoCode: 'FREE100' });
+    // Sales are the default; there is no list of both kinds together.
+    expect(PackageOrderListQuery.parse({})).toEqual({ kind: 'REAL' });
+    expect(PackageOrderListQuery.safeParse({ kind: 'ALL' }).success).toBe(false);
+    expect(PackageOrderListQuery.safeParse({ kind: 'TEST', clientId: client }).success).toBe(false);
+    // A rolling deploy: an older API server sends no promotion uses, test uses or exact times.
+    const count = { count: 1, totalCents: 500 };
+    expect(PackageOrderSummary.parse({ real: count, test: count, recentTest: [] })).toMatchObject({
+      real: { promoUses: 0 },
+      test: { promoUses: 0 },
+    });
+    const check = PromotionCodeCheck.parse({
+      result: 'NOT_STARTED',
+      promotion: {
+        id: pkg,
+        name: 'Fake promotion',
+        startsOn: '2030-01-15',
+        endsOn: null,
+        eligibility: 'ALL_CLIENTS',
+      },
+      priceCents: 100,
+      discountCents: null,
+      conflict: null,
+      scope: [],
+    });
+    expect(check).toMatchObject({
+      timeZone: null,
+      promotion: { startsAt: null, endsAt: null },
+    });
   });
 });
