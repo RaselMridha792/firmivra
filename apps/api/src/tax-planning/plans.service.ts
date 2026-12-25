@@ -118,14 +118,21 @@ const CONTENT_FIELDS = [
   'entityType',
   'goals',
   'otherGoal',
+  'customGoals',
   'clientNotes',
 ] as const;
 /**
- * Review 3 R13: tax_plans.custom_goals holds the client's own goals. Until the screen sends
- * several, it mirrors the one "Other" goal, so the column never falls behind other_goal.
+ * Review 3 R13: a plan's custom goals (tax_plans.custom_goals) are the client's own goals. The
+ * goal OTHER goes with them (on with any, off with none), and other_goal, kept for now, is the
+ * first of them, as the database wants it (other_goal needs OTHER).
  */
-const customGoalsOf = (otherGoal: string | null | undefined): string[] =>
-  otherGoal ? [otherGoal] : [];
+const withOther = (goals: readonly PlanningGoal[], custom: readonly string[]): PlanningGoal[] => [
+  ...goals.filter((g) => g !== 'OTHER'),
+  ...(custom.length > 0 ? (['OTHER'] as const) : []),
+];
+/** The database's own rule for two goals that are the same: ignoring case and outer spaces. */
+const sameGoals = (custom: readonly string[]): boolean =>
+  new Set(custom.map((g) => g.trim().toLowerCase())).size !== custom.length;
 /** The strategy fields that are content (the status and date are tracking, but not a decline). */
 const STRATEGY_CONTENT_FIELDS = [
   'selected',
@@ -420,6 +427,10 @@ export class TaxPlansService {
         if (!body.allowDuplicate) throw tpErrors.duplicatePlan();
         if (!ctx.perms.planningAdmin) throw tpErrors.forbidden();
       }
+      // R13: the custom goals as sent; the one "Other" goal of before, alone, is the only one.
+      const customGoals = body.customGoals ?? (body.otherGoal ? [body.otherGoal] : []);
+      if (sameGoals(customGoals))
+        throw tpErrors.invalid('customGoals', 'This goal is already on the plan');
       const plan = await tx.taxPlan.create({
         data: {
           businessId,
@@ -429,9 +440,9 @@ export class TaxPlansService {
           planType: body.planType,
           filingStatus: body.filingStatus ?? null,
           entityType: body.entityType ?? null,
-          goals: body.goals,
-          otherGoal: body.otherGoal ?? null,
-          customGoals: customGoalsOf(body.otherGoal),
+          goals: body.customGoals !== undefined ? withOther(body.goals, customGoals) : body.goals,
+          otherGoal: customGoals[0] ?? null,
+          customGoals,
           assignedUserId: body.assignedUserId ?? null,
           targetCompletionOn: body.targetCompletionOn ? toDay(body.targetCompletionOn) : null,
           nextDiscussionOn: body.nextDiscussionOn ? toDay(body.nextDiscussionOn) : null,
@@ -461,12 +472,23 @@ export class TaxPlansService {
       const { tx } = ctx;
       const plan = await this.editable(ctx, id, body.etag);
       if (CONTENT_FIELDS.some((k) => body[k] !== undefined)) this.frozen(plan);
-      const goals = body.goals ?? plan.goals;
-      let otherGoal = body.otherGoal !== undefined ? body.otherGoal : plan.otherGoal;
-      if (!goals.includes('OTHER')) {
-        if (body.otherGoal) throw tpErrors.invalid('goals', 'Choose Other to describe a goal');
-        otherGoal = null;
+      // R13: the custom goals sent replace the list and OTHER follows them. Without them, the
+      // one "Other" goal of before is the list, and unchecking Other clears it.
+      let goals = body.goals ?? plan.goals;
+      let customGoals = plan.customGoals;
+      if (body.customGoals !== undefined) {
+        customGoals = body.customGoals;
+        goals = withOther(goals, customGoals);
+      } else {
+        if (body.otherGoal !== undefined) customGoals = body.otherGoal ? [body.otherGoal] : [];
+        if (!goals.includes('OTHER')) {
+          if (body.otherGoal) throw tpErrors.invalid('goals', 'Choose Other to describe a goal');
+          customGoals = [];
+        }
       }
+      if (sameGoals(customGoals))
+        throw tpErrors.invalid('customGoals', 'This goal is already on the plan');
+      const otherGoal = customGoals[0] ?? null;
       if (body.assignedUserId && body.assignedUserId !== plan.assignedUserId) {
         await checkAssignee(tx, businessId, body.assignedUserId, plan.client);
       }
@@ -496,7 +518,7 @@ export class TaxPlansService {
           ...(body.entityType !== undefined ? { entityType: body.entityType } : {}),
           goals,
           otherGoal,
-          customGoals: customGoalsOf(otherGoal),
+          customGoals,
           ...(body.notes !== undefined ? { notes: body.notes } : {}),
           ...(body.clientNotes !== undefined ? { clientNotes: body.clientNotes } : {}),
           ...(body.assignedUserId !== undefined ? { assignedUserId: body.assignedUserId } : {}),
@@ -524,6 +546,7 @@ export class TaxPlansService {
             'entityType',
             'goals',
             'otherGoal',
+            'customGoals',
             'notes',
             'clientNotes',
             'assignedUserId',
@@ -1822,7 +1845,7 @@ export class TaxPlansService {
           status: 'DRAFT',
           goals: plan.goals,
           otherGoal: plan.otherGoal,
-          customGoals: customGoalsOf(plan.otherGoal),
+          customGoals: plan.customGoals,
           notes: plan.notes,
           clientNotes: plan.clientNotes,
           assignedUserId: plan.assignedUserId,

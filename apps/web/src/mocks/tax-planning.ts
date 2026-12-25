@@ -604,6 +604,7 @@ export function createTaxPlanningMock({
       entityType: c.label,
       goals: ['REDUCE_TAXABLE_INCOME', 'INCREASE_RETIREMENT_SAVINGS'],
       otherGoal: null,
+      customGoals: [],
       notes: null,
       clientNotes: null,
       inputs,
@@ -1105,6 +1106,11 @@ export function createTaxPlanningMock({
     plans.push(bare, left);
   }
   liveConflict = (p) => workflowOf(p).conflict;
+  /** R13: OTHER goes with the custom goals (on with any, off with none). */
+  const withOther = (goals: TaxPlanDetail['goals'], custom: string[]): TaxPlanDetail['goals'] => [
+    ...goals.filter((g) => g !== 'OTHER'),
+    ...(custom.length > 0 ? (['OTHER'] as const) : []),
+  ];
   const findPlan = (pid: string) => {
     const p = plans.find((x) => x.id === pid);
     if (!p) throw fail(404, 'NOT_FOUND', 'That plan was not found.');
@@ -1169,6 +1175,7 @@ export function createTaxPlanningMock({
       entityType: _e,
       goals: _g,
       otherGoal: _o,
+      customGoals: _cg,
       notes: _n,
       clientNotes: _c,
       inputs: _i,
@@ -1442,8 +1449,12 @@ export function createTaxPlanningMock({
         p.planType = input.planType;
         p.filingStatus = input.filingStatus ?? null;
         p.entityType = input.entityType ?? p.entityType;
-        p.goals = input.goals;
-        p.otherGoal = input.otherGoal ?? null;
+        // R13, as the API: the custom goals sent, or the one "Other" goal of before; OTHER
+        // follows the custom goals.
+        p.customGoals = input.customGoals ?? (input.otherGoal ? [input.otherGoal] : []);
+        p.goals =
+          input.customGoals !== undefined ? withOther(input.goals, p.customGoals) : input.goals;
+        p.otherGoal = p.customGoals[0] ?? null;
         p.targetCompletionOn = input.targetCompletionOn ?? null;
         p.nextDiscussionOn = input.nextDiscussionOn ?? null;
         p.inputs = [];
@@ -1474,6 +1485,16 @@ export function createTaxPlanningMock({
           p,
           Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
         );
+        // R13, as the API: the custom goals sent replace the list and OTHER follows them;
+        // without them the one "Other" goal of before is the list.
+        if (input.customGoals !== undefined) {
+          p.goals = withOther(p.goals, p.customGoals);
+        } else {
+          if (input.otherGoal !== undefined)
+            p.customGoals = input.otherGoal ? [input.otherGoal] : [];
+          if (!p.goals.includes('OTHER')) p.customGoals = [];
+        }
+        p.otherGoal = p.customGoals[0] ?? null;
         return strip(recompute(p));
       }),
     inputCatalog: () => run(() => INPUT_CATALOG),

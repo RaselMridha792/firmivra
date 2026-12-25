@@ -67,6 +67,33 @@ describe('plans', () => {
     expect(CreateTaxPlanRequest.safeParse({ ...base, status: 'IMPLEMENTED' }).success).toBe(false);
   });
 
+  it('custom goals: up to 20, each 1 to 200 characters, none twice ignoring case (R13)', () => {
+    const goals = (customGoals: unknown) =>
+      UpdateTaxPlanRequest.safeParse({ etag: 'v1', customGoals });
+    expect(goals([]).success).toBe(true);
+    expect(goals(['Sell the firm', 'Buy a cabin']).success).toBe(true);
+    // Trimmed, and kept in the order given.
+    expect(goals(['  Sell the firm  ', 'Buy a cabin']).data?.customGoals).toEqual([
+      'Sell the firm',
+      'Buy a cabin',
+    ]);
+    expect(goals(['x'.repeat(200)]).success).toBe(true);
+    expect(goals(['x'.repeat(201)]).success).toBe(false);
+    expect(goals(['']).success).toBe(false);
+    expect(goals(['   ']).success).toBe(false);
+    expect(goals(['Sell the firm', ' sell THE firm ']).success).toBe(false);
+    expect(goals(Array.from({ length: 20 }, (_, i) => `Goal ${i + 1}`)).success).toBe(true);
+    expect(goals(Array.from({ length: 21 }, (_, i) => `Goal ${i + 1}`)).success).toBe(false);
+    expect(goals('Sell the firm').success).toBe(false);
+    // The same list on a new plan.
+    expect(
+      CreateTaxPlanRequest.safeParse({ ...base, customGoals: ['Sell the firm'] }).success,
+    ).toBe(true);
+    expect(CreateTaxPlanRequest.safeParse({ ...base, customGoals: ['a', 'A'] }).success).toBe(
+      false,
+    );
+  });
+
   it('a change names the version it started from and at least one field', () => {
     expect(UpdateTaxPlanRequest.safeParse({ etag: 'v1' }).success).toBe(false);
     expect(UpdateTaxPlanRequest.safeParse({ notes: 'x' }).success).toBe(false);

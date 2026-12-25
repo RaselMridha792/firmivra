@@ -38,7 +38,8 @@ export interface PlanFacts {
   filingStatus: string | null;
   entityType: string | null;
   goals: readonly string[];
-  otherGoal: string | null;
+  /** Review 3 R13: the client's own goals (the old "Other" goal is the first of them). */
+  customGoals: readonly string[];
   assignedTo: { name: string } | null;
   targetCompletionOn: string | null;
   /** Null: the figures are restricted for the caller's role. */
@@ -84,10 +85,12 @@ export function planSteps(plan: PlanFacts | undefined): StepProgress[] {
     ...(plan.name.trim() ? [] : [field(1, FIELD.name, 'Plan Name')]),
     ...(plan.filingStatus ? [] : [field(1, FIELD.filing, 'Filing Status')]),
     ...(plan.entityType?.trim() ? [] : [field(1, FIELD.entity, 'Entity Type')]),
-    ...(plan.goals.length ? [] : [field(1, FIELD.goals, 'Planning Goals')]),
-    ...(plan.goals.includes('OTHER') && !plan.otherGoal?.trim()
-      ? [field(1, FIELD.otherGoal, 'Other goal')]
-      : []),
+    ...(plan.goals.some((g) => g !== 'OTHER') || plan.customGoals.length
+      ? []
+      : plan.goals.includes('OTHER')
+        ? // "Other" ticked on an older plan with nothing written: it needs its custom goal.
+          [field(1, FIELD.otherGoal, 'Custom goal')]
+        : [field(1, FIELD.goals, 'Planning Goals')]),
     ...(plan.assignedTo ? [] : [field(1, FIELD.assigned, 'Assigned To')]),
     ...(plan.targetCompletionOn ? [] : [field(1, FIELD.target, 'Target Completion Date')]),
   ];

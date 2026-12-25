@@ -18,6 +18,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
+import { CustomGoals, customGoalsValid } from './custom-goals';
 import { PlanPdfButtons, usePlanPdf } from './plan-pdf';
 import { FIELD, IDLE, type StepNo, type StepSave, stepHref } from './plan-progress';
 import { PlanSteps, rememberPosition } from './plan-steps';
@@ -324,8 +325,11 @@ function StepOne({
   const entity = entityOwn ?? entityPrefill;
   const [name, setName] = useState(plan?.name ?? '');
   const [type, setType] = useState(plan?.planType ?? 'COMPREHENSIVE');
-  const [goals, setGoals] = useState<string[]>(plan?.goals ?? []);
-  const [other, setOther] = useState(plan?.otherGoal ?? '');
+  // Review 3 R13: the listed goals are ticked; the client's own goals are the custom goals below
+  // (the old single "Other" goal is the first of them). OTHER itself follows the custom goals on
+  // the server, so it is not a box here.
+  const [goals, setGoals] = useState<string[]>((plan?.goals ?? []).filter((g) => g !== 'OTHER'));
+  const [custom, setCustom] = useState<string[]>(plan?.customGoals ?? []);
   const [notes, setNotes] = useState(plan?.notes ?? '');
   const [assigned, setAssigned] = useState(plan?.assignedTo?.userId ?? '');
   const [target, setTarget] = useState(plan?.targetCompletionOn ?? '');
@@ -353,8 +357,8 @@ function StepOne({
       plan?.entityType ?? '',
       plan?.name ?? '',
       plan?.planType ?? 'COMPREHENSIVE',
-      plan?.goals ?? [],
-      plan?.otherGoal ?? '',
+      (plan?.goals ?? []).filter((g) => g !== 'OTHER'),
+      plan?.customGoals ?? [],
       plan?.notes ?? '',
       plan?.assignedTo?.userId ?? '',
       plan?.targetCompletionOn ?? '',
@@ -372,7 +376,7 @@ function StepOne({
       name,
       type,
       goals,
-      other,
+      custom,
       notes,
       assigned,
       target,
@@ -385,8 +389,10 @@ function StepOne({
     ...(filing ? {} : { filing: 'Choose the filing status' }),
     ...(entity.trim() ? {} : { entity: 'Choose or type the entity type' }),
     ...(name.trim() ? {} : { name: 'Enter the plan name' }),
-    ...(goals.length ? {} : { goals: 'Choose at least one planning goal' }),
-    ...(goals.includes('OTHER') && !other.trim() ? { other: 'Describe the other goal' } : {}),
+    ...(goals.length + custom.length
+      ? {}
+      : { goals: 'Choose at least one planning goal or add a custom goal' }),
+    ...(customGoalsValid(custom) ? {} : { custom: 'Fix the custom goals marked below' }),
     ...(assigned ? {} : { assigned: 'Assign a team member' }),
     ...(target ? {} : { target: 'Choose the target completion date' }),
   };
@@ -402,6 +408,12 @@ function StepOne({
       onNotice(`Complete the required fields: ${Object.values(problems).join('; ')}.`, 'error');
       return false;
     }
+    // R13: a custom goal that cannot be saved (empty, too long, twice) stops a draft's save too.
+    if (problems.custom) {
+      onNotice(`${problems.custom}.`, 'error');
+      return false;
+    }
+    const customGoals = custom.map((g) => g.trim());
     setBusy(true);
     setFailure(null);
     try {
@@ -413,7 +425,7 @@ function StepOne({
           filingStatus: (filing || null) as never,
           entityType: entity || null,
           goals: goals as never,
-          otherGoal: other.trim() || null,
+          customGoals,
           notes: notes.trim() || null,
           assignedUserId: assigned || null,
           targetCompletionOn: target || null,
@@ -431,7 +443,7 @@ function StepOne({
           filingStatus: (filing || null) as never,
           entityType: entity || null,
           goals: goals as never,
-          otherGoal: other.trim() || null,
+          customGoals,
           assignedUserId: assigned || null,
           targetCompletionOn: target || null,
           nextDiscussionOn: discuss || null,
@@ -613,7 +625,8 @@ function StepOne({
               Planning Goals <span className="text-danger">*</span>
             </h2>
             <p className="-mt-1 text-sm text-muted">
-              Select the client&apos;s goals for this planning plan: at least one.
+              Select the client&apos;s goals for this planning plan, or add their own below: at
+              least one.
             </p>
             {shown('goals') ? (
               <p role="alert" className="text-sm text-danger">
@@ -621,26 +634,28 @@ function StepOne({
               </p>
             ) : null}
             <div className="grid gap-x-4 sm:grid-cols-2">
-              {Object.entries(GOALS).map(([g, label]) => (
-                <Checkbox
-                  key={g}
-                  label={label}
-                  checked={goals.includes(g)}
-                  onChange={(e) =>
-                    setGoals(e.target.checked ? [...goals, g] : goals.filter((x) => x !== g))
-                  }
-                />
-              ))}
+              {Object.entries(GOALS)
+                .filter(([g]) => g !== 'OTHER')
+                .map(([g, label]) => (
+                  <Checkbox
+                    key={g}
+                    label={label}
+                    checked={goals.includes(g)}
+                    disabled={!editable}
+                    onChange={(e) =>
+                      setGoals(e.target.checked ? [...goals, g] : goals.filter((x) => x !== g))
+                    }
+                  />
+                ))}
             </div>
-            {goals.includes('OTHER') ? (
-              <Input
-                label="Other goal *"
-                id={FIELD.otherGoal}
-                value={other}
-                error={shown('other')}
-                onChange={(e) => setOther(e.target.value)}
+            <div className="border-t border-divider pt-3">
+              <CustomGoals
+                value={custom}
+                onChange={setCustom}
+                disabled={!editable}
+                addId={FIELD.otherGoal}
               />
-            ) : null}
+            </div>
           </section>
           <section className={card} aria-label="Plan notes">
             <h2 className="mb-2 font-display text-xl font-bold text-heading">Plan Notes</h2>
@@ -1239,7 +1254,14 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
           </button>
         </div>
         {plan.goals.length ? (
-          <p className="text-sm text-muted">Goals: {plan.goals.map((g) => GOALS[g]).join(', ')}</p>
+          <p className="text-sm text-muted" data-testid="plan-goals-line">
+            Goals:{' '}
+            {[
+              // R13: the client's own goals by name, in place of "Other".
+              ...plan.goals.filter((g) => g !== 'OTHER').map((g) => GOALS[g]),
+              ...plan.customGoals,
+            ].join(', ') || GOALS.OTHER}
+          </p>
         ) : null}
         {plan.strategies.length === 0 ? (
           <p className={quiet}>No strategies yet. Add one from the library or write your own.</p>

@@ -46,6 +46,31 @@ const PlanYear = z.number().int().min(2000).max(2100);
 const QueryYear = z.coerce.number().int().min(2000).max(2100);
 
 export const TaxPlanId = z.uuid();
+
+/**
+ * Review 3 R13: a plan's custom goals, the client's own goals in their own words. Any number up to
+ * 20, each 1 to 200 characters on one line, no two the same ignoring case (the database checks the
+ * same). They are kept in the order given.
+ */
+export const MAX_CUSTOM_GOALS = 20;
+export const CUSTOM_GOAL_MAX_LENGTH = 200;
+export const CustomGoals = z
+  .array(text(CUSTOM_GOAL_MAX_LENGTH, 'one', 'Write the goal'))
+  .max(MAX_CUSTOM_GOALS, `A plan takes at most ${MAX_CUSTOM_GOALS} custom goals`)
+  .superRefine((goals, ctx) => {
+    const seen = new Set<string>();
+    goals.forEach((goal, index) => {
+      const key = goal.trim().toLowerCase();
+      if (seen.has(key))
+        ctx.addIssue({
+          code: 'custom',
+          path: [index],
+          message: 'This goal is already on the plan',
+        });
+      seen.add(key);
+    });
+  });
+
 export const PlanStrategyId = z.uuid();
 export const PlanDocumentId = z.uuid();
 export const PlanningStrategyId = z.uuid();
@@ -466,7 +491,10 @@ export const TaxPlanDetail = TaxPlanRow.extend({
   filingStatus: TaxFilingStatus.nullable(),
   entityType: z.string().nullable(),
   goals: z.array(PlanningGoal),
+  /** The first custom goal, as plans kept it before Review 3 R13 (one "Other" goal). */
   otherGoal: z.string().nullable(),
+  /** Review 3 R13: the client's own goals, in the order staff gave them (at most 20). */
+  customGoals: z.array(z.string()),
   /** Internal notes: staff only. */
   notes: z.string().nullable(),
   /** Shown to the client only when set. */
@@ -566,7 +594,10 @@ export const CreateTaxPlanRequest = z.strictObject({
   filingStatus: TaxFilingStatus.nullable().optional(),
   entityType: clearable(text(60)),
   goals: z.array(PlanningGoal).max(10).optional().default([]),
+  /** The single "Other" goal of before R13: alone, it is the plan's one custom goal. */
   otherGoal: clearable(text(300)),
+  /** Review 3 R13: the custom goals. With any, the plan's goals include OTHER. */
+  customGoals: CustomGoals.optional(),
   assignedUserId: z.uuid().nullable().optional(),
   targetCompletionOn: CalendarDate.nullable().optional(),
   nextDiscussionOn: CalendarDate.nullable().optional(),
@@ -587,7 +618,10 @@ export const UpdateTaxPlanRequest = z
     filingStatus: TaxFilingStatus.nullable().optional(),
     entityType: clearable(text(60)),
     goals: z.array(PlanningGoal).max(10).optional(),
+    /** The single "Other" goal of before R13: alone, it replaces the plan's custom goals. */
     otherGoal: clearable(text(300)),
+    /** Review 3 R13: the whole list, replacing the one kept. OTHER follows it in `goals`. */
+    customGoals: CustomGoals.optional(),
     notes: clearable(text(5_000, 'many')),
     clientNotes: clearable(text(5_000, 'many')),
     assignedUserId: z.uuid().nullable().optional(),

@@ -251,6 +251,7 @@ export class TaxPlanReadService {
       entityType: plan.entityType,
       goals: plan.goals,
       otherGoal: plan.otherGoal,
+      customGoals: plan.customGoals,
       notes: plan.notes,
       clientNotes: plan.clientNotes,
       inputs,
