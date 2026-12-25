@@ -13,6 +13,7 @@ import {
   InvoiceHistoryItem,
   InvoiceId,
   InvoiceList,
+  InvoiceWorkQueue,
   InvoicePdfLink,
   ListPaymentsQuery,
   PaymentPage,
@@ -66,6 +67,12 @@ export function createInvoicesClient(request: ApiRequest) {
         method: 'POST',
         body: parseInput(CorrectInvoiceRequest, body),
       }),
+    /**
+     * Invoices Review 3 R10: the billing work queue: drafts, scheduled invoices, overdue
+     * balances and failed sends, each row with its next action.
+     */
+    workQueue: async (): Promise<InvoiceWorkQueue> =>
+      request(InvoiceWorkQueue, `${BASE}/work-queue`),
     /** IP-F17: every payment of every invoice in the range (View All Payments), newest first. */
     payments: async (query: ListPaymentsQuery = {}): Promise<PaymentPage> =>
       request(PaymentPage, `${BASE}/payments${toQuery(parseInput(ListPaymentsQuery, query))}`),

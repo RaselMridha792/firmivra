@@ -19,6 +19,7 @@ import type {
   InvoiceHistoryItem,
   InvoiceTimeline,
   InvoiceList,
+  InvoiceWorkQueue,
   InvoicePdfLink,
   ListPaymentsQuery,
   PaymentPage,
@@ -53,6 +54,7 @@ import { requestedEngagement } from '../../engagements/requested-engagement.js';
 import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
 import { checkDraftExtras, linePackages, writeAttachments } from './invoice-extras.js';
 import { invoiceTimeline, SEND_EVENT_TYPES } from './invoice-timeline.js';
+import { invoiceWorkQueue } from './invoice-work-queue.js';
 import { InvoiceNotices } from './invoice-notices.js';
 import {
   INVOICE_LOGO_READER,
@@ -1235,6 +1237,18 @@ export class InvoicesService {
   }
 
   /** IP-F17: the recurring invoice schedules, the next to send first (read only; IP-F18 makes them). */
+  /**
+   * Invoices Review 3 R10: the billing work queue (drafts, scheduled invoices, overdue balances
+   * and failed sends), each row with its next action. Staff: their own clients only.
+   */
+  async workQueue(businessId: string, actor: ClientsActor): Promise<InvoiceWorkQueue> {
+    const queue = await this.inFirm(businessId, (tx) =>
+      invoiceWorkQueue(tx, businessId, this.reach(actor)),
+    );
+    await this.audit.log('invoices.work_queue_listed', { type: 'invoice' }, { ...queue.counts });
+    return queue;
+  }
+
   async recurring(businessId: string, actor: ClientsActor): Promise<RecurringInvoiceList> {
     const items = await this.inFirm(businessId, async (tx) => {
       const rows = await tx.recurringInvoice.findMany({

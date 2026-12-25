@@ -10,6 +10,8 @@ import {
   type InvoiceTimelineEvent,
   type InvoiceTimelineItem,
   type InvoiceTimelineOutcome,
+  type InvoiceWorkQueueItem,
+  type InvoiceWorkQueueView,
   InvoiceId,
   INVOICE_LIMITS,
   PayInvoiceRequest,
@@ -923,7 +925,13 @@ export function createInvoicesMock(
     const known = timelines.get(r.id);
     if (known) return known;
     const items: InvoiceTimelineItem[] = [];
-    if (r.issuedAt) items.push(timelineItem(r, 'INVOICE_SENT', r.issuedAt));
+    // Invoices Review 3 R10: INV-2026-0104's invoice email failed (a Failed Sends row).
+    if (r.issuedAt)
+      items.push(
+        timelineItem(r, 'INVOICE_SENT', r.issuedAt, {
+          ...(r.id === invoiceId(12) ? { outcome: 'FAILED' as const } : {}),
+        }),
+      );
     // The overdue fixture (INV-2026-0098) has one of each outcome, oldest first.
     if (r.id === invoiceId(3) && r.dueOn) {
       const sys = { automatic: true };
@@ -1193,6 +1201,77 @@ export function createInvoicesMock(
         )
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number.localeCompare(a.number));
       return copy({ ...page(found, q), paymentsEnabled, today: day });
+    },
+    // Invoices Review 3 R10: the billing work queue, as the API builds it: drafts, scheduled
+    // invoices, overdue balances and invoices whose newest email failed (never archived,
+    // canceled or paid ones; Staff: their own clients).
+    workQueue: async () => {
+      await mockDelay();
+      const day = today();
+      const live = s.rows.filter((r) => visible(r) && !r.archivedAt);
+      const item = (r: Row) => toListItem(r, day);
+      const entry = (
+        view: InvoiceWorkQueueView,
+        r: Row,
+        failedSend: InvoiceWorkQueueItem['failedSend'] = null,
+      ): InvoiceWorkQueueItem => ({
+        view,
+        invoice: item(r),
+        nextAction: (
+          {
+            DRAFTS: 'SEND',
+            SCHEDULED: 'WAIT_FOR_SEND',
+            OVERDUE: 'REMIND_OR_RECORD',
+            FAILED_SENDS: 'RESEND',
+          } as const
+        )[view],
+        failedSend,
+      });
+      const drafts = live
+        .filter((r) => r.status === 'DRAFT')
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .map((r) => entry('DRAFTS', r));
+      const scheduled = live
+        .filter((r) => r.status === 'SCHEDULED')
+        .sort((a, b) => (a.scheduledFor ?? '9999').localeCompare(b.scheduledFor ?? '9999'))
+        .map((r) => entry('SCHEDULED', r));
+      const overdue = live
+        .filter((r) => r.status === 'OPEN')
+        .filter((r) => {
+          const i = item(r);
+          return i.dueState === 'OVERDUE' && i.balanceDueCents > 0;
+        })
+        .sort((a, b) => (a.dueOn ?? '').localeCompare(b.dueOn ?? ''))
+        .map((r) => entry('OVERDUE', r));
+      const failed = live
+        .filter((r) => r.status === 'OPEN')
+        .flatMap((r) => {
+          const last = timelineOf(r).find((i) => i.channel === 'EMAIL');
+          return last?.outcome === 'FAILED'
+            ? [
+                entry('FAILED_SENDS', r, {
+                  event:
+                    last.event === 'REMINDER'
+                      ? 'REMINDER'
+                      : last.event === 'OVERDUE_NOTICE'
+                        ? 'OVERDUE_NOTICE'
+                        : 'INVOICE',
+                  at: last.at,
+                  destination: last.destination,
+                }),
+              ]
+            : [];
+        });
+      return copy({
+        items: [...drafts, ...scheduled, ...overdue, ...failed],
+        counts: {
+          DRAFTS: drafts.length,
+          SCHEDULED: scheduled.length,
+          OVERDUE: overdue.length,
+          FAILED_SENDS: failed.length,
+        },
+        today: day,
+      });
     },
     // IP-F20: the money collected by method, as the API sums it (mock Stripe payments are card).
     paymentMethods: async (query = {}) => {

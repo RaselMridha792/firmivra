@@ -163,6 +163,8 @@ export const cases: CaseModule['cases'] = {
       dueOn: day(20),
     },
   },
+  // Invoices Review 3 R10: the billing work queue reads the firm's own invoices only.
+  'GET /api/v1/business/invoices/work-queue': { params: {} },
   'GET /api/v1/business/invoices/:id': { params: { id: 'invoice' } },
   'PUT /api/v1/business/invoices/:id': {
     params: { id: 'invoice' },

@@ -23,6 +23,7 @@ import {
   type InvoiceTimeline,
   type InvoiceList,
   type InvoicePdfLink,
+  type InvoiceWorkQueue,
   ListInvoicesQuery,
   ListPaymentsQuery,
   type PaymentPage,
@@ -96,6 +97,15 @@ export class InvoicesController {
     @Query(new ZodValidationPipe(ListPaymentsQuery)) q: z.output<typeof ListPaymentsQuery>,
   ): Promise<PaymentPage> {
     return this.invoices.payments(tenant.businessId, actorOf(auth, tenant), q);
+  }
+
+  /** Invoices Review 3 R10: the billing work queue (declared before `:id`). */
+  @Get('work-queue')
+  workQueue(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+  ): Promise<InvoiceWorkQueue> {
+    return this.invoices.workQueue(tenant.businessId, actorOf(auth, tenant));
   }
 
   /** IP-F17: the recurring invoice schedules (declared before `:id`). */

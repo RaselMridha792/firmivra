@@ -51,6 +51,7 @@ import {
   Invoice as InvoiceIcon,
   Lifebuoy,
   ListBullets,
+  ListChecks,
   Lightning,
   MagnifyingGlass,
   PaperPlaneTilt,
@@ -1484,6 +1485,8 @@ function Side({ paymentsEnabled, loaded }: { paymentsEnabled?: boolean; loaded: 
     },
     { href: '/services-pricing', label: 'Services & Pricing', icon: ListBullets, change: false },
     { href: '/reports', label: 'Payment Reports', icon: ChartBar, change: false },
+    // Invoices Review 3 R10: drafts, scheduled, overdue and failed sends, with the next action.
+    { href: '/invoices/work-queue', label: 'Billing Work Queue', icon: ListChecks, change: false },
     // IP-F17: the routes the review found missing.
     { href: '/invoices/payments', label: 'View All Payments', icon: ListBullets, change: false },
     {

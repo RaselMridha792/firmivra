@@ -623,6 +623,67 @@ export const InvoiceList = z.object({
 });
 export type InvoiceList = z.infer<typeof InvoiceList>;
 
+// ---------- Invoices Review 3 R10: the billing work queue ----------
+
+/**
+ * The work queue's views: drafts not sent yet, invoices scheduled to go out, overdue balances,
+ * and invoices whose latest email to the client failed.
+ */
+export const InvoiceWorkQueueView = z.enum(['DRAFTS', 'SCHEDULED', 'OVERDUE', 'FAILED_SENDS']);
+export type InvoiceWorkQueueView = z.infer<typeof InvoiceWorkQueueView>;
+export const INVOICE_WORK_QUEUE_LABELS: Readonly<Record<InvoiceWorkQueueView, string>> = {
+  DRAFTS: 'Drafts',
+  SCHEDULED: 'Scheduled',
+  OVERDUE: 'Overdue Balances',
+  FAILED_SENDS: 'Failed Sends',
+};
+
+/** What to do next on a row of the queue. */
+export const InvoiceNextAction = z.enum(['SEND', 'WAIT_FOR_SEND', 'REMIND_OR_RECORD', 'RESEND']);
+export type InvoiceNextAction = z.infer<typeof InvoiceNextAction>;
+export const INVOICE_NEXT_ACTION_LABELS: Readonly<Record<InvoiceNextAction, string>> = {
+  SEND: 'Review and send',
+  WAIT_FOR_SEND: 'Check before it sends',
+  REMIND_OR_RECORD: 'Send a reminder or record a payment',
+  RESEND: 'Check the email address and resend',
+};
+
+/** The email that failed: which one, when and to which address (masked). */
+export const InvoiceFailedSend = z.object({
+  event: z.enum(['INVOICE', 'REMINDER', 'OVERDUE_NOTICE']),
+  at: DateTime,
+  destination: z.string(),
+});
+export type InvoiceFailedSend = z.infer<typeof InvoiceFailedSend>;
+
+export const InvoiceWorkQueueItem = z.object({
+  view: InvoiceWorkQueueView,
+  /** The invoice as the list shows it: its status, balance, due and send days. */
+  invoice: InvoiceListItem,
+  nextAction: InvoiceNextAction,
+  /** FAILED_SENDS only: the email that failed. */
+  failedSend: InvoiceFailedSend.nullable(),
+});
+export type InvoiceWorkQueueItem = z.infer<typeof InvoiceWorkQueueItem>;
+
+/**
+ * GET /business/invoices/work-queue: every row of the four views (at most `limit` per view,
+ * oldest work first), with the full count of each. Staff see their own clients' invoices only;
+ * archived and canceled invoices are never work.
+ */
+export const InvoiceWorkQueue = z.object({
+  items: z.array(InvoiceWorkQueueItem),
+  counts: z.object({
+    DRAFTS: z.number().int(),
+    SCHEDULED: z.number().int(),
+    OVERDUE: z.number().int(),
+    FAILED_SENDS: z.number().int(),
+  }),
+  /** The firm's calendar date now (IP-F06): overdue days count from it. */
+  today: CalendarDate,
+});
+export type InvoiceWorkQueue = z.infer<typeof InvoiceWorkQueue>;
+
 const Amount = z
   .number()
   .int('Use whole cents')
