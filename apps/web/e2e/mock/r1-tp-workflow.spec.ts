@@ -73,6 +73,7 @@ test('a plan runs from work to internal review, client review, a request, revisi
 
   // The client's documented approval of the exact version sent.
   await action(page, 'Record Client Approval').click();
+  await page.getByTestId('approval-dialog').getByLabel('Approval method *').selectOption('PHONE');
   await page
     .getByTestId('approval-dialog')
     .getByLabel('How it was approved *')

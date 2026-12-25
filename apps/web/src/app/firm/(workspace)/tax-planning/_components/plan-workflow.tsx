@@ -1,6 +1,13 @@
 'use client';
 
-import type { PlanAction, PlanRequest, TaxPlanDetail } from '@firmivra/types';
+import {
+  type PlanAction,
+  type PlanRequest,
+  RecordPlanApprovalRequest,
+  TAX_PLAN_APPROVAL_METHOD_LABELS,
+  TaxPlanApprovalManualMethod,
+  type TaxPlanDetail,
+} from '@firmivra/types';
 import { Badge, Button, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import { useRouter } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
@@ -242,6 +249,12 @@ export function PlanWorkflow({
                     <span className="text-heading">
                       Version {a.version} approved {dayText(a.approvedOn)} ·{' '}
                       {a.method === 'PORTAL' ? 'in the portal' : 'documented manual approval'}
+                      {a.manualMethod ? (
+                        <span data-testid="approval-method">
+                          {' · '}
+                          {TAX_PLAN_APPROVAL_METHOD_LABELS[a.manualMethod]}
+                        </span>
+                      ) : null}
                     </span>
                     {a.note ? <span className="block text-muted">{a.note}</span> : null}
                     <span className="block text-xs text-muted">
@@ -663,8 +676,11 @@ function RequestDialog({
   );
 }
 
-/** How a documented approval reached the firm; kept at the start of its note. */
-const APPROVAL_METHODS = ['Email', 'Phone', 'In person', 'Signed document', 'Other'] as const;
+/**
+ * Review 3 R11-R12: how a documented approval reached the firm. Staff choose it (nothing is
+ * chosen for them) and it is kept with the approval, apart from the note.
+ */
+const APPROVAL_METHODS = TaxPlanApprovalManualMethod.options;
 
 function ApprovalDialog({
   plan,
@@ -673,29 +689,49 @@ function ApprovalDialog({
 }: {
   plan: TaxPlanDetail;
   onClose: () => void;
-  onSubmit: (body: { version?: number; approvedOn: string; note: string }) => Promise<void>;
+  onSubmit: (body: {
+    version?: number;
+    manualMethod: TaxPlanApprovalManualMethod;
+    approvedOn: string;
+    note: string;
+  }) => Promise<void>;
 }) {
   // R11: the approval is of the version sent last, the one the client has in front of them.
   const version = plan.workflow.sentVersion;
   const [today] = useState(() => new Date().toLocaleDateString('en-CA'));
   const [on, setOn] = useState(today);
-  const [method, setMethod] = useState<string>(APPROVAL_METHODS[0]);
+  const [method, setMethod] = useState<TaxPlanApprovalManualMethod | ''>('');
   const [note, setNote] = useState('');
+  const [tried, setTried] = useState(false);
+  // The same rule the API applies (packages/types): the method is one of the five, the date is
+  // a day, the note has words.
+  const checked = RecordPlanApprovalRequest.safeParse({
+    ...(version !== null ? { version } : {}),
+    manualMethod: method,
+    approvedOn: on,
+    note,
+    etag: plan.etag,
+  });
   return (
     <Shell
       title="Record Client Approval"
       subtitle="The client’s approval of one exact version, with the date and how it was given."
       testId="approval-dialog"
       submit="Record Approval"
-      disabled={!on || !note.trim() || version === null}
+      disabled={version === null}
       onClose={onClose}
-      onSubmit={() =>
-        onSubmit({
+      onSubmit={async () => {
+        if (!checked.success || method === '') {
+          setTried(true);
+          return;
+        }
+        await onSubmit({
           ...(version !== null ? { version } : {}),
+          manualMethod: method,
           approvedOn: on,
-          note: `${method}: ${note.trim()}`,
-        })
-      }
+          note: note.trim(),
+        });
+      }}
     >
       <Select
         label="Approved version *"
@@ -713,20 +749,30 @@ function ApprovalDialog({
         type="date"
         max={today}
         value={on}
+        error={tried && !on ? 'Choose the day the client approved' : undefined}
         onChange={(e) => setOn(e.target.value)}
       />
       <Select
         label="Approval method *"
+        hint="How the client’s approval reached the firm."
         value={method}
-        onChange={(e) => setMethod(e.target.value)}
-        options={APPROVAL_METHODS.map((m) => ({ value: m, label: m }))}
+        error={tried && method === '' ? 'Choose how the approval reached the firm' : undefined}
+        onChange={(e) => setMethod(e.target.value as TaxPlanApprovalManualMethod | '')}
+        options={[
+          { value: '', label: 'Choose a method…' },
+          ...APPROVAL_METHODS.map((m) => ({
+            value: m,
+            label: TAX_PLAN_APPROVAL_METHOD_LABELS[m],
+          })),
+        ]}
       />
       <Textarea
         label="How it was approved *"
         rows={3}
-        maxLength={1900}
+        maxLength={2000}
         placeholder="For example: confirmed in a reply to the plan’s message."
         value={note}
+        error={tried && !note.trim() ? 'Write how the approval was documented' : undefined}
         onChange={(e) => setNote(e.target.value)}
       />
     </Shell>

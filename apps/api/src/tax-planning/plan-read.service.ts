@@ -410,6 +410,7 @@ export class TaxPlanReadService {
         id: a.id,
         version: a.version,
         method: a.method,
+        manualMethod: a.manualMethod,
         approvedOn: day(a.approvedOn)!,
         note: a.note,
         documentId: a.documentId,

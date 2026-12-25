@@ -1682,9 +1682,8 @@ export class TaxPlansService {
           planId: id,
           version: sent.version,
           method: 'MANUAL',
-          // Review 3 R11-R12: the database wants how a manual approval came. Until the screen
-          // sends it, it is OTHER and the note says how.
-          manualMethod: body.manualMethod ?? 'OTHER',
+          // Review 3 R11-R12: how the approval reached the firm, as staff chose it.
+          manualMethod: body.manualMethod,
           approvedOn: toDay(body.approvedOn),
           note: body.note,
           documentId: body.documentId ?? null,
@@ -1696,7 +1695,12 @@ export class TaxPlansService {
         tx,
         'tax_plan.approval_recorded',
         { type: 'tax_plan', id },
-        { clientId: plan.clientId, version: sent.version, method: 'MANUAL' },
+        {
+          clientId: plan.clientId,
+          version: sent.version,
+          method: 'MANUAL',
+          manualMethod: body.manualMethod,
+        },
       );
       return this.read.detailById(ctx, id);
     });

@@ -339,6 +339,7 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { documentId: 'document' },
     body: {
       etag: ETAG,
+      manualMethod: 'EMAIL',
       approvedOn: '2026-01-02',
       note: 'Fake approval note',
       documentId: PLACEHOLDER,

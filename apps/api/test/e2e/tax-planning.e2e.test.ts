@@ -2980,7 +2980,11 @@ describe('the approved workflow (Review 2)', () => {
         'post',
         `/plans/${p.id}/approvals`,
         ownerA,
-        await withEtag(p.id, { approvedOn: '2099-01-01', note: 'By phone (fake).' }),
+        await withEtag(p.id, {
+          manualMethod: 'PHONE',
+          approvedOn: '2099-01-01',
+          note: 'By phone (fake).',
+        }),
       ),
       400,
       'VALIDATION_FAILED',
@@ -2989,13 +2993,18 @@ describe('the approved workflow (Review 2)', () => {
       p.id,
       'approvals',
       // Yesterday: day() is a UTC date, the firm's today may be a day behind.
-      await withEtag(p.id, { approvedOn: day(-1), note: 'Approved by phone (fake).' }),
+      await withEtag(p.id, {
+        manualMethod: 'PHONE',
+        approvedOn: day(-1),
+        note: 'Approved by phone (fake).',
+      }),
     );
     expect(approved.status).toBe('CLIENT_APPROVED');
     expect(approved.workflow.approvedVersion).toBe(sentAgain);
     expect(approved.workflow.approvals[0]).toMatchObject({
       version: sentAgain,
       method: 'MANUAL',
+      manualMethod: 'PHONE',
       approvedOn: day(-1),
       recordedBy: { userId: ownerA.id },
     });
@@ -3060,7 +3069,7 @@ describe('the approved workflow (Review 2)', () => {
         'post',
         `/plans/${p.id}/approvals`,
         ownerB,
-        { approvedOn: day(0), note: 'x', etag: 'x' },
+        { manualMethod: 'PHONE', approvedOn: day(0), note: 'x', etag: 'x' },
         'b',
       ),
       404,
@@ -3728,7 +3737,11 @@ describe("the client's plans in the portal (P4-8)", () => {
       'post',
       `/plans/${p.id}/approvals`,
       ownerA,
-      await withEtag(p.id, { approvedOn: day(-1), note: 'By phone (fake).' }),
+      await withEtag(p.id, {
+        manualMethod: 'PHONE',
+        approvedOn: day(-1),
+        note: 'By phone (fake).',
+      }),
     );
     expectError(early, 409, 'INVALID_STATUS');
     expect(JSON.stringify(early.body)).toContain('opened for revision');
@@ -3787,7 +3800,12 @@ describe("the client's plans in the portal (P4-8)", () => {
       'post',
       `/plans/${p.id}/approvals`,
       ownerA,
-      await withEtag(p.id, { version: p.version, approvedOn: day(-1), note: 'By phone (fake).' }),
+      await withEtag(p.id, {
+        version: p.version,
+        manualMethod: 'PHONE',
+        approvedOn: day(-1),
+        note: 'By phone (fake).',
+      }),
     );
     expectError(old, 409, 'INVALID_STATUS');
     expect(JSON.stringify(old.body)).toContain(`replaced by version ${revised}`);
@@ -3802,7 +3820,11 @@ describe("the client's plans in the portal (P4-8)", () => {
     const approved = await step(
       p.id,
       'approvals',
-      await withEtag(p.id, { approvedOn: day(-1), note: 'Email: confirmed by the client (fake).' }),
+      await withEtag(p.id, {
+        manualMethod: 'EMAIL',
+        approvedOn: day(-1),
+        note: 'Email: confirmed by the client (fake).',
+      }),
     );
     expect(approved.status).toBe('CLIENT_APPROVED');
     expect(approved.workflow.approvedVersion).toBe(revised);
@@ -3810,6 +3832,7 @@ describe("the client's plans in the portal (P4-8)", () => {
       expect.objectContaining({
         version: revised,
         method: 'MANUAL',
+        manualMethod: 'EMAIL',
         approvedOn: day(-1),
         note: 'Email: confirmed by the client (fake).',
       }),

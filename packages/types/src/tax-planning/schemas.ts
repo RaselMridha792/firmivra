@@ -71,6 +71,14 @@ export const CustomGoals = z
     });
   });
 
+/** Review 3 R11-R12: how a manual approval reached the firm, in words. */
+export const TAX_PLAN_APPROVAL_METHOD_LABELS: Record<TaxPlanApprovalManualMethod, string> = {
+  EMAIL: 'Email',
+  PHONE: 'Phone',
+  IN_PERSON: 'In person',
+  SIGNED_DOCUMENT: 'Signed document',
+  OTHER: 'Other',
+};
 export const PlanStrategyId = z.uuid();
 export const PlanDocumentId = z.uuid();
 export const PlanningStrategyId = z.uuid();
@@ -396,6 +404,8 @@ export const PlanApproval = z.object({
   id: z.uuid(),
   version: z.number().int(),
   method: z.enum(['PORTAL', 'MANUAL']),
+  /** Review 3 R11-R12: how a manual approval reached the firm; null for the client's own (PORTAL). */
+  manualMethod: TaxPlanApprovalManualMethod.nullable(),
   approvedOn: CalendarDate,
   /** How a manual approval was documented. */
   note: z.string().nullable(),
@@ -799,11 +809,12 @@ export type StaffApprovePlanRequest = z.input<typeof StaffApprovePlanRequest>;
  * Review 2 workflow: POST .../plans/{id}/approvals records the client's documented approval of an
  * exact version sent for review (the newest by default), with its date (never after today) and how
  * it was documented, optionally with the proof (a document of the client's): Client Approved.
- * `manualMethod` is how the approval reached the firm (Review 3 R11-R12); left out, it is OTHER.
+ * `manualMethod` is how the approval reached the firm (Review 3 R11-R12): staff choose it, it has
+ * no default.
  */
 export const RecordPlanApprovalRequest = z.strictObject({
   version: z.number().int().min(1).optional(),
-  manualMethod: TaxPlanApprovalManualMethod.optional(),
+  manualMethod: TaxPlanApprovalManualMethod,
   approvedOn: CalendarDate,
   note: text(2_000, 'many'),
   documentId: z.uuid().nullable().optional(),

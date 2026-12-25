@@ -1,6 +1,11 @@
 'use client';
 
-import type { PlanStrategy, PlanningClientRow, TaxPlanDetail } from '@firmivra/types';
+import {
+  type PlanStrategy,
+  type PlanningClientRow,
+  TAX_PLAN_APPROVAL_METHOD_LABELS,
+  type TaxPlanDetail,
+} from '@firmivra/types';
 import { Avatar, Button, Checkbox, Input, Modal, Select, Textarea, Toast } from '@firmivra/ui';
 import {
   ArrowLeft,
@@ -2533,9 +2538,11 @@ function VersionView({
                 .map((a) => (
                   <li key={a.id} className="text-heading" data-testid="version-approval">
                     Approved by the client on {dayText(a.approvedOn)} (
-                    {a.method === 'PORTAL' ? 'in the portal' : 'documented manual approval'})
-                    {a.note ? `: ${a.note}` : ''}. Recorded by {a.recordedBy?.name ?? 'the client'},{' '}
-                    {dateTimeText(a.createdAt)}.
+                    {a.method === 'PORTAL'
+                      ? 'in the portal'
+                      : `documented manual approval${a.manualMethod ? `, ${TAX_PLAN_APPROVAL_METHOD_LABELS[a.manualMethod].toLowerCase()}` : ''}`}
+                    ){a.note ? `: ${a.note}` : ''}. Recorded by {a.recordedBy?.name ?? 'the client'}
+                    , {dateTimeText(a.createdAt)}.
                   </li>
                 ))}
             </ul>

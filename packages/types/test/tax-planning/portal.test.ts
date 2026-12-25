@@ -98,8 +98,22 @@ describe("the client's answer to the firm (R12)", () => {
 
 describe('Record Client Approval (R11)', () => {
   it('needs the date and how it was given, for one exact version', () => {
-    const body = { approvedOn: '2026-12-01', note: 'Phone: confirmed (fake).', etag: 'e1' };
+    const body = {
+      manualMethod: 'PHONE',
+      approvedOn: '2026-12-01',
+      note: 'Confirmed on a call (fake).',
+      etag: 'e1',
+    };
     expect(RecordPlanApprovalRequest.safeParse({ ...body, version: 2 }).success).toBe(true);
+    // Review 3 R11-R12: how the approval reached the firm is chosen, never assumed.
+    expect(RecordPlanApprovalRequest.safeParse({ ...body, manualMethod: undefined }).success).toBe(
+      false,
+    );
+    expect(RecordPlanApprovalRequest.safeParse({ ...body, manualMethod: 'FAX' }).success).toBe(
+      false,
+    );
+    for (const manualMethod of ['EMAIL', 'PHONE', 'IN_PERSON', 'SIGNED_DOCUMENT', 'OTHER'])
+      expect(RecordPlanApprovalRequest.safeParse({ ...body, manualMethod }).success).toBe(true);
     expect(RecordPlanApprovalRequest.safeParse({ ...body, note: ' ' }).success).toBe(false);
     expect(RecordPlanApprovalRequest.safeParse({ ...body, version: 0 }).success).toBe(false);
     expect(RecordPlanApprovalRequest.safeParse({ ...body, approvedOn: 'today' }).success).toBe(

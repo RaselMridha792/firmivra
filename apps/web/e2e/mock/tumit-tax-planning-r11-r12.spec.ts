@@ -39,9 +39,12 @@ test('R11: the approval is of the version sent last, with its date and method', 
   await expect(version.getByRole('option')).toHaveCount(1);
   await expect(d).toContainText('An earlier version is not approved in its place.');
   const record = dialog(page).getByRole('button', { name: 'Record Approval' });
-  await expect(record).toBeDisabled();
-  await d.getByLabel('Approval method *').selectOption('Phone');
+  // The method is chosen, never assumed (the manual approval method screen, R11-R12).
+  await expect(d.getByLabel('Approval method *')).toHaveValue('');
   await d.getByLabel('How it was approved *').fill('Confirmed on a call (fake).');
+  await record.click();
+  await expect(d).toContainText('Choose how the approval reached the firm');
+  await d.getByLabel('Approval method *').selectOption('PHONE');
   await record.click();
   await expect(page.getByText('Client approval recorded.')).toBeVisible();
   await expect(editor).toContainText('Client Approved');
@@ -49,7 +52,8 @@ test('R11: the approval is of the version sent last, with its date and method', 
   const approvals = page.getByTestId('plan-approvals');
   await expect(approvals).toContainText('Version 1 approved');
   await expect(approvals).toContainText('documented manual approval');
-  await expect(approvals).toContainText('Phone: Confirmed on a call (fake).');
+  await expect(approvals.getByTestId('approval-method')).toContainText('Phone');
+  await expect(approvals).toContainText('Confirmed on a call (fake).');
   // Approval, implementation and delivery stay apart.
   await expect(action(page, 'Mark Implemented')).toBeVisible();
   await expect(action(page, 'Deliver to Client')).toBeVisible();
