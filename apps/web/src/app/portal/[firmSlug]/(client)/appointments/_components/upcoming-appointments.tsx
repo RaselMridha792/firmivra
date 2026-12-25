@@ -128,7 +128,9 @@ export function UpcomingAppointments({
       ) : null}
       <PageState query={upcoming}>
         {(items) => {
-          const recent = (past.data ?? []).slice(0, 2);
+          const recent = (past.data ?? [])
+            .filter((item) => item.status !== 'CANCELLED')
+            .slice(0, 2);
           return (
             <ul className="flex flex-col divide-y divide-border">
               {!items.length ? (

@@ -571,6 +571,40 @@ describe('booking', () => {
     });
   });
 
+  it('R16: keeps the type’s service on the record, so the firm sees what was booked', async () => {
+    const service = await asOwner(ids.firmP, (tx) =>
+      tx.service.create({
+        data: { businessId: ids.firmP, name: `Tax planning ${run}`, kind: 'OTHER' },
+        select: { id: true },
+      }),
+    );
+    const typed = exact(
+      AppointmentType,
+      await firm('post', '/appointment-types', {
+        name: `Planning call ${run}`,
+        durationMinutes: 30,
+        clientBookable: true,
+      }),
+      201,
+    );
+    await asOwner(ids.firmP, (tx) =>
+      tx.appointmentType.update({ where: { id: typed.id }, data: { serviceId: service.id } }),
+    );
+    const mine = await book(people.clientB, typed.id, at(45, '09:00'));
+    const other = await book(people.clientB, consult.id, at(45, '10:00'));
+    const stored = await asOwner(ids.firmP, (tx) =>
+      tx.appointment.findMany({
+        where: { businessId: ids.firmP, id: { in: [mine.id, other.id] } },
+        orderBy: { startsAt: 'asc' },
+        select: { serviceId: true, typeId: true },
+      }),
+    );
+    expect(stored).toEqual([
+      { serviceId: service.id, typeId: typed.id },
+      { serviceId: null, typeId: consult.id },
+    ]);
+  });
+
   it('otherwise the free member with the fewest appointments that day (then by name)', async () => {
     await firmBook({ clientId: ids.cX, staffUserId: people.staffP1.id, startsAt: at(4, '11:00') });
     // staffP1 has one that day, staffP2 none: staffP2.
