@@ -29,6 +29,7 @@ import {
   type ListClientsResponse,
   type RevealedTaxId,
   RevealTaxIdRequest,
+  SetClientStatusRequest,
   UpdateClientProfileRequest,
   UpdateClientRequest,
 } from '@firmivra/types';
@@ -230,6 +231,23 @@ export class ClientsController {
     @Param('id', idPipe) id: string,
   ): Promise<ClientRecord> {
     return this.clients.archive(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /**
+   * Clients Review 3 R17: one client's stage (Set status, Mark Inactive, Reactivate), Owner and
+   * Admin as bulk Change Status. 409 CLIENT_ARCHIVED.
+   */
+  @Post(':id/status')
+  @Roles(...FIRM_MANAGERS)
+  @HttpCode(200)
+  setStatus(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Body(new ZodValidationPipe(SetClientStatusRequest))
+    body: z.output<typeof SetClientStatusRequest>,
+  ): Promise<ClientRecord> {
+    return this.clients.setStatus(tenant.businessId, actorOf(auth, tenant), id, body.status);
   }
 
   @Post(':id/restore')

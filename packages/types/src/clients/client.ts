@@ -18,6 +18,7 @@ import {
   ClientId,
   ClientProfile,
   ClientRecord,
+  SetClientStatusRequest,
   ClientTaxYear,
   ClientTaxYearHistory,
   ClientTaxYearList,
@@ -145,6 +146,12 @@ export function createClientsClient(request: ApiRequest) {
     /** Owner and Admin. */
     restore: async (id: string): Promise<ClientRecord> =>
       request(ClientRecord, `${clientPath(id)}/restore`, { method: 'POST', body: {} }),
+    /** Clients Review 3 R17: Owner and Admin. 409 CLIENT_ARCHIVED. */
+    setStatus: async (id: string, body: SetClientStatusRequest): Promise<ClientRecord> =>
+      request(ClientRecord, `${clientPath(id)}/status`, {
+        method: 'POST',
+        body: parseInput(SetClientStatusRequest, body),
+      }),
     /**
      * SSN, EIN and date of birth go in here and come back only as ssnLast4, einLast4 and
      * dateOfBirth. 409 CLIENT_ARCHIVED.
