@@ -629,6 +629,11 @@ export class InvoicesService {
     body: DraftBody,
   ) {
     const row = await this.load(tx, businessId, actor, id);
+    // Invoices Review 3 R05: a schedule that would bill $0 is never started. Thrown inside the
+    // save's transaction, so neither the invoice nor a waiting schedule is left behind.
+    if (body.recurring && row.totalCents <= 0) {
+      throw conflict('RECURRING_ZERO_TOTAL', INVOICE_ERRORS.RECURRING_ZERO_TOTAL);
+    }
     const { today } = await firmToday(tx, businessId);
     await syncDraftRecurrence(tx, this.audit, businessId, actor.userId, row, body.recurring, today);
   }
@@ -1211,6 +1216,7 @@ export class InvoicesService {
           intervalUnit: true,
           nextSendOn: true,
           status: true,
+          occurrences: true,
           autoSend: true,
           autopay: true,
           client: { select: { id: true, displayName: true } },
@@ -1235,6 +1241,8 @@ export class InvoicesService {
         amountCents: scheduleTotal(r),
         autoSend: r.autoSend,
         autopay: r.autopay,
+        // R05: only waiting for its draft to be sent.
+        waiting: r.status === 'PAUSED' && r.occurrences === 0,
       }));
     });
     await this.audit.log('invoices.recurring_listed', { type: 'invoice' }, { count: items.length });

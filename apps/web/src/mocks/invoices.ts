@@ -984,6 +984,69 @@ export function createInvoicesMock(
     };
     return { ...rule, nextSendOn: nextAfter(startOn, rule, endOn) };
   };
+  /** R05, as the API: a recurring invoice of $0 is refused before anything is saved. */
+  const zeroRecurring = (b: {
+    recurring?: unknown;
+    lines: { quantity: number; unitAmountCents: number; taxable: boolean }[];
+    discountCents: number;
+    taxRateId?: string | null;
+  }) => {
+    if (!b.recurring) return;
+    const rateBps = b.taxRateId ? (mockLiveTaxRate(b.taxRateId)?.rateBps ?? 0) : 0;
+    const amounts = b.lines.map((l) => ({
+      taxable: l.taxable,
+      cents: lineAmountCents(l.quantity, l.unitAmountCents),
+    }));
+    const subtotal = sum(amounts.map((a) => a.cents));
+    const taxable = sum(amounts.filter((a) => a.taxable).map((a) => a.cents));
+    const totalCents =
+      subtotal - b.discountCents + invoiceTaxCents(taxable, subtotal, b.discountCents, rateBps);
+    if (totalCents <= 0) {
+      throw fail(409, 'RECURRING_ZERO_TOTAL', 'A recurring invoice needs a total above $0');
+    }
+  };
+  /** R05, as the API's list: the schedules of drafts not sent yet, waiting PAUSED. */
+  const waitingSchedules = (): RecurringInvoiceDetail[] =>
+    s.rows
+      .filter((r) => r.status === 'DRAFT' && r.recurring?.status === 'PAUSED')
+      .filter((r) => r.recurring!.occurrences === 0 && visible(r))
+      .map((r) => {
+        const rule = r.recurring!;
+        const c = clientFixtures().find((x) => x.id === r.clientId);
+        return {
+          id: rule.id,
+          name: titleOf(r).slice(0, 100),
+          client: { id: r.clientId, displayName: c?.displayName ?? '' },
+          frequency: rule.frequency,
+          interval:
+            rule.frequency === 'CUSTOM' && rule.intervalCount && rule.intervalUnit
+              ? { count: rule.intervalCount, unit: rule.intervalUnit }
+              : null,
+          nextSendOn: rule.nextSendOn,
+          status: 'PAUSED' as const,
+          amountCents: figures(r).totalCents,
+          autoSend: false,
+          autopay: false,
+          startOn: rule.startOn,
+          endOn: rule.endOn,
+          maxOccurrences: rule.maxOccurrences,
+          occurrences: 0,
+          delivery: r.emailClient === false ? ('PORTAL' as const) : ('EMAIL_AND_PORTAL' as const),
+          waiting: true,
+          timezone: 'America/New_York',
+          upcoming: [],
+          lines: r.lines.map((l) => ({
+            description: l.description,
+            quantity: l.quantity,
+            unitAmountCents: l.unitAmountCents,
+            taxable: l.taxable ?? false,
+          })),
+          discountCents: r.discountCents,
+          discountReason: r.discountReason ?? null,
+          invoices: [],
+          history: [{ action: 'created', at: r.createdAt, by: r.createdBy?.name ?? null }],
+        };
+      });
   /** Sending starts it from the day the invoice opens. */
   const startSchedule = (r: InvoiceRecurrence | null, openOn: string) =>
     r && r.status === 'PAUSED' && r.occurrences === 0
@@ -1064,6 +1127,7 @@ export function createInvoicesMock(
       const client = reachable(b.clientId);
       engagementOf(client.id, b.engagementId);
       if (client.archivedAt) throw archived();
+      zeroRecurring(b);
       const link = linkOf(client.id, b);
       const at = now();
       const r = s.add({
@@ -1126,6 +1190,7 @@ export function createInvoicesMock(
         )
           throw fail(409, 'HAS_PAYMENTS', 'This invoice has a payment on it');
       }
+      if (!sent) zeroRecurring(b);
       const link = linkOf(r.clientId, b);
       const before = figures(r).totalCents;
       const was = { ...r };
@@ -1306,7 +1371,7 @@ export function createInvoicesMock(
     recurring: async () => {
       await mockDelay();
       return copy({
-        items: [...mockSchedules().values()].map((d) => ({
+        items: [...mockSchedules().values(), ...waitingSchedules()].map((d) => ({
           id: d.id,
           name: d.name,
           client: d.client,
@@ -1317,12 +1382,13 @@ export function createInvoicesMock(
           amountCents: d.amountCents,
           autoSend: d.autoSend,
           autopay: d.autopay,
+          waiting: d.waiting,
         })),
       });
     },
     recurringOne: async (id) => {
       await mockDelay();
-      const d = mockSchedules().get(id);
+      const d = mockSchedules().get(id) ?? waitingSchedules().find((w) => w.id === id);
       if (!d) throw fail(404, 'NOT_FOUND', 'Not found');
       // F13: the billed service's Stop Future Billing (mocks/service-billing-link.ts).
       const stop = mockBillingStops().get(id) ?? null;
@@ -1335,9 +1401,26 @@ export function createInvoicesMock(
     recurringAction: async (id, action) => {
       await mockDelay();
       manager();
+      const state = (m: string) => fail(409, 'RECURRING_STATE', m);
+      // R05, as the API: one waiting for its draft can only be ended; the draft stays, one-time.
+      const waitingOne = waitingSchedules().find((w) => w.id === id);
+      if (waitingOne) {
+        if (action !== 'end') throw state('This recurring invoice has not started');
+        const draft = s.rows.find((r) => r.recurring?.id === id);
+        if (draft) draft.recurring = null;
+        const ended: RecurringInvoiceDetail = {
+          ...waitingOne,
+          status: 'ENDED',
+          waiting: false,
+          nextSendOn: null,
+          upcoming: [],
+          history: [{ action: 'ended', at: now(), by: mockMe.name }, ...waitingOne.history],
+        };
+        mockSchedules().set(id, ended);
+        return copy(ended);
+      }
       const d = mockSchedules().get(id);
       if (!d) throw fail(404, 'NOT_FOUND', 'Not found');
-      const state = (m: string) => fail(409, 'RECURRING_STATE', m);
       if (action === 'send-now') {
         if (d.status !== 'ACTIVE' || !d.nextSendOn) {
           throw state('Only an active recurring invoice can send its next invoice now');

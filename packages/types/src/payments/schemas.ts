@@ -887,6 +887,11 @@ export const RecurringInvoiceRow = z.object({
   amountCents: z.number().int(),
   autoSend: z.boolean(),
   autopay: z.boolean(),
+  /**
+   * Invoices Review 3 R05: it only waits for its draft invoice to be sent: nothing was made yet.
+   * It can be ended (the draft stays, as a one-time invoice) but not paused or resumed.
+   */
+  waiting: z.boolean().optional(),
 });
 export type RecurringInvoiceRow = z.infer<typeof RecurringInvoiceRow>;
 export const RecurringInvoiceList = z.object({ items: z.array(RecurringInvoiceRow) });
@@ -904,7 +909,7 @@ export const RecurringInvoiceDetail = RecurringInvoiceRow.extend({
   /** Invoices made so far, the first one included. */
   occurrences: z.number().int(),
   delivery: InvoiceDelivery,
-  /** True while it only waits for its draft invoice to be sent (nothing can be done to it yet). */
+  /** True while it only waits for its draft invoice to be sent (R05: it can only be ended). */
   waiting: z.boolean(),
   /** The firm's time zone, the one the send days are in. */
   timezone: z.string(),
@@ -1255,6 +1260,12 @@ export const InvoiceErrorCode = z.enum([
    */
   'RECURRING_END_TOO_SOON',
   /**
+   * 409 (Invoices Review 3 R05, create or update with Recurring on): the invoice's total is $0, so
+   * a schedule would bill nothing. Nothing is saved: no invoice and no schedule. Add an amount,
+   * or turn Recurring off to keep a $0 draft.
+   */
+  'RECURRING_ZERO_TOTAL',
+  /**
    * 409 (create, update): the payment terms are neither standard nor in the firm's own list (nor
    * the draft's current terms); choose other terms.
    */
@@ -1266,7 +1277,8 @@ export const InvoiceErrorCode = z.enum([
   'NOT_RESENDABLE',
   /**
    * 409 (IP-F18, pause, resume, end): the schedule is not in a state that allows it (resume a
-   * paused one, pause an active one, end either); one waiting for its draft is changed there.
+   * paused one, pause an active one, end either); one waiting for its draft can only be ended
+   * (R05), and is otherwise changed through that draft.
    */
   'RECURRING_STATE',
   /**
@@ -1323,6 +1335,8 @@ export const INVOICE_ERRORS = {
   RECEIPT_NOT_AVAILABLE: 'A receipt can be sent once the payment has gone through.',
   RECURRING_END_TOO_SOON:
     'The schedule ends before its second invoice. Choose a later end date or turn Recurring off.',
+  RECURRING_ZERO_TOTAL:
+    'A recurring invoice needs a total above $0.00. Nothing was saved. Add an amount, or turn Recurring off to save a $0.00 draft.',
   TERMS_NOT_OFFERED:
     "These payment terms are not in your firm's list. Choose other terms, or add them in Settings > Payments.",
   PAYMENT_PROVIDER_UNAVAILABLE:

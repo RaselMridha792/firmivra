@@ -378,8 +378,19 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
         next[key === 'lines' ? 'form' : key] ??= issue.message;
       }
     }
+    // Invoices Review 3 R05: a $0.00 invoice is never sent and never starts a schedule. Checked
+    // before anything is saved, so a refused start leaves no draft and no paused schedule behind;
+    // a one-time $0.00 invoice can still be kept with Save Draft.
     setErrors(next);
     if (Object.keys(next).length > 0) return;
+    if (totalCents <= 0 && (recurring.on || (andSend && !correcting))) {
+      setFailure(
+        recurring.on
+          ? INVOICE_ERRORS.RECURRING_ZERO_TOTAL
+          : 'A $0.00 invoice cannot be sent, so nothing was saved. Add an amount, or use Save Draft to keep it as a $0.00 draft.',
+      );
+      return;
+    }
     setBusy(true);
     try {
       const saved = invoiceId
