@@ -176,10 +176,10 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
           'expensesAssets',
           'Business Expenses & Assets',
           [
-            f.checkboxes(
-              'commonExpenses',
-              'Common Business Expenses (Check all that apply)',
-              opts({
+            f.checkboxes('commonExpenses', 'Common Business Expenses (Check all that apply)', [
+              // Intake guide B BK-01.1: a new business has none, and is not made to choose one.
+              { value: 'NONE', label: 'No expenses yet', exclusive: true },
+              ...opts({
                 RENT: 'Rent / Lease (Office or Equipment)',
                 UTILITIES: 'Utilities (Electricity, Water, Gas, Internet)',
                 OFFICE_SUPPLIES: 'Office Supplies',
@@ -204,7 +204,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
                 TAXES: 'Taxes (Payroll, Sales Tax, etc.)',
                 OTHER: 'Other (Please specify)',
               }),
-            ),
+            ]),
             f.text('commonExpensesOther', 'Other expense', {
               placeholder: 'Type other expense here...',
               showIf: has('commonExpenses', ['OTHER']),
