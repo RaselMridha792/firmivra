@@ -48,7 +48,7 @@ import {
   canEditInvoice,
 } from './inv-shared';
 import { InvoiceAttachments } from './invoice-attachments';
-import { PreviewLogo } from './invoice-preview';
+import { attachedText, InvoiceDocument, issuerOf } from './invoice-preview';
 import { InvoiceServicePlan, type PlanLine } from './invoice-service-plan';
 import { RecurringCard, recurringBody, recurringDraftOf, upcomingDays } from './recurring-card';
 
@@ -312,6 +312,8 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
     discountCents,
     taxRateBps: rateBps,
   });
+  /** R04: what the invoice being edited already received, for the preview's Paid and Balance due. */
+  const paidCents = editing?.amountPaidCents ?? 0;
 
   const update = (key: number, patch: Partial<LineDraft>) =>
     setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -1044,108 +1046,45 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
         subtitle="What your client sees. Nothing is saved or sent."
         onClose={() => setPreviewing(false)}
       >
-        <div data-testid="invoice-preview" className="flex flex-col gap-3 text-sm text-text">
-          {/* Client Portal Review 3 R10: the firm's logo heads the invoice, as on the client's copy. */}
-          <PreviewLogo />
-          <div className="flex flex-wrap justify-between gap-2">
-            <p>
-              <span className="block text-xs text-muted">Bill to</span>
-              <span className="font-semibold text-heading">
-                {clients.data?.items.find((c) => c.id === clientId)?.displayName ??
-                  source?.client.displayName ??
-                  'No client chosen yet'}
-              </span>
-            </p>
-            <p className="text-right">
-              <span className="block text-xs text-muted">Invoice</span>
-              <span className="font-semibold text-heading">
-                {editing ? editing.number : 'Numbered when saved'}
-              </span>
-            </p>
-          </div>
-          <dl className="grid grid-cols-3 gap-2">
-            <div>
-              <dt className="text-xs text-muted">Issued</dt>
-              <dd>{scheduledFor || localToday()}</dd>
-            </div>
-            {/* I-N02: a custom due date has no terms to show. */}
-            {terms !== CUSTOM ? (
-              <div>
-                <dt className="text-xs text-muted">Terms</dt>
-                <dd>{paymentTermLabel(terms)}</dd>
-              </div>
-            ) : null}
-            <div>
-              <dt className="text-xs text-muted">Due</dt>
-              <dd>{shownDue || 'Not chosen yet'}</dd>
-            </div>
-          </dl>
-          <table className="w-full text-left">
-            <thead className="text-xs text-muted">
-              <tr>
-                <th className="py-1 font-medium">Description</th>
-                <th className="py-1 text-right font-medium">Qty</th>
-                <th className="py-1 text-right font-medium">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {parsed.map((l, i) => (
-                <tr key={lines[i]?.key ?? i} className="border-t border-divider">
-                  <td className="py-1">{l.description || 'No description yet'}</td>
-                  <td className="py-1 text-right">
-                    {Number.isFinite(l.quantity) ? l.quantity : ''}
-                  </td>
-                  <td className="py-1 text-right">{money(lineAmountsCents[i] ?? 0)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <dl className="ml-auto grid w-56 grid-cols-2 gap-1">
-            <dt>Subtotal</dt>
-            <dd className="text-right">{money(subtotalCents)}</dd>
-            {discountCents > 0 ? (
-              <>
-                <dt>Discount</dt>
-                <dd className="text-right">-{money(discountCents)}</dd>
-                {discountReason.trim() ? (
-                  <>
-                    <dt>Discount reason</dt>
-                    <dd className="text-right">{discountReason.trim()}</dd>
-                  </>
-                ) : null}
-              </>
-            ) : null}
-            {taxCents > 0 ? (
-              <>
-                <dt>Tax ({pct(rateBps)})</dt>
-                <dd className="text-right">{money(taxCents)}</dd>
-              </>
-            ) : null}
-            <dt className="font-semibold text-heading">Total</dt>
-            <dd className="text-right font-semibold text-heading">{money(totalCents)}</dd>
-          </dl>
-          {notesToClient.trim() ? (
-            <p className="rounded-lg bg-canvas p-3">
-              <span className="block text-xs text-muted">Notes</span>
-              <span className="whitespace-pre-line">{notesToClient}</span>
-            </p>
-          ) : null}
-          {chosenTemplate?.memo ? (
-            <p className="whitespace-pre-line">{chosenTemplate.memo}</p>
-          ) : null}
-          {documentIds.length > 0 ? (
-            <p className="text-xs text-muted">
-              {documentIds.length === 1
-                ? '1 file attached'
-                : `${documentIds.length} files attached`}
-            </p>
-          ) : null}
-          {chosenTemplate?.footer ? (
-            <p className="border-t border-divider pt-2 text-xs whitespace-pre-line text-muted">
-              {chosenTemplate.footer}
-            </p>
-          ) : null}
-        </div>
+        {/* Invoices Review 3 R04: the same client-facing document as a saved invoice's preview. */}
+        <InvoiceDocument
+          document={{
+            issuer: issuerOf(editing?.issuer),
+            showLogo: chosenTemplate?.showLogo !== false,
+            clientName:
+              clients.data?.items.find((c) => c.id === clientId)?.displayName ??
+              source?.client.displayName ??
+              'No client chosen yet',
+            number: editing ? editing.number : 'Numbered when saved',
+            issued: dayText(scheduledFor || localToday()),
+            due: shownDue ? dayText(shownDue) : 'Not chosen yet',
+            // I-N02: a custom due date has no terms to show.
+            terms: terms !== CUSTOM ? paymentTermLabel(terms) : null,
+            lines: parsed.map((l, i) => ({
+              key: String(lines[i]?.key ?? i),
+              description: l.description || 'No description yet',
+              quantity: Number.isFinite(l.quantity) ? String(l.quantity) : '',
+              amount: money(lineAmountsCents[i] ?? 0),
+            })),
+            totals: [
+              ['Subtotal', money(subtotalCents), false] as const,
+              ...(discountCents > 0
+                ? [['Discount', `−${money(discountCents)}`, false] as const]
+                : []),
+              // As the saved invoice and its PDF word them: the tax of a chosen rate, then what
+              // was paid (an invoice being corrected) and what is still due.
+              ...(rateBps > 0 ? [[`Tax (${pct(rateBps)})`, money(taxCents), false] as const] : []),
+              ['Total', money(totalCents), true] as const,
+              ...(paidCents > 0 ? [['Paid', `−${money(paidCents)}`, false] as const] : []),
+              ['Balance due', money(Math.max(0, totalCents - paidCents)), true] as const,
+            ],
+            discountReason: discountCents > 0 ? discountReason.trim() || null : null,
+            notes: notesToClient.trim() ? notesToClient : null,
+            memo: chosenTemplate?.memo ?? null,
+            footer: chosenTemplate?.footer ?? null,
+            attachments: attachedText(documentIds.length),
+          }}
+        />
       </Modal>
     </div>
   );

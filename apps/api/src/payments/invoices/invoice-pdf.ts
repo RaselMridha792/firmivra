@@ -6,7 +6,7 @@ import {
   rgb,
   StandardFonts,
 } from 'pdf-lib';
-import type { Invoice } from '@firmivra/types';
+import { type Invoice, paymentTermLabel } from '@firmivra/types';
 import type { PdfLogo } from './invoice-logo.js';
 
 // IP-F09 (Octavia, Oct 27): an invoice as a PDF, the firm's Download PDF. What the client is
@@ -109,6 +109,30 @@ export function pdfTotals(
     ...(invoice.amountPaidCents > 0 ? [['Paid', -invoice.amountPaidCents, false] as const] : []),
     ['Balance due', invoice.balanceDueCents, true],
   ];
+}
+
+/**
+ * Invoices Review 3 R04: the text printed under the amounts, as heading and body, in the order
+ * the client's invoice page shows it: Payment terms, Notes (the note to the client), then the
+ * template's memo and its footer (no heading). Empty ones are left out; `internalNote` is never
+ * among them.
+ */
+export function pdfClientText(
+  invoice: Pick<Invoice, 'paymentTerms' | 'notesToClient' | 'memo' | 'footer'>,
+): (readonly [string, string])[] {
+  const text = (v: string | null | undefined) => v?.trim() ?? '';
+  return [
+    ['Payment terms', invoice.paymentTerms ? paymentTermLabel(invoice.paymentTerms) : ''] as const,
+    ['Notes', text(invoice.notesToClient)] as const,
+    ['', text(invoice.memo)] as const,
+    ['', text(invoice.footer)] as const,
+  ].filter(([, body]) => body.length > 0);
+}
+
+/** The wrapped lines of one description, for the tests: nothing of it is dropped. */
+export async function pdfDescriptionLines(description: string, width = 276): Promise<string[]> {
+  const doc = await PDFDocument.create();
+  return wrap(description, await doc.embedFont(StandardFonts.Helvetica), 10, width);
 }
 
 /** The logo's box at the top left of the first page, in points. */
@@ -255,12 +279,18 @@ export async function renderInvoicePdf(
   };
   header();
   for (const line of invoice.lines) {
-    if (y < PAGE.margin + 140) {
+    // Invoices Review 3 R04: the whole description, wrapped; never cut short with "...".
+    const text = wrap(line.description, regular, 10, cols.qty - cols.item - 30);
+    if (y - (text.length - 1) * 12 < PAGE.margin + 140) {
       page = doc.addPage([PAGE.width, PAGE.height]);
       y = PAGE.height - PAGE.margin;
       header();
     }
-    write(fit(line.description, regular, 10, cols.qty - cols.item - 30), cols.item, 10, regular);
+    for (const part of text.slice(0, -1)) {
+      write(part, cols.item, 10, regular);
+      y -= 12;
+    }
+    write(text.at(-1) ?? '', cols.item, 10, regular);
     writeRight(String(line.quantity), cols.qty + 30, 10, regular);
     writeRight(money(line.unitAmountCents), cols.unit + 50, 10, regular);
     writeRight(money(line.amountCents), cols.amount, 10, regular);
@@ -312,6 +342,32 @@ export async function renderInvoicePdf(
   if (invoice.status === 'CANCELED') {
     y -= 10;
     write('This invoice was canceled.', PAGE.margin, 10, bold, rgb(0.7, 0.1, 0.1));
+    y -= 14;
+  }
+  // R04: what the client reads under the amounts, as on their invoice page: the terms, the note
+  // to them and the template's memo and footer. The firm's internal note is never read here.
+  for (const [heading, body] of pdfClientText(invoice)) {
+    const lines = body.split(/\r?\n/).flatMap((p) => {
+      const wrapped = wrap(p, regular, 10, right - PAGE.margin);
+      return wrapped.length ? wrapped : [''];
+    });
+    y -= 12;
+    if (y - 14 < PAGE.margin) {
+      page = doc.addPage([PAGE.width, PAGE.height]);
+      y = PAGE.height - PAGE.margin;
+    }
+    if (heading) {
+      write(heading, PAGE.margin, 9, bold, NAVY);
+      y -= 14;
+    }
+    for (const line of lines) {
+      if (y < PAGE.margin) {
+        page = doc.addPage([PAGE.width, PAGE.height]);
+        y = PAGE.height - PAGE.margin;
+      }
+      write(line, PAGE.margin, 10, regular, heading ? INK : GREY);
+      y -= 13;
+    }
   }
   return doc.save();
 }

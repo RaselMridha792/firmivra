@@ -1306,7 +1306,9 @@ export class InvoicesService {
       return {
         invoice: await invoiceOf(tx, businessId, row, today),
         firm: business.name,
-        logoKeys: await pdfLogoKeys(tx, businessId, row.entityId),
+        // R04: none for a template set to "No logo", as on the invoice page.
+        logoKeys:
+          row.template?.showLogo === false ? [] : await pdfLogoKeys(tx, businessId, row.entityId),
       };
     });
     const link = await invoicePdfLink(

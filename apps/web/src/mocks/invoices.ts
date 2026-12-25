@@ -47,6 +47,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import lvpLogoLight from './assets/lvp-logo-light.png';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { engagementFixtures } from './engagements';
 import { catalogServiceRef } from './services-pricing';
@@ -614,8 +615,26 @@ const serviceOf = (r: Row) => {
 };
 const titleOf = (r: Row) => serviceOf(r)?.title ?? r.lines[0]?.description ?? '';
 
-function invoiceIssuer() {
+/** R04, as the API: the invoice template's memo, footer and logo switch, on every copy. */
+function templateText(r: Row) {
+  const t = r.template ? mockLiveTemplate(r.template.id) : undefined;
+  return { memo: t?.memo ?? null, footer: t?.footer ?? null, showLogo: t?.showLogo !== false };
+}
+
+/**
+ * `firmSide`: the firm's screens read the logo from the invoice's issuer (R04), so it carries the
+ * firm's uploaded logo or else the mock firm's own, as the workspace's branding does.
+ */
+/** The mock firm's own logo, as an absolute address on whatever site shows it. */
+const mockFirmLogo = () =>
+  new URL(
+    lvpLogoLight.src,
+    typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
+  ).href;
+
+function invoiceIssuer(showLogo = true, firmSide = false) {
   const settings = settingsFixture();
+  const logoUrl = settings.logoLightUrl ?? settings.logoUrl ?? (firmSide ? mockFirmLogo() : null);
   return {
     legalName: settings.business.legalName ?? settings.name,
     addressLine1: settings.addressLine1,
@@ -624,7 +643,7 @@ function invoiceIssuer() {
     state: settings.state,
     postalCode: settings.postalCode,
     country: settings.country,
-    logoUrl: settings.logoUrl,
+    logoUrl: showLogo ? logoUrl : null,
   };
 }
 
@@ -675,7 +694,9 @@ function toInvoice(r: Row, day: string): Invoice {
   return copy({
     ...toListItem(r, day),
     ...f,
-    issuer: invoiceIssuer(),
+    issuer: invoiceIssuer(templateText(r).showLogo, true),
+    memo: templateText(r).memo,
+    footer: templateText(r).footer,
     payments: r.payments.map(firmPayment),
     offlinePayments: r.offline,
     cancelReason: r.cancelReason,

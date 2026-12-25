@@ -495,6 +495,12 @@ export const Invoice = InvoiceListItem.extend({
   assignedTo: MemberRef.nullable(),
   /** IP-F03: the invoice template it uses. */
   template: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  /**
+   * Invoices Review 3 R04: the template's memo and footer, as the client's invoice, its PDF and
+   * the firm's previews all print them; null without a template or without that text.
+   */
+  memo: z.string().nullable().optional(),
+  footer: z.string().nullable().optional(),
   /** IP-F03: the chosen tax rate's id (the amounts are in `tax`). */
   taxRateId: z.uuid().nullable(),
   /** IP-F04: the client gets the email when the invoice opens (the portal shows it either way). */
@@ -1085,6 +1091,9 @@ export const MyInvoiceDetail = MyInvoice.extend({
   /** The firm's terms and notes for the client (IP-F02); the firm's internal note never comes. */
   paymentTerms: PaymentTerm.nullable(),
   notesToClient: z.string().nullable(),
+  /** Invoices Review 3 R04: the invoice template's memo and footer, as on the firm's PDF. */
+  memo: z.string().nullable().optional(),
+  footer: z.string().nullable().optional(),
   /** Newest first. */
   payments: z.array(MyInvoicePayment),
   /** Check and cash payments the firm recorded, live ones only; newest first. */

@@ -12,6 +12,7 @@ import {
   ArrowLeft,
   BellRinging,
   FileMagnifyingGlass,
+  FilePdf,
   Invoice as InvoiceIcon,
   LinkSimple,
   PaperPlaneTilt,
@@ -45,7 +46,7 @@ import {
   ViewPill,
 } from './inv-shared';
 import { InvoiceHistoryCard } from './invoice-history';
-import { InvoicePreviewDialog } from './invoice-preview';
+import { downloadInvoicePdf, InvoicePreviewDialog } from './invoice-preview';
 import { NewMessageDialog } from '../../messages/_components/messages-screen';
 
 /** Q23 (IP-041): how the client paid, once Stripe says: "card ••4242" or "bank ••6789". */
@@ -204,6 +205,15 @@ export function InvoiceDetail({
             <button type="button" className={outlined} onClick={() => setPreviewing(true)}>
               <FileMagnifyingGlass aria-hidden weight="fill" className="size-5 text-action" />{' '}
               Preview
+            </button>
+            {/* Invoices Review 3 R04: the client-facing PDF, its own action beside the pay link. */}
+            <button
+              type="button"
+              className={outlined}
+              disabled={busy}
+              onClick={() => void act(() => downloadInvoicePdf(i), `${i.number} saved as a PDF.`)}
+            >
+              <FilePdf aria-hidden weight="fill" className="size-5 text-action" /> Download PDF
             </button>
             <RequireRole roles={['OWNER', 'ADMIN']}>
               {/* I-N06: a draft, a scheduled invoice, or a sent one with nothing paid. */}
