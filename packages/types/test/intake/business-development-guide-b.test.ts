@@ -126,3 +126,25 @@ describe('BD-03.2 jurisdiction and requester', () => {
     expect(me).not.toHaveProperty('authorizedName');
   });
 });
+
+describe('BD-03.3 business name and identifiers', () => {
+  const start = { currentStatus: 'STARTING', formationPlace: 'NOT_YET' };
+  const names = (answers: Record<string, unknown>) =>
+    check({ ...start, ...answers }).paths.filter((p) => /name/i.test(p) && p !== 'fullName');
+
+  it('never requires a business name, not even with one in mind', () => {
+    expect(names({ hasNameInMind: false })).toEqual([]);
+    expect(names({ hasNameInMind: true })).toEqual([]);
+    expect(
+      check({ ...start, hasNameInMind: true, proposedName: 'Bean Cart' }).answers,
+    ).toMatchObject({ proposedName: 'Bean Cart' });
+    expect(question('businessName').required).toBe(false);
+  });
+
+  it('asks for no EIN, SSN or other identifier', () => {
+    const fields = intakeFields(form);
+    expect(fields.filter((f) => f.type === 'ein' || f.type === 'ssn')).toEqual([]);
+    const required = fields.filter((f) => f.required).map((f) => f.label);
+    expect(required.filter((l) => /\bEIN\b|tax id|identification number/i.test(l))).toEqual([]);
+  });
+});

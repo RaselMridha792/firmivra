@@ -377,9 +377,10 @@ describe('the follow-up questions show only for the answer they follow', () => {
 
   it('Business Development: a proposed name only when one is in mind', () => {
     const d = minimal.BUSINESS_DEVELOPMENT;
-    expect(issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, hasNameInMind: true }))).toEqual([
-      'proposedName',
-    ]);
+    expect(shown(BUSINESS_DEVELOPMENT_FORM, d).has('proposedName')).toBe(false);
+    expect(
+      shown(BUSINESS_DEVELOPMENT_FORM, { ...d, hasNameInMind: true }).has('proposedName'),
+    ).toBe(true);
     expect(
       issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, businessTaxYear: 'FISCAL' })),
     ).toEqual(['fiscalYearEndMonth']);

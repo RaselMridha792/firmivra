@@ -268,3 +268,40 @@ test('BD-03.2: the formation state, and who is authorized to request the service
   await expect(answer('In which state will you primarily operate')).toContainText('Georgia');
   await expect(answer('In which state is it formed or registered?')).toContainText('Delaware');
 });
+
+test('BD-03.3: a business not set up yet is sent with no name and no identifier', async ({
+  page,
+}) => {
+  await startForm(page, 'business-development');
+  const next = page.getByTestId('intake-next');
+  const line = page.getByTestId('step-line');
+  await expect(page.getByRole('textbox', { name: /EIN|Tax ID|Social Security/ })).toHaveCount(0);
+  const businessName = page.getByLabel('Business Name (if applicable)');
+  await fillRest(page);
+  await businessName.fill('');
+  await next.click();
+  await expect(line).toHaveText(/Business Details/, { timeout: 30_000 });
+
+  await page.getByLabel('I am starting a new business').check();
+  await page.getByLabel('It is not formed or registered yet').check();
+  await page
+    .getByRole('group', { name: /already have a business name in mind/ })
+    .getByLabel('Yes', { exact: true })
+    .check();
+  await fillRest(page);
+  const proposed = page.getByLabel(/please provide the business name below/);
+  await proposed.fill('');
+  await expect(page.getByText('It does not need to be final.')).toBeVisible();
+  await proposed.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bd-033-1440.png' });
+  await next.click();
+  await expect(line).toHaveText(/Additional Information/, { timeout: 30_000 });
+  await goToStep(page, /Review/);
+
+  await expect(page.getByLabel('I have read the agreement *')).toBeVisible({ timeout: 30_000 });
+  for (const box of await page.getByRole('checkbox', { name: /\*$/ }).all()) await box.check();
+  await page.getByLabel('Full Name *', { exact: true }).fill('Avery Example');
+  await page.getByLabel('Signature (type your full name) *').fill('Avery Example');
+  await next.click();
+  await expect(page).toHaveURL(/\/begin\/done\?form=business-development/, { timeout: 30_000 });
+});

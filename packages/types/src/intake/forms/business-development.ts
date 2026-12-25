@@ -199,7 +199,8 @@ export const BUSINESS_DEVELOPMENT_FORM: IntakeFormDefinition = {
             }),
             f.yesNo('hasNameInMind', 'Do you already have a business name in mind?', R),
             f.text('proposedName', 'If yes, please provide the business name below.', {
-              ...R,
+              // Intake guide B BD-03.3: a name not decided yet never stops the client.
+              help: 'It does not need to be final. You can leave this blank for now.',
               placeholder: 'Business Name',
               showIf: is('hasNameInMind', true),
             }),
