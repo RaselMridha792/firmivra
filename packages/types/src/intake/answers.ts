@@ -924,12 +924,19 @@ function requiredProblem(f: IntakeField, path: Path) {
   return { path, label: f.label, message };
 }
 
+/** BK-02.1: whether an upload slot needs its file now, given the form's earlier (shown) answers. */
+export const intakeUploadRequired = (
+  f: { required: boolean; optionalWhen?: IntakeCondition | undefined },
+  earlier: Readonly<Values>,
+): boolean => f.required && !(f.optionalWhen && intakeConditionHolds(f.optionalWhen, earlier));
+
 /** Submit-only rules: required answers, enough choices, rows and files, a reason when needed. */
 function completeness(
   f: IntakeField,
   value: IntakeAnswerValue | undefined,
   path: Path,
   uploads: Readonly<Record<string, number>>,
+  earlier: Readonly<Values> = {},
 ) {
   if (f.type === 'upload') {
     const answer = value as UploadAnswer | undefined;
@@ -937,7 +944,8 @@ function completeness(
       return [{ path, label: f.label, message: "Tell us why you don't have this document" }];
     }
     const files = uploads[f.key] ?? 0;
-    return f.required && files === 0 && !answer?.notAvailable ? [requiredProblem(f, path)] : [];
+    const needed = intakeUploadRequired(f, earlier) && files === 0 && !answer?.notAvailable;
+    return needed ? [requiredProblem(f, path)] : [];
   }
   if (!f.required) return [];
   if (value === undefined || (f.type === 'checkbox' && value !== true)) {
@@ -1035,7 +1043,10 @@ export function checkIntakeAnswers(
       if (found.problems.length) continue;
       if (found.value !== undefined) out[f.key] = found.value;
       issues.push(
-        ...completeness(f, found.value, [f.key], uploads).map((p) => ({ step: step.key, ...p })),
+        ...completeness(f, found.value, [f.key], uploads, out).map((p) => ({
+          step: step.key,
+          ...p,
+        })),
       );
     }
   }

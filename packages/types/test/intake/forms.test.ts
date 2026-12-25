@@ -83,6 +83,7 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     goodsOrServices: 'Handmade candles',
     startDate: '2023-03-01',
     startMonth: '2026-11',
+    documentsTiming: 'NOW',
     needsCatchUp: false,
     hadBookkeeperBefore: false,
     checkingAccounts: 1,

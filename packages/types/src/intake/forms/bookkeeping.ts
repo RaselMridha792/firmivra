@@ -11,6 +11,9 @@ import { address, f, fullName, has, is, opts, R, section, step } from './build.j
 
 const yes = (key: string, label: string) => f.yesNo(key, label, R);
 
+/** BK-02.1: the client chose to provide the documents later. */
+const later = is('documentsTiming', 'LATER');
+
 export const BOOKKEEPING_FORM: IntakeFormDefinition = {
   key: 'BOOKKEEPING',
   version: 1,
@@ -497,27 +500,53 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
       'documents',
       'Document Upload',
       [
+        // Intake guide B BK-02.1: a choice on the page; "later" makes every document optional.
+        section(
+          'timing',
+          'When You Will Provide Your Documents',
+          [
+            f.radio(
+              'documentsTiming',
+              'Would you like to provide your documents now or later?',
+              opts({
+                NOW: 'I will upload my documents now',
+                LATER: 'I will provide some or all of my documents later',
+              }),
+              R,
+            ),
+            f.info(
+              'documentsLaterNote',
+              'You can continue without uploading',
+              'None of the documents below are required today. Add any you have ready now, and provide the rest later.',
+              { showIf: is('documentsTiming', 'LATER') },
+            ),
+          ],
+          { subtitle: 'Choose what works best for you.' },
+        ),
         section(
           'required',
-          'Required Documents',
+          'Business Documents',
           [
             f.info(
               'uploadRules',
               'Accepted file types',
-              'PDF, JPG, PNG (Max file size: 100 MB per file). All documents are securely uploaded and encrypted. If you do not have a required document, select "I don\'t have this document" and tell us why.',
+              'PDF, JPG, PNG (Max file size: 100 MB per file). All documents are securely uploaded and encrypted. If you do not have a document, select "I don\'t have this document" and tell us why.',
             ),
             f.upload('formationDocument', 'Business Formation Document', {
               ...R,
+              optionalWhen: later,
               notAvailable: true,
               help: 'Upload your business formation document (e.g., Articles of Organization, Articles of Incorporation, LLC Operating Agreement, Partnership Agreement, etc.).',
             }),
             f.upload('einDocument', 'Business EIN Document', {
               ...R,
+              optionalWhen: later,
               notAvailable: true,
               help: 'Upload your IRS EIN confirmation letter (CP 575 or similar document).',
             }),
             f.upload('lastYearReturn', "Last Year's Business Tax Return", {
               ...R,
+              optionalWhen: later,
               notAvailable: true,
               help: 'Upload your most recent filed business tax return (e.g., 1120, 1120-S, 1065, or Schedule C).',
             }),
@@ -530,8 +559,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
             }),
           ],
           {
-            subtitle:
-              'Please upload the following documents to help us set up your bookkeeping account.',
+            subtitle: 'These documents help us set up your bookkeeping account.',
           },
         ),
         section(
@@ -552,7 +580,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
       ],
       {
         subtitle:
-          'Please upload the required documents so we can get everything set up for your bookkeeping services.',
+          'Upload your documents now, or tell us you will provide them later, so we can set up your bookkeeping services.',
       },
     ),
 
@@ -571,7 +599,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
             ),
             f.checkbox(
               'confirmDocuments',
-              'I have uploaded all required documents or will provide any additional requested documents upon request.',
+              'I have uploaded my documents or will provide any outstanding or additional requested documents.',
               R,
             ),
             f.checkbox(

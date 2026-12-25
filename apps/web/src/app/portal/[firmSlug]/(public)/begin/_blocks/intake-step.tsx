@@ -4,6 +4,7 @@ import {
   type IntakeField,
   type IntakeSection,
   type IntakeStep,
+  intakeUploadRequired,
   shownIntakeOptions,
 } from '@firmivra/types';
 import {
@@ -151,7 +152,8 @@ export function FieldInput({
     case 'upload':
       return (
         <UploadInput
-          field={field}
+          // BK-02.1: not marked required while the client provides the documents later.
+          field={{ ...field, required: intakeUploadRequired(field, earlier ?? {}) }}
           value={(value ?? { notAvailable: false, reason: '' }) as ScreenUpload}
           onChange={set}
           errors={errors}

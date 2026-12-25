@@ -24,3 +24,53 @@ test('BK-01.1: "No expenses yet" stands alone and the client continues', async (
   await goToStep(page, /Review/);
   await expect(page.getByTestId('intake-review')).toContainText('No expenses yet');
 });
+
+test('BK-02.1: the documents can be provided later, by a choice on the page', async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on('dialog', (dialog) => {
+    dialogs.push(dialog.message());
+    void dialog.dismiss();
+  });
+  await startForm(page, 'bookkeeping');
+  await goToStep(page, /Document Upload/);
+  const choice = page.getByRole('group', { name: /provide your documents now or later/ });
+  const slot = page.locator('[data-slot="einDocument"]');
+  const line = page.getByTestId('step-line');
+
+  // Now: the documents are required, and Continue says so.
+  await choice.getByLabel('I will upload my documents now').check();
+  await expect(slot.getByText('*')).toHaveCount(1);
+  await page.getByTestId('intake-next').click();
+  const problem = page.getByText("Upload a file or tell us why you don't have it");
+  await expect(problem).toHaveCount(3);
+  await expect(line).toHaveText(/Document Upload/);
+
+  // Later: nothing is marked required, on a phone too, and Continue goes on with no file.
+  await choice.getByLabel('I will provide some or all of my documents later').check();
+  await expect(slot.getByText('*')).toHaveCount(0);
+  await expect(problem).toHaveCount(0);
+  await expect(page.getByText('You can continue without uploading')).toBeVisible();
+  await expect(page.getByTestId('intake-page').getByText(/required documents/i)).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/bk-021-later-1440.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await choice.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/bk-021-later-390.png' });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await continueForm(page);
+  await expect(line).toHaveText(/Review/);
+
+  // The form is sent without the documents, and no browser prompt was used.
+  await expect(page.getByRole('region', { name: /^Client Intake Agreement/ })).toBeVisible({
+    timeout: 30_000,
+  });
+  for (const box of await page.getByRole('checkbox', { name: /\*$/ }).all()) await box.check();
+  await page.getByLabel('Full Name *', { exact: true }).fill('Avery Example');
+  await page.getByLabel('Signature (type your full name) *').fill('Avery Example');
+  await page.getByTestId('intake-next').click();
+  await expect(page).toHaveURL(/\/begin\/done\?form=bookkeeping/, { timeout: 30_000 });
+  expect(dialogs).toEqual([]);
+});

@@ -683,6 +683,7 @@ export function intakeFixtures(): readonly Row[] {
         accountingMethod: 'CASH',
         reportingRequirements: 'None beyond the annual tax return.',
         businessGoals: 'Monthly statements and a clean year end.',
+        documentsTiming: 'NOW',
         lastYearReturn: { notAvailable: true, reason: 'My previous accountant is sending it.' },
         confirmAccurate: true,
         confirmDocuments: true,

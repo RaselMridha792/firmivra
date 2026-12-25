@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BOOKKEEPING_FORM, checkIntakeAnswers } from '../../src/index.js';
+import { BOOKKEEPING_FORM, checkIntakeAnswers, IntakeFormDefinition } from '../../src/index.js';
 
 // Intake guide B: Bookkeeping rows (BK). Synthetic answers only.
 
@@ -24,5 +24,35 @@ describe('BK-01.1 no expenses yet', () => {
 
   it('does not take it together with an expense', () => {
     expect(check({ commonExpenses: ['NONE', 'RENT'] }).paths).toContain('commonExpenses');
+  });
+});
+
+describe('BK-02.1 documents now or later', () => {
+  const documents = ['formationDocument', 'einDocument', 'lastYearReturn'];
+  const missing = (answers: Record<string, unknown>, uploads: Record<string, number> = {}) =>
+    check(answers, uploads).paths.filter((p) => documents.includes(p));
+
+  it('is a valid definition, and the choice is required', () => {
+    expect(IntakeFormDefinition.safeParse(form).success).toBe(true);
+    expect(check({}).paths).toContain('documentsTiming');
+  });
+
+  it('needs the documents now, and none of them later', () => {
+    expect(missing({ documentsTiming: 'NOW' })).toEqual(documents);
+    expect(missing({ documentsTiming: 'NOW' }, { einDocument: 1 })).toEqual([
+      'formationDocument',
+      'lastYearReturn',
+    ]);
+    expect(missing({ documentsTiming: 'LATER' })).toEqual([]);
+  });
+
+  it('refuses a condition on a field that is not earlier in the form', () => {
+    const broken = structuredClone(form);
+    for (const s of broken.steps.flatMap((step) => step.sections)) {
+      for (const f of s.fields) {
+        if (f.type === 'upload' && f.optionalWhen) f.optionalWhen = { field: 'nope', equals: 'X' };
+      }
+    }
+    expect(IntakeFormDefinition.safeParse(broken).success).toBe(false);
   });
 });

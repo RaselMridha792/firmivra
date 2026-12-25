@@ -13,6 +13,7 @@ import {
   type IntakeUpload,
   type LegalAcceptanceInput,
   ShareCampaign,
+  intakeStepFields,
   shownIntakeKeys,
   StartBeginDraftRequest,
   UPLOAD_LIMITS,
@@ -823,7 +824,15 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     setValues((v) => ({ ...v, [key]: value }));
     // Clear the field's messages, its cells' and rows' included.
     setErrors((all) => {
-      const left = Object.entries(all).filter(([k]) => k !== key && !k.startsWith(`${key}.`));
+      // BK-02.1: and those of the documents this answer makes optional.
+      const freed = new Set(
+        intakeStepFields(step)
+          .filter((f) => f.type === 'upload' && f.optionalWhen?.field === key)
+          .map((f) => f.key),
+      );
+      const left = Object.entries(all).filter(
+        ([k]) => k !== key && !k.startsWith(`${key}.`) && !freed.has(k),
+      );
       return left.length === Object.keys(all).length ? all : Object.fromEntries(left);
     });
   };

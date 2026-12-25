@@ -300,7 +300,7 @@ const BOOKKEEPING: FormLook = {
   stepperHints: {
     business: 'Tell us about you and your business.',
     background: 'Help us understand your operations.',
-    documents: 'Upload your required documents.',
+    documents: 'Upload your documents now or later.',
     review: 'Review your information and sign.',
   },
   panels: {
@@ -371,6 +371,7 @@ const BOOKKEEPING: FormLook = {
     },
     basis: { icon: Calculator, iconFirst: true, numberInTitle: true, iconTone: 'heading' },
     // Step 3, Document Upload: headings on the page, upload cards two to a row.
+    timing: { icon: CalendarDays, iconCircle: true, wide: true, noNumber: true },
     required: {
       plain: true,
       wide: true,
@@ -407,7 +408,7 @@ const BOOKKEEPING: FormLook = {
         'Please review the information you provided. If you need to make changes, click “Edit” in any section.',
       files: 'Review Your Uploaded Documents',
       filesNote:
-        'Please confirm that all required documents have been uploaded. You can view or replace any document if needed.',
+        'Please check the documents you have uploaded. You can view or replace any document if needed.',
     },
     icons: { business: User, background: Landmark },
     notes: {
