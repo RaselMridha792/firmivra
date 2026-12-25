@@ -155,6 +155,11 @@ export interface FormLook {
   banners?: string[];
   /** The agreement panel's title ("4. Review & Sign Our Agreement"). */
   agreementTitle?: string;
+  /**
+   * Intake guide B PS-03.2: the review step's sections to confirm after reading the agreement
+   * (by key), set between it and the signature. With nothing to sign they stay after the files.
+   */
+  confirmSections?: string[];
   /** The words before "Intake Form" as a spaced eyebrow over it ("· PAYROLL SERVICES ·"). */
   eyebrow?: boolean;
   /** A second line under the form's subtitle, as its mockup has it. */

@@ -996,9 +996,15 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const infoOnly = (sec: IntakeStep['sections'][number]) =>
     sec.fields.every((f) => f.type === 'info');
   const intro = { ...step, sections: step.review ? step.sections.filter(infoOnly) : [] };
+  // PS-03.2: what is confirmed with the signature, once the agreement is read.
+  const withSignature = (sec: IntakeStep['sections'][number]) =>
+    step.review === true && !unsigned && look.confirmSections?.includes(sec.key) === true;
+  const confirm = { ...step, sections: step.sections.filter(withSignature) };
   const rest = {
     ...step,
-    sections: step.review ? step.sections.filter((sec) => !infoOnly(sec)) : step.sections,
+    sections: step.review
+      ? step.sections.filter((sec) => !infoOnly(sec) && !withSignature(sec))
+      : step.sections,
   };
   const sectionProps = {
     values,
@@ -1187,6 +1193,11 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 error={agreementError}
                 title={look.agreementTitle}
                 stacked={agreementRight}
+                confirm={
+                  confirm.sections.length > 0 && (
+                    <StepSections {...sectionProps} step={confirm} look={look} />
+                  )
+                }
               />
             )}
           </div>

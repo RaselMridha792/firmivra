@@ -10,7 +10,7 @@ import {
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal } from '@firmivra/ui';
 import { Download, FileSignature } from 'lucide-react';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { portalAuth } from '../../../../../../lib/auth';
@@ -211,6 +211,7 @@ export function AgreementPanel({
   error,
   title = 'Service Agreement',
   stacked = false,
+  confirm,
 }: {
   firmSlug: string;
   block: IntakeAgreementBlock | undefined;
@@ -224,6 +225,8 @@ export function AgreementPanel({
   title?: string | undefined;
   /** The signature fields one under another (the agreement in a narrow column). */
   stacked?: boolean;
+  /** The form's own confirmations, between the agreement and the signature (PS-03.2). */
+  confirm?: ReactNode;
 }) {
   const [today] = useState(() => usDate(localToday()));
   if (!block && failed) {
@@ -276,6 +279,7 @@ export function AgreementPanel({
             onChange={onChange}
           />
         ))}
+        {confirm}
         {block.legal && (
           <LegalAcceptanceField
             firmSlug={firmSlug}

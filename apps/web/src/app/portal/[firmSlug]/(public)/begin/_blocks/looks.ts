@@ -18,7 +18,6 @@ import {
   Percent,
   Shield,
   Sprout,
-  SquareCheckBig,
   Target,
   Upload,
   Utensils,
@@ -388,12 +387,7 @@ const BOOKKEEPING: FormLook = {
     },
     comments: { plain: true, wide: true, quiet: ['onboardingComments'] },
     // Step 4, Review & Sign Agreement.
-    confirm: {
-      title: '3. Review & Confirm',
-      noNumber: true,
-      badge: SquareCheckBig,
-      badgeDark: true,
-    },
+    confirm: { wide: true, noNumber: true },
   },
   stacks: [
     { columns: [['history'], ['accounts'], ['receivables']], stretch: true },
@@ -401,7 +395,8 @@ const BOOKKEEPING: FormLook = {
     { columns: [['inventory'], ['financing', 'openingBalances'], ['owner', 'basis']] },
   ],
   banners: ['background', 'documents', 'review'],
-  agreementTitle: '4. Review & Sign Our Agreement',
+  agreementTitle: '3. Review & Sign Our Agreement',
+  confirmSections: ['confirm'],
   review: {
     collapsed: true,
     agreementRight: true,
