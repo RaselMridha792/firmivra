@@ -47,6 +47,7 @@ import { REPORT_FILES, type ReportFiles } from '../reports/report-files.js';
 import { addressChanged } from '../communications/communications.common.js';
 import { reassignClientTasks } from '../workspaces/tasks.service.js';
 import { uuidv7 } from './client-ids.js';
+import { SERVICE_ACTIVITY } from './client-activity.js';
 import {
   changedFields,
   type DateOfBirthView,
@@ -919,8 +920,9 @@ export class ClientsService {
    * added, an entry on the client's Activity timeline (N8-05: an email or text sent with Add to
    * Client Timeline), and `clients.last_activity_at` (set on e-sign completion). Clients Review 2 (the owner:
    * every recorded client action counts): also the client's own audit rows (profile and contact
-   * edits, assignment, tags, status, archive and restore), never a view, list or export. In the
-   * firm's scope. With
+   * edits, assignment, tags, status, archive and restore), never a view, list or export. Clients
+   * Review 3 R16, so the directory never shows an older date than the client's Activity: the
+   * client's Bookkeeping Activity and each change to one of its services. In the firm's scope. With
    * `ids`, those clients only; with `between`, only the clients whose latest event is in it.
    */
   private async activity(
@@ -966,6 +968,14 @@ export class ClientsService {
             WHERE a.business_id = ${b}::uuid AND a.entity_type = 'client'
               AND a.entity_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
               AND a.action !~ '(viewed|listed|exported)$'
+          UNION ALL SELECT en.client_id, ba.created_at FROM bookkeeping_activity ba
+            JOIN engagements en ON en.business_id = ba.business_id AND en.id = ba.engagement_id
+            WHERE ba.business_id = ${b}::uuid
+              AND ba.details->>'noteId' IS NULL AND ba.details->>'documentId' IS NULL
+          UNION ALL SELECT en.client_id, a.created_at FROM audit_logs a
+            JOIN engagements en ON en.business_id = a.business_id AND en.id::text = a.entity_id
+            WHERE a.business_id = ${b}::uuid AND a.entity_type = 'engagement'
+              AND a.action = ANY(${Object.keys(SERVICE_ACTIVITY)}::text[])
         ) e
         ${only}
         GROUP BY e.client_id

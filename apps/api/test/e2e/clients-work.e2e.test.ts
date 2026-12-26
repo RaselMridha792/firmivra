@@ -983,6 +983,168 @@ describe("E2: a client's Last Activity is its latest event", () => {
   });
 });
 
+describe('Clients Review 3 R16: Activity and Last Activity agree; what is activity, what is audit only', () => {
+  const feed = async (id: string) =>
+    ClientTimelinePage.parse((await call('get', `/${id}/timeline?limit=50`, people.ownerA)).body)
+      .items;
+  const lastActivity = async (id: string) =>
+    (await list('?limit=100')).items.find((r) => r.id === id)?.lastActivityAt;
+  /** A route outside /business/clients (a service's own lifecycle). */
+  const engagementCall = async (path: string, body: object) => {
+    const { token } = await app.get(TokenService).signLocal(people.ownerA.id, 'STAFF');
+    return request(app.getHttpServer())
+      .post(`/api/v1/business/engagements${path}`)
+      .set('x-business-id', firms.a.id)
+      .set('authorization', `Bearer ${token}`)
+      .send(body);
+  };
+  const newClient = (name: string) =>
+    inFirm('a', (tx) =>
+      tx.client.create({
+        data: { businessId: firms.a.id, displayName: `${name} (fake)`, status: 'NEW' },
+      }),
+    );
+
+  it("a service added and paused is a row that opens the client's Services; opening it is not", async () => {
+    const c = await newClient('R16 service');
+    const added = await call('post', `/${c.id}/engagements`, people.ownerA, 'a', {
+      serviceId: ids.personal,
+      title: 'Fake R16 return',
+    });
+    expect(added.status, JSON.stringify(added.body)).toBe(201);
+    const engagementId = (added.body as { id: string }).id;
+    const paused = await engagementCall(`/${engagementId}/pause`, { reason: 'Fake pause' });
+    expect(paused.status, JSON.stringify(paused.body)).toBe(200);
+    // Opening the service later is audit only.
+    await inFirm('a', (tx) =>
+      tx.auditLog.create({
+        data: {
+          businessId: firms.a.id,
+          actorUserId: people.ownerA.id,
+          action: 'engagement.viewed',
+          entityType: 'engagement',
+          entityId: engagementId,
+          createdAt: new Date(Date.now() + 60_000),
+        },
+      }),
+    );
+
+    const rows = await feed(c.id);
+    const services = rows.filter((r) => r.title.startsWith('Service'));
+    expect(services.map((r) => r.title)).toEqual(['Service paused', 'Service added']);
+    for (const r of services) {
+      expect(r).toMatchObject({
+        kind: 'OTHER',
+        summary: 'Personal Tax',
+        href: `/clients/${c.id}/services`,
+      });
+      expect(r.createdBy?.userId).toBe(people.ownerA.id);
+    }
+    expect(JSON.stringify(rows)).not.toMatch(/viewed|Viewed|Fake pause/);
+    // The directory's Last Activity is the newest row, never the view after it.
+    expect(await lastActivity(c.id)).toBe(rows[0]?.occurredAt);
+
+    // Another client's service is never in this client's Activity.
+    const other = await newClient('R16 other');
+    expect((await feed(other.id)).filter((r) => r.title.startsWith('Service'))).toEqual([]);
+  });
+
+  it('Bookkeeping Activity moves Last Activity as it shows in Activity', async () => {
+    const c = await newClient('R16 books');
+    await inFirm('a', async (tx) => {
+      const businessId = firms.a.id;
+      const books = await tx.engagement.create({
+        data: { businessId, clientId: c.id, serviceId: ids.books, title: 'Fake R16 books' },
+      });
+      await tx.bookkeepingProfile.create({ data: { businessId, engagementId: books.id } });
+      await tx.note.create({
+        data: {
+          businessId,
+          clientId: c.id,
+          body: 'Fake note',
+          authorUserId: people.ownerA.id,
+          createdAt: onDay(-3),
+        },
+      });
+      await tx.bookkeepingActivity.create({
+        data: {
+          businessId,
+          engagementId: books.id,
+          kind: 'STATUS_CHANGE',
+          summary: 'Fake bookkeeping step',
+          actorUserId: people.ownerA.id,
+          createdAt: onDay(-1),
+        },
+      });
+    });
+    const rows = await feed(c.id);
+    expect(rows[0]).toMatchObject({ summary: 'Bookkeeping', occurredAt: onDay(-1).toISOString() });
+    expect(await lastActivity(c.id)).toBe(onDay(-1).toISOString());
+  });
+
+  it('a change of stage or assignee alone says so; lifecycle is audited, export and views are audit only', async () => {
+    const c = await newClient('R16 lifecycle');
+    // One after another: each is a request of its own.
+    const steps = [
+      () => call('post', `/${c.id}/status`, people.ownerA, 'a', { status: 'INACTIVE' }),
+      () =>
+        call('post', '/bulk', people.ownerA, 'a', {
+          action: 'ASSIGN',
+          clientIds: [c.id],
+          assignedUserId: people.staffA.id,
+        }),
+      () => call('post', `/${c.id}/archive`, people.ownerA),
+      () => call('post', `/${c.id}/restore`, people.ownerA),
+    ];
+    for (const step of steps) {
+      const res = await step();
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    }
+    const viewed = await call('get', `/${c.id}/summary`, people.ownerA);
+    expect(viewed.status).toBe(200);
+    const exported = await call('post', '/export', people.ownerA, 'a', { search: 'R16 lifecycle' });
+    expect(exported.status, JSON.stringify(exported.body)).toBe(200);
+
+    // Each change is in the audit log, with what changed; the export and the view too.
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: {
+          businessId: firms.a.id,
+          OR: [{ entityId: c.id }, { action: 'clients.exported' }],
+          createdAt: { gte: new Date(Date.now() - 5 * 60_000) },
+        },
+        select: { action: true, metadata: true },
+      }),
+    );
+    const actions = audit.map((a) => a.action);
+    for (const action of [
+      'client.updated',
+      'client.archived',
+      'client.restored',
+      'client.viewed',
+      'clients.exported',
+    ]) {
+      expect(actions).toContain(action);
+    }
+    expect(audit.map((a) => a.metadata)).toContainEqual({
+      fields: ['status'],
+      from: 'NEW',
+      to: 'INACTIVE',
+    });
+
+    // Activity: the changes in words, newest first; never the view or the export.
+    const rows = await feed(c.id);
+    expect(rows.map((r) => r.title)).toEqual([
+      'Client restored',
+      'Client archived',
+      'Assigned staff changed',
+      'Status changed',
+    ]);
+    expect(rows.every((r) => r.kind === 'OTHER' && r.href === null)).toBe(true);
+    expect(await lastActivity(c.id)).toBe(rows[0]?.occurredAt);
+  });
+});
+
 describe('More Filters and Added Last 30 Days (E2 additions)', () => {
   const f = {} as Record<'a' | 'b' | 'c', string>;
 

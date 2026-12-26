@@ -1063,6 +1063,16 @@ export function createClientsMock(
         ...timelineOf(row.id),
         // E01a A01: as the API, the client's Bookkeeping Activity too.
         ...serviceEntriesOf(row.id),
+        // Clients Review 3 R16: as the API, each of the client's services added; it opens Services.
+        ...(work()[Number(row.id.slice(-12))]?.services ?? []).map((s, i) => ({
+          id: row.id.replace(/^.{8}/, `5e${String(i).padStart(6, '0')}`),
+          kind: 'OTHER' as const,
+          title: 'Service added',
+          summary: s.name,
+          occurredAt: new Date(Date.parse(row.createdAt) + (i + 1) * 60_000).toISOString(),
+          href: `/clients/${row.id}/services`,
+          createdBy: null,
+        })),
         {
           id: row.id.replace(/^.{8}/, 'ad0000ad'),
           kind: 'OTHER' as const,
