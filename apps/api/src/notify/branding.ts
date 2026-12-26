@@ -86,7 +86,13 @@ export class BrandingSource {
       scope.business.findUnique({ where: { id: businessId }, select: { name: true, slug: true } }),
       scope.businessSettings.findUnique({
         where: { businessId },
-        select: { brandColor: true, accentColor: true, timezone: true, logoLightKey: true },
+        select: {
+          brandColor: true,
+          accentColor: true,
+          timezone: true,
+          logoLightKey: true,
+          logoKey: true,
+        },
       }),
     ]);
     if (!firm) throw new UnknownFirmError();
@@ -95,9 +101,12 @@ export class BrandingSource {
       primaryColor: hexColor(settings?.brandColor, DEFAULT_PRIMARY_COLOR),
       accentColor: hexColor(settings?.accentColor, DEFAULT_ACCENT_COLOR),
       // The lasting public address of the logo for light backgrounds (mail is light), not a signed
-      // link: it must still work when the mail is opened.
+      // link: it must still work when the mail is opened. A firm without one gets its main logo,
+      // the same rule as the portal and the invoice PDF (one branded version everywhere).
       logoUrl: this.portalOrigin
-        ? logoUrl(this.portalOrigin, firm.slug, settings?.logoLightKey, 'light')
+        ? settings?.logoLightKey
+          ? logoUrl(this.portalOrigin, firm.slug, settings.logoLightKey, 'light')
+          : logoUrl(this.portalOrigin, firm.slug, settings?.logoKey, 'dark')
         : null,
       timeZone: timeZone(settings?.timezone),
       isFirm: true,

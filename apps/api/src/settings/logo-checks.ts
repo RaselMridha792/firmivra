@@ -32,6 +32,16 @@ export const logoExtension = (type: LogoContentType) =>
 export const logoTypeOfKey = (key: string): LogoContentType =>
   key.endsWith('.jpg') ? 'image/jpeg' : key.endsWith('.webp') ? 'image/webp' : 'image/png';
 
+/**
+ * Invoices R04: true when the firm has a logo but none the invoice PDF can draw (PNG or JPEG), so
+ * Branding settings asks for it again as PNG or JPG. Only an older WebP upload can be that: new
+ * WebP files are turned into PNG in the browser before they are sent.
+ */
+export function logoNeedsReupload(...keys: (string | null | undefined)[]): boolean {
+  const present = keys.filter((k): k is string => typeof k === 'string' && k.length > 0);
+  return present.length > 0 && present.every((k) => logoTypeOfKey(k) === 'image/webp');
+}
+
 /** The id of a stored logo: the last part of its key, without the extension. */
 export const logoIdOf = (key: string) =>
   key.slice(key.lastIndexOf('/') + 1).replace(/\.[a-z]+$/, '');

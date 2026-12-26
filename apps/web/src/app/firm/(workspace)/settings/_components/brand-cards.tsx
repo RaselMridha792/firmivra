@@ -47,6 +47,7 @@ import { useApiMutation } from '../../../../../lib/query';
 import { firmThemeVars } from '../../../../../lib/theme';
 import { uploadLogo } from '../../../../../lib/upload';
 import { BrandPreview } from '../../../setup/_components/brand-preview';
+import { LogoReuploadNote } from '../../../setup/_components/logo-field';
 import { FIRM_SETTINGS } from '../../../setup/_components/shared';
 import { BrandCard } from './brand-frame';
 import type { BrandDraft, BrandDraftState } from './brand-draft';
@@ -231,6 +232,7 @@ export function LogoAssetsCard({
       subtitle="Upload your logo, favicon, and brand images. Recommended formats: PNG or JPG."
       testId="brand-assets"
     >
+      <LogoReuploadNote firm={firm} />
       <div className="grid gap-4 sm:grid-cols-2">
         <BrandImage
           firm={firm}
@@ -238,8 +240,6 @@ export function LogoAssetsCard({
           label="Company Logo *"
           url={firm.logoLightUrl}
           recommended={`400 x 200 px (${LOGO_LIMITS.typeNames})`}
-          // Client Portal Review 3 R10: the invoice PDF draws PNG and JPEG only (the lead's review).
-          note="Invoice PDFs show a PNG or JPEG logo. A WebP logo shows on screen but not on the PDF."
           testId="brand-logo"
         />
         <BrandImage

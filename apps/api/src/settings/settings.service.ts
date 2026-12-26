@@ -31,7 +31,7 @@ import {
   FieldEncryption,
   FieldEncryptionError,
 } from '../field-encryption/field-encryption.service.js';
-import { logoUrl } from './logo-checks.js';
+import { logoNeedsReupload, logoUrl } from './logo-checks.js';
 
 type SettingsPatch = z.output<typeof UpdateFirmSettingsRequest>;
 
@@ -381,6 +381,7 @@ export class SettingsService {
       timezone: s?.timezone ?? 'America/New_York',
       logoUrl: logoUrl(this.env.PORTAL_BASE_URL, business.slug, s?.logoKey),
       logoLightUrl: logoUrl(this.env.PORTAL_BASE_URL, business.slug, s?.logoLightKey, 'light'),
+      logoNeedsReupload: logoNeedsReupload(s?.logoLightKey, s?.logoKey),
       sidebarSlogan: s?.sidebarSlogan ?? null,
       sidebarMotto: s?.sidebarMotto ?? null,
       primaryColor: s?.brandColor ?? null,

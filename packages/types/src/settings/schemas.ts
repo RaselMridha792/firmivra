@@ -80,6 +80,12 @@ export const FirmSettings = z.object({
   logoUrl: z.url().nullable(),
   /** The logo for light backgrounds (`?variant=light`), or null when the firm has none. */
   logoLightUrl: z.url().nullable(),
+  /**
+   * True when the firm has a logo but none the invoice PDF can draw (an older WebP upload; new
+   * WebP files are turned into PNG in the browser before upload). Branding settings then asks for
+   * the logo again as PNG or JPG; until then the PDF shows the firm's name. Left out reads false.
+   */
+  logoNeedsReupload: z.boolean().optional(),
   /** Under the firm sidebar: the slogan (gold script) and the motto (small capitals). Plain text. */
   sidebarSlogan: z.string().nullable(),
   sidebarMotto: z.string().nullable(),

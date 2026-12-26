@@ -345,6 +345,25 @@ describe('the logo for light backgrounds', () => {
   });
 });
 
+describe('Invoices R04: a logo the invoice PDF cannot draw', () => {
+  it('asks for the logo again only while every logo the firm has is an older WebP', async () => {
+    const settingsOf = async (who: { email: string }, firm: string) =>
+      FirmSettings.parse((await call('get', '/business/settings', who, firm)).body);
+    expect((await settingsOf(ownerA, fx.firmA.id)).logoNeedsReupload).toBe(false);
+    const webp = await upload(ownerA, fx.firmA.id, WEBP, WEBP, 'image/webp', 'dark');
+    expect(FirmSettings.parse(webp.body).logoNeedsReupload).toBe(true);
+    // Another firm is never told about this firm's logo.
+    expect((await settingsOf(ownerB, fx.firmB.id)).logoNeedsReupload).toBe(false);
+    // A PNG for light backgrounds is drawn on the PDF, so the request goes away.
+    const png = await upload(ownerA, fx.firmA.id, PNG, PNG, 'image/png', 'light');
+    expect(FirmSettings.parse(png.body).logoNeedsReupload).toBe(false);
+    const lightGone = await call('delete', '/business/logo?variant=light', ownerA, fx.firmA.id);
+    expect(FirmSettings.parse(lightGone.body).logoNeedsReupload).toBe(true);
+    const gone = await call('delete', '/business/logo', ownerA, fx.firmA.id);
+    expect(FirmSettings.parse(gone.body).logoNeedsReupload).toBe(false);
+  });
+});
+
 describe('PATCH /business/settings: the sidebar slogan and motto', () => {
   const patch = (who: { email: string } | undefined, firm: string, body: object) =>
     call('patch', '/business/settings', who, firm, body);

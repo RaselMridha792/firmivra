@@ -111,3 +111,62 @@ test('a template set to no logo prints the firm name alone, before and after sav
   // Saved, the invoice has its issuer: the firm's legal name and address, still without a logo.
   await expectDocument(page, false, 'Sample Legal Name LLC');
 });
+
+// The lead's Dec 25 answers: a WebP logo is redrawn as a PNG in the browser before upload, and a
+// firm whose only logo is an older WebP is asked, in Branding settings, for it again as PNG or JPG.
+const REUPLOAD = 'Upload your logo again as PNG or JPG so it shows on invoice PDFs.';
+
+async function webpLogo(page: Page): Promise<Buffer> {
+  const data = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 40;
+    canvas.height = 20;
+    const context = canvas.getContext('2d');
+    if (context) {
+      context.fillStyle = '#1f3a6b';
+      context.fillRect(0, 0, 40, 20);
+    }
+    return canvas.toDataURL('image/webp');
+  });
+  expect(data.startsWith('data:image/webp;base64,')).toBe(true);
+  return Buffer.from(data.slice(data.indexOf(',') + 1), 'base64');
+}
+
+for (const width of [1440, 390]) {
+  test(`an older WebP logo is asked for again, and a new WebP upload goes up as PNG (${width} px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.addInitScript(() => sessionStorage.setItem('firmivra-mock:webp-logo', 'on'));
+    await page.goto(app('/settings/profile'));
+    await expect(page.getByTestId('logo-reupload-note')).toHaveText(REUPLOAD, { timeout: 60_000 });
+    await page.goto(app('/settings/branding'));
+    const note = page.getByTestId('logo-reupload-note');
+    await expect(note).toHaveText(REUPLOAD, { timeout: 60_000 });
+    const box = await note.boundingBox();
+    expect(box && box.x + box.width).toBeLessThanOrEqual(width);
+
+    // A WebP picked again: the mock records the type the browser sent, and only a PNG clears it.
+    const field = page.getByTestId('logo-field-dark');
+    await page.getByTestId('logo-input-dark').setInputFiles({
+      name: 'firm-logo.webp',
+      mimeType: 'image/webp',
+      buffer: await webpLogo(page),
+    });
+    await expect(field.getByRole('status')).toHaveText('Logo saved.');
+    await expect(note).toHaveCount(0);
+  });
+}
+
+test('a firm with a PNG or JPG logo is not asked to upload it again', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/settings/branding'));
+  await expect(page.getByTestId('logo-field-dark')).toBeVisible({ timeout: 60_000 });
+  await page.getByTestId('logo-input-light').setInputFiles({
+    name: 'logo.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]),
+  });
+  await expect(page.getByTestId('logo-field-light').getByRole('status')).toHaveText('Logo saved.');
+  await expect(page.getByTestId('logo-reupload-note')).toHaveCount(0);
+});

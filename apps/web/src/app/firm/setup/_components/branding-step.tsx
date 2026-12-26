@@ -5,7 +5,7 @@ import { Input } from '@firmivra/ui';
 import { Palette } from 'lucide-react';
 import { BrandPreview } from './brand-preview';
 import { ColorField } from './fields';
-import { LogoField } from './logo-field';
+import { LogoField, LogoReuploadNote } from './logo-field';
 import type { StepProps } from './shared';
 import { LockedName, type StepForm, StepFrame, useStepForm } from './step-form';
 
@@ -45,6 +45,7 @@ export function BrandingFields({ form, firm }: { form: StepForm; firm: FirmSetti
         <ColorField form={form} name="primaryColor" label="Primary colour" />
         <ColorField form={form} name="accentColor" label="Accent colour" />
       </div>
+      <LogoReuploadNote firm={firm} />
       <LogoField firm={firm} variant="dark" label="Logo for dark backgrounds (sidebar)" />
       <LogoField
         firm={firm}
