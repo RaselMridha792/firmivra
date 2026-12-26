@@ -592,7 +592,10 @@ export function createClientsMock(
       customFields: nextCustomFields,
       address: {
         ...row.profile.address,
-        ...Object.fromEntries(Object.entries(address ?? {}).filter(([, v]) => v !== undefined)),
+        // R03: confirmCity only answers the city check; as the API, it is not stored.
+        ...Object.fromEntries(
+          Object.entries(address ?? {}).filter(([k, v]) => v !== undefined && k !== 'confirmCity'),
+        ),
       },
       ...(ssn !== undefined ? { ssnLast4: ssn === null ? null : ssn.slice(-4) } : {}),
       ...(ein !== undefined ? { einLast4: ein === null ? null : ein.slice(-4) } : {}),

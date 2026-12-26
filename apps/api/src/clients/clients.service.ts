@@ -9,9 +9,13 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
+import { ZIP_DATA } from '@firmivra/types/zip-data';
 import {
   clearedFieldIssues,
+  parseZipBook,
   serviceIdsOf,
+  setZipBook,
+  zipCityCheck,
   zipStateCheck,
   type BulkClientsRequest,
   type BulkClientsResponse,
@@ -515,30 +519,42 @@ async function syncComplianceFacts(
   });
 }
 
+// Clients Review 3 R03 (city, Dec 26): the ZIP, city and state list bundled in packages/types
+// (GeoNames, CC BY 4.0), loaded once; the checks below and the forms' share it.
+setZipBook(parseZipBook(ZIP_DATA));
+
 /**
  * Clients Review 3 R03 (ZIP validity on the server; P4-6 warned only): the US address as saved
- * (the parts sent over what is stored) against the forms' own prefix table (zipStateCheck in
- * packages/types). A ZIP of another state, or a prefix no US ZIP code has (00000 among them), is
- * 400 VALIDATION_FAILED on the ZIP's field, in the transaction, so nothing is saved. Kept as typed:
- * leading zeros and ZIP+4 stay. The city is not checked.
+ * (the parts sent over what is stored) against the ZIP code list (zipStateCheck in
+ * packages/types). A ZIP of another state, one not in the list or a prefix no US ZIP code has
+ * (00000 among them), is 400 VALIDATION_FAILED on the ZIP's field, in the transaction, so nothing
+ * is saved. A city other than the ZIP's listed place is refused the same way on the city's field
+ * unless the request confirms it (`confirmCity`: one ZIP can have several accepted names). Kept
+ * as typed: leading zeros and ZIP+4 stay.
  */
 async function refuseZip(
   tx: TxClient,
   businessId: string,
   clientId: string,
   prefix: string,
+  confirmCity: boolean,
 ): Promise<void> {
   const saved = await tx.clientProfile.findFirst({
     where: { businessId, clientId },
-    select: { country: true, state: true, postalCode: true },
+    select: { country: true, state: true, postalCode: true, city: true },
   });
   if (!saved?.postalCode || !saved.state || (saved.country ?? 'US') !== 'US') return;
   const problem = zipStateCheck(saved.postalCode, saved.state);
-  if (!problem) return;
+  const city = confirmCity
+    ? undefined
+    : zipCityCheck(saved.postalCode, saved.state, saved.city ?? '');
+  if (!problem && !city) return;
   throw new BadRequestException({
     code: 'VALIDATION_FAILED',
     message: 'The request is not valid',
-    details: [{ path: `${prefix}address.postalCode`, message: problem.message }],
+    details: problem
+      ? [{ path: `${prefix}address.postalCode`, message: problem.message }]
+      : [{ path: `${prefix}address.city`, message: city?.message ?? '' }],
   });
 }
 
@@ -1464,7 +1480,10 @@ export class ClientsService {
           ...secrets,
         } as Prisma.ClientProfileUncheckedCreateInput,
       });
-      if (body.profile?.address) await refuseZip(tx, businessId, client.id, 'profile.');
+      if (body.profile?.address) {
+        const confirmed = body.profile.address.confirmCity === true;
+        await refuseZip(tx, businessId, client.id, 'profile.', confirmed);
+      }
       if (body.profile) {
         await syncComplianceFacts(tx, businessId, client.id, body.profile, actor.userId);
       }
@@ -1644,7 +1663,9 @@ export class ClientsService {
         } as Prisma.ClientProfileUncheckedCreateInput,
         update: data,
       });
-      if (body.address) await refuseZip(tx, businessId, current.id, '');
+      if (body.address) {
+        await refuseZip(tx, businessId, current.id, '', body.address.confirmCity === true);
+      }
       await syncComplianceFacts(tx, businessId, current.id, body, actor.userId);
       for (const fieldKey of changedCustomFieldKeys) {
         await this.audit.logIn(

@@ -1109,10 +1109,10 @@ describe('the ZIP and the state, refused on the server (Clients Review 3 R03; P4
   };
 
   it('Add refuses a ZIP of another state and 00000, saving nothing; a matching ZIP keeps its leading zeros and ZIP+4', async () => {
-    const atlanta = (postalCode: string, state = 'GA') => ({
+    const atlanta = (postalCode: string, state = 'GA', city = 'Atlanta') => ({
       displayName: `Zip Check ${postalCode} (fake)`,
       email: email(`zip-${postalCode}`),
-      profile: { address: { line1: '1 Fake St', city: 'Atlanta', state, postalCode } },
+      profile: { address: { line1: '1 Fake St', city, state, postalCode } },
     });
     refusedOn(
       await call('post', '', people.ownerA, 'a', atlanta('10001')),
@@ -1131,7 +1131,10 @@ describe('the ZIP and the state, refused on the server (Clients Review 3 R03; P4
     const plus4 = await create(atlanta('30301-1234'));
     expect(plus4.profile.address).toMatchObject({ state: 'GA', postalCode: '30301-1234' });
     expect(plus4.profile.warnings).toBeUndefined();
-    const zeros = await create({ ...atlanta('00501', 'NY'), email: email('zip-00501') });
+    const zeros = await create({
+      ...atlanta('00501', 'NY', 'Holtsville'),
+      email: email('zip-00501'),
+    });
     expect(zeros.profile.address.postalCode).toBe('00501');
   });
 
@@ -1156,8 +1159,10 @@ describe('the ZIP and the state, refused on the server (Clients Review 3 R03; P4
     );
     const kept = Record_.parse((await call('get', `/${client.id}`, people.ownerA)).body);
     expect(kept.profile.address).toMatchObject({ state: 'GA', postalCode: '30301' });
-    // The state and ZIP changed together: saved.
-    const moved = await put(client.id, { address: { state: 'TX', postalCode: '73301' } });
+    // The city, state and ZIP changed together: saved.
+    const moved = await put(client.id, {
+      address: { city: 'Austin', state: 'TX', postalCode: '73301' },
+    });
     expect(moved.status, JSON.stringify(moved.body)).toBe(200);
     expect(Profile.parse(moved.body).address).toMatchObject({ state: 'TX', postalCode: '73301' });
     // A change that leaves the address alone is not checked again.
@@ -1171,5 +1176,111 @@ describe('the ZIP and the state, refused on the server (Clients Review 3 R03; P4
         })
       ).status,
     ).toBe(404);
+  });
+
+  // R03 (city, the lead's answer of Dec 26): the bundled ZIP code list (GeoNames, CC BY 4.0).
+  it('refuses a ZIP that is not in the ZIP code list, though its prefix is a real one', async () => {
+    refusedOn(
+      await call('post', '', people.ownerA, 'a', {
+        displayName: 'Zip Unlisted (fake)',
+        email: email('zip-unlisted'),
+        profile: {
+          address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '30399' },
+        },
+      }),
+      'profile.address.postalCode',
+      "We can't find ZIP code 30399 in the US ZIP code list. Check the ZIP code.",
+    );
+  });
+
+  it("Add asks to confirm a city other than the ZIP's listed place and saves it once confirmed", async () => {
+    const decatur = (extra: object = {}) => ({
+      displayName: 'Zip City Add (fake)',
+      email: email('zip-city-add'),
+      profile: {
+        address: {
+          line1: '1 Fake St',
+          city: 'Decatur',
+          state: 'GA',
+          postalCode: '30301',
+          ...extra,
+        },
+      },
+    });
+    refusedOn(
+      await call('post', '', people.ownerA, 'a', decatur()),
+      'profile.address.city',
+      'ZIP code 30301 is listed for Atlanta, GA, not Decatur. Use Atlanta, or confirm Decatur is right for this address.',
+    );
+    expect((await list(`?search=${encodeURIComponent('Zip City Add')}`)).items).toHaveLength(0);
+    // Confirmed: saved as typed; the confirmation itself is not stored.
+    const kept = await create(decatur({ confirmCity: true }));
+    expect(kept.profile.address).toMatchObject({
+      city: 'Decatur',
+      state: 'GA',
+      postalCode: '30301',
+    });
+    expect(kept.profile.address).not.toHaveProperty('confirmCity');
+    // Spelling aside, a listed city is no question.
+    const spelled = await create({
+      displayName: 'Zip City Spelling (fake)',
+      email: email('zip-city-spelling'),
+      profile: {
+        address: { line1: '1 Fake St', city: 'st. louis', state: 'MO', postalCode: '63101' },
+      },
+    });
+    expect(spelled.profile.address.city).toBe('st. louis');
+  });
+
+  it('Edit asks again when the city or ZIP changes, not on a change that leaves the address alone', async () => {
+    const client = await create({
+      displayName: 'Zip City Edit (fake)',
+      email: email('zip-city-edit'),
+      profile: {
+        address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '30301' },
+      },
+    });
+    // The city alone, against the stored ZIP: refused, nothing saved.
+    refusedOn(
+      await put(client.id, { address: { city: 'Decatur' } }),
+      'address.city',
+      'ZIP code 30301 is listed for Atlanta, GA, not Decatur. Use Atlanta, or confirm Decatur is right for this address.',
+    );
+    const before = Record_.parse((await call('get', `/${client.id}`, people.ownerA)).body);
+    expect(before.profile.address.city).toBe('Atlanta');
+    // Confirmed: saved.
+    const kept = await put(client.id, { address: { city: 'Decatur', confirmCity: true } });
+    expect(kept.status, JSON.stringify(kept.body)).toBe(200);
+    expect(Profile.parse(kept.body).address.city).toBe('Decatur');
+    // A change that leaves the address alone is not held up by the kept city.
+    expect((await put(client.id, { referralSource: 'A neighbor (fake)' })).status).toBe(200);
+    // Another part of the address changes: the city is asked about again.
+    refusedOn(
+      await put(client.id, { address: { line2: 'Suite 2' } }),
+      'address.city',
+      'ZIP code 30301 is listed for Atlanta, GA, not Decatur. Use Atlanta, or confirm Decatur is right for this address.',
+    );
+    // The ZIP of Decatur: no question.
+    const moved = await put(client.id, { address: { postalCode: '30030' } });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    // A ZIP problem is named on the ZIP, whatever the city.
+    refusedOn(
+      await put(client.id, { address: { postalCode: '30399', confirmCity: true } }),
+      'address.postalCode',
+      "We can't find ZIP code 30399 in the US ZIP code list. Check the ZIP code.",
+    );
+  });
+
+  it('takes confirmCity only as true, on the firm routes only', async () => {
+    const client = await create({
+      displayName: 'Zip City Flag (fake)',
+      email: email('zip-city-flag'),
+      profile: {
+        address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '30301' },
+      },
+    });
+    const res = await put(client.id, { address: { city: 'Decatur', confirmCity: false } });
+    expect(res.status).toBe(400);
+    expect((res.body as { error: { code: string } }).error.code).toBe('VALIDATION_FAILED');
   });
 });
