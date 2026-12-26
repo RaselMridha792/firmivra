@@ -1,4 +1,6 @@
-// End-to-end: Payroll Review 3 (firmivra-team #92), the row F06.
+// End-to-end: Payroll Review 3 (firmivra-team #92), the rows F04 and F06.
+// - F04: a saved pay period is listed for the client, reopens unchanged, and a task made for it
+//   from Payroll keeps naming it after reopening.
 // - F06: the Next Payroll and pay-date filters keep the first and last day of a period and leave
 //   out the day before and the day after; "today" (Upcoming, the overview's month) is the firm's
 //   day in its time zone, on either side of its midnight.
@@ -18,6 +20,7 @@ import {
   PayrollOverview,
   PayrollRun,
   PayrollRunPage,
+  TaskDetail,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
@@ -74,6 +77,10 @@ async function call(
     .set('authorization', `Bearer ${await tokenFor(who.email)}`);
   return body === undefined ? req : req.send(body);
 }
+
+const codeOf = (res: Response) => (res.body as { error?: { code: string } }).error?.code;
+const expectError = (res: Response, status: number, code: string) =>
+  expect([res.status, codeOf(res)], JSON.stringify(res.body)).toEqual([status, code]);
 
 /** Parses with the contract and refuses anything the response has beyond it. */
 function exact<S extends z.ZodType>(schema: S, res: Response, status = 200): z.output<S> {
@@ -218,6 +225,72 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
+});
+
+describe('F04: a saved pay period on the Payroll task', () => {
+  const period = { start: '2027-01-04', end: '2027-01-17', pay: '2027-01-22' };
+  /** What Create Task from Payroll fills in for that period. */
+  const details = 'For pay period Jan 4 – Jan 17, 2027 (pay date Jan 22, 2027).';
+
+  it('lists the saved period for the client, and it reopens unchanged', async () => {
+    const pc = await payrollClient('F04 Period Client');
+    const saved = await mkRun(pc.id, period);
+
+    // The client's header: the current period instead of "No period yet".
+    const ws = exact(
+      PayrollClientWorkspace,
+      await call('get', `/payroll/clients/${pc.id}`, people.ownerA),
+    );
+    expect(ws.currentRun).toMatchObject({
+      id: saved.id,
+      periodStart: period.start,
+      periodEnd: period.end,
+      payDate: period.pay,
+    });
+    // Payroll Runs: the period is there to pick (its own Create Task).
+    const runs = exact(
+      PayrollRunPage,
+      await call('get', `/payroll/clients/${pc.id}/runs`, people.staffA),
+    );
+    expect(runs.items.map((r) => [r.id, r.periodStart, r.periodEnd, r.payDate])).toEqual([
+      [saved.id, period.start, period.end, period.pay],
+    ]);
+    // Reopened: the same period.
+    const reopened = exact(
+      PayrollRun,
+      await call('get', `/payroll/runs/${saved.id}`, people.ownerA),
+    );
+    expect(reopened).toMatchObject({
+      periodStart: period.start,
+      periodEnd: period.end,
+      payDate: period.pay,
+    });
+  });
+
+  it('a task made for the period keeps naming it, on the payroll engagement, after reopening', async () => {
+    const pc = await payrollClient('F04 Task Client');
+    await mkRun(pc.id, period);
+    const made = exact(
+      TaskDetail,
+      await call('post', '/tasks', people.staffA, {
+        clientId: pc.client.id,
+        engagementId: pc.engagementId,
+        title: 'Fake: collect hours for the pay period',
+        details,
+      }),
+      201,
+    );
+    expect(made).toMatchObject({ details, engagementId: pc.engagementId });
+    const reopened = exact(TaskDetail, await call('get', `/tasks/${made.id}`, people.ownerA));
+    expect(reopened).toMatchObject({ details, engagementId: pc.engagementId });
+    expect(reopened.client.id).toBe(pc.client.id);
+    // Another firm reaches neither the task nor the run.
+    expectError(
+      await call('get', `/tasks/${made.id}`, people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+  });
 });
 
 describe('F06: date boundaries', () => {

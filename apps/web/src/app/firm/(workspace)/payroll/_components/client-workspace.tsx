@@ -44,6 +44,7 @@ import {
   WORKER_STATUS_LABEL,
   WORKER_TYPE_LABEL,
   card,
+  currentPeriodOf,
   stamp,
   dayText,
   initials,
@@ -53,6 +54,7 @@ import {
   periodText,
   quiet,
   subtle,
+  taskPeriod,
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
 import { LocationsTab } from './locations-tab';
@@ -106,6 +108,9 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [adding, setAdding] = useState<'FULL_TIME' | 'CONTRACTOR'>();
   const w = ws.data;
+  // F04: a task made here is for the client's current pay period (the Runs tab offers each one).
+  const period = w ? currentPeriodOf(w) : null;
+  const taskFor = period ? taskPeriod(period) : undefined;
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const ids = (all.data?.items ?? []).map((c) => c.id);
   const at = ids.indexOf(id);
@@ -396,14 +401,16 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
           <EmployeesTab id={id} onAdd={setAdding} notice={notice} />
         ) : null}
         {current === 'locations' && w ? <LocationsTab w={w} notice={notice} /> : null}
-        {current === 'runs' ? <RunsTab id={id} /> : null}
+        {current === 'runs' ? (
+          <RunsTab id={id} clientId={w?.client.id} engagementId={w?.engagementId} />
+        ) : null}
         {current === 'filings' ? <FilingsTab id={id} /> : null}
         {current === 'reports' ? <ReportsTab id={id} /> : null}
         {current === 'documents' ? (
           <DocumentsTab clientId={w?.client.id} engagementId={w?.engagementId} />
         ) : null}
         {current === 'tasks' ? (
-          <TasksTab clientId={w?.client.id} engagementId={w?.engagementId} />
+          <TasksTab clientId={w?.client.id} engagementId={w?.engagementId} period={taskFor} />
         ) : null}
         {current === 'notes' ? <NotesTab id={id} notice={notice} /> : null}
         {current === 'communications' ? <CommunicationsTab clientId={w?.client.id} /> : null}
@@ -489,6 +496,8 @@ function Overview({
     invalidate: [...PAYROLL_KEY],
   });
   const note = pending ? 'Loading…' : failed ? 'This is not available right now.' : '';
+  // F04: the period the header shows is the one Create Task fills in.
+  const period = w ? currentPeriodOf(w) : null;
   const f = w?.latestRun?.figures;
   const ch = w?.latestRun?.changeVsPrevious;
   const runCols: Column<PayrollRunRow>[] = [
@@ -559,11 +568,7 @@ function Overview({
           {w ? (
             <>
               <p className="text-sm font-semibold text-heading">
-                {w.currentRun
-                  ? periodText(w.currentRun.periodStart, w.currentRun.periodEnd)
-                  : w.upcomingRuns[0]
-                    ? periodText(w.upcomingRuns[0].periodStart, w.upcomingRuns[0].periodEnd)
-                    : 'No period yet'}
+                {period ? periodText(period.periodStart, period.periodEnd) : 'No period yet'}
               </p>
               <p className="flex flex-wrap items-center gap-2 text-sm text-text">
                 Status:{' '}
@@ -577,10 +582,7 @@ function Overview({
                 )}
               </p>
               <p className="text-sm text-text">
-                Pay Date:{' '}
-                {(w.currentRun ?? w.upcomingRuns[0])
-                  ? dayText((w.currentRun ?? w.upcomingRuns[0])!.payDate)
-                  : '—'}
+                Pay Date: {period ? dayText(period.payDate) : '—'}
               </p>
             </>
           ) : (
@@ -682,7 +684,11 @@ function Overview({
         </button>
         {w ? (
           <OriginLink
-            href={newTaskHref({ clientId: w.client.id, engagementId: w.engagementId })}
+            href={newTaskHref({
+              clientId: w.client.id,
+              engagementId: w.engagementId,
+              ...(period ? { period: taskPeriod(period) } : {}),
+            })}
             className={outlined}
           >
             <Plus aria-hidden weight="bold" className="size-4" /> Create Task
@@ -828,6 +834,7 @@ function Overview({
         <OverviewTasks
           clientId={w?.client.id}
           engagementId={w?.engagementId}
+          period={period ? taskPeriod(period) : undefined}
           onAll={() => onTab('tasks')}
         />
       </div>
@@ -898,10 +905,13 @@ function Overview({
 function OverviewTasks({
   clientId,
   engagementId,
+  period,
   onAll,
 }: {
   clientId: string | undefined;
   engagementId: string | undefined;
+  /** F04: the current pay period, for Add Task. */
+  period: string | undefined;
   onAll: () => void;
 }) {
   return (
@@ -916,12 +926,20 @@ function OverviewTasks({
         }
       />
       {clientId ? (
-        <ServiceTasks clientId={clientId} engagementId={engagementId} caption="Payroll tasks" />
+        <ServiceTasks
+          clientId={clientId}
+          engagementId={engagementId}
+          period={period}
+          caption="Payroll tasks"
+        />
       ) : (
         <p className={quiet}>Loading…</p>
       )}
       {clientId ? (
-        <OriginLink href={newTaskHref({ clientId, engagementId })} className={`${outlined} mt-3`}>
+        <OriginLink
+          href={newTaskHref({ clientId, engagementId, period })}
+          className={`${outlined} mt-3`}
+        >
           <Plus aria-hidden weight="bold" className="size-4" /> Add Task
         </OriginLink>
       ) : null}

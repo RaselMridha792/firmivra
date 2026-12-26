@@ -2,6 +2,7 @@ import {
   payrollConnectionLabel,
   payrollConnectionState,
   type PayrollClientWorkspace,
+  type PayrollRunRow,
 } from '@firmivra/types';
 import type {
   PayrollClientStatus,
@@ -216,6 +217,15 @@ export const periodText = (start: string, end: string) => {
     d.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
   return `${f(s)} – ${f(e)}, ${e.getUTCFullYear()}`;
 };
+/**
+ * Payroll Review 3 F04: the pay period a task made from Payroll is for, as Create Task fills it in
+ * ("For pay period Jan 4 – Jan 17, 2027 (pay date Jan 22, 2027)."), so the saved task names it.
+ */
+export const taskPeriod = (run: { periodStart: string; periodEnd: string; payDate: string }) =>
+  `pay period ${periodText(run.periodStart, run.periodEnd)} (pay date ${dayText(run.payDate)})`;
+/** The client's current pay period: its open run, else its next upcoming one (null: none saved). */
+export const currentPeriodOf = (w: PayrollClientWorkspace): PayrollRunRow | null =>
+  w.currentRun ?? w.upcomingRuns[0] ?? null;
 export const stamp = (iso: string) =>
   new Date(iso).toLocaleString('en-US', {
     month: 'short',

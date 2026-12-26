@@ -37,6 +37,7 @@ import {
   quiet,
   stamp,
   subtle,
+  taskPeriod,
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
 import { RosterImport } from './roster-import';
@@ -240,7 +241,16 @@ export function EmployeesTab({
 }
 
 /** Payroll Runs: upcoming, in-progress and past runs. Completed runs are never rewritten. */
-export function RunsTab({ id }: { id: string }) {
+export function RunsTab({
+  id,
+  clientId,
+  engagementId,
+}: {
+  id: string;
+  /** F04: the client and its payroll engagement, for each period's Create Task. */
+  clientId: string | undefined;
+  engagementId: string | undefined;
+}) {
   const [page, setPage] = useState(1);
   const list = useApiQuery([...PAYROLL_KEY, 'client-runs', id, page], () =>
     api.payroll.clientRuns(id, { page, pageSize: 10 }),
@@ -297,13 +307,25 @@ export function RunsTab({ id }: { id: string }) {
               : 'A run starts from Run Payroll once the client has a provider and a pay frequency. Completed runs stay here as they were.'
           }
           rowActions={(r) => (
-            <Link
-              href={`/payroll/runs/${r.id}`}
-              aria-label={`${r.status === 'COMPLETED' ? 'View' : 'Continue'} ${periodText(r.periodStart, r.periodEnd)}`}
-              className={subtle}
-            >
-              {r.status === 'COMPLETED' ? 'View' : 'Continue'}
-            </Link>
+            <span className="flex flex-wrap items-center justify-end gap-3">
+              <Link
+                href={`/payroll/runs/${r.id}`}
+                aria-label={`${r.status === 'COMPLETED' ? 'View' : 'Continue'} ${periodText(r.periodStart, r.periodEnd)}`}
+                className={subtle}
+              >
+                {r.status === 'COMPLETED' ? 'View' : 'Continue'}
+              </Link>
+              {/* F04: a task for this saved pay period; the task's details name it. */}
+              {clientId ? (
+                <OriginLink
+                  href={newTaskHref({ clientId, engagementId, period: taskPeriod(r) })}
+                  aria-label={`Create Task for ${periodText(r.periodStart, r.periodEnd)}`}
+                  className={subtle}
+                >
+                  Create Task
+                </OriginLink>
+              ) : null}
+            </span>
           )}
           server={{
             page: list.data?.page ?? 1,
@@ -971,16 +993,19 @@ function FileActions({
 export function TasksTab({
   clientId,
   engagementId,
+  period,
 }: {
   clientId: string | undefined;
   engagementId: string | undefined;
+  /** F04: the client's current pay period, which Add Task fills in. */
+  period: string | undefined;
 }) {
   return (
     <section className={card} aria-label="Tasks" data-testid="tab-tasks">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="font-display text-lg font-bold text-heading">Payroll Tasks</h2>
         {clientId ? (
-          <OriginLink href={newTaskHref({ clientId, engagementId })} className={outlined}>
+          <OriginLink href={newTaskHref({ clientId, engagementId, period })} className={outlined}>
             <Plus aria-hidden weight="bold" className="size-4" /> Add Task
           </OriginLink>
         ) : null}
@@ -989,6 +1014,7 @@ export function TasksTab({
         <ServiceTasks
           clientId={clientId}
           engagementId={engagementId}
+          period={period}
           pageSize={20}
           caption="Payroll tasks"
         />
