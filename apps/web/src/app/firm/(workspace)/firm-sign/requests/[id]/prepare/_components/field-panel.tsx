@@ -20,6 +20,7 @@ const SENDER_TYPES: readonly EsignFieldType[] = [
   'EMAIL',
   'PHONE',
   'ADDRESS',
+  'PREPARER_IMAGE',
 ];
 export const senderCanFill = (type: EsignFieldType) => SENDER_TYPES.includes(type);
 
@@ -63,6 +64,7 @@ export function FieldPanel({
       <h3 className="font-semibold text-heading">{FIELD_TYPE_LABELS[f.type]}</h3>
       <Select
         label="Filled in by"
+        disabled={f.type === 'PREPARER_IMAGE' || f.type === 'TIMESTAMP'}
         value={f.recipientId ?? SENDER}
         onChange={(e) =>
           onChange(
@@ -78,6 +80,17 @@ export function FieldPanel({
           ...(senderCanFill(f.type) ? [{ value: SENDER, label: 'You, before sending' }] : []),
         ]}
       />
+      {f.type === 'TIMESTAMP' ? (
+        <p className="text-sm text-muted" data-testid="timestamp-note">
+          Filled by the server in the firm&apos;s time zone when the signer signs. It cannot be
+          typed.
+        </p>
+      ) : null}
+      {f.type === 'PREPARER_IMAGE' ? (
+        <p className="text-sm text-muted" data-testid="preparer-image-note">
+          Placed by staff before sending. A signer never fills it in.
+        </p>
+      ) : null}
       <Input
         label="Label (optional)"
         maxLength={200}

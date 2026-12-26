@@ -57,7 +57,13 @@ export const SIGNER_COOKIE_SECONDS = 60 * 60;
 const MINUTE_MS = 60_000;
 const OPEN: readonly string[] = ESIGN_OPEN_STATUSES;
 /** Fields the server fills or uploads: never in `finish`'s values. */
-const STAMPED: readonly string[] = ['SIGNATURE', 'INITIALS', 'DATE_SIGNED', 'ATTACHMENT'];
+const STAMPED: readonly string[] = [
+  'SIGNATURE',
+  'INITIALS',
+  'DATE_SIGNED',
+  'ATTACHMENT',
+  'TIMESTAMP',
+];
 const rule = (r: EsignRecipientRecord) => ({ ...r, hasAccessCode: r.accessCodeHash !== null });
 type Value = { fieldId: string; value: string };
 
@@ -542,7 +548,8 @@ export class EsignSignerService {
     const set = (f: SignerField) =>
       ['CHECKBOX', 'RADIO'].includes(f.type) ? value.get(f.id) === 'true' : value.get(f.id) !== '';
     const missing = mine.some((f) => {
-      if (!f.required || ['SIGNATURE', 'INITIALS', 'DATE_SIGNED'].includes(f.type)) return false;
+      if (!f.required || ['SIGNATURE', 'INITIALS', 'DATE_SIGNED', 'TIMESTAMP'].includes(f.type))
+        return false;
       if (f.type === 'ATTACHMENT') return f.attachmentName === null;
       if (f.groupKey) return !mine.some((g) => g.groupKey === f.groupKey && set(g));
       return !set(f);

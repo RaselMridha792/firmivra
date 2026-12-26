@@ -315,6 +315,11 @@ export class EsignCompletionService {
     const marks = new Map(inputs.adoptions.map((a) => [a.recipientId, a.adoption]));
     const people = new Map(parts.recipients.map((r) => [r.id, r]));
     const date = new Intl.DateTimeFormat('en-US', { timeZone, dateStyle: 'long' });
+    const stampTime = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
     const stamps: Stamp[] = [];
     for (const f of parts.fields) {
       const box = { pageIndex: f.pageIndex, x: f.x, y: f.y, w: f.w, h: f.h };
@@ -327,6 +332,11 @@ export class EsignCompletionService {
       else if (mark?.text) stamps.push({ ...box, kind: 'TEXT', text: mark.text });
       else if (f.type === 'DATE_SIGNED' && who?.signedAt) {
         stamps.push({ ...box, kind: 'TEXT', text: date.format(who.signedAt) });
+      } else if (f.type === 'TIMESTAMP' && who?.signedAt) {
+        // Server-filled at signing in the firm's time zone; never a signer-typed value.
+        stamps.push({ ...box, kind: 'TEXT', text: stampTime.format(who.signedAt) });
+      } else if (f.type === 'PREPARER_IMAGE' && value) {
+        stamps.push({ ...box, kind: 'TEXT', text: value });
       } else if (f.type === 'CHECKBOX' || f.type === 'RADIO') {
         stamps.push({ ...box, kind: 'CHECK', checked: value === 'true' });
       } else if (value && f.type !== 'ATTACHMENT')

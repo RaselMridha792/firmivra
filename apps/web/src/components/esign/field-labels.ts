@@ -14,6 +14,9 @@ export const FIELD_TYPE_LABELS: Record<EsignFieldType, string> = {
   RADIO: 'Choice',
   DROPDOWN: 'Dropdown',
   ATTACHMENT: 'Attachment',
+  TITLE: 'Signer title',
+  TIMESTAMP: 'Signing timestamp',
+  PREPARER_IMAGE: 'Preparer image',
 };
 
 /** Each recipient role's name, as the recipients step and templates show it. */

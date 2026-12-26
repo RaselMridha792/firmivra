@@ -27,7 +27,7 @@ import { FieldPanel, SENDER, senderCanFill, senderText } from './field-panel';
 import { NextStepLink } from './next-step-link';
 import { requestKey, stepHref } from './steps';
 
-/** The palette: what a signer fills in (all 12 supported signing field types). */
+/** The palette: all 15 supported field types (FS-007/FS-N07 adds Title, Timestamp, Preparer image). */
 const PALETTE: EsignFieldType[] = [
   'SIGNATURE',
   'INITIALS',
@@ -41,6 +41,9 @@ const PALETTE: EsignFieldType[] = [
   'RADIO',
   'DROPDOWN',
   'ATTACHMENT',
+  'TITLE',
+  'TIMESTAMP',
+  'PREPARER_IMAGE',
 ];
 /** The widest a page is drawn, in CSS pixels (a letter page at 96 dpi). */
 const MAX_PAGE_WIDTH = 816;
@@ -153,23 +156,24 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
     setActiveKey(c.key);
     setFocusKey(c.key);
   };
-  // FS-007: dedicated tools for a signer's title and a timestamp. Both are TEXT fields with a
-  // preset label, so no new field type (or database enum change) is needed.
+  // FS-007 / FS-N07: Title and Timestamp belong to the signer (Timestamp is server-filled);
+  // Preparer image is always staff-placed and can never be assigned to a signer.
   function add(type: EsignFieldType, label = '') {
     const size = DEFAULT_SIZE[type];
     const onPage = fields.filter((f) => f.pageIndex === page).length;
+    const recipientId = type === 'PREPARER_IMAGE' ? null : owner === SENDER ? null : owner;
     const f: FieldDraft = {
       key: newKey(),
-      recipientId: owner === SENDER ? null : owner,
+      recipientId,
       type,
       pageIndex: page,
       x: 0.1,
       y: Math.min(0.1 + (onPage % 12) * 0.07, 1 - size.h),
       ...size,
-      required: owner !== SENDER && type !== 'CHECKBOX',
+      required: recipientId !== null && type !== 'CHECKBOX' && type !== 'TIMESTAMP',
       label,
       mergeKey: null,
-      value: '',
+      value: type === 'PREPARER_IMAGE' ? label || 'Preparer image' : '',
       options:
         type === 'DROPDOWN' ? ['Option 1', 'Option 2'] : type === 'RADIO' ? ['Choice 1'] : [],
       groupKey: type === 'RADIO' ? `group-${onPage + 1}` : null,

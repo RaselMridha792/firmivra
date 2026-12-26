@@ -60,6 +60,12 @@ export function FieldPanel(props: FieldPanelProps) {
     }
     case 'DATE_SIGNED':
       return <p className="text-sm text-text">Today&apos;s date goes here when you finish.</p>;
+    case 'TIMESTAMP':
+      return (
+        <p className="text-sm text-text" data-testid="timestamp-readonly">
+          The time you sign goes here in your firm&apos;s time zone. You do not type it.
+        </p>
+      );
     case 'CHECKBOX':
       return (
         <Checkbox
