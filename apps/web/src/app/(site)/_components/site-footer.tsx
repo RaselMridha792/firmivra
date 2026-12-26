@@ -77,7 +77,11 @@ export function SiteFooter({ links }: { links: SiteAccountLinks }) {
       <div className="mx-auto max-w-7xl">
         <div className="grid gap-10 md:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_1fr]">
           <div>
-            <Link href="/" aria-label="Firmivra home" className="inline-flex items-start">
+            <Link
+              href="/"
+              aria-label="Firmivra home"
+              className="inline-flex items-start focus-visible:outline-white"
+            >
               <Image src={logoWhite} alt="Firmivra" className="h-auto w-44" />
               <sup aria-label="trademark" className="ml-0.5 text-xs font-bold">
                 ™
@@ -121,7 +125,7 @@ export function SiteFooter({ links }: { links: SiteAccountLinks }) {
                 <li key={item.label}>
                   <a
                     href={item.href}
-                    className="inline-flex min-h-14 items-center gap-3 rounded-xl border border-white/15 px-5 text-sm font-bold hover:bg-white/10"
+                    className="inline-flex min-h-14 items-center gap-3 rounded-xl border border-white/15 px-5 text-sm font-bold hover:bg-white/10 focus-visible:outline-white"
                   >
                     <Image src={item.icon} alt="" width={26} height={26} />
                     {item.label}
@@ -143,7 +147,8 @@ function FooterAnchor({ item }: { item: FooterLink }) {
       <span>{item.label}</span>
     </>
   );
-  const className = 'flex items-center gap-4 font-bold hover:text-site-mint';
+  const className =
+    'flex items-center gap-4 font-bold hover:text-site-mint focus-visible:outline-white';
   return item.href.startsWith('/') ? (
     <Link href={item.href} className={className}>
       {inner}

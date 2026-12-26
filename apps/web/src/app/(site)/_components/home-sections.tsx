@@ -158,13 +158,13 @@ export function ClosingCta({ trialHref }: { trialHref: string }) {
         <div className="flex w-full flex-col gap-3 sm:w-56">
           <a
             href={trialHref}
-            className="inline-flex min-h-11 items-center justify-between gap-3 rounded-xl bg-surface px-5 text-sm font-bold text-action shadow-sm hover:bg-brand-50"
+            className="inline-flex min-h-11 items-center justify-between gap-3 rounded-xl bg-surface px-5 text-sm font-bold text-action shadow-sm hover:bg-brand-50 focus-visible:outline-white"
           >
             Start a 14-day free trial <ArrowRight size={16} weight="bold" aria-hidden />
           </a>
           <Link
             href="/pricing"
-            className="inline-flex min-h-11 items-center justify-between gap-3 rounded-xl bg-surface px-5 text-sm font-bold text-action shadow-sm hover:bg-brand-50"
+            className="inline-flex min-h-11 items-center justify-between gap-3 rounded-xl bg-surface px-5 text-sm font-bold text-action shadow-sm hover:bg-brand-50 focus-visible:outline-white"
           >
             View Plans &amp; Pricing <ArrowUpRight size={16} weight="bold" aria-hidden />
           </Link>

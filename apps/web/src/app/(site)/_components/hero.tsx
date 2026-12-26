@@ -42,7 +42,7 @@ export function Hero({ trialHref }: { trialHref: string }) {
             <div className="mt-7 flex flex-wrap gap-4">
               <a
                 href={trialHref}
-                className="inline-flex min-h-12 items-center gap-3 rounded-xl bg-action px-6 text-base font-bold text-on-action shadow-md hover:bg-action-hover"
+                className="inline-flex min-h-12 items-center gap-3 rounded-xl bg-action px-6 text-base font-bold text-on-action shadow-md hover:bg-action-hover focus-visible:outline-white"
               >
                 Start a 14-day free trial
                 <PencilSimple size={18} weight="fill" aria-hidden />
@@ -94,7 +94,7 @@ function PhonePreview() {
     >
       <div className="rounded-2xl bg-surface px-3 pt-5 pb-3 text-heading">
         <Image src={logo} alt="" className="mx-auto h-auto w-3/4" />
-        <p className="mt-3 text-center text-xs font-bold tracking-eyebrow text-platform-teal uppercase">
+        <p className="mt-3 text-center text-xs leading-tight font-bold tracking-tight text-platform-teal uppercase">
           Your connected space
         </p>
         <p className="text-center text-sm font-extrabold">Client Portal</p>

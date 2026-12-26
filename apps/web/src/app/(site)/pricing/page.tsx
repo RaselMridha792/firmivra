@@ -42,7 +42,7 @@ export default function PricingPage() {
             <div className="mt-7 flex flex-wrap gap-4">
               <a
                 href={trial}
-                className="inline-flex min-h-12 items-center gap-3 rounded-xl bg-action px-6 text-base font-bold text-on-action shadow-md hover:bg-action-hover"
+                className="inline-flex min-h-12 items-center gap-3 rounded-xl bg-action px-6 text-base font-bold text-on-action shadow-md hover:bg-action-hover focus-visible:outline-white"
               >
                 Start a 14-day free trial <PencilSimple size={18} weight="fill" aria-hidden />
               </a>
