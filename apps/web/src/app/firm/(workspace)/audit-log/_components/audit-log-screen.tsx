@@ -311,7 +311,8 @@ export function AuditLogScreen() {
         >
           <ShieldCheck weight="fill" className="size-10" />
         </span>
-        <div className="min-w-0 flex-1">
+        {/* Wide enough to read; on a phone the export button wraps below instead of squeezing it. */}
+        <div className="min-w-0 grow basis-48">
           <h1
             data-testid="page-title"
             className="font-display text-3xl font-bold text-heading sm:text-4xl"
