@@ -623,3 +623,14 @@ describe('Automations Review 3 R03: provider events, QuickBooks first (#81, Dec 
     }
   });
 });
+
+describe('Automations Review 3 R03: the custom triggers under Custom too (#81, Dec 26)', () => {
+  it('offers the firm’s own triggers under Custom, keeping their own module, and no other', () => {
+    const also = EVENTS.filter((e) => e.alsoIn.length > 0);
+    expect(also.map((e) => [e.code, e.module, e.alsoIn])).toEqual([
+      ['client.on_date', 'CLIENTS', ['CUSTOM']],
+      ['client.custom_field_changed', 'CLIENTS', ['CUSTOM']],
+      ['client.custom_event', 'CLIENTS', ['CUSTOM']],
+    ]);
+  });
+});

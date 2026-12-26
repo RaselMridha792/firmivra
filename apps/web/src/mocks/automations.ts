@@ -656,6 +656,8 @@ const VARIABLES: AutomationCatalog['variables'] = [
   { key: 'invoice.dueDate', label: 'Invoice due date', recordKind: 'invoice' },
 ];
 
+/** As the API's catalog: the firm's own triggers, offered under Custom as well as Clients. */
+const ALSO_CUSTOM: readonly string[] = ['client.on_date', 'client.custom_event'];
 const buildCatalog = (): AutomationCatalog => ({
   modules: MODULES.map(([module, label, destination]) => ({ module, label, destination })),
   events: events().map(([code, module, label, example, phrase, timings, extra]) => ({
@@ -683,6 +685,8 @@ const buildCatalog = (): AutomationCatalog => ({
     // The firm's own events (a team member, a connection) have no client.
     hasClient:
       code === PROVIDER_EVENT || (module !== 'STAFF_MANAGEMENT' && module !== 'INTEGRATIONS'),
+    // Automations Review 3 R03 (#81, Dec 26): the firm's custom triggers show under Custom too.
+    alsoIn: ALSO_CUSTOM.includes(code) ? ['CUSTOM'] : [],
   })),
   actions: ACTIONS.map((a) => ({ ...a, needsClient: a.type !== 'NOTIFY_STAFF' })),
   variables: VARIABLES,

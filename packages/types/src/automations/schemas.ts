@@ -150,6 +150,11 @@ export const AutomationEvent = z.object({
    * has no client, so only an action that needs none (`needsClient` false) fits it.
    */
   hasClient: z.boolean(),
+  /**
+   * Automations Review 3 R03 (#81, Dec 26): other trigger categories that list it too, such as the
+   * firm's own custom triggers under Custom. A rule still keeps the event's own `module`.
+   */
+  alsoIn: z.array(AutomationModule).default([]),
 });
 export type AutomationEvent = z.infer<typeof AutomationEvent>;
 

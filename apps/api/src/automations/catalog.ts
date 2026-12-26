@@ -260,8 +260,10 @@ const TASK_CHANGE_FIELDS = () => [
   DUE_ON,
 ];
 
-type EventDef = Omit<AutomationEvent, 'confirmation' | 'anchor' | 'hasClient'> &
-  Partial<Pick<AutomationEvent, 'confirmation' | 'hasClient'>>;
+type EventDef = Omit<AutomationEvent, 'confirmation' | 'anchor' | 'hasClient' | 'alsoIn'> &
+  Partial<Pick<AutomationEvent, 'confirmation' | 'hasClient' | 'alsoIn'>>;
+/** Automations Review 3 R03 (#81, Dec 26): the firm's own triggers are offered under Custom too. */
+const ALSO_CUSTOM: Pick<AutomationEvent, 'alsoIn'> = { alsoIn: ['CUSTOM'] };
 
 /** AU-F18 to F20: a change about the firm itself (a team member, a connection, a send): no client. */
 const firmEvent = (...args: Parameters<typeof change>): EventDef => ({
@@ -357,6 +359,7 @@ const EVENT_DEFS: EventDef[] = [
     recordKind: 'client',
     timings: ['IMMEDIATE'],
     conditionFields: [CLIENT_TYPE, CLIENT_STATUS],
+    ...ALSO_CUSTOM,
   },
   change(
     'client.profile_changed',
@@ -366,14 +369,17 @@ const EVENT_DEFS: EventDef[] = [
     'client',
     [CLIENT_TYPE, CLIENT_STATUS],
   ),
-  change(
-    'client.custom_field_changed',
-    'CLIENTS',
-    'Custom field changed',
-    'When a firm-defined client field changes',
-    'client',
-    [field('customFieldKey', 'Custom field', 'STATUS'), CLIENT_TYPE],
-  ),
+  {
+    ...change(
+      'client.custom_field_changed',
+      'CLIENTS',
+      'Custom field changed',
+      'When a firm-defined client field changes',
+      'client',
+      [field('customFieldKey', 'Custom field', 'STATUS'), CLIENT_TYPE],
+    ),
+    ...ALSO_CUSTOM,
+  },
   change('client.archived', 'CLIENTS', 'Client archived', 'When a client is archived', 'client', [
     CLIENT_TYPE,
   ]),
@@ -1241,6 +1247,7 @@ export const CONFIRMABLE_EVENTS: EventDef[] = [
       'client',
     ),
     conditionFields: [field('eventName', 'Event name', 'TEXT'), CLIENT_TYPE, CLIENT_STATUS],
+    ...ALSO_CUSTOM,
   },
   confirmed(
     'tax_return.accepted',
@@ -1320,6 +1327,7 @@ const listed = (e: EventDef): AutomationEvent => ({
   anchor: ANCHORS[e.code] ?? (e.confirmation ? 'it is confirmed' : 'it happens'),
   confirmation: e.confirmation ?? null,
   hasClient: e.hasClient ?? true,
+  alsoIn: e.alsoIn ?? [],
 });
 export const EVENTS: AutomationEvent[] = [...EVENT_DEFS, ...CONFIRMABLE_EVENTS].map(listed);
 export const eventOf = (code: string) => EVENTS.find((e) => e.code === code);
