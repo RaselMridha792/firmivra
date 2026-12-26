@@ -113,7 +113,9 @@ export function DeadlineChangePreviewDialog({
                 {p.reminders.map((r) => (
                   <li key={r.daysBefore} className="flex flex-wrap items-center gap-2">
                     <span className="w-36 text-text">
-                      {r.daysBefore === 0 ? 'On the due day' : `${r.daysBefore} days before`}
+                      {r.daysBefore === 0
+                        ? 'On the due day'
+                        : `${r.daysBefore} ${r.daysBefore === 1 ? 'day' : 'days'} before`}
                     </span>
                     <span className="text-heading">
                       {r.change === 'STAYS'

@@ -30,8 +30,11 @@ const reminderText = (r: ComplianceNextReminder) => {
     ...(r.inApp ? ['in-app'] : []),
     ...r.channels.map((c) => (c === 'EMAIL' ? 'email' : 'text message')),
   ].join(' and ');
-  const when = r.daysBefore === 0 ? 'on the due day' : `${r.daysBefore} days before`;
-  return `${when}, by ${ways}`;
+  const when =
+    r.daysBefore === 0
+      ? 'on the due day'
+      : `${r.daysBefore} ${r.daysBefore === 1 ? 'day' : 'days'} before`;
+  return ways ? `${when}, by ${ways}` : when;
 };
 
 function Fact({ label, testId, children }: { label: string; testId: string; children: string }) {
