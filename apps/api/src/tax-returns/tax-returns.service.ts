@@ -270,6 +270,16 @@ export class TaxReturnsService {
     const deleted = await this.write(businessId, async (tx) => {
       const current = await this.lockReturn(tx, businessId, actor, id);
       if (!canDelete(current)) throw returnLocked();
+      // Its filed return or acknowledgment stays linked (a database rule), so it keeps the return too.
+      const kept = await tx.taxReturnDocument.findFirst({
+        where: {
+          businessId,
+          taxReturnId: current.id,
+          kind: { in: ['FILED_RETURN', 'ACKNOWLEDGMENT'] },
+        },
+        select: { id: true },
+      });
+      if (kept) throw returnInUse();
       // The database's delete rule (never filed) is the last line: it removes nothing then.
       // R09: a file, request or form that names the return keeps it (their keys are RESTRICT).
       const removal = tx.taxReturn.deleteMany({ where: { businessId, id: current.id } });
