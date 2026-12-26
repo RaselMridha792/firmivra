@@ -69,7 +69,13 @@ import {
   UpdateComplianceRecurrenceRequest,
   UpdateComplianceSettingsRequest,
 } from './rules.js';
-import { LinkedTaskDatesResult, UpdateLinkedTaskDatesRequest } from './review3.js';
+import { portalMe } from '../clients/client.js';
+import {
+  ClientFiscalYear,
+  LinkedTaskDatesResult,
+  UpdateClientFiscalYearRequest,
+  UpdateLinkedTaskDatesRequest,
+} from './review3.js';
 
 const BASE = '/business/compliance';
 const deadline = (id: string) => `${BASE}/deadlines/${parseInput(ComplianceDeadlineId, id)}`;
@@ -79,6 +85,9 @@ const rule = (id: string) => `${BASE}/applicability-rules/${parseInput(Complianc
 const suggestion = (id: string) => `${BASE}/suggestions/${parseInput(ComplianceSuggestionId, id)}`;
 const post = (body?: unknown) => ({ method: 'POST', ...(body === undefined ? {} : { body }) });
 const patch = (body: unknown) => ({ method: 'PATCH', body });
+const put = (body: unknown) => ({ method: 'PUT', body });
+const fiscalYear = (clientId: string) =>
+  `/business/clients/${parseInput(ComplianceDeadlineId, clientId)}/compliance/fiscal-year`;
 
 /**
  * `api.compliance`: the firm's Compliance & Deadlines. Everyone with the COMPLIANCE view reads and
@@ -437,7 +446,36 @@ export function createComplianceClient(request: ApiRequest) {
         `${deadline(id)}/tasks/due-dates`,
         post(parseInput(UpdateLinkedTaskDatesRequest, body)),
       ),
+    /** D02: the client's fiscal year-end and prior-year liability tax year. */
+    clientFiscalYear: async (clientId: string): Promise<ClientFiscalYear> =>
+      request(ClientFiscalYear, fiscalYear(clientId)),
+    /** D02: needs the Compliance edit right (403 FORBIDDEN otherwise). */
+    updateClientFiscalYear: async (
+      clientId: string,
+      body: UpdateClientFiscalYearRequest,
+    ): Promise<ClientFiscalYear> =>
+      request(
+        ClientFiscalYear,
+        fiscalYear(clientId),
+        put(parseInput(UpdateClientFiscalYearRequest, body)),
+      ),
   };
 }
 
 export type ComplianceClient = ReturnType<typeof createComplianceClient>;
+
+/**
+ * `api.myFiscalYear(firmSlug)` (Compliance Review 3, D02): the signed-in client's fiscal year-end
+ * and prior-year liability tax year, the same saved values the firm's Compliance shows. The main
+ * login changes them; a spouse login reads them (403 FORBIDDEN on a change).
+ */
+export function createMyFiscalYearClient(request: ApiRequest, firmSlug: string) {
+  const path = () => `${portalMe(firmSlug)}/compliance/fiscal-year`;
+  return {
+    get: async (): Promise<ClientFiscalYear> => request(ClientFiscalYear, path()),
+    update: async (body: UpdateClientFiscalYearRequest): Promise<ClientFiscalYear> =>
+      request(ClientFiscalYear, path(), put(parseInput(UpdateClientFiscalYearRequest, body))),
+  };
+}
+
+export type MyFiscalYearClient = ReturnType<typeof createMyFiscalYearClient>;

@@ -1,5 +1,6 @@
 import {
   ApiRequestError,
+  type ClientFiscalYear,
   type ComplianceApplicabilityRule,
   type ComplianceCalendar,
   type ComplianceClientRef,
@@ -10,7 +11,10 @@ import {
   type ComplianceRecurrence,
   type ComplianceSettings,
   type ComplianceSuggestion,
+  fiscalMonthDays,
   type MemberRef,
+  parseInput,
+  UpdateClientFiscalYearRequest,
 } from '@firmivra/types';
 import { mockMe } from './appointments';
 import { teamFixtures } from './team';
@@ -80,6 +84,57 @@ export const CLIENTS: ComplianceClientRef[] = [
     accountType: 'BUSINESS',
   },
 ];
+/**
+ * Compliance Review 3, D02 and R08: the mock clients' fiscal year-end and liability tax year, one
+ * store the deadline page changes and Generate reads. A client not listed has none saved.
+ */
+let fiscalFacts: Map<string, Partial<ClientFiscalYear>> | undefined;
+const fiscalStore = () =>
+  (fiscalFacts ??= new Map<string, Partial<ClientFiscalYear>>([
+    [CLIENTS[3]!.id, { fiscalYearEndMonth: 6, fiscalYearEndDay: 30 }],
+    [CLIENTS[4]!.id, { fiscalYearEndMonth: 9, fiscalYearEndDay: 30 }],
+    [
+      CLIENTS[5]!.id,
+      { priorYearTaxYear: new Date().getUTCFullYear() - 2, hasPriorYearLiability: true },
+    ],
+  ]));
+export const fiscalFactsOf = (clientId: string): ClientFiscalYear => ({
+  clientId,
+  fiscalYearEndMonth: null,
+  fiscalYearEndDay: null,
+  priorYearTaxYear: null,
+  hasPriorYearLiability: false,
+  updatedAt: null,
+  ...fiscalStore().get(clientId),
+});
+export const saveFiscalFacts = (facts: ClientFiscalYear) =>
+  fiscalStore().set(facts.clientId, facts);
+/** D02, as the API: a save of the fiscal year form; a liability on file keeps its tax year. */
+export function nextFiscalYear(
+  current: ClientFiscalYear,
+  body: UpdateClientFiscalYearRequest,
+): ClientFiscalYear {
+  const input = parseInput(UpdateClientFiscalYearRequest, body);
+  if (input.priorYearTaxYear !== null && !current.hasPriorYearLiability) {
+    throw fail(
+      400,
+      'VALIDATION_FAILED',
+      'No prior-year liability amount is on file yet, so its year cannot be set',
+    );
+  }
+  if (input.priorYearTaxYear === null && current.hasPriorYearLiability) {
+    throw fail(400, 'VALIDATION_FAILED', 'The prior-year liability on file needs its tax year');
+  }
+  const month = input.fiscalYearEndMonth;
+  return {
+    ...current,
+    fiscalYearEndMonth: month,
+    fiscalYearEndDay: month === null ? null : (input.fiscalYearEndDay ?? fiscalMonthDays(month)),
+    priorYearTaxYear: input.priorYearTaxYear,
+    updatedAt: nowIso(),
+  };
+}
+
 export const KEVIN: MemberRef = {
   userId: '0199c0f0-0b00-7000-8000-000000000001',
   name: 'Kevin Martin',

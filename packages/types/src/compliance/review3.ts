@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ComplianceDay } from './schemas.js';
+import { ComplianceDateTime, ComplianceDay } from './schemas.js';
 
 // Compliance & Deadlines Review 3 (firmivra-team #91, part 1): the contracts its rows added.
 
@@ -51,3 +51,55 @@ export const LinkedTaskDatesResult = z.object({
   failed: Int,
 });
 export type LinkedTaskDatesResult = z.infer<typeof LinkedTaskDatesResult>;
+
+// ---------- D02: the client's fiscal year-end and prior-year liability tax year ----------
+
+/**
+ * The most days each month can have (a fiscal year may end on Feb 29). A month chosen with no
+ * day ends on its last day, as the client record saves it.
+ */
+const FISCAL_MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+export const fiscalMonthDays = (month: number): number => FISCAL_MONTH_DAYS[month - 1] ?? 31;
+
+/**
+ * GET /business/clients/{id}/compliance/fiscal-year (Compliance view; Staff reach their assigned
+ * clients) and GET /portal/{firmSlug}/me/compliance/fiscal-year (the primary and spouse logins):
+ * the two facts the fiscal-year (R08) and liability-year (R09) rules read, from the client's one
+ * saved record whoever changed them.
+ */
+export const ClientFiscalYear = z.object({
+  clientId: z.uuid(),
+  fiscalYearEndMonth: Int.min(1).max(12).nullable(),
+  fiscalYearEndDay: Int.min(1).max(31).nullable(),
+  /** The tax year of the prior-year liability on file; null when none is on file. */
+  priorYearTaxYear: Int.nullable(),
+  /** Whether the firm recorded a prior-year liability amount (the amount itself is not sent). */
+  hasPriorYearLiability: z.boolean(),
+  updatedAt: ComplianceDateTime.nullable(),
+});
+export type ClientFiscalYear = z.infer<typeof ClientFiscalYear>;
+
+/**
+ * PUT on the same paths: staff with the Compliance edit right (Owners and Admins choose who has
+ * it in Users & Roles), or the client's primary login. The whole form: null clears a field. The
+ * liability year goes with a liability amount on file: set only when one is, and never cleared
+ * while one is (400 on `priorYearTaxYear` otherwise).
+ */
+export const UpdateClientFiscalYearRequest = z
+  .strictObject({
+    fiscalYearEndMonth: Int.min(1).max(12).nullable(),
+    fiscalYearEndDay: Int.min(1).max(31).nullable(),
+    priorYearTaxYear: Int.min(2000).max(2100).nullable(),
+  })
+  .refine((b) => b.fiscalYearEndMonth !== null || b.fiscalYearEndDay === null, {
+    message: 'Choose the month first',
+    path: ['fiscalYearEndDay'],
+  })
+  .refine(
+    (b) =>
+      b.fiscalYearEndMonth === null ||
+      b.fiscalYearEndDay === null ||
+      b.fiscalYearEndDay <= fiscalMonthDays(b.fiscalYearEndMonth),
+    { message: 'That month has fewer days', path: ['fiscalYearEndDay'] },
+  );
+export type UpdateClientFiscalYearRequest = z.input<typeof UpdateClientFiscalYearRequest>;

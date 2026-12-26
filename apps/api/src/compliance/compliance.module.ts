@@ -7,10 +7,17 @@ import { ComplianceRecurrencesService } from './compliance-recurrences.service.j
 import { ComplianceRulesService } from './compliance-rules.service.js';
 import { ComplianceSettingsService } from './compliance-settings.service.js';
 import { ClientComplianceController, ComplianceController } from './compliance.controller.js';
+import { ComplianceFiscalYearService } from './compliance-fiscal-year.service.js';
+import { MyFiscalYearController } from './compliance-portal.controller.js';
 
 /** The firm's Compliance & Deadlines (contract in packages/types/src/compliance). */
 @Module({
-  controllers: [ComplianceController, ClientComplianceController, ComplianceLibraryController],
+  controllers: [
+    ComplianceController,
+    ClientComplianceController,
+    ComplianceLibraryController,
+    MyFiscalYearController,
+  ],
   providers: [
     ComplianceDeadlinesService,
     ComplianceDeadlineActionsService,
@@ -18,6 +25,7 @@ import { ClientComplianceController, ComplianceController } from './compliance.c
     ComplianceRecurrencesService,
     ComplianceRulesService,
     ComplianceSettingsService,
+    ComplianceFiscalYearService,
   ],
   // Automations' Create deadline (R55, the lead's one-off exception): Compliance's own create.
   exports: [ComplianceDeadlineActionsService],

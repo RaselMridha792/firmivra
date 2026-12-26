@@ -11,6 +11,7 @@ import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
+  ClientFiscalYear,
   ComplianceApplicabilityRule,
   ComplianceCalendar,
   ComplianceDeadline,
@@ -31,10 +32,14 @@ const people = {
   /** Staff: reaches only client 1 (assigned to them). */
   staffA: person('staff-a'),
   clientA: person('client-a'),
+  /** Tax Preparer: Compliance view only by default (D02's edit right is given per member). */
+  preparerA: person('preparer-a'),
   ownerB: person('owner-b'),
 };
 type Who = { email: string };
 const ids = { firmA: '', firmB: '' };
+const slugs = { firmA: '', firmB: '' };
+const memberIds = { preparerA: '' };
 const s = { c1: '', c2: '', b1: '' };
 
 let app: INestApplication;
@@ -142,6 +147,7 @@ beforeAll(async () => {
     }
     for (const key of ['firmA', 'firmB'] as const) {
       const slug = `cr3-${key.toLowerCase()}-${run}`;
+      slugs[key] = slug;
       ids[key] = (
         await tx.business.create({
           data: { slug, name: slug, status: 'ACTIVE' },
@@ -161,6 +167,19 @@ beforeAll(async () => {
       tx.membership.create({ data: { businessId, userId, role, status: 'ACTIVE' } }),
     );
   }
+  memberIds.preparerA = (
+    await runInScope(owner, { kind: 'business', businessId: ids.firmA }, (tx) =>
+      tx.membership.create({
+        data: {
+          businessId: ids.firmA,
+          userId: people.preparerA.id,
+          role: 'TAX_PREPARER',
+          status: 'ACTIVE',
+        },
+        select: { id: true },
+      }),
+    )
+  ).id;
   await runInScope(owner, { kind: 'business', businessId: ids.firmA }, async (tx) => {
     const mk = (displayName: string, assignedUserId?: string) =>
       tx.client.create({
@@ -512,5 +531,157 @@ describe('R08 and R09: fiscal-year due dates and the liability year a rule needs
       await call('post', `/compliance/suggestions/${suggested.id}/confirm`, people.ownerA, {}),
     );
     expect(made).toMatchObject({ dueOn: past, statutoryDueOn: past, displayStatus: 'OVERDUE' });
+  });
+});
+
+describe('D02: the client fiscal year-end and liability tax year, by staff and by the client', () => {
+  const path = (clientId: string) => `/clients/${clientId}/compliance/fiscal-year`;
+  /** The signed-in client's own route: `/api/v1/portal/{slug}/me/compliance/fiscal-year`. */
+  const portal = async (method: 'get' | 'put', body?: object) => {
+    const req = request(app.getHttpServer())
+      [method](`/api/v1/portal/${slugs.firmA}/me/compliance/fiscal-year`)
+      .set('authorization', `Bearer ${await tokenFor(people.clientA.email)}`)
+      .set('x-forwarded-for', viewer());
+    return body === undefined ? req : req.send(body);
+  };
+  const changes = (clientId: string) =>
+    asOwner(ids.firmA, async (tx) =>
+      (
+        await tx.auditLog.findMany({
+          where: { entityId: clientId, action: 'client.compliance-facts.updated' },
+          orderBy: { createdAt: 'asc' },
+          select: { actorUserId: true, metadata: true },
+        })
+      ).map((r) => ({ actor: r.actorUserId, ...(r.metadata as Record<string, unknown>) })),
+    );
+  const liability = (clientId: string) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.clientComplianceFacts.create({
+        data: {
+          businessId: ids.firmA,
+          clientId,
+          priorYearTaxLiabilityCents: 500_000,
+          priorYearTaxYear: 2030,
+        },
+      }),
+    );
+
+  it('staff and the client change the same saved values, each audited with its actor and fields', async () => {
+    await liability(s.c1);
+    const set = exact(
+      ClientFiscalYear,
+      await call('put', path(s.c1), people.staffA, {
+        fiscalYearEndMonth: 6,
+        fiscalYearEndDay: null,
+        priorYearTaxYear: 2030,
+      }),
+    );
+    expect(set).toMatchObject({
+      clientId: s.c1,
+      fiscalYearEndMonth: 6,
+      fiscalYearEndDay: 30,
+      priorYearTaxYear: 2030,
+      hasPriorYearLiability: true,
+    });
+    expect(exact(ClientFiscalYear, await portal('get'))).toEqual(set);
+    const mine = exact(
+      ClientFiscalYear,
+      await portal('put', { fiscalYearEndMonth: 9, fiscalYearEndDay: 30, priorYearTaxYear: 2031 }),
+    );
+    expect(exact(ClientFiscalYear, await call('get', path(s.c1), people.ownerA))).toEqual(mine);
+    // The same form again changes nothing and writes no entry.
+    expect(
+      exact(
+        ClientFiscalYear,
+        await portal('put', {
+          fiscalYearEndMonth: 9,
+          fiscalYearEndDay: 30,
+          priorYearTaxYear: 2031,
+        }),
+      ),
+    ).toEqual(mine);
+    expect(await changes(s.c1)).toEqual([
+      {
+        actor: people.staffA.id,
+        clientId: s.c1,
+        via: 'STAFF',
+        fields: ['fiscalYearEndMonth', 'fiscalYearEndDay'],
+        changes: {
+          fiscalYearEndMonth: { from: null, to: 6 },
+          fiscalYearEndDay: { from: null, to: 30 },
+        },
+      },
+      {
+        actor: people.clientA.id,
+        clientId: s.c1,
+        via: 'PORTAL',
+        fields: ['fiscalYearEndMonth', 'priorYearTaxYear'],
+        changes: {
+          fiscalYearEndMonth: { from: 6, to: 9 },
+          priorYearTaxYear: { from: 2030, to: 2031 },
+        },
+      },
+    ]);
+  });
+
+  it('refuses a year with no liability on file, a liability without its year, a short month, anyone out of reach', async () => {
+    const none = { fiscalYearEndMonth: 12, fiscalYearEndDay: 31, priorYearTaxYear: 2030 };
+    expectError(await call('put', path(s.c2), people.ownerA, none), 400, 'VALIDATION_FAILED');
+    expectError(
+      await call('put', path(s.c2), people.ownerA, {
+        ...none,
+        fiscalYearEndMonth: 2,
+        fiscalYearEndDay: 30,
+        priorYearTaxYear: null,
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Client 1 has a liability on file (the test above): its tax year stays.
+    expectError(
+      await call('put', path(s.c1), people.ownerA, {
+        fiscalYearEndMonth: 9,
+        fiscalYearEndDay: 30,
+        priorYearTaxYear: null,
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Staff reach only their assigned clients; firm B never reaches firm A's client.
+    expectError(await call('get', path(s.c2), people.staffA), 404, 'NOT_FOUND');
+    expectError(
+      await call('get', path(s.c1), people.ownerB, undefined, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    expect(await changes(s.c2)).toEqual([]);
+  });
+
+  it("Owners and Admins choose who may change them: a view-only role can't until given the right", async () => {
+    const mine = await asOwner(ids.firmA, (tx) =>
+      tx.client.create({
+        data: {
+          businessId: ids.firmA,
+          displayName: name('preparer client'),
+          accountType: 'BUSINESS',
+          assignedUserId: people.preparerA.id,
+        },
+        select: { id: true },
+      }),
+    );
+    const body = { fiscalYearEndMonth: 3, fiscalYearEndDay: 31, priorYearTaxYear: null };
+    exact(ClientFiscalYear, await call('get', path(mine.id), people.preparerA));
+    expectError(await call('put', path(mine.id), people.preparerA, body), 403, 'FORBIDDEN');
+    expect(
+      (
+        await call('patch', `/staff/${memberIds.preparerA}/permissions`, people.ownerA, {
+          overrides: [{ module: 'COMPLIANCE', capability: 'EDIT', mode: 'ALLOW' }],
+          acknowledgeEscalation: true,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      exact(ClientFiscalYear, await call('put', path(mine.id), people.preparerA, body)),
+    ).toMatchObject({ fiscalYearEndMonth: 3, fiscalYearEndDay: 31 });
   });
 });

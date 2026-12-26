@@ -143,3 +143,54 @@ test('R09: a rule shows the liability year it needs; a past suggestion keeps its
   await form.getByLabel('Only if prior-year tax liability is over ($)').fill('5000');
   await expect(form.getByLabel('Liability tax year the rule needs')).toBeVisible();
 });
+
+// D02: Green Leaf Events' "Georgia Sales Tax Return" (id ...003); Green Leaf's fiscal year ends
+// June 30 and it has no prior-year liability on file. The portal's mock client has both.
+const GREEN_LEAF_SALES_TAX = '0199c0f0-2d00-7000-8000-000000000003';
+const portal = (path: string) => `http://portal.localhost:${port}${path}`;
+
+test("D02: staff change the deadline client's fiscal year-end; a day the month lacks is refused", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${base}/compliance/${GREEN_LEAF_SALES_TAX}`);
+  const card = page.getByTestId('detail-fiscal-year');
+  await expect(card).toContainText('June 30');
+  await expect(card).toContainText('No prior-year liability on file');
+  await card.getByRole('button', { name: 'Edit Fiscal Year' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Edit Fiscal Year' });
+  await expect(dialog.getByLabel('Prior-year liability tax year')).toBeDisabled();
+  await dialog.getByLabel('Fiscal year ends in').selectOption('4');
+  await dialog.getByLabel('Day').fill('31');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.getByText('That month has fewer days')).toBeVisible();
+  await dialog.getByLabel('Day').fill('');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('Fiscal year saved.')).toBeVisible();
+  await expect(card).toContainText('April 30');
+});
+
+test('D02: the client sees and changes the same fiscal year on My Profile', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/profile'));
+  const card = page.getByTestId('fiscal-year-card');
+  const month = card.getByLabel('Fiscal year ends in');
+  await expect(month).toHaveValue('6', { timeout: 60_000 });
+  await expect(card.getByLabel('Day')).toHaveValue('30');
+  const lastYear = String(new Date().getUTCFullYear() - 1);
+  await expect(card.getByLabel('Prior-year liability tax year')).toHaveValue(lastYear);
+  await month.selectOption('9');
+  await card.getByLabel('Prior-year liability tax year').fill('20');
+  await card.getByRole('button', { name: 'Save Fiscal Year' }).click();
+  await expect(card.getByText('Use a four-digit tax year')).toBeVisible();
+  // The liability on file keeps its tax year: it can change but not be emptied.
+  await card.getByLabel('Prior-year liability tax year').fill('');
+  await card.getByRole('button', { name: 'Save Fiscal Year' }).click();
+  await expect(card.getByText('The prior-year liability on file needs its tax year')).toBeVisible();
+  await card.getByLabel('Prior-year liability tax year').fill(lastYear);
+  await card.getByRole('button', { name: 'Save Fiscal Year' }).click();
+  await expect(card.getByRole('status')).toHaveText('Saved. Your firm sees the same dates.');
+  await expect(month).toHaveValue('9');
+  await expect(card.getByLabel('Day')).toHaveValue('30');
+});

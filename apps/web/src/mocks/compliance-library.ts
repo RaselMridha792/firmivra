@@ -48,6 +48,7 @@ import {
   plus,
   today,
   uuid,
+  fiscalFactsOf,
 } from './compliance-base';
 
 /** The library half of the Compliance mock: calendars, recurrences, rules, suggestions, logs, settings. */
@@ -196,11 +197,6 @@ function calendarAt(
 
 type Library = Pick<Store, 'calendars' | 'recurrences' | 'rules' | 'suggestions' | 'logs'>;
 
-/** R08: the mock clients' saved fiscal year-ends (month, day); a client not listed has none. */
-const MOCK_FISCAL_YEAR_ENDS: Record<string, [number, number]> = {
-  [CLIENTS[3]!.id]: [6, 30],
-  [CLIENTS[4]!.id]: [9, 30],
-};
 const dayWords = (iso: string) =>
   new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', {
     timeZone: 'UTC',
@@ -215,13 +211,16 @@ export function mockFiscalDue(
   effectiveYear: number,
   client: ComplianceClientRef,
 ) {
-  const saved = MOCK_FISCAL_YEAR_ENDS[client.id];
-  const basis = saved
-    ? ('FISCAL_YEAR' as const)
-    : client.accountType === 'INDIVIDUAL'
-      ? ('CALENDAR_FALLBACK' as const)
-      : ('UNKNOWN' as const);
-  const [endMonth, endDay] = saved ?? [12, 31];
+  const saved = fiscalFactsOf(client.id);
+  const month = saved.fiscalYearEndMonth;
+  const basis =
+    month !== null
+      ? ('FISCAL_YEAR' as const)
+      : client.accountType === 'INDIVIDUAL'
+        ? ('CALENDAR_FALLBACK' as const)
+        : ('UNKNOWN' as const);
+  const endMonth = month ?? 12;
+  const endDay = month !== null ? (saved.fiscalYearEndDay ?? 31) : 31;
   const last = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
   const at = (y: number, m: number, d: number) =>
     `${y}-${String(m).padStart(2, '0')}-${String(Math.min(d, last(y, m))).padStart(2, '0')}`;
@@ -1292,7 +1291,7 @@ export function createLibraryMock(ctx: Context) {
         const r = rule(input.ruleId);
         if (!r.active) throw fail(409, 'RULE_INACTIVE', 'Turn the rule on before generating.');
         // Compliance Review 3, R08: a formula entry asked for with no date counts from each
-        // client's saved fiscal year-end (MOCK_FISCAL_YEAR_ENDS), as the API does.
+        // client's saved fiscal year-end (fiscalFactsOf), as the API does.
         const formula =
           !input.dueOn && r.target.kind === 'CALENDAR_ENTRY'
             ? store.calendars

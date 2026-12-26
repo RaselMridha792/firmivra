@@ -200,6 +200,11 @@ const deadline = { id: 'complianceDeadline' };
 export const cases: CaseModule['cases'] = {
   // ---------- Deadlines ----------
   'GET /api/v1/business/clients/:id/compliance': { params: { id: 'client' } },
+  'GET /api/v1/business/clients/:id/compliance/fiscal-year': { params: { id: 'client' } },
+  'PUT /api/v1/business/clients/:id/compliance/fiscal-year': {
+    params: { id: 'client' },
+    body: { fiscalYearEndMonth: 6, fiscalYearEndDay: 30, priorYearTaxYear: null },
+  },
   [`POST ${D}`]: {
     params: {},
     bodyIds: {

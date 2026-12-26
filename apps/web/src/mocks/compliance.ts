@@ -35,11 +35,14 @@ import {
   DEFAULT_SETTINGS,
   effectiveDue,
   fail,
+  fiscalFactsOf,
   fresh,
   iso,
   memberOf,
   nowIso,
   plus,
+  nextFiscalYear,
+  saveFiscalFacts,
   seedDeadlines,
   today,
   toRow,
@@ -691,6 +694,14 @@ export function createComplianceMock({
           unlinkedW.deadline = null;
         }
         return touch(d);
+      }),
+    // Compliance Review 3, D02: the client's fiscal year-end and liability tax year, as the API.
+    clientFiscalYear: (clientId) => run(() => fiscalFactsOf(clientId)),
+    updateClientFiscalYear: (clientId, body) =>
+      run(() => {
+        const next = nextFiscalYear(fiscalFactsOf(clientId), body);
+        saveFiscalFacts(next);
+        return next;
       }),
     // Compliance Review 3, R07: as the API, each chosen task on its own, with its result.
     updateLinkedTaskDates: (deadlineId, body) =>
