@@ -13,7 +13,7 @@ import {
   paymentTermDays,
   paymentTermLabel,
 } from '@firmivra/types';
-import { Checkbox, Input, Modal, Select, Textarea } from '@firmivra/ui';
+import { Button, Checkbox, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import {
   Bank,
   Calculator,
@@ -295,6 +295,9 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const [savedId, setSavedId] = useState(invoiceId);
   const [sending, setSending] = useState<{ target: SendTarget; action: SendAction } | null>(null);
   const [draftNote, setDraftNote] = useState('');
+  // Invoices R05 (the lead's Dec 25 answer): a one-time $0.00 draft is kept only after an explicit
+  // "Save $0 invoice"; it still can't be sent.
+  const [zeroAsk, setZeroAsk] = useState(false);
   const future = !!scheduledFor && scheduledFor > localToday();
   const services = useApiQuery(['engagements', clientId], () =>
     clientId ? api.engagements.listForClient(clientId) : Promise.resolve([]),
@@ -429,7 +432,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const update = (key: number, patch: Partial<LineDraft>) =>
     setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
-  const save = async (action: SendAction | null, notify = false) => {
+  const save = async (action: SendAction | null, notify = false, zeroConfirmed = false) => {
     setFailure('');
     setDraftNote('');
     const next: Record<string, string> = {};
@@ -494,6 +497,11 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
       );
       return;
     }
+    if (totalCents <= 0 && !action && !correcting && !zeroConfirmed) {
+      setZeroAsk(true);
+      return;
+    }
+    setZeroAsk(false);
     setBusy(true);
     try {
       const saved = savedId
@@ -1300,6 +1308,27 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
           />
         </aside>
       </div>
+      <Modal
+        open={zeroAsk}
+        title="Save a $0.00 invoice?"
+        subtitle="Nothing is saved until you confirm."
+        onClose={() => setZeroAsk(false)}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setZeroAsk(false)}>
+              Cancel
+            </Button>
+            <Button disabled={busy} onClick={() => void save(null, false, true)}>
+              Save $0 invoice
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-text" data-testid="zero-invoice-confirm">
+          This invoice totals $0.00. It is kept as a draft only: a $0.00 invoice can&apos;t be sent,
+          published to the portal or scheduled. Add an amount before you send it.
+        </p>
+      </Modal>
       {sending ? (
         <SendInvoiceDialog
           invoice={sending.target}

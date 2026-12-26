@@ -1,6 +1,6 @@
 // Invoices Review 3 R05: recurring integrity. A $0.00 recurring start is refused before anything
 // is saved (no invoice, no paused schedule); a one-time $0.00 invoice can only be kept as a
-// draft, and the page says so. End on a schedule still waiting for its draft really ends it: the
+// draft after an explicit "Save $0 invoice", can't be sent, and the page says so. End on a schedule still waiting for its draft really ends it: the
 // row reads Ended, and the draft stays as a one-time invoice. Mock mode, as the firm's Owner.
 // Synthetic data only.
 import { expect, type Page, test } from '@playwright/test';
@@ -48,9 +48,24 @@ test('a $0.00 recurring start saves nothing; a $0.00 one-time invoice is a draft
     page.getByText('A $0.00 invoice cannot be sent, so nothing was saved.'),
   ).toBeVisible();
   await expect(page).toHaveURL(/\/invoices\/new/);
+  // The lead's Dec 25 answer: Save Draft asks first, and Cancel keeps nothing.
   await page.getByRole('button', { name: 'Save Draft' }).click();
+  const ask = page.getByRole('dialog', { name: 'Save a $0.00 invoice?' });
+  await expect(ask.getByTestId('zero-invoice-confirm')).toContainText("can't be sent");
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(ask).toBeHidden();
+  await expect(page).toHaveURL(/\/invoices\/new/);
+  await page.getByRole('button', { name: 'Save Draft' }).click();
+  await ask.getByRole('button', { name: 'Save $0 invoice' }).click();
   await page.waitForURL(/\/invoices\/[0-9a-f-]+$/);
-  await expect(page.getByTestId('invoice-detail')).toContainText('Draft');
+  const detail = page.getByTestId('invoice-detail');
+  await expect(detail).toContainText('Draft');
+  // It can't be sent: the send buttons are off, and the page says why.
+  await expect(detail.getByTestId('zero-draft-note')).toContainText(
+    "This invoice totals $0.00, so it can't be sent, published or scheduled.",
+  );
+  await expect(detail.getByRole('button', { name: 'Send to Client' })).toBeDisabled();
+  await expect(detail.getByRole('button', { name: 'Publish to Portal' })).toBeDisabled();
 
   // Nothing was left behind by the refused starts: no schedule for it in Recurring Invoices.
   const list = await recurringList(page);

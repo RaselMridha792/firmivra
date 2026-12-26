@@ -121,6 +121,8 @@ export function InvoiceDetail({
   const [resending, setResending] = useState(false);
   // A send or resend step is open: the other send buttons wait for it.
   const busy = sending !== null || resending;
+  // Invoices R05: a $0.00 draft can be kept but never sent, published or scheduled.
+  const zeroDraft = i?.status === 'DRAFT' && i.totalCents <= 0;
   const payLink =
     portalBase && firm ? `${portalBase.replace(/\/$/, '')}/${firm.slug}/invoices/${invoiceId}` : '';
   // Invoices Review 3 R04: the client-facing PDF; the button waits while the file is fetched.
@@ -207,7 +209,7 @@ export function InvoiceDetail({
                 <button
                   type="button"
                   className={primary}
-                  disabled={busy}
+                  disabled={busy || zeroDraft}
                   onClick={() => setSending('SCHEDULE')}
                 >
                   <Clock aria-hidden weight="fill" className="size-5" /> Schedule Send
@@ -217,7 +219,7 @@ export function InvoiceDetail({
                   <button
                     type="button"
                     className={primary}
-                    disabled={busy}
+                    disabled={busy || zeroDraft}
                     onClick={() => setSending('SEND')}
                   >
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-5" /> Send to Client
@@ -225,7 +227,7 @@ export function InvoiceDetail({
                   <button
                     type="button"
                     className={outlined}
-                    disabled={busy}
+                    disabled={busy || zeroDraft}
                     onClick={() => setSending('PUBLISH')}
                   >
                     <Globe aria-hidden weight="fill" className="size-5 text-action" /> Publish to
@@ -301,6 +303,12 @@ export function InvoiceDetail({
       {failure ? (
         <p role="alert" className="text-sm text-danger">
           {failure}
+        </p>
+      ) : null}
+      {zeroDraft ? (
+        <p role="status" className="text-sm text-muted" data-testid="zero-draft-note">
+          This invoice totals $0.00, so it can&apos;t be sent, published or scheduled. Edit it to
+          add an amount first.
         </p>
       ) : null}
       {notice ? (
