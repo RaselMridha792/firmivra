@@ -93,3 +93,30 @@ test('R07: a task left unchosen is listed as not selected, its date untouched', 
   );
   await expect(page.getByTestId('task-results-retry')).toHaveCount(0);
 });
+
+test("R08: Generate on a formula entry shows each client's fiscal year-end and due date", async ({
+  page,
+}) => {
+  await page.goto(`${base}/compliance/recurring/new?tab=rules`);
+  const rules = page.getByTestId('rules-tab');
+  await rules
+    .getByRole('button', {
+      name: 'Generate suggestions for Partnership and multi-member LLC return',
+    })
+    .click();
+  const results = page.getByTestId('generate-results');
+  await expect(results).toContainText("each client's due date from their own fiscal year-end");
+  const saved = results.locator('tr[data-basis="FISCAL_YEAR"]');
+  await expect(saved).toContainText('Green Leaf Events');
+  await expect(saved).toContainText('saved on the client');
+  await expect(saved).toContainText('Jun 30');
+  await expect(saved).toContainText('Sep 15');
+  const unknown = results.locator('tr[data-basis="UNKNOWN"]');
+  await expect(unknown).toContainText('Acme Widgets LLC (fake)');
+  await expect(unknown).toContainText('unknown: no fiscal year-end saved');
+  await expect(unknown).toContainText('calendar-year date, to check');
+  await expect(unknown).toContainText('Needs review');
+  await expect(results).not.toContainText('Choose a due date');
+  const suggested = page.getByRole('region', { name: 'Suggested deadlines' });
+  await expect(suggested).toContainText('fiscal year-end Jun 30');
+});

@@ -5,6 +5,7 @@ import type {
   ComplianceApplicabilityRule,
   ComplianceRuleEvaluation,
   ComplianceSuggestion,
+  GenerateSuggestionsResult,
 } from '@firmivra/types';
 import {
   CLASSIFICATION_LABEL,
@@ -39,6 +40,7 @@ import {
   quiet,
   subtle,
 } from './compliance-shared';
+import { GeneratedList } from './generate-results';
 
 const frame = 'min-w-0 rounded-xl bg-surface p-4 shadow-md';
 /** CD-F14: a rule's words for a classification (an older free-text entry shows as typed). */
@@ -135,6 +137,11 @@ export function RulesTab() {
   const [creating, setCreating] = useState(false);
   const [checked, setChecked] = useState<ComplianceRuleEvaluation>();
   const [dismissing, setDismissing] = useState<ComplianceSuggestion>();
+  // Compliance Review 3, R08: what the last Generate decided, client by client.
+  const [generated, setGenerated] = useState<{
+    rule: string;
+    result: GenerateSuggestionsResult;
+  }>();
   const options = { invalidate: [...COMPLIANCE_KEY] };
   const fail = (e: unknown) =>
     setMessage({ text: errorMessage(e, COMPLIANCE_ERRORS), tone: 'error' });
@@ -248,11 +255,13 @@ export function RulesTab() {
                   aria-label={`Generate suggestions for ${r.name}`}
                   onClick={() =>
                     generate.mutate(r.id, {
-                      onSuccess: (g) =>
+                      onSuccess: (g) => {
+                        setGenerated({ rule: r.name, result: g });
                         setMessage({
-                          text: `${g.suggested + g.needsReview} suggestion(s) made${g.alreadyDecided ? `, ${g.alreadyDecided} already decided` : ''}.`,
+                          text: `${g.suggested + g.needsReview} suggestion(s) made${g.applied ? `, ${g.applied} deadline(s) added` : ''}${g.alreadyDecided ? `, ${g.alreadyDecided} already decided` : ''}.`,
                           tone: 'success',
-                        }),
+                        });
+                      },
                       onError: fail,
                     })
                   }
@@ -298,6 +307,7 @@ export function RulesTab() {
             ) : null}
           </div>
         ) : null}
+        {generated ? <GeneratedList rule={generated.rule} result={generated.result} /> : null}
       </section>
 
       <section className={frame} aria-label="Suggested deadlines">

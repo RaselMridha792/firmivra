@@ -1,0 +1,66 @@
+// Compliance Review 3 (firmivra-team #91), R08: a formula date from the client's saved
+// fiscal year-end. Pure functions, unit-tested.
+
+import { dayText } from './compliance.shared.js';
+
+/** How a formula date was found for a client. */
+export type FiscalBasis = 'FISCAL_YEAR' | 'CALENDAR_FALLBACK' | 'UNKNOWN';
+
+export interface FiscalDue {
+  /** The due date (`YYYY-MM-DD`). */
+  dueOn: string;
+  /** The year-end the date counts from (`YYYY-MM-DD`). */
+  yearEnd: string;
+  /**
+   * FISCAL_YEAR: the client's saved fiscal year-end. CALENDAR_FALLBACK: none saved, and the client
+   * files by the calendar year (an individual), so Dec 31 is used and labelled. UNKNOWN: none
+   * saved for a business, so the calendar-year date is only shown until staff check it.
+   */
+  basis: FiscalBasis;
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const lastDay = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
+const dayOf = (year: number, month: number, day: number) =>
+  `${year}-${pad(month)}-${pad(Math.min(day, lastDay(year, month)))}`;
+
+/**
+ * R08: the `day` of the month `monthsAfterYearEnd` months after the client's year-end, for the
+ * year-end whose due date falls in the calendar's effective year (a calendar is one year's dates).
+ * A day past the month's end is its last day (the 31st of a 30-day month is the 30th).
+ */
+export function fiscalDueDate(
+  rule: { monthsAfterYearEnd: number; day: number },
+  effectiveYear: number,
+  facts: {
+    fiscalYearEndMonth: number | null;
+    fiscalYearEndDay: number | null;
+  } | null,
+  accountType: string,
+): FiscalDue {
+  const month = facts?.fiscalYearEndMonth ?? null;
+  const basis: FiscalBasis =
+    month !== null ? 'FISCAL_YEAR' : accountType === 'INDIVIDUAL' ? 'CALENDAR_FALLBACK' : 'UNKNOWN';
+  const endMonth = month ?? 12;
+  const endDay = month !== null ? (facts?.fiscalYearEndDay ?? 31) : 31;
+  // Months from the January of the year-end to the due month: the due date falls in the
+  // calendar's year, so the year-end is that many whole years before it.
+  const offset = endMonth - 1 + rule.monthsAfterYearEnd;
+  return {
+    dueOn: dayOf(effectiveYear, (offset % 12) + 1, rule.day),
+    yearEnd: dayOf(effectiveYear - Math.floor(offset / 12), endMonth, endDay),
+    basis,
+  };
+}
+
+/** R08: the basis of a formula date, in the words the suggestion keeps. */
+export function fiscalReason(due: FiscalDue): string {
+  switch (due.basis) {
+    case 'FISCAL_YEAR':
+      return `fiscal year-end ${dayText(due.yearEnd)} (saved on the client), due ${dayText(due.dueOn)}`;
+    case 'CALENDAR_FALLBACK':
+      return `calendar-year fallback: no fiscal year-end saved, so the year ending ${dayText(due.yearEnd)} is used, due ${dayText(due.dueOn)}`;
+    case 'UNKNOWN':
+      return `fiscal year-end unknown: none is saved on the client; the calendar-year date ${dayText(due.dueOn)} is shown until it is`;
+  }
+}

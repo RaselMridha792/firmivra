@@ -10,7 +10,14 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
-import { ComplianceDeadline, LinkedTaskDatesResult } from '@firmivra/types';
+import {
+  ComplianceApplicabilityRule,
+  ComplianceCalendar,
+  ComplianceDeadline,
+  ComplianceSuggestionPage,
+  GenerateSuggestionsResult,
+  LinkedTaskDatesResult,
+} from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -329,5 +336,122 @@ describe('R07: linked task date update results', () => {
       404,
       'NOT_FOUND',
     );
+  });
+});
+
+describe('R08: fiscal-year due dates', () => {
+  /** A fresh firm-A client of each kind, with its compliance facts. */
+  const mkClient = async (
+    accountType: 'BUSINESS' | 'INDIVIDUAL',
+    facts: Record<string, unknown> | null,
+  ) =>
+    asOwner(ids.firmA, async (tx) => {
+      const c = await tx.client.create({
+        data: { businessId: ids.firmA, displayName: name('fiscal client'), accountType },
+        select: { id: true },
+      });
+      if (facts) {
+        await tx.clientComplianceFacts.create({
+          data: { businessId: ids.firmA, clientId: c.id, ...facts },
+        });
+      }
+      return c.id;
+    });
+  const mkCalendar = async (entries: object[]) =>
+    exact(
+      ComplianceCalendar,
+      await call('post', '/compliance/calendars', people.ownerA, {
+        family: 'IRS_GENERAL',
+        authority: `Fake IRS ${name('authority')}`,
+        jurisdiction: 'FEDERAL',
+        effectiveYear: 2031,
+        name: name('calendar'),
+        sourceUrl: 'https://www.irs.gov/publications/p509',
+        entries,
+      }),
+      201,
+    );
+  const mkRule = async (entryId: string, body: object = {}) =>
+    exact(
+      ComplianceApplicabilityRule,
+      await call('post', '/compliance/applicability-rules', people.ownerA, {
+        name: name('rule'),
+        target: { kind: 'CALENDAR_ENTRY', id: entryId },
+        ...body,
+      }),
+      201,
+    );
+  const generate = (ruleId: string, body: object = {}) =>
+    call('post', '/compliance/suggestions', people.ownerA, { ruleId, ...body });
+
+  it("R08: each client's date comes from their saved fiscal year-end, a fallback is labelled, history stays", async () => {
+    const june = await mkClient('BUSINESS', { fiscalYearEndMonth: 6, fiscalYearEndDay: 30 });
+    const person = await mkClient('INDIVIDUAL', null);
+    const unknown = await mkClient('BUSINESS', null);
+    const calendar = await mkCalendar([
+      {
+        ruleKind: 'FORMULA',
+        name: 'Fake fiscal return',
+        type: 'TAX_FILING',
+        rule: { monthsAfterYearEnd: 3, day: 15 },
+      },
+    ]);
+    const rule = await mkRule(calendar.entries[0]!.id);
+    const res = exact(GenerateSuggestionsResult, await generate(rule.id));
+    expect(res.dueOn).toBeNull();
+    const of = (clientId: string) => res.items.find((i) => i.client.id === clientId);
+    expect(of(june)).toEqual(
+      expect.objectContaining({
+        dueOn: '2031-09-15',
+        fiscalYearEnd: '2031-06-30',
+        basis: 'FISCAL_YEAR',
+        decision: 'SUGGESTED',
+      }),
+    );
+    expect(of(person)).toEqual(
+      expect.objectContaining({
+        dueOn: '2031-03-15',
+        fiscalYearEnd: '2030-12-31',
+        basis: 'CALENDAR_FALLBACK',
+        decision: 'SUGGESTED',
+      }),
+    );
+    expect(of(unknown)).toEqual(
+      expect.objectContaining({ dueOn: '2031-03-15', basis: 'UNKNOWN', decision: 'NEEDS_REVIEW' }),
+    );
+    const page = exact(
+      ComplianceSuggestionPage,
+      await call('get', `/compliance/suggestions?ruleId=${rule.id}&pageSize=100`, people.ownerA),
+    );
+    const reason = (clientId: string) => page.items.find((i) => i.client.id === clientId)?.reason;
+    expect(reason(june)).toContain(
+      'fiscal year-end Jun 30, 2031 (saved on the client), due Sep 15, 2031',
+    );
+    expect(reason(person)).toContain('calendar-year fallback');
+    expect(reason(unknown)).toContain('fiscal year-end unknown');
+    // The client's year-end changes later: running the rule again keeps the date it made.
+    await asOwner(ids.firmA, (tx) =>
+      tx.clientComplianceFacts.update({
+        where: { businessId_clientId: { businessId: ids.firmA, clientId: june } },
+        data: { fiscalYearEndMonth: 9, fiscalYearEndDay: 30 },
+      }),
+    );
+    const again = exact(GenerateSuggestionsResult, await generate(rule.id));
+    expect(again.items.find((i) => i.client.id === june)).toBeUndefined();
+    const kept = exact(
+      ComplianceSuggestionPage,
+      await call('get', `/compliance/suggestions?ruleId=${rule.id}&pageSize=100`, people.ownerA),
+    );
+    expect(kept.items.filter((i) => i.client.id === june).map((i) => i.dueOn)).toEqual([
+      '2031-09-15',
+    ]);
+    // A date given still wins for every client.
+    const other = await mkRule(calendar.entries[0]!.id);
+    const given = exact(
+      GenerateSuggestionsResult,
+      await generate(other.id, { dueOn: '2031-04-15' }),
+    );
+    expect(given.dueOn).toBe('2031-04-15');
+    expect(given.items.every((i) => i.dueOn === '2031-04-15' && i.basis === null)).toBe(true);
   });
 });

@@ -4,6 +4,7 @@ import {
   linkedTaskBlock,
   statusChange,
 } from '../../src/compliance/compliance-deadline-actions.service.js';
+import { fiscalDueDate, fiscalReason } from '../../src/compliance/compliance-fiscal.js';
 
 describe('R06: the reopen entry shows the values it kept', () => {
   const completed = {
@@ -68,5 +69,60 @@ describe('R07: why a linked task cannot move', () => {
       /archived/,
     );
     expect(linkedTaskBlock({ ...open, status: 'DONE' }, '2027-03-01')).toMatch(/closed/);
+  });
+});
+
+describe("R08: a formula date counts from the client's saved fiscal year-end", () => {
+  const rule = { monthsAfterYearEnd: 3, day: 15 };
+  const facts = (month: number | null, day: number | null = null) => ({
+    fiscalYearEndMonth: month,
+    fiscalYearEndDay: day,
+  });
+
+  it('uses the year-end whose due date falls in the calendar year', () => {
+    expect(fiscalDueDate(rule, 2026, facts(6, 30), 'BUSINESS')).toEqual({
+      dueOn: '2026-09-15',
+      yearEnd: '2026-06-30',
+      basis: 'FISCAL_YEAR',
+    });
+    expect(fiscalDueDate(rule, 2026, facts(9, 30), 'BUSINESS')).toEqual({
+      dueOn: '2026-12-15',
+      yearEnd: '2026-09-30',
+      basis: 'FISCAL_YEAR',
+    });
+    expect(fiscalDueDate(rule, 2026, facts(12, 31), 'BUSINESS')).toEqual({
+      dueOn: '2026-03-15',
+      yearEnd: '2025-12-31',
+      basis: 'FISCAL_YEAR',
+    });
+    expect(
+      fiscalDueDate({ monthsAfterYearEnd: 4, day: 15 }, 2026, facts(10, 31), 'BUSINESS'),
+    ).toMatchObject({ dueOn: '2026-02-15', yearEnd: '2025-10-31' });
+  });
+
+  it('takes the last day of a short month', () => {
+    expect(
+      fiscalDueDate({ monthsAfterYearEnd: 2, day: 31 }, 2026, facts(4, 30), 'BUSINESS').dueOn,
+    ).toBe('2026-06-30');
+  });
+
+  it('labels the calendar-year fallback and the unknown year', () => {
+    const individual = fiscalDueDate(rule, 2026, null, 'INDIVIDUAL');
+    expect(individual).toEqual({
+      dueOn: '2026-03-15',
+      yearEnd: '2025-12-31',
+      basis: 'CALENDAR_FALLBACK',
+    });
+    expect(fiscalReason(individual)).toBe(
+      'calendar-year fallback: no fiscal year-end saved, so the year ending Dec 31, 2025 is used, due Mar 15, 2026',
+    );
+    const business = fiscalDueDate(rule, 2026, facts(null), 'BUSINESS');
+    expect(business.basis).toBe('UNKNOWN');
+    expect(fiscalReason(business)).toBe(
+      'fiscal year-end unknown: none is saved on the client; the calendar-year date Mar 15, 2026 is shown until it is',
+    );
+    expect(fiscalReason(fiscalDueDate(rule, 2026, facts(6, 30), 'BUSINESS'))).toBe(
+      'fiscal year-end Jun 30, 2026 (saved on the client), due Sep 15, 2026',
+    );
   });
 });

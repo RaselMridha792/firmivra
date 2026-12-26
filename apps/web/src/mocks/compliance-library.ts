@@ -7,6 +7,7 @@ import {
   ComplianceCalendarEntryInput,
   type ComplianceCalendarRow,
   ComplianceCalendarsQuery,
+  type ComplianceClientRef,
   type ComplianceClient,
   type ComplianceDeadline,
   type ComplianceDiffEntry,
@@ -21,6 +22,7 @@ import {
   CreateComplianceRecurrenceRequest,
   DismissSuggestionRequest,
   GenerateSuggestionsRequest,
+  type GenerateSuggestionsResult,
   ImportComplianceCalendarRequest,
   parseInput,
   PreviewRecurrenceRequest,
@@ -193,6 +195,48 @@ function calendarAt(
 }
 
 type Library = Pick<Store, 'calendars' | 'recurrences' | 'rules' | 'suggestions' | 'logs'>;
+
+/** R08: the mock clients' saved fiscal year-ends (month, day); a client not listed has none. */
+const MOCK_FISCAL_YEAR_ENDS: Record<string, [number, number]> = {
+  [CLIENTS[3]!.id]: [6, 30],
+  [CLIENTS[4]!.id]: [9, 30],
+};
+const dayWords = (iso: string) =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+/** R08: as the API's fiscalDueDate and fiscalReason, for the mock clients. */
+export function mockFiscalDue(
+  rule: { monthsAfterYearEnd: number; day: number },
+  effectiveYear: number,
+  client: ComplianceClientRef,
+) {
+  const saved = MOCK_FISCAL_YEAR_ENDS[client.id];
+  const basis = saved
+    ? ('FISCAL_YEAR' as const)
+    : client.accountType === 'INDIVIDUAL'
+      ? ('CALENDAR_FALLBACK' as const)
+      : ('UNKNOWN' as const);
+  const [endMonth, endDay] = saved ?? [12, 31];
+  const last = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const at = (y: number, m: number, d: number) =>
+    `${y}-${String(m).padStart(2, '0')}-${String(Math.min(d, last(y, m))).padStart(2, '0')}`;
+  // The due date falls in the calendar's year; the year-end is that many whole years before.
+  const offset = endMonth - 1 + rule.monthsAfterYearEnd;
+  const dueOn = at(effectiveYear, (offset % 12) + 1, rule.day);
+  const yearEnd = at(effectiveYear - Math.floor(offset / 12), endMonth, endDay);
+  const reason =
+    basis === 'FISCAL_YEAR'
+      ? `fiscal year-end ${dayWords(yearEnd)} (saved on the client), due ${dayWords(dueOn)}`
+      : basis === 'CALENDAR_FALLBACK'
+        ? `calendar-year fallback: no fiscal year-end saved, so the year ending ${dayWords(yearEnd)} is used, due ${dayWords(dueOn)}`
+        : `fiscal year-end unknown: none is saved on the client; the calendar-year date ${dayWords(dueOn)} is shown until it is`;
+  return { dueOn, yearEnd, basis, reason };
+}
 
 export function seedLibrary(empty: boolean): Library {
   if (empty) return { calendars: [], recurrences: [], rules: [], suggestions: [], logs: [] };
@@ -1219,7 +1263,62 @@ export function createLibraryMock(ctx: Context) {
         const input = parseInput(GenerateSuggestionsRequest, body);
         const r = rule(input.ruleId);
         if (!r.active) throw fail(409, 'RULE_INACTIVE', 'Turn the rule on before generating.');
+        // Compliance Review 3, R08: a formula entry asked for with no date counts from each
+        // client's saved fiscal year-end (MOCK_FISCAL_YEAR_ENDS), as the API does.
+        const formula =
+          !input.dueOn && r.target.kind === 'CALENDAR_ENTRY'
+            ? store.calendars
+                .flatMap((cal) => cal.entries.map((e) => ({ e, year: cal.effectiveYear })))
+                .find((x) => x.e.id === r.target.id && x.e.ruleKind === 'FORMULA' && x.e.rule)
+            : undefined;
+        if (formula) {
+          const items: GenerateSuggestionsResult['items'] = [];
+          let suggested = 0;
+          let needsReview = 0;
+          let decided = 0;
+          for (const c of clientsFor(r)) {
+            if (store.suggestions.some((s) => s.client.id === c.id && s.rule.id === r.id)) {
+              decided += 1;
+              continue;
+            }
+            const f = mockFiscalDue(formula.e.rule!, formula.year, c);
+            const review = f.basis === 'UNKNOWN';
+            store.suggestions.push({
+              id: id('8b00'),
+              client: c,
+              rule: { id: r.id, name: r.name, version: r.version },
+              name: r.target.name,
+              dueOn: f.dueOn,
+              decision: review ? 'NEEDS_REVIEW' : 'SUGGESTED',
+              reason: `Rule "${r.name}" v${r.version} applies; ${f.reason}`,
+              deadlineId: null,
+              decidedBy: null,
+              decidedAt: null,
+              createdAt: nowIso(),
+            });
+            items.push({
+              client: c,
+              dueOn: f.dueOn,
+              decision: review ? 'NEEDS_REVIEW' : 'SUGGESTED',
+              fiscalYearEnd: f.yearEnd,
+              basis: f.basis,
+            });
+            if (review) needsReview += 1;
+            else suggested += 1;
+          }
+          log('GENERATE', 'SUCCESS', `Generated ${items.length} suggestions from “${r.name}”.`);
+          return {
+            ruleId: r.id,
+            dueOn: null,
+            suggested,
+            needsReview,
+            applied: 0,
+            alreadyDecided: decided,
+            items,
+          };
+        }
         const dueOn = input.dueOn ?? plus(today(), 30);
+        const items: GenerateSuggestionsResult['items'] = [];
         let suggested = 0;
         let needsReview = 0;
         let decided = 0;
@@ -1246,6 +1345,13 @@ export function createLibraryMock(ctx: Context) {
             decidedAt: null,
             createdAt: nowIso(),
           });
+          items.push({
+            client: c,
+            dueOn,
+            decision: review ? 'NEEDS_REVIEW' : 'SUGGESTED',
+            fiscalYearEnd: null,
+            basis: null,
+          });
           if (review) needsReview += 1;
           else suggested += 1;
         }
@@ -1254,7 +1360,15 @@ export function createLibraryMock(ctx: Context) {
           'SUCCESS',
           `Generated ${suggested + needsReview} suggestions from “${r.name}”.`,
         );
-        return { ruleId: r.id, dueOn, suggested, needsReview, applied: 0, alreadyDecided: decided };
+        return {
+          ruleId: r.id,
+          dueOn,
+          suggested,
+          needsReview,
+          applied: 0,
+          alreadyDecided: decided,
+          items,
+        };
       }),
     confirmSuggestion: (suggestionId, body = {}) =>
       run(() => {
