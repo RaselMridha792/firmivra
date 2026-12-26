@@ -1,7 +1,7 @@
 import { CaretRight, PencilSimple } from '@phosphor-icons/react/dist/ssr';
 import Image from 'next/image';
 import logo from '../../../components/app-shell/firmivra-logo.png';
-import laptop from './dashboard-laptop.webp';
+import laptop from './art/dashboard-laptop.webp';
 
 /**
  * The homepage hero (FIR-70 H01): headline, lead text, the 14-day trial button, the audience line
