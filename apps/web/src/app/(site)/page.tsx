@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { siteAccountLinks } from '../../lib/site-links';
 import { Hero } from './_components/hero';
 import { PeopleBand, PlatformOverview } from './_components/platform-sections';
+import { ToolStack } from './_components/tool-stack';
 
 export const metadata: Metadata = {
   title: 'Firmivra: your firm, your workflow, connected',
@@ -17,6 +18,7 @@ export default function HomePage() {
       <Hero trialHref={trial} />
       <PlatformOverview />
       <PeopleBand trialHref={trial} />
+      <ToolStack />
     </>
   );
 }
