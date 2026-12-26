@@ -1,6 +1,6 @@
 import type { IntakeFormDefinition } from '../definition.js';
 import { ACCOUNTING_METHODS } from '../options.js';
-import { address, f, fullName, has, is, opts, R, section, step } from './build.js';
+import { address, f, fullName, has, is, oneOf, opts, R, section, step } from './build.js';
 
 // Business Bookkeeping: docs/specs/NOTES-begin-online.md section 5, mockups `Bookkeeping
 // intake.png`, `Bookkeeping Background intake.png`, `Bookkeeping Document Upload intake .png` and
@@ -10,6 +10,9 @@ import { address, f, fullName, has, is, opts, R, section, step } from './build.j
 // signature come from the firm's agreements (R14).
 
 const yes = (key: string, label: string) => f.yesNo(key, label, R);
+
+/** BK-02.1: the client chose to provide the documents later. */
+const later = is('documentsTiming', 'LATER');
 
 export const BOOKKEEPING_FORM: IntakeFormDefinition = {
   key: 'BOOKKEEPING',
@@ -176,10 +179,10 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
           'expensesAssets',
           'Business Expenses & Assets',
           [
-            f.checkboxes(
-              'commonExpenses',
-              'Common Business Expenses (Check all that apply)',
-              opts({
+            f.checkboxes('commonExpenses', 'Common Business Expenses (Check all that apply)', [
+              // Intake guide B BK-01.1: a new business has none, and is not made to choose one.
+              { value: 'NONE', label: 'No expenses yet', exclusive: true },
+              ...opts({
                 RENT: 'Rent / Lease (Office or Equipment)',
                 UTILITIES: 'Utilities (Electricity, Water, Gas, Internet)',
                 OFFICE_SUPPLIES: 'Office Supplies',
@@ -204,7 +207,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
                 TAXES: 'Taxes (Payroll, Sales Tax, etc.)',
                 OTHER: 'Other (Please specify)',
               }),
-            ),
+            ]),
             f.text('commonExpensesOther', 'Other expense', {
               placeholder: 'Type other expense here...',
               showIf: has('commonExpenses', ['OTHER']),
@@ -241,19 +244,23 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
           'systems',
           'System Access (if applicable)',
           [
+            // Intake guide B BK-03.3: access is an accountant invitation, never a shared login.
             f.info(
               'noPasswords',
               'For your security, please do not enter passwords on this form.',
-              'After you submit this intake form, we will send you secure instructions on how to provide access to your accounting systems (e.g., invite {firmName} as an accountant/user).',
+              'You never need to share your login. After you submit this intake form, we will send you instructions to invite {firmName} as an authorized accountant or user in each system. You choose the access, and you can remove it at any time.',
             ),
             f.group(
               'systems',
               'Systems',
               [
                 f.text('system', 'System / Platform', { placeholder: 'e.g., QuickBooks Online' }),
-                f.text('username', 'Username / Email', { placeholder: 'Enter username or email' }),
+                // The key stays `username`: a form already started keeps its rows.
+                f.text('username', 'Who can send the invitation?', {
+                  placeholder: 'Name or email of the account owner or admin',
+                }),
                 f.text('notes', 'Notes (if any)', {
-                  placeholder: 'e.g., admin access, read only, etc.',
+                  placeholder: 'e.g., need help sending the invitation',
                 }),
               ],
               { itemLabel: 'System', addLabel: 'Add Another System', maxItems: 20 },
@@ -261,7 +268,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
           ],
           {
             subtitle:
-              'Provide login information for any systems you currently use that are related to your bookkeeping.',
+              'List the systems you use for your bookkeeping. You will invite us as your accountant, so we never need your username or password.',
           },
         ),
       ],
@@ -278,10 +285,41 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
             'What month and year would you like us to begin bookkeeping for you?',
             R,
           ),
+          // Intake guide B BK-03.1: catch-up and cleanup are different work, asked separately.
+          f.info(
+            'catchUpOrCleanup',
+            'Catch-up or cleanup?',
+            'Catch-up is recording past months that were never entered in your books. Cleanup is correcting months that are already in your books, such as wrong categories, duplicate entries, or accounts that were not reconciled. You may need one, both, or neither.',
+          ),
           yes('needsCatchUp', 'Do you need prior months or years caught up?'),
           f.month('catchUpFrom', 'If yes, from what date should we start?', {
             ...R,
             showIf: is('needsCatchUp', true),
+          }),
+          f.radio(
+            'needsCleanup',
+            'Do any months already in your books need to be cleaned up or corrected?',
+            opts({ YES: 'Yes', NO: 'No', NOT_SURE: 'Not sure' }),
+            R,
+          ),
+          // BK-03.2: the months may have gaps, so each run of months is a row of its own.
+          f.group(
+            'cleanupMonths',
+            'Which months need cleanup?',
+            [f.month('from', 'From month', R), f.month('through', 'Through month', R)],
+            {
+              ...R,
+              help: 'For a single month, choose the same month in both boxes.',
+              itemLabel: 'Cleanup period',
+              addLabel: 'Add Another Period',
+              minItems: 1,
+              maxItems: 20,
+              showIf: is('needsCleanup', 'YES'),
+            },
+          ),
+          f.month('lastReconciledMonth', 'What was the last month your accounts were reconciled?', {
+            help: 'If you know it. Leave this blank if you are not sure.',
+            showIf: oneOf('needsCleanup', ['YES', 'NOT_SURE']),
           }),
           yes(
             'hadBookkeeperBefore',
@@ -497,27 +535,53 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
       'documents',
       'Document Upload',
       [
+        // Intake guide B BK-02.1: a choice on the page; "later" makes every document optional.
+        section(
+          'timing',
+          'When You Will Provide Your Documents',
+          [
+            f.radio(
+              'documentsTiming',
+              'Would you like to provide your documents now or later?',
+              opts({
+                NOW: 'I will upload my documents now',
+                LATER: 'I will provide some or all of my documents later',
+              }),
+              R,
+            ),
+            f.info(
+              'documentsLaterNote',
+              'You can continue without uploading',
+              'None of the documents below are required today. Add any you have ready now, and provide the rest later.',
+              { showIf: is('documentsTiming', 'LATER') },
+            ),
+          ],
+          { subtitle: 'Choose what works best for you.' },
+        ),
         section(
           'required',
-          'Required Documents',
+          'Business Documents',
           [
             f.info(
               'uploadRules',
               'Accepted file types',
-              'PDF, JPG, PNG (Max file size: 100 MB per file). All documents are securely uploaded and encrypted. If you do not have a required document, select "I don\'t have this document" and tell us why.',
+              'PDF, JPG, PNG (Max file size: 100 MB per file). All documents are securely uploaded and encrypted. If you do not have a document, select "I don\'t have this document" and tell us why.',
             ),
             f.upload('formationDocument', 'Business Formation Document', {
               ...R,
+              optionalWhen: later,
               notAvailable: true,
               help: 'Upload your business formation document (e.g., Articles of Organization, Articles of Incorporation, LLC Operating Agreement, Partnership Agreement, etc.).',
             }),
             f.upload('einDocument', 'Business EIN Document', {
               ...R,
+              optionalWhen: later,
               notAvailable: true,
               help: 'Upload your IRS EIN confirmation letter (CP 575 or similar document).',
             }),
             f.upload('lastYearReturn', "Last Year's Business Tax Return", {
               ...R,
+              optionalWhen: later,
               notAvailable: true,
               help: 'Upload your most recent filed business tax return (e.g., 1120, 1120-S, 1065, or Schedule C).',
             }),
@@ -530,8 +594,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
             }),
           ],
           {
-            subtitle:
-              'Please upload the following documents to help us set up your bookkeeping account.',
+            subtitle: 'These documents help us set up your bookkeeping account.',
           },
         ),
         section(
@@ -552,7 +615,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
       ],
       {
         subtitle:
-          'Please upload the required documents so we can get everything set up for your bookkeeping services.',
+          'Upload your documents now, or tell us you will provide them later, so we can set up your bookkeeping services.',
       },
     ),
 
@@ -571,7 +634,7 @@ export const BOOKKEEPING_FORM: IntakeFormDefinition = {
             ),
             f.checkbox(
               'confirmDocuments',
-              'I have uploaded all required documents or will provide any additional requested documents upon request.',
+              'I have uploaded my documents or will provide any outstanding or additional requested documents.',
               R,
             ),
             f.checkbox(

@@ -83,7 +83,9 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     goodsOrServices: 'Handmade candles',
     startDate: '2023-03-01',
     startMonth: '2026-11',
+    documentsTiming: 'NOW',
     needsCatchUp: false,
+    needsCleanup: 'NO',
     hadBookkeeperBefore: false,
     checkingAccounts: 1,
     creditCards: 1,
@@ -138,9 +140,14 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     payFrequency: 'BIWEEKLY',
     payDay: 'FRI',
     startDate: '2026-11-01',
+    firstPayDate: '2026-11-13',
+    payrollApprover: 'PRIMARY_CONTACT',
     processesPayroll: false,
     usesPayrollSystem: false,
     transitioning: false,
+    workStates: ['GA'],
+    workLocations: [{ id: 'r1', state: 'GA', workTypes: ['ON_SITE'] }],
+    multiStateEmployees: 'NO',
     funding: 'BUSINESS_ACCOUNT',
     payrollTaxes: 'INCLUDED',
     payMethods: ['DIRECT_DEPOSIT'],
@@ -152,7 +159,6 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     phone: '404-555-0104',
     email: 'riley@example.test',
     planningFor: 'INDIVIDUAL',
-    accountingMethod: 'CASH',
     planningTaxYear: 2026,
     hasBookkeeper: 'NO',
     services: ['INDIVIDUAL'],
@@ -166,11 +172,13 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     fullName: 'Casey Example',
     phone: '404-555-0105',
     email: 'casey@example.test',
+    authorizedRequester: 'ME',
     services: ['FORMATION', 'EIN'],
     currentStatus: 'STARTING',
     businessType: 'LLC',
     hasNameInMind: false,
-    accountingYear: 'CALENDAR',
+    businessTaxYear: 'CALENDAR',
+    accountingMethod: 'CASH',
     usesSoftware: 'NOT_YET',
     hasBookkeeper: 'NO',
     productsOrServices: 'Mobile coffee cart',
@@ -178,6 +186,7 @@ const minimal: Record<Exclude<IntakeFormKey, 'ANNUAL_TAX'>, Record<string, unkno
     unique: 'Locally roasted beans',
     nearTermVision: 'Two carts',
     primaryState: 'GA',
+    formationPlace: 'NOT_YET',
     mainGoals: 'Launch by spring',
     timeframe: 'ASAP',
     longTermVision: 'A storefront',
@@ -353,7 +362,12 @@ describe('the follow-up questions show only for the answer they follow', () => {
     expect(shown(TAX_PLANNING_FORM, t).has('businessStructure')).toBe(false);
     expect(shown(TAX_PLANNING_FORM, t).has('businessRevenue')).toBe(false);
     const both = submit(TAX_PLANNING_FORM, { ...t, planningFor: 'BOTH' });
-    expect(issuePaths(both)).toEqual(['businessStructure', 'industry', 'operatingStates']);
+    expect(issuePaths(both)).toEqual([
+      'businessStructure',
+      'industry',
+      'operatingStates',
+      'accountingMethod',
+    ]);
   });
 
   it('Tax Planning: a prior-year amount owed is a negative amount', () => {
@@ -367,11 +381,12 @@ describe('the follow-up questions show only for the answer they follow', () => {
 
   it('Business Development: a proposed name only when one is in mind', () => {
     const d = minimal.BUSINESS_DEVELOPMENT;
-    expect(issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, hasNameInMind: true }))).toEqual([
-      'proposedName',
-    ]);
+    expect(shown(BUSINESS_DEVELOPMENT_FORM, d).has('proposedName')).toBe(false);
     expect(
-      issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, accountingYear: 'FISCAL' })),
-    ).toEqual(['fiscalStartMonth']);
+      shown(BUSINESS_DEVELOPMENT_FORM, { ...d, hasNameInMind: true }).has('proposedName'),
+    ).toBe(true);
+    expect(
+      issuePaths(submit(BUSINESS_DEVELOPMENT_FORM, { ...d, businessTaxYear: 'FISCAL' })),
+    ).toEqual(['fiscalYearEndMonth']);
   });
 });
