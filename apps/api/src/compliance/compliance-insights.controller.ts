@@ -17,7 +17,7 @@ import { ComplianceInsightsService } from './compliance-insights.service.js';
 export class ComplianceInsightsController {
   constructor(private readonly insights: ComplianceInsightsService) {}
 
-  /** D05: the four due dates of one deadline. */
+  /** D05 and Red-N1: the header and the four due dates of one deadline. */
   @Get('deadlines/:id/overview')
   overview(
     @CurrentAuth() auth: AuthContext,

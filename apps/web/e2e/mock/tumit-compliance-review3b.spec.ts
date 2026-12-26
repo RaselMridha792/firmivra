@@ -213,3 +213,29 @@ test('P39: Recurring setup and Save as Template focus the first wrong field too'
     'Choose the month the deadline falls in',
   );
 });
+
+test('Red-N1: the header leads with the official due date, the owner, status and next action', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Deadline Name *').fill('N1 Partnership Return');
+  await page.getByLabel('Client', { exact: true }).selectOption({ index: 1 });
+  // 2031-03-15 is a Saturday: officially due Monday the 17th; the firm works to the 15th.
+  await page.locator('#df-due').fill('2031-03-15');
+  await page.getByTestId('deadline-save').click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}$/);
+
+  const head = page.getByTestId('deadline-headline');
+  await expect(head.getByTestId('headline-official')).toHaveText('Mar 17, 2031');
+  await expect(head).toContainText('Moved off a weekend from Mar 15, 2031.');
+  await expect(head.getByTestId('headline-target')).toContainText('Mar 15, 2031');
+  await expect(head.getByTestId('headline-owner')).toContainText('Unassigned');
+  await expect(head.getByTestId('headline-action')).toContainText('Assign an owner');
+  // Added from the form with no reminders: none is still to come.
+  await expect(head.getByTestId('headline-reminder')).toContainText('No reminder still to come');
+  // The date history stays below, with the four due dates.
+  await expect(page.getByTestId('due-original')).toContainText('Mar 15, 2031');
+
+  await page.getByRole('button', { name: 'Waiting on Client' }).click();
+  await expect(head.getByTestId('headline-action')).toContainText('Follow up with the client');
+});

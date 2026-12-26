@@ -1,10 +1,12 @@
 import type {
   ComplianceClient,
   ComplianceDeadline,
+  ComplianceDeadlineOverview,
   ComplianceDueDates,
+  ComplianceNextAction,
   ComplianceRecurrence,
 } from '@firmivra/types';
-import { fail, nowIso, plus } from './compliance-base';
+import { effectiveDue, fail, nowIso, plus, today } from './compliance-base';
 
 /**
  * The calls Compliance Review 3 (firmivra-team #91, part 2) adds to `api.compliance`, as the API
@@ -41,15 +43,50 @@ export function mockDueDates(d: ComplianceDeadline): ComplianceDueDates {
   };
 }
 
+const OPEN: readonly ComplianceDeadline['status'][] = [
+  'UPCOMING',
+  'IN_PROGRESS',
+  'WAITING_ON_CLIENT',
+];
+
+/** N1 / N2: the one next step, most urgent first, as the API judges it. */
+export function mockNextAction(
+  d: Pick<ComplianceDeadline, 'status' | 'assignedTo' | 'dueOn' | 'extendedDueOn'>,
+): ComplianceNextAction {
+  if (!OPEN.includes(d.status)) return 'NONE';
+  if (effectiveDue(d) < today()) return 'FILE_OR_EXTEND';
+  if (d.status === 'WAITING_ON_CLIENT') return 'FOLLOW_UP_CLIENT';
+  if (!d.assignedTo) return 'ASSIGN_OWNER';
+  return d.status === 'IN_PROGRESS' ? 'FINISH_WORK' : 'START_WORK';
+}
+
+/** Red-N1: the deadline header and its four due dates, as the API gives them. */
+export function mockOverview(d: ComplianceDeadline): ComplianceDeadlineOverview {
+  const dueDates = mockDueDates(d);
+  const officialDueOn =
+    dueDates.extendedFiling.date ?? dueDates.adjusted.date ?? dueDates.original.date;
+  const due = effectiveDue(d);
+  const upcoming = OPEN.includes(d.status)
+    ? d.reminders
+        .map((r) => ({ ...r, on: plus(due, -r.daysBefore) }))
+        .filter((r) => r.on >= today())
+        .sort((a, b) => a.on.localeCompare(b.on))
+    : [];
+  return {
+    id: d.id,
+    officialDueOn,
+    internalTargetOn: d.extendedDueOn === null && d.dueOn !== officialDueOn ? d.dueOn : null,
+    nextAction: mockNextAction(d),
+    nextReminder: upcoming[0] ?? null,
+    dueDates,
+  };
+}
+
 type Methods = Pick<ComplianceClient, 'deadlineOverview' | 'restoreRecurrence'>;
 
 export function createReview3bMock({ run, find, recurrences, staffBlocked }: Context): Methods {
   return {
-    deadlineOverview: (deadlineId) =>
-      run(() => {
-        const d = find(deadlineId);
-        return { id: d.id, dueDates: mockDueDates(d) };
-      }),
+    deadlineOverview: (deadlineId) => run(() => mockOverview(find(deadlineId))),
     restoreRecurrence: (recurrenceId) =>
       run(() => {
         staffBlocked();

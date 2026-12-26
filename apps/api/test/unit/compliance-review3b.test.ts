@@ -1,6 +1,12 @@
 // Unit tests of Compliance & Deadlines Review 3 (firmivra-team #91, part 2): the four due dates.
 import { describe, expect, it } from 'vitest';
-import { dueDatesOf, type DueDateFields } from '../../src/compliance/compliance-overview.js';
+import {
+  dueDatesOf,
+  type DueDateFields,
+  headerOf,
+  type HeaderFields,
+  nextActionOf,
+} from '../../src/compliance/compliance-overview.js';
 import { parseDay } from '../../src/compliance/compliance.shared.js';
 
 const d = parseDay;
@@ -61,5 +67,90 @@ describe('D05: dueDatesOf', () => {
       date: null,
       filingExtensionDoesNotApply: false,
     });
+  });
+});
+
+const header = (over: Partial<HeaderFields> = {}): HeaderFields => ({
+  ...fields(),
+  status: 'UPCOMING',
+  assignedUserId: 'f0000000-0000-4000-8000-000000000001',
+  reminders: [],
+  ...over,
+});
+
+describe('Red-N1: headerOf', () => {
+  it('puts the adjusted date first and the firm date apart as the internal target', () => {
+    // Statutory Saturday 2031-03-15 (official Monday the 17th); the firm works to the 10th.
+    const h = headerOf(
+      header({ statutoryDueOn: d('2031-03-15'), dueOn: d('2031-03-10') }),
+      '2031-03-01',
+    );
+    expect(h.officialDueOn).toBe('2031-03-17');
+    expect(h.internalTargetOn).toBe('2031-03-10');
+    expect(h.dueDates.original.date).toBe('2031-03-15');
+  });
+
+  it('makes the extended filing date official and leaves no separate target', () => {
+    const h = headerOf(
+      header({
+        dueOn: d('2031-04-15'),
+        extendedDueOn: d('2031-10-15'),
+        extensionFiledOn: d('2031-04-01'),
+      }),
+      '2031-05-01',
+    );
+    expect(h.officialDueOn).toBe('2031-10-15');
+    expect(h.internalTargetOn).toBeNull();
+    expect(h.nextAction).toBe('START_WORK');
+  });
+
+  it('has no internal target when the firm works to the official date', () => {
+    expect(headerOf(header(), '2031-07-01').internalTargetOn).toBeNull();
+  });
+
+  it('picks the earliest reminder still to come, from the firm day', () => {
+    const reminders = [
+      { daysBefore: 30, inApp: true, channels: [] },
+      { daysBefore: 7, inApp: false, channels: ['EMAIL' as const] },
+      { daysBefore: 1, inApp: true, channels: ['SMS' as const] },
+    ];
+    // Due 2031-07-08: reminders on 06-08, 07-01 and 07-07.
+    expect(headerOf(header({ reminders }), '2031-06-30').nextReminder).toEqual({
+      on: '2031-07-01',
+      daysBefore: 7,
+      inApp: false,
+      channels: ['EMAIL'],
+    });
+    // The reminder day itself still counts; the day after, the next one is due.
+    expect(headerOf(header({ reminders }), '2031-07-01').nextReminder?.on).toBe('2031-07-01');
+    expect(headerOf(header({ reminders }), '2031-07-02').nextReminder?.on).toBe('2031-07-07');
+    expect(headerOf(header({ reminders }), '2031-07-08').nextReminder).toBeNull();
+    expect(
+      headerOf(header({ reminders, status: 'COMPLETED' }), '2031-06-01').nextReminder,
+    ).toBeNull();
+  });
+
+  it('follows the firm day across midnight: due today is not past due until the next day', () => {
+    const due = header({ dueOn: d('2031-07-08') });
+    expect(headerOf(due, '2031-07-08').nextAction).toBe('START_WORK');
+    expect(headerOf(due, '2031-07-09').nextAction).toBe('FILE_OR_EXTEND');
+  });
+});
+
+describe('Red-N1 / N2: nextActionOf', () => {
+  const base = { status: 'UPCOMING' as const, assignedUserId: 'u', effectiveDue: '2031-07-08' };
+  it('orders the next steps by urgency', () => {
+    expect(
+      nextActionOf({ ...base, status: 'WAITING_ON_CLIENT', assignedUserId: null }, '2031-07-09'),
+    ).toBe('FILE_OR_EXTEND');
+    expect(
+      nextActionOf({ ...base, status: 'WAITING_ON_CLIENT', assignedUserId: null }, '2031-07-01'),
+    ).toBe('FOLLOW_UP_CLIENT');
+    expect(nextActionOf({ ...base, assignedUserId: null }, '2031-07-01')).toBe('ASSIGN_OWNER');
+    expect(nextActionOf(base, '2031-07-01')).toBe('START_WORK');
+    expect(nextActionOf({ ...base, status: 'IN_PROGRESS' }, '2031-07-01')).toBe('FINISH_WORK');
+    for (const status of ['COMPLETED', 'NOT_APPLICABLE', 'CANCELLED'] as const) {
+      expect(nextActionOf({ ...base, status }, '2031-07-09')).toBe('NONE');
+    }
   });
 });

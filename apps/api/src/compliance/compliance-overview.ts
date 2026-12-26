@@ -1,5 +1,12 @@
-import type { ComplianceDueDates } from '@firmivra/types';
-import { adjustForHoliday, day, isoDay } from './compliance.shared.js';
+import type {
+  ComplianceDeadlineOverview,
+  ComplianceDueDates,
+  ComplianceNextAction,
+  ComplianceNextReminder,
+  DeadlineStatus,
+  DeliveryChannel,
+} from '@firmivra/types';
+import { addDays, adjustForHoliday, day, isoDay, parseDay } from './compliance.shared.js';
 
 /** The stored dates the four due dates come from. */
 export interface DueDateFields {
@@ -39,5 +46,70 @@ export function dueDatesOf(d: DueDateFields): ComplianceDueDates {
       date: day(d.paymentDueOn),
       filingExtensionDoesNotApply: d.paymentDueOn !== null && d.extendedDueOn !== null,
     },
+  };
+}
+
+/** The open statuses: anything else (Completed, Not Applicable, Cancelled) needs nothing more. */
+const OPEN: readonly DeadlineStatus[] = ['UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'];
+
+/** What the next action is judged by. `effectiveDue` is the extended date, else the due date. */
+export interface ActionFields {
+  status: DeadlineStatus;
+  assignedUserId: string | null;
+  effectiveDue: string;
+}
+
+/**
+ * N1 / N2: the one next step on a deadline, most urgent first: past its date it is filed or
+ * extended, then the client is followed up, then an owner is assigned, then the work is started or
+ * finished. `today` is the firm's calendar day (its time zone).
+ */
+export function nextActionOf(d: ActionFields, today: string): ComplianceNextAction {
+  if (!OPEN.includes(d.status)) return 'NONE';
+  if (d.effectiveDue < today) return 'FILE_OR_EXTEND';
+  if (d.status === 'WAITING_ON_CLIENT') return 'FOLLOW_UP_CLIENT';
+  if (!d.assignedUserId) return 'ASSIGN_OWNER';
+  return d.status === 'IN_PROGRESS' ? 'FINISH_WORK' : 'START_WORK';
+}
+
+export interface HeaderFields extends DueDateFields {
+  status: DeadlineStatus;
+  assignedUserId: string | null;
+  reminders: { daysBefore: number; inApp: boolean; channels: DeliveryChannel[] }[];
+}
+
+/**
+ * Red-N1: the deadline header. The official due date is the extended filing date when an
+ * extension was filed, else the weekend/holiday-adjusted date, else the original; the firm's
+ * internal target is its own due date only when that is another day. The next reminder is the
+ * earliest one still to come (on or after `today`, the firm's day) on an open deadline.
+ */
+export function headerOf(d: HeaderFields, today: string): Omit<ComplianceDeadlineOverview, 'id'> {
+  const dueDates = dueDatesOf(d);
+  const officialDueOn =
+    dueDates.extendedFiling.date ?? dueDates.adjusted.date ?? dueDates.original.date;
+  const working = isoDay(d.dueOn);
+  const effectiveDue = day(d.extendedDueOn) ?? working;
+  const open = OPEN.includes(d.status);
+  const upcoming: ComplianceNextReminder[] = open
+    ? d.reminders
+        .map((r) => ({
+          on: isoDay(addDays(parseDay(effectiveDue), -r.daysBefore)),
+          daysBefore: r.daysBefore,
+          inApp: r.inApp,
+          channels: r.channels,
+        }))
+        .filter((r) => r.on >= today)
+        .sort((a, b) => a.on.localeCompare(b.on))
+    : [];
+  return {
+    officialDueOn,
+    internalTargetOn: d.extendedDueOn === null && working !== officialDueOn ? working : null,
+    nextAction: nextActionOf(
+      { status: d.status, assignedUserId: d.assignedUserId, effectiveDue },
+      today,
+    ),
+    nextReminder: upcoming[0] ?? null,
+    dueDates,
   };
 }

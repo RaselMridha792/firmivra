@@ -25,6 +25,7 @@ import { useState, type ReactNode } from 'react';
 import { OriginLink } from '../../../../../components/origin-link';
 import { ConfirmEventButton } from './confirm-event';
 import { dueDateRows } from './due-dates';
+import { DeadlineHeadline } from './deadline-headline';
 import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
 import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
@@ -255,6 +256,9 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
           <Warning aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0" />
           The calendar behind this date was verified a long time ago. Check the official source.
         </p>
+      ) : null}
+      {d ? (
+        <DeadlineHeadline deadline={d} overview={overview.data} failed={overview.isError} />
       ) : null}
 
       <div className="grid items-start gap-4 lg:grid-cols-2">

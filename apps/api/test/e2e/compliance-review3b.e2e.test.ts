@@ -261,6 +261,69 @@ describe('D05: four separate due dates', () => {
   });
 });
 
+describe('Red-N1: the deadline header', () => {
+  const overview = async (id: string, who: Who = people.ownerA) =>
+    exact(
+      ComplianceDeadlineOverview,
+      await call('get', `/compliance/deadlines/${id}/overview`, who),
+    );
+
+  it('gives the official date, the firm target apart, the next action and the next reminder', async () => {
+    // Statutory Saturday 2031-03-15: officially due Monday the 17th; the firm works to the 10th.
+    const d = await mkDeadline({
+      source: 'GOVERNMENT',
+      statutoryDueOn: '2031-03-15',
+      dueOn: '2031-03-10',
+      dueOverrideReason: 'Fake: the firm files a week early',
+      assignedUserId: people.adminA.id,
+      reminders: [
+        { daysBefore: 3, inApp: true, channels: ['EMAIL'] },
+        { daysBefore: 14, inApp: true },
+      ],
+    });
+    const h = await overview(d.id);
+    expect(h).toMatchObject({
+      officialDueOn: '2031-03-17',
+      internalTargetOn: '2031-03-10',
+      nextAction: 'START_WORK',
+      nextReminder: { on: '2031-02-24', daysBefore: 14, inApp: true, channels: [] },
+    });
+    expect(h.dueDates.original).toEqual({ date: '2031-03-15', basis: 'STATUTORY' });
+  });
+
+  it('asks for an owner, then a follow-up, then filing once past due, and nothing when closed', async () => {
+    const d = await mkDeadline({ dueOn: plus(20) });
+    expect((await overview(d.id)).nextAction).toBe('ASSIGN_OWNER');
+    expect((await act(d.id, 'waiting-on-client')).status).toBe(200);
+    expect((await overview(d.id)).nextAction).toBe('FOLLOW_UP_CLIENT');
+    const late = await mkDeadline({ dueOn: plus(-5), assignedUserId: people.adminA.id });
+    const lateHeader = await overview(late.id);
+    expect(lateHeader).toMatchObject({ nextAction: 'FILE_OR_EXTEND', internalTargetOn: null });
+    expect(
+      (await act(late.id, 'not-applicable', { reason: 'Fake: the client closed' })).status,
+    ).toBe(200);
+    expect(await overview(late.id)).toMatchObject({ nextAction: 'NONE', nextReminder: null });
+  });
+
+  it('makes the extended filing date official and leaves no reminder once all have passed', async () => {
+    const d = await mkDeadline({
+      dueOn: plus(-40),
+      assignedUserId: people.adminA.id,
+      reminders: [{ daysBefore: 1, inApp: true }],
+    });
+    expect((await overview(d.id)).nextReminder).toBeNull();
+    expect(
+      (await act(d.id, 'extension', { filedOn: plus(-41), extendedDueOn: '2031-10-15' })).status,
+    ).toBe(200);
+    expect(await overview(d.id)).toMatchObject({
+      officialDueOn: '2031-10-15',
+      internalTargetOn: null,
+      nextAction: 'START_WORK',
+      nextReminder: { on: '2031-10-14', daysBefore: 1 },
+    });
+  });
+});
+
 const deadlineCount = () =>
   asOwner(ids.firmA, (tx) => tx.complianceDeadline.count({ where: { businessId: ids.firmA } }));
 const mkTemplate = async (body: object = {}, who: Who = people.ownerA) =>

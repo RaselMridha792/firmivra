@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DeliveryChannel } from '../db-enums.js';
 import { ComplianceDay } from './schemas.js';
 
 // Compliance & Deadlines Review 3 (firmivra-team #91, part 2): the deadline's four due dates and
@@ -54,9 +55,51 @@ export const ComplianceDueDates = z.object({
 });
 export type ComplianceDueDates = z.infer<typeof ComplianceDueDates>;
 
-/** GET /business/compliance/deadlines/{id}/overview: the deadline's four due dates. */
+// ---------- Red-N1: the deadline header ----------
+
+/**
+ * What to do next on an open deadline, most urgent first: an overdue one is filed or extended, one
+ * waiting on the client is followed up, one with no owner is assigned, an upcoming one is started
+ * and one in progress is finished. NONE for a closed deadline.
+ */
+export const ComplianceNextAction = z.enum([
+  'FILE_OR_EXTEND',
+  'FOLLOW_UP_CLIENT',
+  'ASSIGN_OWNER',
+  'START_WORK',
+  'FINISH_WORK',
+  'NONE',
+]);
+export type ComplianceNextAction = z.infer<typeof ComplianceNextAction>;
+
+/**
+ * The next reminder still to come on an open deadline: the day it is due (`daysBefore` the date
+ * the firm works to, in the firm's time zone) and how it is sent.
+ */
+export const ComplianceNextReminder = z.object({
+  on: ComplianceDay,
+  daysBefore: z.number().int(),
+  inApp: z.boolean(),
+  channels: z.array(DeliveryChannel),
+});
+export type ComplianceNextReminder = z.infer<typeof ComplianceNextReminder>;
+
+/** GET /business/compliance/deadlines/{id}/overview: the deadline header and its four due dates. */
 export const ComplianceDeadlineOverview = z.object({
   id: z.uuid(),
+  /**
+   * N1: the date the obligation is officially due now: the extended filing date when an extension
+   * was filed, otherwise the weekend/holiday-adjusted date, otherwise the original date.
+   */
+  officialDueOn: ComplianceDay,
+  /**
+   * N1: the firm's own working date (the deadline's due date) when it is not the official due
+   * date; null when they are the same day.
+   */
+  internalTargetOn: ComplianceDay.nullable(),
+  nextAction: ComplianceNextAction,
+  /** N1: null when the deadline is closed or no reminder is still to come. */
+  nextReminder: ComplianceNextReminder.nullable(),
   dueDates: ComplianceDueDates,
 });
 export type ComplianceDeadlineOverview = z.infer<typeof ComplianceDeadlineOverview>;
