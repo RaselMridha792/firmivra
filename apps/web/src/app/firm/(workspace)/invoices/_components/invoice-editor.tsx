@@ -545,6 +545,27 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
     ? editing.client.displayName
     : (clients.data?.items.find((c) => c.id === clientId)?.displayName ?? '');
 
+  // Invoices R08 (the lead's Dec 25 answer): each button names where it goes, how and when.
+  const who = clientName || 'the client';
+  const later = future ? dayText(scheduledFor) : '';
+  const preview = {
+    SEND: future
+      ? `Off while Send On is ${later}: use Schedule Send, or clear Send On.`
+      : `To ${who}: an email and a notice in their client portal, now. You confirm first.`,
+    PUBLISH: future
+      ? `Off while Send On is ${later}: use Schedule Send, or clear Send On.`
+      : `To ${who}: a notice in their client portal only, now. You confirm first.`,
+    SCHEDULE: future
+      ? `To ${who} on ${later}: ${emailClient ? 'an email and a notice in their client portal' : 'a notice in their client portal only'}. You confirm first and can change the channel then.`
+      : 'To use Schedule Send, choose a Send On date after today.',
+    DRAFT: `Kept here as a draft. Nothing goes to ${who}.`,
+  };
+  const previewLine = (key: keyof typeof preview) => (
+    <p className="-mt-1 text-xs text-muted" data-testid={`send-preview-${key.toLowerCase()}`}>
+      {preview[key]}
+    </p>
+  );
+
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="invoice-editor">
       <header className="flex flex-wrap items-center justify-between gap-4">
@@ -1152,6 +1173,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   >
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-5" /> Send to Client
                   </button>
+                  {previewLine('SEND')}
                   <button
                     type="button"
                     className={`${outlined} w-full`}
@@ -1161,6 +1183,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                     <Globe aria-hidden weight="fill" className="size-5 text-action" /> Publish to
                     Portal
                   </button>
+                  {previewLine('PUBLISH')}
                   <button
                     type="button"
                     className={`${outlined} w-full`}
@@ -1169,15 +1192,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   >
                     <Clock aria-hidden weight="fill" className="size-5 text-action" /> Schedule Send
                   </button>
-                  <p className="text-xs text-muted" data-testid="send-help">
-                    <strong>Send to Client</strong> emails the invoice and shows it in the
-                    client&apos;s portal. <strong>Publish to Portal</strong> shows it in the portal
-                    only, with no email.{' '}
-                    {future
-                      ? `Send On is ${dayText(scheduledFor)}, so use Schedule Send; clear Send On to send or publish now.`
-                      : 'To use Schedule Send, choose a Send On date after today.'}{' '}
-                    Each one asks you to confirm first.
-                  </p>
+                  {previewLine('SCHEDULE')}
                 </>
               )}
               <button
@@ -1197,6 +1212,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   <FloppyDisk aria-hidden weight="fill" className="size-5 text-action" /> Save Draft
                 </button>
               )}
+              {correcting ? null : previewLine('DRAFT')}
               <Link
                 href={invoiceId ? `/invoices/${invoiceId}` : '/invoices'}
                 className={`${linkBtn} justify-center py-2`}

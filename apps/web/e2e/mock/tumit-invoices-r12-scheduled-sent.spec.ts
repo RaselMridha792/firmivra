@@ -94,7 +94,7 @@ test('Send Now on a scheduled invoice makes it Sent; Publish to Portal stays Not
   await page.getByRole('button', { name: 'Publish to Portal' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Publish to Portal' }).click();
   await expect(page.getByTestId('invoice-notice')).toHaveText(
-    'INV-2026-0107 published to the client portal. No email was sent.',
+    'INV-2026-0107 published to the client portal only.',
     { timeout: 60_000 },
   );
   await expect(badge(status, 'Not Sent')).toHaveClass(tone('bg-disabled'));

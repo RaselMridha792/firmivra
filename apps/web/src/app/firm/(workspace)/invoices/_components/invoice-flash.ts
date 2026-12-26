@@ -14,7 +14,7 @@ export const INVOICE_SAVED_TEXT: Record<InvoiceSaved, string> = {
   changes: 'Changes saved.',
   draft: 'Saved as a draft. Nothing went to the client.',
   sent: 'Sent to the client: an email and a notice in their portal.',
-  published: 'Published to the client portal. No email was sent.',
+  published: 'Published to the client portal only.',
   scheduled: 'Scheduled. Nothing goes to the client until the send day.',
 };
 

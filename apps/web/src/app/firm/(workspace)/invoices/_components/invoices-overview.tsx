@@ -77,7 +77,12 @@ import { InvoiceCancelForm } from './invoice-cancel-form';
 import { InvoiceCorrectForm } from './invoice-correct-form';
 import { InvoicePreviewDialog } from './invoice-preview';
 import { InvoiceHistoryForm } from './invoice-history';
-import { type SendAction, SendInvoiceDialog } from './invoice-send-dialog';
+import {
+  type BulkDraft,
+  BulkSendDialog,
+  type SendAction,
+  SendInvoiceDialog,
+} from './invoice-send-dialog';
 import { ResendDialog } from './invoice-timeline';
 import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
 import { NewMessageDialog } from '../../messages/_components/messages-screen';
@@ -810,25 +815,26 @@ function InvoiceTable({
   };
   const refresh = () => qc.invalidateQueries({ queryKey: [...INV_KEY] });
   const drafts = items.filter((i) => selected.includes(i.id) && i.status === 'DRAFT');
-  const sendDrafts = async () => {
+  // Invoices R08 (the lead's Dec 25 answer): the bulk send asks first too (BulkSendDialog).
+  const [bulkAsk, setBulkAsk] = useState(false);
+  const sendDrafts = async (send: readonly BulkDraft[], emailClient: boolean) => {
     setBusy(true);
     let sent = 0;
     let problem = '';
-    for (const d of drafts) {
+    for (const d of send) {
       try {
-        await api.invoices.send(d.id);
+        await api.invoices.send(d.id, { emailClient });
         sent += 1;
       } catch (e) {
         problem ||= `${d.number}: ${errorMessage(e, INVOICE_ERRORS)}`;
       }
     }
     setBusy(false);
+    setBulkAsk(false);
     setSelected([]);
     await refresh();
-    onNotice(
-      problem ? `Sent ${sent}. ${problem}` : `Sent ${sent} invoice${sent === 1 ? '' : 's'}.`,
-      problem ? 'error' : 'success',
-    );
+    const done = `${emailClient ? 'Sent' : 'Published'} ${sent} invoice${sent === 1 ? '' : 's'}${emailClient ? '' : ' to the client portal only'}.`;
+    onNotice(problem ? `${done} ${problem}` : done, problem ? 'error' : 'success');
   };
   // Invoices Review 3 R08: a send from the list asks first (SendInvoiceDialog): where it goes,
   // by which channel and when. A draft with a later send day is scheduled, not sent.
@@ -1241,7 +1247,7 @@ function InvoiceTable({
                     {
                       label: `Send ${drafts.length} draft${drafts.length === 1 ? '' : 's'}`,
                       icon: PaperPlaneTilt,
-                      onClick: () => void sendDrafts(),
+                      onClick: () => setBulkAsk(true),
                     },
                   ]
                 : []
@@ -1405,6 +1411,14 @@ function InvoiceTable({
           kind={historyFor.kind}
           onClose={() => setHistoryFor(undefined)}
           onDone={(text) => onNotice(text, 'success')}
+        />
+      ) : null}
+      {bulkAsk && drafts.length > 0 ? (
+        <BulkSendDialog
+          drafts={drafts}
+          today={today}
+          onClose={() => setBulkAsk(false)}
+          onConfirm={sendDrafts}
         />
       ) : null}
       {sending ? (
