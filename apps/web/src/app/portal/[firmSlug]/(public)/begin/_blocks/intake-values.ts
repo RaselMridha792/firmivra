@@ -346,6 +346,29 @@ export function withReviewStep(definition: IntakeFormDefinition): IntakeFormDefi
   return { ...definition, steps: [...definition.steps, review] };
 }
 
+/**
+ * Intake guide A SH-04.2: the last step's name in the progress steps, the step line and its heading
+ * is one title. When the service's agreement is off nothing is signed, so a step named "Review &
+ * Sign Agreement" reads "Review & Submit" in all of them, and its subtitle doesn't mention signing.
+ */
+export function withoutSigning(definition: IntakeFormDefinition): IntakeFormDefinition {
+  const signs = /\bsign(ing)?\b/i;
+  return {
+    ...definition,
+    steps: definition.steps.map((s) =>
+      s.review
+        ? {
+            ...s,
+            title: signs.test(s.title) ? 'Review & Submit' : s.title,
+            ...(s.subtitle && signs.test(s.subtitle)
+              ? { subtitle: 'Please review your information before you submit.' }
+              : {}),
+          }
+        : s,
+    ),
+  };
+}
+
 /** The review step the screen added (no fields, nothing to save). */
 export const isAddedReview = (step: Pick<IntakeStep, 'key'> | undefined) =>
   step?.key === ADDED_REVIEW_KEY;

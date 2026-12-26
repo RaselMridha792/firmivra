@@ -59,6 +59,7 @@ import {
   type ScreenValues,
   stepAnswers,
   stepIssues,
+  withoutSigning,
   withReviewStep,
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
@@ -314,7 +315,14 @@ function IntakeFlow({
 }) {
   // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
   // reaches the review, the agreement and Submit Intake Form.
-  const definition = useMemo(() => withReviewStep(intake.definition), [intake.definition]);
+  // The firm's current agreements for this form's service, signed on the review step.
+  const agreements = useApiQuery(source.agreementsKey, source.agreements);
+  // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement to sign is sent without one.
+  const unsigned = agreements.data?.signatureRequired === false;
+  const definition = useMemo(() => {
+    const whole = withReviewStep(intake.definition);
+    return unsigned ? withoutSigning(whole) : whole;
+  }, [intake.definition, unsigned]);
   const queryClient = useQueryClient();
   const { business } = usePortal();
   const look = formLook(intake.form);
@@ -367,13 +375,9 @@ function IntakeFlow({
     const s = definition.steps.find((x) => x.key === key)!;
     return source.saveStep(key, { answers: stepAnswers(s, values, shown.fields) });
   });
-  // The firm's current agreements for this form's service, signed on the review step.
-  const agreements = useApiQuery(source.agreementsKey, source.agreements);
   // Review Two row 21: the firm's consent checkbox, when Intake Form Settings asks for one.
   const [consent, setConsent] = useState(false);
   const [consentError, setConsentError] = useState('');
-  // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement to sign is sent without one.
-  const unsigned = agreements.data?.signatureRequired === false;
   const agreementShown = agreementMessage(agreementError, agreements.data !== undefined);
   const submit = useApiMutation(
     ({

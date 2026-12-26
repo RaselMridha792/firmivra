@@ -1,5 +1,6 @@
 import {
   ANNUAL_TAX_FORM,
+  INTAKE_FORMS,
   ApiRequestError,
   QUARTERLY_TAX_FORM,
   shownIntakeKeys,
@@ -16,6 +17,7 @@ import {
   shownRowValues,
   shownTaxYear,
   stepAnswers,
+  withoutSigning,
   withReviewStep,
 } from './intake-values';
 
@@ -159,5 +161,20 @@ describe('the tax year the form says (Intake guide A AT-06.3)', () => {
   it("a form that does not ask the year says the firm's", () => {
     const form = { ...ANNUAL_TAX_FORM, steps: ANNUAL_TAX_FORM.steps.slice(1) };
     expect(shownTaxYear(form, {}, 2026)).toBe(2026);
+  });
+});
+
+describe('the last step when nothing is signed (Intake guide A SH-04.2)', () => {
+  it('names no signature on any of the six forms, and changes nothing else', () => {
+    const forms = Object.values(INTAKE_FORMS);
+    expect(forms).toHaveLength(6);
+    for (const form of forms) {
+      const out = withoutSigning(form);
+      const last = out.steps.at(-1)!;
+      expect(last.title).toMatch(/^Review (&|and) Submit$/);
+      expect(last.subtitle ?? '').not.toMatch(/\bsign/i);
+      expect(last.sections).toEqual(form.steps.at(-1)!.sections);
+      expect(out.steps.slice(0, -1)).toEqual(form.steps.slice(0, -1));
+    }
   });
 });

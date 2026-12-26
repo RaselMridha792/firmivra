@@ -68,6 +68,7 @@ import {
   saveIssues,
   stepAnswers,
   stepIssues,
+  withoutSigning,
   withReviewStep,
 } from './intake-values';
 
@@ -189,7 +190,10 @@ export function StepBanner({
   subtitle: string | undefined;
 }) {
   return (
-    <div className="mb-3 flex items-center gap-4 rounded-card bg-navigation px-4 py-3 text-on-action">
+    <div
+      data-testid="step-banner"
+      className="mb-3 flex items-center gap-4 rounded-card bg-navigation px-4 py-3 text-on-action"
+    >
       <span
         aria-hidden="true"
         className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl leading-none font-bold text-(--color-step-number,var(--color-heading)) lining-nums"
@@ -732,10 +736,22 @@ function StartForm({
 
 function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }) {
   const { form } = draft;
+  const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
+  // The agreements this draft signs on the review step: its own service's (R14; a shared form's
+  // service may not be the kind's Begin Online one, INTAKE-ACCESS-02).
+  const agreements = useApiQuery(['begin-online', firmSlug, form, 'draft-agreements'], () =>
+    client.agreements(form),
+  );
+  // Appointments Review 4 (R10): the firm turned this service's agreement off, so the review step
+  // shows no agreement or signature and the form is sent without one; the Terms and Privacy
+  // acceptance stays when the firm asks for it, sent on its own (`acceptLegal`).
+  const unsigned = agreements.data?.signatureRequired === false;
   // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
   // reaches the review, the agreement and Submit.
-  const definition = useMemo(() => withReviewStep(draft.definition), [draft.definition]);
-  const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
+  const definition = useMemo(() => {
+    const whole = withReviewStep(draft.definition);
+    return unsigned ? withoutSigning(whole) : whole;
+  }, [draft.definition, unsigned]);
   const router = useRouter();
   const queryClient = useQueryClient();
   const [values, setValues] = useState<ScreenValues>(() => screenValues(definition, draft.answers));
@@ -802,15 +818,6 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     const s = definition.steps.find((x) => x.key === key)!;
     return client.saveStep(form, key, { answers: stepAnswers(s, values, shown.fields) });
   });
-  // The agreements this draft signs on the review step: its own service's (R14; a shared form's
-  // service may not be the kind's Begin Online one, INTAKE-ACCESS-02).
-  const agreements = useApiQuery(['begin-online', firmSlug, form, 'draft-agreements'], () =>
-    client.agreements(form),
-  );
-  // Appointments Review 4 (R10): the firm turned this service's agreement off, so the review step
-  // shows no agreement or signature and the form is sent without one; the Terms and Privacy
-  // acceptance stays when the firm asks for it, sent on its own (`acceptLegal`).
-  const unsigned = agreements.data?.signatureRequired === false;
   const submit = useApiMutation(
     ({
       signature,
