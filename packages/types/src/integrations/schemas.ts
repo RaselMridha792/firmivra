@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { clearable, SearchText, text } from '../clients/text.js';
 import {
+  ConnectionStatus,
   IntegrationConnectionStatus,
   IntegrationEnvironment,
   IntegrationRequestStatus,
@@ -399,6 +400,43 @@ export const IntegrationProviderDetail = z.object({
   canManage: z.boolean(),
 });
 export type IntegrationProviderDetail = z.infer<typeof IntegrationProviderDetail>;
+
+/**
+ * Integrations Review 3 (R06, P13): one client company an accounting provider is connected to:
+ * that client's own Bookkeeping connection, read-only here (it is connected, synced and
+ * disconnected from the client's Bookkeeping, which `bookkeepingClientId` opens).
+ */
+export const IntegrationClientCompany = z.object({
+  /** The client's Bookkeeping connection. */
+  id: z.uuid(),
+  client: z.object({ id: z.uuid(), name: z.string() }),
+  /** The client's Bookkeeping page; null when the client is not on Bookkeeping any more. */
+  bookkeepingClientId: z.uuid().nullable(),
+  companyName: z.string().nullable(),
+  /** The provider's company id, masked ("•••• 4821"), never the id. */
+  companyIdMasked: z.string().nullable(),
+  status: ConnectionStatus,
+  lastSyncAt: DateTime.nullable(),
+  lastSuccessfulSyncAt: DateTime.nullable(),
+});
+export type IntegrationClientCompany = z.infer<typeof IntegrationClientCompany>;
+
+/**
+ * GET /business/integrations/providers/{provider}/companies (R06, P13): every company an
+ * accounting provider (a `BOOKKEEPING_PROVIDERS` key; any other is 404) is connected to in this
+ * firm. `firm` is the firm's own company: its connection of the provider, one per environment.
+ * `clients` are the client companies, each its client's own connection, A to Z by client, first
+ * 100 (`clientTotal` counts them all); Staff see the clients assigned to them. A sync of one
+ * never touches another: the firm's syncs are its connection's runs, a client's syncs its
+ * Bookkeeping connection's. Disconnected companies are left out.
+ */
+export const IntegrationCompanies = z.object({
+  provider: IntegrationProviderKey,
+  firm: z.array(IntegrationConnectionSummary).max(2),
+  clients: z.array(IntegrationClientCompany).max(100),
+  clientTotal: z.number().int(),
+});
+export type IntegrationCompanies = z.infer<typeof IntegrationCompanies>;
 
 const Credentials = z.record(z.string().max(60), z.string().min(1).max(4_000));
 

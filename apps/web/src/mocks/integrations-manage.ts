@@ -1,4 +1,4 @@
-import { IntegrationConnectionDetail } from '@firmivra/types';
+import { IntegrationCompanies, IntegrationConnectionDetail } from '@firmivra/types';
 
 export const MANAGE_INTEGRATION_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -164,5 +164,47 @@ export function integrationManageFixture(empty = false) {
           direction: 'TWO_WAY',
         })),
     canManage: true,
+  });
+}
+
+/**
+ * Integrations Review 3 (R06): the companies QuickBooks is connected to: the firm's own (the
+ * connection above) and two client companies, each its client's own Bookkeeping connection; one
+ * has never synced. `empty`: no client company yet. Synthetic names only.
+ */
+export function integrationCompaniesFixture(empty = false) {
+  const connection = integrationManageFixture();
+  return IntegrationCompanies.parse({
+    provider: connection.provider.provider,
+    // The summary's fields of the connection (parse leaves the Manage page's extras out).
+    firm: [{ ...connection, provider: connection.provider.provider }],
+    clients: empty
+      ? []
+      : [
+          {
+            id: '44444444-4444-4444-8444-444444444441',
+            client: {
+              id: '55555555-5555-4555-8555-555555555551',
+              name: 'Green Leaf Cafe (sample)',
+            },
+            bookkeepingClientId: '66666666-6666-4666-8666-666666666661',
+            companyName: 'Green Leaf Cafe LLC',
+            companyIdMasked: '•••• 4821',
+            status: 'CONNECTED',
+            lastSyncAt: minutesFromNow(-35),
+            lastSuccessfulSyncAt: minutesFromNow(-35),
+          },
+          {
+            id: '44444444-4444-4444-8444-444444444442',
+            client: { id: '55555555-5555-4555-8555-555555555552', name: 'Turner Group (sample)' },
+            bookkeepingClientId: '66666666-6666-4666-8666-666666666662',
+            companyName: 'Turner Group Inc.',
+            companyIdMasked: '•••• 7310',
+            status: 'CONNECTED',
+            lastSyncAt: null,
+            lastSuccessfulSyncAt: null,
+          },
+        ],
+    clientTotal: empty ? 0 : 2,
   });
 }

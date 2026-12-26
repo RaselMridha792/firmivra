@@ -18,6 +18,7 @@ import {
   type CustomIntegrationEventList,
   type CustomIntegrationTestResult,
   type IntegrationActivityPage,
+  type IntegrationCompanies,
   type IntegrationConnectionDetail,
   type IntegrationConnectionHealth,
   IntegrationConnectionId,
@@ -39,6 +40,7 @@ import {
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { actorOf } from '../workspaces/common.js';
 import { CustomIntegrationService } from './custom-integration.service.js';
 import { IntegrationsReadService } from './integrations-read.service.js';
 import {
@@ -129,6 +131,16 @@ export class IntegrationsController {
     @Param('provider', providerPipe) provider: string,
   ): Promise<IntegrationProviderDetail> {
     return this.reader.providerDetail(tenant.businessId, tenant, provider, auth.userId);
+  }
+
+  /** Integrations Review 3 (R06): the firm's own company and the client companies. */
+  @Get('providers/:provider/companies')
+  companies(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('provider', providerPipe) provider: string,
+  ): Promise<IntegrationCompanies> {
+    return this.reader.companies(tenant.businessId, actorOf(auth, tenant), provider);
   }
 
   @Post('providers/:provider/connect')

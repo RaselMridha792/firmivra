@@ -1,7 +1,8 @@
-import type {
-  IntegrationCategory,
-  IntegrationConnectionStatus,
-  IntegrationSyncDirection,
+import {
+  BOOKKEEPING_PROVIDERS,
+  type IntegrationCategory,
+  type IntegrationConnectionStatus,
+  type IntegrationSyncDirection,
 } from '@firmivra/types';
 import { Badge, discTones, HelpTip } from '@firmivra/ui';
 import {
@@ -38,6 +39,17 @@ export const entityIcons: Record<string, Icon> = {
   payments: Wallet,
   employees: IdentificationBadge,
 };
+
+/**
+ * Integrations Review 3 (R06): an accounting provider clients connect their own companies to
+ * (from their Bookkeeping). Its connection here is the firm's own company.
+ */
+export const hasClientCompanies = (provider: string) =>
+  Object.hasOwn(BOOKKEEPING_PROVIDERS, provider);
+
+/** R06: whose books a sync of this connection updates (the firm's own company, by name). */
+export const firmCompanyLabel = (accountLabel: string | null) =>
+  accountLabel ? `Firm's own company (${accountLabel})` : "Firm's own company";
 
 /**
  * I-R2-06 (Integrations Review Two): why Sync Now is not offered, as the API refuses it

@@ -20,7 +20,9 @@ import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import {
   EmptyLine,
+  firmCompanyLabel,
   formatDate,
+  hasClientCompanies,
   ranAt,
   shortTime,
 } from '../../_components/manage-integration-shared';
@@ -130,6 +132,12 @@ function History({
   const seen = data?.entities ?? [];
   const pageCount = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
   const filtered = !!(status || entity || started);
+  // Integrations Review 3 (R06): an accounting provider's runs say whose books they update (the
+  // firm's own company; client companies sync from their clients' Bookkeeping).
+  const company =
+    detail && hasClientCompanies(detail.provider.provider)
+      ? firmCompanyLabel(detail.accountLabel)
+      : null;
   const reset = (apply: () => void) => {
     apply();
     setPage(1);
@@ -231,6 +239,7 @@ function History({
                 {[
                   'Time',
                   'Object',
+                  ...(company ? ['Company'] : []),
                   'Started by',
                   'Result',
                   'Records',
@@ -255,6 +264,7 @@ function History({
                     </time>
                   </td>
                   <td className="px-3 py-2 text-heading">{run.entityLabel}</td>
+                  {company ? <td className="px-3 py-2 text-text">{company}</td> : null}
                   <td className="px-3 py-2 text-text">
                     {run.manual ? (run.requestedBy?.name ?? 'Manual') : 'Scheduled'}
                   </td>
@@ -292,7 +302,12 @@ function History({
       ) : null}
 
       {runId ? (
-        <RunDrawer integrationId={integrationId} runId={runId} onClose={() => setRunId(null)} />
+        <RunDrawer
+          integrationId={integrationId}
+          runId={runId}
+          company={company}
+          onClose={() => setRunId(null)}
+        />
       ) : null}
     </Card>
   );
@@ -301,10 +316,13 @@ function History({
 function RunDrawer({
   integrationId,
   runId,
+  company,
   onClose,
 }: {
   integrationId: string;
   runId: string;
+  /** R06: whose books the run updates, for an accounting provider; else null. */
+  company: string | null;
   onClose: () => void;
 }) {
   const query = useApiQuery(['integrations', 'run', integrationId, runId], () =>
@@ -329,6 +347,7 @@ function RunDrawer({
           <RunStatus status={run.status} />
           <dl className="grid grid-cols-2 gap-3">
             {[
+              ...(company ? [['Company', company]] : []),
               ['Started by', run.manual ? (run.requestedBy?.name ?? 'Manual') : 'Scheduled'],
               ['Records', String(run.recordCount)],
               ['Failed', String(run.failedCount)],

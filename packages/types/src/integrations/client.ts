@@ -9,6 +9,7 @@ import {
   DisconnectIntegrationRequest,
   IntegrationActivityPage,
   IntegrationActivityQuery,
+  IntegrationCompanies,
   IntegrationConnectionDetail,
   IntegrationConnectionHealth,
   IntegrationConnectionId,
@@ -80,6 +81,9 @@ export function createIntegrationsClient(request: ApiRequest) {
         `${provider(key)}/connect`,
         post(parseInput(ConnectIntegrationRequest, body)),
       ),
+    /** R06: the firm's own company and the client companies of an accounting provider. */
+    companies: async (key: string): Promise<IntegrationCompanies> =>
+      request(IntegrationCompanies, `${provider(key)}/companies`),
 
     // ----- Manage a connection -----
     connection: async (id: string): Promise<IntegrationConnectionDetail> =>
