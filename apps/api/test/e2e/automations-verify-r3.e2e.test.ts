@@ -2590,6 +2590,60 @@ describe('R34 manual confirmation and import', () => {
     }
   });
 
+  it('R34 past confirmations: the list says who confirmed what, when and with what reference, names the provider as Integrations does, and Staff see only their own clients’ (#81, Dec 26)', async () => {
+    const theirs = await freshClient('R34 Staff own', { assignedUserId: staffA.id });
+    const other = await freshClient('R34 Not staff');
+    await switchTo(true);
+    try {
+      const made: AutomationEventConfirmation[] = [];
+      for (const clientId of [theirs, other])
+        made.push(
+          AutomationEventConfirmation.parse(
+            ok(
+              await confirm({
+                event: 'client.custom_event',
+                recordId: clientId,
+                occurrence: '2026-12-26',
+                reference: `Signed in person ${run}`,
+              }),
+              201,
+            ),
+          ),
+        );
+      const listOf = async (who: Who) =>
+        AutomationConfirmationList.parse(ok(await call('get', '/confirmations', who))).items.filter(
+          (c) => made.some((m) => m.id === c.id),
+        );
+      // The Owner reads both, newest first, each saying who, when and the reference.
+      expect((await listOf(ownerA)).map((c) => [c.client?.id, c.confirmedBy.userId])).toEqual([
+        [other, ownerA.id],
+        [theirs, ownerA.id],
+      ]);
+      expect((await listOf(ownerA))[0]).toMatchObject({
+        eventLabel: 'Custom event confirmed',
+        occurrence: '2026-12-26',
+        reference: `Signed in person ${run}`,
+      });
+      // Staff read only the client assigned to them, as in the runs.
+      expect((await listOf(staffA)).map((c) => c.client?.id)).toEqual([theirs]);
+      // Provider evidence added later names the provider by its name, never its code.
+      await inFirm('a', (tx) =>
+        attachProviderEvidence(tx, firms.a, `client.custom_event:${other}:2026-12-26`, {
+          provider: 'quickbooks',
+          reference: `QB-${run}`,
+          verifiedAt: new Date(),
+        }),
+      );
+      expect((await listOf(ownerA))[0]?.providerEvidence).toMatchObject({
+        provider: 'quickbooks',
+        providerName: 'QuickBooks Online',
+        reference: `QB-${run}`,
+      });
+    } finally {
+      await switchTo(false);
+    }
+  });
+
   it('R34 the same event from both sides: a member confirms, the provider confirms later, and each rule (Manual, Integration verified, Either) runs once', async () => {
     await switchTo(true);
     const onAccepted = (source: string | undefined, name: string) =>

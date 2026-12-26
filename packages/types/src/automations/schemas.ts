@@ -1182,7 +1182,10 @@ export const AutomationEventConfirmation = z.object({
 });
 export type AutomationEventConfirmation = z.infer<typeof AutomationEventConfirmation>;
 
-/** GET /business/automations/confirmations?recordId=: newest first, at most 100. */
+/**
+ * GET /business/automations/confirmations?recordId=: newest first, at most 100 (the Automations
+ * screen's Confirmed Events, #81 Dec 26). The legacy Staff role sees only its assigned clients'.
+ */
 export const AutomationConfirmationsQuery = z.strictObject({ recordId: z.uuid().optional() });
 export type AutomationConfirmationsQuery = z.input<typeof AutomationConfirmationsQuery>;
 export const AutomationConfirmationList = z.object({ items: z.array(AutomationEventConfirmation) });

@@ -36,6 +36,7 @@ export function ConfirmEventDialog({
   const [occurrence, setOccurrence] = useState('');
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
+  const [evidence, setEvidence] = useState('');
   const kind = events.find((e) => e.code === event)?.recordKind ?? '';
   // Automations Review 3 R03: a custom event is about the client itself, named by its reference.
   const isClient = kind === 'client';
@@ -72,6 +73,11 @@ export function ConfirmEventDialog({
       return [];
     },
   );
+  // Automations Review 3 R34 (#81, Dec 26): one of the client's own documents may be kept as
+  // evidence (the API refuses another client's).
+  const documents = useApiQuery([...AUTOMATIONS_KEY, 'confirm-evidence', clientId], async () =>
+    clientId ? (await api.documents.list(clientId)).items : [],
+  );
   const pick = (id: string) => {
     setRecordId(id);
     setOccurrence(records.data?.find((r) => r.id === id)?.occurrence ?? '');
@@ -84,6 +90,7 @@ export function ConfirmEventDialog({
         occurrence,
         ...(reference.trim() ? { reference: reference.trim() } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
+        ...(evidence ? { evidenceDocumentId: evidence } : {}),
       }),
     { invalidate: [...AUTOMATIONS_KEY] },
   );
@@ -144,6 +151,7 @@ export function ConfirmEventDialog({
               setClientId(id);
               setRecordId('');
               setOccurrence('');
+              setEvidence('');
             }}
           />
         ) : null}
@@ -197,6 +205,30 @@ export function ConfirmEventDialog({
           maxLength={500}
           onChange={(e) => setNote(e.target.value)}
         />
+        {clientId ? (
+          <div>
+            <Select
+              label="Evidence document"
+              value={evidence}
+              onChange={(e) => setEvidence(e.target.value)}
+              options={[
+                {
+                  value: '',
+                  label: documents.isPending
+                    ? 'Loading…'
+                    : (documents.data?.length ?? 0) === 0
+                      ? 'This client has no documents'
+                      : 'No document',
+                },
+                ...(documents.data ?? []).map((d) => ({ value: d.id, label: d.fileName })),
+              ]}
+            />
+            <p className="mt-1 text-xs text-muted">
+              One of this client&apos;s documents, kept with the confirmation; it can&apos;t be
+              deleted while kept.
+            </p>
+          </div>
+        ) : null}
         {confirm.error ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(confirm.error, AUTOMATION_ERRORS)}

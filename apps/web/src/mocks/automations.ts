@@ -46,6 +46,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { clientFixtures } from './clients';
 import { mockProviderName } from './integrations';
 import { teamFixtures } from './team';
 
@@ -382,6 +383,7 @@ const buildEvents = (): [
       COND('integrationConnectionId', 'Connection', 'STATUS', [
         ['0195b000-0000-7000-8000-0000000000c1', 'QuickBooks Online · Synthetic Books LLC'],
       ]),
+      // #81 (Dec 26): QuickBooks first, with "Invoice paid", named as Integrations names it.
       COND('providerEventType', 'Event type', 'STATUS', [
         ['invoice.paid', 'Invoice paid (QuickBooks Online)'],
       ]),
@@ -2325,6 +2327,10 @@ export function createAutomationsMock({
         if (!ev?.confirmation) throw fail(400, 'VALIDATION_FAILED', 'Not a confirmable outcome.');
         if (ev.recordKind === 'client' && !b.reference)
           throw fail(400, 'VALIDATION_FAILED', 'Enter the event’s name.');
+        const named =
+          ev.recordKind === 'client'
+            ? clientFixtures().find((c) => c.id === b.recordId)
+            : undefined;
         const row: AutomationEventConfirmation = {
           id: crypto.randomUUID(),
           event: b.event,
@@ -2332,12 +2338,12 @@ export function createAutomationsMock({
           recordKind: ev.recordKind,
           recordId: b.recordId,
           occurrence: b.occurrence,
-          client: null,
+          client: named ? { id: named.id, displayName: named.displayName } : null,
           confirmedBy: mockMe,
           confirmedAt: nowIso(),
           reference: b.reference ?? null,
           note: b.note ?? null,
-          evidenceDocumentId: null,
+          evidenceDocumentId: b.evidenceDocumentId ?? null,
           providerEvidence: null,
         };
         confirmations.unshift(row);

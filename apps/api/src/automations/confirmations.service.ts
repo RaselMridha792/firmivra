@@ -203,9 +203,19 @@ export class ConfirmationsService {
     query: { recordId?: string | undefined },
   ): Promise<AutomationConfirmationList> {
     return this.read.inFirm(businessId, async (tx) => {
-      await this.read.ctx(tx, businessId, tenant, userId);
+      const ctx = await this.read.ctx(tx, businessId, tenant, userId);
+      // As the runs: the legacy Staff role reads only its assigned clients' confirmations (and
+      // any without a client).
+      const staffScope: Prisma.AutomationEventConfirmationWhereInput =
+        ctx.tenant.kind === 'staff' && ctx.tenant.role === 'STAFF'
+          ? { OR: [{ clientId: null }, { client: { assignedUserId: userId } }] }
+          : {};
       const rows = await tx.automationEventConfirmation.findMany({
-        where: { businessId, ...(query.recordId ? { recordId: query.recordId } : {}) },
+        where: {
+          businessId,
+          ...(query.recordId ? { recordId: query.recordId } : {}),
+          ...staffScope,
+        },
         select: confirmationSelect,
         orderBy: [{ confirmedAt: 'desc' }, { id: 'desc' }],
         take: 100,
