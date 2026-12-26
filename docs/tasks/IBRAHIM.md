@@ -113,3 +113,17 @@ Review evidence is also saved under the page-owned `_components/review/` folder 
 Repository-wide lint/typecheck were attempted but did not complete: the API lint process exited with a process-out-of-memory error while checks ran concurrently. No unrelated lint rules or source files were changed. A real-API sign-in smoke test initially found P2022 (local database behind latest main); existing repository migrations are being applied before retesting. This is not recorded as a passing real-API test.
 
 Follow-up: the pending `20261017180000_r0_platform_audit_security` migration was applied locally. The real-API smoke test now passes: seeded owner quick sign-in, catalog HTTP 200, provider cards and all three insight panels. Total focused browser tests: 5 passed (4 contract-fixture scenarios plus 1 real-API smoke test).
+
+## Business Advisory Review 3 (Dec 26 – Jan 5)
+
+### BA-08 Developer pre-check (Dec 26, main at `24655ac55`)
+
+Every Review 3 row walked through the code; the Business Advisory API e2e suite passes locally (31/31). Before the fixes:
+
+- Works (verify with a test): BA-11 client-visible content.
+- Partial: BA-01, BA-02, BA-03 (goal progress never rolls up from milestones), BA-04, BA-05, BA-06, BA-09, BA-10, BA-12, BP-01, BP-09, BP-13, BP-14.
+- Wrong: BP-04 (the step guide shows twice).
+- Missing: BA-13 (needs a DB change), BP-02, BP-03, BP-05 to BP-08, BP-10, BP-12.
+- To run later: BA-07 acceptance (Dec 29), BP-11 sign-off (Jan 4).
+
+The full table and the DB proposal (a `CHANGES_REQUESTED` plan status, a plan change-request table, and a plan `document` JSON column) are on the tab issue.
