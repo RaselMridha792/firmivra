@@ -69,6 +69,7 @@ import {
   UpdateComplianceRecurrenceRequest,
   UpdateComplianceSettingsRequest,
 } from './rules.js';
+import { LinkedTaskDatesResult, UpdateLinkedTaskDatesRequest } from './review3.js';
 
 const BASE = '/business/compliance';
 const deadline = (id: string) => `${BASE}/deadlines/${parseInput(ComplianceDeadlineId, id)}`;
@@ -423,6 +424,18 @@ export function createComplianceClient(request: ApiRequest) {
         ComplianceSettings,
         `${BASE}/settings`,
         patch(parseInput(UpdateComplianceSettingsRequest, body)),
+      ),
+
+    // Review 3 (firmivra-team #91, part 1)
+    /** R07: moves the chosen linked tasks to a new due date, each with its own result. */
+    updateLinkedTaskDates: async (
+      id: string,
+      body: UpdateLinkedTaskDatesRequest,
+    ): Promise<LinkedTaskDatesResult> =>
+      request(
+        LinkedTaskDatesResult,
+        `${deadline(id)}/tasks/due-dates`,
+        post(parseInput(UpdateLinkedTaskDatesRequest, body)),
       ),
   };
 }

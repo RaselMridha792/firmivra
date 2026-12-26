@@ -2,12 +2,23 @@
 
 import type { ComplianceDeadline, DeadlineSource, DeadlineType } from '@firmivra/types';
 import { COMPLIANCE_STATES } from '@firmivra/types';
-import { Button, Checkbox, Input, Modal, Radio, Textarea, Toast, Toggle } from '@firmivra/ui';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  Modal,
+  Radio,
+  Textarea,
+  Toast,
+  Toggle,
+} from '@firmivra/ui';
 import {
   ArrowLeft,
   Bank,
   CalendarPlus,
   CheckCircle,
+  MinusCircle,
   Plus,
   X,
   XCircle,
@@ -44,6 +55,13 @@ import {
 } from './deadline-dialogs';
 import { ComplianceHelp } from './compliance-help';
 import { DeadlineAttachments } from './deadline-attachments';
+import {
+  OUTCOME_LABEL,
+  OUTCOME_TONE,
+  type TaskResultRow,
+  taskResultText,
+  unmovedRow,
+} from './linked-task-results';
 
 const ENTITY_TYPES = [
   'Sole Proprietor',
@@ -363,11 +381,16 @@ function DeadlineForm({
   } | null>(null);
   // Compliance R07 (Review Two): after the deadline saves, each chosen task's own result, shown
   // before leaving the form, so one failed task is never reported as done.
+  // Compliance Review 3, R07: the API moves each chosen task on its own and answers per task
+  // (moved, already due then, or kept with why); tasks not chosen are listed as kept, and Retry
+  // Failed sends only the tasks that failed.
   const [taskResults, setTaskResults] = useState<{
     deadline: ComplianceDeadline;
     after: 'open' | 'again' | 'recurring';
     dueOn: string;
-    rows: { id: string; title: string; ok: boolean; why?: string }[];
+    rows: TaskResultRow[];
+    retrying: boolean;
+    error?: string;
   } | null>(null);
   const [round, setRound] = useState(0);
   const { clients } = useClients();
@@ -508,28 +531,67 @@ function DeadlineForm({
     save.mutate(undefined, {
       onSuccess: async (d) => {
         if (tasksToUpdate && tasksToUpdate.size > 0 && initial?.tasks) {
-          const rows: { id: string; title: string; ok: boolean; why?: string }[] = [];
-          for (const t of initial.tasks) {
-            if (!tasksToUpdate.has(t.id)) continue;
-            try {
-              await api.tasks.update(t.id, { dueOn: f.dueOn });
-              rows.push({ id: t.id, title: t.title, ok: true });
-            } catch (error) {
-              rows.push({
-                id: t.id,
-                title: t.title,
-                ok: false,
-                why: errorMessage(error, COMPLIANCE_ERRORS),
-              });
-            }
+          const kept = initial.tasks
+            .filter((t) => !tasksToUpdate.has(t.id))
+            .map((t) => unmovedRow(t, 'KEPT'));
+          try {
+            const result = await api.compliance.updateLinkedTaskDates(d.id, {
+              dueOn: f.dueOn,
+              taskIds: [...tasksToUpdate],
+            });
+            setTaskResults({
+              deadline: d,
+              after,
+              dueOn: f.dueOn,
+              rows: [...result.results, ...kept],
+              retrying: false,
+            });
+          } catch (error) {
+            setTaskResults({
+              deadline: d,
+              after,
+              dueOn: f.dueOn,
+              rows: [
+                ...initial.tasks
+                  .filter((t) => tasksToUpdate.has(t.id))
+                  .map((t) => unmovedRow(t, 'FAILED', errorMessage(error, COMPLIANCE_ERRORS))),
+                ...kept,
+              ],
+              retrying: false,
+            });
           }
-          setTaskResults({ deadline: d, after, dueOn: f.dueOn, rows });
           return;
         }
         finish(d, after);
       },
       onError: fail,
     });
+  };
+
+  // R07: Retry Failed sends only the failed tasks again; the moved ones keep their result.
+  const retryFailed = async () => {
+    if (!taskResults) return;
+    const failed = taskResults.rows.filter((r) => r.outcome === 'FAILED').map((r) => r.taskId);
+    if (failed.length === 0) return;
+    setTaskResults({ ...taskResults, retrying: true, error: undefined });
+    try {
+      const result = await api.compliance.updateLinkedTaskDates(taskResults.deadline.id, {
+        dueOn: taskResults.dueOn,
+        taskIds: failed,
+      });
+      const fresh = new Map(result.results.map((r) => [r.taskId, r]));
+      setTaskResults({
+        ...taskResults,
+        retrying: false,
+        rows: taskResults.rows.map((r) => fresh.get(r.taskId) ?? r),
+      });
+    } catch (error) {
+      setTaskResults({
+        ...taskResults,
+        retrying: false,
+        error: errorMessage(error, COMPLIANCE_ERRORS),
+      });
+    }
   };
 
   const finish = (d: ComplianceDeadline, after: 'open' | 'again' | 'recurring') => {
@@ -1252,58 +1314,87 @@ function DeadlineForm({
         <Modal
           open
           title="Linked Tasks"
-          subtitle={`${taskResults.deadline.name} saved with its new due date, ${dayText(taskResults.dueOn)}.`}
+          subtitle={`${taskResults.deadline.name} saved with its new due date, ${dayText(taskResults.dueOn)}. Each task's result:`}
           onClose={() => {
             const { deadline, after } = taskResults;
             setTaskResults(null);
             finish(deadline, after);
           }}
           footer={
-            <Button
-              data-testid="task-results-done"
-              onClick={() => {
-                const { deadline, after } = taskResults;
-                setTaskResults(null);
-                finish(deadline, after);
-              }}
-            >
-              Done
-            </Button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {taskResults.rows.some((r) => r.outcome === 'FAILED') ? (
+                <Button
+                  variant="secondary"
+                  data-testid="task-results-retry"
+                  disabled={taskResults.retrying}
+                  aria-busy={taskResults.retrying}
+                  onClick={() => void retryFailed()}
+                >
+                  {taskResults.retrying ? 'Retrying…' : 'Retry Failed'}
+                </Button>
+              ) : null}
+              <Button
+                data-testid="task-results-done"
+                onClick={() => {
+                  const { deadline, after } = taskResults;
+                  setTaskResults(null);
+                  finish(deadline, after);
+                }}
+              >
+                Done
+              </Button>
+            </div>
           }
         >
           <ul className="flex flex-col gap-2 py-2" data-testid="task-results">
             {taskResults.rows.map((r) => (
               <li
-                key={r.id}
-                data-testid={`task-result-${r.id}`}
+                key={r.taskId}
+                data-testid={`task-result-${r.taskId}`}
+                data-outcome={r.outcome}
                 className="flex items-start gap-2 rounded-lg border border-border bg-canvas p-3 text-sm"
               >
-                {r.ok ? (
-                  <CheckCircle
-                    aria-hidden
-                    weight="fill"
-                    className="mt-0.5 size-5 shrink-0 text-success"
-                  />
-                ) : (
+                {r.outcome === 'FAILED' ? (
                   <XCircle
                     aria-hidden
                     weight="fill"
                     className="mt-0.5 size-5 shrink-0 text-danger"
                   />
+                ) : r.outcome === 'KEPT' ? (
+                  <MinusCircle
+                    aria-hidden
+                    weight="fill"
+                    className="mt-0.5 size-5 shrink-0 text-muted"
+                  />
+                ) : (
+                  <CheckCircle
+                    aria-hidden
+                    weight="fill"
+                    className="mt-0.5 size-5 shrink-0 text-success"
+                  />
                 )}
-                <span>
-                  <span className="font-medium text-heading">{r.title}</span>
-                  {r.ok
-                    ? `: due date moved to ${dayText(taskResults.dueOn)}.`
-                    : `: not changed (${r.why ?? 'it could not be saved'}). Its due date stays as it was; change it on the task.`}
+                <span className="min-w-0">
+                  <span className="font-medium text-heading">{r.title ?? 'Task'}</span>
+                  <span className="ml-2">
+                    <Badge tone={OUTCOME_TONE[r.outcome]}>{OUTCOME_LABEL[r.outcome]}</Badge>
+                  </span>
+                  <span className="block text-text">{taskResultText(r, taskResults.dueOn)}</span>
                 </span>
               </li>
             ))}
           </ul>
-          {taskResults.rows.some((r) => !r.ok) ? (
+          {taskResults.rows.some((r) => r.outcome === 'FAILED') ? (
             <p role="alert" className="text-sm text-danger">
-              {taskResults.rows.filter((r) => !r.ok).length} of {taskResults.rows.length}{' '}
-              {taskResults.rows.length === 1 ? 'task' : 'tasks'} could not be updated.
+              {taskResults.rows.filter((r) => r.outcome === 'FAILED').length} of{' '}
+              {taskResults.rows.filter((r) => r.outcome !== 'KEPT').length} chosen{' '}
+              {taskResults.rows.filter((r) => r.outcome !== 'KEPT').length === 1 ? 'task' : 'tasks'}{' '}
+              could not be updated. Fix what the reason says, then Retry Failed: only those tasks
+              are sent again.
+            </p>
+          ) : null}
+          {taskResults.error ? (
+            <p role="alert" className="mt-2 text-sm text-danger">
+              {taskResults.error}
             </p>
           ) : null}
         </Modal>

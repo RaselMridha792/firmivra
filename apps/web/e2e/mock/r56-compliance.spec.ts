@@ -168,7 +168,9 @@ test('R07: editing deadline date prompts for linked tasks update and offers expl
 
   // Each chosen task's own result before leaving the form (R07: per-task success or failure).
   const results = page.getByRole('dialog', { name: 'Linked Tasks' });
-  await expect(results.getByTestId('task-results')).toContainText('due date moved to Feb 15, 2028');
+  await expect(results.getByTestId('task-results')).toContainText(
+    /Due date moved from .+ to Feb 15, 2028\./,
+  );
   await expect(results.getByRole('alert')).toHaveCount(0);
   await results.getByTestId('task-results-done').click();
   await expect(page).toHaveURL(new RegExp(`/compliance/${FIRST}$`));

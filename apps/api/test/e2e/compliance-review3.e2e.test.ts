@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
-import { ComplianceDeadline } from '@firmivra/types';
+import { ComplianceDeadline, LinkedTaskDatesResult } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -224,5 +224,110 @@ describe('R06: reopen keeps the filing record and its entry shows the values', (
     });
     // Firm B never reaches it.
     expectError(await act(d.id, 'reopen', undefined, people.ownerB), 404, 'NOT_FOUND');
+  });
+});
+
+describe('R07: linked task date update results', () => {
+  it('moves one task, keeps the one that cannot move with its reason, and retries only that one', async () => {
+    const d = await mkDeadline({ dueOn: plus(60) });
+    const [okTask, stuckTask, sameTask, otherTask] = await asOwner(ids.firmA, async (tx) => {
+      const mk = (title: string, extra: object = {}) =>
+        tx.task.create({
+          data: { businessId: ids.firmA, clientId: s.c1, title, deadlineId: d.id, ...extra },
+          select: { id: true },
+        });
+      return [
+        (await mk('Fake gather figures', { dueOn: new Date(`${plus(55)}T00:00:00.000Z`) })).id,
+        (
+          await mk('Fake client approval', {
+            startOn: new Date(`${plus(30)}T00:00:00.000Z`),
+            dueOn: new Date(`${plus(58)}T00:00:00.000Z`),
+          })
+        ).id,
+        (await mk('Fake already due', { dueOn: new Date(`${plus(20)}T00:00:00.000Z`) })).id,
+        // Linked, but not chosen: its date is never touched.
+        (await mk('Fake not chosen', { dueOn: new Date(`${plus(50)}T00:00:00.000Z`) })).id,
+      ];
+    });
+    const path = `/compliance/deadlines/${d.id}/tasks/due-dates`;
+    const first = exact(
+      LinkedTaskDatesResult,
+      await call('post', path, people.ownerA, {
+        dueOn: plus(20),
+        taskIds: [okTask, stuckTask, sameTask],
+      }),
+    );
+    expect(first).toMatchObject({ updated: 1, unchanged: 1, failed: 1 });
+    const byId = new Map(first.results.map((r) => [r.taskId, r]));
+    expect(byId.get(okTask!)).toMatchObject({
+      outcome: 'UPDATED',
+      previousDueOn: plus(55),
+      dueOn: plus(20),
+      reason: null,
+    });
+    expect(byId.get(stuckTask!)).toMatchObject({
+      outcome: 'FAILED',
+      previousDueOn: plus(58),
+      dueOn: plus(58),
+    });
+    expect(byId.get(stuckTask!)?.reason).toMatch(/start date .* is after the new due date/);
+    expect(byId.get(sameTask!)).toMatchObject({ outcome: 'UNCHANGED', dueOn: plus(20) });
+    const dueOf = (taskId: string) =>
+      asOwner(ids.firmA, async (tx) =>
+        (await tx.task.findUniqueOrThrow({ where: { id: taskId } })).dueOn
+          ?.toISOString()
+          .slice(0, 10),
+      );
+    expect(await dueOf(stuckTask!)).toBe(plus(58));
+    expect(await dueOf(otherTask!)).toBe(plus(50));
+    // Staff fix the start date, then retry only the failed task: it moves; nothing is made again.
+    await asOwner(ids.firmA, (tx) =>
+      tx.task.update({
+        where: { id: stuckTask! },
+        data: { startOn: new Date(`${plus(10)}T00:00:00.000Z`) },
+      }),
+    );
+    const retry = exact(
+      LinkedTaskDatesResult,
+      await call('post', path, people.ownerA, { dueOn: plus(20), taskIds: [stuckTask] }),
+    );
+    expect(retry).toMatchObject({ updated: 1, unchanged: 0, failed: 0 });
+    expect(await dueOf(stuckTask!)).toBe(plus(20));
+    const linked = await asOwner(ids.firmA, (tx) => tx.task.count({ where: { deadlineId: d.id } }));
+    expect(linked).toBe(4);
+    const rows = await auditMetadata(d.id, 'compliance.deadline.task-dates-updated');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      updated: [okTask],
+      unchanged: [sameTask],
+      failed: [{ taskId: stuckTask }],
+    });
+    const taskAudit = await auditMetadata(okTask!, 'task.updated');
+    expect(taskAudit[0]).toMatchObject({ changes: { dueOn: { from: plus(55), to: plus(20) } } });
+  });
+
+  it('refuses a task that is not this deadline’s, and firm B never reaches the deadline', async () => {
+    const d = await mkDeadline();
+    const stranger = await asOwner(
+      ids.firmA,
+      async (tx) =>
+        (
+          await tx.task.create({
+            data: { businessId: ids.firmA, clientId: s.c1, title: 'Fake unlinked' },
+            select: { id: true },
+          })
+        ).id,
+    );
+    const path = `/compliance/deadlines/${d.id}/tasks/due-dates`;
+    expectError(
+      await call('post', path, people.ownerA, { dueOn: plus(5), taskIds: [stranger] }),
+      409,
+      'NOT_THIS_CLIENTS',
+    );
+    expectError(
+      await call('post', path, people.ownerB, { dueOn: plus(5), taskIds: [stranger] }),
+      404,
+      'NOT_FOUND',
+    );
   });
 });

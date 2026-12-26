@@ -41,6 +41,8 @@ import {
   SaveDeadlineAsTemplateRequest,
   SaveRemindersRequest,
   UpdateComplianceDeadlineRequest,
+  type LinkedTaskDatesResult,
+  UpdateLinkedTaskDatesRequest,
 } from '@firmivra/types';
 import {
   Access,
@@ -309,6 +311,24 @@ export class ComplianceController {
     @Body(pipe(LinkDeadlineTaskRequest)) body: z.output<typeof LinkDeadlineTaskRequest>,
   ): Promise<ComplianceDeadline> {
     return this.actions.linkTask(tenant.businessId, actorOf(auth, tenant), deadlineId, body);
+  }
+
+  /** Compliance Review 3, R07: move the chosen linked tasks to a new due date, each on its own. */
+  @Post(':id/tasks/due-dates')
+  @HttpCode(200)
+  @Access('COMPLIANCE', 'EDIT')
+  updateLinkedTaskDates(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', id) deadlineId: string,
+    @Body(pipe(UpdateLinkedTaskDatesRequest)) body: z.output<typeof UpdateLinkedTaskDatesRequest>,
+  ): Promise<LinkedTaskDatesResult> {
+    return this.actions.updateLinkedTaskDates(
+      tenant.businessId,
+      actorOf(auth, tenant),
+      deadlineId,
+      body,
+    );
   }
 
   @Delete(':id/tasks/:taskId')

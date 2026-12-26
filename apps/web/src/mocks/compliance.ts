@@ -21,6 +21,7 @@ import {
   SaveRemindersRequest,
   type TaskDetail,
   UpdateComplianceDeadlineRequest,
+  UpdateLinkedTaskDatesRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
@@ -88,6 +89,34 @@ export function createComplianceMock({
   };
   liveStore = store;
   const id = (block: string) => uuid(block, store.next++);
+  // Compliance Review 3, R07: the controlled case. "Business License Renewal" has two linked
+  // tasks; the second starts two days before the deadline, so moving the deadline earlier than
+  // that cannot move it (a task never ends before it starts) while the first one moves.
+  const taskStarts = new Map<string, string>();
+  const license = store.deadlines.find((x) => x.id === uuid('2d00', 10));
+  if (license) {
+    const first = uuid('5a00', 901);
+    const second = uuid('5a00', 902);
+    license.tasks.push(
+      {
+        id: first,
+        title: 'Collect renewal documents',
+        status: 'OPEN',
+        dueOn: plus(license.dueOn, -5),
+        assignedTo: license.assignedTo,
+        madeHere: false,
+      },
+      {
+        id: second,
+        title: 'File renewal with the city',
+        status: 'OPEN',
+        dueOn: license.dueOn,
+        assignedTo: license.assignedTo,
+        madeHere: false,
+      },
+    );
+    taskStarts.set(second, plus(license.dueOn, -2));
+  }
   const log = (
     kind: Store['logs'][number]['kind'],
     outcome: Store['logs'][number]['outcome'],
@@ -662,6 +691,72 @@ export function createComplianceMock({
           unlinkedW.deadline = null;
         }
         return touch(d);
+      }),
+    // Compliance Review 3, R07: as the API, each chosen task on its own, with its result.
+    updateLinkedTaskDates: (deadlineId, body) =>
+      run(() => {
+        const input = parseInput(UpdateLinkedTaskDatesRequest, body);
+        const d = find(deadlineId);
+        if (d.archived) throw fail(409, 'DEADLINE_STATE', 'This deadline is archived.');
+        if (!input.taskIds.every((t) => d.tasks.some((x) => x.id === t))) {
+          throw fail(409, 'NOT_THIS_CLIENTS', "The task does not belong to this deadline's client");
+        }
+        const results = input.taskIds.map((taskId) => {
+          const t = d.tasks.find((x) => x.id === taskId)!;
+          const before = t.dueOn;
+          const start = taskStarts.get(taskId);
+          if (t.status !== 'OPEN') {
+            return {
+              taskId,
+              title: t.title,
+              outcome: 'FAILED' as const,
+              previousDueOn: before,
+              dueOn: before,
+              reason: 'This task is closed. A finished task keeps its due date.',
+            };
+          }
+          if (start && start > input.dueOn) {
+            return {
+              taskId,
+              title: t.title,
+              outcome: 'FAILED' as const,
+              previousDueOn: before,
+              dueOn: before,
+              reason: `Its start date (${new Date(`${start}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })}) is after the new due date. Change the start date on the task, then retry.`,
+            };
+          }
+          if (before === input.dueOn) {
+            return {
+              taskId,
+              title: t.title,
+              outcome: 'UNCHANGED' as const,
+              previousDueOn: before,
+              dueOn: before,
+              reason: null,
+            };
+          }
+          t.dueOn = input.dueOn;
+          const work = mockTaskWorkStore().find((x) => x.id === taskId);
+          if (work) work.dueOn = input.dueOn;
+          return {
+            taskId,
+            title: t.title,
+            outcome: 'UPDATED' as const,
+            previousDueOn: before,
+            dueOn: input.dueOn,
+            reason: null,
+          };
+        });
+        touch(d);
+        const count = (o: string) => results.filter((r) => r.outcome === o).length;
+        return {
+          deadlineId: d.id,
+          dueOn: input.dueOn,
+          results,
+          updated: count('UPDATED'),
+          unchanged: count('UNCHANGED'),
+          failed: count('FAILED'),
+        };
       }),
     addDocument: async (deadlineId, body: AddDeadlineDocumentRequest) => {
       const named = (await documentName?.(body.documentId).catch(() => null)) ?? null;

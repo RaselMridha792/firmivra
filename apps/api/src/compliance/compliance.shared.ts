@@ -103,6 +103,14 @@ export function mapComplianceDbError(error: unknown): never {
 
 export const DAY_MS = 86_400_000;
 export const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+/** "Jun 30, 2026" from a calendar day (`YYYY-MM-DD`), for the words the firm reads. */
+export const dayText = (value: string) =>
+  new Date(`${value}T00:00:00.000Z`).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 export const parseDay = (value: string) => new Date(`${value}T00:00:00.000Z`);
 /** Today as a calendar day (UTC, the same clock the other firm modules use). */
 export const todayOf = (now = new Date()) => parseDay(isoDay(now));

@@ -235,6 +235,12 @@ export const cases: CaseModule['cases'] = {
   [`PUT ${D}/:id/reminders`]: { params: deadline, body: { reminders: [{ daysBefore: 3 }] } },
   [`POST ${D}/:id/tasks`]: { params: deadline, bodyIds: { templateId: 'taskTemplate' } },
   [`POST ${D}/:id/tasks/link`]: { params: deadline, bodyIds: { taskId: 'task' } },
+  // Compliance Review 3, R07.
+  [`POST ${D}/:id/tasks/due-dates`]: {
+    params: deadline,
+    bodyIds: { taskIds: 'complianceTask' },
+    body: { dueOn: '2030-01-10' },
+  },
   [`DELETE ${D}/:id/tasks/:taskId`]: {
     params: { ...deadline, taskId: 'complianceTask' },
   },
