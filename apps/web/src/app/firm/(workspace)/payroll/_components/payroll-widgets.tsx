@@ -25,6 +25,7 @@ import {
 } from './payroll-shared';
 import { OriginLink } from '../../../../../components/origin-link';
 import { CohortLegend } from '../../../../../components/cohort-legend';
+import { AutoSyncToggle } from './auto-sync';
 
 const DOT: Record<string, string> = {
   green: 'bg-chart-green',
@@ -234,13 +235,20 @@ export function ByProviderCard(p: Props) {
   );
 }
 
-/** Connected Payroll Providers: each provider, its clients and its connection. */
+/**
+ * Connected Payroll Providers: each provider, its clients and its connection, with that
+ * connection's "Auto-sync Completed Payrolls" (Review 3 Flow-N7).
+ */
 export function ProvidersCard({
   data,
   loading,
   failed,
   onConnect,
-}: Props & { onConnect: () => void }) {
+  onNotice,
+}: Props & {
+  onConnect: () => void;
+  onNotice: (text: string, tone: 'success' | 'error') => void;
+}) {
   const rows = data?.providers ?? [];
   return (
     <section className={card} data-testid="card-providers" aria-label="Connected Payroll Providers">
@@ -271,34 +279,50 @@ export function ProvidersCard({
           {rows.map((r) => (
             <li
               key={r.key ?? 'none'}
-              className="flex items-center justify-between gap-2 border-t border-divider py-2 first:border-t-0"
+              className="border-t border-divider py-2 first:border-t-0"
+              data-testid="provider-row"
             >
-              <span className="min-w-0 truncate text-sm font-semibold text-heading">{r.label}</span>
-              <span className="shrink-0 text-xs text-muted">
-                {/* Review 2 (F01): chosen for clients is not authorized; authorized is not synced. */}
-                {r.clientCount} {r.clientCount === 1 ? 'client chose it' : 'clients chose it'}
-              </span>
-              {/* F01: the same words as each client's Overview. */}
-              {r.connected ? (
-                <Badge tone={!r.syncable ? 'warning' : r.lastSyncedAt ? 'success' : 'info'}>
-                  {payrollConnectionLabel({
-                    chosen: true,
-                    authorized: true,
-                    lastSyncedAt: r.lastSyncedAt,
-                    // Flow-N7: no connector that syncs it says so, never "waiting".
-                    syncable: r.syncable,
-                    name: r.label,
-                  })}
-                </Badge>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onConnect}
-                  className="rounded-pill bg-info-soft px-3 py-1 text-xs font-semibold text-action"
-                >
-                  {r.key ? 'Pending setup' : 'Not connected'} · Connect
-                </button>
-              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-sm font-semibold text-heading">
+                  {r.label}
+                </span>
+                <span className="shrink-0 text-xs text-muted">
+                  {/* Review 2 (F01): chosen for clients is not authorized; authorized is not synced. */}
+                  {r.clientCount} {r.clientCount === 1 ? 'client chose it' : 'clients chose it'}
+                </span>
+                {/* F01: the same words as each client's Overview. */}
+                {r.connected ? (
+                  <Badge tone={!r.syncable ? 'warning' : r.lastSyncedAt ? 'success' : 'info'}>
+                    {payrollConnectionLabel({
+                      chosen: true,
+                      authorized: true,
+                      lastSyncedAt: r.lastSyncedAt,
+                      // Flow-N7: no connector that syncs it says so, never "waiting".
+                      syncable: r.syncable,
+                      name: r.label,
+                    })}
+                  </Badge>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onConnect}
+                    className="rounded-pill bg-info-soft px-3 py-1 text-xs font-semibold text-action"
+                  >
+                    {r.key ? 'Pending setup' : 'Not connected'} · Connect
+                  </button>
+                )}
+              </div>
+              {r.connected && r.connectionId ? (
+                <div className="mt-2">
+                  <AutoSyncToggle
+                    connectionId={r.connectionId}
+                    provider={r.label}
+                    on={r.autoSync}
+                    syncable={r.syncable}
+                    onNotice={onNotice}
+                  />
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>

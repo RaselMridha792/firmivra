@@ -88,7 +88,8 @@ export type ConnectOutcome =
 
 const ENTITY = 'integration_connection';
 
-const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
+/** The next scheduled sync: AUTO with a frequency only (Payroll's auto-sync uses it too). */
+export const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
   mode === 'AUTO' && minutes ? new Date(from.getTime() + minutes * 60_000) : null;
 
 /** The permission keys of a provider, for the enabled objects: what the screen asks the provider for. */

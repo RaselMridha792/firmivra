@@ -558,6 +558,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                 loading={overview.isPending}
                 failed={overview.isError}
                 onConnect={() => setDialog('connect')}
+                onNotice={notice}
               />
             </div>
             <nav

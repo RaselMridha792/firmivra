@@ -2,6 +2,8 @@ import { NotFoundException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   AddPayrollClientRequest,
+  PayrollAutoSync,
+  PayrollAutoSyncRequest,
   LogPayrollActivityRequest,
   PayrollActivity,
   PayrollActivityList,
@@ -30,7 +32,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { activateNewClient } from '../clients/client-activation.js';
 import { DATABASE } from '../database/database.module.js';
-import { IntegrationsService } from '../integrations/integrations.service.js';
+import { IntegrationsService, nextSyncOf } from '../integrations/integrations.service.js';
 import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { checkAssignee, isUniqueViolation, lockClient, memberNames } from '../workspaces/common.js';
 import {
@@ -50,7 +52,9 @@ import {
   workerSelect,
 } from './payroll.mappers.js';
 import {
+  autoSyncOn,
   changePercent,
+  connectionSelect,
   csvRow,
   day,
   errors,
@@ -168,6 +172,12 @@ const submitDaysOf = (settings: unknown): number => {
 
 const monthKey = (d: Date) => d.toISOString().slice(0, 7);
 
+/**
+ * Flow-N7: the Integrations catalog's Payroll Providers entry. Gusto, ADP and the rest are systems
+ * of that family, so an auto-synced payroll connection takes its frequencies.
+ */
+const PAYROLL_CATALOG_ENTRY = 'payroll_providers';
+
 const listSelect = {
   id: true,
   engagementId: true,
@@ -181,7 +191,7 @@ const listSelect = {
   lastSyncedAt: true,
   assignedUserId: true,
   client: { select: clientRefSelect },
-  connection: { select: { status: true, provider: true } },
+  connection: { select: connectionSelect },
 } satisfies Prisma.PayrollClientSelect;
 
 /**
@@ -227,7 +237,7 @@ export class PayrollClientsService {
           employeeCount: true,
           nextPayrollOn: true,
           client: { select: { displayName: true } },
-          connection: { select: { status: true, provider: true } },
+          connection: { select: connectionSelect },
           // F01: each provider's newest sync, for the providers panel.
           lastSyncedAt: true,
         },
@@ -314,18 +324,32 @@ export class PayrollClientsService {
     }
     const providerGroups = new Map<
       string | null,
-      { count: number; connected: boolean; syncable: boolean; lastSyncedAt: Date | null }
+      {
+        count: number;
+        connected: boolean;
+        syncable: boolean;
+        connectionId: string | null;
+        autoSync: boolean;
+        lastSyncedAt: Date | null;
+      }
     >();
     for (const c of active) {
       const g = providerGroups.get(c.providerKey) ?? {
         count: 0,
         connected: false,
         syncable: false,
+        connectionId: null,
+        autoSync: false,
         lastSyncedAt: null,
       };
       g.count += 1;
       g.connected ||= isLiveConnection(c.connection);
       g.syncable ||= isSyncable(c.connection, this.canSync);
+      // Flow-N7: the provider's live connection, whose "Auto-sync Completed Payrolls" the panel shows.
+      if (!g.connectionId && c.connection && isLiveConnection(c.connection)) {
+        g.connectionId = c.connection.id;
+        g.autoSync = autoSyncOn(c.connection);
+      }
       if (c.lastSyncedAt && (!g.lastSyncedAt || c.lastSyncedAt > g.lastSyncedAt))
         g.lastSyncedAt = c.lastSyncedAt;
       providerGroups.set(c.providerKey, g);
@@ -378,6 +402,8 @@ export class PayrollClientsService {
           clientCount: g.count,
           connected: g.connected,
           syncable: g.syncable,
+          connectionId: g.connectionId,
+          autoSync: g.autoSync,
           lastSyncedAt: g.connected && g.lastSyncedAt ? g.lastSyncedAt.toISOString() : null,
         }))
         .sort((a, b) => b.clientCount - a.clientCount || a.label.localeCompare(b.label)),
@@ -776,7 +802,7 @@ export class PayrollClientsService {
         where: { AND: [{ businessId, id }, reachWhere(actor)] },
         include: {
           client: { select: clientRefSelect },
-          connection: { select: { status: true, provider: true } },
+          connection: { select: connectionSelect },
           engagement: { select: { package: true, catalogServiceId: true } },
         },
       });
@@ -1329,6 +1355,66 @@ export class PayrollClientsService {
     });
     this.integrations.executeInBackground(businessId, connectionId, runs);
     return { queued: true, requestedAt: requestedAt.toISOString(), syncRunId: runs[0]!.id };
+  }
+
+  /**
+   * Flow-N7: "Auto-sync Completed Payrolls" for one payroll provider connection (one a payroll
+   * client of the firm uses), Owner or Admin. On: the connection syncs on a schedule (AUTO, at its
+   * frequency, else the Payroll Providers catalog entry's middle one, as Integrations picks). Off:
+   * MANUAL, staff sync by hand with Sync Completed Payroll. Nothing is synced here: the schedule
+   * starts only after a first sync (R05), and a provider Firmivra has no connector for keeps the
+   * setting, while the scheduler and Sync Completed Payroll still sync nothing from it.
+   */
+  async setAutoSync(
+    businessId: string,
+    connectionId: string,
+    body: z.output<typeof PayrollAutoSyncRequest>,
+  ): Promise<PayrollAutoSync> {
+    return inFirm(this.database, businessId, async (tx) => {
+      const c = await tx.integrationConnection.findFirst({
+        where: { businessId, id: connectionId, payrollClients: { some: { businessId } } },
+        select: {
+          id: true,
+          provider: true,
+          status: true,
+          syncMode: true,
+          syncEveryMinutes: true,
+          lastSyncAt: true,
+        },
+      });
+      if (!c) throw errors.notFound();
+      if (c.status === 'DISCONNECTED') throw errors.providerNotConnected();
+      const family = this.registry.get(c.provider) ?? this.registry.get(PAYROLL_CATALOG_ENTRY);
+      const minutes = body.autoSync
+        ? (c.syncEveryMinutes ??
+          family?.frequencies[Math.min(2, family.frequencies.length - 1)] ??
+          null)
+        : null;
+      const syncMode = body.autoSync ? 'AUTO' : 'MANUAL';
+      await tx.integrationConnection.update({
+        where: { id: c.id },
+        data: {
+          syncMode,
+          syncEveryMinutes: minutes,
+          // R05: a schedule runs only once a first sync has; a paused connection waits for resume.
+          nextSyncAt: c.status === 'PAUSED' || !c.lastSyncAt ? null : nextSyncOf(syncMode, minutes),
+        },
+      });
+      await this.audit.logIn(
+        tx,
+        'payroll.connection.auto_sync_changed',
+        { type: 'integration_connection', id: c.id },
+        {
+          provider: c.provider,
+          ...auditChanges(
+            { autoSync: c.syncMode === 'AUTO', syncEveryMinutes: c.syncEveryMinutes },
+            { autoSync: body.autoSync, syncEveryMinutes: minutes },
+            { fields: ['autoSync', 'syncEveryMinutes'] },
+          ),
+        },
+      );
+      return { connectionId: c.id, autoSync: body.autoSync, syncEveryMinutes: minutes };
+    });
   }
 
   // ---------- Activities ----------

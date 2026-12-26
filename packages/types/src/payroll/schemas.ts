@@ -88,6 +88,13 @@ export const PayrollProviderRef = z.object({
    * but not syncable: nothing can be synced from it, so no screen offers or promises a sync.
    */
   syncable: z.boolean(),
+  /** Review 3 Flow-N7: the Integrations connection the client's payroll uses; null with none. */
+  connectionId: z.uuid().nullable(),
+  /**
+   * Review 3 Flow-N7: "Auto-sync Completed Payrolls" is on for that connection (it syncs on a
+   * schedule). False: manual, staff use Sync Completed Payroll; also false with no connection.
+   */
+  autoSync: z.boolean(),
 });
 export type PayrollProviderRef = z.infer<typeof PayrollProviderRef>;
 
@@ -189,6 +196,10 @@ export const PayrollOverview = z.object({
       connected: z.boolean(),
       /** Flow-N7: Firmivra has a connector that syncs this provider (see PayrollProviderRef). */
       syncable: z.boolean(),
+      /** Flow-N7: the provider's live Integrations connection; null when it has none. */
+      connectionId: z.uuid().nullable(),
+      /** Flow-N7: "Auto-sync Completed Payrolls" is on for that connection. */
+      autoSync: z.boolean(),
       /** F01: the newest successful sync of the provider's clients; null when none yet. */
       lastSyncedAt: DateTime.nullable(),
     }),
@@ -479,6 +490,22 @@ export type PayrollPlanRequest = z.input<typeof PayrollPlanRequest>;
  * 409 PROVIDER_NOT_CONNECTED without a connection; the Integrations codes NOT_SUPPORTED (the
  * provider has no adapter that syncs yet), SYNC_IN_PROGRESS and NOT_CONNECTED otherwise.
  */
+/** Review 3 Flow-N7: a payroll provider connection, by its Integrations id. */
+export const PayrollConnectionId = z.uuid();
+
+/** Flow-N7: turn "Auto-sync Completed Payrolls" on or off for one payroll provider connection. */
+export const PayrollAutoSyncRequest = z.strictObject({ autoSync: z.boolean() });
+export type PayrollAutoSyncRequest = z.input<typeof PayrollAutoSyncRequest>;
+
+/** Flow-N7: the connection's setting as saved. Off is manual: no frequency. */
+export const PayrollAutoSync = z.object({
+  connectionId: z.uuid(),
+  autoSync: z.boolean(),
+  /** Minutes between scheduled syncs while on; null when off. */
+  syncEveryMinutes: z.number().int().positive().nullable(),
+});
+export type PayrollAutoSync = z.infer<typeof PayrollAutoSync>;
+
 export const PayrollSyncQueued = z.object({
   queued: z.literal(true),
   requestedAt: DateTime,

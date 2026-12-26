@@ -535,6 +535,12 @@ function Overview({
                   </span>
                 ) : null}
               </p>
+              {/* Flow-N7: the connection's Auto-sync Completed Payrolls (changed in Settings). */}
+              {w.provider?.connectionId ? (
+                <p className="text-xs text-text" data-testid="provider-auto-sync">
+                  Auto-sync Completed Payrolls: {w.provider.autoSync ? 'On' : 'Off (manual)'}
+                </p>
+              ) : null}
               {w.provider ? (
                 <button
                   type="button"

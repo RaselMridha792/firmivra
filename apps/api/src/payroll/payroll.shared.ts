@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import type { Database, TxClient } from '@firmivra/db';
+import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
   PAYROLL_PROVIDERS,
   type PayrollErrorCode,
@@ -146,18 +146,39 @@ export function isSyncable(
   return !!connection && isLiveConnection(connection) && canSync(connection.provider);
 }
 
+/** What payroll reads of a client's Integrations connection (Flow-N7: its id and sync mode too). */
+export const connectionSelect = {
+  id: true,
+  status: true,
+  provider: true,
+  syncMode: true,
+} satisfies Prisma.IntegrationConnectionSelect;
+export type PayrollConnection = Prisma.IntegrationConnectionGetPayload<{
+  select: typeof connectionSelect;
+}>;
+
+/**
+ * Flow-N7: "Auto-sync Completed Payrolls" is on: the live connection syncs on a schedule (AUTO).
+ * Off is manual (staff use Sync Completed Payroll), and so is having no live connection.
+ */
+export const autoSyncOn = (connection: PayrollConnection | null | undefined): boolean =>
+  !!connection && isLiveConnection(connection) && connection.syncMode === 'AUTO';
+
 export function providerRef(
   key: string | null,
-  connection: { status: string; provider: string } | null,
+  connection: PayrollConnection | null,
   canSync: CanSync,
 ): PayrollProviderRef | null {
+  const live = isLiveConnection(connection);
   return key === null
     ? null
     : {
         key,
         label: providerLabel(key),
-        connected: isLiveConnection(connection),
+        connected: live,
         syncable: isSyncable(connection, canSync),
+        connectionId: live && connection ? connection.id : null,
+        autoSync: autoSyncOn(connection),
       };
 }
 

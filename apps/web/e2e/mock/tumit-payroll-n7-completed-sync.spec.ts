@@ -1,0 +1,104 @@
+// Payroll Review 3 Flow-N7 (firmivra-team #92): completed payroll sync.
+// - "Auto-sync Completed Payrolls" is a per-connection switch on the Connected Payroll Providers
+//   panel (off = manual), shown on each client of that connection and in its Settings.
+// - Provider states are distinct: Draft, Sent to provider and Provider-confirmed.
+// - Gusto has no connector (as on dev): its setting is kept and the panel says nothing syncs.
+// Mock mode. The mock keeps its data in the page, so checks after a change navigate in the app
+// instead of reloading. Synthetic data only.
+import { expect, test, type Page } from '@playwright/test';
+
+const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+const app = `http://app.localhost:${port}`;
+const TURNER = '0199c0f0-9c00-7000-8000-000000000002';
+
+/** The Connected Payroll Providers panel's row of one provider. */
+async function providerRow(page: Page, name: string) {
+  await page.goto(`${app}/payroll`);
+  const panel = page.getByRole('region', { name: 'Connected Payroll Providers' });
+  const row = panel.getByTestId('provider-row').filter({ hasText: name });
+  await expect(row).toHaveCount(1, { timeout: 60_000 });
+  return row;
+}
+
+test('N7: each connection has its own Auto-sync Completed Payrolls; Gusto says nothing syncs without a connector', async ({
+  page,
+}) => {
+  const gusto = await providerRow(page, 'Gusto');
+  await expect(
+    gusto.getByRole('switch', { name: 'Auto-sync Completed Payrolls for Gusto' }),
+  ).toHaveAttribute('aria-checked', 'true');
+  await expect(gusto.getByTestId('payroll-auto-sync')).toContainText(
+    "Firmivra can't sync Gusto yet (no connector), so nothing syncs until it has one.",
+  );
+
+  const panel = page.getByRole('region', { name: 'Connected Payroll Providers' });
+  const adp = panel.getByTestId('provider-row').filter({ hasText: 'ADP' });
+  const adpSwitch = adp.getByRole('switch', { name: 'Auto-sync Completed Payrolls for ADP' });
+  await expect(adpSwitch).toHaveAttribute('aria-checked', 'false');
+  await expect(adp.getByTestId('payroll-auto-sync')).toContainText(
+    'Off (manual): staff sync completed payrolls with Sync Completed Payroll.',
+  );
+  await adpSwitch.click();
+  await expect(page.getByText('Auto-sync Completed Payrolls is on for ADP.')).toBeVisible();
+  await expect(adpSwitch).toHaveAttribute('aria-checked', 'true');
+  // Gusto's connection is a different one: unchanged.
+  await expect(
+    gusto.getByRole('switch', { name: 'Auto-sync Completed Payrolls for Gusto' }),
+  ).toHaveAttribute('aria-checked', 'true');
+
+  // A client on the ADP connection shows it, and its Settings turn it back off (manual).
+  await page.getByTestId('client-link').filter({ hasText: 'Turner Group LLC' }).click();
+  await expect(page).toHaveURL(new RegExp(`/payroll/clients/${TURNER}`));
+  await expect(page.getByTestId('provider-auto-sync')).toHaveText(
+    'Auto-sync Completed Payrolls: On',
+  );
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('region', { name: 'Completed Payroll Sync' });
+  const clientSwitch = settings.getByRole('switch', {
+    name: 'Auto-sync Completed Payrolls for ADP',
+  });
+  await expect(clientSwitch).toHaveAttribute('aria-checked', 'true');
+  await clientSwitch.click();
+  await expect(
+    page.getByText('Auto-sync Completed Payrolls is off for ADP: sync by hand.'),
+  ).toBeVisible();
+  await expect(clientSwitch).toHaveAttribute('aria-checked', 'false');
+  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
+  await expect(page.getByTestId('provider-auto-sync')).toHaveText(
+    'Auto-sync Completed Payrolls: Off (manual)',
+  );
+  // A provider that syncs: Sync Completed Payroll leads, not Run Payroll.
+  await expect(page.getByTestId('sync-completed-payroll-header')).toBeEnabled();
+});
+
+test('N7: Staff see the setting but may not change it', async ({ page }) => {
+  await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
+  const adp = await providerRow(page, 'ADP');
+  const adpSwitch = adp.getByRole('switch', { name: 'Auto-sync Completed Payrolls for ADP' });
+  await expect(adpSwitch).toHaveAttribute('aria-checked', 'false');
+  await adpSwitch.click();
+  await expect(page.getByText('Your role cannot do this.')).toBeVisible();
+  await expect(adpSwitch).toHaveAttribute('aria-checked', 'false');
+});
+
+test('N7: Payroll Runs show Draft, Sent to provider and Provider-confirmed apart', async ({
+  page,
+}) => {
+  await page.goto(`${app}/payroll/clients/${TURNER}?tab=runs`);
+  const runs = page.getByTestId('tab-runs');
+  const rowsWith = (status: string) =>
+    runs.getByRole('row').filter({ has: page.getByText(status, { exact: true }) });
+  await expect(rowsWith('Submitted')).not.toHaveCount(0, { timeout: 60_000 });
+  // Each Firmivra status with its own provider state, never one for another.
+  for (const [status, state] of [
+    ['Not Started', 'Draft'],
+    ['Submitted', 'Sent to provider'],
+    ['Completed', 'Provider-confirmed'],
+  ] as const) {
+    const rows = rowsWith(status);
+    await expect(rows).not.toHaveCount(0);
+    for (const row of await rows.all()) {
+      await expect(row.getByTestId('provider-state')).toHaveText(state);
+    }
+  }
+});

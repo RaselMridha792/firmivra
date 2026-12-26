@@ -29,6 +29,8 @@ import {
   type PayrollYearEnd,
   PayrollFrequencyRequest,
   PayrollAssignRequest,
+  PayrollAutoSyncRequest,
+  PayrollConnectionId,
   PayrollPlanRequest,
   PayrollReasonRequest,
   PayrollRemoveServiceRequest,
@@ -51,6 +53,7 @@ import {
   type Options,
   type Rec,
   type Run,
+  connectionIdOf,
   copy,
   DRAFT_REPORT,
   daysBetween,
@@ -206,10 +209,20 @@ export function createPayrollMock({
     key !== null && store.authorizedProviders.includes(key);
   // Flow-N7, as the API: connected and a connector syncs it (Gusto has none, as on dev).
   const syncable = (key: string | null) => authorized(key) && !NO_CONNECTOR.includes(key!);
+  // Flow-N7, as the API: the live connection and its "Auto-sync Completed Payrolls".
+  const connectionOf = (key: string | null) =>
+    key && authorized(key) ? connectionIdOf(key) : null;
+  const autoSyncOf = (key: string | null) => authorized(key) && store.autoSync[key!] === true;
   const providerOf = (r: Rec) => {
     const ref = providerRef(r.providerKey);
     return (
-      ref && { ...ref, connected: authorized(r.providerKey), syncable: syncable(r.providerKey) }
+      ref && {
+        ...ref,
+        connected: authorized(r.providerKey),
+        syncable: syncable(r.providerKey),
+        connectionId: connectionOf(r.providerKey),
+        autoSync: autoSyncOf(r.providerKey),
+      }
     );
   };
   const syncOf = (r: Rec): PayrollClientRow['syncStatus'] => {
@@ -679,6 +692,8 @@ export function createPayrollMock({
             clientCount: v.clients,
             connected: authorized(key),
             syncable: syncable(key),
+            connectionId: connectionOf(key),
+            autoSync: autoSyncOf(key),
             // F01: the newest sync of the provider's clients.
             lastSyncedAt: authorized(key)
               ? (clients
@@ -995,6 +1010,21 @@ export function createPayrollMock({
         // One whose connector exists queues a sync; the mock has no provider to answer it, so
         // nothing changes here (no figures and no "last sync" appear).
         return { queued: true as const, requestedAt: nowIso(), syncRunId: uuid('5e00', 1) };
+      }),
+    // Flow-N7, as the API: Owner or Admin, on a payroll provider connection of the firm.
+    setAutoSync: (connectionId, body) =>
+      run(() => {
+        const input = parseInput(PayrollAutoSyncRequest, body);
+        const wanted = parseInput(PayrollConnectionId, connectionId);
+        elevated();
+        const key = store.authorizedProviders.find((k) => connectionIdOf(k) === wanted);
+        if (!key) throw fail(404, 'NOT_FOUND', 'That connection was not found.');
+        store.autoSync[key] = input.autoSync;
+        return {
+          connectionId: wanted,
+          autoSync: input.autoSync,
+          syncEveryMinutes: input.autoSync ? 60 : null,
+        };
       }),
     activities: (clientId, q = {}) =>
       run(() => {

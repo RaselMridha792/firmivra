@@ -37,8 +37,10 @@ import {
   quiet,
   stamp,
   subtle,
+  syncBlockedReason,
   taskPeriod,
 } from './payroll-shared';
+import { AutoSyncToggle } from './auto-sync';
 import { WorkerDialog } from './worker-dialog';
 import { RosterImport } from './roster-import';
 import { compareRuns, pickRuns } from './run-compare';
@@ -1247,6 +1249,21 @@ export function SettingsTab({ w, notice }: { w: PayrollClientWorkspace; notice: 
             </button>
           </div>
         ) : null}
+      </section>
+      {/* Review 3 Flow-N7: the client's payroll connection syncs completed payrolls by schedule or by hand. */}
+      <section className={card} aria-label="Completed Payroll Sync" data-testid="completed-sync">
+        <h2 className="mb-3 font-display text-lg font-bold text-heading">Completed Payroll Sync</h2>
+        {w.provider?.connectionId ? (
+          <AutoSyncToggle
+            connectionId={w.provider.connectionId}
+            provider={w.provider.label}
+            on={w.provider.autoSync}
+            syncable={w.provider.syncable}
+            onNotice={notice}
+          />
+        ) : (
+          <p className={quiet}>{syncBlockedReason(w.provider)}</p>
+        )}
       </section>
       <section className={card} aria-label="Change history" data-testid="change-history">
         <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-heading">

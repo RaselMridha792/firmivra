@@ -1,9 +1,11 @@
-// End-to-end: Payroll Review 3 (firmivra-team #92), the rows F04 and F06.
+// End-to-end: Payroll Review 3 (firmivra-team #92), the rows F04, F06 and Flow-N7.
 // - F04: a saved pay period is listed for the client, reopens unchanged, and a task made for it
 //   from Payroll keeps naming it after reopening.
 // - F06: the Next Payroll and pay-date filters keep the first and last day of a period and leave
 //   out the day before and the day after; "today" (Upcoming, the overview's month) is the firm's
 //   day in its time zone, on either side of its midnight.
+// - Flow-N7: "Auto-sync Completed Payrolls" is saved per payroll provider connection (Owner or
+//   Admin), off is manual, nothing is synced by it, and another firm never reaches it.
 // Synthetic data only.
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -15,6 +17,7 @@ import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
 import {
+  PayrollAutoSync,
   PayrollClientPage,
   PayrollClientWorkspace,
   PayrollOverview,
@@ -450,4 +453,146 @@ describe('F06: date boundaries', () => {
       }
     },
   );
+});
+
+describe('Flow-N7: Auto-sync Completed Payrolls per connection', () => {
+  const connection = (data: { provider: string; status?: 'CONNECTED' | 'DISCONNECTED' }) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: ids.firmA,
+          provider: data.provider,
+          status: data.status ?? 'CONNECTED',
+          disconnectedAt: data.status === 'DISCONNECTED' ? new Date() : null,
+          syncMode: 'MANUAL',
+          syncEveryMinutes: null,
+          secretRef: `fake/${data.provider}/${run}`,
+        },
+      }),
+    );
+  const link = (pcId: string, connectionId: string) =>
+    asOwner(ids.firmA, (tx) =>
+      tx.payrollClient.update({ where: { id: pcId }, data: { connectionId } }),
+    );
+  const row = (id: string) =>
+    asOwner(ids.firmA, (tx) => tx.integrationConnection.findUniqueOrThrow({ where: { id } }));
+  const patch = (connectionId: string, who: Who, body: object, businessId = ids.firmA) =>
+    call('patch', `/payroll/connections/${connectionId}/auto-sync`, who, body, businessId);
+
+  it('starts manual, is shown on the client and the providers panel, and Owner or Admin turn it on and off', async () => {
+    const pc = await payrollClient('N7 Gusto Client', { providerKey: 'gusto' });
+    const gusto = await connection({ provider: 'gusto' });
+    await link(pc.id, gusto.id);
+
+    const before = exact(
+      PayrollClientWorkspace,
+      await call('get', `/payroll/clients/${pc.id}`, people.staffA),
+    );
+    expect(before.provider).toMatchObject({ connectionId: gusto.id, autoSync: false });
+    const panel = () =>
+      call('get', '/payroll/overview', people.ownerA).then((res) =>
+        exact(PayrollOverview, res).providers.find((p) => p.key === 'gusto'),
+      );
+    expect(await panel()).toMatchObject({ connectionId: gusto.id, autoSync: false });
+
+    // On: scheduled at the Payroll Providers frequency; never synced yet, so nothing is queued (R05).
+    const on = exact(PayrollAutoSync, await patch(gusto.id, people.ownerA, { autoSync: true }));
+    expect(on).toEqual({ connectionId: gusto.id, autoSync: true, syncEveryMinutes: 60 });
+    expect(await row(gusto.id)).toMatchObject({
+      syncMode: 'AUTO',
+      syncEveryMinutes: 60,
+      nextSyncAt: null,
+    });
+    expect(
+      exact(PayrollClientWorkspace, await call('get', `/payroll/clients/${pc.id}`, people.staffA))
+        .provider,
+    ).toMatchObject({ autoSync: true });
+    expect(await panel()).toMatchObject({ autoSync: true });
+
+    // After a first sync, on schedules the next one; off (manual) clears the schedule.
+    await asOwner(ids.firmA, (tx) =>
+      tx.integrationConnection.update({
+        where: { id: gusto.id },
+        data: { lastSyncAt: new Date(), syncMode: 'MANUAL', syncEveryMinutes: null },
+      }),
+    );
+    exact(PayrollAutoSync, await patch(gusto.id, people.adminA, { autoSync: true }));
+    const scheduled = await row(gusto.id);
+    expect(scheduled.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
+    const off = exact(PayrollAutoSync, await patch(gusto.id, people.adminA, { autoSync: false }));
+    expect(off).toEqual({ connectionId: gusto.id, autoSync: false, syncEveryMinutes: null });
+    expect(await row(gusto.id)).toMatchObject({
+      syncMode: 'MANUAL',
+      syncEveryMinutes: null,
+      nextSyncAt: null,
+    });
+
+    // Nothing synced by the toggle, and every change is in the audit log.
+    await asOwner(ids.firmA, async (tx) => {
+      expect(await tx.integrationSyncRun.count({ where: { connectionId: gusto.id } })).toBe(0);
+      const audit = await tx.auditLog.findMany({
+        where: { entityId: gusto.id, action: 'payroll.connection.auto_sync_changed' },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(audit).toHaveLength(3);
+      expect(audit.map((a) => a.actorUserId)).toEqual([
+        people.ownerA.id,
+        people.adminA.id,
+        people.adminA.id,
+      ]);
+      expect(audit[0]?.metadata).toMatchObject({ provider: 'gusto' });
+    });
+  });
+
+  it('Staff may not change it; bad input, a connection no payroll client uses and a disconnected one are refused', async () => {
+    const pc = await payrollClient('N7 ADP Client', { providerKey: 'adp' });
+    const adp = await connection({ provider: 'adp' });
+    await link(pc.id, adp.id);
+
+    expectError(await patch(adp.id, people.staffA, { autoSync: true }), 403, 'FORBIDDEN');
+    expectError(
+      await patch(adp.id, people.ownerA, { autoSync: true, syncEveryMinutes: 5 }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(await patch(adp.id, people.ownerA, {}), 400, 'VALIDATION_FAILED');
+    expectError(
+      await patch('not-a-uuid', people.ownerA, { autoSync: true }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect((await row(adp.id)).syncMode).toBe('MANUAL');
+
+    // The firm's own accounting connection is not a payroll provider connection.
+    const books = await connection({ provider: 'quickbooks_online' });
+    expectError(await patch(books.id, people.ownerA, { autoSync: true }), 404, 'NOT_FOUND');
+    expectError(await patch(randomUUID(), people.ownerA, { autoSync: true }), 404, 'NOT_FOUND');
+
+    const pcGone = await payrollClient('N7 Paychex Client', { providerKey: 'paychex' });
+    const gone = await connection({ provider: 'paychex', status: 'DISCONNECTED' });
+    await link(pcGone.id, gone.id);
+    expectError(
+      await patch(gone.id, people.ownerA, { autoSync: true }),
+      409,
+      'PROVIDER_NOT_CONNECTED',
+    );
+    expect((await row(gone.id)).syncMode).toBe('MANUAL');
+  });
+
+  it("another firm never reads or changes a firm's connection", async () => {
+    const pc = await payrollClient('N7 Isolation Client', { providerKey: 'onpay' });
+    const onpay = await connection({ provider: 'onpay' });
+    await link(pc.id, onpay.id);
+    expectError(
+      await patch(onpay.id, people.ownerB, { autoSync: true }, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await row(onpay.id)).syncMode).toBe('MANUAL');
+    const theirs = exact(
+      PayrollOverview,
+      await call('get', '/payroll/overview', people.ownerB, undefined, ids.firmB),
+    );
+    expect(theirs.providers.some((p) => p.connectionId === onpay.id)).toBe(false);
+  });
 });

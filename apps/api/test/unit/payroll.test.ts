@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TxClient } from '@firmivra/db';
 import {
+  autoSyncOn,
   changePercent,
   checkLines,
   csvCell,
@@ -20,6 +21,7 @@ import {
   syncStatusOf,
   type CheckLine,
   type LineAmounts,
+  type PayrollConnection,
 } from '../../src/payroll/payroll.shared.js';
 
 const line = (over: Partial<LineAmounts> = {}): LineAmounts => ({
@@ -281,31 +283,61 @@ describe('percentages', () => {
 
 describe('providers and sync status', () => {
   const now = new Date('2026-10-17T12:00:00Z');
+  /** A client's Integrations connection as payroll reads it. */
+  const conn = (
+    status: PayrollConnection['status'],
+    provider: string,
+    syncMode: PayrollConnection['syncMode'] = 'MANUAL',
+  ): PayrollConnection => ({
+    id: '00000000-0000-4000-8000-0000000000c1',
+    status,
+    provider,
+    syncMode,
+  });
   it('names known providers and falls back to the key', () => {
     expect(providerLabel('gusto')).toBe('Gusto');
     expect(providerLabel('some_new_one')).toBe('some_new_one');
     expect(providerLabel(null)).toBe('Not connected');
     const none = () => false;
     expect(providerRef(null, null, none)).toBeNull();
-    expect(providerRef('adp', { status: 'CONNECTED', provider: 'adp' }, none)).toEqual({
+    expect(providerRef('adp', conn('CONNECTED', 'adp'), none)).toEqual({
       key: 'adp',
       label: 'ADP',
       connected: true,
       syncable: false,
+      connectionId: '00000000-0000-4000-8000-0000000000c1',
+      autoSync: false,
     });
-    expect(providerRef('adp', { status: 'EXPIRED', provider: 'adp' }, none)?.connected).toBe(false);
+    expect(providerRef('adp', conn('NEEDS_ATTENTION', 'adp'), none)?.connected).toBe(false);
   });
 
   // Payroll Review 3 Flow-N7: connected is not syncable without a connector that syncs.
   it('is syncable only when live and a connector syncs the provider', () => {
     const adp = (provider: string) => provider === 'adp';
-    expect(providerRef('adp', { status: 'CONNECTED', provider: 'adp' }, adp)?.syncable).toBe(true);
-    expect(providerRef('adp', { status: 'SYNCING', provider: 'adp' }, adp)?.syncable).toBe(true);
-    expect(providerRef('adp', { status: 'PAUSED', provider: 'adp' }, adp)?.syncable).toBe(false);
-    expect(providerRef('gusto', { status: 'CONNECTED', provider: 'gusto' }, adp)?.syncable).toBe(
-      false,
-    );
+    expect(providerRef('adp', conn('CONNECTED', 'adp'), adp)?.syncable).toBe(true);
+    expect(providerRef('adp', conn('SYNCING', 'adp'), adp)?.syncable).toBe(true);
+    expect(providerRef('adp', conn('PAUSED', 'adp'), adp)?.syncable).toBe(false);
+    expect(providerRef('gusto', conn('CONNECTED', 'gusto'), adp)?.syncable).toBe(false);
     expect(providerRef('gusto', null, adp)?.syncable).toBe(false);
+  });
+
+  // Flow-N7: "Auto-sync Completed Payrolls" is the live connection's sync mode; off is manual.
+  it('auto-syncs only a live connection set to AUTO, and names only a live one', () => {
+    const none = () => false;
+    expect(autoSyncOn(conn('CONNECTED', 'gusto', 'AUTO'))).toBe(true);
+    expect(autoSyncOn(conn('SYNCING', 'gusto', 'AUTO'))).toBe(true);
+    expect(autoSyncOn(conn('CONNECTED', 'gusto', 'MANUAL'))).toBe(false);
+    expect(autoSyncOn(conn('PAUSED', 'gusto', 'AUTO'))).toBe(false);
+    expect(autoSyncOn(null)).toBe(false);
+    expect(providerRef('gusto', conn('CONNECTED', 'gusto', 'AUTO'), none)).toMatchObject({
+      autoSync: true,
+      connectionId: '00000000-0000-4000-8000-0000000000c1',
+    });
+    expect(providerRef('gusto', conn('DISCONNECTED', 'gusto', 'AUTO'), none)).toMatchObject({
+      autoSync: false,
+      connectionId: null,
+    });
+    expect(providerRef('gusto', null, none)).toMatchObject({ autoSync: false, connectionId: null });
   });
 
   it("is never synced without a connection, stale after the firm's hours", () => {

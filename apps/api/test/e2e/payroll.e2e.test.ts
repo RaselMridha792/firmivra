@@ -1100,6 +1100,9 @@ describe('the workspace and its service actions', () => {
         label: 'ADP',
         connected: true,
         syncable: false,
+        // Flow-N7: the linked connection; a row made with the column default is AUTO.
+        connectionId: adp.id,
+        autoSync: true,
       });
       expect(
         exact(PayrollOverview, await call('get', '/overview', people.ownerA)).providers.find(
