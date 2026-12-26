@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DeliveryChannel } from '../db-enums.js';
+import { ApplicabilityDecision, DeliveryChannel } from '../db-enums.js';
 import {
   ComplianceDay,
   ComplianceDeadlineRow,
@@ -152,3 +152,75 @@ export const ComplianceWorkQueue = z.object({
   ...CompliancePage,
 });
 export type ComplianceWorkQueue = z.infer<typeof ComplianceWorkQueue>;
+
+// ---------- Red-N3: why a deadline was suggested ----------
+
+/** A client field an applicability rule reads. */
+export const ComplianceRuleInputField = z.enum([
+  'CLIENT_STATUS',
+  'ENTITY_TYPE',
+  'STATE',
+  'SERVICES',
+  'PRIOR_YEAR_LIABILITY',
+  'LIABILITY_TAX_YEAR',
+  'FISCAL_YEAR_END',
+]);
+export type ComplianceRuleInputField = z.infer<typeof ComplianceRuleInputField>;
+
+/** One condition of the rule, the client's value for it and where staff update that value. */
+export const ComplianceRuleInput = z.object({
+  field: ComplianceRuleInputField,
+  /** The client field's name as the Edit Client form or the client page shows it. */
+  label: z.string(),
+  /** What the rule asks for, in words ("One of: S corporation, Partnership"). */
+  ruleAsks: z.string(),
+  /** The client's recorded value, in words; null when it is not recorded (the field is missing). */
+  clientValue: z.string().nullable(),
+  /** Where staff update it: the screen and the field, and the firm-app path that opens it. */
+  updateAt: z.object({ label: z.string(), href: z.string() }),
+});
+export type ComplianceRuleInput = z.infer<typeof ComplianceRuleInput>;
+
+/**
+ * Where the suggested date came from: a library calendar entry (its calendar, version and official
+ * source) or a recurring definition. `fixed` is true when the date is the library entry's own
+ * fixed date, false when it was given or calculated when the suggestions were made.
+ */
+export const ComplianceSuggestionDateSource = z.object({
+  kind: z.enum(['LIBRARY_ENTRY', 'RECURRENCE']),
+  name: z.string(),
+  dueOn: ComplianceDay,
+  fixed: z.boolean(),
+  calendar: z
+    .object({
+      name: z.string(),
+      authority: z.string(),
+      effectiveYear: z.number().int(),
+      version: z.number().int(),
+      sourceUrl: z.string(),
+      verifiedAt: z.iso.datetime({ offset: true }).nullable(),
+    })
+    .nullable(),
+});
+export type ComplianceSuggestionDateSource = z.infer<typeof ComplianceSuggestionDateSource>;
+
+/** GET /business/compliance/suggestions/{id}/explanation (Staff: suggestions they reach). */
+export const ComplianceSuggestionExplanation = z.object({
+  id: z.uuid(),
+  decision: ApplicabilityDecision,
+  /** The decision's own words, as recorded when it was made. */
+  reason: z.string(),
+  rule: z.object({
+    id: z.uuid(),
+    name: z.string(),
+    /** The rule version that decided; `currentVersion` is newer when the rule changed since. */
+    version: z.number().int(),
+    currentVersion: z.number().int(),
+  }),
+  /** Each client field the rule reads, in the order the rule checks them. */
+  inputs: z.array(ComplianceRuleInput).max(10),
+  /** Conditions this firm's records cannot answer, which staff check by hand. */
+  manualChecks: z.array(z.string()).max(20),
+  dateSource: ComplianceSuggestionDateSource,
+});
+export type ComplianceSuggestionExplanation = z.infer<typeof ComplianceSuggestionExplanation>;

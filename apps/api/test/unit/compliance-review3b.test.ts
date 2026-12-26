@@ -8,6 +8,7 @@ import {
   nextActionOf,
   riskReasonsOf,
 } from '../../src/compliance/compliance-overview.js';
+import { manualChecksOf, ruleInputsOf } from '../../src/compliance/compliance-explain.js';
 import { parseDay } from '../../src/compliance/compliance.shared.js';
 
 const d = parseDay;
@@ -178,5 +179,55 @@ describe('Red-N2: riskReasonsOf', () => {
     expect(riskReasonsOf(row({ assignedTo: null, daysUntilDue: 7 }), 7)).toEqual(['UNASSIGNED']);
     expect(riskReasonsOf(row({ assignedTo: null, daysUntilDue: 8 }), 7)).toEqual([]);
     expect(riskReasonsOf(row({ daysUntilDue: -5, status: 'COMPLETED' }), 7)).toEqual([]);
+  });
+});
+
+describe('Red-N3: ruleInputsOf and manualChecksOf', () => {
+  const rule = {
+    excludeStatuses: [],
+    entityTypes: [],
+    states: [],
+    services: [],
+    priorYearLiabilityOverCents: null,
+    criteria: {},
+  };
+  const client = {
+    id: 'c0000000-0000-4000-8000-000000000001',
+    status: 'ACTIVE',
+    entityType: null,
+    state: null,
+    services: [],
+    priorYearTaxLiabilityCents: null,
+    priorYearTaxYear: null,
+    fiscalYearEndMonth: null,
+    fiscalYearEndDay: null,
+  };
+  it('lists only the fields the rule has a condition on, with the client value or null', () => {
+    expect(ruleInputsOf(rule, client)).toEqual([]);
+    const inputs = ruleInputsOf(
+      {
+        ...rule,
+        excludeStatuses: ['INACTIVE'],
+        services: ['ANNUAL_TAX'],
+        priorYearLiabilityOverCents: 100_000,
+        criteria: { fiscalYearEndMonth: 6, liabilityTaxYear: 2030 },
+      },
+      { ...client, services: ['ANNUAL_TAX', 'PAYROLL'], priorYearTaxLiabilityCents: 250_000 },
+    );
+    expect(inputs.map((i) => [i.field, i.ruleAsks, i.clientValue])).toEqual([
+      ['CLIENT_STATUS', 'Not Inactive', 'Active'],
+      ['SERVICES', 'One of: Annual Tax', 'Annual Tax, Payroll'],
+      ['PRIOR_YEAR_LIABILITY', 'Over $1,000', '$2,500'],
+      ['LIABILITY_TAX_YEAR', '2030', null],
+      ['FISCAL_YEAR_END', 'June', null],
+    ]);
+    expect(inputs.find((i) => i.field === 'SERVICES')?.updateAt.href).toBe(
+      `/clients/${client.id}/services`,
+    );
+  });
+  it('leaves the conditions the records cannot answer to staff', () => {
+    expect(
+      manualChecksOf({ fiscalYearEndMonth: 6, election: 'S', payrollRegistered: true }),
+    ).toEqual(['election', 'payrollRegistered']);
   });
 });

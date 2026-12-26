@@ -31,6 +31,7 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { ExplainSuggestion } from './suggestion-explanation';
 import {
   COMPLIANCE_ERRORS,
   COMPLIANCE_KEY,
@@ -325,6 +326,7 @@ export function RulesTab() {
             }
             rowActions={(s) => (
               <div className="flex items-center gap-2">
+                <ExplainSuggestion suggestion={s} />
                 <button
                   type="button"
                   className={subtle}

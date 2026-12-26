@@ -297,3 +297,37 @@ test('Red-N2: the At Risk queue says why, who and what next, and filters without
     'true',
   );
 });
+
+test('Red-N3: Why? names the rule, the client inputs, a missing field and the date source', async ({
+  page,
+}) => {
+  await page.goto(`${base}/recurring/new?tab=rules`);
+  await page
+    .getByRole('button', { name: 'Why Form 1065 Partnership Return for Taylor Construction LLC' })
+    .click();
+  let dialog = page.getByRole('dialog', { name: 'Why this deadline was suggested' });
+  await expect(dialog.getByTestId('explain-rule')).toContainText('version');
+  await expect(dialog).toContainText('Multi-member LLC taxed as a partnership.');
+  const entity = dialog.getByTestId('explain-input-ENTITY_TYPE');
+  await expect(entity).toContainText('Entity type');
+  await expect(entity).toContainText('Rule asks: One of:');
+  await expect(
+    entity.getByRole('link', { name: 'Update in Edit Client > Entity type' }),
+  ).toBeVisible();
+  await expect(dialog.getByTestId('explain-missing')).toHaveCount(0);
+  await expect(dialog.getByTestId('explain-source')).toContainText(
+    'from the library entry “Form 1065 Partnership Return”',
+  );
+  await expect(dialog.getByRole('link', { name: 'Official source' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  await page
+    .getByRole('button', { name: 'Why Form 1065 Partnership Return for Nova Creations' })
+    .click();
+  dialog = page.getByRole('dialog', { name: 'Why this deadline was suggested' });
+  const missing = dialog.getByTestId('explain-missing');
+  await expect(missing).toContainText('Entity type is not recorded. Update it in');
+  const fix = missing.getByRole('link', { name: 'Edit Client > Entity type' });
+  await expect(fix).toHaveAttribute('href', /\/clients\/[0-9a-f-]{36}\?edit=1/);
+  await expect(dialog.getByTestId('explain-input-ENTITY_TYPE')).toContainText('Not recorded');
+});

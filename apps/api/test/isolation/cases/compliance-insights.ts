@@ -8,6 +8,8 @@ const deadline = { id: 'complianceDeadline' };
 
 export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/deadlines/:id/overview`]: { params: deadline },
+  // Red-N3
+  [`GET ${BASE}/suggestions/:id/explanation`]: { params: { id: 'complianceSuggestion' } },
   // P15
   [`POST ${BASE}/recurrences/:id/restore`]: { params: { id: 'complianceRecurrence' } },
 };

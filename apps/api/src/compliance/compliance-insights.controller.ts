@@ -2,6 +2,8 @@ import { Controller, Get, Param, Query } from '@nestjs/common';
 import {
   type ComplianceDeadlineOverview,
   ComplianceDeadlineId,
+  type ComplianceSuggestionExplanation,
+  ComplianceSuggestionId,
   type ComplianceWorkQueue,
   ComplianceWorkQueueQuery,
 } from '@firmivra/types';
@@ -43,5 +45,16 @@ export class ComplianceInsightsController {
     q: z.output<typeof ComplianceWorkQueueQuery>,
   ): Promise<ComplianceWorkQueue> {
     return this.insights.workQueue(tenant.businessId, actorOf(auth, tenant), q);
+  }
+
+  /** Red-N3: why a deadline was suggested: the rule, the client inputs and the date's source. */
+  @Get('suggestions/:id/explanation')
+  explainSuggestion(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(ComplianceSuggestionId))
+    suggestion: string,
+  ): Promise<ComplianceSuggestionExplanation> {
+    return this.insights.explainSuggestion(tenant.businessId, actorOf(auth, tenant), suggestion);
   }
 }

@@ -263,6 +263,7 @@ export function createComplianceMock({
     staffBlocked,
     live,
     settings: () => store.settings,
+    library: () => store,
   });
 
   return {

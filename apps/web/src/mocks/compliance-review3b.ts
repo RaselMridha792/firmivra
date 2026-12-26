@@ -1,4 +1,7 @@
 import {
+  CLASSIFICATION_LABEL,
+  type ComplianceApplicabilityRule,
+  type ComplianceCalendar,
   type ComplianceClient,
   type ComplianceDeadline,
   type ComplianceDeadlineOverview,
@@ -6,7 +9,9 @@ import {
   type ComplianceNextAction,
   type ComplianceRecurrence,
   type ComplianceRiskReason,
+  type ComplianceRuleInput,
   type ComplianceSettings,
+  type ComplianceSuggestion,
   type ComplianceWorkQueueItem,
   ComplianceWorkQueueQuery,
   parseInput,
@@ -29,6 +34,12 @@ interface Context {
   /** Every stored deadline, its Due Soon and Overdue worked out for today. */
   live: () => ComplianceDeadline[];
   settings: () => ComplianceSettings;
+  /** The library's calendars, rules and suggestions (mocks/compliance-library.ts). */
+  library: () => {
+    calendars: ComplianceCalendar[];
+    rules: ComplianceApplicabilityRule[];
+    suggestions: ComplianceSuggestion[];
+  };
 }
 
 const weekday = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay();
@@ -101,7 +112,55 @@ export function mockRiskReasons(d: ComplianceDeadline, atRiskDays: number): Comp
   ];
 }
 
-type Methods = Pick<ComplianceClient, 'deadlineOverview' | 'restoreRecurrence' | 'workQueue'>;
+/**
+ * Red-N3: the client inputs of a suggestion. The mock keeps no client profile, so a client that
+ * needs review has its first field missing and any other client has the value the rule asks for.
+ */
+function mockInputs(
+  r: ComplianceApplicabilityRule,
+  s: ComplianceSuggestion,
+): ComplianceRuleInput[] {
+  const edit = (field: string) => ({
+    label: `Edit Client > ${field}`,
+    href: `/clients/${s.client.id}?edit=1`,
+  });
+  const label = (code: string) =>
+    code in CLASSIFICATION_LABEL
+      ? CLASSIFICATION_LABEL[code as keyof typeof CLASSIFICATION_LABEL]
+      : code;
+  const inputs: ComplianceRuleInput[] = [
+    ...(r.entityTypes.length > 0
+      ? [
+          {
+            field: 'ENTITY_TYPE' as const,
+            label: 'Entity type',
+            ruleAsks: `One of: ${r.entityTypes.map(label).join(', ')}`,
+            clientValue: label(r.entityTypes[0] ?? ''),
+            updateAt: edit('Entity type'),
+          },
+        ]
+      : []),
+    ...(r.states.length > 0
+      ? [
+          {
+            field: 'STATE' as const,
+            label: 'State',
+            ruleAsks: `One of: ${r.states.join(', ')}`,
+            clientValue: r.states[0] ?? null,
+            updateAt: edit('State'),
+          },
+        ]
+      : []),
+  ];
+  return s.decision === 'NEEDS_REVIEW'
+    ? inputs.map((x, i) => (i === 0 ? { ...x, clientValue: null } : x))
+    : inputs;
+}
+
+type Methods = Pick<
+  ComplianceClient,
+  'deadlineOverview' | 'restoreRecurrence' | 'workQueue' | 'suggestionExplanation'
+>;
 
 export function createReview3bMock({
   run,
@@ -110,6 +169,7 @@ export function createReview3bMock({
   staffBlocked,
   live,
   settings,
+  library,
 }: Context): Methods {
   return {
     deadlineOverview: (deadlineId) => run(() => mockOverview(find(deadlineId))),
@@ -161,6 +221,44 @@ export function createReview3bMock({
           total: shown.length,
           page: q.page,
           pageSize: q.pageSize,
+        };
+      }),
+    suggestionExplanation: (suggestionId) =>
+      run(() => {
+        const { calendars, rules, suggestions } = library();
+        const s = suggestions.find((x) => x.id === suggestionId);
+        const r = s ? rules.find((x) => x.id === s.rule.id) : undefined;
+        if (!s || !r) throw fail(404, 'NOT_FOUND', 'That suggestion was not found.');
+        const cal =
+          r.target.kind === 'CALENDAR_ENTRY'
+            ? calendars.find((c) => c.entries.some((e) => e.id === r.target.id))
+            : undefined;
+        const entry = cal?.entries.find((e) => e.id === r.target.id);
+        return {
+          id: s.id,
+          decision: s.decision,
+          reason: s.reason,
+          rule: { id: r.id, name: r.name, version: s.rule.version, currentVersion: r.version },
+          inputs: mockInputs(r, s),
+          manualChecks: Object.keys(r.criteria).filter(
+            (k) => !['fiscalYearEndMonth', 'fiscalYear', 'liabilityTaxYear'].includes(k),
+          ),
+          dateSource: {
+            kind: cal ? 'LIBRARY_ENTRY' : 'RECURRENCE',
+            name: r.target.name,
+            dueOn: s.dueOn,
+            fixed: entry?.dueOn === s.dueOn,
+            calendar: cal
+              ? {
+                  name: cal.name,
+                  authority: cal.authority,
+                  effectiveYear: cal.effectiveYear,
+                  version: cal.version,
+                  sourceUrl: cal.sourceUrl,
+                  verifiedAt: cal.verifiedAt,
+                }
+              : null,
+          },
         };
       }),
   };

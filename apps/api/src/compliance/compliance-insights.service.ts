@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type {
   ComplianceDeadlineOverview,
+  ComplianceSuggestionExplanation,
   ComplianceWorkQueue,
   ComplianceWorkQueueItem,
   ComplianceWorkQueueQuery,
@@ -11,6 +12,7 @@ import { zonedDate } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
 import { TenantPrisma } from '../database/database.module.js';
 import {
+  clientReach,
   type ComplianceActor,
   loadSettings,
   reachWhere,
@@ -18,8 +20,9 @@ import {
   toRow,
   txOf,
 } from './compliance.mappers.js';
+import { manualChecksOf, ruleInputsOf } from './compliance-explain.js';
 import { headerOf, nextActionOf, riskReasonsOf } from './compliance-overview.js';
-import { addDays, errors, OPEN_STATUSES, parseDay } from './compliance.shared.js';
+import { addDays, day, errors, isoDay, OPEN_STATUSES, parseDay } from './compliance.shared.js';
 
 /**
  * Compliance Review 3 (firmivra-team #91, part 2): what Compliance works out beyond the stored
@@ -143,6 +146,115 @@ export class ComplianceInsightsService {
       total: shown.length,
       page: q.page,
       pageSize: q.pageSize,
+    };
+  }
+
+  /**
+   * Red-N3: why a deadline was suggested for a client: the rule that decided (and its version
+   * then and now), each client field it reads with the client's value and where to update it, the
+   * conditions staff check by hand, and where the date came from. Staff reach only suggestions for
+   * their clients (404 otherwise).
+   */
+  async explainSuggestion(
+    businessId: string,
+    actor: ComplianceActor,
+    id: string,
+  ): Promise<ComplianceSuggestionExplanation> {
+    const r = await this.tenantPrisma.db.complianceApplicabilityRecord.findFirst({
+      where: { businessId, id, client: { archivedAt: null, ...clientReach(actor) } },
+      select: {
+        id: true,
+        decision: true,
+        reason: true,
+        ruleVersion: true,
+        dueOn: true,
+        client: {
+          select: {
+            id: true,
+            status: true,
+            profile: { select: { entityType: true, state: true } },
+            complianceFacts: {
+              select: {
+                fiscalYearEndMonth: true,
+                fiscalYearEndDay: true,
+                priorYearTaxLiabilityCents: true,
+                priorYearTaxYear: true,
+              },
+            },
+            engagements: {
+              where: { status: 'ACTIVE' },
+              select: { service: { select: { kind: true } } },
+            },
+          },
+        },
+        rule: {
+          include: {
+            calendarEntry: { include: { calendar: true } },
+            recurrence: { select: { name: true } },
+          },
+        },
+      },
+    });
+    if (!r) throw errors.notFound();
+    const { rule, client } = r;
+    const criteria = (rule.criteria ?? {}) as Record<string, unknown>;
+    const facts = client.complianceFacts;
+    const entry = rule.calendarEntry;
+    const dueOn = isoDay(r.dueOn);
+    await this.audit.log(
+      'compliance.suggestion.explained',
+      { type: 'compliance_applicability_record', id },
+      { clientId: client.id, ruleId: rule.id },
+    );
+    return {
+      id: r.id,
+      decision: r.decision,
+      reason: r.reason,
+      rule: { id: rule.id, name: rule.name, version: r.ruleVersion, currentVersion: rule.version },
+      inputs: ruleInputsOf(
+        {
+          excludeStatuses: rule.excludeStatuses,
+          entityTypes: rule.entityTypes,
+          states: rule.states,
+          services: rule.services,
+          priorYearLiabilityOverCents: rule.priorYearLiabilityOverCents,
+          criteria,
+        },
+        {
+          id: client.id,
+          status: client.status,
+          entityType: client.profile?.entityType ?? null,
+          state: client.profile?.state ?? null,
+          services: [...new Set(client.engagements.map((e) => e.service.kind))],
+          priorYearTaxLiabilityCents: facts?.priorYearTaxLiabilityCents ?? null,
+          priorYearTaxYear: facts?.priorYearTaxYear ?? null,
+          fiscalYearEndMonth: facts?.fiscalYearEndMonth ?? null,
+          fiscalYearEndDay: facts?.fiscalYearEndDay ?? null,
+        },
+      ),
+      manualChecks: manualChecksOf(criteria),
+      dateSource: entry
+        ? {
+            kind: 'LIBRARY_ENTRY',
+            name: entry.name,
+            dueOn,
+            fixed: day(entry.dueOn) === dueOn,
+            calendar: {
+              name: entry.calendar.name,
+              authority: entry.calendar.authority,
+              effectiveYear: entry.calendar.effectiveYear,
+              version: entry.calendar.version,
+              sourceUrl: entry.calendar.sourceUrl,
+              verifiedAt: entry.calendar.verifiedAt?.toISOString() ?? null,
+            },
+          }
+        : {
+            kind: 'RECURRENCE',
+            name: rule.recurrence?.name ?? rule.name,
+            dueOn,
+            fixed: false,
+            calendar: null,
+          },
     };
   }
 }

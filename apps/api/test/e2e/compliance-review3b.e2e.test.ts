@@ -14,6 +14,8 @@ import {
   ComplianceDeadline,
   ComplianceDeadlineOverview,
   ComplianceRecurrence,
+  ComplianceSuggestionExplanation,
+  ComplianceSuggestionPage,
   ComplianceWorkQueue,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
@@ -423,6 +425,111 @@ describe('Red-N2: the At Risk work queue', () => {
     expect(b.items.map((x) => x.deadline.id)).not.toContain(mine.id);
     expect(b.counts.all).toBe(0);
     expect((await call('get', '/compliance/work-queue', undefined)).status).toBe(401);
+  });
+});
+
+describe('Red-N3: why a deadline was suggested', () => {
+  const explain = (id: string, who: Who = people.ownerA, businessId = ids.firmA) =>
+    call('get', `/compliance/suggestions/${id}/explanation`, who, undefined, businessId);
+  let review = '';
+  let suggested = '';
+  let ruleId = '';
+
+  beforeAll(async () => {
+    // Client 2 is a Georgia S corporation; client 1 has no entity type or state recorded.
+    await asOwner(ids.firmA, (tx) =>
+      tx.clientProfile.create({
+        data: { clientId: s.c2, businessId: ids.firmA, entityType: 'S_CORPORATION', state: 'GA' },
+      }),
+    );
+    const rec = exact(
+      ComplianceRecurrence,
+      await call('post', '/compliance/recurrences', people.ownerA, {
+        name: name('state report'),
+        type: 'ANNUAL_REPORT',
+        frequency: 'ANNUAL',
+        repeatRule: { month: 4, day: 15 },
+        startOn: plus(1),
+      }),
+      201,
+    );
+    const rule = await call('post', '/compliance/applicability-rules', people.ownerA, {
+      name: name('S corps in Georgia'),
+      target: { kind: 'RECURRENCE', id: rec.id },
+      entityTypes: ['S_CORPORATION'],
+      states: ['GA'],
+    });
+    expect(rule.status, JSON.stringify(rule.body)).toBe(201);
+    ruleId = (rule.body as { id: string }).id;
+    const generated = await call('post', '/compliance/suggestions', people.ownerA, {
+      ruleId,
+      dueOn: '2031-04-15',
+    });
+    expect(generated.status, JSON.stringify(generated.body)).toBe(200);
+    const list = exact(
+      ComplianceSuggestionPage,
+      await call('get', `/compliance/suggestions?ruleId=${ruleId}&pageSize=100`, people.ownerA),
+    );
+    review = list.items.find((x) => x.client.id === s.c1)?.id ?? '';
+    suggested = list.items.find((x) => x.client.id === s.c2)?.id ?? '';
+    expect([review, suggested].every(Boolean)).toBe(true);
+  });
+
+  it('names the rule, the client values it read and where the date came from', async () => {
+    const e = exact(ComplianceSuggestionExplanation, await explain(suggested));
+    expect(e).toMatchObject({
+      decision: 'SUGGESTED',
+      rule: { id: ruleId, version: 1, currentVersion: 1 },
+      manualChecks: [],
+      dateSource: { kind: 'RECURRENCE', dueOn: '2031-04-15', fixed: false, calendar: null },
+    });
+    expect(e.inputs).toEqual([
+      {
+        field: 'ENTITY_TYPE',
+        label: 'Entity type',
+        ruleAsks: 'One of: S corporation',
+        clientValue: 'S corporation',
+        updateAt: { label: 'Edit Client > Entity type', href: `/clients/${s.c2}?edit=1` },
+      },
+      {
+        field: 'STATE',
+        label: 'State',
+        ruleAsks: 'One of: GA',
+        clientValue: 'GA',
+        updateAt: { label: 'Edit Client > State', href: `/clients/${s.c2}?edit=1` },
+      },
+    ]);
+    expect(await auditActions(suggested)).toContain('compliance.suggestion.explained');
+  });
+
+  it('names each missing field and where staff update it', async () => {
+    const e = exact(ComplianceSuggestionExplanation, await explain(review));
+    expect(e.decision).toBe('NEEDS_REVIEW');
+    expect(e.inputs.map((i) => [i.field, i.clientValue, i.updateAt.href])).toEqual([
+      ['ENTITY_TYPE', null, `/clients/${s.c1}?edit=1`],
+      ['STATE', null, `/clients/${s.c1}?edit=1`],
+    ]);
+  });
+
+  it('shows the newer rule version once the rule changes', async () => {
+    expect(
+      (
+        await call('patch', `/compliance/applicability-rules/${ruleId}`, people.ownerA, {
+          states: ['GA', 'FL'],
+        })
+      ).status,
+    ).toBe(200);
+    const e = exact(ComplianceSuggestionExplanation, await explain(suggested));
+    expect(e.rule).toMatchObject({ version: 1, currentVersion: 2 });
+    expect(e.inputs[1]?.ruleAsks).toBe('One of: GA, FL');
+  });
+
+  it('has the suggestion reach: Staff their clients only, firm B never', async () => {
+    exact(ComplianceSuggestionExplanation, await explain(review, people.staffA));
+    expectError(await explain(suggested, people.staffA), 404, 'NOT_FOUND');
+    expectError(await explain(suggested, people.ownerB, ids.firmB), 404, 'NOT_FOUND');
+    expectError(await explain(randomUUID()), 404, 'NOT_FOUND');
+    expect((await explain(suggested, undefined)).status).toBe(401);
   });
 });
 

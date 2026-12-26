@@ -1,8 +1,9 @@
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
-import { ComplianceRecurrence, ComplianceRecurrenceId } from './rules.js';
+import { ComplianceRecurrence, ComplianceRecurrenceId, ComplianceSuggestionId } from './rules.js';
 import { ComplianceDeadlineId } from './schemas.js';
 import {
   ComplianceDeadlineOverview,
+  ComplianceSuggestionExplanation,
   ComplianceWorkQueue,
   ComplianceWorkQueueQuery,
 } from './review3b.js';
@@ -29,6 +30,12 @@ export function review3bCompliance(request: ApiRequest) {
         ComplianceRecurrence,
         `/business/compliance/recurrences/${parseInput(ComplianceRecurrenceId, id)}/restore`,
         { method: 'POST' },
+      ),
+    /** Red-N3: which rule matched, the client inputs it read and where the date came from. */
+    suggestionExplanation: async (id: string): Promise<ComplianceSuggestionExplanation> =>
+      request(
+        ComplianceSuggestionExplanation,
+        `/business/compliance/suggestions/${parseInput(ComplianceSuggestionId, id)}/explanation`,
       ),
     /** Red-N2: the at-risk deadlines with why, who owns them and what to do next. */
     workQueue: async (query: ComplianceWorkQueueQuery = {}): Promise<ComplianceWorkQueue> =>
