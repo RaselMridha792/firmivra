@@ -358,24 +358,34 @@ export class InvoicesService {
           receivedOn: { gte: toDate(from), lte: toDate(to) },
           invoice: reach,
         },
-        select: { amountCents: true, method: true },
+        select: { amountCents: true, method: true, receivedOn: true },
       });
       const totals = new Map<PaymentMethodKey, { amountCents: number; count: number }>();
+      // R17: the same money by the firm's month (YYYY-MM), every method together.
+      const months = new Map<string, number>();
       // A payment adds its amount and one to the count; a refund only takes its amount off.
-      const add = (method: PaymentMethodKey, cents: number, payments: number) => {
+      const add = (method: PaymentMethodKey, cents: number, payments: number, onDay: string) => {
         const t = totals.get(method) ?? { amountCents: 0, count: 0 };
         totals.set(method, { amountCents: t.amountCents + cents, count: t.count + payments });
+        const month = onDay.slice(0, 7);
+        months.set(month, (months.get(month) ?? 0) + cents);
       };
       const methodOf = (type: string | null): PaymentMethodKey =>
         type === 'card' ? 'CARD' : type === 'us_bank_account' ? 'ACH' : 'OTHER';
-      const inRange = (at: Date | null) => {
+      /** The firm's day of `at`, when it falls in the range. */
+      const dayInRange = (at: Date | null) => {
         const onDay = at ? dateIn(timeZone, at) : null;
-        return onDay !== null && onDay >= from && onDay <= to;
+        return onDay !== null && onDay >= from && onDay <= to ? onDay : null;
       };
-      for (const p of online) if (inRange(p.paidAt)) add(methodOf(p.methodType), p.amountCents, 1);
-      for (const r of refunds)
-        if (inRange(r.refundedAt)) add(methodOf(r.payment.methodType), -r.amountCents, 0);
-      for (const p of recorded) add(p.method, p.amountCents, 1);
+      for (const p of online) {
+        const onDay = dayInRange(p.paidAt);
+        if (onDay) add(methodOf(p.methodType), p.amountCents, 1, onDay);
+      }
+      for (const r of refunds) {
+        const onDay = dayInRange(r.refundedAt);
+        if (onDay) add(methodOf(r.payment.methodType), -r.amountCents, 0, onDay);
+      }
+      for (const p of recorded) add(p.method, p.amountCents, 1, day(p.receivedOn)!);
       const items = PaymentMethodKey.options
         .filter((m) => (totals.get(m)?.amountCents ?? 0) > 0)
         .map((method) => ({ method, ...totals.get(method)! }));
@@ -384,6 +394,10 @@ export class InvoicesService {
         to,
         items,
         totalCents: items.reduce((s, i) => s + i.amountCents, 0),
+        months: [...months]
+          .filter(([, amountCents]) => amountCents !== 0)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([month, amountCents]) => ({ month, amountCents })),
       };
     });
     await this.audit.log(

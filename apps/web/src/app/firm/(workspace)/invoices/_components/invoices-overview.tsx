@@ -6,6 +6,7 @@ import {
   type InvoiceListItem,
   PAYMENT_METHOD_LABELS,
   type PaymentMethodKey,
+  type PaymentMethodsSummary,
 } from '@firmivra/types';
 import {
   ActionMenu,
@@ -231,6 +232,22 @@ const shiftMonth = (ym: string, by: number) => {
   const d = new Date(Date.UTC(y, m - 1 + by, 1));
   return d.toISOString().slice(0, 7);
 };
+/** The last day (YYYY-MM-DD) of a month (YYYY-MM). */
+const monthEnd = (ym: string) => {
+  const [y = 0, m = 1] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+};
+/**
+ * Invoices Review 3 R17: the money collected from `from` to `to` by firm month, as Payment Methods
+ * and All Payments count it (part payments in the month they came in, refunds off on their day).
+ */
+function useCollected(key: string, range: { from: string; to: string } | null) {
+  return useApiQuery([...INV_KEY, 'payment-methods', key, range?.from, range?.to], () =>
+    range ? api.invoices.paymentMethods(range) : Promise.resolve(null),
+  );
+}
+const inMonth = (summary: PaymentMethodsSummary | null | undefined, ym: string) =>
+  summary?.months.find((m) => m.month === ym)?.amountCents ?? 0;
 /** "12%" up or down against last month; none when last month had nothing to compare. */
 function trendOf(now: number, before: number, goodWhenUp: boolean): KpiTrend | undefined {
   if (before <= 0) return undefined;
@@ -256,18 +273,16 @@ function Kpis({
   /** False when the invoices did not load: every tile shows a dash, never a made-up $0. */
   ready: boolean;
 }) {
-  const zone = useFirmZone();
   const show = (cents: number) => (ready ? moneyWhole(cents) : '—');
   const thisMonth = monthOf(today);
   const lastMonth = shiftMonth(thisMonth, -1);
   const open = items.filter((i) => i.status === 'OPEN');
   const sum = (list: InvoiceListItem[], f: (i: InvoiceListItem) => number) =>
     list.reduce((n, i) => n + f(i), 0);
-  const paidIn = (ym: string) =>
-    sum(
-      items.filter((i) => i.status === 'PAID' && i.paidAt && firmMonth(i.paidAt, zone) === ym),
-      (i) => i.totalCents,
-    );
+  // R17: Paid This Month is the money received this month, part payments included and refunds
+  // taken off, so it matches Payment Methods, All Payments and Invoice Activity.
+  const collected = useCollected('kpi', ready ? { from: `${lastMonth}-01`, to: today } : null);
+  const paidIn = (ym: string) => inMonth(collected.data, ym);
   // IP-F06: the firm's due rules, as the API works them out on the firm's calendar.
   const overdue = open.filter((i) => i.dueState === 'OVERDUE');
   const dueToday = open.filter((i) => i.dueState === 'DUE_TODAY');
@@ -290,11 +305,11 @@ function Kpis({
       <KpiCard
         icon={CheckCircle}
         tone="green"
-        value={show(paidIn(thisMonth))}
+        value={collected.data ? moneyWhole(paidIn(thisMonth)) : '—'}
         label="Paid This Month"
-        trend={trendOf(paidIn(thisMonth), paidIn(lastMonth), true)}
+        trend={collected.data ? trendOf(paidIn(thisMonth), paidIn(lastMonth), true) : undefined}
         note="vs last month"
-        loading={loading}
+        loading={loading || (ready && collected.isPending)}
       />
       <KpiCard
         icon={WarningDiamond}
@@ -325,7 +340,7 @@ function Kpis({
         tone="purple"
         value={show(sum(items, paidCents))}
         label="Total Collected"
-        note="all invoices"
+        note="all invoices, before refunds"
         loading={loading}
       />
     </section>
@@ -384,13 +399,19 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
         : problem
           ? []
           : monthsBetween(from, to);
+  // R17: Paid is the money received in the month (Payment Methods' months), as Paid This Month.
+  const last = months[months.length - 1];
+  const collected = useCollected(
+    'activity',
+    months[0] && last
+      ? { from: `${months[0]}-01`, to: monthEnd(last) < today ? monthEnd(last) : today }
+      : null,
+  );
   const at = (ym: string) => ({
     sent: items
       .filter((i) => i.issuedAt && firmMonth(i.issuedAt, zone) === ym)
       .reduce((n, i) => n + i.totalCents, 0),
-    paid: items
-      .filter((i) => i.status === 'PAID' && i.paidAt && firmMonth(i.paidAt, zone) === ym)
-      .reduce((n, i) => n + i.totalCents, 0),
+    paid: inMonth(collected.data, ym),
     overdue: items
       .filter((i) => i.overdue && i.dueOn && monthOf(i.dueOn) === ym)
       .reduce((n, i) => n + i.balanceDueCents, 0),
@@ -452,7 +473,9 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
           </span>
         ))}
       </p>
-      {problem ? null : top === 0 ? (
+      {problem ? null : top === 0 && collected.isPending ? (
+        <p className={quiet}>Loading…</p>
+      ) : top === 0 ? (
         <p className={quiet}>No invoices sent or paid from {span}.</p>
       ) : (
         <div className="flex gap-2">
@@ -478,7 +501,7 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
                     <span
                       key={s.key}
                       className={`w-1 rounded-t-sm sm:w-1.5 ${s.bar}`}
-                      style={{ height: `${(d[s.key] / top) * 100}%` }}
+                      style={{ height: `${(Math.max(0, d[s.key]) / top) * 100}%` }}
                       title={`${monthLabel(months[i]!)} ${s.label}: ${money(d[s.key])}`}
                     />
                   ))}
@@ -549,8 +572,8 @@ function StatusChart({ items, today }: { items: InvoiceListItem[]; today: string
             onChange={(e) => setRange(e.target.value as typeof range)}
             options={[
               { value: 'all', label: 'All Invoices' },
-              { value: 'year', label: 'This Year' },
-              { value: 'last', label: 'Last Year' },
+              { value: 'year', label: `This Year (${year})` },
+              { value: 'last', label: `Last Year (${last})` },
               { value: 'custom', label: 'Custom Range…' },
             ]}
           />
@@ -621,9 +644,17 @@ function MethodsChart() {
   return (
     <section className={card} aria-labelledby="inv-methods" data-testid="invoice-methods-chart">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 id="inv-methods" className="font-display text-lg font-bold text-heading">
-          Payment Methods
-        </h2>
+        <div>
+          <h2 id="inv-methods" className="font-display text-lg font-bold text-heading">
+            Payment Methods
+          </h2>
+          {/* R17: the days the amounts cover (this year to today, on the firm's calendar). */}
+          {q.data ? (
+            <p className="text-xs text-muted" data-testid="methods-range">
+              {dayText(q.data.from)} – {dayText(q.data.to)}
+            </p>
+          ) : null}
+        </div>
         <Select
           label="Payment method"
           hideLabel

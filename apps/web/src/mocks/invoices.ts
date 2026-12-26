@@ -1295,27 +1295,42 @@ export function createInvoicesMock(
       const from = q.from ?? `${now.slice(0, 4)}-01-01`;
       const to = q.to ?? now;
       const totals = new Map<PaymentMethodKey, { amountCents: number; count: number }>();
+      // R17, as the API: the same money by month, every method together.
+      const months = new Map<string, number>();
       // As the API (Dashboard Review 2): a payment on the day paid, a refund off on its own day.
-      const add = (method: PaymentMethodKey, cents: number, payments: number) => {
+      const add = (method: PaymentMethodKey, cents: number, payments: number, on: string) => {
         const t = totals.get(method) ?? { amountCents: 0, count: 0 };
         totals.set(method, { amountCents: t.amountCents + cents, count: t.count + payments });
+        months.set(on.slice(0, 7), (months.get(on.slice(0, 7)) ?? 0) + cents);
       };
-      const inRange = (on: string | null) => on !== null && on >= from && on <= to;
+      const inRange = (on: string | null): on is string => on !== null && on >= from && on <= to;
       for (const r of s.rows.filter(visible)) {
         for (const p of r.payments) {
           if (p.status !== 'SUCCEEDED') continue;
-          if (inRange(p.paidAt ? dateOf(p.paidAt) : null)) add('CARD', p.amountCents, 1);
-          for (const x of p.refunds)
-            if (x.status === 'SUCCEEDED' && inRange(x.refundedAt ? dateOf(x.refundedAt) : null))
-              add('CARD', -x.amountCents, 0);
+          const paidOn = p.paidAt ? dateOf(p.paidAt) : null;
+          if (inRange(paidOn)) add('CARD', p.amountCents, 1, paidOn);
+          for (const x of p.refunds) {
+            const refundedOn = x.refundedAt ? dateOf(x.refundedAt) : null;
+            if (x.status === 'SUCCEEDED' && inRange(refundedOn))
+              add('CARD', -x.amountCents, 0, refundedOn);
+          }
         }
         for (const o of live(r))
-          if (o.receivedOn >= from && o.receivedOn <= to) add(o.method, o.amountCents, 1);
+          if (inRange(o.receivedOn)) add(o.method, o.amountCents, 1, o.receivedOn);
       }
       const items = PaymentMethodKey.options
         .filter((m) => (totals.get(m)?.amountCents ?? 0) > 0)
         .map((method) => ({ method, ...totals.get(method)! }));
-      return copy({ from, to, items, totalCents: items.reduce((n, i) => n + i.amountCents, 0) });
+      return copy({
+        from,
+        to,
+        items,
+        totalCents: items.reduce((n, i) => n + i.amountCents, 0),
+        months: [...months]
+          .filter(([, amountCents]) => amountCents !== 0)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([month, amountCents]) => ({ month, amountCents })),
+      });
     },
     get: async (id) => {
       await mockDelay();

@@ -606,6 +606,14 @@ export const PaymentMethodsSummary = z.object({
     z.object({ method: PaymentMethodKey, amountCents: z.number().int(), count: z.number().int() }),
   ),
   totalCents: z.number().int(),
+  /**
+   * Invoices Review 3 R17: the same money by month of the firm's calendar (`2026-12`), payments in
+   * and refunds out on their own day, every method together; months with none are left out. The
+   * overview's Paid This Month and Invoice Activity read it, so they agree with this chart.
+   */
+  months: z.array(
+    z.object({ month: z.string().regex(/^\d{4}-\d{2}$/), amountCents: z.number().int() }),
+  ),
 });
 export type PaymentMethodsSummary = z.infer<typeof PaymentMethodsSummary>;
 
