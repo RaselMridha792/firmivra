@@ -9,13 +9,14 @@ import {
 import { Button, Card, Checkbox, Input } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useRef, useState } from 'react';
-import { type FieldErrors, type Resolver, useFieldArray, useForm } from 'react-hook-form';
+import { type FieldErrors, type Resolver, useFieldArray, useForm, useWatch } from 'react-hook-form';
 import { readPdfText } from '../../../../../../components/esign/pdf-text';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
 import { TextArea } from '../../../../setup/_components/fields';
 import { type PdfChoice, PdfPicker } from './agreement-pdf';
+import { otherServicesNamed } from './agreement-service';
 import { AGREEMENTS } from './agreements-shared';
 
 const MAX_BOXES = 8;
@@ -117,10 +118,16 @@ function PdfTextNote({ state, onUse }: { state: PdfText | null; onUse: (text: st
 export function AgreementVersionForm({
   agreementId,
   firmWide,
+  service,
+  services,
   current,
 }: {
   agreementId: string;
   firmWide: boolean;
+  /** The service it is for; null on the firm-wide one. */
+  service: string | null;
+  /** Every service of the firm that can have an agreement. */
+  services: string[];
   current: AgreementVersion | null;
 }) {
   const expected = current?.version ?? null;
@@ -133,6 +140,9 @@ export function AgreementVersionForm({
       acknowledgments: current?.acknowledgments ?? [],
     },
   });
+  // SH-04.3: another service's agreement put here by mistake is said before it is published.
+  const [title, body] = useWatch({ control: form.control, name: ['title', 'bodyMarkdown'] });
+  const others = service ? otherServicesNamed(`${title}\n${body}`, service, services) : [];
   const boxes = useFieldArray({ control: form.control, name: 'acknowledgments' });
   // The current version's PDF stays unless it is replaced or removed (a published PDF is CLEAN).
   const [pdf, setPdf] = useState<PdfChoice | null>(
@@ -207,6 +217,17 @@ export function AgreementVersionForm({
           error={issues.bodyMarkdown?.message}
           {...form.register('bodyMarkdown')}
         />
+        <div role="status">
+          {others.length > 0 ? (
+            <p
+              data-testid="agreement-other-service"
+              className="rounded-control border border-warning bg-warning-soft p-3 text-sm text-heading"
+            >
+              Check this text: it is for {service}, but it mentions {others.join(' and ')} and never{' '}
+              {service}. Clients of {service} will read and sign it.
+            </p>
+          ) : null}
+        </div>
         <fieldset className="flex flex-col gap-3">
           <legend className="text-sm font-medium text-text">Boxes the signer ticks</legend>
           {boxes.fields.map((field, index) => (

@@ -31,6 +31,26 @@ test('an agreement pasted for one service is listed under that service only', as
   await expect(bookkeeping).toContainText('Version 1');
 });
 
+// SH-04.3: the text itself is checked, not just the title.
+test("another service's text is pointed out before it is published", async ({ page }) => {
+  await page.goto(app('/settings/legal?tab=agreements'));
+  const bookkeeping = page
+    .getByTestId('agreement')
+    .filter({ hasText: 'Bookkeeping Terms (sample)' });
+  await bookkeeping.getByRole('button', { name: /^Open/ }).click();
+  const warning = page.getByTestId('agreement-other-service');
+  const text = page.getByLabel('Agreement text');
+  await expect(text).not.toHaveValue('');
+  await expect(warning).toHaveCount(0);
+
+  await page.getByLabel('Title', { exact: true }).fill('Client Terms (sample)');
+  await text.fill('Synthetic text: we run your payroll twice a month.');
+  await expect(warning).toContainText('it is for Bookkeeping, but it mentions Payroll');
+  await page.screenshot({ path: 'test-results/sh-other-service.png', fullPage: true });
+  await text.fill('Synthetic text: we close your bookkeeping each month, after payroll.');
+  await expect(warning).toHaveCount(0);
+});
+
 test('a form keeps its service in the builder, and saving keeps it too', async ({ page }) => {
   await page.goto(app('/intake-forms/builder/0199c0d0-0f00-7000-8000-000000000001'));
   const details = page.getByTestId('form-details');
