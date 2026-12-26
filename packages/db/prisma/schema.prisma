@@ -1299,6 +1299,7 @@ model Membership {
   bookkeepingReconReviews      BookkeepingReconciliation[]   @relation("BookkeepingReconciliationReviewer")
   taxPlans                     TaxPlan[]                     @relation("TaxPlanAssignee")
   taxPlansReviewing            TaxPlan[]                     @relation("TaxPlanReviewer")
+  taxPlanLayoutsUpdated        TaxPlanLayout[]               @relation("TaxPlanLayoutUpdatedBy")
   taxPlanApprovalsRecorded     TaxPlanApproval[]             @relation("TaxPlanApprovalRecordedBy")
   taxPlanStaffApprovals        TaxPlanStaffApproval[]        @relation("TaxPlanStaffApprover")
   taxPlanRequestsMade          TaxPlanRequest[]              @relation("TaxPlanRequestRequestedBy")
@@ -11909,6 +11910,7 @@ model TaxPlan {
   strategies          TaxPlanStrategy[]
   taxPlanInputs       TaxPlanInput[]
   taxPlanVersions     TaxPlanVersion[]
+  taxPlanLayouts      TaxPlanLayout[]
   taxPlanDocuments    TaxPlanDocument[]
   taxSavingsScenarios TaxSavingsScenario[]
   taxOpportunities    TaxOpportunity[]
@@ -12014,9 +12016,37 @@ model TaxPlanVersion {
   plan           TaxPlan                @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
   approvals      TaxPlanApproval[]
   staffApprovals TaxPlanStaffApproval[]
+  layout         TaxPlanLayout?
 
   @@unique([businessId, planId, version])
   @@map("tax_plan_versions")
+}
+
+/// Tax Planning Review 3 R02 (Rasel's yes, Dec 26): the plan's document as staff laid it out in
+/// the app (changed text, text boxes placed on a page, pictures, the logo place and the margins),
+/// one layout per plan for every staff member. version null is the working copy; a number is the
+/// kept version (tax_plan_versions) it was frozen with, which is never changed afterwards (a
+/// restrictive policy lets the app update only the working copy). One working copy per plan: the
+/// unique index treats null versions as equal (NULLS NOT DISTINCT, in the migration). content is a
+/// JSON object of at most 512 KiB as text (database CHECK); pictures are not in it, only their
+/// ids: the files are under the firm's own S3 prefix.
+model TaxPlanLayout {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  planId          String   @map("plan_id") @db.Uuid
+  /// Null: the working copy. Else the kept version it belongs to.
+  version         Int?
+  content         Json
+  updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  plan        TaxPlan         @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
+  keptVersion TaxPlanVersion? @relation(fields: [businessId, planId, version], references: [businessId, planId, version], onDelete: Restrict)
+  updatedBy   Membership?     @relation("TaxPlanLayoutUpdatedBy", fields: [businessId, updatedByUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([businessId, planId, version])
+  @@map("tax_plan_layouts")
 }
 
 /// R1 (Nov 14, Review 2 C27, S1): a plan's history: each status change, reopen and revise (with
