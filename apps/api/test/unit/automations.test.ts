@@ -36,7 +36,7 @@ const def = (over: object = {}) =>
     ...over,
   });
 const staff = (role: string) =>
-  ({ kind: 'staff', businessId: 'b', role }) as unknown as Parameters<typeof permsOf>[0];
+  ({ kind: 'staff', businessId: 'b', role }) as unknown as Parameters<typeof permsOf>[1];
 
 describe('the catalog', () => {
   it('offers valid events and actions, and operators by field type', () => {
@@ -477,9 +477,18 @@ describe('loops, stored shapes and templates', () => {
 });
 
 describe('who may do what', () => {
-  it('lets Owner and Admin do everything, the grid roles what their row gives, and Staff read', () => {
+  // The grants service as the role guard uses it: a member's own cell, then the role's.
+  const grants = (own?: boolean, role = false) =>
+    ({
+      memberCell: () => Promise.resolve(own),
+      canTenant: () => Promise.resolve(role),
+    }) as unknown as Parameters<typeof permsOf>[0];
+  const rights = (role: string, own?: boolean, row?: boolean) =>
+    permsOf(grants(own, row), staff(role), 'u');
+
+  it('lets Owner and Admin do everything, and the others what the guard gives them', async () => {
     for (const role of ['OWNER', 'ADMIN'])
-      expect(permsOf(staff(role))).toEqual({
+      expect(await rights(role)).toEqual({
         admin: true,
         write: true,
         activate: true,
@@ -487,14 +496,22 @@ describe('who may do what', () => {
         manage: true,
       });
     for (const role of ['STAFF', 'TAX_PREPARER', 'READ_ONLY'])
-      expect(permsOf(staff(role))).toEqual({
+      expect(await rights(role)).toEqual({
         admin: false,
         write: false,
         activate: false,
         export: false,
         manage: false,
       });
-    expect(permsOf(undefined).write).toBe(false);
+    // A custom role or the firm's own grid gives it; the member's own change wins over both.
+    expect(await rights('TAX_PREPARER', undefined, true)).toMatchObject({
+      admin: false,
+      write: true,
+      export: true,
+    });
+    expect((await rights('STAFF', true)).write).toBe(true);
+    expect((await rights('MANAGER', false, true)).write).toBe(false);
+    expect((await permsOf(grants(true, true), undefined, 'u')).write).toBe(false);
     expect(mayAct('OWNER', 'TASKS')).toBe(true);
     expect(mayAct('STAFF', 'TASKS')).toBe(true);
     expect(mayAct('STAFF', 'PAYROLL')).toBe(false);
