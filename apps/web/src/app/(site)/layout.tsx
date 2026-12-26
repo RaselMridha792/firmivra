@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { siteAccountLinks } from '../../lib/site-links';
+import { SiteFooter } from './_components/site-footer';
 import { SiteHeader } from './_components/site-header';
 
 // The public website on the bare host (FIR-70). Rendered per request so the account links come
@@ -7,6 +8,7 @@ import { SiteHeader } from './_components/site-header';
 export const dynamic = 'force-dynamic';
 
 export default function SiteLayout({ children }: { children: ReactNode }) {
+  const links = siteAccountLinks();
   return (
     <div className="min-h-screen bg-surface">
       <a
@@ -15,10 +17,11 @@ export default function SiteLayout({ children }: { children: ReactNode }) {
       >
         Skip to content
       </a>
-      <SiteHeader links={siteAccountLinks()} />
+      <SiteHeader links={links} />
       <main id="main" tabIndex={-1} className="focus:outline-none">
         {children}
       </main>
+      <SiteFooter links={links} />
     </div>
   );
 }

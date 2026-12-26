@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isCurrentSitePage, SITE_NAV, siteAccountLinks } from './site-links';
+import { copyrightYear, isCurrentSitePage, SITE_NAV, siteAccountLinks } from './site-links';
 
 describe('siteAccountLinks', () => {
   it('opens firm sign-in and the firm application on the configured workspace host', () => {
@@ -47,5 +47,12 @@ describe('SITE_NAV', () => {
       'Contact Us',
       'Help & Support',
     ]);
+  });
+});
+
+describe('copyrightYear', () => {
+  it('is the UTC year of the given moment', () => {
+    expect(copyrightYear(new Date('2027-01-01T00:30:00Z'))).toBe(2027);
+    expect(copyrightYear(new Date('2026-12-31T23:59:59Z'))).toBe(2026);
   });
 });

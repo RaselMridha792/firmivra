@@ -28,7 +28,9 @@ test.describe('Website H01: homepage header, navigation and hero', () => {
       'href',
       '/pricing',
     );
-    await expect(page.getByRole('link', { name: 'Firmivra home' })).toHaveAttribute('href', '/');
+    await expect(
+      page.getByRole('banner').getByRole('link', { name: 'Firmivra home' }),
+    ).toHaveAttribute('href', '/');
   });
 
   test('hero shows the headline, lead text and audience line', async ({ page }) => {

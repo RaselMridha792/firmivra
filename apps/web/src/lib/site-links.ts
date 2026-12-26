@@ -48,3 +48,8 @@ export function isCurrentSitePage(href: string, pathname: string): boolean {
   if (href === '/') return path === '/';
   return path === href || path.startsWith(`${href}/`);
 }
+
+/** The footer's copyright year: the current year in UTC, read on each request. */
+export function copyrightYear(now: Date = new Date()): number {
+  return now.getUTCFullYear();
+}
