@@ -307,7 +307,13 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                             : '—',
                         ],
                       ] as [string, ReactNode][])
-                    : []),
+                    : open && (d.filedOn || d.confirmationNumber)
+                      ? // Compliance Review 3, R06: reopened, the filing record it kept, with its values.
+                        ([
+                          ['Filed on (kept)', d.filedOn ? dayText(d.filedOn) : '—'],
+                          ['Confirmation (kept)', d.confirmationNumber ?? '—'],
+                        ] as [string, ReactNode][])
+                      : []),
                   ...(d.status === 'NOT_APPLICABLE'
                     ? ([['Not applicable because', d.notApplicableReason ?? '—']] as [
                         string,
@@ -322,6 +328,18 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                       : []),
                 ]}
               />
+              {open && (d.filedOn || d.confirmationNumber) ? (
+                <p
+                  className="mt-3 rounded-lg bg-canvas p-3 text-sm text-text"
+                  data-testid="detail-retained"
+                >
+                  Reopened: the filing record from the earlier completion was kept
+                  {d.filedOn ? ` (filed on ${dayText(d.filedOn)}` : ' ('}
+                  {d.filedOn && d.confirmationNumber ? ', ' : ''}
+                  {d.confirmationNumber ? `confirmation ${d.confirmationNumber}` : ''}). It is
+                  replaced when the deadline is completed again.
+                </p>
+              ) : null}
               {d.dueOverridden ? (
                 <p className="mt-3 rounded-lg bg-info-soft p-3 text-sm text-info">
                   The date was changed from the statutory date. Reason: {d.dueOverrideReason}
