@@ -40,7 +40,15 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useQueryClient } from '@tanstack/react-query';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useFirm } from '../../../../../components/firm-context';
-import { AUTOMATIONS_KEY, AUTOMATION_ERRORS, quiet } from './automations-shared';
+import {
+  AUTOMATIONS_KEY,
+  AUTOMATION_ERRORS,
+  CONFLICT_POLICY_HINT,
+  MISSED_POLICY_HINT,
+  quiet,
+  replayWindowError,
+  useAutomationRights,
+} from './automations-shared';
 import { needsConnection } from './automation-trigger';
 
 /** The three-dot menu of a rule: Edit, Duplicate, Test, Pause or Activate, View Logs, Save as Template, Archive. */
@@ -560,6 +568,8 @@ function SettingsForm({
   // AU-F29: only an Owner or Admin turns Manual Event Confirmation on or off.
   const { role } = useFirm();
   const admin = role === 'OWNER' || role === 'ADMIN';
+  // R33: a member without the Manage right reads the settings; only Save is taken away.
+  const { manage } = useAutomationRights();
   const team = useApiQuery([...AUTOMATIONS_KEY, 'members'], () => api.team.list());
   const members = (team.data ?? []).filter((m) => m.status === 'ACTIVE');
   const save = useApiMutation(
@@ -576,7 +586,10 @@ function SettingsForm({
         ...(admin
           ? {
               missedRunPolicy: f.missedPolicy,
-              missedRunWindowDays: Number(f.missedWindow),
+              // The window is only read (and only shown) with Replay within a window.
+              ...(f.missedPolicy === 'REPLAY_WINDOW'
+                ? { missedRunWindowDays: Number(f.missedWindow) }
+                : {}),
               conflictPolicy: f.conflictPolicy,
             }
           : {}),
@@ -592,6 +605,9 @@ function SettingsForm({
     days > LOG_RETENTION_DAYS.max
       ? 'Enter a whole number of days from 90 to 3,650.'
       : undefined;
+  // Automations Review 3 R11: the replay window, checked before Save as the API checks it.
+  const windowError =
+    admin && f.missedPolicy === 'REPLAY_WINDOW' ? replayWindowError(f.missedWindow) : undefined;
   const num = (
     label: string,
     key: 'dedupe' | 'depth' | 'threshold' | 'minutes' | 'retention',
@@ -623,16 +639,26 @@ function SettingsForm({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={save.isPending || retentionError !== undefined}
-            onClick={() => save.mutate(undefined, { onSuccess: onDone })}
-          >
-            Save Settings
-          </Button>
+          {manage ? (
+            <Button
+              disabled={save.isPending || retentionError !== undefined || windowError !== undefined}
+              onClick={() => save.mutate(undefined, { onSuccess: onDone })}
+            >
+              Save Settings
+            </Button>
+          ) : null}
         </>
       }
     >
       <div className="flex flex-col gap-3" data-testid="settings-form">
+        {!manage ? (
+          <p
+            className="rounded-lg bg-info-soft p-3 text-sm text-info"
+            data-testid="settings-read-only"
+          >
+            You can read these settings. Changing them needs the Manage right on Automations.
+          </p>
+        ) : null}
         <Checkbox
           label="Do not contact clients during quiet hours"
           checked={f.quiet}
@@ -692,9 +718,13 @@ function SettingsForm({
               max={90}
               value={f.missedWindow}
               disabled={!admin}
+              error={windowError}
               onChange={(e) => setF({ ...f, missedWindow: e.target.value })}
             />
           ) : null}
+          <p className="text-xs text-muted sm:col-span-2" data-testid="missed-policy-hint">
+            {MISSED_POLICY_HINT[f.missedPolicy]}
+          </p>
           <Select
             label="Rule conflict policy"
             value={f.conflictPolicy}
@@ -707,6 +737,9 @@ function SettingsForm({
               { value: 'SKIP_BOTH', label: 'Skip both and log the conflict' },
             ]}
           />
+          <p className="text-xs text-muted sm:col-span-2" data-testid="conflict-policy-hint">
+            {CONFLICT_POLICY_HINT[f.conflictPolicy]}
+          </p>
           {!admin ? (
             <p className="text-xs text-muted">Only an Owner or Admin can change these policies.</p>
           ) : null}

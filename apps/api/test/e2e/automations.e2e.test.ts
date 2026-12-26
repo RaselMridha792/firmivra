@@ -4880,6 +4880,130 @@ describe('Automations Review 3 R14, R15, R18 triggers', () => {
     }
   });
 
+  it('R15: a follow-up names the balance still owed when it runs, and only on an invoice trigger', async () => {
+    const followUp = await onEvent('INVOICES_PAYMENTS', 'invoice.partially_paid', [
+      note({
+        config: {
+          body: 'R15 now: {{invoice.balanceDue}} of {{invoice.total}} on {{invoice.number}}, due {{invoice.dueDate}}',
+        },
+      }),
+      note({
+        id: 'later',
+        config: { body: 'R15 later: {{invoice.balanceDue}} on {{invoice.number}}' },
+        delayMinutes: 60,
+      }),
+    ]);
+    ok(await activate(followUp.id));
+    try {
+      const inv = await invoice(10_000);
+      const { number, dueOn } = await inFirm('a', (tx) =>
+        tx.invoice.findUniqueOrThrow({
+          where: { id: inv },
+          select: { number: true, dueOn: true },
+        }),
+      );
+      const due = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'UTC',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }).format(dueOn!);
+      await payOffline(inv, 4_000);
+      const start = new Date();
+      expect(await engine.scanRule(firms.a, followUp.id, start)).toMatchObject({ started: 1 });
+      const bodies = async () =>
+        (
+          await inFirm('a', (tx) =>
+            tx.note.findMany({
+              where: { businessId: firms.a, clientId: clients.c1, body: { contains: number } },
+              select: { body: true },
+            }),
+          )
+        ).map((n) => n.body);
+      // What is owed after the part payment, never the full amount.
+      expect(await bodies()).toEqual([`R15 now: $60.00 of $100.00 on ${number}, due ${due}`]);
+      // Another part payment before the delayed step: it names what is owed when it runs.
+      await payOffline(inv, 1_500);
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect(await bodies()).toContain(`R15 later: $45.00 on ${number}`);
+    } finally {
+      await pause(followUp.id);
+    }
+
+    // An invoice's values exist only on an invoice trigger.
+    const refused = await call('post', '/rules', ownerA, {
+      name: mark('Balance on a client trigger'),
+      category: 'CLIENTS',
+      definition: clientCreated([note({ config: { body: 'Owed {{invoice.balanceDue}}' } })]),
+    });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(400);
+    expect(refused.body).toMatchObject({ error: { code: 'INVALID_DEFINITION' } });
+    expect(JSON.stringify(refused.body)).toContain(
+      '{{invoice.balanceDue}} only works with a trigger about one invoice',
+    );
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    expect(catalog.variables.filter((v) => v.recordKind === 'invoice').map((v) => v.key)).toEqual([
+      'invoice.number',
+      'invoice.balanceDue',
+      'invoice.total',
+      'invoice.dueDate',
+    ]);
+  });
+
+  it('R15: an overdue reminder stops when the invoice’s due date is moved, and stays for one still late', async () => {
+    const reminder = await createRule(
+      overdueInvoices([
+        note(),
+        {
+          id: 'later',
+          type: 'SEND_CLIENT_MESSAGE',
+          config: { templateId: ids.template },
+          delayMinutes: 60,
+        },
+      ]),
+      { name: mark('invoice.overdue'), category: 'INVOICES_PAYMENTS' },
+    );
+    ok(await activate(reminder.id));
+    try {
+      const late = (daysAgo: number) =>
+        invoice(8_000).then(async (id) => {
+          await inFirm('a', (tx) =>
+            tx.invoice.update({
+              where: { id },
+              data: { dueOn: new Date(`${day(-daysAgo)}T00:00:00Z`) },
+            }),
+          );
+          return id;
+        });
+      const moved = await late(3);
+      const still = await late(4);
+      const start = new Date();
+      await engine.scanRule(firms.a, reminder.id, start);
+      const page = (await runs(`?ruleId=${reminder.id}&pageSize=100`)).items;
+      const runOf = (invoiceId: string) => page.find((r) => r.recordId === invoiceId)!;
+      expect(runOf(moved)).toBeDefined();
+      expect(runOf(still)).toBeDefined();
+      // The client is given more time: the reminder for the old due date is out of date.
+      await inFirm('a', (tx) =>
+        tx.invoice.update({
+          where: { id: moved },
+          data: { dueOn: new Date(`${day(5)}T00:00:00Z`) },
+        }),
+      );
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect((await runDetail(runOf(moved).id)).actions[1]).toMatchObject({
+        status: 'SKIPPED',
+        detail: 'The invoice’s due date was changed, so this reminder stopped',
+      });
+      // The invoice that is still late for the same date keeps its reminder.
+      const kept = (await runDetail(runOf(still).id)).actions[1]!;
+      expect(kept.status).not.toBe('SKIPPED');
+      expect(kept.detail ?? '').not.toContain('due date was changed');
+    } finally {
+      await pause(reminder.id);
+    }
+  });
+
   it('R18: a bulk Reassign and a bulk Complete write a row per task, so each task runs once', async () => {
     const assigned = await onEvent('TASKS', 'task.assigned');
     const completed = await onEvent('TASKS', 'task.completed');

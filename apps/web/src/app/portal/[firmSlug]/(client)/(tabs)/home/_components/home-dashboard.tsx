@@ -1,6 +1,5 @@
 'use client';
 
-import type { MyIntakeListItem } from '@firmivra/types';
 import { Badge, Card } from '@firmivra/ui';
 import {
   ArrowRight,
@@ -26,13 +25,6 @@ const money = (cents: number, currency: string) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.toUpperCase() }).format(
     cents / 100,
   );
-
-/** The open intake statuses: the client still has something to do. */
-const OPEN_INTAKE: ReadonlySet<MyIntakeListItem['status']> = new Set([
-  'SENT',
-  'IN_PROGRESS',
-  'NEEDS_CORRECTION',
-]);
 
 /** One of the dashboard's cards: an icon, a title, its lines and the link to its page. */
 function HomeCard({
@@ -77,12 +69,13 @@ function Failed() {
 
 /** At most this many items show; the rest are counted. */
 const ATTENTION_SHOWN = 6;
+const INTAKE_SHOWN = 4;
 
 /**
  * Client Portal Review 3 R01: the Home page is the client's dashboard. Needs Your Attention comes
  * first (overdue items, then those due within a day, then the rest by due date), then the
- * Invoices, Documents, Appointments, Messages and Intake Forms cards, two to a row. A part the
- * firm turned off leaves the page. Each line opens the exact item it names.
+ * Invoices, Documents, Appointments and Messages cards, two to a row, then Intake Forms in an area
+ * of its own. A part the firm turned off leaves the page. Each line opens the exact item it names.
  */
 export function HomeDashboard({ slug }: { slug: string }) {
   const tabOn = usePortalTabs(slug);
@@ -115,7 +108,8 @@ export function HomeDashboard({ slug }: { slug: string }) {
   const nextAppointment = (appointments.data ?? []).find((a) => a.status === 'SCHEDULED');
   const unreadThreads = (threads.data?.items ?? []).filter((t) => t.unreadCount > 0);
   const latestThread = threads.data?.items[0];
-  const openIntakes = (intakes.data ?? []).filter((i) => OPEN_INTAKE.has(i.status));
+  // The forms still to fill in or correct, in Needs Your Attention's order.
+  const openIntakes = attention.filter((i) => i.key.startsWith('intake:'));
 
   const shown = attention.slice(0, ATTENTION_SHOWN);
   const more = attention.length - shown.length;
@@ -268,28 +262,44 @@ export function HomeDashboard({ slug }: { slug: string }) {
             )}
           </HomeCard>
         ) : null}
-        {intakeOn ? (
-          <HomeCard
-            icon={ClipboardList}
-            title="Intake Forms"
-            href={`/${slug}/intake`}
-            action="Go to Intake Forms"
-            testId="home-intake"
-          >
+      </div>
+
+      {intakeOn ? (
+        <Card className="min-w-0" data-testid="home-intake" aria-busy={intakes.isPending}>
+          <h2 className="flex items-center gap-2 font-display text-xl font-bold text-heading">
+            <ClipboardList aria-hidden className="size-6 shrink-0 text-firm-accent" />
+            Intake Forms
+          </h2>
+          <div className="mt-2 text-sm text-text">
             {intakes.isPending ? (
               <Loading />
             ) : intakes.isError ? (
               <Failed />
-            ) : openIntakes.length > 0 ? (
-              <p>
-                {openIntakes.length} {openIntakes.length === 1 ? 'form' : 'forms'} to fill in.
-              </p>
-            ) : (
+            ) : openIntakes.length === 0 ? (
               <p>No forms waiting. Start a new intake form from the Intake Forms tab.</p>
+            ) : (
+              <>
+                <p>
+                  {openIntakes.length} {openIntakes.length === 1 ? 'form' : 'forms'} to fill in.
+                </p>
+                <ul className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+                  {openIntakes.slice(0, INTAKE_SHOWN).map((item) => (
+                    <li key={item.key} className="min-w-0">
+                      <AttentionRow item={item} today={today} />
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
-          </HomeCard>
-        ) : null}
-      </div>
+          </div>
+          <Link
+            href={`/${slug}/intake`}
+            className="mt-3 inline-flex w-fit items-center gap-2 text-sm font-semibold text-link underline"
+          >
+            Go to Intake Forms <ArrowRight aria-hidden className="size-4" />
+          </Link>
+        </Card>
+      ) : null}
     </div>
   );
 }

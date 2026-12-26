@@ -55,7 +55,7 @@ const STATUS: Record<
 
 /**
  * Client Portal Review 3 R16: the lifecycle (Booked, Please Confirm, Completed, Cancelled, Missed)
- * apart from the timing (Upcoming or Ended). Staff close an appointment after it ends; until they
+ * apart from the timing (Upcoming, In Progress or Ended). Staff close an appointment after it ends; until they
  * do, an ended one is still Booked, and Ended says so.
  */
 const statusOf = (item: MyAppointment) =>
@@ -63,18 +63,21 @@ const statusOf = (item: MyAppointment) =>
     ? { label: 'Please Confirm', tone: 'neutral' as const }
     : STATUS[item.status];
 const ended = (item: MyAppointment) => Date.parse(item.endsAt) <= Date.now();
+const started = (item: MyAppointment) => Date.parse(item.startsAt) <= Date.now();
+/** R17: the client's own booked appointment can be cancelled any time before it starts. */
+const cancellable = (item: MyAppointment) =>
+  item.status === 'SCHEDULED' && !item.attending && !started(item);
 
 /** The appointment Quick Actions' Reschedule or Cancel opens: the soonest one that allows it. */
 export const targetOf = (items: MyAppointment[], kind: Action) =>
   items.find((item) =>
-    kind === 'cancel'
-      ? item.status === 'SCHEDULED' && !item.attending
-      : item.changeableUntil && item.type && !item.attending,
+    kind === 'cancel' ? cancellable(item) : item.changeableUntil && item.type && cancellable(item),
   );
 
 /**
- * The client's scheduled appointments, soonest first, then the two latest past ones. Each
- * upcoming row's menu has Reschedule and Cancel until the cutoff.
+ * The client's scheduled appointments, soonest first, then the two latest past ones (R16: never a
+ * cancelled one, which is in View All only). Each upcoming row's menu has Reschedule and Cancel
+ * until the start.
  */
 export function UpcomingAppointments({
   slug,
@@ -128,7 +131,9 @@ export function UpcomingAppointments({
       ) : null}
       <PageState query={upcoming}>
         {(items) => {
-          const recent = (past.data ?? []).slice(0, 2);
+          const recent = (past.data ?? [])
+            .filter((item) => item.status !== 'CANCELLED')
+            .slice(0, 2);
           return (
             <ul className="flex flex-col divide-y divide-border">
               {!items.length ? (
@@ -233,7 +238,9 @@ function AppointmentRow({
               <Badge tone={status.tone}>{status.label}</Badge>
             </span>
             {item.status === 'SCHEDULED' ? (
-              <Badge tone="neutral">{ended(item) ? 'Ended' : 'Upcoming'}</Badge>
+              <Badge tone="neutral">
+                {ended(item) ? 'Ended' : started(item) ? 'In Progress' : 'Upcoming'}
+              </Badge>
             ) : null}
             {menu}
           </div>
@@ -335,8 +342,7 @@ function Upcoming({
 
   // R13: a firm that blocks same-day reschedules still lets the client move it to another day,
   // so Reschedule stays; the picker says why its own day has no times (FreeTimes).
-  const cutoffPassed = !item.changeableUntil;
-  const canReschedule = Boolean(item.type && !item.attending && !cutoffPassed);
+  const canReschedule = Boolean(item.type && item.changeableUntil && cancellable(item));
 
   return (
     <li data-testid="my-appointment" ref={rowRef} className="flex flex-col gap-3 py-4">
@@ -346,8 +352,8 @@ function Upcoming({
         clientTimezone={clientTimezone}
         firmTimezone={firmTimezone}
         menu={
-          // Cancel must remain available for upcoming appointments regardless of reschedule cutoff
-          !item.attending && item.status === 'SCHEDULED' ? (
+          // Cancel stays until the start, whether or not the appointment can be moved.
+          cancellable(item) ? (
             <RowMenu
               item={item}
               canReschedule={canReschedule}
@@ -377,20 +383,24 @@ function Upcoming({
           onStale={stale}
         />
       ) : null}
-      <WaitlistRow
-        slug={slug}
-        item={item}
-        waitlist={waitlist}
-        onNotice={onNotice}
-        clientTimezone={clientTimezone}
-        firmTimezone={firmTimezone}
-      />
+      {started(item) ? null : (
+        <WaitlistRow
+          slug={slug}
+          item={item}
+          waitlist={waitlist}
+          onNotice={onNotice}
+          clientTimezone={clientTimezone}
+          firmTimezone={firmTimezone}
+        />
+      )}
       {!canReschedule ? (
         <p className="text-xs text-muted">
           {/* Appointments A1: another client's group appointment, read only. */}
           {item.attending
             ? 'You are attending as a guest. To change this appointment, please contact us.'
-            : 'To reschedule this appointment, please contact us.'}
+            : cancellable(item)
+              ? 'To reschedule this appointment, please contact us.'
+              : 'This appointment has started. To change it, please contact us.'}
         </p>
       ) : null}
       {action === 'reschedule' && item.type ? (

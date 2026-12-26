@@ -2,11 +2,13 @@
 
 import {
   CheckoutReturn,
+  type ListMyInvoicesQuery,
   MY_INVOICE_SHOWN_STATUS_LABELS,
   MyInvoiceShownStatus,
   MyInvoiceStatus,
   myInvoiceShownStatus,
   type MyInvoice,
+  type MyInvoiceList,
   type MyInvoiceView,
   type MyInvoiceSection,
 } from '@firmivra/types';
@@ -44,6 +46,19 @@ const apiStatus = (status: string): MyInvoiceStatus | undefined =>
   MyInvoiceStatus.safeParse(status).success && status !== 'PENDING' && status !== 'DUE_SOON'
     ? MyInvoiceStatus.parse(status)
     : undefined;
+
+/** Every invoice the filters match (R10): the API gives at most 100 at a time. */
+async function allInvoices(slug: string, query: ListMyInvoicesQuery): Promise<MyInvoiceList> {
+  const first = await api.myInvoices(slug).list(query);
+  const items = [...first.items];
+  let cursor = first.nextCursor;
+  while (cursor) {
+    const next = await api.myInvoices(slug).list({ ...query, cursor });
+    items.push(...next.items);
+    cursor = next.nextCursor;
+  }
+  return { ...first, items, nextCursor: null };
+}
 
 const VIEWS: [MyInvoiceView, string][] = [
   ['ALL', 'All Invoices'],
@@ -86,7 +101,7 @@ export function InvoicesScreen() {
     search: term || undefined,
     limit: 100,
   };
-  const list = useApiQuery(['my-invoices', slug, query], () => api.myInvoices(slug).list(query));
+  const list = useApiQuery(['my-invoices', slug, query], () => allInvoices(slug, query));
   useScrollRestore(list.isSuccess);
   const pay = usePay(slug);
   const { refetch } = list;

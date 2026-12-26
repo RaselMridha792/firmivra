@@ -9,6 +9,7 @@ import { PageState } from '../../../../../../../../../components/page-state';
 import { api } from '../../../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../../../lib/query';
 import { FirmLogo } from '../../../../../_components/firm-logo';
+import { useSupportRecord } from '../../../../../_components/support-record';
 import { usePortal } from '../../../../../../layout';
 import { day, money } from '../../../../../(tabs)/invoices/_components/invoice-parts';
 import { ReceiptDownloadError, useReceiptDownload } from '../../../_components/receipt-download';
@@ -32,6 +33,7 @@ export function ReceiptDetail() {
   const invoice = useApiQuery(['my-invoices', slug, 'detail', invoiceId], () =>
     api.myInvoices(slug).get(invoiceId),
   );
+  useSupportRecord(invoice.data ? `the receipt for Invoice ${invoice.data.number}` : null);
   return (
     <div className="mx-auto grid max-w-2xl gap-4">
       <Link

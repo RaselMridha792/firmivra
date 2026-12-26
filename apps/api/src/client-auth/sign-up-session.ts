@@ -8,11 +8,11 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { AccountType, portalCookies } from '@firmivra/types';
+import { AccountType, portalCookies, SignUpBusiness } from '@firmivra/types';
 import { type PoolSecrets, Sealer } from '../auth/sealed.js';
 
-/** HKDF label for sign-up session keys; v3 ends every earlier sign-up (the shape changed). */
-export const SIGN_UP_KEY_LABEL = 'fv-portal-signup-v3';
+/** HKDF label for sign-up session keys; v4 ends every earlier sign-up (the shape changed). */
+export const SIGN_UP_KEY_LABEL = 'fv-portal-signup-v4';
 /** A sign-up has 30 minutes from its first page to its last. */
 export const SIGN_UP_SECONDS = 30 * 60;
 
@@ -43,6 +43,9 @@ const SignUpSession = z.object({
   documents: z.array(z.uuid()).length(2),
   /** The office chosen on the form (PRT-1); written with the account like accountType. */
   officeId: z.uuid().nullable().default(null),
+  /** R04: a Business sign-up's business and whether the account type needs the firm's review. */
+  business: SignUpBusiness.nullable(),
+  classificationReview: z.boolean(),
 });
 export type SignUpSession = z.infer<typeof SignUpSession>;
 
