@@ -163,6 +163,18 @@ describe('IntakeSignatureInput', () => {
     expect(okSign({ agreements: many })).toBe(true);
   });
 
+  // Intake guide A SH-04.1.
+  it('takes a drawn signature as a PNG, never an uploaded picture, and says what is wrong', () => {
+    const drawn = { printedName: 'Sam Sample', method: 'DRAWN', imagePng: 'iVBORw0KGgoAAAA=' };
+    expect(okSign({ signer: drawn })).toBe(true);
+    expect(okSign({ signer: { ...drawn, method: 'UPLOADED' } })).toBe(false);
+    expect(okSign({ signer: { ...drawn, imagePng: '/9j/4AAQSkZJRg==' } })).toBe(false);
+    expect(okSign({ signer: { ...drawn, typedSignature: 'Sam Sample' } })).toBe(false);
+    const typo = { ...signature.signer, typedSignature: 'Someone Else' };
+    const said = IntakeSignatureInput.safeParse({ ...signature, signer: typo }).error?.issues[0];
+    expect(said?.message).toBe('Type your name exactly as printed.');
+  });
+
   it('refuses a mismatch, no agreements, duplicates and unknown fields', () => {
     const bad = [
       { signer: { ...signature.signer, typedSignature: 'Someone Else' } },

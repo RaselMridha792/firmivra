@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import {
   INTAKE_LIMITS,
   IntakeFormDefinition,
+  type FormColors,
   type FormSettingsInput,
   type IntakeFormKey,
   type QuestionType,
@@ -47,6 +48,8 @@ export interface FormSettingsStored {
   showProgressBar?: boolean;
   expiresAfterDays?: number | null;
   successMessage?: string | null;
+  /** SH-02.1: the form's own colours; null = the firm's. */
+  colors?: FormColors | null;
 }
 
 const MAX_STEPS = 10;

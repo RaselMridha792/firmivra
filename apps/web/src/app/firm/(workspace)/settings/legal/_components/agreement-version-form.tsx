@@ -8,13 +8,15 @@ import {
 } from '@firmivra/types';
 import { Button, Card, Checkbox, Input } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useState } from 'react';
-import { type FieldErrors, type Resolver, useFieldArray, useForm } from 'react-hook-form';
+import { useRef, useState } from 'react';
+import { type FieldErrors, type Resolver, useFieldArray, useForm, useWatch } from 'react-hook-form';
+import { readPdfText } from '../../../../../../components/esign/pdf-text';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../lib/query';
 import { TextArea } from '../../../../setup/_components/fields';
 import { type PdfChoice, PdfPicker } from './agreement-pdf';
+import { otherServicesNamed } from './agreement-service';
 import { AGREEMENTS } from './agreements-shared';
 
 const MAX_BOXES = 8;
@@ -75,14 +77,57 @@ const resolverFor =
     return Object.keys(errors).length > 0 ? { values: {}, errors } : { values, errors: {} };
   };
 
+type PdfText = { kind: 'reading' | 'filled' | 'none' } | { kind: 'offer'; text: string };
+
+/** What happened with the uploaded PDF's text. */
+function PdfTextNote({ state, onUse }: { state: PdfText | null; onUse: (text: string) => void }) {
+  if (!state) return null;
+  return (
+    <div role="status" data-testid="pdf-text-note" className="flex flex-col gap-2 text-sm">
+      {state.kind === 'reading' ? <p className="text-muted">Reading the PDF&apos;s text…</p> : null}
+      {state.kind === 'filled' ? (
+        <p className="text-text">
+          The agreement text below is from this PDF. Check it before you publish: clients read and
+          sign this text.
+        </p>
+      ) : null}
+      {state.kind === 'none' ? (
+        <p className="text-danger">
+          We couldn&apos;t read any text in this PDF. It may be a scan. Enter or paste the agreement
+          text below.
+        </p>
+      ) : null}
+      {state.kind === 'offer' ? (
+        <>
+          <p className="text-text">
+            This PDF&apos;s text is different from the agreement text below. Clients read and sign
+            the text below.
+          </p>
+          <div>
+            <Button variant="secondary" onClick={() => onUse(state.text)}>
+              Use the PDF&apos;s text
+            </Button>
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 /** Publishes the next version, starting from the current one. Versions never change. */
 export function AgreementVersionForm({
   agreementId,
   firmWide,
+  service,
+  services,
   current,
 }: {
   agreementId: string;
   firmWide: boolean;
+  /** The service it is for; null on the firm-wide one. */
+  service: string | null;
+  /** Every service of the firm that can have an agreement. */
+  services: string[];
   current: AgreementVersion | null;
 }) {
   const expected = current?.version ?? null;
@@ -95,6 +140,10 @@ export function AgreementVersionForm({
       acknowledgments: current?.acknowledgments ?? [],
     },
   });
+  // SH-04.3: another service's agreement put here by mistake is said before it is published.
+  // By its text alone: a right title over the wrong text is the mistake to catch.
+  const body = useWatch({ control: form.control, name: 'bodyMarkdown' });
+  const others = service ? otherServicesNamed(body, service, services) : [];
   const boxes = useFieldArray({ control: form.control, name: 'acknowledgments' });
   // The current version's PDF stays unless it is replaced or removed (a published PDF is CLEAN).
   const [pdf, setPdf] = useState<PdfChoice | null>(
@@ -104,6 +153,27 @@ export function AgreementVersionForm({
     (body: PublishAgreementVersionRequest) => api.agreements.publish(agreementId, body),
     { invalidate: AGREEMENTS },
   );
+  // SH-02.1: an uploaded document sets the agreement. Clients read and sign the text, so it is
+  // filled in from the PDF for the firm to check; text already written is replaced only on request.
+  const [fromPdf, setFromPdf] = useState<PdfText | null>(null);
+  const readingRef = useRef(0);
+  const fillText = (text: string) => {
+    form.setValue('bodyMarkdown', text, { shouldDirty: true, shouldValidate: true });
+    setFromPdf({ kind: 'filled' });
+  };
+  async function readText(file: File) {
+    const mine = ++readingRef.current;
+    setFromPdf({ kind: 'reading' });
+    const text = await file
+      .arrayBuffer()
+      .then((bytes) => readPdfText(new Uint8Array(bytes)))
+      .catch(() => '');
+    if (mine !== readingRef.current) return;
+    const written = form.getValues('bodyMarkdown').trim();
+    if (!text) setFromPdf({ kind: 'none' });
+    else if (!written) fillText(text);
+    else setFromPdf(written === text ? null : { kind: 'offer', text });
+  }
   const issues = form.formState.errors;
   const next = (current?.version ?? 0) + 1;
 
@@ -132,12 +202,33 @@ export function AgreementVersionForm({
             {...form.register('effectiveDate')}
           />
         </div>
+        <PdfPicker
+          value={pdf}
+          onChange={(next) => {
+            readingRef.current++;
+            setFromPdf(null);
+            setPdf(next);
+          }}
+          onUploaded={(file) => void readText(file)}
+        />
+        <PdfTextNote state={fromPdf} onUse={fillText} />
         <TextArea
           label="Agreement text"
           rows={12}
           error={issues.bodyMarkdown?.message}
           {...form.register('bodyMarkdown')}
         />
+        <div role="status">
+          {others.length > 0 ? (
+            <p
+              data-testid="agreement-other-service"
+              className="rounded-control border border-warning bg-warning-soft p-3 text-sm text-heading"
+            >
+              Check this text: it is for {service}, but it mentions {others.join(' and ')} and never{' '}
+              {service}. Clients of {service} will read and sign it.
+            </p>
+          ) : null}
+        </div>
         <fieldset className="flex flex-col gap-3">
           <legend className="text-sm font-medium text-text">Boxes the signer ticks</legend>
           {boxes.fields.map((field, index) => (
@@ -182,7 +273,6 @@ export function AgreementVersionForm({
             Add a box
           </Button>
         </fieldset>
-        <PdfPicker value={pdf} onChange={setPdf} />
         <div className="flex flex-wrap items-center gap-3">
           <Button type="submit" disabled={publish.isPending}>
             {publish.isPending ? 'Publishing…' : `Publish version ${next}`}

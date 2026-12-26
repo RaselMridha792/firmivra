@@ -381,6 +381,7 @@ export class IntakesService {
     const definition = readDefinition(row.form, service.kind);
     const current = row.submissions[0];
     const uploads = await this.uploadsOf(tx, businessId, row.id);
+    const submitted = row.submissions.find((s) => s.submittedAt);
     return IntakeView.parse({
       ...toSummary(row, formService),
       definition,
@@ -396,7 +397,40 @@ export class IntakesService {
         scanStatus: u.scanStatus,
         createdAt: u.createdAt.toISOString(),
       })),
+      signature: submitted ? await this.signatureOf(tx, businessId, submitted.id) : null,
     });
+  }
+
+  /** Intake guide A SH-04.1: how a submitted version was signed, for the firm; null if it wasn't. */
+  private async signatureOf(
+    tx: TxClient,
+    businessId: string,
+    submissionId: string,
+  ): Promise<IntakeView['signature']> {
+    const s = await tx.intakeSignature.findFirst({
+      where: { businessId, submissionId },
+      select: {
+        printedName: true,
+        signatureText: true,
+        signatureMethod: true,
+        signerTitle: true,
+        signedAt: true,
+        signaturePng: true,
+        agreements: {
+          select: { agreementVersion: { select: { title: true, version: true } } },
+        },
+      },
+    });
+    if (!s) return null;
+    return {
+      printedName: s.printedName,
+      typedSignature: s.signatureText,
+      method: s.signatureMethod,
+      title: s.signerTitle,
+      signedAt: s.signedAt.toISOString(),
+      agreements: s.agreements.map((a) => a.agreementVersion),
+      imagePng: s.signaturePng ? Buffer.from(s.signaturePng).toString('base64') : null,
+    };
   }
 
   /**

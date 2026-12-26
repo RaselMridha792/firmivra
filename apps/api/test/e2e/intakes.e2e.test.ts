@@ -232,7 +232,10 @@ const signAsOne = async (tx: TxClient, input: IntakeSignInput): Promise<SignedBy
       intakeId: input.intakeId,
       clientAccountId: input.signer.clientAccountId,
       printedName: input.signature.signer.printedName,
-      signatureText: input.signature.signer.typedSignature,
+      signatureText:
+        input.signature.signer.method === 'TYPED'
+          ? input.signature.signer.typedSignature
+          : input.signature.signer.printedName,
       acknowledgments: ACKS.map((a) => ({ agreementVersionId: firmWide.id, ...a, checked: true })),
       answersSha256: '0'.repeat(64), // replaced by the database
       evidenceSha256: sha256(Buffer.from(randomUUID())),

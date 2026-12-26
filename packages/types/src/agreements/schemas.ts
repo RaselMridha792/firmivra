@@ -4,7 +4,7 @@ import { text } from '../clients/text.js';
 import { AgreementScope, ScanStatus, SignatureMethod } from '../db-enums.js';
 import { DownloadLink, FileName, megabytes, UPLOAD_LIMITS } from '../documents/schemas.js';
 import { ServiceRef } from '../engagements/schemas.js';
-import { SignatureCaptureInput } from '../esign/capture.js';
+import { IntakeCaptureInput } from '../esign/capture.js';
 import { IntakeFormKey } from '../intake/definition.js';
 
 // Intake agreements (R14; Rasel's decision 3, Oct 8). Each firm keeps versioned agreements: the
@@ -347,7 +347,7 @@ export const IntakeSignatureInput = z
       .array(z.strictObject({ agreementId: z.uuid(), key: AcknowledgmentKey }))
       .max(80),
     acceptLegal: LegalAcceptanceInput.nullable().optional(),
-    signer: SignatureCaptureInput,
+    signer: IntakeCaptureInput,
     /** Title or position, for business services (intake_signatures allows 100 characters). */
     title: text(100, 'one', 'Enter your title').nullable().optional(),
   })
@@ -482,6 +482,8 @@ export const IntakeSigningErrorCode = z.enum([
    * intake_signatures_typed_matches check violation to it, never to a 500.
    */
   'SIGNATURE_MISMATCH',
+  /** 400: the drawn signature is not a PNG the API can read, or is too large (SH-04.1). */
+  'SIGNATURE_IMAGE_INVALID',
   /** 409 (Begin Online): the Terms or Privacy Policy changed; read and accept again. */
   'TERMS_OUTDATED',
 ]);
@@ -493,5 +495,6 @@ export const INTAKE_SIGNING_ERRORS: Record<IntakeSigningErrorCode, string> = {
   AGREEMENT_OUTDATED: 'The agreement has been updated. Please read the new version and sign again.',
   ACKNOWLEDGMENT_REQUIRED: 'Please tick each required box to continue.',
   SIGNATURE_MISMATCH: 'Type your name exactly as printed.',
+  SIGNATURE_IMAGE_INVALID: "We couldn't read your drawn signature. Clear it and draw it again.",
   TERMS_OUTDATED: 'The Terms or Privacy Policy changed. Please read and accept them again.',
 };

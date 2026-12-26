@@ -21,6 +21,7 @@ for (const form of FORMS) {
       page.getByRole('heading', { name: '2. Review Your Uploaded Documents' }),
       page.getByRole('heading', { name: /^3\. Review (Our|& Sign)/ }),
       agreement,
+      page.getByRole('heading', { name: '4. Confirm & Sign' }),
       page.getByLabel('I have read the agreement *'),
       ...(form === 'bookkeeping'
         ? [page.getByLabel(/I have reviewed all the information I provided/)]
@@ -37,7 +38,6 @@ for (const form of FORMS) {
       tops.push((await part.boundingBox())!.y);
     }
     expect(tops).toEqual([...tops].sort((a, b) => a - b));
-    await expect(page.getByRole('heading', { name: /^4\. / })).toHaveCount(0);
 
     // Confirmed, signed and sent.
     await page.setViewportSize({ width: 1440, height: 1000 });

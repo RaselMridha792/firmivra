@@ -230,18 +230,22 @@ function TypePanel({
   );
 }
 
-function DrawPanel({
+export function DrawPanel({
   label,
   inkFrom,
+  initial,
   onChange,
 }: {
   label: string;
   inkFrom: InkFrom;
+  /** A drawing made before (a PNG data URL), shown again when the panel opens. */
+  initial?: string | null;
   onChange: (png: string | null) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
-  const [empty, setEmpty] = useState(true);
+  const [empty, setEmpty] = useState(!initial);
+  const firstRef = useRef(initial);
   const [tooBig, setTooBig] = useState(false);
 
   useEffect(() => {
@@ -255,6 +259,11 @@ function DrawPanel({
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = token('--color-heading', inkFrom.current ?? el);
+    if (firstRef.current) {
+      const image = new Image();
+      image.onload = () => ctx.drawImage(image, 0, 0, WIDTH, HEIGHT);
+      image.src = firstRef.current;
+    }
   }, [inkFrom]);
 
   /** The pointer's position in drawing units, whatever size the canvas is shown at. */

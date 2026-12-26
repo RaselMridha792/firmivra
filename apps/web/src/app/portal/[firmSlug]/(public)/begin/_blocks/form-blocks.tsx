@@ -82,7 +82,7 @@ export function SectionPanel({
         {number !== undefined && !badge && !numberInTitle && !plain && (
           <span
             aria-hidden="true"
-            className="grid size-11 shrink-0 place-items-center rounded-full bg-navigation font-display text-3xl leading-none text-accent lining-nums"
+            className="grid size-11 shrink-0 place-items-center rounded-full bg-navigation font-display text-3xl leading-none text-(--color-step-number,var(--color-accent)) lining-nums"
           >
             {number}
           </span>

@@ -755,7 +755,7 @@ function FileRows({
                 className="flex flex-wrap items-center gap-3 rounded-control border border-folder-border p-2 text-sm"
               >
                 <FileText aria-hidden="true" className="size-6 shrink-0 text-heading" />
-                <span className="min-w-0 flex-1">
+                <span className="min-w-0 shrink grow basis-40">
                   <span className="block font-display text-sm font-bold text-info">
                     {fill(slot?.f.label ?? u.slot)}
                   </span>

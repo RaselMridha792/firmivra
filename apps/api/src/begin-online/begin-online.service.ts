@@ -43,6 +43,7 @@ import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { FieldEncryption } from '../field-encryption/field-encryption.service.js';
 import { intakeFileSizeMb } from '../intake/intake-file-size.js';
+import { storedColors } from '../intake/intake-forms.js';
 import { maskStoredNumbers, sealIntakeNumbers } from '../intake/intake-numbers.js';
 import { DOCUMENT_STORAGE, type DocumentStorage } from '../storage/document-storage.js';
 import {
@@ -750,7 +751,12 @@ export class BeginOnlineService {
 function readDefinition(json: unknown, kind: IntakeFormKey, version: number): IntakeFormDefinition {
   const parsed = IntakeFormDefinition.parse({ ...(json as object), key: kind, version });
   // R03: a form still named "Untitled Intake Form" shows its built-in title instead.
-  return { ...parsed, title: clientFormTitle(parsed.title, kind) };
+  const colors = storedColors(json);
+  return {
+    ...parsed,
+    title: clientFormTitle(parsed.title, kind),
+    ...(colors ? { colors } : {}),
+  };
 }
 
 /** The Begin Online service of a form, in a transaction of the firm (see `liveService`). */

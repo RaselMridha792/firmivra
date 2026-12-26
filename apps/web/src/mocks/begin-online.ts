@@ -12,6 +12,7 @@ import {
   CreateIntakeUploadRequest,
   EmailResumeLinkRequest,
   FirmSlug,
+  type FormColors,
   INTAKE_FORMS,
   type IntakeAnswers,
   IntakeFormKey,
@@ -111,6 +112,9 @@ const rateLimited = () => fail(429, 'RATE_LIMITED', 'Too many requests');
  */
 const SHARED_FORM: IntakeFormKey = 'QUARTERLY_TAX';
 const isMockShare = (token: string) => /^[0-9a-f]{32}mockshare00$/.test(token);
+/** SH-02.1: a shared link whose token starts with "c0104" is a form with its own colours. */
+const sharedColors = (token: string): { colors?: FormColors } =>
+  token.startsWith('c0104') ? { colors: { main: '#14532d', accent: '#9d174d' } } : {};
 const linkInvalid = () =>
   fail(
     410,
@@ -139,6 +143,8 @@ export interface MockBeginDraft {
   expiresAt: string;
   updatedAt: string;
   submitted: boolean;
+  /** SH-02.1: the shared form's own colours. */
+  colors?: FormColors;
 }
 
 /**
@@ -294,7 +300,7 @@ export function createBeginOnlineMock(
     return usable(d);
   };
   const view = (d: MockBeginDraft): BeginDraft => {
-    const definition = mockForm(d.form);
+    const definition = { ...mockForm(d.form), ...(d.colors ? { colors: d.colors } : {}) };
     return structuredClone({
       form: d.form,
       version: definition.version,
@@ -360,7 +366,7 @@ export function createBeginOnlineMock(
       await mockDelay();
       firm();
       if (!isMockShare(parseInput(IntakeShareToken, token))) throw linkInvalid();
-      const definition = mockForm(SHARED_FORM);
+      const definition = { ...mockForm(SHARED_FORM), ...sharedColors(token) };
       return structuredClone({
         form: SHARED_FORM,
         version: definition.version,
@@ -377,7 +383,8 @@ export function createBeginOnlineMock(
         throw fail(400, 'VALIDATION_FAILED', 'Check the highlighted answers');
       // The link's campaign (Leads row 24) goes to the lead's source detail in the API.
       const { website: _honeypot, utm: _campaign, ...contact } = input;
-      return self.start(SHARED_FORM, contact);
+      await self.start(SHARED_FORM, contact);
+      return view(Object.assign(mine(SHARED_FORM), sharedColors(token)));
     },
     start: async (form, body) => {
       await mockDelay();

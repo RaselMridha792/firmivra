@@ -24,6 +24,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, CircleCheck, Info, Save } from 'lucide-react';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { FormColorScope } from '../../../../../../../components/form-colors';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
@@ -48,7 +49,7 @@ import { IntakeReview, UploadedFiles } from '../../../../(public)/begin/_blocks/
 import { StepSections } from '../../../../(public)/begin/_blocks/intake-step';
 import {
   allAnswers,
-  answeredTaxYear,
+  shownTaxYear,
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
@@ -59,6 +60,7 @@ import {
   type ScreenValues,
   stepAnswers,
   stepIssues,
+  withoutSigning,
   withReviewStep,
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
@@ -164,7 +166,11 @@ export function AssignedIntake({ slug, id }: { slug: string; id: string }) {
   return (
     <div data-theme="begin-online" data-testid="assigned-intake" className="min-w-0">
       <PageState query={intake} isEmpty={() => false}>
-        {(found) => <IntakeForm slug={slug} intake={found} source={source} />}
+        {(found) => (
+          <FormColorScope colors={found.definition.colors}>
+            <IntakeForm slug={slug} intake={found} source={source} />
+          </FormColorScope>
+        )}
       </PageState>
     </div>
   );
@@ -192,7 +198,7 @@ export function IntakeForm({
   );
 }
 
-function useFill(taxYear: number): Fill {
+function useFill(taxYear: number | string): Fill {
   const { business } = usePortal();
   return (text: string) => fillIntakeText(text, { taxYear, firmName: business.name });
 }
@@ -225,9 +231,9 @@ function ReadOnlyIntake({
   back?: ReactNode;
   slug: string;
 }) {
-  const fill = useFill(intake.taxYear);
   const { definition } = intake;
   const values = useMemo(() => screenValues(definition, intake.answers), [definition, intake]);
+  const fill = useFill(shownTaxYear(definition, values, intake.taxYear));
   const answers = useMemo(() => allAnswers(definition, values), [definition, values]);
   const shown = useMemo(() => shownIntakeKeys(definition, answers), [definition, answers]);
   return (
@@ -310,14 +316,21 @@ function IntakeFlow({
 }) {
   // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
   // reaches the review, the agreement and Submit Intake Form.
-  const definition = useMemo(() => withReviewStep(intake.definition), [intake.definition]);
+  // The firm's current agreements for this form's service, signed on the review step.
+  const agreements = useApiQuery(source.agreementsKey, source.agreements);
+  // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement to sign is sent without one.
+  const unsigned = agreements.data?.signatureRequired === false;
+  const definition = useMemo(() => {
+    const whole = withReviewStep(intake.definition);
+    return unsigned ? withoutSigning(whole) : whole;
+  }, [intake.definition, unsigned]);
   const queryClient = useQueryClient();
   const { business } = usePortal();
   const look = formLook(intake.form);
   const [values, setValues] = useState<ScreenValues>(() =>
     screenValues(definition, intake.answers),
   );
-  const fill = useFill(answeredTaxYear(values) ?? intake.taxYear);
+  const fill = useFill(shownTaxYear(definition, values, intake.taxYear));
   const [uploads, setUploads] = useState<IntakeUpload[]>(intake.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
@@ -363,13 +376,9 @@ function IntakeFlow({
     const s = definition.steps.find((x) => x.key === key)!;
     return source.saveStep(key, { answers: stepAnswers(s, values, shown.fields) });
   });
-  // The firm's current agreements for this form's service, signed on the review step.
-  const agreements = useApiQuery(source.agreementsKey, source.agreements);
   // Review Two row 21: the firm's consent checkbox, when Intake Form Settings asks for one.
   const [consent, setConsent] = useState(false);
   const [consentError, setConsentError] = useState('');
-  // Intake Forms Review 3 (R3/Appt-R10): a form with no agreement to sign is sent without one.
-  const unsigned = agreements.data?.signatureRequired === false;
   const agreementShown = agreementMessage(agreementError, agreements.data !== undefined);
   const submit = useApiMutation(
     ({

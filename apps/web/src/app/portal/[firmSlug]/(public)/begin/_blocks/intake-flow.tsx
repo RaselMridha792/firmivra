@@ -31,6 +31,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
+import { FormColorScope } from '../../../../../../components/form-colors';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -57,7 +58,7 @@ import { formLook } from './looks';
 import { myAppointmentsKey } from '../../../(client)/appointments/_components/shared';
 import {
   allAnswers,
-  answeredTaxYear,
+  shownTaxYear,
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
@@ -68,6 +69,7 @@ import {
   saveIssues,
   stepAnswers,
   stepIssues,
+  withoutSigning,
   withReviewStep,
 } from './intake-values';
 
@@ -189,10 +191,13 @@ export function StepBanner({
   subtitle: string | undefined;
 }) {
   return (
-    <div className="mb-3 flex items-center gap-4 rounded-card bg-navigation px-4 py-3 text-on-action">
+    <div
+      data-testid="step-banner"
+      className="mb-3 flex items-center gap-4 rounded-card bg-navigation px-4 py-3 text-on-action"
+    >
       <span
         aria-hidden="true"
-        className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl leading-none font-bold text-heading lining-nums"
+        className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl leading-none font-bold text-(--color-step-number,var(--color-heading)) lining-nums"
       >
         {number}
       </span>
@@ -246,7 +251,9 @@ export function IntakePage({
           <PageState query={draft} isEmpty={() => false}>
             {(found) =>
               found && typeof found === 'object' ? (
-                <IntakeFlow key={found.form} firmSlug={firmSlug} draft={found} />
+                <FormColorScope colors={found.definition.colors}>
+                  <IntakeFlow key={found.form} firmSlug={firmSlug} draft={found} />
+                </FormColorScope>
               ) : (
                 <StartCard firmSlug={firmSlug} form={form} ended={found} />
               )
@@ -447,18 +454,22 @@ function SharedForm({
     <PageState query={draft} isEmpty={() => false}>
       {(d) =>
         d && typeof d === 'object' && d.version === found.version && d.title === found.title ? (
-          <IntakeFlow key={d.form} firmSlug={firmSlug} draft={d} />
+          <FormColorScope colors={d.definition.colors}>
+            <IntakeFlow key={d.form} firmSlug={firmSlug} draft={d} />
+          </FormColorScope>
         ) : (
-          <StartForm
-            notice={null}
-            unavailable={false}
-            found={found}
-            honeypot
-            onStart={async (body) => {
-              const started = await client.startShare(token, { ...body, ...campaignOf() });
-              queryClient.setQueryData(draftKey(firmSlug, found.form), started);
-            }}
-          />
+          <FormColorScope colors={found.definition.colors}>
+            <StartForm
+              notice={null}
+              unavailable={false}
+              found={found}
+              honeypot
+              onStart={async (body) => {
+                const started = await client.startShare(token, { ...body, ...campaignOf() });
+                queryClient.setQueryData(draftKey(firmSlug, found.form), started);
+              }}
+            />
+          </FormColorScope>
         )
       }
     </PageState>
@@ -554,7 +565,7 @@ const ENDED_NOTICE = {
   EXPIRED: 'Your saved form expired and its answers were removed. Please start again below.',
 } as const;
 
-function useFill(taxYear: number): Fill {
+function useFill(taxYear: number | string): Fill {
   const { business } = usePortal();
   return (text: string) => fillIntakeText(text, { taxYear, firmName: business.name });
 }
@@ -583,15 +594,17 @@ function StartCard({
   return (
     <PageState query={definition} isEmpty={() => false}>
       {(found) => (
-        <StartForm
-          notice={notice}
-          unavailable={!found || !found.definition || !found.definition.steps?.length}
-          found={found}
-          onStart={async (body) => {
-            const started = await client.start(form, body);
-            queryClient.setQueryData(draftKey(firmSlug, form), started);
-          }}
-        />
+        <FormColorScope colors={found.definition.colors}>
+          <StartForm
+            notice={notice}
+            unavailable={!found || !found.definition || !found.definition.steps?.length}
+            found={found}
+            onStart={async (body) => {
+              const started = await client.start(form, body);
+              queryClient.setQueryData(draftKey(firmSlug, form), started);
+            }}
+          />
+        </FormColorScope>
       )}
     </PageState>
   );
@@ -725,14 +738,26 @@ function StartForm({
 
 function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }) {
   const { form } = draft;
+  const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
+  // The agreements this draft signs on the review step: its own service's (R14; a shared form's
+  // service may not be the kind's Begin Online one, INTAKE-ACCESS-02).
+  const agreements = useApiQuery(['begin-online', firmSlug, form, 'draft-agreements'], () =>
+    client.agreements(form),
+  );
+  // Appointments Review 4 (R10): the firm turned this service's agreement off, so the review step
+  // shows no agreement or signature and the form is sent without one; the Terms and Privacy
+  // acceptance stays when the firm asks for it, sent on its own (`acceptLegal`).
+  const unsigned = agreements.data?.signatureRequired === false;
   // Client Portal Review 3 R03: a form with no review step of its own gets one, so Continue
   // reaches the review, the agreement and Submit.
-  const definition = useMemo(() => withReviewStep(draft.definition), [draft.definition]);
-  const client = useMemo(() => api.beginOnline(firmSlug), [firmSlug]);
+  const definition = useMemo(() => {
+    const whole = withReviewStep(draft.definition);
+    return unsigned ? withoutSigning(whole) : whole;
+  }, [draft.definition, unsigned]);
   const router = useRouter();
   const queryClient = useQueryClient();
   const [values, setValues] = useState<ScreenValues>(() => screenValues(definition, draft.answers));
-  const fill = useFill(answeredTaxYear(values) ?? draft.taxYear);
+  const fill = useFill(shownTaxYear(definition, values, draft.taxYear));
   const [uploads, setUploads] = useState<IntakeUpload[]>(draft.uploads);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
@@ -795,15 +820,6 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     const s = definition.steps.find((x) => x.key === key)!;
     return client.saveStep(form, key, { answers: stepAnswers(s, values, shown.fields) });
   });
-  // The agreements this draft signs on the review step: its own service's (R14; a shared form's
-  // service may not be the kind's Begin Online one, INTAKE-ACCESS-02).
-  const agreements = useApiQuery(['begin-online', firmSlug, form, 'draft-agreements'], () =>
-    client.agreements(form),
-  );
-  // Appointments Review 4 (R10): the firm turned this service's agreement off, so the review step
-  // shows no agreement or signature and the form is sent without one; the Terms and Privacy
-  // acceptance stays when the firm asks for it, sent on its own (`acceptLegal`).
-  const unsigned = agreements.data?.signatureRequired === false;
   const submit = useApiMutation(
     ({
       signature,
@@ -1199,7 +1215,10 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 onRetry={() => void agreements.refetch()}
                 form={form}
                 value={agreement}
-                onChange={setAgreement}
+                onChange={(next) => {
+                  setAgreement(next);
+                  setAgreementError('');
+                }}
                 error={agreementError}
                 title={look.agreementTitle}
                 viewFull={look.viewFullAgreement}

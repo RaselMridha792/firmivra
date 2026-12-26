@@ -37,6 +37,15 @@ describe('readDefinition and the form settings (23-h)', () => {
     );
   });
 
+  // Intake guide A SH-02.1.
+  it("carries the form's own colours, and none when it has none or they are not valid", () => {
+    const colors = { main: '#14532d', accent: '#9d174d' };
+    expect(readDefinition(withSettings({ colors }), 'ANNUAL_TAX').colors).toEqual(colors);
+    for (const none of [undefined, {}, { colors: null }, { colors: { main: 'red' } }]) {
+      expect(readDefinition(withSettings(none), 'ANNUAL_TAX')).not.toHaveProperty('colors');
+    }
+  });
+
   it('shows the progress bar unless the form turned it off', () => {
     expect(showsProgressBar(tax)).toBe(true);
     expect(showsProgressBar(withSettings({ showProgressBar: true }).definition)).toBe(true);

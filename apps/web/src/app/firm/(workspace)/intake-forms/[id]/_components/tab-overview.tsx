@@ -6,6 +6,7 @@ import {
   type IntakeField,
   type IntakeFormDefinition,
   type IntakeSection,
+  type IntakeView,
 } from '@firmivra/types';
 import type { TileTone } from '@firmivra/ui';
 import {
@@ -16,6 +17,7 @@ import {
   ClipboardText,
   CurrencyDollar,
   FileText,
+  Signature,
   UserCircle,
   UsersThree,
   type Icon,
@@ -23,7 +25,7 @@ import {
 import Link from 'next/link';
 import { GridTable, GroupTable, InfoCard, SectionRows } from './detail-cards';
 import { useDetail } from './detail-frame';
-import { Quiet, answerText, isPlain } from './detail-shared';
+import { Quiet, answerText, isPlain, stamp } from './detail-shared';
 import { OutstandingList, useOutstanding } from './outstanding-list';
 import { Rail } from './detail-rail';
 
@@ -133,6 +135,7 @@ export function OverviewTab() {
             <Quiet>The answers are not available right now.</Quiet>
           </InfoCard>
         ) : null}
+        {responses?.signature ? <SignatureCard signature={responses.signature} /> : null}
         {responses ? (
           <FlagsCard id={id} definition={responses.definition} answers={answers} />
         ) : null}
@@ -211,6 +214,40 @@ export function OverviewTab() {
       </div>
       <Rail />
     </div>
+  );
+}
+
+/** Intake guide A SH-04.1: who signed, how and when, what they agreed to, and the drawing. */
+function SignatureCard({ signature }: { signature: NonNullable<IntakeView['signature']> }) {
+  const drawn = signature.method === 'DRAWN' && signature.imagePng;
+  return (
+    <InfoCard icon={Signature} title="Signature" edit={false} testId="card-signature">
+      <div className="flex flex-col gap-2 text-sm text-text">
+        {drawn ? (
+          // A data URL drawn by the client: next/image adds nothing here.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={`data:image/png;base64,${signature.imagePng}`}
+            alt={`Signature drawn by ${signature.printedName}`}
+            className="aspect-3/1 w-full max-w-sm rounded-card border border-border bg-surface object-contain"
+          />
+        ) : (
+          <p className="font-display text-2xl text-heading italic">{signature.typedSignature}</p>
+        )}
+        <p>
+          {drawn ? 'Drawn' : 'Typed'} by{' '}
+          <span className="font-semibold text-heading">{signature.printedName}</span>
+          {signature.title ? `, ${signature.title}` : ''} on {stamp(signature.signedAt)}
+        </p>
+        <ul aria-label="Agreements signed" className="list-disc pl-5">
+          {signature.agreements.map((a) => (
+            <li key={`${a.title}:${a.version}`}>
+              {a.title} (version {a.version})
+            </li>
+          ))}
+        </ul>
+      </div>
+    </InfoCard>
   );
 }
 
