@@ -14,6 +14,7 @@ import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { useSupportRecord } from '../../_components/support-record';
 import { FirmRequests } from './firm-requests';
 import { STATE_TONE, dayText } from './tax-plans-screen';
 
@@ -55,6 +56,7 @@ export function TaxPlanScreen() {
   const { firmSlug, planId } = useParams<{ firmSlug: string; planId: string }>();
   const key = ['my-tax-plans', firmSlug, planId];
   const plan = useApiQuery(key, () => api.myTaxPlans(firmSlug).get(planId));
+  useSupportRecord(plan.data ? `the tax plan “${plan.data.name}”` : null);
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
       <Link

@@ -208,7 +208,7 @@ test('signed out: a new account is told it can book once the firm approves it', 
   await form.getByLabel('Create a Password *').fill('Sample-pass-2026');
   await form.getByLabel('Confirm Password *').fill('Sample-pass-2026');
   await form.getByRole('radio', { name: /Auburn Office/ }).check();
-  await form.getByRole('checkbox').check();
+  await form.getByRole('checkbox', { name: 'I agree to the' }).check();
   await form.getByRole('button', { name: 'Create Account' }).click();
   await expect(page).toHaveURL(portal('/lvp/sign-up/verify-email'));
   await page.getByRole('textbox', { name: 'Verification code, digit 1' }).fill('000000');

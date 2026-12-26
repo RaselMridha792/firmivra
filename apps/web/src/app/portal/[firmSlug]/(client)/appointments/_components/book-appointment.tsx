@@ -172,7 +172,7 @@ function Booking({
     book.mutate(slot, {
       onSuccess: (appointment) => {
         onBooked(
-          `Booked: ${appointment.type?.name ?? 'Appointment'}, ${when(appointment.startsAt, clientTimezone, firmTimezone)}.`,
+          `Booked: ${appointment.type?.name ?? 'Appointment'} with ${appointment.staffName}, ${when(appointment.startsAt, clientTimezone, firmTimezone)}.`,
         );
       },
       onError: (error) => {

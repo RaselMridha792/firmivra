@@ -88,3 +88,32 @@ test('R09: the client copy line and actions fit a 390 px phone without sideways 
   );
   expect(wide).toBeLessThanOrEqual(0);
 });
+
+test("R09: the client's upload for this return shows there, is linked and released", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openDocuments(page);
+  const docs = page.getByTestId('return-documents');
+  const uploads = docs.getByTestId('return-client-uploads');
+  await expect(
+    uploads.getByRole('heading', { name: 'Uploaded by the client for this return' }),
+  ).toBeVisible();
+  await uploads
+    .getByRole('button', { name: 'Link Rental_Income_2025.xlsx to this return' })
+    .click();
+  // The dialog opens on that file.
+  const dialog = page.getByRole('dialog', { name: 'Link Document' });
+  await expect(dialog.getByLabel('Document').locator('option:checked')).toHaveText(
+    'Rental_Income_2025.xlsx (2025)',
+  );
+  await dialog.getByLabel('Role in this return').selectOption({ label: 'Filed Return' });
+  await dialog.getByRole('button', { name: 'Link', exact: true }).click();
+  await expect(page.getByText('Document linked.')).toBeVisible();
+  // It moved to the return's own documents, where it can be released.
+  await expect(uploads).toHaveCount(0);
+  await docs.getByRole('button', { name: 'Release Rental_Income_2025.xlsx to the client' }).click();
+  await expect(docs.getByTestId('return-client-copy')).toContainText(
+    'The client sees Rental_Income_2025.xlsx in Tax Returns.',
+  );
+});

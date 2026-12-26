@@ -49,8 +49,38 @@ export class AdapterError extends Error {
   }
 }
 
+/**
+ * Automations Review 3 R03: one kind of client event a provider reports ("invoice.paid"), with the
+ * plain words the rule builder shows for it. An adapter's list is fixed in its code, never read
+ * from what a provider happens to send.
+ */
+export interface AdapterEventType {
+  /** A short lower-case code: letters, digits, dots, dashes and underscores. */
+  type: string;
+  label: string;
+}
+
+/**
+ * Automations Review 3 R03: one occurrence a sync found, already checked by the adapter and
+ * matched to one of the firm's clients. Only these four values are kept (the provider's own id is
+ * stored as a hash); the provider's payload never leaves the adapter.
+ */
+export interface AdapterClientEvent {
+  /** One of the adapter's `automationEvents`; any other type is dropped. */
+  type: string;
+  clientId: string;
+  /** The provider's own id of the occurrence: the same id twice is one event. */
+  providerEventId: string;
+  occurredAt: Date;
+}
+
 export interface ProviderAdapter {
   readonly provider: string;
+  /**
+   * Automations Review 3 R03: the client events this adapter reports from its sync. Automations
+   * offers "Provider event received" only while a registered adapter lists some.
+   */
+  readonly automationEvents?: readonly AdapterEventType[];
   /** OAUTH2 and PROVIDER_LINK: the provider's authorization address for the browser. */
   authorizeUrl?(input: {
     redirectUri: string;
@@ -76,7 +106,7 @@ export interface ProviderAdapter {
     secret: string | null;
     connection: AdapterConnection;
     entity: string;
-  }): Promise<{ records: number; failed: number }>;
+  }): Promise<{ records: number; failed: number; events?: AdapterClientEvent[] }>;
   /** Revokes the provider's access on disconnect (best effort). */
   revoke?(secret: string | null, connection: AdapterConnection): Promise<void>;
 }

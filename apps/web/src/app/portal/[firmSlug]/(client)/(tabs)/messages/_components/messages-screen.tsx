@@ -6,14 +6,29 @@ import { ArrowRight, Eye, Mail, MessageSquareText, Send } from 'lucide-react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { PageState } from '../../../../../../../components/page-state';
+import { useMe } from '../../../../../../../components/signed-in';
 import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { usePortal } from '../../../../layout';
+import { draftStore } from './message-draft';
 import { fromLabel, when } from './message-parts';
 import { NewMessageDialog, ThreadDialog } from './thread-dialogs';
 import { usePagedRows, useListParams, useScrollRestore } from '../../../_components/list-state';
 import { useMessagesAllowed } from '../../../_components/my-contact';
+import { keptReference } from '../../../_components/support-context';
 import styles from './messages-screen.module.css';
+
+/** Every conversation the filter and search match (R11): the API gives at most 100 at a time. */
+async function allThreads(slug: string, filter: Filter, search: string | undefined) {
+  const items: MyMessageThread[] = [];
+  let cursor: string | undefined;
+  do {
+    const next = await api.myMessages(slug).list({ filter, search, cursor, limit: 100 });
+    items.push(...next.items);
+    cursor = next.nextCursor ?? undefined;
+  } while (cursor);
+  return { items };
+}
 
 const FILTERS = ['all', 'from-firm', 'sent'] as const;
 type Filter = (typeof FILTERS)[number];
@@ -49,7 +64,9 @@ export function MessagesScreen() {
   // the client reads and can change both before sending.
   const support = searchParams.get('support') === '1';
   const supportPage = searchParams.get('page')?.slice(0, 80) ?? 'the portal';
-  const supportRef = searchParams.get('ref')?.slice(0, 200) ?? null;
+  const { me } = useMe();
+  const supportRef =
+    searchParams.get('ref') === '1' ? keptReference(draftStore(), slug, me.user.id) : null;
   const packageDraft = useMemo<CreateMyMessageThreadRequest | undefined>(
     () =>
       askPackage
@@ -95,7 +112,7 @@ export function MessagesScreen() {
   const canMessage = useMessagesAllowed(slug);
   const term = useDeferredValue(search.trim());
   const list = useApiQuery(['my-messages', slug, 'list', filter, term], () =>
-    api.myMessages(slug).list({ filter, search: term || undefined, limit: 100 }),
+    allThreads(slug, filter, term || undefined),
   );
   useScrollRestore(list.isSuccess);
   const filters: [Filter, string][] = [

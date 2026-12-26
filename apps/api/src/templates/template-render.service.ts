@@ -285,7 +285,8 @@ export class TemplateRenderService {
     // Money is the invoice's total while it is open and nothing once paid; partial payments are
     // not summed here, so a field this cannot be sure of stays unresolved.
     if (i.status === 'PAID') put(values, 'Balance Due', money(0, i.currency));
-    if (i.status === 'OPEN') put(values, 'Payment Link', this.portal(slug, `/invoices/${id}/pay`));
+    // Client Portal Review 3 R10: the invoice's own page, where Pay Now is.
+    if (i.status === 'OPEN') put(values, 'Payment Link', this.portal(slug, `/invoices/${id}`));
   }
 
   private async task(

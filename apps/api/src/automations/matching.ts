@@ -3,7 +3,7 @@ import type { TxClient } from '@firmivra/db';
 import type { AutomationCondition } from '@firmivra/types';
 import { liveClient } from '../tasks/task-common.js';
 import { AUDIT_EVENTS, clientTypes, loadAuditEvent, providerName } from './audit-events.js';
-import { CONFIRMABLE_EVENTS } from './catalog.js';
+import { CONFIRMABLE_EVENTS, eventOf, PROVIDER_EVENT } from './catalog.js';
 import type { FieldValue } from './logic.js';
 import { withClient } from '../appointments/appointment-party.js';
 import type { BusinessCalendar } from './business-days.js';
@@ -692,9 +692,9 @@ const LOADERS: Record<string, Loader> = {
 };
 
 /**
- * Bounded provider-event reader for future adapters. This event stays out of the live catalog and
- * LOADERS until an inbound adapter records it; keeping this helper makes the SQL contract and cap
- * testable without exposing an event that cannot currently occur.
+ * Automations Review 3 R03: the bounded reader of "Provider event received" (the client events a
+ * provider adapter's sync recorded). It is used only while the event is in the catalog, which is
+ * while a registered adapter reports client events (catalog.ts `setProviderEventTypes`).
  */
 export async function loadProviderEventCandidates(tx: TxClient, s: Scope): Promise<Candidate[]> {
   type ProviderEventRow = {
@@ -861,7 +861,9 @@ export async function loadCandidates(
   timing: Timing,
   scope: Scope,
 ): Promise<Candidate[]> {
-  const load = LOADERS[event];
+  const load =
+    LOADERS[event] ??
+    (event === PROVIDER_EVENT && eventOf(event) ? loadProviderEventCandidates : undefined);
   if (!load) return [];
   const rows = await load(tx, scope);
   return withClientContext(

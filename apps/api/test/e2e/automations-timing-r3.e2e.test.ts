@@ -18,6 +18,7 @@ import {
   AutomationRuleDetail,
   AutomationRunDetail,
   AutomationRunPage,
+  AutomationSettingsView,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
@@ -29,7 +30,9 @@ import {
   type BusinessCalendar,
   STANDARD_HOURS,
   businessDaysLater,
+  isBusinessDay,
 } from '../../src/automations/business-days.js';
+import { AutomationsReadService } from '../../src/automations/automations-read.service.js';
 import { AutomationEngine } from '../../src/automations/engine.service.js';
 import { NOTIFY_SERVICE } from '../../src/notify/notify.types.js';
 
@@ -439,5 +442,95 @@ describe('Time Saved (Automations Review 3 R22)', () => {
     await newClient('Saved two');
     expect(await engine.scanRule(firm, rule.id)).toMatchObject({ started: 1 });
     expect(await timeSaved()).toBe(before + per + (per + 7));
+  });
+});
+
+describe('the business-day calendar (Automations Review 3 R20)', () => {
+  it('is Monday to Friday with the firm’s hours and closed days; a weekend opening is no business day', async () => {
+    const weekdays = (closesFriday: string) =>
+      [1, 2, 3, 4, 5].map((weekday) => ({
+        weekday,
+        opensAt: '09:00',
+        closesAt: weekday === 5 ? closesFriday : '17:00',
+      }));
+    // No office hours saved yet: Monday to Friday, 9:00 to 17:00.
+    const before = AutomationSettingsView.parse(ok(await call('get', '/settings')));
+    expect(before.timezone).toBe(NY);
+    expect(before.businessDays.hours).toEqual(weekdays('17:00'));
+
+    // The main office closes early on Fridays and also opens on Saturdays.
+    const office = await inFirm((tx) =>
+      tx.firmOffice.create({
+        data: { businessId: firm, name: 'Main office (fake)', isMain: true },
+        select: { id: true },
+      }),
+    );
+    const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
+    await inFirm((tx) =>
+      tx.firmOfficeHours.createMany({
+        data: [...weekdays('13:00'), { weekday: 6, opensAt: '10:00', closesAt: '14:00' }].map(
+          (h) => ({
+            businessId: firm,
+            officeId: office.id,
+            weekday: h.weekday,
+            opensAt: time(h.opensAt),
+            closesAt: time(h.closesAt),
+          }),
+        ),
+      }),
+    );
+    // A Wednesday at least a week ahead is a firm holiday; the Thursday has a two-hour block only.
+    let holiday = addDays(zonedDate(NY, Date.now()), 7);
+    while (new Date(`${holiday}T00:00:00Z`).getUTCDay() !== 3) holiday = addDays(holiday, 1);
+    const thursday = addDays(holiday, 1);
+    const friday = addDays(holiday, 2);
+    const saturday = addDays(holiday, 3);
+    const monday = addDays(holiday, 5);
+    await inFirm((tx) =>
+      tx.blockedTime.createMany({
+        data: [
+          {
+            businessId: firm,
+            userId: null,
+            startsAt: new Date(zonedInstant(NY, holiday, 0)),
+            endsAt: new Date(zonedInstant(NY, thursday, 0)),
+            reason: 'Fake firm holiday',
+          },
+          {
+            businessId: firm,
+            userId: null,
+            startsAt: new Date(zonedInstant(NY, thursday, 10 * 60)),
+            endsAt: new Date(zonedInstant(NY, thursday, 12 * 60)),
+            reason: 'Fake staff meeting',
+          },
+        ],
+      }),
+    );
+
+    const view = AutomationSettingsView.parse(ok(await call('get', '/settings')));
+    // Saturday's opening is not listed: business days are Monday to Friday.
+    expect(view.businessDays.hours).toEqual(weekdays('13:00'));
+    expect(view.businessDays.closedDays).toContain(holiday);
+    expect(view.businessDays.closedDays).not.toContain(thursday);
+    expect(view.businessDays.closedDays).not.toContain(saturday);
+    expect([...view.businessDays.closedDays].sort()).toEqual(view.businessDays.closedDays);
+
+    // The engine counts on the same calendar.
+    const read = app.get(AutomationsReadService, { strict: false });
+    const calendar = await inFirm((tx) => read.businessCalendar(tx, firm, NY, new Date()));
+    expect(isBusinessDay(calendar, holiday)).toBe(false);
+    expect(isBusinessDay(calendar, thursday)).toBe(true);
+    expect(isBusinessDay(calendar, saturday)).toBe(false);
+    const moment = (date: string, minutes: number) => new Date(zonedInstant(NY, date, minutes));
+    // Tuesday 15:00, one business day: the holiday is skipped, so Thursday 15:00.
+    expect(businessDaysLater(moment(addDays(holiday, -1), 15 * 60), 1, calendar)).toEqual(
+      moment(thursday, 15 * 60),
+    );
+    // Friday noon, while open: that day counts, so one business day is Monday noon (no Saturday).
+    expect(businessDaysLater(moment(friday, 12 * 60), 1, calendar)).toEqual(
+      moment(monday, 12 * 60),
+    );
+    // Friday 14:00, after the early closing: it rolls to Monday at opening.
+    expect(businessDaysLater(moment(friday, 14 * 60), 0, calendar)).toEqual(moment(monday, 9 * 60));
   });
 });

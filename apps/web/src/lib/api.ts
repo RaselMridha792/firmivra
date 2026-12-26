@@ -896,7 +896,7 @@ export const api = {
   /** Messages (R20): the signed-in client's messages with the firm, per firm (portal). */
   myMessages: (firmSlug: string) =>
     dev && mocked('myMessages')
-      ? myMessagesMock(firmSlug)
+      ? failable('myMessages', myMessagesMock(firmSlug))
       : createMyMessagesClient(request, firmSlug),
   /** Messages (R20): the signed-in login's private note and its reminder, per firm (portal). */
   myNotes: (firmSlug: string) =>

@@ -25,6 +25,13 @@ const OFFLINE_METHODS: Readonly<Record<string, string>> = {
   OTHER: 'Other',
 };
 
+/**
+ * R10: how a payment still processing (or failed) was made. Stripe says so for a bank debit; a
+ * checkout that is not finished has no method yet, so it isn't called a card.
+ */
+export const pendingMethod = (p: Pick<MyInvoiceDetail['payments'][number], 'method'>) =>
+  p.method === 'ACH' ? 'Bank transfer (ACH)' : p.method === 'CARD' ? 'Card' : 'Online payment';
+
 /** Every payment that has a receipt, newest first. A pending or failed card payment has none. */
 export function receiptsOf(invoice: MyInvoiceDetail): Receipt[] {
   const cards: Receipt[] = invoice.payments

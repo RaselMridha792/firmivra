@@ -34,6 +34,7 @@ import { day, lockClient } from '../workspaces/common.js';
 import { reassignClientTasks } from '../workspaces/tasks.service.js';
 import {
   actionOf,
+  PROVIDER_EVENT,
   RESOURCE_PAGES,
   RULE_CLIENT_PRIORITIES,
   RULE_CLIENT_STATUSES,
@@ -47,6 +48,7 @@ import {
   loadCandidates,
   loadRecordContext,
   missedSince,
+  providerEventFilterOf,
 } from './matching.js';
 
 type Action = {
@@ -65,6 +67,8 @@ type Outcome =
   | { ok: false; code: string; retryable: boolean; detail: string };
 
 const DAY = 86_400_000;
+/** A firm day as an occurrence key ("2026-12-01"). */
+const DAY_KEY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 /** Automations Review 3 R15: events about money still owed on an invoice. */
 const UNPAID_INVOICE_EVENTS = new Set(['invoice.overdue', 'invoice.partially_paid']);
 const short = (s: string) => s.slice(0, 280);
@@ -117,6 +121,27 @@ const FIELD_ACTIONS = {
 /** Config equality for conflict checks must ignore object key insertion order. */
 export const sameActionConfig = (left: unknown, right: unknown): boolean =>
   canonicalJson(left) === canonicalJson(right);
+const TAG_ACTIONS = ['ADD_CLIENT_TAGS', 'REMOVE_CLIENT_TAGS'];
+const tagIdsOf = (config: unknown): string[] => {
+  const ids = (config as { tagIds?: unknown } | null)?.tagIds;
+  return Array.isArray(ids) ? ids.filter((v): v is string => typeof v === 'string') : [];
+};
+type ActionLike = { type: string; config: unknown };
+/**
+ * Automations Review 3 R12: two actions that can't both hold for one client. Either they set the
+ * same field (status, assigned staff, priority) to different values, or one adds a tag the other
+ * removes.
+ */
+export const actionsConflict = (a: ActionLike, b: ActionLike): boolean => {
+  if (a.type in FIELD_ACTIONS) return a.type === b.type && !sameActionConfig(a.config, b.config);
+  if (TAG_ACTIONS.includes(a.type) && TAG_ACTIONS.includes(b.type) && a.type !== b.type) {
+    const other = new Set(tagIdsOf(b.config));
+    return tagIdsOf(a.config).some((id) => other.has(id));
+  }
+  return false;
+};
+const conflictField = (type: string): string =>
+  type in FIELD_ACTIONS ? FIELD_ACTIONS[type as keyof typeof FIELD_ACTIONS] : 'tags';
 const RANK: Record<string, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
 /** Higher priority first, then the older rule, then by id: the same order from every rule's scan. */
 const byPrecedence = (
@@ -281,6 +306,46 @@ export class AutomationEngine {
               businessCalendarLookbackStart(now, ctx.timezone),
             )
           : undefined;
+      // A page whose matching occurrences all have runs already ends the newest-first read.
+      const handledPage = async (page: Candidate[]): Promise<boolean> => {
+        const pageKeys = [
+          ...new Set(
+            page
+              .filter((c) =>
+                matches(
+                  c.fields,
+                  v.matchMode,
+                  view.conditions.map((condition) => ({
+                    ...condition,
+                    value: condition.value ?? undefined,
+                  })),
+                  ctx.today,
+                ),
+              )
+              .map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`),
+          ),
+        ];
+        if (pageKeys.length === 0) return false;
+        const existingKeys = new Set(
+          (
+            await tx.automationRun.findMany({
+              where: { businessId, ruleId, dryRun: false, sourceEventKey: { in: pageKeys } },
+              select: { sourceEventKey: true },
+            })
+          ).map((run) => run.sourceEventKey),
+        );
+        return pageKeys.every((key) => existingKeys.has(key));
+      };
+      const providerFilter =
+        v.triggerEvent === PROVIDER_EVENT
+          ? providerEventFilterOf(
+              view.conditions.map((condition) => ({
+                ...condition,
+                value: condition.value ?? undefined,
+              })),
+              v.matchMode,
+            )
+          : undefined;
       const found = await loadCandidates(
         tx,
         v.triggerEvent,
@@ -294,35 +359,11 @@ export class AutomationEngine {
           ...(calendar ? { calendar } : {}),
           ...(view.trigger.source ? { source: view.trigger.source } : {}),
           ...(view.trigger.onDate ? { onDate: view.trigger.onDate } : {}),
-          stopAuditPageIfHandled: async (page) => {
-            const pageKeys = [
-              ...new Set(
-                page
-                  .filter((c) =>
-                    matches(
-                      c.fields,
-                      v.matchMode,
-                      view.conditions.map((condition) => ({
-                        ...condition,
-                        value: condition.value ?? undefined,
-                      })),
-                      ctx.today,
-                    ),
-                  )
-                  .map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`),
-              ),
-            ];
-            if (pageKeys.length === 0) return false;
-            const existingKeys = new Set(
-              (
-                await tx.automationRun.findMany({
-                  where: { businessId, ruleId, dryRun: false, sourceEventKey: { in: pageKeys } },
-                  select: { sourceEventKey: true },
-                })
-              ).map((run) => run.sourceEventKey),
-            );
-            return pageKeys.every((key) => existingKeys.has(key));
-          },
+          stopAuditPageIfHandled: handledPage,
+          // Automations Review 3 R03: provider events are read newest first within a hard cap;
+          // positive Connection and Event type conditions narrow the read itself.
+          ...(v.triggerEvent === PROVIDER_EVENT ? { stopProviderPageIfHandled: handledPage } : {}),
+          ...(providerFilter ? { providerEventFilter: providerFilter } : {}),
         },
       );
       const hit = found.filter((c) =>
@@ -496,9 +537,7 @@ export class AutomationEngine {
               r.actionConditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
               ctx.today,
             ) &&
-            applicableActions.some(
-              (action) => action.type === r.type && !sameActionConfig(action.config, r.config),
-            );
+            applicableActions.some((action) => actionsConflict(action, r));
           if (!matchesRule) return false;
 
           const sourceEventKey = `${v.triggerEvent}:${c.recordId}:${c.occurrence}`;
@@ -597,7 +636,8 @@ export class AutomationEngine {
 
   /**
    * Automations Review 3 R12: the other live rules on this event and timing whose actions set one
-   * of the client fields this rule sets, to a different value.
+   * of the client fields this rule sets, to a different value, or add a tag this rule removes (or
+   * remove one it adds).
    */
   private async rivalsOf(
     tx: TxClient,
@@ -612,7 +652,7 @@ export class AutomationEngine {
     actions: Action[],
     missedDefaults: { policy: MissedPolicy; days: number },
   ) {
-    const mine = actions.filter((a) => a.type in FIELD_ACTIONS);
+    const mine = actions.filter((a) => a.type in FIELD_ACTIONS || TAG_ACTIONS.includes(a.type));
     if (mine.length === 0) return [];
     const others = await tx.automationRule.findMany({
       where: {
@@ -635,11 +675,7 @@ export class AutomationEngine {
         return [];
       const view = viewOf(ov);
       return view.actions.flatMap((action) => {
-        if (
-          !(action.type in FIELD_ACTIONS) ||
-          !mine.some((m) => m.type === action.type && !sameActionConfig(m.config, action.config))
-        )
-          return [];
+        if (!mine.some((m) => actionsConflict(m, action))) return [];
         return [
           {
             id: o.id,
@@ -649,7 +685,7 @@ export class AutomationEngine {
             type: action.type,
             config: action.config,
             actionConditions: action.onlyIf ?? [],
-            field: FIELD_ACTIONS[action.type as keyof typeof FIELD_ACTIONS],
+            field: conflictField(action.type),
             matchMode: ov.matchMode,
             conditions: view.conditions,
             versionCreatedAt: ov.createdAt,
@@ -883,21 +919,29 @@ export class AutomationEngine {
       }
       // Automations Review 3 R15: a message about an unpaid invoice stops once it is paid in full
       // or canceled (a delayed reminder never chases money that is no longer owed).
-      if (
+      const outdated =
         actionOf(action.type)?.contactsClient &&
         run.recordId &&
-        UNPAID_INVOICE_EVENTS.has(run.sourceEventKey.split(':')[0] ?? '') &&
-        !(await this.invoiceStillOwed(businessId, run.recordId))
-      ) {
+        UNPAID_INVOICE_EVENTS.has(run.sourceEventKey.split(':')[0] ?? '')
+          ? await this.invoiceReminderOutdated(businessId, run.recordId, run.sourceEventKey)
+          : null;
+      if (outdated) {
         await this.finish(
           businessId,
           e.id,
-          {
-            ok: false,
-            code: 'INVOICE_SETTLED',
-            retryable: false,
-            detail: 'The invoice was paid or canceled, so this reminder stopped',
-          },
+          outdated === 'SETTLED'
+            ? {
+                ok: false,
+                code: 'INVOICE_SETTLED',
+                retryable: false,
+                detail: 'The invoice was paid or canceled, so this reminder stopped',
+              }
+            : {
+                ok: false,
+                code: 'INVOICE_DUE_DATE_CHANGED',
+                retryable: false,
+                detail: 'The invoice’s due date was changed, so this reminder stopped',
+              },
           'SKIPPED',
         );
         state.set(e.actionKey, 'SKIPPED');
@@ -1093,6 +1137,9 @@ export class AutomationEngine {
             'firm.name': firm?.name ?? '',
             'record.label': found,
             'date.today': today,
+            ...(run.recordKind === 'invoice' && run.recordId
+              ? await this.invoiceValues(tx, businessId, run.recordId)
+              : {}),
           } as Record<string, string>,
           client,
         };
@@ -2032,18 +2079,70 @@ export class AutomationEngine {
     return !!row && row.status === 'SCHEDULED' && row.startsAt.toISOString() === startsAt;
   }
 
-  /** Automations Review 3 R15: the invoice is still open with something owed on it. */
-  private async invoiceStillOwed(businessId: string, invoiceId: string): Promise<boolean> {
+  /**
+   * Automations Review 3 R15: why a reminder about an unpaid invoice is out of date, or null while
+   * it still stands. SETTLED: paid in full or canceled. DUE_DATE_CHANGED (an overdue reminder
+   * only): the due date it was counted from was moved, so it is no longer late for that date (a
+   * new due date that passes starts its own run).
+   */
+  private async invoiceReminderOutdated(
+    businessId: string,
+    invoiceId: string,
+    sourceEventKey: string,
+  ): Promise<'SETTLED' | 'DUE_DATE_CHANGED' | null> {
     return this.inFirm(businessId, async (tx) => {
       const invoice = await tx.invoice.findFirst({
         where: { businessId, id: invoiceId },
-        select: { status: true, totalCents: true },
+        select: { status: true, totalCents: true, dueOn: true },
       });
-      if (!invoice || invoice.status !== 'OPEN') return false;
+      if (!invoice || invoice.status !== 'OPEN') return 'SETTLED';
       const [row] = await tx.$queryRaw<{ paid: string }[]>`
         SELECT app_invoice_paid_cents(${invoiceId}::uuid)::text AS paid`;
-      return Number(row?.paid ?? 0) < invoice.totalCents;
+      if (Number(row?.paid ?? 0) >= invoice.totalCents) return 'SETTLED';
+      const [event, , ...occurrence] = sourceEventKey.split(':');
+      const countedFrom = occurrence.join(':');
+      const dueOn = invoice.dueOn ? invoice.dueOn.toISOString().slice(0, 10) : '';
+      return event === 'invoice.overdue' && DAY_KEY.test(countedFrom) && dueOn !== countedFrom
+        ? 'DUE_DATE_CHANGED'
+        : null;
     });
+  }
+
+  /**
+   * Automations Review 3 R15: an invoice's merge fields as they are when the action runs: its
+   * number, what is still owed (the total less every payment, online and offline), the total and
+   * the due date. A follow-up after a part payment so names the remaining balance only.
+   */
+  private async invoiceValues(
+    tx: TxClient,
+    businessId: string,
+    invoiceId: string,
+  ): Promise<Record<string, string>> {
+    const invoice = await tx.invoice.findFirst({
+      where: { businessId, id: invoiceId },
+      select: { number: true, totalCents: true, dueOn: true },
+    });
+    if (!invoice) return {};
+    const [row] = await tx.$queryRaw<{ paid: string }[]>`
+      SELECT app_invoice_paid_cents(${invoiceId}::uuid)::text AS paid`;
+    const usd = (cents: number) =>
+      `$${(cents / 100).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+    return {
+      'invoice.number': invoice.number,
+      'invoice.balanceDue': usd(Math.max(invoice.totalCents - Number(row?.paid ?? 0), 0)),
+      'invoice.total': usd(invoice.totalCents),
+      'invoice.dueDate': invoice.dueOn
+        ? new Intl.DateTimeFormat('en-US', {
+            timeZone: 'UTC',
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          }).format(invoice.dueOn)
+        : '',
+    };
   }
 
   private async stillHolds(

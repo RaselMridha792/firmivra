@@ -72,7 +72,8 @@ const signUps = {} as Record<
   | 'keepB'
   | 'contactEmail'
   | 'contactPhone'
-  | 'contactAuto',
+  | 'contactAuto'
+  | 'unsureAuto',
   SignUp
 >;
 const records = {} as Record<
@@ -1052,7 +1053,12 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
 
   it('F08 to F10: Link Existing Record waits for the three checks with permission to link, then keeps the Client ID', async () => {
     const before = await detail(signUps.linkB);
-    expect(before.allowedActions).toEqual(['DECLINE', 'KEEP_PENDING', 'NOT_A_MATCH']);
+    expect(before.allowedActions).toEqual([
+      'DECLINE',
+      'KEEP_PENDING',
+      'NOT_A_MATCH',
+      'OVERRIDE_MATCH',
+    ]);
     expect(before.candidates).toMatchObject([
       {
         clientId: records.linkB,
@@ -1248,13 +1254,13 @@ describe("R04: a business client's contact person signs up (Client Portal Review
     ]);
   });
 
-  it('keeps the business details and an override in the database; the request still waits', async () => {
+  it('an override by Owner or Admin records who, why and on what; the approval then confirms the type', async () => {
     const s = signUps.contactPhone;
-    const reviewer = staff.ownerX.id;
-    await asOwner({ kind: 'business', businessId: firmX.id }, async (tx) => {
-      await tx.clientAccount.update({
+    await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.clientAccount.update({
         where: { id: s.accountId },
         data: {
+          accountType: 'BUSINESS',
           businessName: 'Example Bakery LLC (fake)',
           businessAddressLine1: '100 Example Street',
           businessCity: 'Las Vegas',
@@ -1263,39 +1269,116 @@ describe("R04: a business client's contact person signs up (Client Portal Review
           businessEinStatus: 'HAS_EIN',
           classificationReview: true,
         },
-      });
-      const override = {
-        resolution: 'OVERRIDDEN' as const,
-        reviewedByUserId: reviewer,
-        reviewedAt: new Date(),
-        rationale: 'Two businesses share this phone',
-        evidence: 'Called the number on the record',
-      };
-      const key = {
-        businessId: firmX.id,
-        clientAccountId: s.accountId,
-        candidateClientId: records.business,
-      };
-      await tx.clientSignupMatchCandidate.upsert({
-        where: { businessId_clientAccountId_candidateClientId: key },
-        create: { ...key, matchedOn: ['contact_phone'], ...override },
-        update: override,
-      });
-    });
-    expect((await detail(s)).candidates[0]).toMatchObject({ resolution: 'OVERRIDDEN' });
-    // No route overrides a match yet (who may is the owner's answer), so approving is still refused.
-    const res = await approve(s);
-    expect([res.status, codeOf(res)]).toEqual([409, 'POTENTIAL_MATCH']);
-    const stored = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
-      tx.clientAccount.findUniqueOrThrow({ where: { id: s.accountId } }),
+      }),
     );
-    expect(stored).toMatchObject({
-      status: 'PENDING_APPROVAL',
-      businessName: 'Example Bakery LLC (fake)',
-      businessState: 'NV',
-      businessEinStatus: 'HAS_EIN',
+    const before = await detail(s);
+    expect(before).toMatchObject({
       classificationReview: true,
+      business: {
+        name: 'Example Bakery LLC (fake)',
+        addressLine1: '100 Example Street',
+        addressLine2: null,
+        city: 'Las Vegas',
+        state: 'NV',
+        postalCode: '89101',
+        einStatus: 'HAS_EIN',
+      },
     });
+    expect(before.allowedActions).toContain('OVERRIDE_MATCH');
+    expect(before.allowedActions).not.toContain('APPROVE');
+
+    const path = `/${s.accountId}/override-match`;
+    const words = {
+      reason: 'Two businesses share this phone',
+      evidence: 'Called the number on the record',
+    };
+    const body = { ...(await write(s)), ...words };
+    const refused = async (res: Response) => [res.status, codeOf(res)];
+    expect(await refused(await as(staff.staffX, 'post', path, body))).toEqual([403, 'FORBIDDEN']);
+    expect((await as(ownerY, 'post', path, body, firmY.id)).status).toBe(404);
+    expect(
+      await refused(await as(staff.adminX, 'post', path, { ...body, evidence: undefined })),
+    ).toEqual([400, 'VALIDATION_FAILED']);
+    expect(await refused(await as(staff.adminX, 'post', path, { ...body, version: 99 }))).toEqual([
+      409,
+      'STALE_VERSION',
+    ]);
+
+    const done = await as(staff.adminX, 'post', path, body);
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({ overridden: 1, version: body.version + 1 });
+    // A retry with the same key answers the same and does nothing again.
+    expect((await as(staff.adminX, 'post', path, body)).body).toMatchObject(done.body as object);
+
+    const [kept, audit] = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      Promise.all([
+        tx.clientSignupMatchCandidate.findFirstOrThrow({
+          where: { clientAccountId: s.accountId, candidateClientId: records.business },
+        }),
+        tx.auditLog.findMany({
+          where: { entityId: s.accountId, action: 'client_sign_up.match_overridden' },
+        }),
+      ]),
+    );
+    expect(kept).toMatchObject({
+      resolution: 'OVERRIDDEN',
+      reviewedByUserId: staff.adminX.id,
+      rationale: words.reason,
+      evidence: words.evidence,
+    });
+    expect(kept.reviewedAt).not.toBeNull();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ actorUserId: staff.adminX.id });
+    // The member's words stay on the request, never in the audit log.
+    expect(JSON.stringify(audit[0]!.metadata)).not.toContain('phone');
+
+    const after = await detail(s);
+    expect(after.candidates[0]).toMatchObject({ resolution: 'OVERRIDDEN' });
+    expect(after.allowedActions).toContain('APPROVE');
+    expect(after.allowedActions).not.toContain('OVERRIDE_MATCH');
+    expect(after.history).toContainEqual(
+      expect.objectContaining({
+        kind: 'MATCH_OVERRIDDEN',
+        actorName: 'Fake staff',
+        note: words.reason,
+        evidence: words.evidence,
+      }),
+    );
+
+    // The applicant wasn't sure of the account type: the approval must confirm it.
+    expect(await refused(await approve(s))).toEqual([409, 'CLASSIFICATION_REQUIRED']);
+    expect(await account(s)).toMatchObject({ status: 'PENDING_APPROVAL', clientId: null });
+    const approved = await approve(s, { accountType: 'BUSINESS' });
+    expect(approved.status).toBe(200);
+    expect(approved.body.clientId).not.toBe(records.business);
+    const client = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.client.findUniqueOrThrow({
+        where: { id: approved.body.clientId as string },
+        include: { profile: true },
+      }),
+    );
+    expect(client).toMatchObject({
+      accountType: 'BUSINESS',
+      profile: {
+        businessName: 'Example Bakery LLC (fake)',
+        addressLine1: '100 Example Street',
+        city: 'Las Vegas',
+        state: 'NV',
+        postalCode: '89101',
+        einStatus: 'HAS_EIN',
+        einLast4: null,
+      },
+    });
+    expect((await detail(s)).classificationReview).toBe(false);
+  });
+
+  it('an email match is never overridden: one email, one client', async () => {
+    const res = await as(staff.ownerX, 'post', `/${signUps.emailB.accountId}/override-match`, {
+      ...(await write(signUps.emailB)),
+      reason: 'Trying anyway',
+      evidence: 'Nothing',
+    });
+    expect([res.status, codeOf(res)]).toEqual([409, 'DUPLICATE_EMAIL']);
   });
 
   it('the firm may say it is not this person: it is someone else at the business', async () => {
@@ -1338,6 +1421,25 @@ describe("R04: a business client's contact person signs up (Client Portal Review
         status: 'PENDING_APPROVAL',
         clientId: null,
         matchStatus: 'POTENTIAL_MATCH',
+      });
+
+      // Nobody matches, but the person wasn't sure of the account type: the firm reviews it.
+      await signUp('unsureAuto', firmX, 45);
+      await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+        tx.clientAccount.update({
+          where: { id: signUps.unsureAuto.accountId },
+          data: { classificationReview: true },
+        }),
+      );
+      expect(
+        await db.withScope({ kind: 'business', businessId: firmX.id }, (tx) =>
+          approveAutomatically(tx, firmX.id, signUps.unsureAuto.accountId),
+        ),
+      ).toEqual({ approved: false });
+      expect(await account(signUps.unsureAuto)).toMatchObject({
+        status: 'PENDING_APPROVAL',
+        clientId: null,
+        matchStatus: 'NO_MATCH',
       });
     } finally {
       await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>

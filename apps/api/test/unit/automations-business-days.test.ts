@@ -7,6 +7,7 @@ import {
   businessDaysShifted,
   hoursOf,
   isBusinessDay,
+  upcomingClosedDays,
 } from '../../src/automations/business-days.js';
 import { delayWords } from '../../src/automations/logic.js';
 import { timingHolds } from '../../src/automations/matching.js';
@@ -79,6 +80,44 @@ describe('business days (Automations Review 3 R20)', () => {
     expect(later('2026-12-17T20:00:00Z', 1, cal({ hours }))).toBe('2026-12-18T18:00:00.000Z');
     // No hours stored: Monday to Friday, 9:00 to 17:00.
     expect(hoursOf([])).toBe(STANDARD_HOURS);
+  });
+
+  it('counts Monday to Friday only, even for an office that opens on a weekend', () => {
+    const t = (h: number, m = 0) => new Date(Date.UTC(1970, 0, 1, h, m));
+    const hours = hoursOf([
+      ...[1, 2, 3, 4, 5].map((weekday) => ({ weekday, opensAt: t(9), closesAt: t(17) })),
+      { weekday: 6, opensAt: t(10), closesAt: t(14) },
+      { weekday: 0, opensAt: t(10), closesAt: t(14) },
+    ]);
+    expect([...hours.keys()].sort()).toEqual([1, 2, 3, 4, 5]);
+    const weekdays = cal({ hours });
+    // Saturday Dec 12 and Sunday Dec 13, 2026 are never business days.
+    expect(isBusinessDay(weekdays, '2026-12-12')).toBe(false);
+    expect(isBusinessDay(weekdays, '2026-12-13')).toBe(false);
+    // Friday 10:00, one business day: Monday 10:00, not Saturday.
+    expect(later('2026-12-11T15:00:00Z', 1, weekdays)).toBe('2026-12-14T15:00:00.000Z');
+    // Saturday noon, during the office's weekend opening: it starts Monday at opening.
+    expect(later('2026-12-12T17:00:00Z', 0, weekdays)).toBe('2026-12-14T14:00:00.000Z');
+    // An office with weekend hours only has no business hours of its own: the standard ones.
+    expect(hoursOf([{ weekday: 6, opensAt: t(10), closesAt: t(14) }])).toBe(STANDARD_HOURS);
+  });
+
+  it('lists the coming days the firm calendar closes, and no weekend or part-day block', () => {
+    const closed = [
+      // Friday Dec 25, 2026, the whole firm day.
+      { startsAt: at('2026-12-25T05:00:00Z'), endsAt: at('2026-12-26T05:00:00Z') },
+      // Saturday Dec 26: closed anyway, so not a closed business day.
+      { startsAt: at('2026-12-26T05:00:00Z'), endsAt: at('2026-12-27T05:00:00Z') },
+      // Monday Dec 28, two hours only: the firm is open that day.
+      { startsAt: at('2026-12-28T15:00:00Z'), endsAt: at('2026-12-28T17:00:00Z') },
+      // Friday Jan 1, 2027.
+      { startsAt: at('2027-01-01T05:00:00Z'), endsAt: at('2027-01-02T05:00:00Z') },
+      // Already past on Dec 14: never listed.
+      { startsAt: at('2026-12-01T05:00:00Z'), endsAt: at('2026-12-02T05:00:00Z') },
+    ];
+    expect(upcomingClosedDays(cal({ closed }), '2026-12-14')).toEqual(['2026-12-25', '2027-01-01']);
+    expect(upcomingClosedDays(cal({ closed }), '2026-12-14', 366, 1)).toEqual(['2026-12-25']);
+    expect(upcomingClosedDays(cal(), '2026-12-14')).toEqual([]);
   });
 
   it('keeps the local time across a daylight saving change', () => {
