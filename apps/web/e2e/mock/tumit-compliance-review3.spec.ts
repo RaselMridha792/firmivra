@@ -120,3 +120,26 @@ test("R08: Generate on a formula entry shows each client's fiscal year-end and d
   const suggested = page.getByRole('region', { name: 'Suggested deadlines' });
   await expect(suggested).toContainText('fiscal year-end Jun 30');
 });
+
+test('R09: a rule shows the liability year it needs; a past suggestion keeps its date as Past Due', async ({
+  page,
+}) => {
+  await page.goto(`${base}/compliance/recurring/new?tab=rules`);
+  const rules = page.getByTestId('rules-tab');
+  await expect(rules).toContainText('Estimated tax: prior-year liability');
+  await expect(rules).toContainText(
+    /prior-year liability over \$1,000 \(needs the \d{4} liability\)/,
+  );
+  const suggested = page.getByRole('region', { name: 'Suggested deadlines' });
+  const row = suggested.getByRole('row').filter({ hasText: 'Estimated Tax Q3' });
+  await expect(row).toContainText('Past Due');
+  await expect(row).toContainText(
+    /prior-year liability is for \d{4}; this rule needs the \d{4} liability/,
+  );
+  await expect(row).toContainText('Needs review');
+  // A new rule can name the liability year it needs.
+  await page.getByRole('button', { name: 'New Rule' }).click();
+  const form = page.getByTestId('rule-form');
+  await form.getByLabel('Only if prior-year tax liability is over ($)').fill('5000');
+  await expect(form.getByLabel('Liability tax year the rule needs')).toBeVisible();
+});

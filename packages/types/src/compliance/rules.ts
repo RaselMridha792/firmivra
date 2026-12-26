@@ -304,7 +304,18 @@ export type ComplianceRecurrencePreview = z.infer<typeof ComplianceRecurrencePre
 
 const Criteria = z
   .record(z.string().max(60), z.union([z.string().max(200), z.number(), z.boolean()]))
-  .refine((c) => Object.keys(c).length <= 20, 'Use at most 20 criteria');
+  .refine((c) => Object.keys(c).length <= 20, 'Use at most 20 criteria')
+  // Compliance Review 3, R09: `liabilityTaxYear` names the year of the prior-year liability the
+  // rule needs; a client whose liability is for another year needs review.
+  .refine(
+    (c) =>
+      c['liabilityTaxYear'] === undefined ||
+      (typeof c['liabilityTaxYear'] === 'number' &&
+        Number.isInteger(c['liabilityTaxYear']) &&
+        c['liabilityTaxYear'] >= 2000 &&
+        c['liabilityTaxYear'] <= 2100),
+    { message: 'Use a four-digit liability tax year', path: ['liabilityTaxYear'] },
+  );
 
 /** The state codes the database accepts in a rule (the states, DC included). */
 export const COMPLIANCE_STATES = [

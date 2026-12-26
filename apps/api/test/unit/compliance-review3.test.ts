@@ -4,7 +4,13 @@ import {
   linkedTaskBlock,
   statusChange,
 } from '../../src/compliance/compliance-deadline-actions.service.js';
-import { fiscalDueDate, fiscalReason } from '../../src/compliance/compliance-fiscal.js';
+import {
+  fiscalDueDate,
+  fiscalReason,
+  liabilityYearIssue,
+  requiredLiabilityYear,
+} from '../../src/compliance/compliance-fiscal.js';
+import { decide } from '../../src/compliance/compliance-rules.service.js';
 
 describe('R06: the reopen entry shows the values it kept', () => {
   const completed = {
@@ -124,5 +130,60 @@ describe("R08: a formula date counts from the client's saved fiscal year-end", (
     expect(fiscalReason(fiscalDueDate(rule, 2026, facts(6, 30), 'BUSINESS'))).toBe(
       'fiscal year-end Jun 30, 2026 (saved on the client), due Sep 15, 2026',
     );
+  });
+});
+
+describe('R09: the liability year a rule needs', () => {
+  const rule = {
+    name: 'Fake estimated tax',
+    version: 1,
+    entityTypes: [],
+    states: [],
+    services: [],
+    excludeStatuses: [],
+    priorYearLiabilityOverCents: 100_000,
+    criteria: { liabilityTaxYear: 2025 },
+  };
+  const client = (cents: number | null, year: number | null) => ({
+    id: 'c',
+    displayName: 'Fake client',
+    clientNumber: 1,
+    accountType: 'BUSINESS',
+    status: 'ACTIVE',
+    profile: null,
+    complianceFacts: {
+      fiscalYearEndMonth: null,
+      fiscalYearEndDay: null,
+      priorYearTaxLiabilityCents: cents,
+      priorYearTaxYear: year,
+    },
+    engagements: [],
+  });
+
+  it('reads the year from the criteria', () => {
+    expect(requiredLiabilityYear({ liabilityTaxYear: 2025 })).toBe(2025);
+    expect(requiredLiabilityYear({})).toBeNull();
+    expect(liabilityYearIssue(null, 2024)).toBeNull();
+    expect(liabilityYearIssue(2025, 2025)).toBeNull();
+  });
+
+  it('sends a liability for another year to review, whatever its amount', () => {
+    expect(decide(rule, client(500_000, 2024))).toEqual({
+      kind: 'REVIEW',
+      reason:
+        'Rule "Fake estimated tax" v1: the client\'s prior-year liability is for 2024; this rule needs the 2025 liability',
+    });
+    expect(decide(rule, client(10, 2024)).kind).toBe('REVIEW');
+    expect(decide(rule, client(500_000, null))).toMatchObject({ kind: 'REVIEW' });
+  });
+
+  it('compares the amount only for the year the rule needs', () => {
+    expect(decide(rule, client(500_000, 2025))).toEqual({
+      kind: 'MATCH',
+      reason:
+        'Rule "Fake estimated tax" v1 applies: prior-year liability over $1,000 (2025 liability)',
+    });
+    expect(decide(rule, client(10, 2025))).toEqual({ kind: 'NO_MATCH' });
+    expect(decide({ ...rule, criteria: {} }, client(500_000, 2024)).kind).toBe('MATCH');
   });
 });

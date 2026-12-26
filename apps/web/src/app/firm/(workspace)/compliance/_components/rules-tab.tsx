@@ -39,6 +39,7 @@ import {
   dayText,
   quiet,
   subtle,
+  today,
 } from './compliance-shared';
 import { GeneratedList } from './generate-results';
 
@@ -73,7 +74,11 @@ const summaryOf = (r: ComplianceApplicabilityRule) =>
       ? r.services.map((s) => SERVICES.find((x) => x.value === s)?.label ?? s).join(', ')
       : '',
     r.priorYearLiabilityOverCents
-      ? `prior-year liability over $${(r.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}`
+      ? `prior-year liability over $${(r.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}${
+          typeof r.criteria['liabilityTaxYear'] === 'number'
+            ? ` (needs the ${r.criteria['liabilityTaxYear']} liability)`
+            : ''
+        }`
       : '',
     r.excludeStatuses.length
       ? `excluding ${r.excludeStatuses
@@ -192,7 +197,17 @@ export function RulesTab() {
       cell: (s) => <span className="font-medium text-heading">{s.client.displayName}</span>,
     },
     { id: 'name', label: 'Deadline', cell: (s) => s.name },
-    { id: 'due', label: 'Due', cell: (s) => dayText(s.dueOn) },
+    {
+      id: 'due',
+      label: 'Due',
+      // Compliance Review 3, R09: a date already gone keeps its original day and says Past Due.
+      cell: (s) => (
+        <span className="flex flex-wrap items-center gap-2">
+          {dayText(s.dueOn)}
+          {s.dueOn < today() ? <Badge tone="danger">Past Due</Badge> : null}
+        </span>
+      ),
+    },
     { id: 'why', label: 'Why', cell: (s) => s.reason },
     {
       id: 'state',
@@ -444,6 +459,7 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
   const [services, setServices] = useState<string[]>([]);
   const [exclude, setExclude] = useState<ClientStatus[]>([]);
   const [liability, setLiability] = useState('');
+  const [liabilityYear, setLiabilityYear] = useState('');
   const [error, setError] = useState<string>();
   const calendars = useApiQuery([...COMPLIANCE_KEY, 'calendars', 'rule-target'], () =>
     api.compliance.calendars({ pageSize: 50 }),
@@ -468,6 +484,8 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
         )[],
         excludeStatuses: exclude,
         priorYearLiabilityOverCents: liability ? Math.round(Number(liability) * 100) : null,
+        // Compliance Review 3, R09: the year of the liability the rule needs.
+        criteria: liability && liabilityYear ? { liabilityTaxYear: Number(liabilityYear) } : {},
         active: true,
       }),
     { invalidate: [...COMPLIANCE_KEY] },
@@ -637,6 +655,18 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           value={liability}
           onChange={(e) => setLiability(e.target.value)}
         />
+        {liability ? (
+          <Input
+            label="Liability tax year the rule needs"
+            type="number"
+            min={2000}
+            max={2100}
+            placeholder="For example 2025"
+            hint="A client whose prior-year liability is for another year goes to Needs review."
+            value={liabilityYear}
+            onChange={(e) => setLiabilityYear(e.target.value)}
+          />
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}

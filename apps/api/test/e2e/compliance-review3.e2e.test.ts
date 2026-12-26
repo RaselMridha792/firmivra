@@ -339,7 +339,7 @@ describe('R07: linked task date update results', () => {
   });
 });
 
-describe('R08: fiscal-year due dates', () => {
+describe('R08 and R09: fiscal-year due dates and the liability year a rule needs', () => {
   /** A fresh firm-A client of each kind, with its compliance facts. */
   const mkClient = async (
     accountType: 'BUSINESS' | 'INDIVIDUAL',
@@ -453,5 +453,64 @@ describe('R08: fiscal-year due dates', () => {
     );
     expect(given.dueOn).toBe('2031-04-15');
     expect(given.items.every((i) => i.dueOn === '2031-04-15' && i.basis === null)).toBe(true);
+  });
+
+  it('R09: a liability for another year needs review; a past date keeps its day and the deadline shows overdue', async () => {
+    const lastYear = await mkClient('BUSINESS', {
+      priorYearTaxLiabilityCents: 900_000,
+      priorYearTaxYear: 2029,
+    });
+    const right = await mkClient('BUSINESS', {
+      priorYearTaxLiabilityCents: 900_000,
+      priorYearTaxYear: 2030,
+    });
+    const past = plus(-30);
+    const calendar = await mkCalendar([
+      {
+        ruleKind: 'FORMULA',
+        name: 'Fake estimate',
+        type: 'ESTIMATED_TAX',
+        rule: { monthsAfterYearEnd: 4, day: 15 },
+      },
+    ]);
+    expectError(
+      await call('post', '/compliance/applicability-rules', people.ownerA, {
+        name: name('rule'),
+        target: { kind: 'CALENDAR_ENTRY', id: calendar.entries[0]!.id },
+        priorYearLiabilityOverCents: 100_000,
+        criteria: { liabilityTaxYear: 30 },
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    const rule = await mkRule(calendar.entries[0]!.id, {
+      priorYearLiabilityOverCents: 100_000,
+      criteria: { liabilityTaxYear: 2030 },
+    });
+    const res = exact(GenerateSuggestionsResult, await generate(rule.id, { dueOn: past }));
+    expect(res.items.find((i) => i.client.id === lastYear)).toMatchObject({
+      decision: 'NEEDS_REVIEW',
+      dueOn: past,
+    });
+    expect(res.items.find((i) => i.client.id === right)).toMatchObject({
+      decision: 'SUGGESTED',
+      dueOn: past,
+    });
+    const page = exact(
+      ComplianceSuggestionPage,
+      await call('get', `/compliance/suggestions?ruleId=${rule.id}&pageSize=100`, people.ownerA),
+    );
+    const review = page.items.find((i) => i.client.id === lastYear)!;
+    expect(review.reason).toContain(
+      "the client's prior-year liability is for 2029; this rule needs the 2030 liability",
+    );
+    const suggested = page.items.find((i) => i.client.id === right)!;
+    expect(suggested.reason).toContain('(2030 liability)');
+    // Confirmed, the obligation keeps its original date and, still open, is overdue.
+    const made = exact(
+      ComplianceDeadline,
+      await call('post', `/compliance/suggestions/${suggested.id}/confirm`, people.ownerA, {}),
+    );
+    expect(made).toMatchObject({ dueOn: past, statutoryDueOn: past, displayStatus: 'OVERDUE' });
   });
 });

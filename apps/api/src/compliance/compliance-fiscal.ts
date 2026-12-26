@@ -1,5 +1,5 @@
-// Compliance Review 3 (firmivra-team #91), R08: a formula date from the client's saved
-// fiscal year-end. Pure functions, unit-tested.
+// Compliance Review 3 (firmivra-team #91), R08 and R09: a formula date from the client's saved
+// fiscal year-end, and the liability year a rule needs. Pure functions, unit-tested.
 
 import { dayText } from './compliance.shared.js';
 
@@ -63,4 +63,32 @@ export function fiscalReason(due: FiscalDue): string {
     case 'UNKNOWN':
       return `fiscal year-end unknown: none is saved on the client; the calendar-year date ${dayText(due.dueOn)} is shown until it is`;
   }
+}
+
+/** The criteria key that names the liability year a rule needs (R09). */
+export const LIABILITY_YEAR_KEY = 'liabilityTaxYear';
+
+/**
+ * R09: whether the client's prior-year liability is for the year the rule needs. Null when it is
+ * (or the rule names no year); otherwise why the client needs review: an amount for another year
+ * is never compared with the rule's threshold.
+ */
+export function liabilityYearIssue(
+  required: number | null,
+  clientYear: number | null | undefined,
+): string | null {
+  if (required === null) return null;
+  if (clientYear === null || clientYear === undefined) {
+    return `the year of the client's prior-year liability is not recorded (the rule needs the ${required} liability)`;
+  }
+  if (clientYear !== required) {
+    return `the client's prior-year liability is for ${clientYear}; this rule needs the ${required} liability`;
+  }
+  return null;
+}
+
+/** The liability year a rule's criteria name, or null. */
+export function requiredLiabilityYear(criteria: Record<string, unknown>): number | null {
+  const v = criteria[LIABILITY_YEAR_KEY];
+  return typeof v === 'number' && Number.isInteger(v) ? v : null;
 }

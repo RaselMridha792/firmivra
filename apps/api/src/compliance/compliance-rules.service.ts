@@ -54,7 +54,13 @@ import {
   toDay,
 } from './compliance.shared.js';
 import { auditChanges } from '../audit/audit-changes.js';
-import { fiscalDueDate, fiscalReason } from './compliance-fiscal.js';
+import {
+  fiscalDueDate,
+  fiscalReason,
+  LIABILITY_YEAR_KEY,
+  liabilityYearIssue,
+  requiredLiabilityYear,
+} from './compliance-fiscal.js';
 
 const ruleInclude = {
   calendarEntry: { select: { id: true, name: true } },
@@ -174,19 +180,31 @@ export function decide(
     if (!hit) return { kind: 'NO_MATCH' };
     parts.push(`service ${hit}`);
   }
-  if (rule.priorYearLiabilityOverCents !== null) {
+  const criteriaObj = (rule.criteria ?? {}) as Record<string, unknown>;
+  // Compliance Review 3, R09: an amount for another year than the one the rule needs is never
+  // compared with the threshold: the client needs review.
+  const yearIssue =
+    rule.priorYearLiabilityOverCents !== null
+      ? liabilityYearIssue(
+          requiredLiabilityYear(criteriaObj),
+          client.complianceFacts?.priorYearTaxYear,
+        )
+      : null;
+  if (yearIssue) {
+    unknown.push(yearIssue);
+  } else if (rule.priorYearLiabilityOverCents !== null) {
     const cents = client.complianceFacts?.priorYearTaxLiabilityCents;
     if (cents === null || cents === undefined) {
       unknown.push("the client's prior-year tax liability is not recorded");
     } else if (cents <= rule.priorYearLiabilityOverCents) {
       return { kind: 'NO_MATCH' };
     } else {
+      const year = requiredLiabilityYear(criteriaObj);
       parts.push(
-        `prior-year liability over $${(rule.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}`,
+        `prior-year liability over $${(rule.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}${year ? ` (${year} liability)` : ''}`,
       );
     }
   }
-  const criteriaObj = (rule.criteria ?? {}) as Record<string, unknown>;
   const criteria = Object.keys(criteriaObj);
   const ruleFiscalMonth = criteriaObj['fiscalYearEndMonth'] ?? criteriaObj['fiscalYear'];
   if (ruleFiscalMonth !== undefined) {
@@ -199,7 +217,9 @@ export function decide(
       parts.push(`fiscal year end month ${clientFiscalMonth}`);
     }
   }
-  const otherCriteria = criteria.filter((c) => c !== 'fiscalYearEndMonth' && c !== 'fiscalYear');
+  const otherCriteria = criteria.filter(
+    (c) => c !== 'fiscalYearEndMonth' && c !== 'fiscalYear' && c !== LIABILITY_YEAR_KEY,
+  );
   if (otherCriteria.length > 0)
     unknown.push(`staff must check ${otherCriteria.slice(0, 5).join(', ')}`);
   if (unknown.length > 0) return { kind: 'REVIEW', reason: `${tag(rule)}: ${unknown[0]}` };

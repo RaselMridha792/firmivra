@@ -454,6 +454,23 @@ export function seedLibrary(empty: boolean): Library {
       createdAt: nowIso(),
       updatedAt: nowIso(),
     },
+    // Compliance Review 3, R09: a rule that needs last year's liability.
+    {
+      id: uuid('7a00', 3),
+      name: 'Estimated tax: prior-year liability',
+      target: { kind: 'CALENDAR_ENTRY', id: entryId(5), name: 'Estimated Tax Q3' },
+      outcome: 'SUGGEST',
+      entityTypes: [],
+      states: [],
+      services: [],
+      excludeStatuses: [],
+      priorYearLiabilityOverCents: 100_000,
+      criteria: { liabilityTaxYear: y - 1 },
+      active: true,
+      version: 1,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    },
   ];
   const sug = (
     n: number,
@@ -495,6 +512,17 @@ export function seedLibrary(empty: boolean): Library {
       30,
       'NEEDS_REVIEW',
       'The entity type is missing on the client.',
+    ),
+    // Compliance Review 3, R09: a 2024-only liability for a rule that needs 2025, on a date
+    // already gone: Needs review, the original date kept, shown as Past Due.
+    sug(
+      4,
+      5,
+      2,
+      'Estimated Tax Q3',
+      -20,
+      'NEEDS_REVIEW',
+      `Rule "Estimated tax: prior-year liability" v1: the client's prior-year liability is for ${y - 2}; this rule needs the ${y - 1} liability`,
     ),
   ];
   const logs = (
