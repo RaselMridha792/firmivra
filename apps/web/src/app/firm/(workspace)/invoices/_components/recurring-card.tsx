@@ -190,7 +190,7 @@ export function RecurringCard({
                 ? 'Enter how often, every 1 to 52, to see the next dates.'
                 : shown.length === 0
                   ? `It ends before the next invoice on ${dayText(next[0])}.`
-                  : `Next: ${shown.map(dayText).join(', ')}`}
+                  : `Next: ${shown.map((d) => dayText(d)).join(', ')}`}
             </p>
           </div>
           <p className="text-xs text-muted">

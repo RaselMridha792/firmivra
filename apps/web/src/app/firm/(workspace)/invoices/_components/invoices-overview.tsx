@@ -72,6 +72,7 @@ import { RequireRole } from '../../../../../components/require-role';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { InvoiceCancelForm } from './invoice-cancel-form';
 import { InvoiceCorrectForm } from './invoice-correct-form';
@@ -91,6 +92,7 @@ import {
   card,
   dayText,
   DUE_SOON_DAYS,
+  firmMonth,
   INV_KEY,
   invoiceDay,
   linkBtn,
@@ -249,6 +251,7 @@ function Kpis({
   /** False when the invoices did not load: every tile shows a dash, never a made-up $0. */
   ready: boolean;
 }) {
+  const zone = useFirmZone();
   const show = (cents: number) => (ready ? moneyWhole(cents) : '—');
   const thisMonth = monthOf(today);
   const lastMonth = shiftMonth(thisMonth, -1);
@@ -257,7 +260,7 @@ function Kpis({
     list.reduce((n, i) => n + f(i), 0);
   const paidIn = (ym: string) =>
     sum(
-      items.filter((i) => i.status === 'PAID' && i.paidAt && monthOf(i.paidAt) === ym),
+      items.filter((i) => i.status === 'PAID' && i.paidAt && firmMonth(i.paidAt, zone) === ym),
       (i) => i.totalCents,
     );
   // IP-F06: the firm's due rules, as the API works them out on the firm's calendar.
@@ -350,6 +353,7 @@ const MONTH_RE = /^\d{4}-\d{2}$/;
  * 24, none after this month, on the firm's calendar), each month labelled with its year.
  */
 function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: string }) {
+  const zone = useFirmZone();
   const year = Number(today.slice(0, 4));
   const thisMonth = today.slice(0, 7);
   const [range, setRange] = useState<'year' | 'last' | 'custom'>('year');
@@ -377,10 +381,10 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
           : monthsBetween(from, to);
   const at = (ym: string) => ({
     sent: items
-      .filter((i) => i.issuedAt && monthOf(i.issuedAt) === ym)
+      .filter((i) => i.issuedAt && firmMonth(i.issuedAt, zone) === ym)
       .reduce((n, i) => n + i.totalCents, 0),
     paid: items
-      .filter((i) => i.status === 'PAID' && i.paidAt && monthOf(i.paidAt) === ym)
+      .filter((i) => i.status === 'PAID' && i.paidAt && firmMonth(i.paidAt, zone) === ym)
       .reduce((n, i) => n + i.totalCents, 0),
     overdue: items
       .filter((i) => i.overdue && i.dueOn && monthOf(i.dueOn) === ym)
@@ -499,6 +503,7 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
  * for every status or one (All resets), the two together.
  */
 function StatusChart({ items, today }: { items: InvoiceListItem[]; today: string }) {
+  const zone = useFirmZone();
   const year = today.slice(0, 4);
   const last = String(Number(year) - 1);
   const [range, setRange] = useState<'all' | 'year' | 'last' | 'custom'>('all');
@@ -519,7 +524,7 @@ function StatusChart({ items, today }: { items: InvoiceListItem[]; today: string
           : (!from || day >= from) && (!to || day <= to);
   const list = problem
     ? []
-    : items.filter((i) => inRange(invoiceDay(i)) && (!only || inView(i, only)));
+    : items.filter((i) => inRange(invoiceDay(i, zone)) && (!only || inView(i, only)));
   const segments = VIEW_ORDER.filter((v) => !only || v === only).map((v) => ({
     label: VIEW_LABEL[v],
     value: list.filter((i) => (only ? true : viewOf(i) === v)).length,
@@ -684,6 +689,7 @@ function InvoiceTable({
 }) {
   const router = useRouter();
   const qc = useQueryClient();
+  const zone = useFirmZone();
   const { role, firm } = useFirm();
   const canChange = role === 'OWNER' || role === 'ADMIN';
   // IP-F11 (Octavia, Oct 27): the tab, filters, search and page are kept in the address, so Back
@@ -769,7 +775,7 @@ function InvoiceTable({
   const services = [...new Set(items.map((i) => i.service?.title ?? i.title))].sort();
   const term = search.trim().toLowerCase();
   const filtered = items.filter((i) => {
-    const day = invoiceDay(i);
+    const day = invoiceDay(i, zone);
     return (
       (!clientId || i.client.id === clientId) &&
       (!service || (i.service?.title ?? i.title) === service) &&
@@ -1334,7 +1340,7 @@ function InvoiceTable({
                     </td>
                     <td className="p-2">{i.client.displayName}</td>
                     <td className="p-2">{i.service?.title ?? i.title}</td>
-                    <td className="p-2 whitespace-nowrap">{dayText(invoiceDay(i))}</td>
+                    <td className="p-2 whitespace-nowrap">{dayText(invoiceDay(i, zone))}</td>
                     <td className="p-2 whitespace-nowrap">{dayText(i.dueOn)}</td>
                     <td className="p-2 text-right">{money(i.totalCents, i.currency)}</td>
                     <td className={`p-2 text-right ${paidCents(i) > 0 ? 'text-success' : ''}`}>

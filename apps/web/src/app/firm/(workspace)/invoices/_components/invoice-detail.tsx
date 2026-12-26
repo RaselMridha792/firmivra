@@ -30,6 +30,7 @@ import { RequireRole } from '../../../../../components/require-role';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { InvoiceCancelForm } from './invoice-cancel-form';
 import { ReceiptButton } from './receipt-button';
@@ -101,6 +102,8 @@ export function InvoiceDetail({
 }) {
   const qc = useQueryClient();
   const { firm } = useFirm();
+  // Invoices R17: dates of moments (issued, paid, canceled) on the firm's calendar.
+  const zone = useFirmZone();
   const q = useApiQuery([...INV_KEY, 'one', invoiceId], () => api.invoices.get(invoiceId));
   const [canceling, setCanceling] = useState(false);
   // I-N08: Preview on screen.
@@ -336,15 +339,15 @@ export function InvoiceDetail({
                   ),
                 ],
                 ['Service', i?.service?.title ?? '—'],
-                ['Invoice Date', dayText(i?.issuedAt ?? i?.createdAt)],
+                ['Invoice Date', dayText(i?.issuedAt ?? i?.createdAt, zone)],
                 ['Due Date', dayText(i?.dueOn)],
                 ...(i?.paymentTerms
                   ? [['Payment Terms', paymentTermLabel(i.paymentTerms)] as const]
                   : []),
                 ...(i?.recurring ? [['Recurring', recurringText(i.recurring)] as const] : []),
                 ...(i?.scheduledFor ? [['Opens On', dayText(i.scheduledFor)] as const] : []),
-                ...(i?.paidAt ? [['Paid On', dayText(i.paidAt)] as const] : []),
-                ...(i?.canceledAt ? [['Canceled On', dayText(i.canceledAt)] as const] : []),
+                ...(i?.paidAt ? [['Paid On', dayText(i.paidAt, zone)] as const] : []),
+                ...(i?.canceledAt ? [['Canceled On', dayText(i.canceledAt, zone)] as const] : []),
                 ['Created By', i?.createdBy?.name ?? '—'],
                 ['Assigned Staff', i?.assignedTo?.name ?? 'Unassigned'],
                 ['Template', i?.template?.name ?? "Your firm's branding"],
@@ -482,7 +485,7 @@ export function InvoiceDetail({
                       {/* Q22: the client's tip, charged with it; it never pays the invoice. */}
                       {p.tipCents > 0 ? ` + ${money(p.tipCents, p.currency)} tip` : ''} · Online
                       (Stripe{methodText(p)}) · {PAYMENT_STATUS[p.status] ?? p.status} ·{' '}
-                      {dayText(p.paidAt ?? p.createdAt)}
+                      {dayText(p.paidAt ?? p.createdAt, zone)}
                       {p.refundedCents > 0
                         ? ` · Refunded ${money(p.refundedCents, p.currency)}`
                         : ''}

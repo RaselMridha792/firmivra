@@ -14,11 +14,13 @@ import { BackToDashboard } from '../../../../../components/back-to-dashboard';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import {
   card,
   dayText,
   INV_KEY,
+  invoiceDay,
   localToday,
   money,
   outlined,
@@ -252,6 +254,7 @@ export function AllPaymentsScreen({
 
 /** /invoices/statement: one client's invoices in a range, what was paid and what is still due. */
 export function ClientStatementScreen() {
+  const zone = useFirmZone();
   const all = useAllInvoices();
   const items = all.data?.items ?? [];
   const today = all.data?.today ?? localToday();
@@ -261,7 +264,7 @@ export function ClientStatementScreen() {
   const clients = [...new Map(items.map((i) => [i.client.id, i.client.displayName])).entries()]
     .sort((a, b) => a[1].localeCompare(b[1]))
     .map(([value, label]) => ({ value, label }));
-  const day = (i: InvoiceListItem) => (i.issuedAt ?? i.createdAt).slice(0, 10);
+  const day = (i: InvoiceListItem) => invoiceDay(i, zone);
   // Drafts are not billed yet: a statement shows what the client was sent.
   const rows = items.filter(
     (i) => i.client.id === clientId && i.status !== 'DRAFT' && day(i) >= from && day(i) <= to,
@@ -278,7 +281,7 @@ export function ClientStatementScreen() {
         </Link>
       ),
     },
-    { id: 'issued', label: 'Issued', cell: (i) => dayText(i.issuedAt ?? i.scheduledFor) },
+    { id: 'issued', label: 'Issued', cell: (i) => dayText(i.issuedAt ?? i.scheduledFor, zone) },
     { id: 'due', label: 'Due', cell: (i) => dayText(i.dueOn) },
     { id: 'total', label: 'Total', className: 'text-right', cell: (i) => money(i.totalCents) },
     {

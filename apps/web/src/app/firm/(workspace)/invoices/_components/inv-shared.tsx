@@ -7,6 +7,8 @@ import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { partlyPaidToo } from './partly-paid';
 
+export { dayText, firmMonth, invoiceDay } from './invoice-dates';
+
 /** Every query of the Invoices module starts here, as on the client record's Invoices tab. */
 export const INV_KEY = ['invoices'] as const;
 
@@ -204,25 +206,11 @@ export const moneyWhole = (cents: number) =>
     maximumFractionDigits: 0,
   }).format(cents / 100);
 
-/** "09/15/2026" from a calendar date or an instant. */
-export const dayText = (value: string | null | undefined) => {
-  if (!value) return '—';
-  const d = value.length === 10 ? new Date(`${value}T12:00:00`) : new Date(value);
-  return new Intl.DateTimeFormat('en-US', {
-    month: '2-digit',
-    day: '2-digit',
-    year: 'numeric',
-  }).format(d);
-};
-
 /** Today on this computer, YYYY-MM-DD. */
 export const localToday = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 };
-
-/** The day an invoice counts from: when it was issued, else when it was made. */
-export const invoiceDay = (i: InvoiceListItem) => (i.issuedAt ?? i.createdAt).slice(0, 10);
 
 /** "125.50" or "$1,250" typed in a money field, as cents; NaN when it is not an amount. */
 export const toCents = (input: string) => {

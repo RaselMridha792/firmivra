@@ -11,6 +11,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { PageState } from '../../../../../components/page-state';
 import { api } from '../../../../../lib/api';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { card, dayText, INV_KEY, money, quiet, ViewPill } from './inv-shared';
 import { SubHeader } from './invoice-routes';
@@ -32,7 +33,11 @@ const FAILED_EVENT = {
 } as const;
 
 /** One line under the next action: why the row is here, from what the API returned. */
-export function nextActionDetail(row: InvoiceWorkQueueItem, today: string): string {
+export function nextActionDetail(
+  row: InvoiceWorkQueueItem,
+  today: string,
+  zone: string | undefined,
+): string {
   const i = row.invoice;
   switch (row.view) {
     case 'DRAFTS':
@@ -47,7 +52,7 @@ export function nextActionDetail(row: InvoiceWorkQueueItem, today: string): stri
     }
     case 'FAILED_SENDS':
       return row.failedSend
-        ? `The ${FAILED_EVENT[row.failedSend.event]} to ${row.failedSend.destination} failed on ${dayText(row.failedSend.at)}.`
+        ? `The ${FAILED_EVENT[row.failedSend.event]} to ${row.failedSend.destination} failed on ${dayText(row.failedSend.at, zone)}.`
         : 'The last email to the client failed.';
   }
 }
@@ -183,6 +188,7 @@ export function WorkQueueScreen({
 }
 
 function NextAction({ row, today }: { row: InvoiceWorkQueueItem; today: string }) {
+  const zone = useFirmZone();
   return (
     <div className="grid gap-1" data-testid="next-action">
       <Link
@@ -192,7 +198,7 @@ function NextAction({ row, today }: { row: InvoiceWorkQueueItem; today: string }
       >
         {INVOICE_NEXT_ACTION_LABELS[row.nextAction]}
       </Link>
-      <span className="text-xs break-words text-muted">{nextActionDetail(row, today)}</span>
+      <span className="text-xs break-words text-muted">{nextActionDetail(row, today, zone)}</span>
     </div>
   );
 }

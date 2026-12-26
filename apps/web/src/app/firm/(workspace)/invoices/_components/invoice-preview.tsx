@@ -7,6 +7,7 @@ import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { portalAuth } from '../../../../../lib/auth';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { dayText, INV_KEY, money } from './inv-shared';
 
@@ -37,6 +38,7 @@ export function InvoicePreviewDialog({
   onClose: () => void;
 }) {
   const q = useApiQuery([...INV_KEY, 'one', invoiceId], () => api.invoices.get(invoiceId));
+  const zone = useFirmZone();
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState('');
   const invoice = q.data;
@@ -66,7 +68,7 @@ export function InvoicePreviewDialog({
     >
       {invoice ? (
         <>
-          <InvoiceDocument document={documentOf(invoice)} />
+          <InvoiceDocument document={documentOf(invoice, zone)} />
           {failure ? (
             <p role="alert" className="mt-3 text-sm text-danger">
               {failure}
@@ -134,14 +136,14 @@ export const issuerOf = (issuer: Invoice['issuer'] | undefined): InvoiceDocument
 export const attachedText = (count: number) =>
   count === 0 ? null : count === 1 ? '1 file attached' : `${count} files attached`;
 
-/** A saved invoice as its client-facing document. */
-export function documentOf(i: Invoice): InvoiceDocumentModel {
+/** A saved invoice as its client-facing document; its issue day on the firm's calendar (`zone`). */
+export function documentOf(i: Invoice, zone: string | undefined): InvoiceDocumentModel {
   return {
     issuer: issuerOf(i.issuer),
     showLogo: true,
     clientName: i.client.displayName,
     number: i.number,
-    issued: dayText(i.issuedAt ?? i.scheduledFor),
+    issued: dayText(i.issuedAt ?? i.scheduledFor, zone),
     due: dayText(i.dueOn),
     terms: i.paymentTerms ? paymentTermLabel(i.paymentTerms) : null,
     lines: i.lines.map((l) => ({
