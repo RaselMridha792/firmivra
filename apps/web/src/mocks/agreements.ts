@@ -214,7 +214,7 @@ const quarterlyTerms = (): Partial<IntakeAgreement> => ({
   agreementId: uuid('0001', 3),
   title: 'Quarterly Tax Terms (sample)',
   bodyMarkdown:
-    '# Quarterly Tax Terms (sample)\n\n**Not legal text.** The firm prepares the quarterly filings and estimated payments named in your form.',
+    '# Quarterly Tax Terms (sample)\n\n**Not legal text.** The firm prepares the quarterly filings and estimated payments named in your form.\n\n1. Send your totals after each quarter.\n\n2. Fees are due on receipt.',
   bodySha256: hex(1021),
   acknowledgments: [
     {

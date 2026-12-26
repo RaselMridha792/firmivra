@@ -59,9 +59,12 @@ export function PdfDownload({ pdf }: { pdf: AgreementPdf }) {
 export function PdfPicker({
   value,
   onChange,
+  onUploaded,
 }: {
   value: PdfChoice | null;
   onChange: (next: PdfChoice | null) => void;
+  /** A new PDF passed its check: the file itself, to read its text. */
+  onUploaded?: (file: File) => void;
 }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState<'uploading' | 'checking' | null>(null);
@@ -92,6 +95,7 @@ export function PdfPicker({
         saved = await api.agreements.file(saved.fileId);
       }
       onChange(saved);
+      if (saved.scanStatus === 'CLEAN') onUploaded?.(file);
     } catch (caught) {
       if (!controller.signal.aborted) setProblem(errorMessage(caught, ERRORS));
     } finally {

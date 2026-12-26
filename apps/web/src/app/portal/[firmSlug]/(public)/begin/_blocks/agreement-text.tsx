@@ -88,15 +88,21 @@ function Block({ text }: { text: string }) {
     );
   }
   const bullet = /^\s*[-*+]\s+(.*)$/;
-  const numbered = /^\s*\d+[.)]\s+(.*)$/;
+  const numbered = /^\s*(\d+)[.)]\s+(.*)$/;
   if (lines.every((l) => bullet.test(l)) || lines.every((l) => numbered.test(l))) {
     const ordered = numbered.test(first);
-    const items = lines.map((l) => (ordered ? numbered : bullet).exec(l)?.[1] ?? l);
+    // Each item keeps the number it is written with: "3. Fees" on its own is still 3.
+    const items = lines.map((l) => {
+      const m = (ordered ? numbered : bullet).exec(l);
+      return { text: m?.[ordered ? 2 : 1] ?? l, value: ordered ? Number(m?.[1]) : undefined };
+    });
     const List = ordered ? 'ol' : 'ul';
     return (
       <List className={`mt-1 pl-5 ${ordered ? 'list-decimal' : 'list-disc'}`}>
-        {keyed(items, (t) => t).map(({ item, key }) => (
-          <li key={key}>{inline(item)}</li>
+        {keyed(items, (t) => t.text).map(({ item, key }) => (
+          <li key={key} value={item.value}>
+            {inline(item.text)}
+          </li>
         ))}
       </List>
     );

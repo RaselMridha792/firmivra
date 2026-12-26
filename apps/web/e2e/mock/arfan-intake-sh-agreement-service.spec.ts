@@ -49,3 +49,64 @@ test('a form keeps its service in the builder, and saving keeps it too', async (
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);
 });
+
+/** A one-page PDF of text lines, 14 points apart; with none, a page with no text, as a scan. */
+function pdfOf(lines: string[]) {
+  const stream = lines.length
+    ? `BT /F1 11 Tf 14 TL 72 720 Td ${lines.map((l) => `(${l}) Tj T*`).join(' ')} ET`
+    : '';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let out = '%PDF-1.4\n';
+  const at = objects.map((o, i) => {
+    const start = out.length;
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+    return start;
+  });
+  const xref = out.length;
+  out += `xref\n0 6\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return { name: 'payroll-terms.pdf', mimeType: 'application/pdf', buffer: Buffer.from(out) };
+}
+
+// SH-02.1: "set its service agreement by uploading a document or entering or pasting text".
+test('uploading a PDF sets the agreement: its text is filled in to check, then published', async ({
+  page,
+}) => {
+  await page.goto(app('/settings/legal?tab=agreements'));
+  await page.getByRole('combobox', { name: 'Service' }).selectOption({ label: 'Payroll' });
+  await page.getByRole('button', { name: 'Add agreement' }).click();
+  await page.getByLabel('Title', { exact: true }).fill('Payroll Terms (sample)');
+  const text = page.getByLabel('Agreement text');
+  const upload = page.locator('input[type="file"]');
+  const note = page.getByTestId('pdf-text-note');
+
+  // A scan has no text to read, and the form says so.
+  await upload.setInputFiles(pdfOf([]));
+  await expect(note).toContainText('It may be a scan', { timeout: 30_000 });
+  await expect(text).toHaveValue('');
+
+  await upload.setInputFiles(
+    pdfOf(['1. Synthetic text: hours are due every Tuesday.', '2. Fees are due on receipt.']),
+  );
+  await expect(note).toContainText('Check it before you publish', { timeout: 30_000 });
+  const filled = '1. Synthetic text: hours are due every Tuesday.\n\n2. Fees are due on receipt.';
+  await expect(text).toHaveValue(filled);
+
+  // Text already there is kept until the firm asks for the PDF's.
+  await text.fill('My own words.');
+  await upload.setInputFiles(pdfOf(['A newer document.']));
+  await expect(note).toContainText('is different from the agreement text', { timeout: 30_000 });
+  await expect(text).toHaveValue('My own words.');
+  await page.getByRole('button', { name: "Use the PDF's text" }).click();
+  await expect(text).toHaveValue('A newer document.');
+
+  await page.getByRole('button', { name: 'Publish version 1' }).click();
+  await expect(page.getByRole('button', { name: 'Publish version 2' })).toBeVisible();
+  await expect(page.getByText('A newer document.').first()).toBeVisible();
+});

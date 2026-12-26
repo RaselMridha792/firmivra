@@ -274,6 +274,9 @@ test("Quarterly Tax: the last step is laid out as Payroll's and signs the Quarte
   await expect(page.getByText('3. Review Our Service Agreement')).toBeVisible();
   const terms = page.getByRole('region', { name: 'Quarterly Tax Terms (sample)' });
   await expect(terms).toContainText('the quarterly filings and estimated payments');
+  // SH-02.1: each clause keeps the number it is written with.
+  const second = terms.getByRole('listitem').filter({ hasText: 'Fees are due on receipt.' });
+  expect(await second.evaluate((li) => (li as HTMLLIElement).value)).toBe(2);
   const [left, right] = [(await review.boundingBox())!, (await terms.boundingBox())!];
   expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
 
