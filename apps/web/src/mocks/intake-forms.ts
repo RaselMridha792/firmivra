@@ -86,6 +86,10 @@ const PORTAL = process.env.NEXT_PUBLIC_PORTAL_BASE_URL ?? 'http://portal.localho
  * no sent forms and only the starter templates.
  */
 
+/** A made-up drawn signature (PNG, base64). */
+const SAMPLE_DRAWING =
+  'iVBORw0KGgoAAAANSUhEUgAAASwAAABkAQMAAAAGz5+DAAAABlBMVEX///8LHEjH56hgAAAAAnRSTlMA/1uRIrUAAAJrSURBVHja7ZY9ctswEIWB2QIlLpAJruHCQ1xJJQuNyM6lj5CbZJgT5AjGEVCiwBDetyRhiqJkFelCeGYlUx/eYn+0kFLHOtax/svlh2coU8ZnMFfKM3JdKlFRSY8pXZRNypfyGKOk9KhKKYF33PduA/ul0ntI3g/GsYJ7S8pkSPZ3swbFD5YsVP5wMG4/mIukjlX8e+JgdNkPJiPaUfLHQYxGgrHbYHRaWAOV7ldWHpKbYHSEAUaT5KDMaMu2MhQWQnQtJIsfdYks+RWMwS4DjPJiPEvZ7Nb5mbAPGDmgSI6oYcdYrEXABvsO8xumspD0uWJSCcDO4Z3EkeYNVFPoxMC1xw7fwEDEwWG3xPsTpiH+t4Fkg20dKuMh6cKMYbd6BXY2jJ3BnvHwUk8pBMxZ864WbAKWIJkvS94r1gJLwCKfUkdmdfJLYwgxGcYiszoSMHZPwdUzLVjkvwkLjFEwMJJRV7GXCdNBMDY0MGsG0y/Z53WasBMT/EJDxfqpjGssXGGm14wpWmNxwlrFHwFTgnH/ThitMD1jJzytmP4OU7dY4ATz05crTFXMrLFhgy1no/4R1ku4wAZXsR/72IBSxE7tYpIQSS+KRXUCbEKoVaDI/nTJ11g7V0FqitLrUYZAXGGqYtwhXH/pzevx8FUswaTfsmesyzcYOkT6TSX0hRzchjV2WvqNm5w/yEiUv52tLfo3ActoiQ5jw6Z9rMX4ulh8p+/M/RZCZ/jz8OfyPvYKrDEBExBfzLCPNfDn4c8+uuE8iVA/T8C7t8dbmEfpw2X/DvPs/ebS7Z+5dKk8ddHrfPzYOdax/u36BCr5avdkyqOGAAAAAElFTkSuQmCC';
+
 type MockRole = 'OWNER' | 'ADMIN' | 'STAFF';
 interface Options {
   role?: MockRole;
@@ -629,6 +633,18 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       scanStatus: d.scanStatus,
       createdAt: d.uploadedAt,
     })),
+    // Intake guide A SH-04.1: a payroll form is signed by drawing here, any other by typing.
+    signature: r.submittedAt
+      ? {
+          printedName: r.recipient.name,
+          typedSignature: r.recipient.name,
+          method: payroll(r) ? 'DRAWN' : 'TYPED',
+          title: null,
+          signedAt: r.submittedAt,
+          agreements: [{ title: 'Client Intake Agreement (sample)', version: 2 }],
+          imagePng: payroll(r) ? SAMPLE_DRAWING : null,
+        }
+      : null,
   });
   const setStatus = (r: AssignedFormRecord, status: IntakeStatus) => {
     r.status = status;

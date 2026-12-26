@@ -358,7 +358,9 @@ export function checkMockSignature(
     a.acknowledgments.some((k) => k.required && !ticked.has(`${a.agreementId}:${k.key}`)),
   );
   if (missing) throw signingFail(400, 'ACKNOWLEDGMENT_REQUIRED');
-  const { printedName, typedSignature } = signature.signer;
+  const { signer } = signature;
+  const { printedName } = signer;
+  const typedSignature = signer.method === 'TYPED' ? signer.typedSignature : printedName;
   if (postgresNameKey(printedName) !== postgresNameKey(typedSignature)) {
     throw signingFail(400, 'SIGNATURE_MISMATCH');
   }

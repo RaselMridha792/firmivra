@@ -58,7 +58,10 @@ export const TEST_LEAD_SIGNING: IntakeSigner = {
         intakeId: ids.intakeId,
         leadId: intake.leadId,
         printedName: signature.signer.printedName,
-        signatureText: signature.signer.typedSignature,
+        signatureText:
+          signature.signer.method === 'TYPED'
+            ? signature.signer.typedSignature
+            : signature.signer.printedName,
         acknowledgments: acks.map((a) => ({ agreementVersionId: version.id, ...a, checked: true })),
         answersSha256: '0'.repeat(64), // replaced by the database
         evidenceSha256: createHash('sha256').update(randomUUID()).digest('hex'),

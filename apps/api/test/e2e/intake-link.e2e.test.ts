@@ -26,6 +26,7 @@ import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
+import { png } from '../unit/esign-engine-fixtures.js';
 import { firmWideVersion, publishFirmWideAgreement, signatureFor } from '../intake-signing.js';
 
 const fx = inject('fixtures');
@@ -311,9 +312,21 @@ describe("a lead's secure intake link", () => {
       'VALIDATION_FAILED',
     );
 
-    const signature = signatureFor(
-      await inFirmA((tx) => firmWideVersion(tx, firms.a.id)),
-      'Lee Lead',
+    // Intake guide A SH-04.1: signed with a drawing.
+    const imagePng = Buffer.from(png(300, 100)).toString('base64');
+    const signature = {
+      ...signatureFor(await inFirmA((tx) => firmWideVersion(tx, firms.a.id)), 'Lee Lead'),
+      signer: { printedName: 'Lee Lead', method: 'DRAWN' as const, imagePng },
+    };
+    const broken = { ...signature.signer, imagePng: imagePng.slice(0, 60) };
+    expectError(
+      await v.post('/submit', {
+        answers: {},
+        signature: { ...signature, signer: broken },
+        consent: true,
+      }),
+      400,
+      'SIGNATURE_IMAGE_INVALID',
     );
     // Review Two 9b: the firm's listed addresses hear of a lead's submit too (set before it).
     const notified = `intake-ops-${run}@firm.test`;
@@ -332,6 +345,20 @@ describe("a lead's secure intake link", () => {
     );
     expect(done).toMatchObject({ status: 'SUBMITTED', canEdit: false });
     expect(done.signature?.printedName).toBe('Lee Lead');
+    // The firm sees the drawing with the form; another firm's Owner gets 404.
+    const readAs = async (firm: 'a' | 'b') =>
+      request(app.getHttpServer())
+        .get(`/api/v1/business/intakes/${id}`)
+        .set('x-business-id', firms[firm].id)
+        .set('x-forwarded-for', `${viewer()}, 10.0.0.5`)
+        .set('authorization', `Bearer ${await tokenFor(owners[firm].email)}`);
+    expect(IntakeView.parse(ok(await readAs('a'))).signature).toMatchObject({
+      printedName: 'Lee Lead',
+      method: 'DRAWN',
+      imagePng,
+      agreements: [{ version: 1 }],
+    });
+    expectError(await readAs('b'), 404, 'NOT_FOUND');
     // Send confirmation email to client (on by default): the lead gets "we received your form",
     // the form's title only, never an answer.
     const confirmed = outbox.filter(
