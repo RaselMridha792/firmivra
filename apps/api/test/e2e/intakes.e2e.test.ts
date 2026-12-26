@@ -1264,7 +1264,8 @@ describe('portal: submit', () => {
     expect(none.body).toMatchObject({
       error: {
         code: 'NO_INTAKE_AGREEMENT',
-        message: "This form can't be signed right now. Please contact the firm.",
+        message:
+          "This form can't be submitted yet: the firm hasn't published an agreement for this service. Please contact the firm.",
       },
     });
     // A firm-wide agreement with no published version is not one either.
