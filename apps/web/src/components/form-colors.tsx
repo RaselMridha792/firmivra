@@ -7,6 +7,8 @@ export const formColorVars = ({ main, accent }: FormColors): Record<string, stri
   '--color-on-firm-sidebar': 'var(--color-white)',
   '--color-firm-accent': accent,
   '--color-firm-intake': accent,
+  // The review's section headings and the upload boxes are drawn in the info blue.
+  '--color-info': main,
   '--color-step-number': 'var(--color-white)',
 });
 

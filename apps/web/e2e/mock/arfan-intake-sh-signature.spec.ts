@@ -135,3 +135,22 @@ test('the firm sees how a submitted form was signed', async ({ page }) => {
   await expect(card).toContainText('Drawn by Grace Pruitt');
   await card.screenshot({ path: 'test-results/sh-firm-drawing.png' });
 });
+
+// The review's documents on a phone: the name has its own line, clear of the upload date.
+test('on a phone an uploaded document keeps its name clear of the date', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${portal}/lvp/intake/0199b6a8-0000-7000-8000-000000000002`);
+  const steps = page.getByRole('list', { name: 'Intake progress' });
+  await steps
+    .getByRole('button', { name: /^Go to / })
+    .last()
+    .click();
+  const row = page
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('button', { name: /^Replace / }) })
+    .first();
+  await expect(row).toBeVisible({ timeout: 60_000 });
+  const name = (await row.locator('.font-display').boundingBox())!;
+  const date = (await row.getByText(/^Uploaded /).boundingBox())!;
+  expect(date.y).toBeGreaterThanOrEqual(name.y + name.height);
+});

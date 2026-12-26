@@ -49,11 +49,17 @@ test("a client's form is drawn in its own colors, from the start card into the s
     'background-color',
     PINK,
   );
+  // The step number is white on the form's own circle: its accent there could be unreadable.
+  const badge = scope.locator('span.font-display').filter({ hasText: /^1$/ }).first();
+  await expect(badge).toHaveCSS('background-color', GREEN);
+  await expect(badge).toHaveCSS('color', 'rgb(255, 255, 255)');
   await page.getByLabel('First Name *').fill('Casey');
   await page.getByLabel('Last Name *').fill('Example');
   await page.getByLabel('Email Address *').fill('casey@example.com');
   await page.getByRole('button', { name: 'Start My Form' }).click();
   await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeVisible();
+  // The review's section headings and the upload boxes use the info blue: here the form's own.
+  expect(await token(scope, '--color-info')).toBe('#14532d');
   await expect(scope.getByRole('heading', { level: 1 })).toHaveCSS('color', GREEN);
 });
 
