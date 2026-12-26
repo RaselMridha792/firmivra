@@ -39,6 +39,8 @@ import {
   subtle,
   today,
 } from './compliance-shared';
+import { focusFirstError } from './focus-first-error';
+import { RecurrenceChangePreviewDialog } from './change-preview';
 import {
   type ReminderDraft,
   RemindersEditor,
@@ -298,8 +300,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
   const { members } = useMembers();
   const set = (change: Partial<Setup>) => setS((cur) => ({ ...cur, ...change }));
 
+  // P15: only active templates can be picked; an archived one comes back once it is restored.
   const templates = useApiQuery([...COMPLIANCE_KEY, 'recurrences', true, 'setup'], () =>
-    api.compliance.recurrences({ templates: true, pageSize: 50 }),
+    api.compliance.recurrences({ templates: true, status: 'ACTIVE', pageSize: 50 }),
   );
   const calendars = useApiQuery([...COMPLIANCE_KEY, 'calendars', 'published', 'setup'], () =>
     api.compliance.calendars({ status: 'PUBLISHED', pageSize: 50 }),
@@ -315,17 +318,32 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
   const endOk =
     (s.endMode !== 'AFTER_COUNT' || Number(s.endAfterCount) >= 1) &&
     (s.endMode !== 'ON_DATE' || (s.endOn !== '' && s.endOn >= s.startOn));
-  const previewBody = {
-    frequency: s.frequency,
-    ...(s.frequency === 'CUSTOM' ? { interval: Number(s.interval) } : {}),
-    repeatRule: repeatRuleOf(s),
-    startOn: s.startOn || today(),
-    endMode: s.endMode,
-    ...(s.endMode === 'AFTER_COUNT' ? { endAfterCount: Number(s.endAfterCount) } : {}),
-    ...(s.endMode === 'ON_DATE' ? { endOn: s.endOn } : {}),
-    holidayRule: holidayOf(s),
-    count: more ? 12 : 5,
-  };
+  const scheduleOf = (x: Setup) => ({
+    frequency: x.frequency,
+    ...(x.frequency === 'CUSTOM' ? { interval: Number(x.interval) } : {}),
+    repeatRule: repeatRuleOf(x),
+    startOn: x.startOn || today(),
+    endMode: x.endMode,
+    ...(x.endMode === 'AFTER_COUNT' ? { endAfterCount: Number(x.endAfterCount) } : {}),
+    ...(x.endMode === 'ON_DATE' ? { endOn: x.endOn } : {}),
+    holidayRule: holidayOf(x),
+  });
+  const previewBody = { ...scheduleOf(s), count: more ? 12 : 5 };
+  // Compliance Review 3, Red-N4: an edit that changes the schedule shows the next dates now and
+  // after, before it is saved.
+  const scheduleChanged =
+    Boolean(editId) && JSON.stringify(scheduleOf(initial)) !== JSON.stringify(scheduleOf(s));
+  const [reviewing, setReviewing] = useState(false);
+  const before = useApiQuery(
+    [...COMPLIANCE_KEY, 'preview', 'saved', editId ?? 'new', scheduleOf(initial)],
+    async () =>
+      editId
+        ? api.compliance.previewRecurrence({
+            ...scheduleOf(initial),
+            count: 5,
+          } as Parameters<typeof api.compliance.previewRecurrence>[0])
+        : { dates: [], message: null },
+  );
   const preview = useApiQuery([...COMPLIANCE_KEY, 'preview', previewBody], async () =>
     intervalOk && endOk
       ? api.compliance.previewRecurrence(
@@ -424,8 +442,15 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
     setErrors(e);
     return Object.keys(e).length === 0;
   };
-  const submit = (asTemplate: boolean) => {
-    if (!check(asTemplate)) return;
+  const submit = (asTemplate: boolean, reviewed = false) => {
+    if (!check(asTemplate)) {
+      focusFirstError();
+      return;
+    }
+    if (scheduleChanged && !asTemplate && !reviewed) {
+      setReviewing(true);
+      return;
+    }
     save.mutate(asTemplate, {
       onSuccess: (r) => {
         setTemplateAsk(false);
@@ -442,9 +467,7 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
         }
         if (Object.keys(shown).length) {
           setErrors(shown);
-          requestAnimationFrame(() =>
-            document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(),
-          );
+          focusFirstError();
           return;
         }
         const detail =
@@ -595,7 +618,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     ]}
                   />
                   <Selectbox
+                    id="rs-entry"
                     label="Deadline"
+                    invalid={Boolean(errors.entryId)}
                     value={s.entryId}
                     disabled={s.origin !== 'import' || !s.calendarId}
                     onChange={(v) => applyEntry(s.calendarId, v)}
@@ -608,7 +633,11 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     ]}
                   />
                 </div>
-                {errors.entryId ? <p className="text-xs text-danger">{errors.entryId}</p> : null}
+                {errors.entryId ? (
+                  <p id="rs-entry-error" className="text-xs text-danger">
+                    {errors.entryId}
+                  </p>
+                ) : null}
               </fieldset>
               <div
                 className="rounded-lg border border-divider bg-canvas p-3"
@@ -886,6 +915,8 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                       type="number"
                       min={1}
                       aria-label="Occurrences"
+                      aria-invalid={errors.endAfterCount ? true : undefined}
+                      aria-describedby={errors.endAfterCount ? 'rs-count-error' : undefined}
                       disabled={s.endMode !== 'AFTER_COUNT'}
                       value={s.endAfterCount}
                       onChange={(e) => set({ endAfterCount: e.target.value })}
@@ -893,7 +924,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     />
                     <span className="text-sm text-text">occurrences</span>
                     {errors.endAfterCount ? (
-                      <span className="text-xs text-danger">{errors.endAfterCount}</span>
+                      <span id="rs-count-error" className="text-xs text-danger">
+                        {errors.endAfterCount}
+                      </span>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
@@ -906,13 +939,17 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     <input
                       type="date"
                       aria-label="End date"
+                      aria-invalid={errors.endOn ? true : undefined}
+                      aria-describedby={errors.endOn ? 'rs-end-error' : undefined}
                       disabled={s.endMode !== 'ON_DATE'}
                       value={s.endOn}
                       onChange={(e) => set({ endOn: e.target.value })}
                       className="min-h-10 rounded-control border border-border bg-surface px-3 text-sm disabled:bg-canvas"
                     />
                     {errors.endOn ? (
-                      <span className="text-xs text-danger">{errors.endOn}</span>
+                      <span id="rs-end-error" className="text-xs text-danger">
+                        {errors.endOn}
+                      </span>
                     ) : null}
                   </div>
                 </fieldset>
@@ -1153,6 +1190,17 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
           </Button>
         </div>
       </footer>
+      {reviewing ? (
+        <RecurrenceChangePreviewDialog
+          before={(before.data?.dates ?? []).map((d) => d.dueOn)}
+          after={(preview.data?.dates ?? []).slice(0, 5).map((d) => d.dueOn)}
+          onBack={() => setReviewing(false)}
+          onContinue={() => {
+            setReviewing(false);
+            submit(false, true);
+          }}
+        />
+      ) : null}
       {templateAsk ? (
         <Modal
           open

@@ -170,6 +170,7 @@ export function Selectbox({
   id,
   label,
   disabled,
+  invalid,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -177,11 +178,15 @@ export function Selectbox({
   id?: string;
   label: string;
   disabled?: boolean;
+  /** P39: marks the field wrong; its message is the `${id}-error` one a Label shows. */
+  invalid?: boolean;
 }) {
   return (
     <select
       id={id}
       aria-label={label}
+      aria-invalid={invalid ? true : undefined}
+      aria-describedby={invalid && id ? `${id}-error` : undefined}
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
@@ -254,7 +259,11 @@ export const Label = ({
       {required ? <span className="text-danger"> *</span> : null}
     </label>
     {children}
-    {error ? <p className="text-xs text-danger">{error}</p> : null}
+    {error ? (
+      <p id={htmlFor ? `${htmlFor}-error` : undefined} className="text-xs text-danger">
+        {error}
+      </p>
+    ) : null}
   </div>
 );
 

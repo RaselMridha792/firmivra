@@ -24,6 +24,8 @@ import { useSearchParams } from 'next/navigation';
 import { useState, type ReactNode } from 'react';
 import { OriginLink } from '../../../../../components/origin-link';
 import { ConfirmEventButton } from './confirm-event';
+import { dueDateRows } from './due-dates';
+import { DeadlineHeadline } from './deadline-headline';
 import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
 import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
@@ -54,6 +56,9 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
     api.compliance.getDeadline(id),
   );
   const d = query.data;
+  const overview = useApiQuery([...COMPLIANCE_KEY, 'deadline', id, 'overview'], () =>
+    api.compliance.deadlineOverview(id),
+  );
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [dialog, setDialog] = useState<SingleKind>();
   const options = { invalidate: [...COMPLIANCE_KEY] };
@@ -232,6 +237,9 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
           The calendar behind this date was verified a long time ago. Check the official source.
         </p>
       ) : null}
+      {d ? (
+        <DeadlineHeadline deadline={d} overview={overview.data} failed={overview.isError} />
+      ) : null}
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <DetailCard title="Details" testId="detail-facts">
@@ -271,10 +279,15 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                     'Due date',
                     `${dayText(d.dueOn)}${d.dueTime ? ` at ${timeText(d.dueTime)}` : ''}`,
                   ],
-                  ['Statutory date', d.statutoryDueOn ? dayText(d.statutoryDueOn) : '—'],
-                  ['Extension filed', d.extensionFiledOn ? dayText(d.extensionFiledOn) : '—'],
-                  ['Extended due date', d.extendedDueOn ? dayText(d.extendedDueOn) : '—'],
-                  ['Payment due', d.paymentDueOn ? dayText(d.paymentDueOn) : '—'],
+                  // Compliance Review 3, D05: the four due dates, each labelled on its own.
+                  ...(overview.data
+                    ? dueDateRows(overview.data.dueDates)
+                    : ([
+                        [
+                          'Original due date',
+                          overview.isError ? 'Not available right now.' : 'Loading…',
+                        ],
+                      ] as [string, ReactNode][])),
                   ['Days until due', String(d.daysUntilDue)],
                   ...(d.status === 'COMPLETED'
                     ? ([

@@ -29,6 +29,7 @@ import { useState, type ReactNode } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
+import { RequireRole } from '../../../../../components/require-role';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useClients, useMembers, useSettings } from './compliance-data';
 import {
@@ -54,6 +55,9 @@ import {
   remindersToDrafts,
 } from './deadline-dialogs';
 import { ComplianceHelp } from './compliance-help';
+import { SaveTemplateDialog, type TemplateSource } from './save-template-dialog';
+import { focusFirstError } from './focus-first-error';
+import { DeadlineChangePreviewDialog, datesChange } from './change-preview';
 import { DeadlineAttachments } from './deadline-attachments';
 import {
   OUTCOME_LABEL,
@@ -134,6 +138,7 @@ interface Form {
   dueTime: string;
   statutoryDueOn: string;
   overrideReason: string;
+  paymentDueOn: string;
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   status: (typeof STATUSES)[number];
   remindersOn: boolean;
@@ -169,6 +174,7 @@ const blank = (): Form => ({
   dueTime: '',
   statutoryDueOn: '',
   overrideReason: '',
+  paymentDueOn: '',
   priority: 'MEDIUM',
   status: 'UPCOMING',
   remindersOn: true,
@@ -204,6 +210,7 @@ const fromDeadline = (d: ComplianceDeadline): Form => ({
   dueTime: d.dueTime ?? '',
   statutoryDueOn: d.statutoryDueOn ?? '',
   overrideReason: d.dueOverrideReason ?? '',
+  paymentDueOn: d.paymentDueOn ?? '',
   priority: d.priority,
   status: (STATUSES as readonly string[]).includes(d.status)
     ? (d.status as Form['status'])
@@ -225,8 +232,9 @@ const fromDeadline = (d: ComplianceDeadline): Form => ({
 
 /** /compliance/new and /compliance/[id]/edit. */
 export function DeadlineFormScreen({ id }: { id?: string }) {
+  // A new deadline loads nothing: null, as a query may not answer undefined.
   const deadline = useApiQuery([...COMPLIANCE_KEY, 'deadline', id ?? 'new'], async () =>
-    id ? api.compliance.getDeadline(id) : undefined,
+    id ? api.compliance.getDeadline(id) : null,
   );
   if (id && !deadline.data) {
     return (
@@ -247,7 +255,9 @@ export function DeadlineFormScreen({ id }: { id?: string }) {
   // The form starts again from the deadline after a Reopen (closed to open), never after a save:
   // a save goes on to the deadline's page.
   const open = !deadline.data || (STATUSES as readonly string[]).includes(deadline.data.status);
-  return <DeadlineForm key={`${id ?? 'new'}-${open}`} id={id} initial={deadline.data} />;
+  return (
+    <DeadlineForm key={`${id ?? 'new'}-${open}`} id={id} initial={deadline.data ?? undefined} />
+  );
 }
 
 function Related({
@@ -374,7 +384,7 @@ function DeadlineForm({
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [asTemplate, setAsTemplate] = useState(false);
-  const [templateName, setTemplateName] = useState('');
+  const [previewing, setPreviewing] = useState<'open' | 'again' | 'recurring' | null>(null);
   const [taskPrompt, setTaskPrompt] = useState<{
     after: 'open' | 'again' | 'recurring';
     selectedTaskIds: Set<string>;
@@ -453,6 +463,7 @@ function DeadlineForm({
         dueOn: f.dueOn,
         dueTime: f.dueTime || null,
         dueOverrideReason: blankToNull(f.overrideReason),
+        paymentDueOn: f.paymentDueOn || null,
         priority: f.priority,
         status: f.status,
         assignedUserId: f.assignOn && f.assignedUserId ? f.assignedUserId : null,
@@ -482,6 +493,7 @@ function DeadlineForm({
         dueOn: f.dueOn,
         ...(f.dueTime ? { dueTime: f.dueTime } : {}),
         ...(f.overrideReason.trim() ? { dueOverrideReason: f.overrideReason.trim() } : {}),
+        ...(f.paymentDueOn ? { paymentDueOn: f.paymentDueOn } : {}),
         priority: f.priority,
         status: f.status,
         ...(f.assignOn && f.assignedUserId ? { assignedUserId: f.assignedUserId } : {}),
@@ -509,10 +521,6 @@ function DeadlineForm({
     for (const x of l.drop) d = await api.compliance.removeLink(d.id, x.id);
     return d;
   }, options);
-  const template = useApiMutation(
-    (v: { id: string; name: string }) => api.compliance.saveAsTemplate(v.id, { name: v.name }),
-    options,
-  );
 
   const check = (): boolean => {
     const e: Partial<Record<keyof Form, string>> = {};
@@ -607,9 +615,28 @@ function DeadlineForm({
     }
   };
 
+  // Compliance Review 3, Red-N4: the dates and reminders an edit would save, for its preview.
+  const previewBody = () => ({
+    dueOn: f.dueOn,
+    statutoryDueOn: initial?.statutoryDueOn ?? null,
+    paymentDueOn: f.paymentDueOn || null,
+    reminders: f.remindersOn ? draftsToReminders(f.reminders) : [],
+  });
+  const needsTaskChoice = () =>
+    Boolean(id && initial && f.dueOn !== initial.dueOn && (initial.tasks?.length ?? 0) > 0);
   const run = (after: 'open' | 'again' | 'recurring') => {
-    if (!check()) return;
-    if (id && initial && f.dueOn !== initial.dueOn && (initial.tasks?.length ?? 0) > 0) {
+    if (!check()) {
+      focusFirstError();
+      return;
+    }
+    if (id && initial && datesChange(initial, previewBody())) {
+      setPreviewing(after);
+      return;
+    }
+    proceed(after);
+  };
+  const proceed = (after: 'open' | 'again' | 'recurring') => {
+    if (needsTaskChoice()) {
       setTaskPrompt({
         after,
         selectedTaskIds: new Set(),
@@ -618,18 +645,25 @@ function DeadlineForm({
     }
     executeSave(after);
   };
-  const saveTemplate = () => {
-    if (!check()) return;
-    save.mutate(undefined, {
-      onSuccess: (d) =>
-        template.mutate(
-          { id: d.id, name: templateName.trim() || `${d.name} template` },
-          { onSuccess: () => router.push(`/compliance/${d.id}`), onError: fail },
-        ),
-      onError: fail,
-    });
-    setAsTemplate(false);
-  };
+  // Compliance Review 3, P13 / G11: the template's own fields, from the form as it is; saving
+  // it creates no deadline and leaves the form as it was.
+  const templateSource = (): TemplateSource => ({
+    deadlineName: f.name,
+    dueOn: f.dueOn,
+    type: f.type,
+    ...(f.description.trim() ? { description: f.description.trim() } : {}),
+    ...(f.agency.trim() ? { agency: f.agency.trim() } : {}),
+    ...(f.relatedForm.trim() ? { relatedForm: f.relatedForm.trim() } : {}),
+    ...(f.jurisdiction
+      ? { jurisdiction: f.jurisdiction as NonNullable<ComplianceDeadline['jurisdiction']> }
+      : {}),
+    ...(f.state ? { state: f.state } : {}),
+    createTask: f.createTask,
+    ...(f.createTask && f.taskTemplateId ? { taskTemplateId: f.taskTemplateId } : {}),
+    ...(f.assignOn && f.assignedUserId ? { assignedUserId: f.assignedUserId } : {}),
+    clientVisible: f.clientVisible,
+    reminders: f.remindersOn ? draftsToReminders(f.reminders) : [],
+  });
 
   const clientName =
     clients.find((c) => c.id === f.clientId)?.displayName ?? initial?.client.displayName;
@@ -783,6 +817,7 @@ function DeadlineForm({
                   <Selectbox
                     id="df-client"
                     label="Client"
+                    invalid={Boolean(errors.clientId)}
                     value={f.clientId}
                     disabled={Boolean(id)}
                     onChange={(v) =>
@@ -961,6 +996,17 @@ function DeadlineForm({
                   ) : null}
                 </div>
               ) : null}
+              {/* Compliance Review 3, D05: the payment date, kept apart from the filing dates. */}
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <Input
+                  label="Payment Due Date"
+                  id="df-payment"
+                  type="date"
+                  value={f.paymentDueOn}
+                  onChange={(e) => set({ paymentDueOn: e.target.value })}
+                  hint="Leave empty when nothing is paid. A filing extension never moves this date."
+                />
+              </div>
               <div className="mt-4 flex items-center gap-3">
                 <Toggle
                   label="Enable Reminders"
@@ -1195,17 +1241,16 @@ function DeadlineForm({
               Save &amp; Create Another
             </button>
           ) : null}
-          <button
-            type="button"
-            className={subtle}
-            disabled={save.isPending}
-            onClick={() => {
-              setTemplateName(f.name.trim() ? `${f.name.trim()} template` : '');
-              setAsTemplate(true);
-            }}
-          >
-            Save as Template
-          </button>
+          <RequireRole roles={['OWNER', 'ADMIN']}>
+            <button
+              type="button"
+              className={subtle}
+              disabled={save.isPending}
+              onClick={() => setAsTemplate(true)}
+            >
+              Save as Template
+            </button>
+          </RequireRole>
           <Button
             data-testid="deadline-save"
             disabled={save.isPending || closed}
@@ -1216,29 +1261,29 @@ function DeadlineForm({
         </div>
       </footer>
       {asTemplate ? (
-        <Modal
-          open
-          title="Save as Template"
-          subtitle="A template keeps the type, agency, form, reminders and task settings, not the client."
+        <SaveTemplateDialog
+          source={templateSource()}
           onClose={() => setAsTemplate(false)}
-          footer={
-            <>
-              <Button variant="secondary" onClick={() => setAsTemplate(false)}>
-                Cancel
-              </Button>
-              <Button disabled={!templateName.trim() || save.isPending} onClick={saveTemplate}>
-                Save Template
-              </Button>
-            </>
-          }
-        >
-          <Input
-            label="Template name"
-            value={templateName}
-            maxLength={200}
-            onChange={(e) => setTemplateName(e.target.value)}
-          />
-        </Modal>
+          onSaved={(name) => {
+            setAsTemplate(false);
+            setMessage({
+              text: `Template “${name}” saved. No deadline was created.`,
+              tone: 'success',
+            });
+          }}
+        />
+      ) : null}
+      {previewing && id ? (
+        <DeadlineChangePreviewDialog
+          deadlineId={id}
+          body={previewBody()}
+          continueLabel={needsTaskChoice() ? 'Continue' : 'Save Changes'}
+          onBack={() => setPreviewing(null)}
+          onContinue={() => {
+            setPreviewing(null);
+            proceed(previewing);
+          }}
+        />
       ) : null}
       {taskPrompt && initial ? (
         <Modal

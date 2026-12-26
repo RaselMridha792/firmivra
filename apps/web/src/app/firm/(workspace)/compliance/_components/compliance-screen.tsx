@@ -43,6 +43,7 @@ import { TypeAheadFilter } from './type-ahead';
 import { ByClientView, ByTypeView, CalendarsView, TaxCalendarView } from './compliance-views';
 import { DeadlineTable } from './deadline-table';
 import { RecurringList } from './recurring-list';
+import { AtRiskQueue, queueFilterOf } from './at-risk-queue';
 import { ComplianceHelp } from './compliance-help';
 
 type Tab = 'overview' | 'all' | 'client' | 'type' | 'calendars' | 'recurring' | 'completed';
@@ -747,6 +748,20 @@ export function ComplianceScreen() {
             }
           />
         </div>
+      ) : null}
+
+      {!taxCalendar && tab === 'overview' ? (
+        <AtRiskQueue
+          filter={queueFilterOf(params.get('queue'))}
+          page={Math.max(1, Number(params.get('queuePage')) || 1)}
+          onChange={(queue, next) =>
+            go({
+              queue: queue === 'ALL' ? null : queue,
+              queuePage: next > 1 ? String(next) : null,
+              page: params.get('page'),
+            })
+          }
+        />
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">

@@ -1,4 +1,5 @@
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
+import { review3bCompliance } from './review3b-client.js';
 import {
   AddDeadlineDocumentRequest,
   AddDeadlineLinkRequest,
@@ -100,6 +101,8 @@ const fiscalYear = (clientId: string) =>
  */
 export function createComplianceClient(request: ApiRequest) {
   return {
+    // Review 3 (firmivra-team #91, part 2)
+    ...review3bCompliance(request),
     // Overview
     summary: async (): Promise<ComplianceSummary> =>
       request(ComplianceSummary, `${BASE}/deadlines/summary`),
