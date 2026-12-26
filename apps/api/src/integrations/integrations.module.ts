@@ -13,6 +13,7 @@ import { IntegrationsReadService } from './integrations-read.service.js';
 import { IntegrationRequestNoticeJob } from './integration-request-notice.job.js';
 import { IntegrationSyncJob } from './integration-sync.job.js';
 import { IntegrationsService, IntegrationStateTokens } from './integrations.service.js';
+import { AutomationIntegrationEventsService } from '../automations/integration-events.service.js';
 import { INTEGRATION_ADAPTERS } from './provider-adapter.js';
 import { ProviderRegistry } from './provider-registry.js';
 import { OUTBOUND_HTTP, SafeOutboundHttp } from './safe-http.js';
@@ -45,6 +46,9 @@ import { createSecretStore, SECRET_STORE } from './secret-store.js';
     IntegrationSyncJob,
     // Integrations Review 3 (R07, O13): the requester's one notice for Available or Declined.
     IntegrationRequestNoticeJob,
+    // Automations Review 3 R03: keeps the client events an adapter's sync reports (it needs only
+    // the database, so it is provided here too and the two modules never import each other).
+    AutomationIntegrationEventsService,
     // Provider adapters (none yet for outside providers); tests and later modules supply them.
     { provide: INTEGRATION_ADAPTERS, useValue: [] },
     { provide: SECRET_STORE, useFactory: () => createSecretStore() },

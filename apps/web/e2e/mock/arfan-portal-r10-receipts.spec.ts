@@ -11,7 +11,9 @@ async function openInvoice(page: Page, number: string) {
   await page.getByLabel('Search').fill(number.slice(-4));
   const past = page.getByRole('table', { name: 'Past invoices' });
   await expect(past).toContainText(number, { timeout: 60_000 });
-  const href = await past.locator('a[href*="/lvp/invoices/"]').first().getAttribute('href');
+  // The row itself, not the first link: the list may still show rows from before the search.
+  const row = past.getByRole('row').filter({ hasText: number });
+  const href = await row.locator('a[href*="/lvp/invoices/"]').first().getAttribute('href');
   await page.goto(portal(href!));
   await expect(page.getByRole('heading', { name: `Invoice ${number}` })).toBeVisible({
     timeout: 60_000,

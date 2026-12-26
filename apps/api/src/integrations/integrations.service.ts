@@ -14,6 +14,7 @@ import type {
 import { z } from 'zod';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { AuditService } from '../audit/audit.service.js';
+import { AutomationIntegrationEventsService } from '../automations/integration-events.service.js';
 import { type PoolSecrets, Sealer } from '../auth/sealed.js';
 import type { TenantContext } from '../common/request-context.js';
 import { ENV } from '../config/config.module.js';
@@ -40,6 +41,7 @@ import { IntegrationsReadService } from './integrations-read.service.js';
 import {
   AdapterError,
   type AdapterCheck,
+  type AdapterClientEvent,
   type AdapterConnection,
   type AdapterGrant,
   type ProviderAdapter,
@@ -87,6 +89,8 @@ export type ConnectOutcome =
   | { mode: 'CONNECTED'; connection: IntegrationConnectionSummary };
 
 const ENTITY = 'integration_connection';
+/** Automations Review 3 R03: the most client events one sync may record (the rest are dropped). */
+const MAX_CLIENT_EVENTS_PER_SYNC = 2_000;
 
 const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
   mode === 'AUTO' && minutes ? new Date(from.getTime() + minutes * 60_000) : null;
@@ -117,6 +121,7 @@ export class IntegrationsService {
     private readonly audit: AuditService,
     private readonly states: IntegrationStateTokens,
     @Optional() private readonly grants?: PermissionGrantsService,
+    @Optional() private readonly automationEvents?: AutomationIntegrationEventsService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -706,6 +711,7 @@ export class IntegrationsService {
     );
     let failedWith: AdapterError | null = null;
     let anyFailed = false;
+    const clientEvents: AdapterClientEvent[] = [];
     for (const r of runs) {
       await this.inFirm(businessId, (tx) =>
         tx.integrationSyncRun.update({
@@ -727,6 +733,7 @@ export class IntegrationsService {
           }),
         );
         if (out.failed > 0) anyFailed = true;
+        clientEvents.push(...(out.events ?? []));
       } catch (error) {
         const code = error instanceof AdapterError ? error.code : 'sync_failed';
         if (error instanceof AdapterError) failedWith = error;
@@ -769,6 +776,44 @@ export class IntegrationsService {
             },
       });
     });
+    await this.recordClientEvents(businessId, id, c.provider, clientEvents);
+  }
+
+  /**
+   * Automations Review 3 R03: the client events a sync found become "Provider event received"
+   * occurrences. Only a type the adapter lists is kept, for a live client of this firm, once per
+   * provider id (a repeat is not a second event). One event that can't be kept never stops the
+   * others or the sync; it is logged by connection id only.
+   */
+  private async recordClientEvents(
+    businessId: string,
+    connectionId: string,
+    provider: string,
+    events: AdapterClientEvent[],
+  ): Promise<void> {
+    if (!this.automationEvents) return;
+    let dropped = 0;
+    for (const e of events.slice(0, MAX_CLIENT_EVENTS_PER_SYNC)) {
+      if (!this.registry.reportsEvent(provider, e.type)) {
+        dropped += 1;
+        continue;
+      }
+      try {
+        await this.automationEvents.record({
+          businessId,
+          connectionId,
+          clientId: e.clientId,
+          eventType: e.type,
+          providerEventId: e.providerEventId,
+          occurredAt: e.occurredAt,
+        });
+      } catch {
+        dropped += 1;
+      }
+    }
+    dropped += Math.max(0, events.length - MAX_CLIENT_EVENTS_PER_SYNC);
+    if (dropped > 0)
+      this.logger.warn(`Connection ${connectionId}: ${dropped} client event(s) not recorded`);
   }
 
   private adapterConnection(c: {
