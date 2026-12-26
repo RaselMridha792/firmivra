@@ -4,7 +4,12 @@
 // portal's sign-up (sign-up.service.ts) both use them, so the rule is one rule.
 import { createHash, randomUUID } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
-import { Prisma, type SignupOperationKind, type TxClient } from '@firmivra/db';
+import {
+  Prisma,
+  type SignupCandidateResolution,
+  type SignupOperationKind,
+  type TxClient,
+} from '@firmivra/db';
 import { createClientFromSignUp, lockClientEmails } from './client-records.js';
 
 export const staleVersion = () =>
@@ -34,7 +39,7 @@ export interface SignUpCandidate {
   byContactEmail: boolean;
   byContactPhone: boolean;
   /** OPEN until a member resolves it (client_signup_match_candidates). */
-  resolution: 'OPEN' | 'NOT_A_MATCH' | 'VERIFIED';
+  resolution: SignupCandidateResolution;
 }
 
 /**

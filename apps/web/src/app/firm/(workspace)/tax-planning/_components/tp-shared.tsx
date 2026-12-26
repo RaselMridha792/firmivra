@@ -1,4 +1,4 @@
-import { ApiRequestError } from '@firmivra/types';
+import { ApiRequestError, TAX_PLAN_ENTITY_PRESETS } from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import { errorMessage } from '../../../../../lib/errors';
 
@@ -33,6 +33,20 @@ const PLAN_TONE: Record<string, 'success' | 'info' | 'warning' | 'danger' | 'neu
   CLOSED: 'neutral',
 };
 /**
+ * Review 3 R10: "Check status" beside a plan's status wherever it is listed (the Tax Planning
+ * lists, the Clients tab, and the client's Services tab), with the plan's own note as its title
+ * and for screen readers. Nothing when the status and the record agree.
+ */
+export function StatusConflictFlag({ conflict }: { conflict?: string | null | undefined }) {
+  return conflict ? (
+    <span title={conflict} data-testid="status-conflict-flag">
+      <Badge tone="warning">Check status</Badge>
+      <span className="sr-only">{conflict}</span>
+    </span>
+  ) : null;
+}
+
+/**
  * A plan's status. Review 3 R10: when the status and the plan's record disagree, the same note
  * the plan shows stands beside it (`conflict`), so no list reads the status at its word.
  */
@@ -46,12 +60,7 @@ export function PlanPill({
   return status ? (
     <span className="inline-flex flex-wrap items-center gap-1">
       <Badge tone={PLAN_TONE[status] ?? 'neutral'}>{PLAN_STATUS[status] ?? status}</Badge>
-      {conflict ? (
-        <span title={conflict} data-testid="status-conflict-flag">
-          <Badge tone="warning">Check status</Badge>
-          <span className="sr-only">{conflict}</span>
-        </span>
-      ) : null}
+      <StatusConflictFlag conflict={conflict} />
     </span>
   ) : (
     <span className="text-muted">No plan</span>
@@ -200,14 +209,7 @@ export const customKey = (name: string): string | null => {
 };
 
 /** C24 (Review 2): the entity presets; a custom entity can still be typed. */
-export const ENTITY_PRESETS = [
-  'Individual',
-  'Sole Proprietor',
-  'LLC',
-  'S Corp',
-  'C Corp',
-  'Partnership',
-] as const;
+export const ENTITY_PRESETS = TAX_PLAN_ENTITY_PRESETS;
 
 /**
  * C02 (Review 2): New Appointment with the firm's Tax Planning service chosen, and the client when

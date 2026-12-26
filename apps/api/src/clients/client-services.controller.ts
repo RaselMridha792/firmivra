@@ -13,6 +13,7 @@ import { type AuthContext, legacyFirmRole, type TenantContext } from '../common/
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { DATABASE } from '../database/database.module.js';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
+import { loadStatusConflicts } from '../tax-planning/status-conflicts.js';
 import { memberNames, memberRef } from '../workspaces/common.js';
 
 // Octavia's E4 (Clients review, Oct 25): the client's services on the profile, each with the
@@ -111,9 +112,17 @@ export class ClientServicesService {
         tx.taxPlan.findFirst({
           where: { businessId, clientId, archivedAt: null },
           orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-          select: { id: true },
+          select: { id: true, status: true },
         }),
       ]);
+      // Tax Planning Review 3 R10: the plan's status set against its record, as the plan and the
+      // Tax Planning lists name it; only for a Tax Planning service, and a member who may open it.
+      const planConflict =
+        plan &&
+        engagements.some((e) => MODULE[e.service.kind] === 'TAX_PLANNING') &&
+        (await may('TAX_PLANNING'))
+          ? ((await loadStatusConflicts(tx, businessId, [plan])).get(plan.id)?.message ?? null)
+          : null;
       const first = <T extends { engagementId: string | null }>(rows: T[], id: string) =>
         rows.find((r) => r.engagementId === id);
       const recordOf = (module: Module, engagementId: string | null): string | null => {
@@ -133,7 +142,11 @@ export class ClientServicesService {
       const workspace = async (kind: ServiceKind, engagementId: string | null) => {
         const module = MODULE[kind];
         if (!module || !(await may(module))) return null;
-        return { module, id: recordOf(module, engagementId) };
+        return {
+          module,
+          id: recordOf(module, engagementId),
+          ...(module === 'TAX_PLANNING' ? { statusConflict: planConflict } : {}),
+        };
       };
       const names = await memberNames(
         tx,

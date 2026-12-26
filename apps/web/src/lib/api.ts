@@ -53,6 +53,8 @@ import {
   createMyContentClient,
   createMyDocumentsClient,
   createMyTasksClient,
+  createPackageCheckoutClient,
+  createPackageTestCheckoutClient,
   createPublicPackagesClient,
   createMyIntakesClient,
   createIntakeLinkClient,
@@ -180,6 +182,7 @@ import { createLeadsMock } from '../mocks/leads';
 import { createLeadPipelineMock } from '../mocks/leads-pipeline';
 import { createIntakeFormsMock, createIntakesMock } from '../mocks/intake-forms';
 import { createServicesPricingMock } from '../mocks/services-pricing';
+import { createPackageTestCheckoutMock } from '../mocks/package-test-checkout';
 import { createBusinessEntitiesMock } from '../mocks/business-entities';
 import { createDashboardMock } from '../mocks/dashboard';
 import { createEngagementsMock, myServicesMock } from '../mocks/engagements';
@@ -280,6 +283,20 @@ const locationsMock =
   dev && mocked('locations')
     ? createLocationsMock({ role: MOCK_ROLE, empty: mockedEmpty('locations') })
     : null;
+
+/** One clients client and one catalog, shared with the package Test Checkout mock. */
+const clientsClient =
+  dev && mocked('clients')
+    ? failable('clients', createClientsMock({ role: MOCK_ROLE }))
+    : createClientsClient(request);
+const servicesPricingClient =
+  dev && mocked('servicesPricing')
+    ? // F08-S: the catalog can be made to fail (`fv-mock-fail`).
+      failable(
+        'servicesPricing',
+        createServicesPricingMock({ role: MOCK_ROLE, empty: mockedEmpty('servicesPricing') }),
+      )
+    : createServicesPricingClient(request);
 
 export const api = {
   ...createApiClient(options),
@@ -384,10 +401,7 @@ export const api = {
       : createClientSignUpsClient(request),
   /** Client records (R10): firm side. */
   // R34: wired to its existing mock (mocks/clients.ts), which no module had registered yet.
-  clients:
-    dev && mocked('clients')
-      ? failable('clients', createClientsMock({ role: MOCK_ROLE }))
-      : createClientsClient(request),
+  clients: clientsClient,
   /** A client's portal access and the firm's invitation (Business Advisory B3). */
   portalInvitations:
     dev && mocked('portalInvitations')
@@ -440,14 +454,7 @@ export const api = {
   /** A client's intakes (R11's GET /business/clients/{id}/intakes): the return's Intake Form card. */
   intakes: dev && mocked('intakes') ? createIntakesMock() : createIntakesClient(request),
   /** Services & Pricing (R43 contract): services, categories, packages, promotions. */
-  servicesPricing:
-    dev && mocked('servicesPricing')
-      ? // F08-S: the catalog can be made to fail (`fv-mock-fail`).
-        failable(
-          'servicesPricing',
-          createServicesPricingMock({ role: MOCK_ROLE, empty: mockedEmpty('servicesPricing') }),
-        )
-      : createServicesPricingClient(request),
+  servicesPricing: servicesPricingClient,
   /** Legal entities for catalog services and invoice identity; payment accounts stay firm-wide. */
   businessEntities:
     dev && mocked('businessEntities')
@@ -554,6 +561,16 @@ export const api = {
       : createMyDocumentsClient(request, firmSlug),
   /** Client Portal Review One SP-1: a package's public page, read without signing in. */
   publicPackages: (firmSlug: string) => createPublicPackagesClient(request, firmSlug),
+  /** Services & Pricing Review 3 (R3/R10, R13): the signed-in client's checkout of a package. */
+  packageCheckout: (firmSlug: string) => createPackageCheckoutClient(request, firmSlug),
+  /** Services & Pricing Review 3 R9: the firm's test checkout of a package (no charge, no notice). */
+  packageTestCheckout:
+    dev && mocked('servicesPricing')
+      ? createPackageTestCheckoutMock(
+          servicesPricingClient,
+          async (id) => (await clientsClient.get(id)).displayName,
+        )
+      : createPackageTestCheckoutClient(request),
   /** Client Portal Review One T16: the tasks the firm shows this client (portal Requests area). */
   myTasks: (firmSlug: string) => createMyTasksClient(request, firmSlug),
   /** Tasks (R12): the firm's to-dos for its clients (client record Tasks tab, workspaces). */

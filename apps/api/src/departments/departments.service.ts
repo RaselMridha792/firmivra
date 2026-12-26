@@ -36,7 +36,7 @@ import type {
   UpdateTeamBody,
 } from './departments-input.js';
 import { auditChanges } from '../audit/audit-changes.js';
-import { assignedCounts, NONE_ASSIGNED } from './assigned-counts.js';
+import { assignedCounts, firmStaffCounts, NONE_ASSIGNED } from './assigned-counts.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
 
@@ -284,13 +284,22 @@ export class DepartmentsService {
   summary(tenant: TenantContext): Promise<DepartmentSummary> {
     return this.inFirm(tenant, async (tx) => {
       const businessId = tenant.businessId;
-      const [departments, teams, staff, activeStaff] = await Promise.all([
+      const [departments, teams, byStatus] = await Promise.all([
         tx.department.count({ where: { businessId, status: { not: 'ARCHIVED' } } }),
         tx.team.count({ where: { businessId, status: { not: 'ARCHIVED' } } }),
-        tx.membership.count({ where: { businessId, status: { not: 'DEACTIVATED' } } }),
-        tx.membership.count({ where: { businessId, status: 'ACTIVE' } }),
+        tx.membership.groupBy({ by: ['status'], where: { businessId }, _count: { _all: true } }),
       ]);
-      return { departments, teams, staff, activeStaff };
+      // R09: Total Staff is every account (the rule of "Total assigned"), each status named.
+      const staffCounts = firmStaffCounts(
+        byStatus.map((b) => ({ status: b.status, count: b._count._all })),
+      );
+      return {
+        departments,
+        teams,
+        staff: staffCounts.total,
+        activeStaff: staffCounts.active,
+        staffCounts,
+      };
     });
   }
 

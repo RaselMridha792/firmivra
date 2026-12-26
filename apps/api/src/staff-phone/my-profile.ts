@@ -15,6 +15,7 @@ import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/d
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { DATABASE } from '../database/database.module.js';
+import { StaffPhotoService } from '../staff/staff-photo.service.js';
 
 /** The signed-in member in the firm the request acts in: never from the URL or the body. */
 interface Me {
@@ -46,6 +47,7 @@ export class MyProfileService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     private readonly audit: AuditService,
+    private readonly photos: StaffPhotoService,
   ) {}
 
   async get(me: Me): Promise<StaffMyProfile> {
@@ -56,15 +58,61 @@ export class MyProfileService {
       }),
       this.db.forBusiness(me.businessId).membership.findFirst({
         where: { businessId: me.businessId, userId: me.userId },
-        select: { jobTitle: true },
+        select: {
+          id: true,
+          jobTitle: true,
+          photoKey: true,
+          staffProfile: {
+            select: {
+              employmentType: true,
+              workStartDate: true,
+              office: true,
+              workSchedule: true,
+              timeZone: true,
+              maxWorkload: true,
+              workloadLimitEnabled: true,
+              acceptsNewClients: true,
+              supervisor: { select: { user: { select: { name: true } } } },
+            },
+          },
+          departments: { select: { department: { select: { name: true, status: true } } } },
+          teamMemberships: {
+            select: { kind: true, team: { select: { name: true, status: true } } },
+          },
+        },
       }),
     ]);
     if (!login) throw new Error('my profile: the signed-in login has no users row');
+    const p = member?.staffProfile;
+    const team = (kind: 'PRIMARY' | 'BACKUP') =>
+      member?.teamMemberships.find((t) => t.kind === kind && t.team.status !== 'ARCHIVED')?.team
+        .name ?? null;
     return {
+      id: member?.id ?? null,
       ...split(login.name),
       email: login.email,
+      // Staff Review 3 R05: their photo at this firm, the one Edit Staff shows.
+      avatarUrl: await this.photos.link(member?.photoKey),
       jobTitle: member?.jobTitle ?? null,
       canEdit: me.role === 'OWNER',
+      // Staff Review 3 R03: their own employment and workload, to read. Never pay or documents.
+      employment: {
+        departments: (member?.departments ?? [])
+          .filter((d) => d.department.status !== 'ARCHIVED')
+          .map((d) => d.department.name)
+          .sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' })),
+        employmentType: p?.employmentType ?? null,
+        workStartDate: p?.workStartDate?.toISOString().slice(0, 10) ?? null,
+        office: p?.office ?? null,
+        supervisor: p?.supervisor?.user.name ?? null,
+        workSchedule: p?.workSchedule ?? null,
+        timeZone: p?.timeZone ?? null,
+        primaryTeam: team('PRIMARY'),
+        backupTeam: team('BACKUP'),
+        maxWorkload: p?.maxWorkload ?? null,
+        workloadLimitEnabled: p?.workloadLimitEnabled ?? false,
+        acceptsNewClients: p?.acceptsNewClients ?? true,
+      },
     };
   }
 

@@ -27,7 +27,8 @@ export interface PlanPdfFile {
  * Tax Planning Review 3 (R01): Preview PDF and Download PDF of a plan, in Review & Save and in its
  * versions. A kept version is drawn from its own snapshot, so a later revision never changes it.
  * The plan as it is now is its newest kept version while its content is frozen (Finalized and
- * after); while it is being worked on it is drawn as it stands and marked Draft. The file is made
+ * after); while it is being worked on it is drawn as it stands and marked Draft, and a closed plan
+ * is marked "Working copy (not the sent version)" with its final version named. The file is made
  * for the staff member who asked and goes nowhere else: nothing is sent to the client, stored or
  * shared. Each one is audited (the plan, the client and the version, never the content).
  */
@@ -64,6 +65,20 @@ export class TaxPlanPdfService {
               select: { version: true, taxYear: true, snapshot: true, createdAt: true },
             });
       if (wanted !== null && !kept) throw notFound();
+      // Review 3 (R01): a closed plan as it stands now is a working copy, not what the client was
+      // sent; it names the final kept version (the newest one sent, or else the newest kept).
+      const closed = kept === null && plan.status === 'CLOSED';
+      const finalVersion = closed
+        ? ((
+            await tx.taxPlanVersion.findFirst({
+              where: { businessId, planId: id, event: 'SENT' },
+              orderBy: { version: 'desc' },
+              select: { version: true },
+            })
+          )?.version ??
+          newest ??
+          null)
+        : null;
       const [firm, settings, logoKeys] = await Promise.all([
         tx.business.findUniqueOrThrow({ where: { id: businessId }, select: { name: true } }),
         tx.businessSettings.findUnique({ where: { businessId }, select: { brandColor: true } }),
@@ -82,6 +97,8 @@ export class TaxPlanPdfService {
           taxYear: kept?.taxYear ?? plan.planYear,
           version: kept?.version ?? null,
           date: todayIn(ctx.timezone, kept?.createdAt ?? new Date()),
+          closed,
+          finalVersion,
         }),
       };
     });
@@ -97,7 +114,12 @@ export class TaxPlanPdfService {
     );
     return {
       bytes,
-      fileName: planPdfFileName(content.planName, content.taxYear, content.version),
+      fileName: planPdfFileName(
+        content.planName,
+        content.taxYear,
+        content.version,
+        content.workingCopy,
+      ),
     };
   }
 }

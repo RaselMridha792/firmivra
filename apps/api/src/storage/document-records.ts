@@ -257,6 +257,8 @@ export const documentSelect = {
   // Client Portal Review 3 R06: the portal's file details (its request and version).
   versionNo: true,
   request: { select: { id: true, title: true } },
+  // R09: the return the client uploaded it for.
+  taxReturn: { select: { id: true, taxYear: true, formType: true, quarter: true } },
 } satisfies Prisma.DocumentSelect;
 export type DocumentRow = Prisma.DocumentGetPayload<{ select: typeof documentSelect }>;
 
@@ -280,6 +282,22 @@ const service = (row: { engagement: { id: string; title: string } }) => ({
 });
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
 
+/**
+ * "2025 1120 Return", or "2025 Tax Return Q2" for a quarterly estimate: a return as both sides
+ * name it (F10b requests, R09 uploads).
+ */
+export function returnLabel(r: {
+  taxYear: number;
+  formType: string | null;
+  quarter?: number | null;
+}) {
+  const base = `${r.taxYear} ${r.formType ?? 'Tax'} Return`;
+  return r.quarter ? `${base} Q${r.quarter}` : base;
+}
+
+const docReturn = (row: Pick<DocumentRow, 'taxReturn'>) =>
+  row.taxReturn ? { id: row.taxReturn.id, label: returnLabel(row.taxReturn) } : null;
+
 export function toFirmDocument(row: DocumentRow, people: People): FirmDocument {
   const by = row.uploadedByUserId ? people.get(row.uploadedByUserId) : undefined;
   return {
@@ -296,6 +314,7 @@ export function toFirmDocument(row: DocumentRow, people: People): FirmDocument {
     scanStatus: row.scanStatus,
     uploadedBy: by ? { name: by.name, byClient: by.byClient } : null,
     createdAt: row.createdAt.toISOString(),
+    taxReturn: docReturn(row),
   };
 }
 
@@ -333,6 +352,7 @@ export function toMyDocument(row: DocumentRow, people: People): MyDocument {
     uploadedAt: row.createdAt.toISOString(),
     version: row.versionNo,
     request: row.request ? { id: row.request.id, title: row.request.title } : null,
+    taxReturn: docReturn(row),
   };
 }
 
@@ -361,7 +381,7 @@ const returnOf = (row: Pick<RequestRow, 'taxReturn'>) =>
   row.taxReturn
     ? {
         id: row.taxReturn.id,
-        label: `${row.taxReturn.taxYear} ${row.taxReturn.formType ?? 'Tax'} Return`,
+        label: returnLabel(row.taxReturn),
       }
     : null;
 

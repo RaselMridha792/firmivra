@@ -35,6 +35,12 @@ const columns: Column<FirmDocument>[] = [
         <span className="text-xs text-muted wrap-anywhere" data-testid="document-service">
           {row.service.title}
         </span>
+        {/* Client Portal Review 3 R09: the return the client uploaded it for. */}
+        {row.taxReturn ? (
+          <span className="text-xs text-muted wrap-anywhere" data-testid="document-tax-return">
+            For {row.taxReturn.label}
+          </span>
+        ) : null}
       </span>
     ),
   },
@@ -140,6 +146,12 @@ export function DocumentList({
                 <dt className="text-muted">Service</dt>
                 <dd className="text-text wrap-anywhere">{row.service.title}</dd>
               </div>
+              {row.taxReturn ? (
+                <div className="col-span-2 min-w-0">
+                  <dt className="text-muted">Tax return</dt>
+                  <dd className="text-text wrap-anywhere">{row.taxReturn.label}</dd>
+                </div>
+              ) : null}
               <div className="min-w-0">
                 <dt className="text-muted">Category</dt>
                 <dd className="text-text wrap-anywhere">{row.category?.name ?? 'Uncategorized'}</dd>

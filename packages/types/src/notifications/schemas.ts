@@ -226,6 +226,12 @@ export const NOTIFICATION_EVENTS = {
    */
   'payment.disputed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
   'payment.dispute-closed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
+  /**
+   * Services & Pricing Review 3 (the lead, Dec 23): a client placed a real package order. A bell
+   * item and an email for the Owners, the Admins and the client's assigned member; it opens the
+   * order's invoice. It names the package and the client, never an amount. A test order has none.
+   */
+  'package-order.placed': { category: 'BILLING', kind: 'invoice', to: 'staff' },
   // ----- Account and team (locked) -----
   'account.password-changed': { category: 'ACCOUNT', kind: 'user', to: 'both' },
   /**
@@ -278,6 +284,11 @@ export const NOTIFICATION_EVENTS = {
    */
   'tax-plan.client-request': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
   'tax-plan.client-approved': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
+  /**
+   * Tax Planning Review 3 (R11-R12): Send for Internal Review. A bell item to the chosen reviewer
+   * (the caller names them), never the member who sent it. It names the plan and its client.
+   */
+  'tax-plan.review-requested': { category: 'SERVICES', kind: 'tax_plan', to: 'staff' },
   /**
    * Business Advisory B10 (Client Portal Review One): the client approved the business plan sent
    * for their approval, in the portal. To the advisory client's advisor and the member who sent

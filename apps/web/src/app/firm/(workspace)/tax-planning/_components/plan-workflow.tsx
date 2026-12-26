@@ -7,6 +7,7 @@ import { type ReactNode, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import { TP_KEY, card, dateTimeText, dayText, outlined, planError, primary } from './tp-shared';
+import { NextFields } from './plan-steps';
 
 /**
  * Tax Planning Review 2, the approved workflow: where the plan stands, the next action and whose
@@ -125,6 +126,9 @@ export function PlanWorkflow({
       className={`${card} flex flex-col gap-3`}
       aria-label="Plan workflow"
       data-testid="plan-workflow"
+      // Review 3 R03: the next action's link to Finalize lands here.
+      id="plan-workflow"
+      tabIndex={-1}
     >
       {/* Review 3 R10: the status and the plan's record disagree; the next action puts it right. */}
       {w.conflict ? (
@@ -141,6 +145,8 @@ export function PlanWorkflow({
         <dd className="font-medium text-heading" data-testid="workflow-next">
           {w.nextAction}
         </dd>
+        {/* Review 3 R03: the exact fields the first unfinished step still needs. */}
+        {plan.archived ? null : <NextFields planId={plan.id} plan={plan} />}
         <dt className="text-muted">Owner</dt>
         <dd className="text-heading" data-testid="workflow-owner">
           {owner}

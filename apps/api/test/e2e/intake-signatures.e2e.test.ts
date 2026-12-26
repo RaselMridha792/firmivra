@@ -325,6 +325,45 @@ describe('IntakeSignaturesService.sign', () => {
     await expect(inFirm((tx) => service.sign(tx, input(draft)))).rejects.toThrow();
   });
 
+  it('a stored drawn signature reads back as drawn, its picture never sent (Intake guide A SH-04.1)', async () => {
+    const draft = await leadDraft();
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    // The submit's own route signs typed only until the signature pad: the row is written here.
+    await inFirm((tx) =>
+      tx.intakeSignature.create({
+        data: {
+          businessId: ids.firm,
+          submissionId: draft.submission.id,
+          intakeId: draft.intake.id,
+          leadId: draft.lead.id,
+          printedName: 'Sam Sample',
+          signatureText: 'Sam Sample',
+          signatureMethod: 'DRAWN',
+          signaturePng: png,
+          answersSha256: sha(1),
+          evidenceSha256: sha(2),
+        },
+      }),
+    );
+    const summary = await inFirm((tx) =>
+      service.summary(tx, draft.submission.id, { showNetwork: true }),
+    );
+    expect(IntakeSignatureSummary.parse(summary)).toMatchObject({
+      printedName: 'Sam Sample',
+      typedSignature: 'Sam Sample',
+      method: 'DRAWN',
+    });
+    expect(summary).not.toHaveProperty('signaturePng');
+
+    // Signing as today keeps no picture.
+    const typed = await leadDraft();
+    const signed = await signAndSubmit(typed, input(typed));
+    const row = await inFirm((tx) =>
+      tx.intakeSignature.findUniqueOrThrow({ where: { id: signed.signatureId } }),
+    );
+    expect(row).toMatchObject({ signatureMethod: 'TYPED', signaturePng: null });
+  });
+
   it('refuses outdated agreements, missing ticks, a mismatched name and old Terms', async () => {
     const draft = await leadDraft();
     const outdated = await refused(

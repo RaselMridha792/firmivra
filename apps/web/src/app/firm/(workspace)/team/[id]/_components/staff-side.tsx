@@ -9,7 +9,6 @@ import {
   EnvelopeSimple,
   type Icon,
   Key,
-  Lightning,
   LockSimple,
   MapPin,
   NotePencil,
@@ -27,6 +26,7 @@ import { type ReactNode, createElement, useState } from 'react';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
+import { ApartBlock } from '../../_components/profile-sections';
 import { NOT_LOADED } from '../../_components/quiet-card';
 import { RowMenu } from '../../_components/row-menu';
 import {
@@ -179,8 +179,12 @@ function fits(action: StaffAction | 'resend', member: StaffDetail): boolean {
   return signedIn;
 }
 
-/** Reset Password, Reset MFA, Resend Invite, Sign Out All Sessions, Deactivate and Delete. */
-export function QuickActions({
+/**
+ * Reset Password, Reset MFA, Resend Invite, Sign Out All Sessions, Deactivate and Delete. Staff
+ * Review 3 R03: the security actions sit apart inside Access & Security, away from the everyday
+ * fields. Each one asks first and takes effect on its own; Save Changes never runs them.
+ */
+export function SecurityActions({
   member,
   enabled,
   onAction,
@@ -195,8 +199,12 @@ export function QuickActions({
   const [inviting, setInviting] = useState(false);
   const [sent, setSent] = useState('');
   return (
-    <SideCard title="Quick Actions" icon={Lightning} testId="quick-actions">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+    <ApartBlock
+      title="Security Actions"
+      note="Each action asks first and takes effect at once. Save Changes does not run them."
+      testId="quick-actions"
+    >
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {TILES.map((tile) => {
           const on =
             enabled &&
@@ -248,7 +256,7 @@ export function QuickActions({
           {sent || message?.text}
         </p>
       ) : null}
-    </SideCard>
+    </ApartBlock>
   );
 }
 

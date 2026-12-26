@@ -234,6 +234,9 @@ export function PackageReadiness({
         {canBook
           ? 'Clients choose “Book This Package” to open online booking for the selected appointment type.'
           : 'Clients choose “Ask About This Package” to message your firm.'}{' '}
+        {p.priced
+          ? 'With a price, clients can also choose “Buy This Package” to check out online. '
+          : null}
         <Link href="#package-client-preview" className="font-semibold text-link">
           Preview as Client
         </Link>

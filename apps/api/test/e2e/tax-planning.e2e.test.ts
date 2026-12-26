@@ -3368,6 +3368,94 @@ describe("the client's plans in the portal (P4-8)", () => {
       409,
       'INVALID_STATUS',
     );
+    // Review 3 R11-R12: the client's own approval in the portal has no manual method.
+    expect(
+      await inFirm('a', (tx) =>
+        tx.taxPlanApproval.findMany({ where: { planId: p.id }, select: { manualMethod: true } }),
+      ),
+    ).toEqual([{ manualMethod: null }]);
+  });
+
+  // Tax Planning Review 3 database columns (migration
+  // tax_planning_goals_sharing_approval_method): the endpoints work as before, and the new columns
+  // are kept right until their screens arrive.
+  it('keeps the Other goal as the first custom goal, a plan file unshared, and the method of a manual approval', async () => {
+    const customGoals = (id: string) =>
+      inFirm(
+        'a',
+        async (tx) => (await tx.taxPlan.findUniqueOrThrow({ where: { id } })).customGoals,
+      );
+    // R13: a plan with an Other goal saves and loads as before; custom_goals follows it.
+    const created = await createPlan({
+      name: mark('Goals plan'),
+      goals: ['REDUCE_TAXABLE_INCOME', 'OTHER'],
+      otherGoal: 'Buy a boat (fake)',
+    });
+    expect(created).toMatchObject({ otherGoal: 'Buy a boat (fake)' });
+    expect((await plan(created.id)).otherGoal).toBe('Buy a boat (fake)');
+    expect(await customGoals(created.id)).toEqual(['Buy a boat (fake)']);
+    const changed = TaxPlanDetail.parse(
+      ok(await changePlan(created.id, { otherGoal: 'Buy a cabin (fake)' })),
+    );
+    expect(changed.otherGoal).toBe('Buy a cabin (fake)');
+    expect(await customGoals(created.id)).toEqual(['Buy a cabin (fake)']);
+    const copy = TaxPlanDetail.parse(
+      ok(await call('post', `/plans/${created.id}/duplicate`, ownerA, {}), 201),
+    );
+    expect(copy.otherGoal).toBe('Buy a cabin (fake)');
+    expect(await customGoals(copy.id)).toEqual(['Buy a cabin (fake)']);
+    const dropped = TaxPlanDetail.parse(
+      ok(await changePlan(created.id, { goals: ['REDUCE_TAXABLE_INCOME'] })),
+    );
+    expect(dropped.otherGoal).toBeNull();
+    expect(await customGoals(created.id)).toEqual([]);
+
+    // R04: a file attached to a plan is not shared with the client until staff share it.
+    ok(await call('post', `/plans/${created.id}/documents`, ownerA, { documentId: docs.c1 }), 201);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.taxPlanDocument.findMany({
+          where: { planId: created.id },
+          select: { documentId: true, sharedWithClient: true },
+        }),
+      ),
+    ).toEqual([{ documentId: docs.c1, sharedWithClient: false }]);
+
+    // R11-R12: a manual approval is recorded with the method sent, or OTHER when none is.
+    const manualMethods = (id: string) =>
+      inFirm('a', (tx) =>
+        tx.taxPlanApproval.findMany({
+          where: { planId: id },
+          select: { method: true, manualMethod: true },
+        }),
+      );
+    const record = async (id: string, body: object) =>
+      call(
+        'post',
+        `/plans/${id}/approvals`,
+        ownerA,
+        await withEtag(id, { approvedOn: day(-1), note: 'Signed copy on file (fake).', ...body }),
+      );
+    const signed = await sentPlan();
+    expectError(await record(signed.id, { manualMethod: 'FAX' }), 400, 'VALIDATION_FAILED');
+    expect(await manualMethods(signed.id)).toEqual([]);
+    const approved = TaxPlanDetail.parse(
+      ok(await record(signed.id, { manualMethod: 'SIGNED_DOCUMENT' })),
+    );
+    expect(approved.status).toBe('CLIENT_APPROVED');
+    expect(approved.workflow.approvals[0]).toMatchObject({
+      version: signed.version,
+      method: 'MANUAL',
+      note: 'Signed copy on file (fake).',
+    });
+    expect(await manualMethods(signed.id)).toEqual([
+      { method: 'MANUAL', manualMethod: 'SIGNED_DOCUMENT' },
+    ]);
+    const plain = await sentPlan();
+    expect(TaxPlanDetail.parse(ok(await record(plain.id, {}))).status).toBe('CLIENT_APPROVED');
+    expect(await manualMethods(plain.id)).toEqual([{ method: 'MANUAL', manualMethod: 'OTHER' }]);
+    // Another firm reaches none of it.
+    expectError(await call('get', `/plans/${signed.id}`, ownerB, undefined, 'b'), 404, 'NOT_FOUND');
   });
 
   // ---------- Review 3 R11 and R12 ----------

@@ -14,6 +14,7 @@ import { OriginLink } from '../../../../../../components/origin-link';
 import { api } from '../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../lib/query';
 import { money } from '../../_components/list-parts';
+import { attentionItems } from './client-header-parts';
 
 type Card = {
   key: string;
@@ -153,6 +154,41 @@ export function ClientSummaryCards({ clientId }: { clientId: string }) {
             </div>
           );
         })
+      )}
+    </section>
+  );
+}
+
+/**
+ * Clients Review 3 R21: a short Needs attention list at the top of Overview, made from the same
+ * summary as the cards (one request): money owed, missing documents, unread messages and open
+ * intake forms, each opening the place it counts. Nothing to do says so.
+ */
+export function NeedsAttention({ clientId }: { clientId: string }) {
+  const q = useApiQuery(['clients', clientId, 'overview-summary'], () =>
+    api.clients.overviewSummary(clientId),
+  );
+  if (!q.data) return null;
+  const items = attentionItems(q.data, clientId);
+  return (
+    <section
+      aria-label="Needs attention"
+      data-testid="needs-attention"
+      className="rounded-card border border-border bg-surface px-4 py-3 shadow-card lg:col-span-2"
+    >
+      <h2 className="text-sm font-semibold text-heading">Needs attention</h2>
+      {items.length ? (
+        <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm">
+          {items.map((a) => (
+            <li key={a.key}>
+              <OriginLink href={a.href} className="text-link hover:underline">
+                {a.text}
+              </OriginLink>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 text-sm text-muted">Nothing needs attention right now.</p>
       )}
     </section>
   );

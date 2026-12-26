@@ -324,8 +324,9 @@ describe('CP-3d: announcement notices and Notification Preferences', () => {
 
   it('waits for its window, and skips an ended, expired or hidden one', async () => {
     mails.length = 0;
-    // Its window opens in a few seconds (a sent campaign's window never changes).
-    const opens = Date.now() + 4000;
+    // Its window opens in a few seconds (a sent campaign's window never changes). Wide enough that a
+    // slow CI runner still ticks the dashboard one before it opens (4 s was not: both went at once).
+    const opens = Date.now() + 12_000;
     const later = await announce('Later', { publishStartsAt: new Date(opens) });
     const ended = await announce('Ended', { publishEndsAt: new Date(Date.now() - 1000) });
     const expired = await announce('Expired');
@@ -344,7 +345,7 @@ describe('CP-3d: announcement notices and Notification Preferences', () => {
     await new Promise((done) => setTimeout(done, Math.max(0, opens - Date.now() + 200)));
     expect(await tick()).toBe(2);
     expect((await bellOf(later)).length).toBe(2);
-  });
+  }, 60_000);
 
   it("follows the firm's policy: always sent reaches the chooser, never sent and off send nothing", async () => {
     mails.length = 0;

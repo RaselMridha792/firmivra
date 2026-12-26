@@ -47,6 +47,7 @@ import {
   StaffApprovePlanRequest,
   RecordPlanApprovalRequest,
   UpdatePlanRequestRequest,
+  entityPresetFor,
   type PlanningClientRow,
   type PlanningDeadline,
   type PlanningResource,
@@ -112,6 +113,24 @@ const olderRecords = (): boolean => {
   } catch {
     return false;
   }
+};
+/**
+ * Review 3 R03: a spec's switch for a save that does not go through (sessionStorage
+ * 'firmivra-mock:tax-plan-save-fail' = 'on'): saving the plan's details or figures fails, as when
+ * the API cannot be reached, until the spec turns it off.
+ */
+const saveOffline = (): void => {
+  const on = (): boolean => {
+    try {
+      return (
+        typeof window !== 'undefined' &&
+        window.sessionStorage.getItem('firmivra-mock:tax-plan-save-fail') === 'on'
+      );
+    } catch {
+      return false;
+    }
+  };
+  if (on()) throw fail(503, 'UNAVAILABLE', 'The plan could not be saved. Try again in a moment.');
 };
 const ALEX: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000011', name: 'Alex Rivera' };
 
@@ -395,16 +414,20 @@ export function mockPlanRef(
     : null;
 }
 
+/** Review 3 R10: the last mock's own status check, for a plan outside the Tax Planning screens. */
+let liveConflict: (p: TaxPlanDetail) => string | null = () => null;
 /**
- * C20 (Tax Planning Review 3 R06): the newest live plan's id, for the clients mock's Open Tax
- * Planning link, so the Services tab opens a real plan record as the API's workspace id does.
+ * C20 (Tax Planning Review 3 R06): the plan the clients mock's Open Tax Planning link opens, so
+ * the Services tab opens a real plan record, with its "Check status" note (Review 3 R10) as the
+ * API's workspace gives it. The newest live plan; when a spec asked for the older
+ * records, the one whose status and record disagree, so the tab has a flag to show.
  */
-export function mockCurrentPlanId(): string | null {
-  return (
-    [...livePlans]
-      .filter((p) => !p.archived)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.id ?? null
-  );
+export function mockCurrentPlan(): { id: string; statusConflict: string | null } | null {
+  const live = [...livePlans]
+    .filter((p) => !p.archived)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const p = live.find((x) => liveConflict(x) !== null) ?? live[0];
+  return p ? { id: p.id, statusConflict: liveConflict(p) } : null;
 }
 
 export function createTaxPlanningMock({
@@ -1081,6 +1104,7 @@ export function createTaxPlanningMock({
     olderSent.add(left.id);
     plans.push(bare, left);
   }
+  liveConflict = (p) => workflowOf(p).conflict;
   const findPlan = (pid: string) => {
     const p = plans.find((x) => x.id === pid);
     if (!p) throw fail(404, 'NOT_FOUND', 'That plan was not found.');
@@ -1181,6 +1205,10 @@ export function createTaxPlanningMock({
       planName: p?.name ?? null,
       planYear: p?.planYear ?? null,
       status: p?.status ?? null,
+      // Review 3 R10: the same note the plan and the Reports list show.
+      statusConflict: p ? workflowOf(p).conflict : null,
+      // Review 3 R13: the client's own entity type, when it maps to exactly one preset.
+      entityPreset: entityPresetFor(c.ref.accountType, c.label),
       nextAppointmentAt: p?.nextDiscussionOn ? `${p.nextDiscussionOn}T15:00:00.000Z` : null,
       potentialSavingsCents: p?.projectedSavingsCents ?? null,
       assignedTo: p?.assignedTo ?? null,
@@ -1196,6 +1224,7 @@ export function createTaxPlanningMock({
           planYear: x.planYear,
           status: x.status,
           version: x.version,
+          statusConflict: workflowOf(x).conflict,
         })),
     };
   };
@@ -1425,6 +1454,7 @@ export function createTaxPlanningMock({
     plan: (pid) => run(() => strip(findPlan(pid))),
     updatePlan: (pid, body) =>
       run(() => {
+        saveOffline();
         const input = parseInput(UpdateTaxPlanRequest, body);
         const p = findPlan(pid);
         editable(p);
@@ -1449,6 +1479,7 @@ export function createTaxPlanningMock({
     inputCatalog: () => run(() => INPUT_CATALOG),
     saveInputs: (pid, body) =>
       run(() => {
+        saveOffline();
         const input = parseInput(SavePlanInputsRequest, body);
         const p = findPlan(pid);
         editable(p);
@@ -1983,19 +2014,31 @@ export function createTaxPlanningMock({
           ? kept.strategies
           : p.strategies.filter((s) => s.selected && s.status !== 'DECLINED');
         const total = kept ? kept.projectedSavingsCents : p.projectedSavingsCents;
+        // Review 3 (R01): a closed plan as it stands is a working copy, with its final version named.
+        const working = !kept && p.status === 'CLOSED';
+        const final =
+          p._versions.find((r) => r.event === 'SENT')?.version ?? p._versions[0]?.version;
         const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString('en-US')}`;
         return {
           name: mockPlanPdfName(
             kept?.planName ?? p.name,
             kept?.taxYear ?? p.planYear,
             kept?.version ?? null,
+            working,
           ),
           type: 'application/pdf',
           bytes: mockPlanPdf(
             [
               kept?.planName ?? p.name,
               `Prepared for ${p.client.name}`,
-              `Tax year ${kept?.taxYear ?? p.planYear} - ${kept ? `Version ${kept.version}` : 'Draft'}`,
+              `Tax year ${kept?.taxYear ?? p.planYear} - ${kept ? `Version ${kept.version}` : working ? 'Working copy (not the sent version)' : 'Draft'}`,
+              ...(working
+                ? [
+                    final === undefined
+                      ? 'No final version was kept.'
+                      : `The final PDF is Version ${final} in the plan's Version History.`,
+                  ]
+                : []),
               '',
               'Recommended strategies',
               ...strategies.map(
@@ -2005,6 +2048,7 @@ export function createTaxPlanningMock({
               ...(total === null ? [] : ['', `Projected savings (estimated): ${usd(total)}`]),
             ],
             !kept,
+            working,
           ),
         };
       }),

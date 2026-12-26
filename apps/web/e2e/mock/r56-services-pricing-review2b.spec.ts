@@ -2,20 +2,20 @@ import { expect, test } from '@playwright/test';
 
 // R56, Services & Pricing Review Two batch B, in mock mode (playwright.mock.config.ts) as the
 // Owner; a reload resets the mock. R9/R13 (decided Nov 19): Check a Code says whether a code
-// applies, or the one reason it does not, and Promotions says codes are not yet redeemed at
-// payment. R8/R11: the package and service editors show what is still needed to publish, and what
+// applies, or the one reason it does not, and Promotions says where codes are used (Review 3:
+// at package checkout). R8/R11: the package and service editors show what is still needed to publish, and what
 // Draft, Active and Live mean. R12: deactivating a package asks first. Synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const app = (path: string) => `http://app.localhost:${port}${path}`;
 const firstPackage = '/services-pricing/packages/0199c0e0-0f00-7000-8000-000000000001';
 test.use({ viewport: { width: 1440, height: 1000 } });
 
-test('R9/R13: Check a Code answers in plain words; Promotions says codes are not yet redeemed', async ({
+test('R9/R13: Check a Code answers in plain words; Promotions says where codes are used', async ({
   page,
 }) => {
   await page.goto(app('/services-pricing/promotions'));
   await expect(page.getByTestId('promotions-redeem-note')).toContainText(
-    'Promo codes are not yet redeemed at payment.',
+    'Promo codes are used when a client checks out a package.',
   );
   await page.getByRole('button', { name: 'Check a Code' }).click();
   const dialog = page.getByRole('dialog', { name: 'Check a Code' });

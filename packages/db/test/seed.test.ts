@@ -74,6 +74,15 @@ describe('seed', () => {
       // with a processor connection; the sample client's settlement is matched to its bank deposit only.
       'bookkeeping_settlement_items',
       // Staff import previews live for an hour between an upload and its confirm; a seeded one
+      'staff_import_previews',
+      // Templates Review 3 (T75): tenant-scoped links/opt-outs/approvals; no rows until a firm acts.
+      'esign_template_links',
+      'communication_audience_groups',
+      'communication_opt_outs',
+      'announcement_unsubscribe_tokens',
+      'template_workflow_links',
+      'service_template_links',
+      'bookkeeping_draft_approvals',
       // would be gone (no longer read) within the hour.
       'staff_import_previews',
       // The daily MRR rollup is the platform job's to write; the regular seed has no subscriptions.

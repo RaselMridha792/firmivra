@@ -1,11 +1,15 @@
 import {
   ApiRequestError,
   ConfirmStaffDocumentUploadRequest,
+  ConfirmStaffPhotoUploadRequest,
+  CreateStaffPhotoUploadRequest,
   CreateCustomRoleRequest,
   CreateDepartmentRequest,
   CreateStaffDocumentUploadRequest,
   CreateStaffDraftUploadRequest,
   STAFF_DRAFT_FILE_LIMIT,
+  STAFF_PHOTO_FIELD,
+  STAFF_PHOTO_NOT_AN_IMAGE,
   type StaffDraftAttachment,
   CreateStaffRequest,
   CreateStaffTeamRequest,
@@ -157,6 +161,8 @@ interface Store {
   securityDefaults: Omit<StaffSecurityDefaults, 'existingAccounts'>;
   created: Map<string, string>;
   uploads: Map<string, { memberId: string; body: CreateStaffDocumentUploadRequest }>;
+  /** R05: a photo ticket, by its token, to the member it was made for. */
+  photoUploads: Map<string, string>;
   imports: Map<string, MockImport>;
   /** R07: a draft's pay, kept apart from its form data (the API seals it). */
   draftPay: Map<string, StaffCompensationInput>;
@@ -194,6 +200,51 @@ const PEOPLE: [
   ['Sam Whitley', 'TAX_PREPARER', 'INVITED', 'Tax Preparer', [0], 'STANDARD_USER'],
   ['Victor Lane', 'STAFF', 'DEACTIVATED', 'Marketing Coordinator', [5], 'STANDARD_USER'],
 ];
+
+/**
+ * R05: the mock never sees a file's bytes, so a file with this in its name stands for one that is
+ * not an image inside (a text file renamed .png). Confirm refuses it as the API does.
+ */
+const MOCK_NOT_AN_IMAGE = 'not-an-image';
+/** The upload token of a photo ticket; it carries whether confirm will refuse the file. */
+export const mockPhotoToken = (token: string, fileName: string) =>
+  fileName.includes(MOCK_NOT_AN_IMAGE) ? `${token}-${MOCK_NOT_AN_IMAGE}` : token;
+/** Confirm's refusal of such a file: the API's own code, field and words. */
+export function refuseMockPhoto(uploadToken: string): void {
+  if (uploadToken.endsWith(MOCK_NOT_AN_IMAGE))
+    throw new ApiRequestError(
+      400,
+      'VALIDATION_FAILED',
+      STAFF_PHOTO_NOT_AN_IMAGE,
+      undefined,
+      undefined,
+      [{ path: STAFF_PHOTO_FIELD, message: STAFF_PHOTO_NOT_AN_IMAGE }],
+    );
+}
+
+/** A one-pixel PNG: the photo a mock upload "stores". */
+export const MOCK_PHOTO_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+/** Staff Review 3 R06: the Workload Limit switch after a save, by the API's rule. */
+function limitSwitch(
+  input: { maxWorkload?: number | null; workloadLimitEnabled?: boolean } | undefined,
+  saved: { maxWorkload: number | null; workloadLimitEnabled: boolean },
+): boolean {
+  const max = input?.maxWorkload !== undefined ? input.maxWorkload : saved.maxWorkload;
+  const asked = input?.workloadLimitEnabled;
+  if (asked === true && max === null)
+    throw new ApiRequestError(
+      400,
+      'VALIDATION_FAILED',
+      'Enter the maximum active clients before turning the workload limit on',
+      undefined,
+      undefined,
+      [{ path: 'details.workloadLimitEnabled', message: 'Enter the maximum active clients' }],
+    );
+  if (asked !== undefined) return asked;
+  return max === null ? false : saved.workloadLimitEnabled;
+}
 
 const ref = (m: Member): StaffRef => ({
   id: m.detail.id,
@@ -284,6 +335,7 @@ function seed(empty: boolean): Store {
     },
     created: new Map(),
     uploads: new Map(),
+    photoUploads: new Map(),
     imports: new Map(),
     draftPay: new Map(),
     next: 100,
@@ -361,6 +413,7 @@ function seed(empty: boolean): Store {
         backupTeam: null,
         primarySpecialty: role === 'TAX_PREPARER' ? 'TAX_PREPARATION' : null,
         maxWorkload: role === 'OWNER' ? null : 40,
+        workloadLimitEnabled: role !== 'OWNER',
         acceptsNewClients: status === 'ACTIVE',
       },
       mfa: security.mfa,
@@ -689,7 +742,7 @@ function toListItem(m: Member): StaffListItem {
     userId: d.userId,
     name: d.name,
     email: d.email,
-    avatarUrl: null,
+    avatarUrl: d.avatarUrl ?? null,
     jobTitle: d.jobTitle,
     departments: d.departments,
     role: d.role,
@@ -777,11 +830,18 @@ export function staffCounts(options: Options) {
   };
 }
 
+/** A cell of the problem-rows file, as the API writes it (staff-import.service.ts). */
+const csvCell = (raw: string) => {
+  const v = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+};
+
 /** A previewed file, as the API keeps it: the rows to make, to change and the ones left out. */
 interface MockImport {
   create: { name: string; email: string }[];
   update: number;
-  skipped: { row: number; message: string }[];
+  /** `email`: what the file had in that row, valid or not (the problem-rows file shows it). */
+  skipped: { row: number; email: string; message: string }[];
 }
 
 /** R04: the sections a draft holds, as the API works them out. */
@@ -859,6 +919,7 @@ export function addInvitedMember(
       backupTeam: null,
       primarySpecialty: null,
       maxWorkload: null,
+      workloadLimitEnabled: false,
       acceptsNewClients: true,
     },
     mfa: 'PENDING',
@@ -1190,6 +1251,12 @@ export function createStaffMock(options: Options = {}): StaffClient {
       if (input.details?.workStartDate !== undefined)
         m.detail.profile.workStartDate = input.details.workStartDate;
       if (input.details?.office !== undefined) m.detail.profile.office = input.details.office;
+      // Staff Review 3 R06: the maximum and the switch as the form sent them.
+      if (input.details?.maxWorkload !== undefined)
+        m.detail.profile.maxWorkload = input.details.maxWorkload;
+      if (input.details?.acceptsNewClients !== undefined)
+        m.detail.profile.acceptsNewClients = input.details.acceptsNewClients;
+      m.detail.profile.workloadLimitEnabled = limitSwitch(input.details, m.detail.profile);
       if (input.compensation)
         Object.assign(m.compensation, input.compensation, { updatedAt: now() });
       // SM21: as the API, Send Welcome Email off still makes the invite, never emailed.
@@ -1285,7 +1352,10 @@ export function createStaffMock(options: Options = {}): StaffClient {
         if (d.timeZone !== undefined) p.timeZone = d.timeZone;
         if (d.employeeId !== undefined) p.employeeId = d.employeeId;
         if (d.primarySpecialty !== undefined) p.primarySpecialty = d.primarySpecialty;
+        // Staff Review 3 R06: as the API, on needs a maximum and a cleared maximum turns it off.
+        const limitOn = limitSwitch(d, p);
         if (d.maxWorkload !== undefined) p.maxWorkload = d.maxWorkload;
+        p.workloadLimitEnabled = limitOn;
         if (d.acceptsNewClients !== undefined) p.acceptsNewClients = d.acceptsNewClients;
         if (d.supervisorId !== undefined) {
           const boss = d.supervisorId ? g.find(d.supervisorId) : null;
@@ -1607,6 +1677,42 @@ export function createStaffMock(options: Options = {}): StaffClient {
       await g.allowed();
       ownerOrAdmin();
       return copy(g.find(id).documents.filter((d) => !d.archivedAt));
+    },
+    // Staff Review 3 R05: another member's photo, for whoever may edit them.
+    createPhotoUpload: async (id, body) => {
+      await g.allowed();
+      const input = parseInput(CreateStaffPhotoUploadRequest, body);
+      const m = g.find(id);
+      if (!m.detail.isYou && !g.authorityOf(m).edit) throw forbidden();
+      const n = s.next++;
+      const uploadToken = mockPhotoToken(`mock-photo-${n}`, input.fileName);
+      s.photoUploads.set(uploadToken, id);
+      return {
+        uploadToken,
+        method: 'PUT',
+        url: `mock:staff-photo/${n}`,
+        headers: { 'content-type': input.contentType },
+        expiresAt: new Date(Date.now() + 4 * 60_000).toISOString(),
+      };
+    },
+    confirmPhotoUpload: async (id, body) => {
+      await g.allowed();
+      const { uploadToken } = parseInput(ConfirmStaffPhotoUploadRequest, body);
+      const m = g.find(id);
+      if (!m.detail.isYou && !g.authorityOf(m).edit) throw forbidden();
+      if (s.photoUploads.get(uploadToken) !== id)
+        throw fail(410, 'UPLOAD_EXPIRED', 'Upload the photo again');
+      s.photoUploads.delete(uploadToken);
+      refuseMockPhoto(uploadToken);
+      m.detail.avatarUrl = MOCK_PHOTO_URL;
+      return { avatarUrl: MOCK_PHOTO_URL };
+    },
+    removePhoto: async (id) => {
+      await g.allowed();
+      const m = g.find(id);
+      if (!m.detail.isYou && !g.authorityOf(m).edit) throw forbidden();
+      m.detail.avatarUrl = null;
+      return { avatarUrl: null };
     },
     createDocumentUpload: async (id, body) => {
       await g.allowed();
@@ -2053,6 +2159,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
           // R04: the rows left out, with why, for the results.
           skipped: [...new Set(errors.map((e) => e.row))].map((row) => ({
             row,
+            email: cell(input.rows[row - 1] ?? {}, 'email'),
             message: errors
               .filter((e) => e.row === row)
               .map((e) => e.message)
@@ -2076,7 +2183,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
       s.imports.delete(input.previewToken);
       // As the API: each new row becomes a record; with invitations off nothing is emailed.
       let created = 0;
-      const failed: { row: number; message: string }[] = [];
+      const failed: { row: number; email: string; message: string }[] = [];
       for (const person of preview.create) {
         try {
           const { member } = addInvitedMember(options, { ...person, role: 'STAFF' });
@@ -2085,7 +2192,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
             m.detail.invite = { ...m.detail.invite, sentAt: null };
           created += 1;
         } catch {
-          failed.push({ row: 0, message: 'This row could not be saved' });
+          failed.push({ row: 0, email: person.email, message: 'This row could not be saved' });
         }
       }
       const problems = [
@@ -2093,7 +2200,11 @@ export function createStaffMock(options: Options = {}): StaffClient {
         ...failed.map((p) => ({ ...p, outcome: 'FAILED' as const })),
       ];
       const csv = `row,email,outcome,error\r\n${problems
-        .map((p) => `${p.row},,${p.outcome === 'SKIPPED' ? 'Skipped' : 'Failed'},"${p.message}"`)
+        .map((p) =>
+          [String(p.row), p.email, p.outcome === 'SKIPPED' ? 'Skipped' : 'Failed', p.message]
+            .map(csvCell)
+            .join(','),
+        )
         .join('\r\n')}\r\n`;
       return {
         created,
@@ -2102,7 +2213,7 @@ export function createStaffMock(options: Options = {}): StaffClient {
         failed: failed.length,
         invitationsSent: input.sendInvitations ? created : 0,
         invitationsNotSent: input.sendInvitations ? 0 : created,
-        problems,
+        problems: problems.map(({ row, outcome, message }) => ({ row, outcome, message })),
         errorFileUrl: problems.length
           ? `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`
           : null,
@@ -2190,12 +2301,14 @@ export function createDepartmentsMock(options: Options = {}): DepartmentsClient 
     },
     summary: async () => {
       await g.allowed();
-      const live = s.members.filter((m) => m.detail.status !== 'DEACTIVATED');
+      // R09: as the API, Total Staff is every account, with each status named.
+      const staffCounts = assignedOf(s.members.map((m) => m.detail.status));
       return {
         departments: s.departments.filter((d) => d.status !== 'ARCHIVED').length,
         teams: s.teams.filter((t) => t.status !== 'ARCHIVED').length,
-        staff: live.length,
-        activeStaff: live.filter((m) => m.detail.status === 'ACTIVE').length,
+        staff: staffCounts.total,
+        activeStaff: staffCounts.active,
+        staffCounts,
       };
     },
     get: async (id) => {

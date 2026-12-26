@@ -51,7 +51,7 @@ export const SignupMatchStatus = z.enum([
 ]);
 export type SignupMatchStatus = z.infer<typeof SignupMatchStatus>;
 
-export const SignupCandidateResolution = z.enum(['OPEN', 'NOT_A_MATCH', 'VERIFIED']);
+export const SignupCandidateResolution = z.enum(['OPEN', 'NOT_A_MATCH', 'VERIFIED', 'OVERRIDDEN']);
 export type SignupCandidateResolution = z.infer<typeof SignupCandidateResolution>;
 
 /** Which contact on the firm's own client record was called: never the value, never a sign-up's. */
@@ -77,6 +77,7 @@ export const SignupOperationKind = z.enum([
   'INVITE_DELIVERY',
   'RECOVERY_DELIVERY',
   'POLICY_CHANGE',
+  'OVERRIDE_MATCH',
 ]);
 export type SignupOperationKind = z.infer<typeof SignupOperationKind>;
 
@@ -1756,6 +1757,16 @@ export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType
 export const TaxPlanApprovalMethod = z.enum(['PORTAL', 'MANUAL']);
 export type TaxPlanApprovalMethod = z.infer<typeof TaxPlanApprovalMethod>;
 
+/** Tax Planning Review 3 R11-R12: how a manual approval reached the firm. */
+export const TaxPlanApprovalManualMethod = z.enum([
+  'EMAIL',
+  'PHONE',
+  'IN_PERSON',
+  'SIGNED_DOCUMENT',
+  'OTHER',
+]);
+export type TaxPlanApprovalManualMethod = z.infer<typeof TaxPlanApprovalManualMethod>;
+
 /** R1 (Nov 14, Tax Planning Review 2 approved workflow): who asks. */
 export const TaxPlanRequestDirection = z.enum(['FIRM_TO_CLIENT', 'CLIENT_TO_FIRM']);
 export type TaxPlanRequestDirection = z.infer<typeof TaxPlanRequestDirection>;
@@ -2511,3 +2522,19 @@ export type LeadStepMode = z.infer<typeof LeadStepMode>;
 /** Leads R2 19: who owns a step once applied: the lead's owner, or the member who applied it. */
 export const LeadStepOwner = z.enum(['LEAD_OWNER', 'APPLIER']);
 export type LeadStepOwner = z.infer<typeof LeadStepOwner>;
+
+/** R3-R05: opt-outs are announcement preferences only, never essential notices. */
+export const OptOutChannel = z.enum(['EMAIL', 'SMS', 'PORTAL']);
+export type OptOutChannel = z.infer<typeof OptOutChannel>;
+
+export const OptOutCategory = z.enum(['ANNOUNCEMENT', 'CAMPAIGN']);
+export type OptOutCategory = z.infer<typeof OptOutCategory>;
+
+export const OptOutSource = z.enum(['SIGNUP', 'SETTINGS', 'LINK']);
+export type OptOutSource = z.infer<typeof OptOutSource>;
+
+export const TemplateWorkflowModule = z.enum(['TAX', 'BOOKKEEPING']);
+export type TemplateWorkflowModule = z.infer<typeof TemplateWorkflowModule>;
+
+export const ServiceTemplateKind = z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']);
+export type ServiceTemplateKind = z.infer<typeof ServiceTemplateKind>;

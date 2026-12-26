@@ -39,8 +39,15 @@ export interface PlanPdfContent {
   taxYear: number;
   /** The kept version drawn; null for a plan that is still being worked on. */
   version: number | null;
-  /** Not a kept version: every page is marked Draft. */
+  /** Not a kept version: every page is marked Draft (or Working copy, for a closed plan). */
   draft: boolean;
+  /**
+   * Review 3 (R01, owner's answer Q5): a closed plan drawn as it stands now. It is not the version
+   * the client was sent, so it says "Working copy (not the sent version)" instead of Draft and
+   * names the final version kept in Version History (`finalVersion`, null when none was kept).
+   */
+  workingCopy: boolean;
+  finalVersion: number | null;
   /** The day the version was kept, or today for a draft (`2026-12-22`). */
   date: string;
   clientNotes: string | null;
@@ -72,6 +79,10 @@ export function planPdfContent(
     taxYear: number;
     version: number | null;
     date: string;
+    /** The plan is closed (only read for the plan as it is now, never for a kept version). */
+    closed?: boolean;
+    /** A closed plan's final kept version: the newest one sent, or else the newest kept. */
+    finalVersion?: number | null;
   },
 ): PlanPdfContent {
   const note = snapshot.clientNotes?.trim();
@@ -82,6 +93,9 @@ export function planPdfContent(
     taxYear: about.taxYear,
     version: about.version,
     draft: about.version === null,
+    workingCopy: about.version === null && about.closed === true,
+    finalVersion:
+      about.version === null && about.closed === true ? (about.finalVersion ?? null) : null,
     date: about.date,
     clientNotes: note ? note : null,
     strategies: snapshot.strategies.map((s) => ({
@@ -94,8 +108,19 @@ export function planPdfContent(
   };
 }
 
-/** `Fake-2026-Tax-Plan-2026-v2.pdf`, or `...-draft.pdf`: the plan's name, tax year and version. */
-export function planPdfFileName(planName: string, taxYear: number, version: number | null): string {
+/** The words a closed plan's own PDF carries instead of Draft. */
+export const WORKING_COPY_LABEL = 'Working copy (not the sent version)';
+
+/**
+ * `Fake-2026-Tax-Plan-2026-v2.pdf`, or `...-draft.pdf` (`...-working-copy.pdf` for a closed plan
+ * as it stands now): the plan's name, tax year and version.
+ */
+export function planPdfFileName(
+  planName: string,
+  taxYear: number,
+  version: number | null,
+  workingCopy = false,
+): string {
   const name =
     planName
       .normalize('NFKD')
@@ -103,7 +128,8 @@ export function planPdfFileName(planName: string, taxYear: number, version: numb
       .replace(/^-+|-+$/g, '')
       .slice(0, 60)
       .replace(/-+$/, '') || 'Tax-Plan';
-  return `${name}-${taxYear}-${version === null ? 'draft' : `v${version}`}.pdf`;
+  const tail = version !== null ? `v${version}` : workingCopy ? 'working-copy' : 'draft';
+  return `${name}-${taxYear}-${tail}.pdf`;
 }
 
 /** The standard fonts draw WinAnsi only: anything else becomes "?" rather than failing. */
@@ -197,7 +223,12 @@ export async function renderPlanPdf(
   branding: { brandColor?: string | null; logo?: PdfLogo | null } = {},
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  const label = content.draft ? 'Draft' : `Version ${content.version}`;
+  const unkept = content.workingCopy ? 'Working copy' : 'Draft';
+  const label = content.workingCopy
+    ? WORKING_COPY_LABEL
+    : content.draft
+      ? 'Draft'
+      : `Version ${content.version}`;
   doc.setTitle(winAnsi(`${content.planName} - ${content.taxYear} - ${label}`));
   doc.setAuthor(winAnsi(content.firmName));
   doc.setProducer('Firmivra');
@@ -287,8 +318,8 @@ export async function renderPlanPdf(
   // Tax year, version and date, in one band.
   const facts: [string, string][] = [
     ['Tax year', String(content.taxYear)],
-    ['Version', content.draft ? 'Draft' : String(content.version)],
-    [content.draft ? 'Draft as of' : 'Date', dayText(content.date)],
+    ['Version', content.draft ? unkept : String(content.version)],
+    [content.draft ? `${unkept} as of` : 'Date', dayText(content.date)],
   ];
   page.drawRectangle({ x: left, y: y - 34, width: usable, height: 44, color: BAND });
   facts.forEach(([name, value], i) => {
@@ -303,7 +334,18 @@ export async function renderPlanPdf(
     });
   });
   y -= 50;
-  if (content.draft) {
+  if (content.workingCopy) {
+    paragraph(
+      `${WORKING_COPY_LABEL}: this plan is closed, and this copy shows it as it stands now. ${
+        content.finalVersion === null
+          ? 'No final version was kept.'
+          : `The final PDF is Version ${content.finalVersion} in the plan's Version History.`
+      }`,
+      10,
+      bold,
+      DRAFT,
+    );
+  } else if (content.draft) {
     paragraph(
       'Draft: this plan has not been finalized. It may change before it is final.',
       10,
@@ -391,8 +433,8 @@ export async function renderPlanPdf(
     y -= 12;
   }
 
-  // Every page names the plan, its tax year and its version, and counts the pages; a draft is
-  // marked across each page.
+  // Every page names the plan, its tax year and its version, and counts the pages; a draft (or a
+  // closed plan's working copy) is marked across each page.
   const pages = doc.getPages();
   const footer = `${content.firmName} - ${content.planName} - Tax year ${content.taxYear} - ${label}`;
   pages.forEach((p, i) => {
@@ -419,10 +461,10 @@ export async function renderPlanPdf(
       color: GREY,
     });
     if (content.draft)
-      p.drawText('DRAFT', {
-        x: 150,
-        y: 250,
-        size: 120,
+      p.drawText(content.workingCopy ? 'WORKING COPY' : 'DRAFT', {
+        x: content.workingCopy ? 110 : 150,
+        y: content.workingCopy ? 190 : 250,
+        size: content.workingCopy ? 72 : 120,
         font: bold,
         color: DRAFT,
         opacity: 0.12,

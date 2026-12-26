@@ -115,10 +115,13 @@ export class AutomationsReadService {
           select: { weekday: true, opensAt: true, closesAt: true },
         })
       : [];
+    // Newest first, so with over 500 firm-wide blocks in the window the current and future
+    // holidays always load and only the oldest fall off. isBusinessDay reads the list as a
+    // set, so the order itself does not matter.
     const closed = await tx.blockedTime.findMany({
       where: { businessId, userId: null, endsAt: { gte: from } },
       select: { startsAt: true, endsAt: true },
-      orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+      orderBy: [{ startsAt: 'desc' }, { id: 'desc' }],
       take: 500,
     });
     return { timezone, hours: hoursOf(hours), closed };

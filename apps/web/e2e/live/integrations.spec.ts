@@ -723,13 +723,14 @@ test.describe('Integrations Review Two (Owner)', () => {
       return;
     }
     const day = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium' });
+    // Octavia (Dec 24): the firm's words for each status.
     const labels: Record<string, string> = {
-      NEW: 'New',
-      REVIEWING: 'In review',
-      PLANNED: 'Planned',
-      IN_DEVELOPMENT: 'In development',
+      NEW: 'Submitted',
+      REVIEWING: 'Under Review',
+      PLANNED: 'Under Review',
+      IN_DEVELOPMENT: 'Under Review',
       AVAILABLE: 'Available',
-      DECLINED: 'Declined',
+      DECLINED: 'Unavailable',
     };
     const sorted = [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const trs = table.getByRole('table').getByRole('row');

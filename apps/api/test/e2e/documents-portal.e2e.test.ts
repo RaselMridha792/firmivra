@@ -498,6 +498,72 @@ describe('portal uploads (household rules, q12)', () => {
     expectError(await start({ businessId: firms.b.id }), 400, 'VALIDATION_FAILED');
   });
 
+  it("Client Portal Review 3 R09: a tax upload keeps the client's return it is for, and takes its year", async () => {
+    const newReturn = (clientId: string, data: { archivedAt?: Date } = {}) =>
+      asOwner(firms.a.id, async (tx) => {
+        const r = await tx.taxReturn.create({
+          data: {
+            businessId: firms.a.id,
+            clientId,
+            taxYear: 2024,
+            filingType: 'INDIVIDUAL',
+            formType: '1040',
+            ...data,
+          },
+        });
+        return r.id;
+      });
+    const own = await newReturn(ids.c1);
+    const theirs = await newReturn(ids.c2);
+    const archived = await newReturn(ids.c1, { archivedAt: new Date() });
+
+    // The pop-up offers the household the client's own returns only, and AUTHORIZED none.
+    const targets = exact(
+      UploadTargets,
+      await call('get', '/me/documents/upload-targets', people.primary),
+    );
+    expect(targets.taxReturns).toContainEqual({
+      id: own,
+      label: '2024 1040 Return',
+      taxYear: 2024,
+    });
+    expect(targets.taxReturns?.map((r) => r.id)).not.toContain(theirs);
+    expect(targets.taxReturns?.map((r) => r.id)).not.toContain(archived);
+    expect(
+      exact(UploadTargets, await call('get', '/me/documents/upload-targets', people.authorized))
+        .taxReturns,
+    ).toEqual([]);
+
+    // The file keeps the return and takes its year (the service's is 2025).
+    const doc = await mine(people.primary, { taxReturnId: own });
+    expect([doc.taxYear, doc.taxReturn]).toEqual([2024, { id: own, label: '2024 1040 Return' }]);
+    const row = await asOwner(firms.a.id, (tx) =>
+      tx.document.findUniqueOrThrow({ where: { id: doc.id }, select: { taxReturnId: true } }),
+    );
+    expect(row.taxReturnId).toBe(own);
+    // The firm sees it on the client's documents, and the spouse in the portal.
+    const firmList = await call('get', `/clients/${ids.c1}/documents`, people.ownerA);
+    const listed = (firmList.body as { items: FirmDocument[] }).items.find((d) => d.id === doc.id);
+    expect(listed?.taxReturn).toEqual({ id: own, label: '2024 1040 Return' });
+    expect(
+      exact(MyDocument, await call('get', `/me/documents/${doc.id}`, people.spouse)).taxReturn,
+    ).toEqual({ id: own, label: '2024 1040 Return' });
+    // A file with no return says so.
+    expect((await mine(people.primary, {})).taxReturn).toBeNull();
+
+    // 404 for another client's return, an archived one, an unknown one, and for AUTHORIZED.
+    const start = (body: Record<string, unknown>, who: Person = people.primary) =>
+      call('post', '/me/documents/uploads', who, { ...facts(pdf()), serviceId: ids.e1, ...body });
+    for (const taxReturnId of [theirs, archived, randomUUID()])
+      expectError(await start({ taxReturnId }), 404, 'NOT_FOUND');
+    const r = await newRequest({ title: 'For the R09 check' });
+    expectError(
+      await start({ requestId: r.id, taxReturnId: own }, people.authorized),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
   it('DOCUMENTS-LIMIT-01: refuses a file over the firm’s largest document, in the portal and on the client’s page', async () => {
     const MB = 1024 * 1024;
     const limit = (maxFileSizeMb: number) =>
@@ -977,7 +1043,7 @@ describe('portal lists, views and downloads', () => {
     ]);
     expect(
       exact(UploadTargets, await call('get', '/me/documents/upload-targets', people.stop)),
-    ).toEqual({ tax: [], business: [], maxFileSizeMb: 100 });
+    ).toEqual({ tax: [], business: [], maxFileSizeMb: 100, taxReturns: [] });
     expectError(
       await call('post', '/me/documents/uploads', people.authorized, {
         ...facts(pdf()),

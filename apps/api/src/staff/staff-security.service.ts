@@ -63,6 +63,9 @@ const LABELS: Record<string, string> = {
   'membership.invite_revoked': 'Invitation revoked',
   'staff.created': 'Account created',
   'staff.updated': 'Profile updated',
+  // Staff Review 3 R05.
+  'staff.photo_set': 'Profile photo updated',
+  'staff.photo_removed': 'Profile photo removed',
   'staff.locked': 'Account locked',
   'staff.unlocked': 'Account unlocked',
   'staff.reactivated': 'Account reactivated',

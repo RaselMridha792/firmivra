@@ -1414,6 +1414,7 @@ async function seedTaxPlanDetails(tx: TxClient, c: WorkSeedContext) {
       planId: SEED_R38_IDS.plan,
       version: 1,
       method: 'MANUAL',
+      manualMethod: 'PHONE',
       approvedOn: new Date('2026-10-20'),
       note: 'Approved by phone; the call notes are in the client file (sample).',
       recordedByUserId: c.ownerId,

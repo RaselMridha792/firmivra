@@ -32,6 +32,7 @@ import {
   UpdateClientLinkRequest,
   canSeeFullTaxId,
   RevealTaxIdRequest,
+  SetClientStatusRequest,
   serviceIdsOf,
 } from '@firmivra/types';
 import { mockedEmpty } from '../lib/mock';
@@ -798,7 +799,13 @@ export function createClientsMock(
     },
     get: async (id) => {
       await pause();
-      return { ...structuredClone(find(parseInput(ClientId, id))), taxIdFullViewAllowed: fullView };
+      const row = find(parseInput(ClientId, id));
+      // Clients Review 3 R17: the stage, as the list shows it.
+      return {
+        ...structuredClone(row),
+        taxIdFullViewAllowed: fullView,
+        status: workOf(row.id).status,
+      };
     },
     // Tax Returns F31/F32: one view of the full number. Synthetic: zeros, then the last 4.
     revealTaxId: async (id, body) => {
@@ -989,8 +996,8 @@ export function createClientsMock(
       const role = options.role ?? 'OWNER';
       // C20 (Tax Planning Review 3 R06): Open Tax Planning opens the client's plan record, as the
       // API's workspace id does (imported here, not at the top, to keep the mocks cycle-free).
-      const { mockCurrentPlanId } = await import('./tax-planning');
-      const planId = mockCurrentPlanId();
+      const { mockCurrentPlan } = await import('./tax-planning');
+      const plan = mockCurrentPlan();
       const MODULE: Partial<Record<ServiceRef['kind'], ClientServiceWorkspace['module']>> = {
         ANNUAL_TAX: 'TAX_RETURNS',
         QUARTERLY_TAX: 'TAX_RETURNS',
@@ -1026,7 +1033,14 @@ export function createClientsMock(
           assignedTo: row.assignedTo,
           workspace:
             area && roleCan(role, area, 'VIEW')
-              ? { module: area, id: area === 'TAX_PLANNING' ? planId : null }
+              ? area === 'TAX_PLANNING'
+                ? // Review 3 R10: the plan's "Check status" note, as the API's workspace has it.
+                  {
+                    module: area,
+                    id: plan?.id ?? null,
+                    statusConflict: plan?.statusConflict ?? null,
+                  }
+                : { module: area, id: null }
               : null,
         };
       };
@@ -1125,6 +1139,18 @@ export function createClientsMock(
       const cid = parseInput(ClientId, id);
       if (staffOnly) throw forbidden();
       return save({ ...find(cid), archivedAt: null, updatedAt: now() });
+    },
+    // Clients Review 3 R17, as the API: Owner and Admin; an archived client is 409.
+    setStatus: async (id, body) => {
+      await pause();
+      const cid = parseInput(ClientId, id);
+      const { status } = parseInput(SetClientStatusRequest, body);
+      if (staffOnly) throw forbidden();
+      const row = find(cid);
+      notArchived(row);
+      const n = Number(row.id.slice(-12));
+      work()[n] = { ...(work()[n] ?? noWork()), status };
+      return { ...structuredClone(row), taxIdFullViewAllowed: fullView, status };
     },
     updateProfile: async (id, body) => {
       await pause();
