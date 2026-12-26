@@ -1034,6 +1034,46 @@ describe('preview and test send', () => {
     ).toEqual({ characters: 8, parts: 1 });
   });
 
+  // Client Portal Review 3 R10: the link opened a page the portal does not have.
+  it('Payment Link opens the open invoice’s own portal page; a canceled one has none', async () => {
+    const t = await make({ body: '<p>Pay here: [Payment Link]</p>' });
+    const invoiceId = await inFirm('a', async (tx) => {
+      const { id } = await tx.invoice.create({
+        data: {
+          businessId: firms.a,
+          clientId: clients.c1,
+          number: `INV-T-${randomUUID().slice(0, 8)}`,
+        },
+        select: { id: true },
+      });
+      await tx.invoiceLine.create({
+        data: {
+          businessId: firms.a,
+          invoiceId: id,
+          description: 'Fake',
+          unitAmountCents: 10_000,
+        },
+      });
+      await tx.invoice.update({ where: { id }, data: { status: 'OPEN', issuedAt: new Date() } });
+      return id;
+    });
+    const shown = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId })),
+    );
+    expect(shown.unresolved).toEqual([]);
+    expect(shown.body).toMatch(new RegExp(`/invoices/${invoiceId}(?![/\\w-])`));
+    await inFirm('a', (tx) =>
+      tx.invoice.update({
+        where: { id: invoiceId },
+        data: { status: 'CANCELED', canceledAt: new Date() },
+      }),
+    );
+    const canceled = RenderedTemplate.parse(
+      ok(await call('post', `/templates/${t.id}/preview`, people.ownerA, { invoiceId })),
+    );
+    expect(canceled.unresolved).toEqual(['Payment Link']);
+  });
+
   it('a client or record of another firm, or out of Staff’s reach, is not found', async () => {
     const t = await make();
     for (const clientId of [clients.cB, randomUUID()]) {

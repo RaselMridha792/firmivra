@@ -32,10 +32,8 @@ test('R02: Get Started opens the open form, not the list', async ({ page }) => {
   const sent = page.getByTestId('sent-intakes');
   const start = page.getByRole('link', { name: /Get Started/ });
   await expect(start).toBeVisible({ timeout: 60_000 });
-  const openForm = sent.getByRole('link', { name: /Open form/ }).first();
-  if (await openForm.count()) {
-    await expect(start).toHaveAttribute('href', (await openForm.getAttribute('href')) ?? '');
-  } else {
-    await expect(start).toHaveAttribute('href', '/lvp/intake');
-  }
+  // The list of sent forms loads after the page: wait for it, then compare the two links.
+  const openForm = sent.getByRole('link', { name: /^(Start|Continue|Fix and Resubmit): / }).first();
+  await expect(openForm).toBeVisible();
+  await expect(start).toHaveAttribute('href', (await openForm.getAttribute('href')) ?? '');
 });

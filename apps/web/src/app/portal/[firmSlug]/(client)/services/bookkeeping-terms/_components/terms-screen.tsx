@@ -9,6 +9,7 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
+import { useSupportRecord } from '../../../_components/support-record';
 import {
   ADD_ON_FREQUENCY,
   ANSWER_ERRORS,
@@ -31,6 +32,11 @@ export function TermsScreen() {
   const { firmSlug, termsId } = useParams<{ firmSlug: string; termsId: string }>();
   const terms = useApiQuery(['my-bookkeeping-terms', firmSlug, 'version', termsId], () =>
     api.myBookkeepingTerms(firmSlug).get(termsId),
+  );
+  useSupportRecord(
+    terms.data
+      ? `the engagement terms for ${terms.data.serviceTitle}, version ${terms.data.version}`
+      : null,
   );
   const [declined, setDeclined] = useState<number | null>(null);
   return (

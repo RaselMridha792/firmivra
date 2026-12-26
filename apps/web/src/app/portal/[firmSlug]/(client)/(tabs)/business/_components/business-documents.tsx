@@ -24,6 +24,18 @@ const STATUS_LABEL: Record<MyDocument['status'], string> = {
 };
 const PAGE = 5;
 
+/** Every file the firm shared: the filters and Show all speak for the whole list (R05). */
+async function sharedDocuments(slug: string, search: string | undefined): Promise<MyDocument[]> {
+  const items: MyDocument[] = [];
+  let cursor: string | undefined;
+  do {
+    const next = await api.myDocuments(slug).list({ source: 'FIRM', search, cursor, limit: 100 });
+    items.push(...next.items);
+    cursor = next.nextCursor ?? undefined;
+  } while (cursor);
+  return items;
+}
+
 /**
  * "Your Business Documents": the files the firm shared (source FIRM), with search and (R05)
  * Category, Service, Year and Status filters and Show all kept in the address.
@@ -43,8 +55,8 @@ export function BusinessDocuments({ slug }: { slug: string }) {
   const all = list$.get('ball') === '1';
   const setAll = (next: boolean) => list$.set({ ball: next ? '1' : null });
   const term = useDeferredValue(search.trim());
-  const list = useApiQuery(['my-documents', slug, 'FIRM', term], () =>
-    api.myDocuments(slug).list({ source: 'FIRM', search: term || undefined, limit: 100 }),
+  const list = useApiQuery(['my-documents', slug, 'FIRM', 'all', term], () =>
+    sharedDocuments(slug, term || undefined),
   );
   useScrollRestore(list.isSuccess);
   const download = useApiMutation(async (id: string) => {
@@ -119,7 +131,7 @@ export function BusinessDocuments({ slug }: { slug: string }) {
           onChange={(e) => list$.set({ bcat: e.target.value })}
           options={[
             { value: '', label: 'All Categories' },
-            ...choices(list.data?.items, (d) => d.category && [d.category.id, d.category.name]),
+            ...choices(list.data, (d) => d.category && [d.category.id, d.category.name]),
           ]}
         />
         <Select
@@ -128,7 +140,7 @@ export function BusinessDocuments({ slug }: { slug: string }) {
           onChange={(e) => list$.set({ bsvc: e.target.value })}
           options={[
             { value: '', label: 'All Services' },
-            ...choices(list.data?.items, (d) => [d.service.id, d.service.title]),
+            ...choices(list.data, (d) => [d.service.id, d.service.title]),
           ]}
         />
         <Select
@@ -138,7 +150,7 @@ export function BusinessDocuments({ slug }: { slug: string }) {
           options={[
             { value: '', label: 'All Years' },
             ...choices(
-              list.data?.items,
+              list.data,
               (d) => d.taxYear !== null && [String(d.taxYear), String(d.taxYear)],
             ),
           ]}
@@ -171,7 +183,7 @@ export function BusinessDocuments({ slug }: { slug: string }) {
       ) : null}
       <PageState query={list}>
         {(data) => {
-          const rows = data.items.filter(
+          const rows = data.filter(
             (d) =>
               (!category || d.category?.id === category) &&
               (!service || d.service.id === service) &&
@@ -183,7 +195,7 @@ export function BusinessDocuments({ slug }: { slug: string }) {
             <>
               <Table
                 caption="Your business documents"
-                rows={all ? rows : rows.slice(0, PAGE)}
+                rows={rows}
                 columns={columns}
                 rowKey={(d) => d.id}
                 pageSize={all ? Math.max(rows.length, PAGE) : PAGE}

@@ -2,7 +2,7 @@
 
 import { type MyInvoiceDetail, paymentTermLabel } from '@firmivra/types';
 import { Button, Card } from '@firmivra/ui';
-import { ArrowLeft, CircleCheck, Download, Printer, ReceiptText } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Download, Printer, ReceiptText, Share2 } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -12,6 +12,7 @@ import { api } from '../../../../../../../lib/api';
 import { openLinkInNewTab } from '../../../../../../../lib/open-link';
 import { useApiQuery } from '../../../../../../../lib/query';
 import { FirmLogo } from '../../../_components/firm-logo';
+import { useSupportRecord } from '../../../_components/support-record';
 import { usePortal } from '../../../../layout';
 import {
   InvoiceStatus,
@@ -21,11 +22,13 @@ import {
   money,
   usePay,
 } from '../../../(tabs)/invoices/_components/invoice-parts';
-import { alreadyPaid, receiptsOf } from './receipts';
+import { alreadyPaid, pendingMethod, receiptsOf } from './receipts';
+import { useSharePdf } from './share-pdf';
 
 /**
  * One invoice ("View"): lines, totals and payments. Download PDF (Client Portal Review 3 R10) saves
- * the firm's PDF of the invoice from the API; Print is the browser's print of this page, without
+ * the firm's PDF of the invoice from the API; Share PDF (where the browser can) hands that file to
+ * another app; Print is the browser's print of this page, without
  * the portal's menus and footer.
  */
 export function InvoiceDetail() {
@@ -33,6 +36,7 @@ export function InvoiceDetail() {
   const invoice = useApiQuery(['my-invoices', slug, 'detail', invoiceId], () =>
     api.myInvoices(slug).get(invoiceId),
   );
+  useSupportRecord(invoice.data ? `Invoice ${invoice.data.number}` : null);
   return (
     <div className="mx-auto grid max-w-4xl gap-4">
       <Link
@@ -68,6 +72,7 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
       setSaving(false);
     }
   };
+  const pdfShare = useSharePdf(`${i.number}.pdf`, () => api.myInvoices(slug).pdf(i.id));
   const m = (cents: number) => money(cents, i.currency);
   const receipts = receiptsOf(i);
   const paid = alreadyPaid(i);
@@ -273,7 +278,9 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
               .filter((p) => p.status === 'PENDING' || p.status === 'FAILED')
               .map((p) => (
                 <li key={p.id} className="flex flex-wrap justify-between gap-2">
-                  <span>{day(p.paidAt ?? p.createdAt)} · Card</span>
+                  <span>
+                    {day(p.paidAt ?? p.createdAt)} · {pendingMethod(p)}
+                  </span>
                   <span>
                     {money(p.amountCents, p.currency)}
                     {p.status === 'PENDING' ? ' (processing)' : ' (failed)'}
@@ -307,6 +314,15 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
         </section>
       ) : null}
       <PayError pay={pay} />
+      {pdfShare.state === 'ready' ? (
+        <p role="status" className="text-sm text-text print:hidden">
+          The PDF is ready. Select Share PDF again to choose where to send it.
+        </p>
+      ) : pdfShare.state === 'failed' ? (
+        <p role="alert" className="text-sm text-danger print:hidden">
+          The PDF could not be shared just now. Try again, or use Download PDF.
+        </p>
+      ) : null}
       {saveFailed ? (
         <p role="alert" className="text-sm text-danger print:hidden">
           The PDF could not be made just now. Try again shortly.
@@ -322,6 +338,17 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
         >
           <Download aria-hidden className="size-4" /> {saving ? 'Preparing PDF…' : 'Download PDF'}
         </Button>
+        {pdfShare.supported ? (
+          <Button
+            variant="secondary"
+            onClick={() => void pdfShare.share()}
+            disabled={pdfShare.state === 'preparing'}
+            className="cursor-pointer"
+          >
+            <Share2 aria-hidden className="size-4" />{' '}
+            {pdfShare.state === 'preparing' ? 'Preparing PDF…' : 'Share PDF'}
+          </Button>
+        ) : null}
         <Button variant="secondary" onClick={() => window.print()} className="cursor-pointer">
           <Printer aria-hidden className="size-4" /> Print or save as PDF
         </Button>

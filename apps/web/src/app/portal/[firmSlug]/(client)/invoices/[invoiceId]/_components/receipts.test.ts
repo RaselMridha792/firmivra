@@ -1,6 +1,6 @@
 import type { MyInvoiceDetail } from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
-import { alreadyPaid, receiptFor, receiptsOf } from './receipts';
+import { alreadyPaid, pendingMethod, receiptFor, receiptsOf } from './receipts';
 
 // Client Portal Review 3 R10 and client-portal-N1. Synthetic data only.
 const card = (
@@ -30,6 +30,14 @@ const invoice = (over: Partial<MyInvoiceDetail> = {}): MyInvoiceDetail =>
     offlinePayments: [],
     ...over,
   }) as unknown as MyInvoiceDetail;
+
+describe('pendingMethod', () => {
+  it('says a settling bank debit is a bank transfer, and never guesses a card', () => {
+    expect(pendingMethod({ method: 'ACH' })).toBe('Bank transfer (ACH)');
+    expect(pendingMethod({ method: 'CARD' })).toBe('Card');
+    expect(pendingMethod({ method: null })).toBe('Online payment');
+  });
+});
 
 describe('receiptsOf', () => {
   // The lead's Dec 13 review: a bank debit made on the invoice was labelled Card.

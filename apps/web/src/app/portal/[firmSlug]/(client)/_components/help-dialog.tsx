@@ -4,14 +4,17 @@ import { Button, Checkbox, Modal } from '@firmivra/ui';
 import { CircleHelp } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
+import { useMe } from '../../../../../components/signed-in';
 import { ButtonLink } from '../../(public)/_components/button-link';
 import { MyContactCard, useAppointmentsAllowed, useMessagesAllowed } from './my-contact';
-import { supportContext, supportHref } from './support-context';
+import { keepReference, supportHref, supportPage } from './support-context';
+import { useOpenSupportRecord } from './support-record';
 
 /**
  * Client Portal Review 3 R13: Help, beside Log Out on every portal page, opens Contact Support: the
  * firm's offices as it shows them, and Send a Message and Book Appointment where the firm allows.
- * Send a Message starts a message naming this page; nothing private is attached.
+ * Send a Message starts a message naming this page, and the record open on it only when the client
+ * ticks that; nothing private is attached.
  */
 export function HelpDialog({
   slug,
@@ -24,7 +27,9 @@ export function HelpDialog({
 }) {
   const messages = useMessagesAllowed(slug);
   const booking = useAppointmentsAllowed(slug);
-  const context = supportContext(usePathname(), slug);
+  const { me } = useMe();
+  const page = supportPage(usePathname(), slug);
+  const record = useOpenSupportRecord();
   const [withReference, setWithReference] = useState(false);
   return (
     <Modal
@@ -43,17 +48,25 @@ export function HelpDialog({
                 <>
                   <p className="text-sm text-text">
                     Your message will say you need help with{' '}
-                    <strong className="text-heading">{context.page}</strong>. You can change it
-                    before you send it.
+                    <strong className="text-heading">{page}</strong>. You can change it before you
+                    send it.
                   </p>
-                  {context.reference ? (
+                  {record ? (
                     <Checkbox
-                      label={`Also mention the item open on this page (${context.reference})`}
+                      label={`Also mention ${record}`}
                       checked={withReference}
                       onChange={(e) => setWithReference(e.target.checked)}
                     />
                   ) : null}
-                  <ButtonLink href={supportHref(slug, context, withReference)} onClick={onClose}>
+                  <ButtonLink
+                    href={supportHref(slug, page, record !== null && withReference)}
+                    onClick={() => {
+                      if (record && withReference) {
+                        keepReference(window.sessionStorage, slug, me.user.id, record);
+                      }
+                      onClose();
+                    }}
+                  >
                     Send a Message
                   </ButtonLink>
                 </>

@@ -1,7 +1,7 @@
 // Client Portal Review 3 R11: Messages has Clear filters and says when a filter hides every
 // conversation; a message notification's link opens that conversation; a reminder without a time
 // asks for one in plain words. Mock mode, as the client. Synthetic data.
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
 test.describe.configure({ timeout: 180_000 });
 
@@ -76,6 +76,9 @@ test('a reply takes a secure file: uploaded, listed, removable, then sent with t
   await dialog.getByRole('button', { name: 'Send Reply' }).click();
   await expect(dialog.getByLabel('Reply')).toHaveValue('', { timeout: 30_000 });
   await expect(attach.getByRole('list', { name: 'Attached files' })).toHaveCount(0);
+  await expect(dialog.getByRole('list', { name: 'Conversation' })).toContainText(
+    'Synthetic_W-2.pdf',
+  );
 });
 
 test('an unsent reply is kept when the conversation is closed and opened again', async ({
@@ -132,4 +135,98 @@ test('a reminder time in the past is asked for in plain words', async ({ page })
   await page.getByRole('button', { name: 'Save Note' }).click();
   await expect(page.getByText('Pick a reminder time in the future')).toBeVisible();
   await expect(page.getByText(/Invalid ISO datetime/)).toHaveCount(0);
+});
+
+/** The unsent messages this browser tab keeps. */
+const keptDrafts = (page: Page) =>
+  page.evaluate(
+    () =>
+      Object.keys(sessionStorage).filter((k) => k.startsWith('firmivra.portal.message-draft.'))
+        .length,
+  );
+
+test('a reply that could not be sent stays, survives closing, and sends on the next try', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal(`/lvp/messages?thread=${THREAD}`));
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Reply').fill('Reply that fails once (synthetic)', { timeout: 60_000 });
+  await page.evaluate(() => sessionStorage.setItem('fv-mock-fail', 'myMessages.reply'));
+  await dialog.getByRole('button', { name: 'Send Reply' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Your reply is still here.');
+  await expect(dialog.getByLabel('Reply')).toHaveValue('Reply that fails once (synthetic)');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(() => sessionStorage.removeItem('fv-mock-fail'));
+  await page.getByRole('button', { name: /View Tax Return Update/ }).click();
+  await expect(dialog.getByLabel('Reply')).toHaveValue('Reply that fails once (synthetic)');
+  await dialog.getByRole('button', { name: 'Send Reply' }).click();
+  await expect(dialog.getByRole('list', { name: 'Conversation' })).toContainText(
+    'Reply that fails once (synthetic)',
+  );
+  await expect.poll(() => keptDrafts(page)).toBe(0);
+});
+
+test('a Contact Support message the client changed is kept; an untouched one is not', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal('/lvp/messages?support=1&page=Home'));
+  const dialog = page.getByRole('dialog', { name: 'Contact Support' });
+  await expect(dialog.getByLabel('Subject')).toHaveValue('Help with Home', { timeout: 60_000 });
+  expect(await keptDrafts(page)).toBe(0);
+  await dialog.getByLabel('Message').fill('I cannot find my report (synthetic)');
+  await expect.poll(() => keptDrafts(page)).toBe(1);
+  await page.reload();
+  await expect(dialog.getByLabel('Message')).toHaveValue('I cannot find my report (synthetic)', {
+    timeout: 60_000,
+  });
+  await expect(dialog.getByText('Your unsent message was kept.')).toBeVisible();
+  // Another page's message starts from its own words, not from this one's.
+  await page.goto(portal('/lvp/messages?support=1&page=Tax+Returns'));
+  await expect(dialog.getByLabel('Subject')).toHaveValue('Help with Tax Returns', {
+    timeout: 60_000,
+  });
+  await expect(dialog.getByLabel('Message')).not.toHaveValue(/my report/);
+});
+
+test('Log Out leaves no unsent message for the next person on this tab', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal(`/lvp/messages?thread=${THREAD}`));
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Reply').fill('Private words (synthetic)', { timeout: 60_000 });
+  await expect.poll(() => keptDrafts(page)).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page
+    .getByRole('navigation', { name: 'Main' })
+    .getByRole('button', { name: 'Log Out' })
+    .click();
+  await expect(page).toHaveURL(/\/lvp\/sign-in/, { timeout: 60_000 });
+  expect(await keptDrafts(page)).toBe(0);
+});
+
+test('the filters go by who wrote in the conversation, and the list goes past 100', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(portal(`/lvp/messages?thread=${THREAD}`));
+  const dialog = page.getByRole('dialog');
+  // The firm started this one; once the client answers, it is under Messages I Sent too.
+  await dialog.getByLabel('Reply').fill('Thank you (synthetic)', { timeout: 60_000 });
+  await dialog.getByRole('button', { name: 'Send Reply' }).click();
+  await expect(dialog.getByLabel('Reply')).toHaveValue('');
+  await page.keyboard.press('Escape');
+  const row = page.getByRole('button', { name: /View Tax Return Update/ });
+  await page.getByRole('button', { name: 'Messages I Sent' }).click();
+  await expect(row).toBeVisible();
+  await page.getByRole('button', { name: /^Messages from / }).click();
+  await expect(row).toBeVisible();
+  // More than 100 conversations: a page past the first 100 rows has its own.
+  await page.evaluate(() => sessionStorage.setItem('firmivra-mock:portal-messages', 'many'));
+  await page.goto(portal('/lvp/messages?page=12'));
+  await expect(page.getByText(/^Older conversation 1[01]\d$/).first()).toBeVisible({
+    timeout: 60_000,
+  });
 });
