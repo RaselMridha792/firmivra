@@ -49,6 +49,7 @@ import {
   recurringPeriodOn,
   type InvoiceAttachment,
   invoiceTaxCents,
+  invoiceNumber,
   type RecurringInvoiceDetail,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
@@ -818,10 +819,23 @@ function store() {
     offlineKeys: new Map<string, string>(),
     /** `{paymentId}:{idempotencyKey}` of the refunds made through this mock (keys are per payment). */
     refunds: new Set<string>(),
-    /** The API numbers invoices; the mock goes on from the fixtures' numbers. */
+    /**
+     * The API numbers invoices: Invoices Review 3 R16, `{prefix}{year}-{4 digits}` with the firm's
+     * saved prefix (Settings > Payments), after the last number of that prefix and year.
+     */
     add: (data: Omit<Row, 'id' | 'number'>): Row => {
       const n = next++;
-      const r = { ...data, id: invoiceId(n), number: `INV-${today().slice(0, 4)}-0${n}` };
+      const prefix = mockLivePreferences().invoiceDefaults.invoicePrefix;
+      const year = today().slice(0, 4);
+      const last = Math.max(
+        0,
+        ...rows.map((x) =>
+          x.number.startsWith(`${prefix}${year}-`)
+            ? Number(x.number.slice(prefix.length + 5)) || 0
+            : 0,
+        ),
+      );
+      const r = { ...data, id: invoiceId(n), number: invoiceNumber(prefix, year, last + 1) };
       rows.unshift(r);
       return r;
     },
@@ -1323,6 +1337,11 @@ export function createInvoicesMock(
         requested: link.requested,
         status: 'DRAFT',
         ...s.draft(b),
+        // R16, as the API: left out, the note to the client is the firm's Default memo.
+        notesToClient:
+          b.notesToClient === undefined
+            ? mockLivePreferences().invoiceDefaults.defaultMemo?.trim() || null
+            : b.notesToClient,
         ...extras(client.id, null, b),
         recurring: waitingSchedule(null, b.recurring, b.scheduledFor ?? null),
         issuedAt: null,

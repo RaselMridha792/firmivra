@@ -39,6 +39,18 @@ export async function firmToday(tx: TxClient, businessId: string, at = new Date(
 export const dateIn = (timeZone: string, at: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone }).format(at);
 
+/**
+ * Invoices Review 3 R16: Invoice Defaults' Default memo (Settings > Payments), which a new invoice
+ * starts with as its Notes to Client, so it is printed on it; null when the firm has none.
+ */
+export async function defaultMemo(tx: TxClient, businessId: string): Promise<string | null> {
+  const settings = await tx.paymentSettings.findUnique({
+    where: { businessId },
+    select: { defaultMemo: true },
+  });
+  return settings?.defaultMemo?.trim() ? settings.defaultMemo : null;
+}
+
 /** The firm's Stripe account takes charges (its own row; RLS: this firm only). */
 export async function stripeReady(tx: TxClient, businessId: string): Promise<boolean> {
   const account = await tx.stripeAccount.findUnique({

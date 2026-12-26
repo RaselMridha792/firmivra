@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { type Database, Prisma, type TxClient } from '@firmivra/db';
 import {
+  DEFAULT_INVOICE_PREFIX,
   type DepositAccount,
   type InvoiceTaxRate,
   type InvoiceTemplateView,
@@ -47,7 +48,7 @@ type AccountBody = z.output<typeof SaveDepositAccountRequest>;
  */
 export const DEFAULTS: Sections = {
   invoiceDefaults: {
-    invoicePrefix: 'INV-',
+    invoicePrefix: DEFAULT_INVOICE_PREFIX,
     defaultTerms: 'net_14',
     defaultMemo: null,
     customTermDays: [],

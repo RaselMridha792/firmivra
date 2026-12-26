@@ -259,7 +259,12 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   // The four standard terms and the firm's own; a draft keeps terms the firm has since removed.
   const offered = offeredPaymentTerms(prefs.data?.invoiceDefaults.customTermDays ?? []);
   const termOptions = terms === CUSTOM || offered.includes(terms) ? offered : [...offered, terms];
-  const [notesToClient, setNotesToClient] = useState(editing?.notesToClient ?? '');
+  // R16: a new invoice (a copy too) starts with the firm's Default memo as its note to the client,
+  // printed on the invoice; null until typed here, as the terms above.
+  const [notesToClient, setNotesToClient] = useState<string | null>(
+    editing ? (editing.notesToClient ?? '') : null,
+  );
+  const notes = notesToClient ?? prefs.data?.invoiceDefaults.defaultMemo ?? '';
   const [internalNote, setInternalNote] = useState(editing?.internalNote ?? '');
   const [previewing, setPreviewing] = useState(false);
   // IP-F04: nothing on to start. The email is the invoice's own choice; the tip appears while
@@ -467,7 +472,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
       dueOn: shownDue,
       scheduledFor: scheduledFor || null,
       paymentTerms: terms === CUSTOM ? null : terms,
-      notesToClient: notesToClient || null,
+      notesToClient: notes || null,
       internalNote: internalNote || null,
       recurring: recurringBody(recurring),
       taxRateId: rateId || null,
@@ -957,7 +962,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                 label="Notes to Client"
                 rows={3}
                 maxLength={1000}
-                value={notesToClient}
+                value={notes}
                 error={errors['notesToClient']}
                 onChange={(e) => setNotesToClient(e.target.value)}
               />
@@ -1401,7 +1406,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
               ['Balance due', money(Math.max(0, totalCents - paidCents)), true] as const,
             ],
             discountReason: discountCents > 0 ? discountReason.trim() || null : null,
-            notes: notesToClient.trim() ? notesToClient : null,
+            notes: notes.trim() ? notes : null,
             memo: chosenTemplate?.memo ?? null,
             footer: chosenTemplate?.footer ?? null,
             attachments: attachedText(documentIds.length),

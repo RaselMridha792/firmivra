@@ -2,6 +2,7 @@
 
 import {
   CUSTOM_TERM_LIMITS,
+  invoiceNumber,
   offeredPaymentTerms,
   OVERDUE_REMINDER_MAX_LIMIT,
   PAYMENT_TERM_DAYS,
@@ -17,6 +18,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
+import { useFirmZone, zonedDayKey } from '../../../../../../lib/firm-zone';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 
@@ -387,6 +389,10 @@ function PreferencesForm({
     setForm({ ...form, [key]: { ...form[key], ...patch } });
   };
   const d = form.invoiceDefaults;
+  // R16: a new invoice's number, `{prefix}{year}-{4 digits}`, in the firm's calendar year.
+  const zone = useFirmZone();
+  const [now] = useState(() => new Date().toISOString());
+  const year = zonedDayKey(now, zone).slice(0, 4);
   const r = form.reminders;
   const f = form.taxesAndFees;
   const error = save.error ?? reset.error;
@@ -401,7 +407,7 @@ function PreferencesForm({
           <p className="text-sm text-text">What every new invoice starts with.</p>
           <Labelled
             label="Invoice number prefix"
-            hint={`Next numbers look like ${d.invoicePrefix || ''}001248.`}
+            hint={`New invoice numbers look like ${invoiceNumber(d.invoicePrefix, year, 1)}; invoices already issued keep theirs.`}
           >
             {(id) => (
               <input
@@ -435,7 +441,10 @@ function PreferencesForm({
             days={d.customTermDays}
             onChange={(customTermDays) => set('invoiceDefaults', { customTermDays })}
           />
-          <Labelled label="Default memo" hint="Printed on new invoices; up to 500 characters.">
+          <Labelled
+            label="Default memo"
+            hint="New invoices start with it as their Notes to Client, printed on the invoice; up to 500 characters."
+          >
             {(id) => (
               <textarea
                 id={id}

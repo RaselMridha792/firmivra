@@ -1,6 +1,8 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import {
+  DEFAULT_INVOICE_PREFIX,
   INVOICE_ERRORS,
+  invoiceNumber,
   invoiceTotals,
   PaymentMethodKey,
   paymentTermDays,
@@ -67,6 +69,7 @@ import { endDraftRecurrence, startRecurrence, syncDraftRecurrence } from './invo
 import {
   conflict,
   dateIn,
+  defaultMemo,
   day,
   firmToday,
   holdsMoney,
@@ -687,17 +690,26 @@ export class InvoicesService {
   }
 
   /**
-   * `INV-{year}-{4 digits}`: the next in the firm for the firm's calendar year. Creates in one
-   * firm take their numbers one at a time (a transaction-scoped advisory lock), so two at once
-   * never pick the same one.
+   * `{prefix}{year}-{4 digits}` (`INV-2026-0001`): the firm's invoice number prefix (Settings >
+   * Payments, Invoice Defaults; `INV-` until saved), its calendar year, and the next number of that
+   * prefix and year. Invoices Review 3 R16: numbers already issued keep theirs when the prefix
+   * changes, and a new prefix counts from 0001. Two prefixes never make the same number (the year
+   * and the digits after it end every number). Creates in one firm take their numbers one at a time
+   * (a transaction-scoped advisory lock), so two at once never pick the same one.
    */
   async nextNumber(tx: TxClient, businessId: string): Promise<string> {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`invoice-number:${businessId}`}, 0))`;
     const year = (await firmToday(tx, businessId)).today.slice(0, 4);
+    const settings = await tx.paymentSettings.findUnique({
+      where: { businessId },
+      select: { invoicePrefix: true },
+    });
+    // Letters, digits and hyphens only (the settings' check), so none is special in LIKE or a regex.
+    const prefix = settings?.invoicePrefix ?? DEFAULT_INVOICE_PREFIX;
     const [row] = await tx.$queryRaw<{ n: number | null }[]>`
-      SELECT max(substring(number from '^INV-[0-9]{4}-([0-9]+)$')::int) AS n
-        FROM invoices WHERE business_id = ${businessId}::uuid AND number LIKE ${`INV-${year}-%`}`;
-    return `INV-${year}-${String((row?.n ?? 0) + 1).padStart(4, '0')}`;
+      SELECT max(substring(number from ${`^${prefix}[0-9]{4}-([0-9]+)$`}::text)::int) AS n
+        FROM invoices WHERE business_id = ${businessId}::uuid AND number LIKE ${`${prefix}${year}-%`}`;
+    return invoiceNumber(prefix, year, (row?.n ?? 0) + 1);
   }
 
   async create(businessId: string, actor: ClientsActor, body: CreateBody): Promise<Invoice> {
@@ -709,9 +721,14 @@ export class InvoicesService {
           throw archived();
         }
         // I-N01: a catalog service the client isn't enrolled in becomes a Requested engagement.
+        // R16: left out, the note to the client is the firm's Default memo (printed on it).
         const draft = {
           ...body,
           engagementId: await this.engagementOf(tx, businessId, actor, body.clientId, body),
+          notesToClient:
+            body.notesToClient === undefined
+              ? await defaultMemo(tx, businessId)
+              : body.notesToClient,
         };
         const { id } = await tx.invoice.create({
           data: {
