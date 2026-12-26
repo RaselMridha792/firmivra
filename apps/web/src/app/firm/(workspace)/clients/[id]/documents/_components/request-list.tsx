@@ -9,6 +9,7 @@ import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { dateText } from '../../../_components/client-parts';
+import { FirmDay } from './firm-day';
 import { MarkMissingForm } from './mark-missing-form';
 const labels = {
   REQUESTED: 'Requested',
@@ -303,10 +304,14 @@ function RequestDetails({ row, onClose }: { row: FirmDocumentRequest; onClose: (
             )}
           </Detail>
           <Detail label="Requested">
-            {dateText(row.createdAt)}
+            <FirmDay iso={row.createdAt} />
             {row.requestedBy ? ` by ${row.requestedBy.name}` : ''}
           </Detail>
-          {row.resolvedAt ? <Detail label="Resolved">{dateText(row.resolvedAt)}</Detail> : null}
+          {row.resolvedAt ? (
+            <Detail label="Resolved">
+              <FirmDay iso={row.resolvedAt} />
+            </Detail>
+          ) : null}
           <Detail label="Files received">
             {row.documents.length ? (
               <ul className="flex flex-col gap-1" aria-label="Files received">
@@ -318,7 +323,9 @@ function RequestDetails({ row, onClose }: { row: FirmDocumentRequest; onClose: (
                     >
                       {d.fileName}
                     </OriginLink>{' '}
-                    <span className="text-muted">· {dateText(d.createdAt)}</span>
+                    <span className="text-muted">
+                      · <FirmDay iso={d.createdAt} />
+                    </span>
                   </li>
                 ))}
               </ul>

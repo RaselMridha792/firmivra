@@ -6,7 +6,7 @@ import { OriginLink } from '../../../../../../../components/origin-link';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation } from '../../../../../../../lib/query';
-import { dateText } from '../../../_components/client-parts';
+import { FirmDay } from './firm-day';
 import { StatusPill } from './status-pill';
 /** Octavia's E8: a file opens its details in Documents (View), with Back to this tab. */
 function ViewLink({ row }: { row: FirmDocument }) {
@@ -70,11 +70,7 @@ const columns: Column<FirmDocument>[] = [
     id: 'date',
     className: 'w-20 lg:w-28',
     label: 'Date',
-    cell: (row) => (
-      <time className="block" dateTime={row.createdAt}>
-        {dateText(row.createdAt)}
-      </time>
-    ),
+    cell: (row) => <FirmDay className="block" iso={row.createdAt} />,
   },
 ];
 
@@ -163,7 +159,7 @@ export function DocumentList({
             </dl>
             <StatusPill status={row.scanStatus} />
             <p className="text-sm text-muted">
-              Date: <time dateTime={row.createdAt}>{dateText(row.createdAt)}</time>
+              Date: <FirmDay iso={row.createdAt} />
             </p>
             {row.scanStatus === 'CLEAN' && (
               <OriginLink
