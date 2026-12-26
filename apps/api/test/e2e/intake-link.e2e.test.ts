@@ -346,12 +346,15 @@ describe("a lead's secure intake link", () => {
     expect(done).toMatchObject({ status: 'SUBMITTED', canEdit: false });
     expect(done.signature?.printedName).toBe('Lee Lead');
     // The firm sees the drawing with the form; another firm's Owner gets 404.
-    const readAs = async (firm: 'a' | 'b') =>
-      request(app.getHttpServer())
+    const readAs = async (firm: 'a' | 'b') => {
+      // Before the request is built: supertest closes its server when the token's request ends.
+      const token = await tokenFor(owners[firm].email);
+      return request(app.getHttpServer())
         .get(`/api/v1/business/intakes/${id}`)
         .set('x-business-id', firms[firm].id)
         .set('x-forwarded-for', `${viewer()}, 10.0.0.5`)
-        .set('authorization', `Bearer ${await tokenFor(owners[firm].email)}`);
+        .set('authorization', `Bearer ${token}`);
+    };
     expect(IntakeView.parse(ok(await readAs('a'))).signature).toMatchObject({
       printedName: 'Lee Lead',
       method: 'DRAWN',
