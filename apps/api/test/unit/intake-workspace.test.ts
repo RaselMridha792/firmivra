@@ -138,6 +138,48 @@ describe('form builder: sections to the engine', () => {
     expect(JSON.stringify(kept.steps)).toContain('"rowsFrom":{"field":"jurisdictionStates"');
   });
 
+  // Intake guide B BK-02.1: the documents are optional while the client answers "later".
+  it('drops an upload’s optionalWhen when its question or its answer is gone, and keeps it otherwise', () => {
+    const builtIn = INTAKE_FORMS.BOOKKEEPING!;
+    type Questions = ReturnType<typeof sectionsOf>[number]['questions'];
+    const edited = (change: (q: Questions[number]) => Questions) => {
+      const sections = sectionsOf(builtIn)
+        .map((s) => ({ ...s, questions: s.questions.flatMap(change) }))
+        .filter((s) => s.questions.length > 0);
+      const stored = toDefinition({ title: builtIn.title, sections }, builtIn);
+      return publishable(stored, { ...META, key: builtIn.key });
+    };
+    const optional = (def: ReturnType<typeof edited>) =>
+      def.steps
+        .flatMap((s) => s.sections.flatMap((c) => c.fields))
+        .filter((f) => f.type === 'upload' && f.optionalWhen)
+        .map((f) => f.key);
+
+    expect(optional(edited((q) => [q]))).toEqual([
+      'formationDocument',
+      'einDocument',
+      'lastYearReturn',
+    ]);
+    // The question deleted, with the note the builder shows as depending on it.
+    expect(
+      optional(
+        edited((q) => (['documentsTiming', 'documentsLaterNote'].includes(q.key) ? [] : [q])),
+      ),
+    ).toEqual([]);
+    // The "later" answer reworded: it is a new answer, with a code of its own.
+    expect(
+      optional(
+        edited((q) => {
+          if (q.key === 'documentsLaterNote') return [];
+          if (q.key !== 'documentsTiming') return [q];
+          return [
+            { ...q, options: (q.options ?? []).map((o) => (/later/i.test(o) ? 'Not today' : o)) },
+          ];
+        }),
+      ),
+    ).toEqual([]);
+  });
+
   it('a section moved past another step’s sections stays where it was moved', () => {
     const builtIn = INTAKE_FORMS.QUARTERLY_TAX!;
     const sections = sectionsOf(builtIn);

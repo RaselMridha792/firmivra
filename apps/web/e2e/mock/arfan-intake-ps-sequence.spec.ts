@@ -1,7 +1,9 @@
 // Intake guide B PS-03.2: Payroll's reviewed sequence (answers, uploaded documents, agreement,
 // confirmation and signature) is the model for the other forms. Mock mode. Synthetic data only.
 import { expect, test, type Locator } from '@playwright/test';
-import { goToStep, startForm } from './arfan-intake-helpers';
+import { continueForm, fillRest, goToStep, startForm } from './arfan-intake-helpers';
+
+const PORT = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 
 test.describe.configure({ timeout: 240_000 });
 
@@ -46,3 +48,39 @@ for (const form of FORMS) {
     await expect(page).toHaveURL(new RegExp(`/begin/done\\?form=${form}`), { timeout: 30_000 });
   });
 }
+
+test('PS-03.2: a Bookkeeping form the firm sent confirms after the agreement, before the signature', async ({
+  page,
+}) => {
+  await page.goto(`http://portal.localhost:${PORT}/lvp/intake`);
+  const sent = page.getByTestId('sent-intakes').getByRole('listitem');
+  await sent
+    .filter({ hasText: 'Bookkeeping' })
+    .getByRole('link', { name: /^(Continue|Correct|Start|Fix|Update|Open)/ })
+    .first()
+    .click({ timeout: 60_000 });
+  const form = page.getByTestId('assigned-intake');
+  await expect(form.getByTestId('step-line')).toBeVisible({ timeout: 60_000 });
+  // On a phone the parts stand one under another, in this order.
+  await page.setViewportSize({ width: 390, height: 900 });
+  for (
+    let i = 0;
+    i < 8 && !/Review/.test(await form.getByTestId('step-line').innerText());
+    i += 1
+  ) {
+    await fillRest(page, form.locator('form'));
+    await continueForm(page);
+  }
+  const parts = [
+    form.getByRole('region', { name: /^Client Intake Agreement/ }),
+    form.getByLabel(/I have reviewed all the information I provided/),
+    form.getByLabel('Signature (type your full name) *'),
+    form.getByTestId('intake-next'),
+  ];
+  const tops: number[] = [];
+  for (const part of parts) {
+    await expect(part).toHaveCount(1, { timeout: 30_000 });
+    tops.push((await part.boundingBox())!.y);
+  }
+  expect(tops).toEqual([...tops].sort((a, b) => a - b));
+});

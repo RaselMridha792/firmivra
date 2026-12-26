@@ -5,6 +5,7 @@ import {
   type ConfirmUploadRequest,
   type CreateIntakeUploadRequest,
   fillIntakeText,
+  intakeStepFields,
   type IntakeAgreementBlock,
   INTAKE_ERRORS,
   type IntakeSignatureInput,
@@ -390,7 +391,15 @@ function IntakeFlow({
   const onChange = (key: string, value: ScreenValue) => {
     setValues((v) => ({ ...v, [key]: value }));
     setErrors((all) => {
-      const left = Object.entries(all).filter(([k]) => k !== key && !k.startsWith(`${key}.`));
+      // BK-02.1: and those of the documents this answer makes optional.
+      const freed = new Set(
+        intakeStepFields(step)
+          .filter((f) => f.type === 'upload' && f.optionalWhen?.field === key)
+          .map((f) => f.key),
+      );
+      const left = Object.entries(all).filter(
+        ([k]) => k !== key && !k.startsWith(`${key}.`) && !freed.has(k),
+      );
       return left.length === Object.keys(all).length ? all : Object.fromEntries(left);
     });
   };
@@ -519,9 +528,15 @@ function IntakeFlow({
   const infoOnly = (sec: IntakeStep['sections'][number]) =>
     sec.fields.every((f) => f.type === 'info');
   const intro = { ...step, sections: step.review ? step.sections.filter(infoOnly) : [] };
+  // PS-03.2: what is confirmed with the signature, once the agreement is read (as Begin Online).
+  const withSignature = (sec: IntakeStep['sections'][number]) =>
+    step.review === true && !unsigned && look.confirmSections?.includes(sec.key) === true;
+  const confirm = { ...step, sections: step.sections.filter(withSignature) };
   const rest = {
     ...step,
-    sections: step.review ? step.sections.filter((sec) => !infoOnly(sec)) : step.sections,
+    sections: step.review
+      ? step.sections.filter((sec) => !infoOnly(sec) && !withSignature(sec))
+      : step.sections,
   };
   const sectionProps = {
     values,
@@ -661,6 +676,11 @@ function IntakeFlow({
                 error={agreementShown}
                 title={look.agreementTitle}
                 viewFull={look.viewFullAgreement}
+                confirm={
+                  confirm.sections.length > 0 && (
+                    <StepSections {...sectionProps} step={confirm} look={look} />
+                  )
+                }
               />
             )}
             {unsigned && agreements.data?.legal ? (

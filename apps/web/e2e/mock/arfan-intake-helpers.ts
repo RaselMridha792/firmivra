@@ -1,5 +1,5 @@
 // Shared steps of the Intake guide B mock specs. Synthetic data only.
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const origin = `http://portal.localhost:${port}`;
@@ -28,8 +28,10 @@ const VALUES: Record<string, string> = {
 };
 
 /** Answers every empty shown field of the step with made-up values, leaving the choices made. */
-export async function fillRest(page: Page) {
-  const root = page.getByTestId('intake-page').locator('form');
+export async function fillRest(
+  page: Page,
+  root: Locator = page.getByTestId('intake-page').locator('form'),
+) {
   for (let round = 0; round < 3; round += 1) {
     for (const set of await root.locator('fieldset:visible').all()) {
       const choices = set.locator('input[type=radio], input[type=checkbox]');

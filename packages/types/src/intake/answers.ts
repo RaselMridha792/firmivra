@@ -251,8 +251,17 @@ export function intakeRowConditionHolds(
   row: Readonly<Values>,
   earlier: Readonly<Values>,
 ): boolean {
-  if (!sub.showIf) return true;
-  return intakeConditionHolds(sub.showIf, intakeRowConditionReadsForm(group, sub) ? earlier : row);
+  const condition = sub.showIf;
+  if (!condition) return true;
+  if (intakeRowConditionReadsForm(group, sub)) return intakeConditionHolds(condition, earlier);
+  // TP-02.2: as at the top level, a condition reading a row field that is itself hidden does not
+  // hold (the dates of a stay, once "I lived there" is unticked).
+  const at = group.fields.findIndex((f) => f.key === sub.key);
+  const read = group.fields.slice(0, at).find((f) => f.key === condition.field);
+  return (
+    (!read || intakeRowConditionHolds(group, read, row, earlier)) &&
+    intakeConditionHolds(condition, row)
+  );
 }
 
 /**

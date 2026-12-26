@@ -155,6 +155,12 @@ test('TP-02.2: more than one state asks where they lived and worked, and when', 
     .check();
   await georgia.getByLabel(/Lived there from/).fill('2026-01-01');
   await georgia.getByLabel(/Lived there until/).fill('2026-06-30');
+  // Unticked, everything about living there goes at once, not only after the step is saved.
+  await georgia.getByLabel('I live or lived there').uncheck();
+  await expect(georgia.getByRole('group', { name: /How long did you live/ })).toHaveCount(0);
+  await expect(georgia.getByLabel(/Lived there (from|until)/)).toHaveCount(0);
+  await georgia.getByLabel('I live or lived there').check();
+  await expect(georgia.getByLabel(/Lived there from/)).toHaveValue('2026-01-01');
   await expect(georgia.getByLabel(/Worked there from/)).toHaveCount(0);
   await alabama.getByLabel(/I work or worked there/).check();
   await alabama
