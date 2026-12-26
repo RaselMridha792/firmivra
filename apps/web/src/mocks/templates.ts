@@ -30,6 +30,9 @@ import {
   type TemplateBranding,
   type TemplateCategory,
   type TemplatesClient,
+  type TemplateLinksClient,
+  type EsignTemplateLinkList,
+  CreateEsignTemplateLinkRequest,
   type TemplateVersion,
   STARTER_TEMPLATES,
   type StarterTemplate,
@@ -67,6 +70,8 @@ const fail = (status: number, code: string, message: string) =>
   new ApiRequestError(status, code, message);
 const copy = <T>(value: T): T => structuredClone(value);
 const nowIso = () => new Date().toISOString();
+/** The id of the seeded ENGAGEMENT_AGREEMENT mock template, shared with the links mock. */
+let agreementTemplateId: string | undefined;
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
 const OTHER: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000001', name: 'Team Member' };
@@ -418,6 +423,20 @@ export function createTemplatesMock({
         uses: 9,
         days: 12,
       }),
+      // R3-R02: an approved agreement with a persisted handoff to a Firm Sign template.
+      (() => {
+        const a = build({
+          kind: 'ENGAGEMENT_AGREEMENT',
+          name: 'Sample Engagement Agreement',
+          subject: null,
+          body: html('This engagement agreement is ready for signature.'),
+          tags: ['Agreement'],
+          uses: 3,
+          days: 4,
+        });
+        agreementTemplateId = a.d.id;
+        return a;
+      })(),
     );
     categories.forEach((c) => {
       c.templateCount = 0;
@@ -1370,5 +1389,49 @@ export function createTemplatesMock({
         branding = { ...branding, ...input, updatedAt: nowIso() } as TemplateBranding;
         return branding;
       }),
+  };
+}
+
+/** R3-R02 mock: the persisted agreement-to-Firm-Sign handoff. */
+export function createTemplateLinksMock({
+  role = 'OWNER',
+}: { role?: MockRole } = {}): TemplateLinksClient {
+  const now = nowIso();
+  let links: EsignTemplateLinkList = agreementTemplateId
+    ? [
+        {
+          id: '0199c0f0-8100-7000-8000-000000000001',
+          templateId: agreementTemplateId,
+          esignTemplateId: '0199c0f0-e100-7000-8000-000000000001',
+          fieldMapping: [{ source: 'Client Name', target: 'Signer Name' }],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]
+    : [];
+  return {
+    esign: async () => {
+      await mockDelay();
+      return copy(links);
+    },
+    createEsign: async (body) => {
+      await mockDelay();
+      if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+      const input = parseInput(CreateEsignTemplateLinkRequest, body);
+      const row = {
+        id: uuid('8100', links.length + 2),
+        ...input,
+        fieldMapping: input.fieldMapping ?? [],
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      links = [...links.filter((l) => l.templateId !== row.templateId), row];
+      return { id: row.id };
+    },
+    removeEsign: async (id) => {
+      await mockDelay();
+      if (role === 'STAFF') throw fail(403, 'FORBIDDEN', 'This action is not permitted');
+      links = links.filter((l) => l.id !== id);
+    },
   };
 }

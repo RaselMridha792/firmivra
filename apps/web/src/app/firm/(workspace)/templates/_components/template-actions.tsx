@@ -23,7 +23,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { DialogLead, PreviewDialog } from './template-dialogs';
 import { TEMPLATES_KEY, TEMPLATE_ERRORS, dayText, quiet } from './templates-shared';
-import { templateUse } from './use-template';
+import { blockedUseReason, templateUse, type TemplateUse } from './use-template';
 
 type Dialog = 'preview' | 'share' | 'archive' | 'deactivate';
 
@@ -297,13 +297,35 @@ export function UseTemplate({
 }) {
   const { role } = useFirm();
   const reasonId = useId();
-  const use = templateUse(row, role === 'OWNER' || role === 'ADMIN');
+  const canActivate = role === 'OWNER' || role === 'ADMIN';
+  const links = useApiQuery([...TEMPLATES_KEY, 'esign-links'], () => api.templateLinks.esign());
+  const base = templateUse(row, canActivate);
+  // R3-R02: an Engagement Agreement opens a Firm Sign draft from its linked esign template,
+  // never from the message template's own id (which would 404).
+  const use: TemplateUse | null =
+    row.kind === 'ENGAGEMENT_AGREEMENT'
+      ? blockedUseReason(row.status, canActivate)
+        ? { reason: blockedUseReason(row.status, canActivate)! }
+        : (() => {
+            const link = links.data?.find((l) => l.templateId === row.id);
+            return link
+              ? {
+                  href: `/firm-sign/new?templateId=${link.esignTemplateId}`,
+                  label: 'Use in Firm Sign',
+                }
+              : {
+                  reason:
+                    'Link this agreement to a Firm Sign template under Structure in the editor first.',
+                };
+          })()
+      : base;
   if (!use) return null;
   if ('href' in use) {
+    const text = use.label ?? 'Use';
     return (
       // TP-F01: the page Use opens offers Back to this list, also when it can't start.
-      <OriginLink href={use.href} aria-label={`Use ${row.name}`} className={className}>
-        Use
+      <OriginLink href={use.href} aria-label={`${text} ${row.name}`} className={className}>
+        {text}
       </OriginLink>
     );
   }

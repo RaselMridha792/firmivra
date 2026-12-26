@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { ConfirmUploadRequest, DownloadLink, UploadPutTicket } from '../documents/schemas.js';
 import {
@@ -51,6 +52,8 @@ import {
   TemplateStructureOptionsQuery,
   TemplateTagList,
   TemplateTagsQuery,
+  CreateEsignTemplateLinkRequest,
+  EsignTemplateLinkList,
 } from './schemas.js';
 
 const TEMPLATES = '/business/templates';
@@ -327,3 +330,27 @@ export function createTemplatesClient(request: ApiRequest) {
   };
 }
 export type TemplatesClient = ReturnType<typeof createTemplatesClient>;
+
+/** R3-R02: `api.templateLinks` — the agreement-to-Firm-Sign handoff (T75 DB items). */
+export function createTemplateLinksClient(request: ApiRequest) {
+  const BASE = '/business/template-links';
+  return {
+    esign: async (): Promise<EsignTemplateLinkList> =>
+      request(EsignTemplateLinkList, `${BASE}/esign`),
+    createEsign: async (body: CreateEsignTemplateLinkRequest): Promise<{ id: string }> =>
+      request(z.object({ id: z.uuid() }), `${BASE}/esign`, {
+        method: 'POST',
+        body: parseInput(CreateEsignTemplateLinkRequest, body),
+      }),
+    removeEsign: async (id: string): Promise<void> => {
+      await request(
+        z.object({ ok: z.literal(true) }),
+        `${BASE}/esign/${parseInput(z.uuid(), id)}`,
+        {
+          method: 'DELETE',
+        },
+      );
+    },
+  };
+}
+export type TemplateLinksClient = ReturnType<typeof createTemplateLinksClient>;

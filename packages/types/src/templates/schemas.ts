@@ -727,3 +727,27 @@ export const TemplateErrorCode = z.enum([
   'TEST_SEND_SMS_NOT_SET_UP',
 ]);
 export type TemplateErrorCode = z.infer<typeof TemplateErrorCode>;
+
+/** R3-R02: a persisted link from an Engagement Agreement message template to a Firm Sign template. */
+export const EsignTemplateLink = z.strictObject({
+  id: z.uuid(),
+  templateId: z.uuid(),
+  esignTemplateId: z.uuid(),
+  fieldMapping: z.array(z.strictObject({ source: z.string(), target: z.string() })),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export type EsignTemplateLink = z.infer<typeof EsignTemplateLink>;
+export const EsignTemplateLinkList = z.array(EsignTemplateLink);
+export type EsignTemplateLinkList = z.infer<typeof EsignTemplateLinkList>;
+
+export const CreateEsignTemplateLinkRequest = z.strictObject({
+  templateId: z.uuid(),
+  esignTemplateId: z.uuid(),
+  fieldMapping: z
+    .array(
+      z.strictObject({ source: z.string().min(1).max(120), target: z.string().min(1).max(120) }),
+    )
+    .default([]),
+});
+export type CreateEsignTemplateLinkRequest = z.input<typeof CreateEsignTemplateLinkRequest>;

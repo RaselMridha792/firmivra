@@ -1,4 +1,9 @@
 export * from './schemas.js';
 export * from './sms.js';
 export { STARTER_TEMPLATES, type StarterTemplate } from './starters.js';
-export { createTemplatesClient, type TemplatesClient } from './client.js';
+export {
+  createTemplatesClient,
+  type TemplatesClient,
+  createTemplateLinksClient,
+  type TemplateLinksClient,
+} from './client.js';
