@@ -1,6 +1,7 @@
 import type { AutomationModule, AutomationRunStatus, AutomationStatus } from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import { useFirmZone, zonedDay, zonedWhen } from '../../../../../lib/firm-zone';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import {
   Briefcase,
   Calendar,
@@ -184,4 +185,41 @@ export function Selectbox({
       ))}
     </select>
   );
+}
+
+// Automations Review 3 R11, R12: what each Missed runs and Conflicting rules choice does, in the
+// engine's own terms, under the choice in Automation Settings and in a rule's Settings.
+export const MISSED_POLICY_HINT: Record<'RUN_ONCE' | 'SKIP' | 'REPLAY_WINDOW', string> = {
+  RUN_ONCE:
+    'A run that came due while automations were not running still runs once when they are back.',
+  SKIP: 'A run that came due while automations were not running is not run. It is logged as Skipped, with the reason.',
+  REPLAY_WINDOW:
+    'A missed run still runs once if it came due within this many days. An older one is logged as Skipped, with the reason.',
+};
+export const CONFLICT_POLICY_HINT: Record<'PRIORITY_THEN_OLDEST' | 'SKIP_BOTH', string> = {
+  PRIORITY_THEN_OLDEST:
+    'When two active rules would make opposite changes to the same client for one event, the higher priority rule acts (the older one at the same priority). The other is logged as Skipped.',
+  SKIP_BOTH:
+    'When two active rules would make opposite changes to the same client for one event, neither acts. Both are logged as Skipped, naming the other rule.',
+};
+/** The replay window as the API takes it: a whole number of days from 1 to 90. */
+export const replayWindowError = (value: string): string | undefined => {
+  const days = Number(value);
+  return value.trim() === '' || !Number.isInteger(days) || days < 1 || days > 90
+    ? 'Enter a whole number of days from 1 to 90.'
+    : undefined;
+};
+
+/**
+ * Automations Review 3 R33: what this member may do in Automations, from the same resolved grants
+ * the API checks (Owner and Admin hold them all; a view-only role holds none of these). False
+ * until the grants arrive, so no button shows that the API would then refuse.
+ */
+export function useAutomationRights(): { write: boolean; manage: boolean } {
+  const can = useMyGrants();
+  const manage = can('AUTOMATIONS', 'MANAGE');
+  return {
+    write: can('AUTOMATIONS', 'CREATE') || can('AUTOMATIONS', 'EDIT') || manage,
+    manage,
+  };
 }

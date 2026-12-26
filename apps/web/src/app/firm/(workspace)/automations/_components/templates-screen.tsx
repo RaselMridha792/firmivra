@@ -25,11 +25,15 @@ import {
   DayText,
   outlined,
   subtle,
+  useAutomationRights,
 } from './automations-shared';
 
 /** /automations/templates: reusable rules: use, export, import, archive. */
 export function TemplatesScreen() {
   const router = useRouter();
+  // Automations Review 3 R33: importing, using and archiving a template need a write right, as
+  // the API requires; a view-only member reads the list.
+  const { write } = useAutomationRights();
   const [category, setCategory] = useState('');
   const [archived, setArchived] = useState(false);
   const [search, setSearch] = useState('');
@@ -78,6 +82,14 @@ export function TemplatesScreen() {
               {t.description ? (
                 <span className="block text-xs text-muted">{t.description}</span>
               ) : null}
+              {t.integrationsMissing.length > 0 ? (
+                <span
+                  className="block text-xs text-warning"
+                  data-testid="template-needs-connection"
+                >
+                  Needs a connection first: {t.integrationsMissing.join(', ')}
+                </span>
+              ) : null}
             </span>
           </span>
         );
@@ -125,25 +137,27 @@ export function TemplatesScreen() {
           </h1>
           <p className="text-base text-muted">Set up common workflows in a few clicks.</p>
         </div>
-        <div className="flex flex-wrap gap-3">
-          <button type="button" className={outlined} onClick={() => setImporting(true)}>
-            <DownloadSimple aria-hidden weight="bold" className="size-4" /> Import Template
-          </button>
-          <button
-            type="button"
-            className={outlined}
-            disabled={starters.isPending}
-            onClick={() =>
-              starters.mutate(undefined, {
-                onSuccess: (r) =>
-                  notice(`${r.alreadyThere} starter templates are in place.`, 'success'),
-                onError: fail,
-              })
-            }
-          >
-            <Plus aria-hidden weight="bold" className="size-4" /> Install starter templates
-          </button>
-        </div>
+        {write ? (
+          <div className="flex flex-wrap gap-3">
+            <button type="button" className={outlined} onClick={() => setImporting(true)}>
+              <DownloadSimple aria-hidden weight="bold" className="size-4" /> Import Template
+            </button>
+            <button
+              type="button"
+              className={outlined}
+              disabled={starters.isPending}
+              onClick={() =>
+                starters.mutate(undefined, {
+                  onSuccess: (r) =>
+                    notice(`${r.alreadyThere} starter templates are in place.`, 'success'),
+                  onError: fail,
+                })
+              }
+            >
+              <Plus aria-hidden weight="bold" className="size-4" /> Install starter templates
+            </button>
+          </div>
+        ) : null}
       </header>
       {message ? (
         <Toast message={message.text} tone={message.tone} onDismiss={() => setMessage(undefined)} />
@@ -209,36 +223,44 @@ export function TemplatesScreen() {
             }
             rowActions={(t) => (
               <span className="flex items-center gap-2">
-                <button
-                  type="button"
-                  className="rounded-control border border-action px-3 py-1 text-xs font-medium text-action hover:bg-accent-soft disabled:opacity-50"
-                  disabled={t.archived || use.isPending || t.integrationsMissing.length > 0}
-                  aria-label={`Use template ${t.name}`}
-                  onClick={() => setPreviewing(t)}
-                >
-                  Use Template
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Export ${t.name}`}
-                  className="inline-flex size-8 items-center justify-center rounded-lg text-heading hover:bg-canvas"
-                  onClick={() =>
-                    exportOne.mutate(t.id, {
-                      onSuccess: (x) => setExported(JSON.stringify(x, null, 2)),
-                      onError: fail,
-                    })
-                  }
-                >
-                  <Copy aria-hidden weight="fill" className="size-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`${t.archived ? 'Restore' : 'Archive'} ${t.name}`}
-                  className="inline-flex size-8 items-center justify-center rounded-lg text-danger hover:bg-canvas"
-                  onClick={() => archive.mutate(t, { onError: fail })}
-                >
-                  <Trash aria-hidden weight="fill" className="size-4" />
-                </button>
+                {write ? (
+                  <button
+                    type="button"
+                    className="rounded-control border border-action px-3 py-1 text-xs font-medium text-action hover:bg-accent-soft disabled:opacity-50"
+                    // Automations Review 3 R34: a template that needs a connection still opens its
+                    // preview, which says what to connect (its own Use Template stays off).
+                    disabled={t.archived || use.isPending}
+                    aria-label={`Use template ${t.name}`}
+                    onClick={() => setPreviewing(t)}
+                  >
+                    Use Template
+                  </button>
+                ) : null}
+                {write ? (
+                  <button
+                    type="button"
+                    aria-label={`Export ${t.name}`}
+                    className="inline-flex size-8 items-center justify-center rounded-lg text-heading hover:bg-canvas"
+                    onClick={() =>
+                      exportOne.mutate(t.id, {
+                        onSuccess: (x) => setExported(JSON.stringify(x, null, 2)),
+                        onError: fail,
+                      })
+                    }
+                  >
+                    <Copy aria-hidden weight="fill" className="size-4" />
+                  </button>
+                ) : null}
+                {write ? (
+                  <button
+                    type="button"
+                    aria-label={`${t.archived ? 'Restore' : 'Archive'} ${t.name}`}
+                    className="inline-flex size-8 items-center justify-center rounded-lg text-danger hover:bg-canvas"
+                    onClick={() => archive.mutate(t, { onError: fail })}
+                  >
+                    <Trash aria-hidden weight="fill" className="size-4" />
+                  </button>
+                ) : null}
               </span>
             )}
             server={{

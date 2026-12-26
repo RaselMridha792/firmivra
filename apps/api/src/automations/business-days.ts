@@ -2,9 +2,10 @@ import { MAX_BUSINESS_DAY_OFFSET } from '@firmivra/types';
 import { addDays, wallTime, zonedDate, zonedInstant } from '../appointments/calendar.js';
 
 /**
- * Automations Review 3 R20: a delay in business days. The firm's time zone, the firm's opening
- * hours (its main office's, else Monday to Friday 9:00 to 17:00) and the days the firm calendar
- * closes the whole firm (a firm-wide blocked time over a day's opening hours, as a holiday is).
+ * Automations Review 3 R20: a delay in business days. The firm's time zone; Monday to Friday with
+ * the firm's opening hours (its main office's, else 9:00 to 17:00), never a Saturday or Sunday;
+ * and without the days the firm calendar closes the whole firm (a firm-wide blocked time over a
+ * day's opening hours, as a holiday is).
  */
 export interface BusinessCalendar {
   timezone: string;
@@ -26,21 +27,25 @@ export const STANDARD_HOURS: ReadonlyMap<number, { open: number; close: number }
   [1, 2, 3, 4, 5].map((d) => [d, { open: 9 * 60, close: 17 * 60 }]),
 );
 
-/** A firm's office hours as one opening per weekday (its earliest opening and latest closing). */
+/**
+ * A firm's office hours as one opening per business day (its earliest opening and latest closing).
+ * Business days are Monday to Friday: an office that also opens on a Saturday or Sunday still has
+ * no business day then. An office with no weekday hours at all counts on the standard hours.
+ */
 export function hoursOf(
   rows: { weekday: number; opensAt: Date; closesAt: Date }[],
 ): ReadonlyMap<number, { open: number; close: number }> {
-  if (rows.length === 0) return STANDARD_HOURS;
   const m = (t: Date) => t.getUTCHours() * 60 + t.getUTCMinutes();
   const out = new Map<number, { open: number; close: number }>();
   for (const r of rows) {
+    if (r.weekday < 1 || r.weekday > 5) continue;
     const was = out.get(r.weekday);
     out.set(r.weekday, {
       open: Math.min(was?.open ?? Infinity, m(r.opensAt)),
       close: Math.max(was?.close ?? -Infinity, m(r.closesAt)),
     });
   }
-  return out;
+  return out.size === 0 ? STANDARD_HOURS : out;
 }
 
 const weekdayOf = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay();
@@ -52,6 +57,26 @@ export function isBusinessDay(cal: BusinessCalendar, date: string): boolean {
   const open = zonedInstant(cal.timezone, date, h.open);
   const close = zonedInstant(cal.timezone, date, h.close);
   return !cal.closed.some((b) => b.startsAt.getTime() <= open && b.endsAt.getTime() >= close);
+}
+
+/**
+ * The coming days (from `today`, the firm's day) the firm calendar closes the whole firm on a day
+ * it would otherwise be open: what a delay in business days skips besides weekends.
+ */
+export function upcomingClosedDays(
+  cal: BusinessCalendar,
+  today: string,
+  withinDays = 366,
+  max = 12,
+): string[] {
+  const out: string[] = [];
+  let date = today;
+  for (let i = 0; i < withinDays && out.length < max; i++) {
+    const h = cal.hours.get(weekdayOf(date));
+    if (h && h.close > h.open && !isBusinessDay(cal, date)) out.push(date);
+    date = addDays(date, 1);
+  }
+  return out;
 }
 
 function nextBusinessDay(cal: BusinessCalendar, date: string): string {
