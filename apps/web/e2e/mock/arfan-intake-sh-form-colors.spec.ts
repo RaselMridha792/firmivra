@@ -62,3 +62,13 @@ test("a form without its own colors keeps the firm's", async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Start My Form' })).toBeVisible();
   await expect(page.getByTestId('form-color-scope')).toHaveCount(0);
 });
+
+// SH-02.3: layout customization is out of scope, so Form Settings offers colors and no layout.
+test('Form Settings offers colors and no layout choice', async ({ page }) => {
+  await page.goto(app('/intake-forms/builder/0199c0d0-0f00-7000-8000-000000000001'));
+  const settings = page.getByTestId('form-settings');
+  await expect(settings.getByRole('switch', { name: 'Use custom form colors' })).toBeVisible();
+  await expect(settings.getByRole('switch')).toHaveCount(7);
+  await expect(settings.getByRole('combobox')).toHaveCount(0);
+  await expect(settings.getByText(/layout|font|column/i)).toHaveCount(0);
+});

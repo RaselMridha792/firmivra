@@ -27,4 +27,13 @@ describe('FormColors', () => {
     expect(IntakeFormDefinition.parse(form)).not.toHaveProperty('colors');
     expect(IntakeFormDefinition.parse({ ...form, colors }).colors).toEqual(colors);
   });
+
+  // SH-02.3: colours and the agreement are the only customization; layout is out of scope.
+  it('takes no layout setting for a form', () => {
+    expect(FormSettingsInput.safeParse({ colors }).success).toBe(true);
+    for (const extra of [{ layout: 'two-columns' }, { font: 'Arial' }, { columns: 2 }]) {
+      expect(FormSettingsInput.safeParse({ colors, ...extra }).success).toBe(false);
+    }
+    expect(FormColors.safeParse({ ...colors, layout: 'wide' }).success).toBe(false);
+  });
 });
