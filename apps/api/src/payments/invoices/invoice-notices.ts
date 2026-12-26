@@ -48,12 +48,15 @@ export class InvoiceNotices {
    * I-C02, I-N04: a reminder before the due date or an overdue notice, to the client, once per
    * `eventKey` (the invoice, its step and its due date). True when the Notifier has it.
    */
-  remind(
+  async remind(
     event: 'invoice.reminder' | 'invoice.overdue',
     businessId: string,
     invoiceId: string,
     eventKey: string,
   ): Promise<boolean> {
+    // Invoices Review 3 R15: paid or canceled after the job picked it, it gets no reminder at all
+    // (not even the bell item); the Notifier's own check only stops a late email copy.
+    if (!(await this.stillOpen(businessId, invoiceId))) return false;
     return this.notice(event, businessId, invoiceId, null, 'client', eventKey);
   }
 
@@ -127,6 +130,23 @@ export class InvoiceNotices {
     } catch (error) {
       const name = error instanceof Error ? error.name : 'Error';
       this.logger.warn(`send event for invoice ${invoiceId} was not kept (${name})`);
+    }
+  }
+
+  /** R15: the invoice is still open with something to pay (a reminder is about that balance). */
+  private async stillOpen(businessId: string, invoiceId: string): Promise<boolean> {
+    try {
+      const row = await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+        tx.invoice.findFirst({
+          where: { businessId, id: invoiceId, status: 'OPEN' },
+          select: { id: true },
+        }),
+      );
+      return row !== null;
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'Error';
+      this.logger.warn(`reminder check for invoice ${invoiceId} failed (${name})`);
+      return false;
     }
   }
 
