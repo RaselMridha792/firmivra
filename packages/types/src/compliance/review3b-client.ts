@@ -1,0 +1,18 @@
+import { type ApiRequest, parseInput } from '../client.js';
+import { ComplianceDeadlineId } from './schemas.js';
+import { ComplianceDeadlineOverview } from './review3b.js';
+
+const deadline = (id: string) =>
+  `/business/compliance/deadlines/${parseInput(ComplianceDeadlineId, id)}`;
+
+/**
+ * Compliance Review 3 (firmivra-team #91, part 2): the calls `api.compliance` adds for the rows of
+ * this part. Same reach as the deadline (404 NOT_FOUND for a deadline the caller cannot see).
+ */
+export function review3bCompliance(request: ApiRequest) {
+  return {
+    /** D05: the original, weekend/holiday-adjusted, extended filing and payment due dates. */
+    deadlineOverview: async (id: string): Promise<ComplianceDeadlineOverview> =>
+      request(ComplianceDeadlineOverview, `${deadline(id)}/overview`),
+  };
+}

@@ -1,0 +1,258 @@
+// End-to-end: Compliance & Deadlines Review 3 (firmivra-team #91, part 2). Each row's endpoints,
+// who may use them, the audit rows they write, and that firm B never reaches firm A's records.
+// Synthetic data only.
+import { randomUUID } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import request, { type Response } from 'supertest';
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { createPrismaClient, runInScope } from '@firmivra/db';
+import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
+import type { z } from 'zod';
+import { ComplianceDeadline, ComplianceDeadlineOverview } from '@firmivra/types';
+import { AppModule } from '../../src/app.module.js';
+import { configureApp } from '../../src/configure-app.js';
+import { loadEnv } from '../../src/config/env.js';
+
+const fx = inject('fixtures');
+const run = randomUUID().slice(0, 8);
+const person = (key: string) => ({ id: randomUUID(), email: `cr3b-${key}-${run}@cr3b.test` });
+const people = {
+  ownerA: person('owner-a'),
+  adminA: person('admin-a'),
+  /** Staff: reaches only client 1 (assigned to them). */
+  staffA: person('staff-a'),
+  ownerB: person('owner-b'),
+};
+type Who = { email: string };
+const ids = { firmA: '', firmB: '' };
+const s = { c1: '', c2: '', b1: '' };
+
+let app: INestApplication;
+const tokens = new Map<string, string>();
+let viewers = 0;
+const viewer = () => {
+  viewers += 1;
+  return `198.55.${Math.floor(viewers / 250)}.${(viewers % 250) + 1}, 10.0.0.5`;
+};
+
+async function tokenFor(email: string): Promise<string> {
+  const cached = tokens.get(email);
+  if (cached) return cached;
+  const res = await request(app.getHttpServer())
+    .post('/api/v1/dev/token')
+    .set('x-forwarded-for', viewer())
+    .send({ email })
+    .expect(200);
+  const token = (res.body as { token: string }).token;
+  tokens.set(email, token);
+  return token;
+}
+
+async function call(
+  method: 'get' | 'post' | 'patch' | 'put' | 'delete',
+  path: string,
+  who: Who | undefined,
+  body?: object,
+  businessId = ids.firmA,
+): Promise<Response> {
+  let req = request(app.getHttpServer())
+    [method](`/api/v1/business${path}`)
+    .set('x-business-id', businessId)
+    .set('x-forwarded-for', viewer());
+  if (who) req = req.set('authorization', `Bearer ${await tokenFor(who.email)}`);
+  return body === undefined ? req : req.send(body);
+}
+
+const codeOf = (res: Response) => (res.body as { error?: { code: string } }).error?.code;
+const expectError = (res: Response, status: number, code: string) =>
+  expect([res.status, codeOf(res)], JSON.stringify(res.body)).toEqual([status, code]);
+
+function exact<S extends z.ZodType>(schema: S, res: Response, status = 200): z.output<S> {
+  expect(res.status, JSON.stringify(res.body)).toBe(status);
+  const parsed = schema.parse(res.body);
+  expect(parsed).toEqual(res.body);
+  return parsed;
+}
+
+async function asOwner<T>(
+  businessId: string,
+  work: Parameters<typeof runInScope<T>>[2],
+): Promise<T> {
+  const owner = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+  try {
+    return await runInScope(owner, { kind: 'business', businessId }, work);
+  } finally {
+    await owner.$disconnect();
+  }
+}
+
+const auditActions = (entityId: string, businessId = ids.firmA) =>
+  asOwner(businessId, async (tx) =>
+    (await tx.auditLog.findMany({ where: { entityId }, orderBy: { createdAt: 'asc' } })).map(
+      (r) => r.action,
+    ),
+  );
+
+const DAY = 86_400_000;
+const today = () => new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+const plus = (n: number) => iso(new Date(today().getTime() + n * DAY));
+
+let n = 0;
+const name = (what: string) => `Fake ${what} ${run} ${(n += 1)}`;
+
+const mkDeadline = async (body: object = {}, who: Who = people.ownerA) =>
+  exact(
+    ComplianceDeadline,
+    await call('post', '/compliance/deadlines', who, {
+      clientId: s.c1,
+      name: name('deadline'),
+      type: 'TAX_FILING',
+      dueOn: plus(40),
+      ...body,
+    }),
+    201,
+  );
+const act = async (id: string, action: string, body?: object, who: Who = people.ownerA) =>
+  call('post', `/compliance/deadlines/${id}/${action}`, who, body);
+
+beforeAll(async () => {
+  const owner = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+  await runInScope(owner, { kind: 'platform' }, async (tx) => {
+    for (const [key, p] of Object.entries(people)) {
+      await tx.user.create({
+        data: { id: p.id, cognitoSub: p.id, pool: 'STAFF', email: p.email, name: `Fake ${key}` },
+      });
+    }
+    for (const key of ['firmA', 'firmB'] as const) {
+      const slug = `cr3b-${key.toLowerCase()}-${run}`;
+      ids[key] = (
+        await tx.business.create({
+          data: { slug, name: slug, status: 'ACTIVE' },
+          select: { id: true },
+        })
+      ).id;
+    }
+  });
+  const members = [
+    [ids.firmA, people.ownerA.id, 'OWNER'],
+    [ids.firmA, people.adminA.id, 'ADMIN'],
+    [ids.firmA, people.staffA.id, 'STAFF'],
+    [ids.firmB, people.ownerB.id, 'OWNER'],
+  ] as const;
+  for (const [businessId, userId, role] of members) {
+    await runInScope(owner, { kind: 'business', businessId }, (tx) =>
+      tx.membership.create({ data: { businessId, userId, role, status: 'ACTIVE' } }),
+    );
+  }
+  await runInScope(owner, { kind: 'business', businessId: ids.firmA }, async (tx) => {
+    const mk = (displayName: string, assignedUserId?: string) =>
+      tx.client.create({
+        data: { businessId: ids.firmA, displayName, accountType: 'BUSINESS', assignedUserId },
+      });
+    s.c1 = (await mk(`Fake Client One ${run}`, people.staffA.id)).id;
+    s.c2 = (await mk(`Fake Client Two ${run}`)).id;
+  });
+  await runInScope(owner, { kind: 'business', businessId: ids.firmB }, async (tx) => {
+    s.b1 = (
+      await tx.client.create({
+        data: { businessId: ids.firmB, displayName: `Fake B ${run}`, accountType: 'BUSINESS' },
+      })
+    ).id;
+  });
+  await owner.$disconnect();
+
+  const env = loadEnv({
+    ...process.env,
+    NODE_ENV: 'test',
+    AUTH_MODE: 'local',
+    LOG_LEVEL: 'silent',
+    DATABASE_URL_APP: fx.appUrl,
+  });
+  const moduleRef = await Test.createTestingModule({
+    imports: [AppModule.forRoot(env)],
+  }).compile();
+  const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
+  configureApp(nest, env);
+  await nest.listen(0, '127.0.0.1');
+  app = nest;
+});
+
+afterAll(async () => {
+  await app?.close();
+});
+
+describe('D05: four separate due dates', () => {
+  const overview = async (id: string, who: Who = people.ownerA) =>
+    exact(
+      ComplianceDeadlineOverview,
+      await call('get', `/compliance/deadlines/${id}/overview`, who),
+    );
+
+  it('keeps the original, moves a weekend date and keeps filing and payment apart', async () => {
+    // 2031-03-15 is a Saturday: the adjusted date is Monday 2031-03-17.
+    const d = await mkDeadline({
+      source: 'GOVERNMENT',
+      statutoryDueOn: '2031-03-15',
+      dueOn: '2031-03-15',
+      paymentDueOn: '2031-03-15',
+    });
+    const before = await overview(d.id);
+    expect(before.dueDates).toEqual({
+      original: { date: '2031-03-15', basis: 'STATUTORY' },
+      adjusted: { date: '2031-03-17', movedFor: 'WEEKEND' },
+      extendedFiling: { date: null, filedOn: null },
+      payment: { date: '2031-03-15', filingExtensionDoesNotApply: false },
+    });
+    expect(
+      (await act(d.id, 'extension', { filedOn: plus(0), extendedDueOn: '2031-09-15' })).status,
+    ).toBe(200);
+    const after = await overview(d.id);
+    expect(after.dueDates.original).toEqual({ date: '2031-03-15', basis: 'STATUTORY' });
+    expect(after.dueDates.extendedFiling).toEqual({ date: '2031-09-15', filedOn: plus(0) });
+    expect(after.dueDates.payment).toEqual({
+      date: '2031-03-15',
+      filingExtensionDoesNotApply: true,
+    });
+    expect(await auditActions(d.id)).toContain('compliance.deadline.overview-viewed');
+  });
+
+  it('moves a federal holiday and leaves a business day alone', async () => {
+    // 2031-07-04 is a Friday (Independence Day); 2031-07-08 is a Tuesday.
+    const holiday = await mkDeadline({ dueOn: '2031-07-04' });
+    expect((await overview(holiday.id)).dueDates).toMatchObject({
+      original: { date: '2031-07-04', basis: 'ENTERED' },
+      adjusted: { date: '2031-07-07', movedFor: 'HOLIDAY' },
+      payment: { date: null, filingExtensionDoesNotApply: false },
+    });
+    const plain = await mkDeadline({ dueOn: '2031-07-08' });
+    expect((await overview(plain.id)).dueDates.adjusted).toEqual({ date: null, movedFor: null });
+  });
+
+  it('has the deadline reach: Staff see their clients only, firm B never', async () => {
+    const mine = await mkDeadline();
+    const other = await mkDeadline({ clientId: s.c2 });
+    await overview(mine.id, people.staffA);
+    expectError(
+      await call('get', `/compliance/deadlines/${other.id}/overview`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(
+      await call(
+        'get',
+        `/compliance/deadlines/${mine.id}/overview`,
+        people.ownerB,
+        undefined,
+        ids.firmB,
+      ),
+      404,
+      'NOT_FOUND',
+    );
+    expect((await call('get', `/compliance/deadlines/${mine.id}/overview`, undefined)).status).toBe(
+      401,
+    );
+  });
+});

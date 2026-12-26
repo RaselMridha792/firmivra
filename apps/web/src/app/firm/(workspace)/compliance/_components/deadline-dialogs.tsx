@@ -8,7 +8,13 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
 import { useMembers } from './compliance-data';
-import { COMPLIANCE_ERRORS, COMPLIANCE_KEY, STATUS_LABEL, today } from './compliance-shared';
+import {
+  COMPLIANCE_ERRORS,
+  COMPLIANCE_KEY,
+  STATUS_LABEL,
+  dayText,
+  today,
+} from './compliance-shared';
 
 /** How a reminder is sent, as the select offers it. */
 export type ReminderMode = 'APP' | 'EMAIL' | 'SMS' | 'EMAIL_APP' | 'EMAIL_SMS';
@@ -137,13 +143,15 @@ export function DeadlineDialog({
   kind: SingleKind;
   deadline: Pick<ComplianceDeadlineRow, 'id' | 'name' | 'dueOn'> & {
     assignedTo?: { userId: string } | null;
+    /** D05: shown with a filing extension, which never moves it (unknown from a list row). */
+    paymentDueOn?: string | null;
   };
   reminders?: ComplianceReminderOut[];
   onClose: () => void;
   onDone: (text: string) => void;
 }) {
   const { members } = useMembers();
-  const [filedOn, setFiledOn] = useState(today());
+  const [filedOn, setFiledOn] = useState(today);
   const [confirmation, setConfirmation] = useState('');
   const [who, setWho] = useState(deadline.assignedTo?.userId ?? '');
   const [reason, setReason] = useState('');
@@ -244,12 +252,18 @@ export function DeadlineDialog({
               onChange={(e) => setFiledOn(e.target.value)}
             />
             <Input
-              label="Extended due date"
+              label="Extended filing due date"
               type="date"
               value={extended}
               min={deadline.dueOn}
               onChange={(e) => setExtended(e.target.value)}
             />
+            {/* Compliance Review 3, D05: a filing extension is not an extension to pay. */}
+            <p className="text-sm text-muted" data-testid="extension-payment-note">
+              {deadline.paymentDueOn
+                ? `This extends the time to file only. Payment stays due on ${dayText(deadline.paymentDueOn)}.`
+                : 'This extends the time to file only, not the time to pay.'}
+            </p>
           </>
         ) : null}
         {kind === 'reminders' ? <RemindersEditor value={drafts} onChange={setDrafts} /> : null}

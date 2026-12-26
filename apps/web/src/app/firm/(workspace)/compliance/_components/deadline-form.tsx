@@ -116,6 +116,7 @@ interface Form {
   dueTime: string;
   statutoryDueOn: string;
   overrideReason: string;
+  paymentDueOn: string;
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   status: (typeof STATUSES)[number];
   remindersOn: boolean;
@@ -151,6 +152,7 @@ const blank = (): Form => ({
   dueTime: '',
   statutoryDueOn: '',
   overrideReason: '',
+  paymentDueOn: '',
   priority: 'MEDIUM',
   status: 'UPCOMING',
   remindersOn: true,
@@ -186,6 +188,7 @@ const fromDeadline = (d: ComplianceDeadline): Form => ({
   dueTime: d.dueTime ?? '',
   statutoryDueOn: d.statutoryDueOn ?? '',
   overrideReason: d.dueOverrideReason ?? '',
+  paymentDueOn: d.paymentDueOn ?? '',
   priority: d.priority,
   status: (STATUSES as readonly string[]).includes(d.status)
     ? (d.status as Form['status'])
@@ -430,6 +433,7 @@ function DeadlineForm({
         dueOn: f.dueOn,
         dueTime: f.dueTime || null,
         dueOverrideReason: blankToNull(f.overrideReason),
+        paymentDueOn: f.paymentDueOn || null,
         priority: f.priority,
         status: f.status,
         assignedUserId: f.assignOn && f.assignedUserId ? f.assignedUserId : null,
@@ -459,6 +463,7 @@ function DeadlineForm({
         dueOn: f.dueOn,
         ...(f.dueTime ? { dueTime: f.dueTime } : {}),
         ...(f.overrideReason.trim() ? { dueOverrideReason: f.overrideReason.trim() } : {}),
+        ...(f.paymentDueOn ? { paymentDueOn: f.paymentDueOn } : {}),
         priority: f.priority,
         status: f.status,
         ...(f.assignOn && f.assignedUserId ? { assignedUserId: f.assignedUserId } : {}),
@@ -899,6 +904,17 @@ function DeadlineForm({
                   ) : null}
                 </div>
               ) : null}
+              {/* Compliance Review 3, D05: the payment date, kept apart from the filing dates. */}
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <Input
+                  label="Payment Due Date"
+                  id="df-payment"
+                  type="date"
+                  value={f.paymentDueOn}
+                  onChange={(e) => set({ paymentDueOn: e.target.value })}
+                  hint="Leave empty when nothing is paid. A filing extension never moves this date."
+                />
+              </div>
               <div className="mt-4 flex items-center gap-3">
                 <Toggle
                   label="Enable Reminders"

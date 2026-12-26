@@ -1,0 +1,30 @@
+import { Controller, Get, Param } from '@nestjs/common';
+import { type ComplianceDeadlineOverview, ComplianceDeadlineId } from '@firmivra/types';
+import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
+import type { AuthContext, TenantContext } from '../common/request-context.js';
+import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { actorOf } from '../workspaces/common.js';
+import { ComplianceInsightsService } from './compliance-insights.service.js';
+
+/**
+ * Compliance Review 3 (firmivra-team #91, part 2; contract in
+ * packages/types/src/compliance/review3b.ts). Everyone with the permission grid's COMPLIANCE view;
+ * Staff reach only the deadlines of clients assigned to them. The firm comes from TenantGuard.
+ */
+@Controller('business/compliance')
+@Access('COMPLIANCE')
+@Roles(...FIRM_STAFF)
+export class ComplianceInsightsController {
+  constructor(private readonly insights: ComplianceInsightsService) {}
+
+  /** D05: the four due dates of one deadline. */
+  @Get('deadlines/:id/overview')
+  overview(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(ComplianceDeadlineId))
+    deadlineId: string,
+  ): Promise<ComplianceDeadlineOverview> {
+    return this.insights.overview(tenant.businessId, actorOf(auth, tenant), deadlineId);
+  }
+}

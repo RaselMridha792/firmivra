@@ -45,6 +45,7 @@ import {
   uuid,
 } from './compliance-base';
 import { createLibraryMock, seedLibrary } from './compliance-library';
+import { createReview3bMock } from './compliance-review3b';
 
 /**
  * Mock data for `api.compliance` (R57 contract, Compliance & Deadlines). It checks input with the
@@ -255,8 +256,11 @@ export function createComplianceMock({
   };
 
   const library = createLibraryMock({ store, role, id, log, run, staffBlocked, live });
+  const review3b = createReview3bMock({ run, find });
 
   return {
+    // Compliance Review 3 (firmivra-team #91, part 2)
+    ...review3b,
     summary: () =>
       run(() => {
         const rows = live().filter((d) => !d.archived);
