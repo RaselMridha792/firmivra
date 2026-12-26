@@ -1,6 +1,7 @@
 // The payroll module's logic (R39 Payroll API): run figures from lines, the firm's run checks,
 // overview periods and percentages, sync status, CSV cells and the database rule mapping.
 import { describe, expect, it } from 'vitest';
+import type { TxClient } from '@firmivra/db';
 import {
   changePercent,
   checkLines,
@@ -8,6 +9,7 @@ import {
   csvRow,
   dollars,
   figuresFrom,
+  firmDay,
   linePay,
   mapPayrollDbError,
   payrollDbRule,
@@ -206,6 +208,59 @@ describe('periodRange', () => {
     expect(periodRange('LAST_MONTH', new Date('2026-01-15T00:00:00Z'))).toMatchObject({
       from: '2025-12-01',
       previousFrom: '2025-11-01',
+    });
+  });
+});
+
+// Payroll Review 3 F06: today and the overview's period are the firm's calendar day, so the first
+// and last day of a period hold near midnight, whatever the UTC day is.
+describe("F06: the firm's day", () => {
+  /** A transaction that only answers the firm's time zone, as business settings hold it. */
+  const zoned = (timezone: string | null) =>
+    ({
+      businessSettings: {
+        findUnique: () => Promise.resolve(timezone === null ? null : { timezone }),
+      },
+    }) as unknown as TxClient;
+  const firm = '00000000-0000-4000-8000-000000000001';
+
+  it('is the day in the firm time zone, on both sides of its midnight', async () => {
+    const ny = zoned('America/New_York');
+    // Jan 31 at 11:59 PM in New York is already Feb 1 in UTC.
+    expect(await firmDay(ny, firm, new Date('2027-02-01T04:59:00Z'))).toEqual(
+      new Date('2027-01-31T00:00:00Z'),
+    );
+    expect(await firmDay(ny, firm, new Date('2027-02-01T05:00:00Z'))).toEqual(
+      new Date('2027-02-01T00:00:00Z'),
+    );
+    // Jan 1 at 12:00 AM in New York; one minute earlier it is still Dec 31.
+    expect(await firmDay(ny, firm, new Date('2027-01-01T05:00:00Z'))).toEqual(
+      new Date('2027-01-01T00:00:00Z'),
+    );
+    expect(await firmDay(ny, firm, new Date('2027-01-01T04:59:00Z'))).toEqual(
+      new Date('2026-12-31T00:00:00Z'),
+    );
+    // A firm east of UTC is a day ahead late in the UTC evening.
+    expect(
+      await firmDay(zoned('Pacific/Auckland'), firm, new Date('2026-12-31T11:30:00Z')),
+    ).toEqual(new Date('2027-01-01T00:00:00Z'));
+  });
+
+  it("uses the firm's default zone when it has no settings row", async () => {
+    expect(await firmDay(zoned(null), firm, new Date('2027-02-01T04:59:00Z'))).toEqual(
+      new Date('2027-01-31T00:00:00Z'),
+    );
+  });
+
+  it("keeps This Month on the firm's month at the last minute of it", async () => {
+    const today = await firmDay(zoned('America/New_York'), firm, new Date('2027-02-01T04:59:00Z'));
+    expect(periodRange('THIS_MONTH', today)).toMatchObject({
+      from: '2027-01-01',
+      to: '2027-01-31',
+    });
+    expect(periodRange('LAST_MONTH', today)).toMatchObject({
+      from: '2026-12-01',
+      to: '2026-12-31',
     });
   });
 });

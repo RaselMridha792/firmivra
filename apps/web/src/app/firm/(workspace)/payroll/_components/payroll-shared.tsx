@@ -224,14 +224,6 @@ export const stamp = (iso: string) =>
     hour: 'numeric',
     minute: '2-digit',
   });
-export const todayIso = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-export const daysUntil = (date: string) =>
-  Math.round(
-    (Date.parse(`${date}T12:00:00Z`) - Date.parse(`${todayIso()}T12:00:00Z`)) / 86_400_000,
-  );
 export const shortName = (name: string) => {
   const parts = name.split(/\s+/).filter(Boolean);
   return parts.length < 2 ? name : `${parts[0]?.[0]}. ${parts.slice(1).join(' ')}`;

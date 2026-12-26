@@ -54,6 +54,7 @@ import {
   csvRow,
   day,
   errors,
+  firmDay,
   inFirm,
   isLiveConnection,
   isSyncable,
@@ -165,7 +166,6 @@ const submitDaysOf = (settings: unknown): number => {
     : DEFAULT_SUBMIT_DAYS;
 };
 
-const todayUtc = (now: Date) => toDay(now.toISOString().slice(0, 10));
 const monthKey = (d: Date) => d.toISOString().slice(0, 7);
 
 const listSelect = {
@@ -209,12 +209,13 @@ export class PayrollClientsService {
     actor: PayrollActor,
     q: z.output<typeof PayrollOverviewQuery>,
   ): Promise<PayrollOverview> {
-    const now = new Date();
-    const range = periodRange(q.period, now);
-    const year = Number(range.to.slice(0, 4));
-    const earliest = [range.previousFrom, `${year}-01-01`].sort()[0] as string;
-    const latest = [range.to, `${year}-12-31`].sort().at(-1) as string;
     const result = await inFirm(this.database, businessId, async (tx) => {
+      // F06: the period is the firm's (its time zone), not the server's UTC day.
+      const today = await firmDay(tx, businessId, new Date());
+      const range = periodRange(q.period, today);
+      const year = Number(range.to.slice(0, 4));
+      const earliest = [range.previousFrom, `${year}-01-01`].sort()[0] as string;
+      const latest = [range.to, `${year}-12-31`].sort().at(-1) as string;
       const reach = reachWhere(actor);
       const clients = await tx.payrollClient.findMany({
         where: { AND: [{ businessId, status: { not: 'ARCHIVED' } }, reach] },
@@ -253,8 +254,9 @@ export class PayrollClientsService {
         where: { AND: [{ businessId }, reach, NEEDS_ATTENTION_WHERE] },
       });
       const mode = await this.modeOf(tx, businessId);
-      return { clients, runs, attention, mode };
+      return { clients, runs, attention, mode, today, range, year };
     });
+    const { today, range, year } = result;
 
     const inRange = (d: Date, from: string, to: string) => {
       const s = day(d) as string;
@@ -380,7 +382,7 @@ export class PayrollClientsService {
         }))
         .sort((a, b) => b.clientCount - a.clientCount || a.label.localeCompare(b.label)),
       upcomingRuns: active
-        .filter((c) => c.nextPayrollOn && day(c.nextPayrollOn)! >= day(todayUtc(now))!)
+        .filter((c) => c.nextPayrollOn && c.nextPayrollOn.getTime() >= today.getTime())
         .sort((a, b) => a.nextPayrollOn!.getTime() - b.nextPayrollOn!.getTime())
         .slice(0, 5)
         .map((c) => ({
@@ -445,11 +447,11 @@ export class PayrollClientsService {
     actor: PayrollActor,
     q: ClientsQuery,
     now: Date,
+    today: Date,
     staleHours: number,
     withTab: boolean,
   ): Prisma.PayrollClientWhereInput {
     const and: Prisma.PayrollClientWhereInput[] = [{ businessId }, reachWhere(actor)];
-    const today = todayUtc(now);
     if (withTab) {
       and.push({ status: q.status ?? { not: 'ARCHIVED' } });
       if (q.tab === 'UPCOMING') {
@@ -543,8 +545,10 @@ export class PayrollClientsService {
       async (tx) => {
         const settings = await this.listSettings(tx, businessId);
         const { staleHours } = settings;
-        const where = this.where(businessId, actor, q, now, staleHours, true);
-        const base = this.where(businessId, actor, q, now, staleHours, false);
+        // F06: Upcoming starts on the firm's day.
+        const today = await firmDay(tx, businessId, now);
+        const where = this.where(businessId, actor, q, now, today, staleHours, true);
+        const base = this.where(businessId, actor, q, now, today, staleHours, false);
         const [rows, total, counts, upcoming, attention] = await Promise.all([
           tx.payrollClient.findMany({
             where,
@@ -556,10 +560,7 @@ export class PayrollClientsService {
           tx.payrollClient.groupBy({ by: ['status'], where: base, _count: { _all: true } }),
           tx.payrollClient.count({
             where: {
-              AND: [
-                base,
-                { nextPayrollOn: { gte: todayUtc(now) }, status: { notIn: [...INACTIVE] } },
-              ],
+              AND: [base, { nextPayrollOn: { gte: today }, status: { notIn: [...INACTIVE] } }],
             },
           }),
           tx.payrollClient.count({ where: { AND: [base, NEEDS_ATTENTION_WHERE] } }),
@@ -614,8 +615,9 @@ export class PayrollClientsService {
     const now = new Date();
     const { rows, settings, names, runOf } = await inFirm(this.database, businessId, async (tx) => {
       const settings = await this.listSettings(tx, businessId);
+      const today = await firmDay(tx, businessId, now);
       const rows = await tx.payrollClient.findMany({
-        where: this.where(businessId, actor, q, now, settings.staleHours, true),
+        where: this.where(businessId, actor, q, now, today, settings.staleHours, true),
         select: listSelect,
         orderBy: [SORTS[sortOf(q)](q.direction), { id: 'asc' }],
         take: EXPORT_LIMIT,
@@ -733,7 +735,7 @@ export class PayrollClientsService {
             assignedUserId: body.assignedUserId ?? settings?.defaultAssigneeId ?? null,
             serviceSince: body.serviceSince
               ? toDay(body.serviceSince)
-              : toDay(new Date().toISOString().slice(0, 10)),
+              : await firmDay(tx, businessId, new Date()),
           },
           select: { id: true },
         });

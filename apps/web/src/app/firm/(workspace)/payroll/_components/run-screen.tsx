@@ -38,6 +38,7 @@ import { useState } from 'react';
 import { ConfirmEventButton } from '../../compliance/_components/confirm-event';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import {
   CardHead,
@@ -51,7 +52,6 @@ import {
   WORKER_TYPE_LABEL,
   card,
   dayText,
-  daysUntil,
   dollars,
   initials,
   money,
@@ -62,6 +62,7 @@ import {
   subtle,
   toCents,
 } from './payroll-shared';
+import { daysUntil, firmToday } from './firm-day';
 import { usePayrollApi } from './payroll-api';
 import { WorkerDialog } from './worker-dialog';
 import { HandoffPacket } from './handoff-packet';
@@ -88,6 +89,8 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   const payroll = usePayrollApi();
   const runQ = useApiQuery([...PAYROLL_KEY, 'run', id], () => payroll.getRun(id));
   const run = runQ.data;
+  // F06: days to the pay date count from the firm's day, in its time zone.
+  const today = firmToday(useFirmZone());
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const [dialog, setDialog] = useState<
@@ -237,13 +240,13 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
               <p className="text-xs text-text">Pay Date</p>
               <p className="font-semibold text-heading">{dayText(run.payDate)}</p>
               <p
-                className={`text-xs ${daysUntil(run.payDate) < 0 ? 'text-danger' : 'text-success'}`}
+                className={`text-xs ${daysUntil(run.payDate, today) < 0 ? 'text-danger' : 'text-success'}`}
               >
-                {daysUntil(run.payDate) < 0
-                  ? `${-daysUntil(run.payDate)} days past`
-                  : daysUntil(run.payDate) === 0
+                {daysUntil(run.payDate, today) < 0
+                  ? `${-daysUntil(run.payDate, today)} days past`
+                  : daysUntil(run.payDate, today) === 0
                     ? 'Today'
-                    : `In ${daysUntil(run.payDate)} days`}
+                    : `In ${daysUntil(run.payDate, today)} days`}
               </p>
             </div>
             {demo ? null : (

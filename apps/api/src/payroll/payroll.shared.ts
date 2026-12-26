@@ -10,7 +10,9 @@ import {
   type PayrollWorkerStatus,
   type PayrollWorkerType,
 } from '@firmivra/types';
-import { notFound } from '../workspaces/common.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
+import { todayIn } from '../reports/engine.js';
+import { notFound, toDay } from '../workspaces/common.js';
 
 export { day, notFound, toDay } from '../workspaces/common.js';
 
@@ -174,6 +176,15 @@ export function syncStatusOf(
 
 // ---------- Dates ----------
 
+/**
+ * Payroll Review 3 F06: the firm's calendar day (its time zone in business settings) as a date
+ * column value. Today, the overview's period and the Upcoming tab follow the firm's day, so a
+ * record dated the first or last day of a period stays in it near midnight, whatever UTC says.
+ */
+export async function firmDay(tx: TxClient, businessId: string, now: Date): Promise<Date> {
+  return toDay(todayIn(await firmTimeZone(tx, businessId), now));
+}
+
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d));
 
@@ -184,7 +195,10 @@ export interface PeriodRange {
   previousTo: string;
 }
 
-/** The overview's period and the period before it, as inclusive calendar days (UTC). */
+/**
+ * The overview's period and the period before it, as inclusive calendar days. `today` is the firm's
+ * day (`firmDay`), held at UTC midnight.
+ */
 export function periodRange(key: PayrollOverviewPeriod, today: Date): PeriodRange {
   const y = today.getUTCFullYear();
   const m = today.getUTCMonth();
