@@ -1192,7 +1192,10 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 onRetry={() => void agreements.refetch()}
                 form={form}
                 value={agreement}
-                onChange={setAgreement}
+                onChange={(next) => {
+                  setAgreement(next);
+                  setAgreementError('');
+                }}
                 error={agreementError}
                 title={look.agreementTitle}
                 stacked={agreementRight}

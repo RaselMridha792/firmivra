@@ -245,3 +245,61 @@ test('Quarterly Tax: a section added in the form builder shows on the review', a
   await expect(extra.getByText('Sample Community Bank')).toBeVisible();
   await page.screenshot({ path: 'test-results/qt-review-builder-section.png', fullPage: true });
 });
+
+// Intake guide A QT-03.2: the last step keeps its exact heading, is laid out as Payroll's (answers
+// on the left, the agreement and signature on the right) and signs Quarterly's own agreement.
+test("Quarterly Tax: the last step is laid out as Payroll's and signs the Quarterly agreement", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/lvp/begin/quarterly-tax`);
+  await page.getByLabel('First Name *').fill('Avery');
+  await page.getByLabel('Last Name *').fill('Example');
+  await page.getByLabel('Email Address *').fill('avery@example.test');
+  await page.getByRole('button', { name: 'Start My Form' }).click();
+  const line = page.getByTestId('step-line');
+  await expect(line).toHaveText(/^Step 1 of 4/, { timeout: 60_000 });
+  await page.getByLabel('No payments yet').check();
+  for (const next of [2, 3, 4]) {
+    await fillRest(page);
+    await page.getByTestId('intake-next').click();
+    await expect(line).toHaveText(new RegExp(`^Step ${String(next)} of 4`), { timeout: 30_000 });
+  }
+  await expect(line).toHaveText('Step 4 of 4: Review and Submit');
+
+  // Payroll's three panels, in its order: the answers, the files, then the agreement on the right.
+  const review = page.getByTestId('intake-review');
+  await expect(page.getByText('Review Your Information')).toBeVisible();
+  await expect(page.getByText('Review Your Uploaded Documents')).toBeVisible();
+  await expect(page.getByText('3. Review Our Service Agreement')).toBeVisible();
+  const terms = page.getByRole('region', { name: 'Quarterly Tax Terms (sample)' });
+  await expect(terms).toContainText('the quarterly filings and estimated payments');
+  const [left, right] = [(await review.boundingBox())!, (await terms.boundingBox())!];
+  expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
+
+  // The firm's agreement and Quarterly's own: never another service's.
+  await expect(page.getByRole('region', { name: /\(sample\)$/ })).toHaveCount(2);
+  await expect(page.getByRole('region', { name: /Payroll|Bookkeeping/ })).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/qt-review-sign.png', fullPage: true });
+
+  // Quarterly's own box is asked for before the form can go.
+  await page.getByRole('checkbox', { name: 'I have read the agreement *' }).check();
+  await page.getByRole('checkbox', { name: 'My information is accurate *' }).check();
+  await page.getByRole('checkbox', { name: /^I accept the Terms of Service/ }).check();
+  await page.getByLabel('Full Name *').fill('Avery Example');
+  await page.getByLabel('Signature (type your full name) *').fill('Avery Example');
+  await page.getByTestId('intake-next').click();
+  await expect(page.getByText('Please tick each required box to continue.').first()).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Quarterly payments *' }).check();
+  await expect(page.getByText('Please tick each required box to continue.')).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 900 });
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+  await page.screenshot({ path: 'test-results/qt-review-sign-390.png', fullPage: true });
+
+  await page.getByTestId('intake-next').click();
+  await expect(page).toHaveURL(/\/begin\/done\?form=quarterly-tax$/, { timeout: 60_000 });
+});
