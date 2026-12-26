@@ -294,6 +294,7 @@ export function createReview3bMock({
             date('STATUTORY', d.statutoryDueOn, next.statutoryDueOn),
             date('PAYMENT', d.paymentDueOn, next.paymentDueOn),
           ],
+          remindersCountFrom: { field: d.extendedDueOn ? 'EXTENDED' : 'DUE', on: judgedAfter },
           reminders: [...new Set([...oldDays, ...newDays])]
             .sort((a, b) => b - a)
             .map((daysBefore) => {

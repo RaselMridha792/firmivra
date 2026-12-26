@@ -109,23 +109,30 @@ export function DeadlineChangePreviewDialog({
             {p.reminders.length === 0 ? (
               <p className="text-sm text-muted">No reminders before or after.</p>
             ) : (
-              <ul className="flex flex-col gap-1.5 text-sm" data-testid="preview-reminders">
-                {p.reminders.map((r) => (
-                  <li key={r.daysBefore} className="flex flex-wrap items-center gap-2">
-                    <span className="w-36 text-text">
-                      {r.daysBefore === 0
-                        ? 'On the due day'
-                        : `${r.daysBefore} ${r.daysBefore === 1 ? 'day' : 'days'} before`}
-                    </span>
-                    <span className="text-heading">
-                      {r.change === 'STAYS'
-                        ? text(r.after)
-                        : `${text(r.before)} → ${text(r.after)}`}
-                    </span>
-                    <Badge tone={CHANGE[r.change].tone}>{CHANGE[r.change].label}</Badge>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <p className="text-sm text-text" data-testid="preview-reminders-from">
+                  {p.remindersCountFrom.field === 'EXTENDED'
+                    ? `Reminders count from the extended filing date, ${dayText(p.remindersCountFrom.on)}, which this change does not move.`
+                    : `Reminders count from the due date, ${dayText(p.remindersCountFrom.on)}.`}
+                </p>
+                <ul className="flex flex-col gap-1.5 text-sm" data-testid="preview-reminders">
+                  {p.reminders.map((r) => (
+                    <li key={r.daysBefore} className="flex flex-wrap items-center gap-2">
+                      <span className="w-36 text-text">
+                        {r.daysBefore === 0
+                          ? 'On the due day'
+                          : `${r.daysBefore} ${r.daysBefore === 1 ? 'day' : 'days'} before`}
+                      </span>
+                      <span className="text-heading">
+                        {r.change === 'STAYS'
+                          ? text(r.after)
+                          : `${text(r.before)} → ${text(r.after)}`}
+                      </span>
+                      <Badge tone={CHANGE[r.change].tone}>{CHANGE[r.change].label}</Badge>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </section>
           <section className="flex flex-col gap-2">

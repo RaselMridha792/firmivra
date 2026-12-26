@@ -572,6 +572,7 @@ describe('Red-N4: preview a deadline edit before saving', () => {
       { daysBefore: 7, before: '2031-04-08', after: '2031-04-13', change: 'CHANGES' },
       { daysBefore: 1, before: '2031-04-14', after: null, change: 'REMOVED' },
     ]);
+    expect(p.remindersCountFrom).toEqual({ field: 'DUE', on: '2031-04-20' });
     expect(p.tasks).toHaveLength(1);
     expect(p.recurrence).toBeNull();
     const after = exact(
@@ -603,6 +604,7 @@ describe('Red-N4: preview a deadline edit before saving', () => {
     expect(p.reminders).toEqual([
       { daysBefore: 5, before: '2031-10-10', after: '2031-10-10', change: 'STAYS' },
     ]);
+    expect(p.remindersCountFrom).toEqual({ field: 'EXTENDED', on: '2031-10-15' });
   });
 
   it('has the deadline reach and refuses a bad body', async () => {

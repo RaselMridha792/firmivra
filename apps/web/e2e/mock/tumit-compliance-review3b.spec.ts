@@ -381,6 +381,34 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
   await expect(page).toHaveURL(detail);
 });
 
+test('Red-N4: after an extension, the review says reminders count from the extended filing date', async ({
+  page,
+}) => {
+  // A seeded open deadline with reminders 7 days and 1 day before.
+  await page.goto(`${base}/0199c0f0-2d00-7000-8000-000000000001`);
+  await page.getByRole('button', { name: 'File Extension' }).click();
+  const extension = page.getByRole('dialog', { name: 'File an Extension' });
+  await extension.getByLabel('Extended filing due date').fill('2031-09-15');
+  await extension.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Extension filed.')).toBeVisible();
+
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await page.locator('#df-due').fill('2031-03-12');
+  await page.getByLabel('Reason for changing the statutory date *').fill('Filed early');
+  await page.getByTestId('deadline-save').click();
+  const dialog = page.getByRole('dialog', { name: 'Review Changes' });
+  await expect(dialog.getByTestId('preview-reminders-from')).toHaveText(
+    'Reminders count from the extended filing date, Sep 15, 2031, which this change does not move.',
+  );
+  const reminders = dialog.getByTestId('preview-reminders');
+  const week = reminders.locator('li', { hasText: '7 days before' });
+  await expect(week).toContainText('Sep 8, 2031');
+  await expect(week.getByText('Stays', { exact: true })).toBeVisible();
+  await expect(reminders.locator('li', { hasText: '1 day before' })).toContainText('Sep 14, 2031');
+  await dialog.getByRole('button', { name: 'Back to Editing' }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test('Red-N4: a recurring schedule change shows the next dates now and after, before saving', async ({
   page,
 }) => {

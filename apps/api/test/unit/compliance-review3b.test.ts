@@ -275,9 +275,25 @@ describe('Red-N4: changePreviewOf', () => {
     expect(p.reminders).toEqual([
       { daysBefore: 3, before: '2031-04-12', after: null, change: 'REMOVED' },
     ]);
+    expect(p.remindersCountFrom).toEqual({ field: 'DUE', on: '2031-04-18' });
     expect(p.tasks).toEqual([
       { id: 't1', title: 'Prepare return', dueOn: '2031-04-15', followsDueDate: true },
       { id: 't2', title: 'Collect documents', dueOn: '2031-04-01', followsDueDate: false },
+    ]);
+  });
+  it('counts the reminders from the extended filing date, which a due-date edit does not move', () => {
+    const p = changePreviewOf(
+      { ...current, extendedDueOn: d('2031-10-15') },
+      {
+        dueOn: '2031-04-18',
+        statutoryDueOn: '2031-04-15',
+        paymentDueOn: null,
+        reminders: [{ daysBefore: 3 }],
+      },
+    );
+    expect(p.remindersCountFrom).toEqual({ field: 'EXTENDED', on: '2031-10-15' });
+    expect(p.reminders).toEqual([
+      { daysBefore: 3, before: '2031-10-12', after: '2031-10-12', change: 'STAYS' },
     ]);
   });
 });

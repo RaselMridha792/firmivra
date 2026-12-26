@@ -195,6 +195,7 @@ export function changePreviewOf(
       date('STATUTORY', day(current.statutoryDueOn), next.statutoryDueOn),
       date('PAYMENT', day(current.paymentDueOn), next.paymentDueOn),
     ],
+    remindersCountFrom: { field: current.extendedDueOn ? 'EXTENDED' : 'DUE', on: judgedAfter },
     reminders,
     tasks: current.tasks.map((t) => ({
       id: t.id,

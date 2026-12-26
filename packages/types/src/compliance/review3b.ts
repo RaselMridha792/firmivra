@@ -255,6 +255,11 @@ export const DeadlineChangePreview = z.object({
       }),
     )
     .length(3),
+  /**
+   * The date the reminders count back from after saving: the due date, or the extended filing
+   * date once an extension is filed (an edit of the due date does not move it then).
+   */
+  remindersCountFrom: z.object({ field: z.enum(['DUE', 'EXTENDED']), on: ComplianceDay }),
   /** Each reminder by days before, with the day it falls on before and after. */
   reminders: z
     .array(
