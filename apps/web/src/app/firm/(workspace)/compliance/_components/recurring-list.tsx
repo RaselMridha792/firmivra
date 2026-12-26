@@ -2,10 +2,19 @@
 
 import type { ComplianceRecurrence } from '@firmivra/types';
 import { ActionMenu, Badge, type Column, Input, Table, Toast } from '@firmivra/ui';
-import { Archive, DotsThreeVertical, PencilSimple, Pause, Play, Stop } from '@phosphor-icons/react';
+import {
+  Archive,
+  ArrowCounterClockwise,
+  DotsThreeVertical,
+  PencilSimple,
+  Pause,
+  Play,
+  Stop,
+} from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useDeferredValue, useState } from 'react';
+import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
@@ -64,6 +73,10 @@ export function RecurringList({
   const resume = useApiMutation((id: string) => api.compliance.resumeRecurrence(id), options);
   const end = useApiMutation((id: string) => api.compliance.endRecurrence(id), options);
   const archive = useApiMutation((id: string) => api.compliance.archiveRecurrence(id), options);
+  const restore = useApiMutation((id: string) => api.compliance.restoreRecurrence(id), options);
+  // Archive and Restore are the Owner's and an Admin's (the API answers 403 to anyone else).
+  const { role } = useFirm();
+  const manager = role === 'OWNER' || role === 'ADMIN';
   const rows = list.data?.items ?? [];
 
   const columns: Column<ComplianceRecurrence>[] = [
@@ -109,7 +122,8 @@ export function RecurringList({
                 },
               ]
             : []),
-          ...(r.status === 'ACTIVE'
+          // A template makes no deadlines: it is edited, archived and restored, never paused or ended.
+          ...(r.status === 'ACTIVE' && !r.isTemplate
             ? [
                 item('Pause', Pause, () =>
                   pause.mutate(r.id, { onSuccess: done('Paused.'), onError: fail }),
@@ -123,7 +137,7 @@ export function RecurringList({
                 ),
               ]
             : []),
-          ...(r.status === 'ACTIVE' || r.status === 'PAUSED'
+          ...((r.status === 'ACTIVE' || r.status === 'PAUSED') && !r.isTemplate
             ? [
                 item(
                   'End',
@@ -133,13 +147,28 @@ export function RecurringList({
                 ),
               ]
             : []),
-          ...(r.status !== 'ACTIVE' && r.status !== 'ARCHIVED'
+          ...(manager && r.status !== 'ARCHIVED' && (r.isTemplate || r.status !== 'ACTIVE')
             ? [
                 item(
                   'Archive',
                   Archive,
                   () => archive.mutate(r.id, { onSuccess: done('Archived.'), onError: fail }),
                   true,
+                ),
+              ]
+            : []),
+          // Compliance Review 3, P15: the same record back, with its settings and history.
+          ...(manager && r.status === 'ARCHIVED'
+            ? [
+                item('Restore', ArrowCounterClockwise, () =>
+                  restore.mutate(r.id, {
+                    onSuccess: done(
+                      r.isTemplate
+                        ? `${r.name} restored. It can be chosen again.`
+                        : `${r.name} restored as paused. Resume it to make deadlines again.`,
+                    ),
+                    onError: fail,
+                  }),
                 ),
               ]
             : []),

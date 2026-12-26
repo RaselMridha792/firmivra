@@ -971,7 +971,6 @@ export function createLibraryMock(ctx: Context) {
         const rows = store.recurrences
           .filter(
             (r) =>
-              r.status !== 'ARCHIVED' &&
               (!q.status || r.status === q.status) &&
               (q.templates === undefined || r.isTemplate === q.templates) &&
               (!q.type || r.type === q.type) &&
@@ -1122,7 +1121,7 @@ export function createLibraryMock(ctx: Context) {
     archiveRecurrence: (recurrenceId) =>
       run(() => {
         const r = recurrence(recurrenceId);
-        if (r.status === 'ACTIVE')
+        if (r.status === 'ACTIVE' && !r.isTemplate)
           throw fail(409, 'RECURRENCE_STATE', 'End or pause it before archiving.');
         r.status = 'ARCHIVED';
         return nextOf(r);

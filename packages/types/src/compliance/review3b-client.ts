@@ -1,4 +1,5 @@
 import { type ApiRequest, parseInput } from '../client.js';
+import { ComplianceRecurrence, ComplianceRecurrenceId } from './rules.js';
 import { ComplianceDeadlineId } from './schemas.js';
 import { ComplianceDeadlineOverview } from './review3b.js';
 
@@ -14,5 +15,16 @@ export function review3bCompliance(request: ApiRequest) {
     /** D05: the original, weekend/holiday-adjusted, extended filing and payment due dates. */
     deadlineOverview: async (id: string): Promise<ComplianceDeadlineOverview> =>
       request(ComplianceDeadlineOverview, `${deadline(id)}/overview`),
+    /**
+     * P15: brings an archived recurring definition or template back as the same record. A
+     * template is usable again at once; a recurring definition comes back paused. Owner and
+     * Admin only (403); 409 RECURRENCE_STATE when it is not archived.
+     */
+    restoreRecurrence: async (id: string): Promise<ComplianceRecurrence> =>
+      request(
+        ComplianceRecurrence,
+        `/business/compliance/recurrences/${parseInput(ComplianceRecurrenceId, id)}/restore`,
+        { method: 'POST' },
+      ),
   };
 }

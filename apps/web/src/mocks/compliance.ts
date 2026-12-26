@@ -256,7 +256,12 @@ export function createComplianceMock({
   };
 
   const library = createLibraryMock({ store, role, id, log, run, staffBlocked, live });
-  const review3b = createReview3bMock({ run, find });
+  const review3b = createReview3bMock({
+    run,
+    find,
+    recurrences: store.recurrences,
+    staffBlocked,
+  });
 
   return {
     // Compliance Review 3 (firmivra-team #91, part 2)

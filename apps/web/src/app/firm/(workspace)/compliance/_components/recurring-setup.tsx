@@ -298,8 +298,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
   const { members } = useMembers();
   const set = (change: Partial<Setup>) => setS((cur) => ({ ...cur, ...change }));
 
+  // P15: only active templates can be picked; an archived one comes back once it is restored.
   const templates = useApiQuery([...COMPLIANCE_KEY, 'recurrences', true, 'setup'], () =>
-    api.compliance.recurrences({ templates: true, pageSize: 50 }),
+    api.compliance.recurrences({ templates: true, status: 'ACTIVE', pageSize: 50 }),
   );
   const calendars = useApiQuery([...COMPLIANCE_KEY, 'calendars', 'published', 'setup'], () =>
     api.compliance.calendars({ status: 'PUBLISHED', pageSize: 50 }),

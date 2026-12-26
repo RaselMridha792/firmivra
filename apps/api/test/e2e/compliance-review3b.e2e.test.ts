@@ -309,3 +309,90 @@ describe('P13: Save as Template makes one template and no deadline', () => {
     expectError(await mkTemplate({}, people.staffA), 403, 'FORBIDDEN');
   });
 });
+
+describe('P15: restore an archived recurring template or definition', () => {
+  const restore = (id: string, who: Who = people.ownerA, businessId = ids.firmA) =>
+    call('post', `/compliance/recurrences/${id}/restore`, who, undefined, businessId);
+  const archive = (id: string) =>
+    call('post', `/compliance/recurrences/${id}/archive`, people.ownerA);
+
+  it('brings the same template back as active, with its settings and history', async () => {
+    const t = exact(
+      ComplianceRecurrence,
+      await mkTemplate({ agency: 'IRS', relatedForm: '1065' }),
+      201,
+    );
+    exact(ComplianceRecurrence, await archive(t.id));
+    const restored = exact(ComplianceRecurrence, await restore(t.id));
+    expect(restored).toMatchObject({
+      id: t.id,
+      name: t.name,
+      agency: 'IRS',
+      relatedForm: '1065',
+      repeatRule: t.repeatRule,
+      createdAt: t.createdAt,
+      status: 'ACTIVE',
+      pausedAt: null,
+      endedAt: null,
+    });
+    expect(await auditActions(t.id)).toEqual([
+      'compliance.recurrence.created',
+      'compliance.recurrence.archived',
+      'compliance.recurrence.restored',
+    ]);
+    const listed = (
+      await call(
+        'get',
+        '/compliance/recurrences?templates=true&status=ACTIVE&pageSize=100',
+        people.ownerA,
+      )
+    ).body as { items: { id: string }[] };
+    expect(listed.items.map((r) => r.id)).toContain(t.id);
+  });
+
+  it('keeps an archived template out of the active template list until it is restored', async () => {
+    const t = exact(ComplianceRecurrence, await mkTemplate(), 201);
+    exact(ComplianceRecurrence, await archive(t.id));
+    const listed = (
+      await call(
+        'get',
+        '/compliance/recurrences?templates=true&status=ACTIVE&pageSize=100',
+        people.ownerA,
+      )
+    ).body as { items: { id: string }[] };
+    expect(listed.items.map((r) => r.id)).not.toContain(t.id);
+  });
+
+  it('brings a recurring definition back paused, so it makes nothing until resumed', async () => {
+    const r = exact(
+      ComplianceRecurrence,
+      await call('post', '/compliance/recurrences', people.ownerA, {
+        name: name('recurring'),
+        type: 'TAX_FILING',
+        frequency: 'ANNUAL',
+        repeatRule: { month: 4, day: 15 },
+        startOn: plus(1),
+      }),
+      201,
+    );
+    exact(
+      ComplianceRecurrence,
+      await call('post', `/compliance/recurrences/${r.id}/end`, people.ownerA),
+    );
+    exact(ComplianceRecurrence, await archive(r.id));
+    const restored = exact(ComplianceRecurrence, await restore(r.id, people.adminA));
+    expect(restored).toMatchObject({ id: r.id, status: 'PAUSED', endedAt: null, nextDueOn: null });
+    expect(restored.pausedAt).not.toBeNull();
+  });
+
+  it('restores only an archived one, for the Owner and Admin, in their own firm', async () => {
+    const t = exact(ComplianceRecurrence, await mkTemplate(), 201);
+    expectError(await restore(t.id), 409, 'RECURRENCE_STATE');
+    exact(ComplianceRecurrence, await archive(t.id));
+    expectError(await restore(t.id, people.staffA), 403, 'FORBIDDEN');
+    expectError(await restore(t.id, people.ownerB, ids.firmB), 404, 'NOT_FOUND');
+    expectError(await restore(randomUUID()), 404, 'NOT_FOUND');
+    expect((await restore(t.id, undefined)).status).toBe(401);
+    expect(await auditActions(t.id)).not.toContain('compliance.recurrence.restored');
+  });
+});

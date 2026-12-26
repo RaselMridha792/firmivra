@@ -85,3 +85,41 @@ test('P13: Save as Template saves one template, checks its fields and makes no d
   await rows.getByLabel('Search').fill('P13 Annual Report');
   await expect(rows.getByText('P13 Annual Report template')).toHaveCount(1);
 });
+
+test('P15: an archived template leaves the pickers and comes back, the same record, on Restore', async ({
+  page,
+}) => {
+  const NAME = 'Monthly Sales Tax Return';
+  await page.goto(`${base}/recurring/new?tab=manage`);
+  const manage = page.getByTestId('manage-rows');
+  const actions = () => manage.getByRole('button', { name: `Actions for ${NAME}` });
+  await expect(actions()).toBeVisible();
+  await actions().click();
+  // A template is never paused or ended, only archived.
+  await expect(page.getByRole('menuitem', { name: 'Pause' })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: 'End' })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Archive' }).click();
+  await expect(page.getByText('Archived.', { exact: true })).toBeVisible();
+
+  const tabs = page.getByRole('tablist', { name: 'Setup tabs' });
+  await tabs.getByRole('tab', { name: 'Setup Recurring Deadline' }).click();
+  await expect(page.getByTestId('quick-templates')).not.toContainText(NAME);
+  await expect(
+    page.getByLabel('Template', { exact: true }).locator('option', { hasText: NAME }),
+  ).toHaveCount(0);
+
+  await tabs.getByRole('tab', { name: 'Manage Existing Recurring' }).click();
+  await manage.getByLabel('Status').selectOption('ARCHIVED');
+  await actions().click();
+  await expect(page.getByRole('menuitem', { name: 'Archive' })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Restore' }).click();
+  await expect(page.getByText(`${NAME} restored. It can be chosen again.`)).toBeVisible();
+  await manage.getByLabel('Status').selectOption('ACTIVE');
+  await expect(manage.getByText(NAME, { exact: true })).toBeVisible();
+
+  await tabs.getByRole('tab', { name: 'Setup Recurring Deadline' }).click();
+  await expect(page.getByTestId('quick-templates')).toContainText(NAME);
+  await expect(
+    page.getByLabel('Template', { exact: true }).locator('option', { hasText: NAME }),
+  ).toHaveCount(1);
+});
