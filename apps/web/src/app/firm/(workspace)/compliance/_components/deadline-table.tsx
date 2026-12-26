@@ -17,8 +17,8 @@ import {
   UserSwitch,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
@@ -58,7 +58,8 @@ export function DeadlineTable({
   /** The Overview's short list: no paging controls beyond the first page. */
   compact?: boolean;
 }) {
-  const router = useRouter();
+  // P08 / P40: a deadline opened from this list keeps the way back to the same tab and filters.
+  const navigate = useOriginNavigate();
   const list = useApiQuery([...COMPLIANCE_KEY, 'deadlines', query], () =>
     api.compliance.deadlines({ ...query, pageSize }),
   );
@@ -106,13 +107,13 @@ export function DeadlineTable({
       label: 'Deadline / Task',
       sortable: true,
       cell: (d) => (
-        <Link
+        <OriginLink
           href={`/compliance/${d.id}`}
           data-testid="deadline-link"
           className="font-medium text-heading hover:underline"
         >
           {d.name}
-        </Link>
+        </OriginLink>
       ),
     },
     {
@@ -147,8 +148,8 @@ export function DeadlineTable({
     return [
       {
         items: [
-          item('View', Eye, () => router.push(`/compliance/${d.id}`)),
-          item('Edit', PencilSimple, () => router.push(`/compliance/${d.id}/edit`)),
+          item('View', Eye, () => navigate(`/compliance/${d.id}`)),
+          item('Edit', PencilSimple, () => navigate(`/compliance/${d.id}/edit`)),
           ...(open
             ? [
                 item('Mark In Progress', Spinner, () =>
@@ -159,7 +160,7 @@ export function DeadlineTable({
                 item('Reminder', Bell, () => setDialog({ kind: 'reminders', row: d })),
                 // One task per deadline: no second request while one runs, View Task once made.
                 ...(made[d.id]
-                  ? [item('View Task', ListChecks, () => router.push(`/tasks/${made[d.id]}`))]
+                  ? [item('View Task', ListChecks, () => navigate(`/tasks/${made[d.id]}`))]
                   : task.isPending && task.variables === d.id
                     ? []
                     : [
@@ -174,7 +175,7 @@ export function DeadlineTable({
                           }),
                         ),
                       ]),
-                item('Add Document', FileArrowUp, () => router.push(`/compliance/${d.id}#related`)),
+                item('Add Document', FileArrowUp, () => navigate(`/compliance/${d.id}#related`)),
                 item('Not Applicable', Prohibit, () =>
                   setDialog({ kind: 'notApplicable', row: d }),
                 ),

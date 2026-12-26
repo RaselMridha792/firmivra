@@ -123,3 +123,40 @@ test('P15: an archived template leaves the pickers and comes back, the same reco
     page.getByLabel('Template', { exact: true }).locator('option', { hasText: NAME }),
   ).toHaveCount(1);
 });
+
+test('P08 / P40: Back from a deadline opened in At Risk returns to the same tab, client, range and risk', async ({
+  page,
+}) => {
+  await page.goto(base);
+  await page
+    .getByTestId('card-risk')
+    .getByRole('link', { name: /^View .+'s deadlines$/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/tab=all&range=ALL&client=[0-9a-f-]{36}&risk=/);
+  await expect(page.getByTestId('risk-banner')).toContainText('is at risk:');
+  const atRisk = page.url();
+  const table = page.getByTestId('deadline-table');
+  const link = table.getByTestId('deadline-link').first();
+  const deadline = await link.innerText();
+
+  // The deadline's name opens it; Back comes to this exact list.
+  await link.click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
+  await expect(page.getByTestId('back-to-origin')).toContainText('Compliance & Deadlines');
+  await page.getByTestId('back-to-origin').click();
+  await expect(page).toHaveURL(atRisk);
+  await expect(page.getByTestId('risk-banner')).toContainText('is at risk:');
+  await expect(page.getByRole('tab', { name: 'All Deadlines' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page.getByLabel('Date Range')).toHaveValue('ALL');
+
+  // View in the row's menu keeps the same way back.
+  await table.getByRole('button', { name: `Actions for ${deadline}` }).click();
+  await page.getByRole('menuitem', { name: 'View' }).click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
+  await page.getByTestId('back-to-origin').click();
+  await expect(page).toHaveURL(atRisk);
+});
