@@ -254,6 +254,11 @@ export const AdvisoryMeetingRow = z.object({
   joinUrl: z.string().nullable(),
   location: z.string().nullable(),
   advisor: MemberRef.nullable(),
+  /**
+   * Business Advisory Review 3 BA-01: the appointment's status, so a canceled meeting stays on the
+   * client's Meetings tab marked Canceled instead of disappearing.
+   */
+  status: z.enum(['SCHEDULED', 'CANCELLED', 'COMPLETED', 'NO_SHOW']),
 });
 export type AdvisoryMeetingRow = z.infer<typeof AdvisoryMeetingRow>;
 

@@ -92,8 +92,11 @@ test('A-X11: Cancel Meeting on the client’s Meetings tab asks for a reason, th
   await expect(page.getByText(/^Meeting canceled: Strategy Review/)).toBeVisible({
     timeout: 60_000,
   });
-  // The appointment is canceled, so it is no upcoming meeting any more.
-  await expect(upcoming.getByText('Strategy Review')).toHaveCount(0, { timeout: 60_000 });
+  // Business Advisory Review 3 BA-01: the canceled meeting stays on the list, marked Canceled,
+  // and can no longer be canceled or rescheduled.
+  const row = upcoming.getByTestId('upcoming-meeting').filter({ hasText: 'Strategy Review' });
+  await expect(row.getByTestId('meeting-status')).toHaveText('Canceled', { timeout: 60_000 });
+  await expect(row.getByRole('button', { name: /^Cancel the meeting/ })).toHaveCount(0);
 });
 
 test('A-X07: Recurrence takes every n weeks, the weekdays and an end date, and says so before saving', async ({

@@ -168,6 +168,7 @@ export class AdvisoryOverviewService {
           staffUserId: true,
           locationKind: true,
           locationDetails: true,
+          status: true,
           type: { select: { name: true } },
           client: { select: { ...clientRefSelect, profile: { select: { businessName: true } } } },
         },
@@ -195,6 +196,7 @@ export class AdvisoryOverviewService {
         joinUrl: a.locationKind === 'VIDEO' && isUrl ? details : null,
         location: isUrl ? null : details,
         advisor: memberRef(names, a.staffUserId),
+        status: a.status,
       };
     });
     return { rows, total };
@@ -214,13 +216,15 @@ export class AdvisoryOverviewService {
       }
       const now = new Date();
       const base = this.meetingWhere(ctx, clientId);
+      // BA-01: a canceled meeting stays on the list with its Canceled status (upcoming: only
+      // scheduled or canceled ones; a completed or no-show meeting belongs to Past).
       const where: Prisma.AppointmentWhereInput = {
         ...base,
         ...(q.when === 'upcoming'
-          ? { status: 'SCHEDULED', startsAt: { gte: now } }
+          ? { status: { in: ['SCHEDULED', 'CANCELLED'] }, startsAt: { gte: now } }
           : q.when === 'past'
-            ? { status: { not: 'CANCELLED' }, startsAt: { lt: now } }
-            : { status: { not: 'CANCELLED' } }),
+            ? { startsAt: { lt: now } }
+            : {}),
       };
       const { rows, total } = await this.meetingRows(
         ctx,

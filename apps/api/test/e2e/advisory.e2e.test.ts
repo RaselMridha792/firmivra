@@ -2534,13 +2534,18 @@ describe('the overview, meetings, resources, settings and activity', () => {
 
   it('lists advisory meetings from Appointments, read-only', async () => {
     const upcoming = AdvisoryMeetingPage.parse(ok(await call('get', '/meetings', ownerA)));
-    expect(upcoming.items.map((m) => m.client.id)).toEqual([clients.c1, clients.c2]);
+    // BA-01: the canceled meeting stays on the list, marked Canceled.
+    expect(upcoming.items.map((m) => [m.client.id, m.status])).toEqual([
+      [clients.c1, 'SCHEDULED'],
+      [clients.c1, 'CANCELLED'],
+      [clients.c2, 'SCHEDULED'],
+    ]);
     expect(upcoming.items[0]).toMatchObject({
       joinUrl: 'https://meet.example.test/fake',
       location: null,
       advisor: { userId: adminA.id },
     });
-    expect(upcoming.items[1]).toMatchObject({
+    expect(upcoming.items[2]).toMatchObject({
       joinUrl: null,
       location: '12 Fake Street',
       businessName: 'Riley Bakery (fake)',
@@ -2550,7 +2555,7 @@ describe('the overview, meetings, resources, settings and activity', () => {
     ).toBe(1);
     expect(
       AdvisoryMeetingPage.parse(ok(await call('get', '/meetings?when=all', ownerA))).total,
-    ).toBe(3);
+    ).toBe(4);
     expect(
       AdvisoryMeetingPage.parse(
         ok(await call('get', `/meetings?advisoryClientId=${shared.a2}&when=all`, ownerA)),

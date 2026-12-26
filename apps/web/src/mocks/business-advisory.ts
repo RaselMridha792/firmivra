@@ -1107,6 +1107,7 @@ export function createAdvisoryMock({
       hour: number,
       type: string,
       video = true,
+      status: AdvisoryMeetingRow['status'] = offset >= 0 ? 'SCHEDULED' : 'COMPLETED',
     ) => {
       const cl = C(c);
       // A-X11: an upcoming one is an appointment of the appointments mock too, so Cancel Meeting
@@ -1128,6 +1129,7 @@ export function createAdvisoryMock({
         joinUrl: video ? `https://meet.example.test/advisory-${n}` : null,
         location: video ? null : 'Firm office',
         advisor: cl.advisor,
+        status,
         advisoryClientId: cl.id,
       });
     };
@@ -1139,6 +1141,8 @@ export function createAdvisoryMock({
     meet(6, 1, -42, 10, 'Quarterly Review');
     meet(7, 1, -70, 11, 'Initial Consultation');
     meet(8, 3, -20, 9, 'Kickoff');
+    // BA-01: a canceled advisory meeting stays on the client's Meetings tab, marked Canceled.
+    meet(9, 2, -14, 15, 'Cash Flow Check-In', true, 'CANCELLED');
 
     // History of each client (newest first).
     clients.forEach((cl, i) => {
@@ -1328,7 +1332,12 @@ export function createAdvisoryMock({
   const clientRow = (c: ClientState): AdvisoryClientRow => {
     const primary = c.workstreams.find((w) => w.role === 'PRIMARY');
     const next = meetings
-      .filter((m) => m.advisoryClientId === c.id && m.startsAt >= nowIso())
+      .filter(
+        (m) =>
+          m.advisoryClientId === c.id &&
+          m.startsAt >= nowIso() &&
+          (mockAppointmentStatus(m.appointmentId) ?? m.status) === 'SCHEDULED',
+      )
       .sort((a, b) => a.startsAt.localeCompare(b.startsAt))[0];
     return {
       id: c.id,
@@ -1705,7 +1714,12 @@ export function createAdvisoryMock({
         const ids = visibleIds();
         const myPlans = plans.filter((p) => ids.has(p.advisoryClientId));
         const upcoming = meetings
-          .filter((m) => ids.has(m.advisoryClientId) && m.startsAt >= nowIso())
+          .filter(
+            (m) =>
+              ids.has(m.advisoryClientId) &&
+              m.startsAt >= nowIso() &&
+              (mockAppointmentStatus(m.appointmentId) ?? m.status) === 'SCHEDULED',
+          )
           .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
         const withActions = new Set(
           actions
@@ -2810,15 +2824,17 @@ export function createAdvisoryMock({
         const query = parseInput(AdvisoryMeetingsQuery, q);
         const ids = visibleIds();
         const now = nowIso();
+        // BA-01 (as the API): a canceled meeting stays, with its status from Appointments.
         const rows = meetings
+          .map((m) => ({ ...m, status: mockAppointmentStatus(m.appointmentId) ?? m.status }))
           .filter(
             (m) =>
               ids.has(m.advisoryClientId) &&
-              // As the API: a canceled appointment is no advisory meeting.
-              mockAppointmentStatus(m.appointmentId) !== 'CANCELLED' &&
               (!query.advisoryClientId || m.advisoryClientId === query.advisoryClientId) &&
               (query.when === 'all' ||
-                (query.when === 'upcoming' ? m.startsAt >= now : m.startsAt < now)),
+                (query.when === 'upcoming'
+                  ? m.startsAt >= now && (m.status === 'SCHEDULED' || m.status === 'CANCELLED')
+                  : m.startsAt < now)),
           )
           .sort((a, b) =>
             query.when === 'past'
