@@ -7,7 +7,7 @@ import type {
   AutomationEventSource,
   AutomationOperator,
 } from '@firmivra/types';
-import { actionOf, eventOf, OPERATORS, VARIABLE_KEYS } from './catalog.js';
+import { actionOf, eventOf, OPERATORS, VARIABLE_KEYS, variableRecordKind } from './catalog.js';
 
 // The pure parts of Automations: checking a definition against the catalog, putting it in words,
 // testing a record against its conditions, finding loops and keeping a template free of secrets.
@@ -125,9 +125,14 @@ export function structureProblems(def: Def): Detail[] {
         case 'LONG_TEXT':
           if (typeof value !== 'string') add(path, 'Enter text');
           else
-            for (const m of value.matchAll(TOKEN))
-              if (!VARIABLE_KEYS.has(m[1] as string))
-                add(path, `{{${m[1]}}} is not an approved merge field`);
+            for (const m of value.matchAll(TOKEN)) {
+              const key = m[1] as string;
+              const kind = variableRecordKind(key);
+              if (!VARIABLE_KEYS.has(key)) add(path, `{{${key}}} is not an approved merge field`);
+              // Automations Review 3 R15: an invoice's values only exist on an invoice trigger.
+              else if (kind && event && event.recordKind !== kind)
+                add(path, `{{${key}}} only works with a trigger about one ${kind}`);
+            }
           break;
         case 'NUMBER':
           if (typeof value !== 'number' || value < 0 || value > 3_650)

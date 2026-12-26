@@ -9,6 +9,7 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
+import { useSupportRecord } from '../../../_components/support-record';
 import {
   AREA,
   GOAL_STATUS,
@@ -30,6 +31,7 @@ export function AdvisoryPlanScreen() {
   const { firmSlug, planId } = useParams<{ firmSlug: string; planId: string }>();
   const key = ['my-advisory', firmSlug, 'plan', planId];
   const plan = useApiQuery(key, () => api.myAdvisory(firmSlug).plan(planId));
+  useSupportRecord(plan.data ? `the business plan “${plan.data.name}”` : null);
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
       <Link

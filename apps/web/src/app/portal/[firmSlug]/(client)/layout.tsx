@@ -360,8 +360,9 @@ function PortalShell({ children, slug }: { children: ReactNode; slug: string }) 
         <Modal open={drawer} title="Portal menu" onClose={() => setDrawer(false)}>
           {menu(true)}
         </Modal>
-        <HelpDialog slug={business.slug} open={help} onClose={() => setHelp(false)} />
       </div>
+      {/* R13: outside the drawer's styles above, so it opens as a dialog, as from Home. */}
+      <HelpDialog slug={business.slug} open={help} onClose={() => setHelp(false)} />
     </div>
   );
 }

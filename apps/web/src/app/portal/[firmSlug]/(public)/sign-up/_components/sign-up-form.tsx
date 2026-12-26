@@ -1,7 +1,16 @@
 'use client';
 
-import { type AccountType, type LegalKind, PASSWORD_RULES, SignUpRequest } from '@firmivra/types';
-import { Button, Input } from '@firmivra/ui';
+import {
+  type AccountType,
+  type EinStatus,
+  type LegalKind,
+  PASSWORD_RULES,
+  SignUpBusiness,
+  SignUpFields,
+  type SignUpRequest,
+  US_STATES,
+} from '@firmivra/types';
+import { Button, Input, Select } from '@firmivra/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Check, Eye, EyeOff, Circle, MapPin } from 'lucide-react';
@@ -31,14 +40,43 @@ const AGREEMENT_CHECKBOX_CLASSES = [
 ].join(' ');
 
 /** The API's fields (the versions come from the firm's info), plus the two the screen checks. */
-const Fields = SignUpRequest.omit({ accepted: true });
-type Values = Omit<SignUpRequest, 'accepted'> & { confirm: string; agree: boolean };
+const Fields = SignUpFields.omit({ accepted: true, business: true });
+/** R04: the business part as it is typed; checked and sent for a Business account only. */
+type BusinessValues = Record<keyof SignUpBusiness, string>;
+type Values = Omit<SignUpRequest, 'accepted' | 'business'> & {
+  confirm: string;
+  agree: boolean;
+  business: BusinessValues;
+};
+const businessOf = ({ addressLine2, ...b }: BusinessValues) => ({
+  ...b,
+  ...(addressLine2.trim() ? { addressLine2 } : {}),
+});
+
+const STATES = [
+  { value: '', label: 'Choose the state' },
+  ...Object.entries(US_STATES).map(([value, label]) => ({ value, label })),
+];
+const EIN_ANSWERS: { value: EinStatus | ''; label: string }[] = [
+  { value: '', label: 'Choose an answer' },
+  { value: 'HAS_EIN', label: 'Yes' },
+  { value: 'TO_BE_APPLIED_FOR', label: 'Not yet, it still has to apply for one' },
+  { value: 'NOT_APPLICABLE', label: "No, it doesn't need one" },
+];
 
 const fieldsResolver = zodResolver(Fields);
 /** `needsOffice`: the firm has active locations, so the person picks one (PRT-1). */
 const resolver: Resolver<Values, { needsOffice: boolean }> = async (values, context, options) => {
   const result = await fieldsResolver(values, context, options as never);
   const errors: FieldErrors<Values> = { ...(result.errors as FieldErrors<Values>) };
+  if (values.accountType === 'BUSINESS') {
+    const business = SignUpBusiness.safeParse(businessOf(values.business));
+    const wrong: NonNullable<FieldErrors<Values>['business']> = {};
+    for (const issue of business.error?.issues ?? []) {
+      wrong[issue.path[0] as keyof BusinessValues] ??= { type: 'validate', message: issue.message };
+    }
+    if (!business.success) errors.business = wrong;
+  }
   if (context?.needsOffice && !values.officeId) {
     errors.officeId = { type: 'validate', message: 'Choose the office you will work with' };
   }
@@ -86,11 +124,23 @@ export function SignUpForm() {
       password: '',
       confirm: '',
       accountType: 'INDIVIDUAL',
+      accountTypeUnsure: false,
+      business: {
+        name: '',
+        addressLine1: '',
+        addressLine2: '',
+        city: '',
+        state: '',
+        postalCode: '',
+        einStatus: '',
+      },
       agree: false,
     },
   });
   const create = useApiMutation((body: SignUpRequest) => portalAuth(slug).signUp(body));
   const password = useWatch({ control: form.control, name: 'password' });
+  const accountType = useWatch({ control: form.control, name: 'accountType' });
+  const einStatus = useWatch({ control: form.control, name: 'business.einStatus' });
   const errors = form.formState.errors;
   // One location: it is the choice (still shown, so the person sees where they are going).
   const only = officeList.length === 1 ? officeList[0]?.id : undefined;
@@ -111,9 +161,16 @@ export function SignUpForm() {
     <form
       noValidate
       data-testid="sign-up-form"
-      onSubmit={form.handleSubmit(({ confirm: _confirm, agree: _agree, ...fields }) =>
+      onSubmit={form.handleSubmit(({ confirm: _confirm, agree: _agree, business, ...fields }) =>
         create.mutate(
-          { ...fields, accepted },
+          {
+            ...fields,
+            ...(fields.accountType === 'BUSINESS'
+              ? // The resolver checked it.
+                { business: businessOf(business) as SignUpBusiness }
+              : {}),
+            accepted,
+          },
           {
             onSuccess: (state) => {
               queryClient.setQueryData(['sign-up-state', slug], state);
@@ -223,7 +280,75 @@ export function SignUpForm() {
               </label>
             ))}
           </div>
+          <label className="mt-3 flex min-h-11 items-center gap-3 text-sm text-text">
+            <input
+              type="checkbox"
+              className={AGREEMENT_CHECKBOX_CLASSES}
+              {...form.register('accountTypeUnsure')}
+            />
+            I&apos;m not sure which type fits. {business.name} will confirm it with me.
+          </label>
         </fieldset>
+        {accountType === 'BUSINESS' ? (
+          <fieldset
+            className="grid gap-4 md:col-span-2 md:grid-cols-2"
+            data-testid="sign-up-business"
+          >
+            <legend className="mb-2 text-lg font-bold text-heading">Your Business</legend>
+            <div className="md:col-span-2">
+              <Input
+                label="Business Name *"
+                autoComplete="organization"
+                error={errors.business?.name?.message}
+                {...form.register('business.name')}
+              />
+            </div>
+            <Input
+              label="Business Street Address *"
+              autoComplete="address-line1"
+              error={errors.business?.addressLine1?.message}
+              {...form.register('business.addressLine1')}
+            />
+            <Input
+              label="Suite or Unit"
+              autoComplete="address-line2"
+              error={errors.business?.addressLine2?.message}
+              {...form.register('business.addressLine2')}
+            />
+            <Input
+              label="City *"
+              autoComplete="address-level2"
+              error={errors.business?.city?.message}
+              {...form.register('business.city')}
+            />
+            <Select
+              label="State *"
+              options={STATES}
+              error={errors.business?.state?.message}
+              {...form.register('business.state')}
+            />
+            <Input
+              label="ZIP Code *"
+              inputMode="numeric"
+              autoComplete="postal-code"
+              error={errors.business?.postalCode?.message}
+              {...form.register('business.postalCode')}
+            />
+            <div>
+              <Select
+                label="Does the business have an EIN? *"
+                options={EIN_ANSWERS}
+                error={errors.business?.einStatus?.message}
+                {...form.register('business.einStatus')}
+              />
+              {einStatus === 'HAS_EIN' ? (
+                <p className="mt-1 text-xs text-muted">
+                  Don&apos;t enter the number here. Your firm asks for it when it is needed.
+                </p>
+              ) : null}
+            </div>
+          </fieldset>
+        ) : null}
         {officeList.length ? (
           <fieldset className="md:col-span-2" data-testid="sign-up-offices">
             <legend className="text-lg font-bold text-heading">Your Office *</legend>

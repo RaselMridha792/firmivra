@@ -109,6 +109,17 @@ const form = (email: string, fields: Record<string, unknown> = {}) => ({
   ...fields,
 });
 
+/** Client Portal Review 3 R04: a Business sign-up's business (synthetic). */
+const bakery = {
+  name: 'Example Bakery LLC (fake)',
+  addressLine1: '100 Example Street',
+  addressLine2: 'Suite 2',
+  city: 'Lawrenceville',
+  state: 'GA',
+  postalCode: '30046',
+  einStatus: 'HAS_EIN',
+};
+
 async function asOwner<T>(
   scope: Parameters<typeof runInScope>[1],
   work: Parameters<typeof runInScope<T>>[2],
@@ -190,7 +201,13 @@ describe('client sign-up', () => {
     const email = emailFor('happy');
     const v = visitor();
     const res = await v
-      .signUp(form(email.toUpperCase(), { accountType: 'BUSINESS', phone: '+1 (770) 555-0199' }))
+      .signUp(
+        form(email.toUpperCase(), {
+          accountType: 'BUSINESS',
+          business: bakery,
+          phone: '+1 (770) 555-0199',
+        }),
+      )
       .then((r) => r);
     expect(res.status).toBe(200);
     expect(SignUpState.parse(res.body)).toMatchObject({
@@ -233,7 +250,19 @@ describe('client sign-up', () => {
         include: { user: true },
       }),
     );
-    expect(account).toMatchObject({ status: 'PENDING_APPROVAL', accountType: 'BUSINESS' });
+    expect(account).toMatchObject({
+      status: 'PENDING_APPROVAL',
+      accountType: 'BUSINESS',
+      // R04: what the form said about the business, kept until the approval.
+      businessName: bakery.name,
+      businessAddressLine1: bakery.addressLine1,
+      businessAddressLine2: bakery.addressLine2,
+      businessCity: bakery.city,
+      businessState: bakery.state,
+      businessPostalCode: bakery.postalCode,
+      businessEinStatus: 'HAS_EIN',
+      classificationReview: false,
+    });
     expect(account.emailVerifiedAt).not.toBeNull();
     expect(account.phoneVerifiedAt).not.toBeNull();
     expect(account.user).toMatchObject({
@@ -253,6 +282,66 @@ describe('client sign-up', () => {
       ['client_account.email_verified', firmId, account.userId],
       ['client_account.verified', firmId, account.userId],
     ]);
+  });
+
+  it('R04: a Business sign-up needs its business, an Individual one refuses it', async () => {
+    const v = visitor();
+    for (const fields of [
+      { accountType: 'BUSINESS' },
+      { accountType: 'BUSINESS', business: { ...bakery, addressLine1: ' ' } },
+      { accountType: 'BUSINESS', business: { ...bakery, ein: '00-0000000' } },
+      { accountType: 'INDIVIDUAL', business: bakery },
+    ]) {
+      const res = await v.signUp(form(emailFor('biz-bad'), fields));
+      expect([fields, res.status, codeOf(res)]).toEqual([fields, 400, 'VALIDATION_FAILED']);
+    }
+  });
+
+  it('R04: the attempt that proves the email replaces an unfinished sign-up and its business', async () => {
+    const email = emailFor('biz-taken-over');
+    const saved = () =>
+      asOwner({ kind: 'business', businessId: firmId }, (tx) =>
+        tx.clientAccount.findFirstOrThrow({ where: { email } }),
+      );
+    expect(
+      (await visitor().signUp(form(email, { accountType: 'BUSINESS', business: bakery }))).status,
+    ).toBe(200);
+    expect(await saved()).toMatchObject({ businessName: bakery.name, classificationReview: false });
+
+    // The same person starts again as an Individual, not sure of the type.
+    await withoutGap(async () => {
+      const again = visitor();
+      expect((await again.signUp(form(email, { accountTypeUnsure: true }))).status).toBe(200);
+      expect(await saved()).toMatchObject({ businessName: bakery.name });
+      expect((await again.post('/verify-email', { code: '000000' })).status).toBe(200);
+    });
+    expect(await saved()).toMatchObject({
+      accountType: 'INDIVIDUAL',
+      classificationReview: true,
+      businessName: null,
+      businessAddressLine1: null,
+      businessState: null,
+      businessEinStatus: null,
+    });
+  });
+
+  it('R04: the longest business still fits the sign-up cookie', async () => {
+    const res = await visitor().signUp(
+      form(emailFor('biz-long'), {
+        accountType: 'BUSINESS',
+        business: {
+          ...bakery,
+          name: '漢'.repeat(200),
+          addressLine1: '漢'.repeat(100),
+          addressLine2: '漢'.repeat(100),
+          city: '漢'.repeat(60),
+        },
+      }),
+    );
+    expect(res.status).toBe(200);
+    // Browsers drop a cookie whose name and value pass 4096 bytes.
+    const cookies = res.headers['set-cookie'] as unknown as string[];
+    for (const c of cookies) expect(c.split(';')[0]!.length).toBeLessThanOrEqual(4096);
   });
 
   it('answers an email that already has an account here exactly like a new one', async () => {

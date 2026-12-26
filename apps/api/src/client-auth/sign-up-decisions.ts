@@ -10,7 +10,7 @@ import {
   type SignupOperationKind,
   type TxClient,
 } from '@firmivra/db';
-import { createClientFromSignUp, lockClientEmails } from './client-records.js';
+import { BUSINESS_COLUMNS, createClientFromSignUp, lockClientEmails } from './client-records.js';
 
 export const staleVersion = () =>
   new ConflictException({
@@ -44,9 +44,11 @@ export interface SignUpCandidate {
 
 /**
  * Whether a candidate still holds the request back: every email match does (one email, one
- * client), and a phone match until a member resolved it as not this person (Octavia's D2, F12).
+ * client), and a phone match until a member resolved it as not this person (Octavia's D2, F12) or
+ * overrode it with a reason and evidence (R04).
  */
-export const holdsBack = (c: SignUpCandidate) => c.byEmail || c.resolution !== 'NOT_A_MATCH';
+export const holdsBack = (c: SignUpCandidate) =>
+  c.byEmail || (c.resolution !== 'NOT_A_MATCH' && c.resolution !== 'OVERRIDDEN');
 
 /** What a candidate matched on, as the firm's queue and the match record name it. */
 export const matchedOn = (c: SignUpCandidate) => [
@@ -154,7 +156,7 @@ export type AutomaticDecision =
 /**
  * The firm's Automatic Approval rule (Rasel's defaults of Oct 25): the firm is in Automatic mode,
  * the sign-up is complete and waiting, and no client record of the firm may be this person (no
- * email or phone match). Then, in one transaction under the firm's policy row, the sign-up is
+ * email or phone match), and the person was sure of the account type (R04). Then, in one transaction under the firm's policy row, the sign-up is
  * approved with a new client record and the policy version it used; anything else leaves it
  * waiting for the firm, a match flagged. A mode change at the same moment waits for this.
  */
@@ -176,6 +178,8 @@ export async function approveAutomatically(
       version: true,
       email: true,
       accountType: true,
+      classificationReview: true,
+      ...BUSINESS_COLUMNS,
       selectedOfficeId: true,
       user: { select: { name: true, phone: true } },
     },
@@ -186,10 +190,11 @@ export async function approveAutomatically(
   // A client created or changed at the same time waits, so the match check stays true.
   await lockClientEmails(tx, businessId);
   const now = new Date();
-  if ((await signUpCandidates(tx, account.id)).some(holdsBack)) {
+  const matched = (await signUpCandidates(tx, account.id)).some(holdsBack);
+  if (matched || account.classificationReview) {
     await tx.clientAccount.update({
       where: { id: account.id },
-      data: { matchStatus: 'POTENTIAL_MATCH', matchCheckedAt: now },
+      data: { matchStatus: matched ? 'POTENTIAL_MATCH' : 'NO_MATCH', matchCheckedAt: now },
     });
     return { approved: false };
   }
@@ -213,6 +218,7 @@ export async function approveAutomatically(
     phone: account.user.phone,
     accountType: account.accountType,
     officeId: account.selectedOfficeId,
+    business: account,
   });
   await tx.clientAccount.update({
     where: { id: account.id },

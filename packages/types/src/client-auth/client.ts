@@ -26,6 +26,8 @@ import {
   KeepSignUpPendingResponse,
   LegalDocument,
   LinkSignUpRequest,
+  OverrideSignUpMatchRequest,
+  OverrideSignUpMatchResponse,
   type LegalKind,
   PortalInfo,
   PortalOffices,
@@ -186,6 +188,15 @@ export function createClientSignUpsClient(request: ApiRequest) {
       request(SignUpNotAMatchResponse, `${one(clientAccountId)}/not-a-match`, {
         method: 'POST',
         body: parseInput(SignUpNotAMatchRequest, body),
+      }),
+    /** R04: the open matches don't stop a new client record. 409 DUPLICATE_EMAIL for an email match. */
+    overrideMatch: async (
+      clientAccountId: string,
+      body: OverrideSignUpMatchRequest,
+    ): Promise<OverrideSignUpMatchResponse> =>
+      request(OverrideSignUpMatchResponse, `${one(clientAccountId)}/override-match`, {
+        method: 'POST',
+        body: parseInput(OverrideSignUpMatchRequest, body),
       }),
     /** Keep Pending with an optional note; nothing changes. */
     keepPending: async (

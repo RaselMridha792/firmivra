@@ -31,6 +31,7 @@ import { errorMessage } from '../../../../../../../lib/errors';
 import { openLinkInNewTab } from '../../../../../../../lib/open-link';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { checkUploadBatch, uploadFile } from '../../../../../../../lib/upload';
+import { useSupportRecord } from '../../../_components/support-record';
 import { usePortal } from '../../../../layout';
 
 const day = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
@@ -100,6 +101,7 @@ export function PacketScreen() {
   const [target, setTarget] = useState('');
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const p = packet.data;
+  useSupportRecord(p ? `the document request for ${p.service.title}` : null);
   // DOCUMENTS-LIMIT-01: the firm's own limit, not the platform's 100 MB.
   const maxBytes = documentMaxBytes(p?.maxFileSizeMb);
   const open = p ? p.items.filter((i) => i.canUpload) : [];

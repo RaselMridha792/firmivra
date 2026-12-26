@@ -527,6 +527,24 @@ describe('firm: tax returns per client and year', () => {
     expect(left.map((x) => x.id).sort()).toEqual([completed.id, again.id].sort());
   });
 
+  it('a never-filed return that a file names is refused cleanly, and goes once none does (R09)', async () => {
+    const draft = await made(ids.one, { taxYear: 2017, filingType: 'INDIVIDUAL' });
+    const file = await inFirm(ids.firmA, async (tx) => {
+      const id = await addDocument(tx, ids.firmA, ids.one, ids.engOne, 'FIRM_TO_CLIENT');
+      await tx.document.update({ where: { id }, data: { taxReturnId: draft.id } });
+      return id;
+    });
+    refused(await remove(draft.id), 409, 'RETURN_IN_USE');
+    const kept = await inFirm(ids.firmA, (tx) =>
+      tx.document.findUniqueOrThrow({ where: { id: file }, select: { taxReturnId: true } }),
+    );
+    expect(kept.taxReturnId).toBe(draft.id);
+    await inFirm(ids.firmA, (tx) =>
+      tx.document.update({ where: { id: file }, data: { taxReturnId: null } }),
+    );
+    ok(await remove(draft.id));
+  });
+
   it("an archived client's returns are read, never changed (409 CLIENT_ARCHIVED)", async () => {
     expect(Returns.parse(ok(await list(ids.old)).body).items.map((r) => r.id)).toEqual([
       ids.oldReturn,
