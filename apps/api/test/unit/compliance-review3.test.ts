@@ -19,7 +19,7 @@ describe('R06: the reopen entry shows the values it kept', () => {
     filedOn: new Date('2026-04-10T00:00:00.000Z'),
   };
 
-  it('writes the kept filed-on day and confirmation number with their values', () => {
+  it('writes the kept filed-on day; the confirmation number is named, never its value', () => {
     const meta = statusChange(completed, {
       status: 'UPCOMING',
       completedAt: null,
@@ -30,8 +30,9 @@ describe('R06: the reopen entry shows the values it kept', () => {
       to: 'UPCOMING',
       kept: ['filedOn', 'confirmationNumber'],
       retainedFiledOn: '2026-04-10',
-      retainedConfirmationNumber: 'FAKE-CONF-1001',
     });
+    expect(meta).not.toHaveProperty('retainedConfirmationNumber');
+    expect(JSON.stringify(meta)).not.toContain('FAKE-CONF-1001');
   });
 
   it('names only what was there to keep', () => {

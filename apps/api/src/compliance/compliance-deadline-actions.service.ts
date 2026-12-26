@@ -126,18 +126,11 @@ export function statusChange(
       ? ['confirmationNumber']
       : []),
   ];
-  // Compliance Review 3, R06 (her words: it named them as retained but did not show their
-  // values): the reopen entry also writes the filed-on day and the confirmation number it kept.
+  // Compliance Review 3, R06: the reopen entry also writes the filed-on day it kept. The kept
+  // confirmation number is only named in `kept`; its value never goes into the audit log.
   const retained =
-    status === 'UPCOMING'
-      ? {
-          ...(kept.includes('filedOn') && current.filedOn
-            ? { retainedFiledOn: current.filedOn.toISOString().slice(0, 10) }
-            : {}),
-          ...(kept.includes('confirmationNumber') && current.confirmationNumber
-            ? { retainedConfirmationNumber: current.confirmationNumber }
-            : {}),
-        }
+    status === 'UPCOMING' && kept.includes('filedOn') && current.filedOn
+      ? { retainedFiledOn: current.filedOn.toISOString().slice(0, 10) }
       : {};
   return {
     from: current.status,

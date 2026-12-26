@@ -227,8 +227,8 @@ afterAll(async () => {
   await app?.close();
 });
 
-describe('R06: reopen keeps the filing record and its entry shows the values', () => {
-  it('writes the kept filed-on day and confirmation number; the deadline still shows them', async () => {
+describe('R06: reopen keeps the filing record and its entry shows the filed-on day', () => {
+  it('writes the kept filed-on day, never the confirmation number; the deadline still shows both', async () => {
     const d = await mkDeadline();
     exact(
       ComplianceDeadline,
@@ -246,8 +246,9 @@ describe('R06: reopen keeps the filing record and its entry shows the values', (
       to: 'UPCOMING',
       kept: ['filedOn', 'confirmationNumber'],
       retainedFiledOn: plus(-2),
-      retainedConfirmationNumber: 'FAKE-R06-77',
     });
+    // The audit log names the kept confirmation number but never holds its value.
+    expect(JSON.stringify(row)).not.toContain('FAKE-R06-77');
     // Firm B never reaches it.
     expectError(await act(d.id, 'reopen', undefined, people.ownerB), 404, 'NOT_FOUND');
   });
