@@ -545,6 +545,24 @@ describe('firm: tax returns per client and year', () => {
     ok(await remove(draft.id));
   });
 
+  it.each(['FILED_RETURN', 'ACKNOWLEDGMENT'] as const)(
+    'a never-filed return with a linked %s file is refused cleanly (R09)',
+    async (kind) => {
+      const draft = await made(ids.one, { taxYear: 2016, filingType: 'INDIVIDUAL' });
+      await inFirm(ids.firmA, async (tx) => {
+        const documentId = await addDocument(tx, ids.firmA, ids.one, ids.engOne, 'FIRM_TO_CLIENT');
+        await tx.taxReturnDocument.create({
+          data: { businessId: ids.firmA, taxReturnId: draft.id, documentId, kind },
+        });
+      });
+      refused(await remove(draft.id), 409, 'RETURN_IN_USE');
+      const links = await inFirm(ids.firmA, (tx) =>
+        tx.taxReturnDocument.count({ where: { taxReturnId: draft.id } }),
+      );
+      expect(links).toBe(1);
+    },
+  );
+
   it("an archived client's returns are read, never changed (409 CLIENT_ARCHIVED)", async () => {
     expect(Returns.parse(ok(await list(ids.old)).body).items.map((r) => r.id)).toEqual([
       ids.oldReturn,

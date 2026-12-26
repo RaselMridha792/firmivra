@@ -21,6 +21,7 @@ import {
 } from '@phosphor-icons/react';
 import type { InputHTMLAttributes, ReactNode } from 'react';
 import { type DraftQuestion, type DraftSettings, LAYOUT_TYPES } from './builder-draft';
+import { FormColorScope } from '../../../../../../components/form-colors';
 import type { BuilderState } from './builder-parts';
 
 const ANSWER = 'Your answer';
@@ -271,91 +272,100 @@ export function FormPreview({ state }: { state: BuilderState }) {
         This is how your client sees the form. Nothing is sent from the preview.
       </Callout>
 
-      <div className={CARD}>
-        <div className="flex flex-col gap-1">
-          <h3 className={`font-display text-xl font-bold text-heading ${TEXT}`}>
-            {draft.name.trim() || 'Untitled form'}
-          </h3>
-          {draft.description.trim() ? (
-            <p className={`text-sm text-text ${TEXT}`}>{draft.description}</p>
-          ) : null}
-        </div>
-        {settings.showProgressBar ? (
-          <div className="flex flex-col gap-1">
-            <p className="flex justify-between gap-2 text-xs text-muted">
-              <span>Progress</span>
-              <span>0% complete</span>
-            </p>
-            <div
-              role="progressbar"
-              aria-label="Form progress"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={0}
-              className="h-2 overflow-hidden rounded-pill bg-disabled"
-            >
-              <div className="h-full w-0 rounded-pill bg-action" />
-            </div>
-          </div>
-        ) : null}
-        {anyRequired ? (
-          <p className="text-xs text-muted">Questions marked * are required.</p>
-        ) : null}
-      </div>
-
-      {sections.length ? (
-        <>
-          {sections.map((s) => (
-            <section key={s.key} data-testid="preview-section" className={CARD}>
-              <div className="flex flex-col gap-1">
-                <h4 className={`text-lg font-bold text-heading ${TEXT}`}>
-                  {s.title.trim() || 'Untitled section'}
-                </h4>
-                {s.description.trim() ? (
-                  <p className={`text-sm text-muted ${TEXT}`}>{s.description}</p>
-                ) : null}
-              </div>
-              {s.questions.length ? (
-                s.questions.map((q) => (
-                  <PreviewQuestion key={q.key} q={q} settings={settings} byKey={byKey} />
-                ))
-              ) : (
-                <p className="text-sm text-muted">No questions in this section yet.</p>
-              )}
-            </section>
-          ))}
-
-          {signLast ? (
-            <section data-testid="preview-signature" className={CARD}>
-              <h4 className="text-lg font-bold text-heading">Signature</h4>
-              <Group legend="Sign to submit *" help="">
-                <SignatureBox />
-              </Group>
-            </section>
-          ) : null}
-
+      <FormColorScope colors={settings.colors}>
+        <div className="flex min-w-0 flex-col gap-3">
           <div className={CARD}>
-            <Button type="button" aria-disabled="true" className="cursor-not-allowed self-start">
-              <PaperPlaneRight aria-hidden weight="fill" className="size-5" />
-              Submit
-            </Button>
-            <p className="text-sm text-muted">
-              {success ? (
-                <>
-                  After submitting, the client sees:{' '}
-                  <span className={`text-text ${TEXT}`}>{success}</span>
-                </>
-              ) : (
-                "After submitting, the client sees your firm's default thank-you message."
-              )}
-            </p>
+            <div className="flex flex-col gap-1">
+              <h3 className={`font-display text-xl font-bold text-heading ${TEXT}`}>
+                {draft.name.trim() || 'Untitled form'}
+              </h3>
+              {draft.description.trim() ? (
+                <p className={`text-sm text-text ${TEXT}`}>{draft.description}</p>
+              ) : null}
+            </div>
+            {settings.showProgressBar ? (
+              <div className="flex flex-col gap-1">
+                <p className="flex justify-between gap-2 text-xs text-muted">
+                  <span>Progress</span>
+                  <span>0% complete</span>
+                </p>
+                <div
+                  role="progressbar"
+                  aria-label="Form progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={0}
+                  className="h-2 overflow-hidden rounded-pill bg-disabled"
+                >
+                  <div className="h-full w-0 rounded-pill bg-action" />
+                </div>
+              </div>
+            ) : null}
+            {anyRequired ? (
+              <p className="text-xs text-muted">Questions marked * are required.</p>
+            ) : null}
           </div>
-        </>
-      ) : (
-        <p className="rounded-lg bg-surface p-3 text-sm text-muted">
-          No sections yet. Add one in the Form Builder tab and it shows here as your client sees it.
-        </p>
-      )}
+
+          {sections.length ? (
+            <>
+              {sections.map((s) => (
+                <section key={s.key} data-testid="preview-section" className={CARD}>
+                  <div className="flex flex-col gap-1">
+                    <h4 className={`text-lg font-bold text-heading ${TEXT}`}>
+                      {s.title.trim() || 'Untitled section'}
+                    </h4>
+                    {s.description.trim() ? (
+                      <p className={`text-sm text-muted ${TEXT}`}>{s.description}</p>
+                    ) : null}
+                  </div>
+                  {s.questions.length ? (
+                    s.questions.map((q) => (
+                      <PreviewQuestion key={q.key} q={q} settings={settings} byKey={byKey} />
+                    ))
+                  ) : (
+                    <p className="text-sm text-muted">No questions in this section yet.</p>
+                  )}
+                </section>
+              ))}
+
+              {signLast ? (
+                <section data-testid="preview-signature" className={CARD}>
+                  <h4 className="text-lg font-bold text-heading">Signature</h4>
+                  <Group legend="Sign to submit *" help="">
+                    <SignatureBox />
+                  </Group>
+                </section>
+              ) : null}
+
+              <div className={CARD}>
+                <Button
+                  type="button"
+                  aria-disabled="true"
+                  className="cursor-not-allowed self-start"
+                >
+                  <PaperPlaneRight aria-hidden weight="fill" className="size-5" />
+                  Submit
+                </Button>
+                <p className="text-sm text-muted">
+                  {success ? (
+                    <>
+                      After submitting, the client sees:{' '}
+                      <span className={`text-text ${TEXT}`}>{success}</span>
+                    </>
+                  ) : (
+                    "After submitting, the client sees your firm's default thank-you message."
+                  )}
+                </p>
+              </div>
+            </>
+          ) : (
+            <p className="rounded-lg bg-surface p-3 text-sm text-muted">
+              No sections yet. Add one in the Form Builder tab and it shows here as your client sees
+              it.
+            </p>
+          )}
+        </div>
+      </FormColorScope>
     </section>
   );
 }

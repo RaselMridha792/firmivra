@@ -2,6 +2,7 @@
 
 import {
   type FormCategory,
+  type FormColors,
   type IntakeFormDetail,
   type QuestionType,
   SaveIntakeFormRequest,
@@ -44,6 +45,8 @@ export interface DraftSettings {
   expires: boolean;
   expiresAfterDays: number;
   successMessage: string;
+  /** Intake guide A SH-02.1: the form's own colours; null = the firm's. */
+  colors: FormColors | null;
 }
 
 export type StartFrom = 'SCRATCH' | 'TEMPLATE' | 'DUPLICATE';
@@ -107,6 +110,7 @@ export function fromDetail(form: IntakeFormDetail): FormDraft {
       expires: form.settings.expiresAfterDays !== null,
       expiresAfterDays: form.settings.expiresAfterDays ?? DEFAULT_EXPIRY_DAYS,
       successMessage: form.settings.successMessage ?? '',
+      colors: form.settings.colors ?? null,
     },
   };
 }
@@ -153,6 +157,7 @@ export function toRequest(d: FormDraft): SaveIntakeFormRequest {
       showProgressBar: d.settings.showProgressBar,
       expiresAfterDays: d.settings.expires ? d.settings.expiresAfterDays : null,
       successMessage: d.settings.successMessage,
+      colors: d.settings.colors,
     },
   };
 }
@@ -177,7 +182,7 @@ export function checkDraft(d: FormDraft, publishing: boolean): Record<string, st
             ? `question:${question.key}`
             : `section:${section?.key ?? ''}`;
       } else if (head === 'settings') {
-        at = String(a ?? 'settings');
+        at = a === 'colors' && b ? `colors.${String(b)}` : String(a ?? 'settings');
       }
       found[at] ??= issue.message;
     }
@@ -252,6 +257,8 @@ const FIELD_PLACES: Record<string, string> = {
   internalNotes: 'Internal notes',
   expiresAfterDays: 'Expires after',
   successMessage: 'Success message',
+  'colors.main': 'Headings and banner color',
+  'colors.accent': 'Buttons and accents color',
 };
 
 /** Questions that take an answer (counts leave out Section Break and Instruction Text). */
