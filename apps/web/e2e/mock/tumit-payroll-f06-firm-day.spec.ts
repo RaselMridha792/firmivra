@@ -35,3 +35,26 @@ test.describe('in a browser already on the next day', () => {
     await expect(box.getByText(/^(Today|In \d+ days|\d+ days past)$/)).toHaveText(expected);
   });
 });
+
+test.describe('on a 390 px phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  // The Next Payroll Date From and To fit the screen: the page never scrolls sideways.
+  test('F06: the Next Payroll Date range fits a phone without sideways scroll', async ({
+    page,
+  }) => {
+    await page.goto(`${app}/payroll`);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    const range = page.getByTestId('filter-next-payroll');
+    await expect(range).toBeVisible({ timeout: 60_000 });
+    await range.getByLabel('Next Payroll Date: From, start date').fill('2027-01-01');
+    await range.getByLabel('Next Payroll Date: To, end date').fill('2027-01-31');
+    await expect(page).toHaveURL(/nextTo=2027-01-31/);
+    for (const edge of ['From, start date', 'To, end date']) {
+      const box = await range.getByLabel(`Next Payroll Date: ${edge}`).boundingBox();
+      expect(box && box.x + box.width).toBeLessThanOrEqual(390);
+    }
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(wide).toBeLessThanOrEqual(390);
+  });
+});

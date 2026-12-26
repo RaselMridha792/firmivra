@@ -696,7 +696,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                         ]}
                       />
                     </div>
-                    <div data-testid="filter-next-payroll">
+                    {/* Full width on a phone, so From and To shrink to fit instead of scrolling the page. */}
+                    <div className="w-full min-w-0 sm:w-auto" data-testid="filter-next-payroll">
                       <DateRangePicker
                         key={cleared}
                         label="Next Payroll Date"

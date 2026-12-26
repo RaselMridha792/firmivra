@@ -102,3 +102,29 @@ test('N7: Payroll Runs show Draft, Sent to provider and Provider-confirmed apart
     }
   }
 });
+
+test.describe('on a 390 px phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  // The long status ("Connected · Firmivra can't sync Gusto yet (no connector)") wraps under the
+  // name instead of cutting it short; the client count and the status stay readable too.
+  test('N7: each provider name shows in full beside its client count and status', async ({
+    page,
+  }) => {
+    const gusto = await providerRow(page, 'Gusto');
+    await expect(gusto.getByText("Connected · Firmivra can't sync Gusto yet")).toBeVisible();
+    const rows = page
+      .getByRole('region', { name: 'Connected Payroll Providers' })
+      .getByTestId('provider-row');
+    for (const row of await rows.all()) {
+      const name = row.getByTestId('provider-name');
+      await expect(name).toBeVisible();
+      const cut = await name.evaluate((el) => el.scrollWidth > el.clientWidth);
+      expect(cut, `${await name.textContent()} is cut off`).toBe(false);
+      await expect(row.getByText(/clients? chose it$/)).toBeVisible();
+    }
+    await expect(gusto.getByTestId('provider-name')).toHaveText('Gusto');
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(wide).toBeLessThanOrEqual(390);
+  });
+});

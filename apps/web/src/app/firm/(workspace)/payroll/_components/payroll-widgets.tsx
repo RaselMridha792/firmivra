@@ -282,8 +282,12 @@ export function ProvidersCard({
               className="border-t border-divider py-2 first:border-t-0"
               data-testid="provider-row"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="min-w-0 truncate text-sm font-semibold text-heading">
+              {/* A long status (Flow-N7: "can't sync X yet") wraps to its own line, never cutting the name. */}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span
+                  className="mr-auto min-w-0 break-words text-sm font-semibold text-heading"
+                  data-testid="provider-name"
+                >
                   {r.label}
                 </span>
                 <span className="shrink-0 text-xs text-muted">
