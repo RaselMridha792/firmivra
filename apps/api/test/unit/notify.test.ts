@@ -93,7 +93,11 @@ describe('SendingNotifyService', () => {
 
   it('with EMAIL_MODE=log sends nothing and logs the template only', async () => {
     const { notify, logged } = setup({ email: false });
-    await notify.send(invoice);
+    // Clients Review 3 R01: the answer says nothing went out, so no one records it as sent.
+    await expect(notify.send(invoice)).resolves.toEqual({
+      providerMessageId: null,
+      skipped: 'LOG_ONLY',
+    });
     expect(logged()).toContain('EMAIL_MODE=log');
   });
 

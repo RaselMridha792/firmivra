@@ -27,6 +27,7 @@ import {
   type DeliveryOutcome,
   IntakeSendService,
   LEAD_EMAIL_FAILED,
+  maskEmail,
 } from './intake-send.service.js';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { checkDue, chosenExpiry } from './intake-expiry.js';
@@ -101,6 +102,9 @@ const UNDELIVERED: Record<string, string> = {
   NOT_OPEN: 'the form is no longer open',
   NO_EMAIL_ADDRESS: 'the portal login has no email address',
   LEAD_EMAIL_FAILED: 'the email could not be sent',
+  // Clients Review 3 R01: skipped on purpose.
+  EMAIL_OFF: 'the client turned off these emails',
+  EMAIL_LOG_ONLY: 'email is not switched on for this site',
 };
 
 /**
@@ -158,6 +162,11 @@ function nudgeLabel(action: string, metadata: unknown): string {
   const what = action === 'intake.resent' ? 'Form resent' : 'Reminder sent';
   const which = action === 'intake.resent' ? 'Resend' : 'Reminder';
   if (m.status === 'RETRYING') return `${what}: the email is being tried again`;
+  // R01: the portal notice is there, but no email went: never "Form resent" alone.
+  if (m.status === 'SKIPPED') {
+    const why = m.code ? UNDELIVERED[m.code] : undefined;
+    return `${what} in the portal; no email${why ? `: ${why}` : ''}`;
+  }
   if (m.status === 'FAILED' || m.delivered === false) {
     const why = m.code ? UNDELIVERED[m.code] : undefined;
     return `${which} not delivered${why ? `: ${why}` : ''}`;
@@ -567,18 +576,22 @@ export class IntakeRecordService {
       action,
       { type: 'intake', id },
       {
-        delivered: outcome.status !== 'FAILED',
+        delivered: outcome.status !== 'FAILED' && outcome.status !== 'SKIPPED',
         status: outcome.status,
         ...(outcome.code ? { code: outcome.code } : {}),
         ...(outcome.providerRef ? { providerRef: outcome.providerRef } : {}),
       },
     );
     const record = await this.load(tenant, userId, id);
+    // R01: the channel this went by, and to whom (masked), as a send's answer says it.
+    const byEmail = token !== null || channel === 'EMAIL';
     return {
       ...record,
       delivery: {
         status: outcome.status,
         reason: outcome.reason,
+        channel: byEmail ? 'EMAIL' : 'PORTAL',
+        to: byEmail ? maskEmail(record.recipient.email) : 'Client portal',
         acceptedAt: outcome.acceptedAt?.toISOString() ?? null,
         providerRef: outcome.providerRef ?? null,
       },

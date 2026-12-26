@@ -879,7 +879,7 @@ const packageOrderCopy = (
 });
 
 /** The provider id of the attempt being made, handed from the send back to its outbox row. */
-const attemptSink = new AsyncLocalStorage<{ providerMessageId?: string }>();
+const attemptSink = new AsyncLocalStorage<{ providerMessageId?: string; skipped?: string }>();
 
 /**
  * The helper other features call (R6 step 7): `notifier.notify({ businessId, event, recordId })`
@@ -1300,7 +1300,7 @@ export class Notifier {
         data: { attempts: attempts + 1 },
       });
       if (claimed.count !== 1) return 'busy';
-      const sink: { providerMessageId?: string } = {};
+      const sink: { providerMessageId?: string; skipped?: string } = {};
       const error = await attemptSink.run(sink, send);
       const status = error === null ? 'SENT' : error === 'skip' ? 'SKIPPED' : 'FAILED';
       // Only while this claim is the latest: a later claim's outcome is never overwritten.
@@ -1313,7 +1313,9 @@ export class Notifier {
           ...(status === 'SENT' && sink.providerMessageId
             ? { providerMessageId: sink.providerMessageId }
             : {}),
-          lastError: status === 'FAILED' ? error : null,
+          // R01: a skip keeps its code (PREFERENCE_OFF, LOG_ONLY), so the result can say why.
+          lastError:
+            status === 'FAILED' ? error : status === 'SKIPPED' ? (sink.skipped ?? null) : null,
         },
       });
       return status === 'SENT' ? 'sent' : status === 'SKIPPED' ? 'skipped' : 'failed';
@@ -1537,6 +1539,12 @@ export class Notifier {
         data,
       } as NotifyMessage);
       const store = attemptSink.getStore();
+      // R01: nothing went out (turned off, or log only): SKIPPED with its code, never SENT, and
+      // a secure link made for this email is not kept, so the older one still opens the form.
+      if (sent?.skipped) {
+        if (store) store.skipped = sent.skipped;
+        return 'skip';
+      }
       if (store && sent && sent.providerMessageId) store.providerMessageId = sent.providerMessageId;
       // The email went: its link replaces the older one (a failed send left that one working).
       if (secure) {

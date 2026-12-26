@@ -67,9 +67,13 @@ export function maskEmail(email: string | null): string {
   return `${name.slice(0, 1)}***@${domain}`;
 }
 
-/** What reached the client for one send, resend or reminder (19b). */
+/**
+ * What reached the client for one send, resend or reminder (19b). SKIPPED (Clients Review 3 R01):
+ * no email went out on purpose (the client turned these emails off, email is written to the log
+ * only, or the login has no address); the portal notice is there and `reason` says why.
+ */
 export interface DeliveryOutcome {
-  status: 'SENT' | 'RETRYING' | 'FAILED';
+  status: 'SENT' | 'RETRYING' | 'FAILED' | 'SKIPPED';
   /** The portal notice (bell item) was written. */
   portalNotice: boolean;
   reason: string | null;
@@ -92,12 +96,21 @@ export type DeliveryCode =
   | 'EMAIL_RETRYING'
   | 'NOT_OPEN'
   | 'NO_EMAIL_ADDRESS'
-  | 'LEAD_EMAIL_FAILED';
+  | 'LEAD_EMAIL_FAILED'
+  | 'EMAIL_OFF'
+  | 'EMAIL_LOG_ONLY';
 
 const NO_PORTAL_LOGIN =
   'Nothing was sent: this client has no client portal login yet, and the form opens in the portal. Invite them to the portal, then use Resend.';
 const WRITE_FAILED =
   'Nothing was sent: the portal notice could not be written (a problem on our side). Use Resend in a moment.';
+/** R01: why an email was skipped, in the member's words (the outbox keeps only the code). */
+const EMAIL_OFF =
+  'No email was sent: the client turned off these emails in their portal settings. The portal notice is there.';
+const EMAIL_LOG_ONLY =
+  'No email was sent: email is not switched on for this site yet (it is only written to the log). The portal notice is there.';
+const NO_EMAIL_ADDRESS =
+  'No email was sent: the client portal login has no email address. The portal notice is there.';
 export const LEAD_EMAIL_FAILED =
   'The email with the secure link could not be sent. Use Resend to send a new link.';
 
@@ -799,13 +812,31 @@ export class IntakeSendService {
         reason: `The mail service has not accepted the email yet${email.lastError ? ` (${email.lastError})` : ''}. It is tried again automatically for about 25 minutes; the portal notice is already there.`,
       };
     }
+    // R01: skipped on purpose (turned off, log only, no address) is SKIPPED with its reason.
+    if (email?.status === 'SKIPPED' && email.lastError === 'PREFERENCE_OFF') {
+      return { status: 'SKIPPED', portalNotice: true, reason: EMAIL_OFF, code: 'EMAIL_OFF' };
+    }
+    if (email?.status === 'SKIPPED' && email.lastError === 'LOG_ONLY') {
+      return {
+        status: 'SKIPPED',
+        portalNotice: true,
+        reason: EMAIL_LOG_ONLY,
+        code: 'EMAIL_LOG_ONLY',
+      };
+    }
+    if (!email) {
+      return {
+        status: 'SKIPPED',
+        portalNotice: true,
+        reason: NO_EMAIL_ADDRESS,
+        code: 'NO_EMAIL_ADDRESS',
+      };
+    }
     return {
       status: 'FAILED',
       portalNotice: true,
-      reason: email
-        ? 'No email was sent: the form is no longer open.'
-        : 'No email was sent: the client portal login has no email address. The portal notice is there.',
-      code: email ? 'NOT_OPEN' : 'NO_EMAIL_ADDRESS',
+      reason: 'No email was sent: the form is no longer open.',
+      code: 'NOT_OPEN',
     };
   }
 

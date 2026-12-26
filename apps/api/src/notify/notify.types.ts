@@ -807,7 +807,16 @@ export interface NotifyAttachment {
 /** What a send that reached a provider can tell: the provider's own message id (email only). */
 export interface SendResult {
   providerMessageId: string | null;
+  /**
+   * Clients Review 3 R01: nothing went out, and why: the recipient turned this category off on
+   * this channel (PREFERENCE_OFF), or the email was only written to the log (LOG_ONLY,
+   * EMAIL_MODE=log). Absent when the provider took the message.
+   */
+  skipped?: SendSkip;
 }
+
+/** Why a send sent nothing (R01): a code only, never an address. */
+export type SendSkip = 'PREFERENCE_OFF' | 'LOG_ONLY';
 
 export interface NotifyService {
   /** False when the firm has no SMS provider (a log-only stand-in). */

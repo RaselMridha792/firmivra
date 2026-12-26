@@ -143,7 +143,11 @@ describe('NotifyService and preferences (step 5)', () => {
 
   it('skips a message whose category the recipient switched off, and logs the template only', async () => {
     const s = setup(() => Promise.resolve(false));
-    await expect(s.notify.send(invoice)).resolves.toBeUndefined();
+    // Clients Review 3 R01: the answer says it was skipped and why, so no one records it as sent.
+    await expect(s.notify.send(invoice)).resolves.toEqual({
+      providerMessageId: null,
+      skipped: 'PREFERENCE_OFF',
+    });
     expect(s.mails).toEqual([]);
     expect(s.preferences.allows).toHaveBeenCalledWith(
       FIRM_ID,

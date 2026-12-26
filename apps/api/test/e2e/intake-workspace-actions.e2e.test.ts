@@ -53,6 +53,8 @@ const files = new MemoryFiles();
 /** 19b: every email NotifyService was asked to send; `failMail` makes the mail service refuse. */
 const mail: NotifyMessage[] = [];
 let failMail = false;
+/** Clients Review 3 R01: NotifyService answers that it sent nothing (turned off, log only). */
+let skipMail: 'PREFERENCE_OFF' | 'LOG_ONLY' | null = null;
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -284,6 +286,7 @@ beforeAll(async () => {
     .useValue({
       send: (message: NotifyMessage) => {
         if (failMail) return Promise.reject(new Error('Throttling'));
+        if (skipMail) return Promise.resolve({ providerMessageId: null, skipped: skipMail });
         mail.push(message);
         // The mail service's own id for what it accepted (SES MessageId).
         return Promise.resolve({ providerMessageId: `0100019aabcdef${mail.length}-fake` });
@@ -540,6 +543,108 @@ describe('send a form', () => {
       }),
     );
     expect(after).toEqual([{ status: 'FAILED', lastError: 'Error' }]);
+  });
+
+  it('Clients Review 3 R01: a Resend whose email is skipped says SKIPPED and why, never "Form resent"', async () => {
+    // The form the test above sent by email to the client with a portal login.
+    const form = await inFirm('a', (tx) =>
+      tx.intake.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          deliveryChannel: 'EMAIL',
+          engagement: { clientId: ids.mailClient! },
+        },
+        select: { id: true, accessTokenHash: true },
+      }),
+    );
+    // A Resend that reaches the mail service names the channel and the masked address.
+    const sent = AssignedFormRecord.parse(
+      ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+    );
+    expect(sent.delivery).toMatchObject({
+      status: 'SENT',
+      channel: 'EMAIL',
+      to: 'm***@client.test',
+      providerRef: '0100019a',
+    });
+    for (const [code, kept, words, label] of [
+      [
+        'PREFERENCE_OFF',
+        'EMAIL_OFF',
+        'the client turned off these emails in their portal settings',
+        'Form resent in the portal; no email: the client turned off these emails',
+      ],
+      [
+        'LOG_ONLY',
+        'EMAIL_LOG_ONLY',
+        'email is not switched on for this site yet',
+        'Form resent in the portal; no email: email is not switched on for this site',
+      ],
+    ] as const) {
+      const linkBefore = (
+        await inFirm('a', (tx) =>
+          tx.intake.findUniqueOrThrow({
+            where: { id: form.id },
+            select: { accessTokenHash: true },
+          }),
+        )
+      ).accessTokenHash;
+      skipMail = code;
+      let res: AssignedFormRecord;
+      try {
+        res = AssignedFormRecord.parse(
+          ok(await call('post', `/intakes/${form.id}/resend`, ownerA)),
+        );
+      } finally {
+        skipMail = null;
+      }
+      expect(res.delivery).toMatchObject({
+        status: 'SKIPPED',
+        channel: 'EMAIL',
+        to: 'm***@client.test',
+        reason: expect.stringContaining(words) as string,
+        acceptedAt: null,
+        providerRef: null,
+      });
+      expect(res.history.at(-1)?.label).toBe(label);
+      // The outbox row is SKIPPED with its code (never SENT), and the email's link was not kept.
+      const rows = await inFirm('a', (tx) =>
+        tx.notificationDelivery.findMany({
+          where: {
+            businessId: firms.a,
+            channel: 'EMAIL',
+            notification: { entityId: form.id, eventKey: { startsWith: 'intake.resent:' } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { status: true, lastError: true, providerMessageId: true, sentAt: true },
+        }),
+      );
+      expect(rows).toEqual([
+        { status: 'SKIPPED', lastError: code, providerMessageId: null, sentAt: null },
+      ]);
+      const linkAfter = (
+        await inFirm('a', (tx) =>
+          tx.intake.findUniqueOrThrow({
+            where: { id: form.id },
+            select: { accessTokenHash: true },
+          }),
+        )
+      ).accessTokenHash;
+      expect(linkAfter).toBe(linkBefore);
+      // The audit keeps the code only: no address.
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { entityId: form.id, action: 'intake.resent' },
+          orderBy: { createdAt: 'desc' },
+          select: { metadata: true },
+        }),
+      );
+      expect(audit.metadata).toEqual({ delivered: false, status: 'SKIPPED', code: kept });
+      expect(JSON.stringify(audit.metadata)).not.toContain('client.test');
+    }
+    // Staff of another firm never reach it.
+    expectError(await call('post', `/intakes/${form.id}/resend`, ownerB), 404, 'NOT_FOUND');
   });
 
   it('A9: a type asks for its service form; a form sent for an appointment shows on it until completed; another client or a cancelled appointment is refused', async () => {

@@ -138,7 +138,7 @@ export class SendingNotifyService implements NotifyService {
     }
     if (await this.skipped(message, channel, fail)) {
       this.logger.log(`${what} not sent: the recipient turned this off`);
-      return;
+      return { providerMessageId: null, skipped: 'PREFERENCE_OFF' };
     }
     const rendered = render(template, message.data, branding, {
       canReply: replyTo !== null,
@@ -150,7 +150,7 @@ export class SendingNotifyService implements NotifyService {
         const email = this.deps.email;
         if (!email) {
           this.logger.log(`${what} written to the log only (EMAIL_MODE=log)`);
-          return;
+          return { providerMessageId: null, skipped: 'LOG_ONLY' };
         }
         // Firm emails carry the firm's name (as the email shows it); Firmivra's own carry
         // EMAIL_FROM's name.
