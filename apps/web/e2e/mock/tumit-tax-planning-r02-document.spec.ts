@@ -3,8 +3,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 // Tax Planning Review 3 (R02), in mock mode as an Owner: the Word-style Document View. The guided
 // builder stays; the view reads the plan's client-facing sections from it (nothing typed again),
-// lays them out on pages with the logo placed and the margins chosen, and downloads the same
-// document as an editable Word file. A kept version is shown as it was kept, so the reviewed
+// lays them out on pages with the logo placed and the margins chosen (saved with the plan for
+// every staff member), and downloads the same document as an editable Word file. A kept version is shown as it was kept, so the reviewed
 // version is preserved after a revision. Nothing is sent. Synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/tax-planning`;
@@ -77,7 +77,7 @@ test('R02: the Document View reads the plan from the builder and lays it out on 
   await expect(page.getByTestId('plan-word')).toContainText('nothing is typed again');
 });
 
-test('R02: the logo place and margins change the pages and the Word file, and are kept', async ({
+test('R02: the logo place and margins change the pages and the Word file, and are saved with the plan', async ({
   page,
 }) => {
   await openPlan(page);
@@ -85,6 +85,9 @@ test('R02: the logo place and margins change the pages and the Word file, and ar
   await expect(page.getByTestId('doc-page').first()).toBeVisible();
   await expect(sheets(page).getByTestId('doc-logo')).toHaveAttribute('data-place', 'left');
   await expect(page.getByTestId('doc-page').first()).toHaveAttribute('data-margins', 'normal');
+  // The choices change only while the document is being edited.
+  await expect(control(page, 'Logo')).toBeDisabled();
+  await docView(page).getByRole('button', { name: 'Edit document' }).click();
 
   await control(page, 'Logo').selectOption('center');
   await expect(sheets(page).getByTestId('doc-logo')).toHaveAttribute('data-place', 'center');
@@ -95,6 +98,10 @@ test('R02: the logo place and margins change the pages and the Word file, and ar
     .first()
     .evaluate((el) => getComputedStyle(el).paddingLeft);
   expect(padding).toBe('144px');
+  // The Word file uses the saved layout: it waits for the save.
+  await expect(page.getByTestId('doc-download-word')).toBeDisabled();
+  await docView(page).getByRole('button', { name: 'Save document' }).click();
+  await expect(page.getByTestId('doc-saved')).toContainText('Layout saved by Mock User');
 
   const file = await saved(page);
   expect(file.name).toBe(`${year}-Tax-Plan-${year}-draft.docx`);
@@ -109,12 +116,18 @@ test('R02: the logo place and margins change the pages and the Word file, and ar
   ).toBeVisible();
 
   // Hide the logo: the firm's name stands alone.
+  await docView(page).getByRole('button', { name: 'Edit document' }).click();
   await control(page, 'Logo').selectOption('none');
   await expect(sheets(page).getByTestId('doc-logo')).toHaveCount(0);
   await expect(sheets(page).getByTestId('doc-firm')).toHaveText('LVP Accounting & Taxes');
 
-  // The layout is kept on this browser.
-  await page.reload();
+  await docView(page).getByRole('button', { name: 'Save document' }).click();
+  await expect(page.getByTestId('doc-editor')).toHaveCount(0);
+
+  // The layout is saved with the plan: away and back, it is still there.
+  await docView(page).getByRole('link', { name: 'Edit in the plan builder' }).click();
+  await expect(page.getByTestId('step-review')).toBeVisible();
+  await page.getByTestId('open-document-view').click();
   await expect(page.getByTestId('doc-page').first()).toBeVisible({ timeout: 60_000 });
   await expect(control(page, 'Logo')).toHaveValue('none');
   await expect(control(page, 'Margins')).toHaveValue('wide');

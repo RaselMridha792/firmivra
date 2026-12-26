@@ -2,7 +2,8 @@
 // Word file (.docx). Both read the plan's client-facing sections (the same as its PDF), never
 // typed again: the plan as it is now (marked Draft until it is finalized) or a kept version from
 // its own snapshot, so a reviewed version stays the same after a revision. No staff notes,
-// figures, assumptions or files. The layout chosen (logo place, margins) is in the file. Making
+// figures, assumptions or files. The layout saved with the plan (logo place, margins) is in the
+// file. Making
 // one sends nothing and keeps nothing; each download is audited. Another firm's staff, and staff
 // who do not reach the client, get 404.
 import { randomUUID } from 'node:crypto';
@@ -360,8 +361,17 @@ describe('a plan’s document view and Word file', () => {
     expect(shown.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(JSON.stringify(shown)).not.toMatch(STAFF_ONLY);
 
-    // The Word file: the same sections, laid out as chosen, marked Draft.
-    const file = await docx(`/plans/${id}/docx?logo=center&margins=wide`);
+    // Before anyone lays the document out, the Word file has the default margins.
+    const defaults = await docx(`/plans/${id}/docx`, staffA);
+    expect(defaults.files.get('word/document.xml')).toContain('w:left="1440"');
+
+    // The Word file: the same sections, with the layout saved with the plan, marked Draft.
+    const saved = await call('put', `/plans/${id}/layout`, ownerA, {
+      etag: null,
+      layout: { logo: 'center', margins: 'wide', texts: {}, boxes: [], pictures: [] },
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const file = await docx(`/plans/${id}/docx`);
     expect(file.disposition).toBe(`attachment; filename="Fake-Plan-${run}-2026-draft.docx"`);
     for (const part of [
       `Fake Firm A ${run}`,
@@ -381,9 +391,6 @@ describe('a plan’s document view and Word file', () => {
     expect(file.files.get('word/footer1.xml')).toContain('Tax year 2026 - Draft');
     expect(file.files.get('word/document.xml')).toContain('w:left="2160"');
     expect(file.files.get('word/styles.xml')).toContain('w:color="0A7F5A"');
-    const defaults = await docx(`/plans/${id}/docx`, staffA);
-    expect(defaults.files.get('word/document.xml')).toContain('w:left="1440"');
-
     // Nothing was kept, changed or sent; each download is audited, the view is a read.
     expect(await footprint(id)).toEqual(before);
     expect(
@@ -392,17 +399,17 @@ describe('a plan’s document view and Word file', () => {
     expect(await auditRows(id)).toEqual([
       {
         action: 'tax_plan.docx_downloaded',
-        actorUserId: ownerA.id,
+        actorUserId: staffA.id,
         metadata: { clientId: clients.mine, version: null, draft: true },
       },
       {
         action: 'tax_plan.docx_downloaded',
-        actorUserId: staffA.id,
+        actorUserId: ownerA.id,
         metadata: { clientId: clients.mine, version: null, draft: true },
       },
     ]);
 
-    // No version kept yet, and the layout is checked.
+    // No version kept yet, and the Word file takes no choices in its query.
     expect(await refused(`/plans/${id}/versions/1/docx`, ownerA)).toEqual([404, 'NOT_FOUND']);
     expect((await call('get', `/plans/${id}/versions/1/document`, ownerA)).status).toBe(404);
     expect(await refused(`/plans/${id}/docx?logo=top`, ownerA)).toEqual([400, 'VALIDATION_FAILED']);

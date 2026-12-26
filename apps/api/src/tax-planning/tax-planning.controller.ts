@@ -17,8 +17,12 @@ import {
   type OkResponse,
   PlanDocumentId,
   PlanDocxQuery,
+  type PlanLayoutView,
+  type PlanPictureFile,
+  PlanPictureId,
   PlanPdfQuery,
   type PlanWordDocument,
+  type UploadPutTicket,
   type PlanInputCatalog,
   PlanningResourceKey,
   type PlanningCalendar,
@@ -55,6 +59,7 @@ import { TaxCalculatorService } from './calculator.service.js';
 import { TaxOpportunitiesService } from './opportunities.service.js';
 import { TaxOverviewService } from './overview.service.js';
 import { PLAN_DOCX_TYPE } from './plan-docx.js';
+import { TaxPlanLayoutService } from './plan-layout.service.js';
 import { type PlanPdfFile, TaxPlanPdfService } from './plan-pdf.service.js';
 import { TaxPlansService } from './plans.service.js';
 import { TaxScreeningService } from './screening.service.js';
@@ -65,6 +70,7 @@ import {
   AttachDocumentBody,
   CalculateBody,
   CalendarQuery,
+  ConfirmPictureBody,
   CreatePlanBody,
   CreateOpportunityBody,
   UpdateOpportunityBody,
@@ -80,10 +86,12 @@ import {
   CreateStrategyBody,
   FinalizeBody,
   OpportunitiesQuery,
+  PictureUploadBody,
   PlanningClientsListQuery,
   ReorderBody,
   ResourcesQuery,
   SaveInputsBody,
+  SaveLayoutBody,
   SaveScenarioBody,
   ScenariosQuery,
   ScreeningBody,
@@ -106,6 +114,9 @@ const documentPipe = new ZodValidationPipe(PlanDocumentId);
 const libraryPipe = new ZodValidationPipe(PlanningStrategyId);
 const opportunityPipe = new ZodValidationPipe(TaxOpportunityId);
 const scenarioPipe = new ZodValidationPipe(TaxScenarioId);
+const picturePipe = new ZodValidationPipe(PlanPictureId);
+/** R02: the Word file uses the saved layout: its query takes nothing. */
+const docxQueryPipe = new ZodValidationPipe(PlanDocxQuery);
 const versionPipe = new ZodValidationPipe(z.coerce.number().int().min(1).max(1_000_000));
 
 /** The PDF inline for a preview, or as a file to save, under its own name. */
@@ -143,6 +154,7 @@ export class TaxPlanningController {
     private readonly overview: TaxOverviewService,
     private readonly plans: TaxPlansService,
     private readonly pdfs: TaxPlanPdfService,
+    private readonly layouts: TaxPlanLayoutService,
     private readonly library: PlanningStrategiesService,
     private readonly opportunities: TaxOpportunitiesService,
     private readonly screening: TaxScreeningService,
@@ -576,20 +588,20 @@ export class TaxPlanningController {
     return this.pdfs.document(w.businessId, w.tenant, w.userId, id, version);
   }
 
-  /** Review 3 (R02): the plan as it is now as an editable Word file, laid out as chosen. */
+  /** Review 3 (R02): the plan as it is now as an editable Word file, with its saved layout. */
   @Get('plans/:id/docx')
   @Header('Cache-Control', 'no-store')
   async planDocx(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', planPipe) id: string,
-    @Query(new ZodValidationPipe(PlanDocxQuery)) query: z.output<typeof PlanDocxQuery>,
+    @Query(docxQueryPipe) _query: z.output<typeof PlanDocxQuery>,
   ): Promise<StreamableFile> {
     const w = who(auth, tenant);
-    return docxFile(await this.pdfs.docx(w.businessId, w.tenant, w.userId, id, null, query));
+    return docxFile(await this.pdfs.docx(w.businessId, w.tenant, w.userId, id, null));
   }
 
-  /** Review 3 (R02): one kept version as a Word file, from its own snapshot. */
+  /** Review 3 (R02): one kept version as a Word file, with the layout frozen with it. */
   @Get('plans/:id/versions/:version/docx')
   @Header('Cache-Control', 'no-store')
   async versionDocx(
@@ -597,10 +609,91 @@ export class TaxPlanningController {
     @CurrentTenant() tenant: TenantContext,
     @Param('id', planPipe) id: string,
     @Param('version', versionPipe) version: number,
-    @Query(new ZodValidationPipe(PlanDocxQuery)) query: z.output<typeof PlanDocxQuery>,
+    @Query(docxQueryPipe) _query: z.output<typeof PlanDocxQuery>,
   ): Promise<StreamableFile> {
     const w = who(auth, tenant);
-    return docxFile(await this.pdfs.docx(w.businessId, w.tenant, w.userId, id, version, query));
+    return docxFile(await this.pdfs.docx(w.businessId, w.tenant, w.userId, id, version));
+  }
+
+  /** Review 3 (R02): the document's layout, the working copy every staff member shares. */
+  @Get('plans/:id/layout')
+  @Header('Cache-Control', 'no-store')
+  planLayout(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+  ): Promise<PlanLayoutView> {
+    const w = who(auth, tenant);
+    return this.layouts.view(w.businessId, w.tenant, w.userId, id, null);
+  }
+
+  /** Review 3 (R02): the layout frozen with a kept version (the default one when none was). */
+  @Get('plans/:id/versions/:version/layout')
+  @Header('Cache-Control', 'no-store')
+  versionLayout(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('version', versionPipe) version: number,
+  ): Promise<PlanLayoutView> {
+    const w = who(auth, tenant);
+    return this.layouts.view(w.businessId, w.tenant, w.userId, id, version);
+  }
+
+  /** Review 3 (R02): saves the working copy (changed text, text boxes, pictures, logo, margins). */
+  @Put('plans/:id/layout')
+  saveLayout(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(SaveLayoutBody)) body: Out<typeof SaveLayoutBody>,
+  ): Promise<PlanLayoutView> {
+    const w = who(auth, tenant);
+    return this.layouts.save(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /** Review 3 (R02): step 1 of adding a picture to the document. */
+  @Post('plans/:id/layout/pictures/upload')
+  @HttpCode(200)
+  pictureUpload(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(PictureUploadBody)) body: Out<typeof PictureUploadBody>,
+  ): Promise<UploadPutTicket> {
+    const w = who(auth, tenant);
+    return this.layouts.ticket(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /** Review 3 (R02): step 3, the uploaded picture checked and ready to place. */
+  @Post('plans/:id/layout/pictures')
+  @HttpCode(200)
+  confirmPicture(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Body(new ZodValidationPipe(ConfirmPictureBody)) body: Out<typeof ConfirmPictureBody>,
+  ): Promise<PlanPictureFile> {
+    const w = who(auth, tenant);
+    return this.layouts.confirm(w.businessId, w.tenant, w.userId, id, body);
+  }
+
+  /** Review 3 (R02): a picture of one of the plan's saved layouts, to show it. */
+  @Get('plans/:id/layout/pictures/:pictureId')
+  @Header('Cache-Control', 'private, no-store')
+  async layoutPicture(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', planPipe) id: string,
+    @Param('pictureId', picturePipe) pictureId: string,
+  ): Promise<StreamableFile> {
+    const w = who(auth, tenant);
+    const file = await this.layouts.picture(w.businessId, w.tenant, w.userId, id, pictureId);
+    return new StreamableFile(file.bytes, {
+      type: file.type,
+      length: file.bytes.byteLength,
+      disposition: 'inline',
+    });
   }
 
   // ----- Strategy library -----

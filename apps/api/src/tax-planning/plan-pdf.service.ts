@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import type { PlanWordDocument } from '@firmivra/types';
+import type { PlanLayout, PlanWordDocument } from '@firmivra/types';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import {
@@ -9,13 +9,17 @@ import {
   readPdfLogo,
 } from '../payments/invoices/invoice-logo.js';
 import { notFound } from '../workspaces/common.js';
+import { planDocxFileName, renderPlanDocx } from './plan-docx.js';
+import { layoutFor, withLayoutTexts } from './plan-layout.js';
+import { TaxPlanLayoutService } from './plan-layout.service.js';
 import {
+  planPageStarts,
   planPdfContent,
   planPdfFileName,
+  type PlanPdfLayout,
   type PlanPdfSnapshot,
   renderPlanPdf,
 } from './plan-pdf.js';
-import { type PlanDocxLayout, planDocxFileName, renderPlanDocx } from './plan-docx.js';
 import { TaxPlanReadService } from './plan-read.service.js';
 import { TaxPlansService } from './plans.service.js';
 import { CONTENT_FROZEN, todayIn } from './tax-planning.common.js';
@@ -42,11 +46,12 @@ export class TaxPlanPdfService {
   constructor(
     private readonly read: TaxPlanReadService,
     private readonly plans: TaxPlansService,
+    private readonly layouts: TaxPlanLayoutService,
     private readonly audit: AuditService,
     @Inject(INVOICE_LOGO_READER) private readonly readLogo: InvoiceLogoReader,
   ) {}
 
-  /** `version` null: the plan as it is now. */
+  /** `version` null: the plan as it is now, with the working copy of its layout. */
   async pdf(
     businessId: string,
     tenant: TenantContext,
@@ -56,11 +61,15 @@ export class TaxPlanPdfService {
     mode: 'preview' | 'download',
   ): Promise<PlanPdfFile> {
     const found = await this.load(businessId, tenant, userId, id, version);
-    const { content } = found;
-    const bytes = await renderPlanPdf(content, {
-      brandColor: found.brandColor,
-      logo: await readPdfLogo(this.readLogo, businessId, found.logoKeys, this.logger),
-    });
+    const content = withLayoutTexts(found.content, found.layout);
+    const bytes = await renderPlanPdf(
+      content,
+      {
+        brandColor: found.brandColor,
+        logo: await readPdfLogo(this.readLogo, businessId, found.logoKeys, this.logger),
+      },
+      await this.drawnLayout(businessId, id, found.layout),
+    );
     await this.audit.log(
       mode === 'download' ? 'tax_plan.pdf_downloaded' : 'tax_plan.pdf_previewed',
       { type: 'tax_plan', id },
@@ -79,8 +88,9 @@ export class TaxPlanPdfService {
 
   /**
    * Review 3 (R02): the plan's client-facing sections for its Word-style document view, the same
-   * content as its PDF, with the firm's colour and its logo for a white page. A read, like the
-   * plan itself: nothing is made, kept or sent.
+   * content as its PDF (the plan's own text: the view applies the saved layout, read with
+   * GET .../layout), with the firm's colour and its logo for a white page. A read, like the plan
+   * itself: nothing is made, kept or sent.
    */
   async document(
     businessId: string,
@@ -89,19 +99,38 @@ export class TaxPlanPdfService {
     id: string,
     version: number | null,
   ): Promise<PlanWordDocument> {
-    const found = await this.load(businessId, tenant, userId, id, version);
-    const logo = await readPdfLogo(this.readLogo, businessId, found.logoKeys, this.logger);
+    const { content, brandColor, logoKeys } = await this.load(
+      businessId,
+      tenant,
+      userId,
+      id,
+      version,
+    );
+    const logo = await readPdfLogo(this.readLogo, businessId, logoKeys, this.logger);
     return {
-      ...found.content,
-      brandColor: found.brandColor,
+      firmName: content.firmName,
+      clientName: content.clientName,
+      planName: content.planName,
+      taxYear: content.taxYear,
+      version: content.version,
+      draft: content.draft,
+      workingCopy: content.workingCopy,
+      finalVersion: content.finalVersion,
+      date: content.date,
+      clientNotes: content.clientNotes,
+      strategies: content.strategies,
+      projectedSavingsCents: content.projectedSavingsCents,
+      disclaimer: content.disclaimer,
+      brandColor,
       logo: logo ? `data:${logo.type};base64,${Buffer.from(logo.bytes).toString('base64')}` : null,
     };
   }
 
   /**
-   * Review 3 (R02): the plan as an editable Word file, laid out as the staff member chose (the
-   * logo's place and the margins). Made for them alone: nothing is sent, stored or shared, and
-   * the client gets the PDF only. Audited like a PDF download (never the content).
+   * Review 3 (R02): the plan as an editable Word file with its saved layout: the working copy for
+   * the plan as it is now, the frozen one for a kept version. Made for the staff member who asked:
+   * nothing is sent, stored or shared, and the client gets the PDF only. Audited like a PDF
+   * download (never the content).
    */
   async docx(
     businessId: string,
@@ -109,21 +138,22 @@ export class TaxPlanPdfService {
     userId: string,
     id: string,
     version: number | null,
-    layout: PlanDocxLayout,
   ): Promise<PlanPdfFile> {
     const found = await this.load(businessId, tenant, userId, id, version);
-    const { content } = found;
-    const bytes = renderPlanDocx(
-      content,
-      {
-        brandColor: found.brandColor,
-        logo:
-          layout.logo === 'none'
-            ? null
-            : await readPdfLogo(this.readLogo, businessId, found.logoKeys, this.logger),
-      },
-      layout,
-    );
+    const content = withLayoutTexts(found.content, found.layout);
+    const branding = {
+      brandColor: found.brandColor,
+      logo:
+        found.layout.logo === 'none'
+          ? null
+          : await readPdfLogo(this.readLogo, businessId, found.logoKeys, this.logger),
+    };
+    const layout = await this.drawnLayout(businessId, id, found.layout);
+    const starts =
+      layout.boxes.length + layout.pictures.length > 0
+        ? await planPageStarts(content, branding, layout)
+        : ['top'];
+    const bytes = renderPlanDocx(content, branding, layout, starts);
     await this.audit.log(
       'tax_plan.docx_downloaded',
       { type: 'tax_plan', id },
@@ -137,6 +167,24 @@ export class TaxPlanPdfService {
         content.version,
         content.workingCopy,
       ),
+    };
+  }
+
+  /** The saved layout as the PDF and the Word file draw it, with its pictures' files. */
+  private async drawnLayout(
+    businessId: string,
+    planId: string,
+    layout: PlanLayout,
+  ): Promise<PlanPdfLayout> {
+    const files = await this.layouts.pictureFiles(businessId, planId, layout);
+    return {
+      logo: layout.logo,
+      margins: layout.margins,
+      boxes: layout.boxes,
+      pictures: layout.pictures.flatMap((p) => {
+        const file = files.get(p.id);
+        return file ? [{ ...p, file }] : [];
+      }),
     };
   }
 
@@ -188,6 +236,8 @@ export class TaxPlanPdfService {
         : (await this.plans.snapshotOf(ctx, plan)).snapshot;
       return {
         clientId: plan.clientId,
+        // R02: the working copy for the plan as it is now; a kept version's own.
+        layout: await layoutFor(tx, businessId, id, version),
         brandColor: settings?.brandColor ?? null,
         logoKeys,
         content: planPdfContent(snapshot, {

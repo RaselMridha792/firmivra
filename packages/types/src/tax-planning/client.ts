@@ -5,12 +5,15 @@ import {
   parseInput,
   toQuery,
 } from '../client.js';
+import { UploadPutTicket } from '../documents/schemas.js';
 import { OkResponse } from '../schemas.js';
 import {
   AddPlanStrategyRequest,
   AttachPlanDocumentRequest,
   CalculateSavingsRequest,
   CalculatorResult,
+  ConfirmPlanPictureUploadRequest,
+  CreatePlanPictureUploadRequest,
   CreatePlanningStrategyRequest,
   CreateTaxOpportunityRequest,
   CreateTaxPlanRequest,
@@ -20,7 +23,9 @@ import {
   PlanDocumentId,
   type PlanPdfMode,
   PlanWordDocument,
-  PlanDocxQuery,
+  PlanLayoutView,
+  PlanPictureFile,
+  PlanPictureId,
   PlanPdfQuery,
   PlanStrategyId,
   PlanVersionDetail,
@@ -41,6 +46,7 @@ import {
   RunScreeningRequest,
   RunScreeningResult,
   SavePlanInputsRequest,
+  SavePlanLayoutRequest,
   SaveScenarioRequest,
   SendPlanRequest,
   SendPlanningResourceRequest,
@@ -258,18 +264,52 @@ export function createTaxPlanningClient(request: ApiRequest, binary: ApiBinaryDo
         `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/document`,
       ),
     /**
-     * Review 3 (R02): the plan as an editable Word file (.docx), laid out as chosen. Audited as a
-     * download; nothing is sent.
+     * Review 3 (R02): the plan as an editable Word file (.docx) with its saved layout (a kept
+     * version with the layout frozen with it). Audited as a download; nothing is sent.
      */
-    planDocx: async (
-      id: string,
-      version?: number,
-      layout: PlanDocxQuery = {},
-    ): Promise<ApiBinaryFile> =>
+    planDocx: async (id: string, version?: number): Promise<ApiBinaryFile> =>
       binary(
-        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/docx${toQuery(parseInput(PlanDocxQuery, layout))}`,
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/docx`,
         'tax-plan.docx',
       ),
+    /**
+     * Review 3 (R02): the document's layout, the same for every staff member: the working copy,
+     * or the one frozen with a kept version.
+     */
+    planLayout: async (id: string, version?: number): Promise<PlanLayoutView> =>
+      request(
+        PlanLayoutView,
+        `${plan(id)}${version === undefined ? '' : `/versions/${parseInput(PlanVersionNumber, version)}`}/layout`,
+      ),
+    /** Review 3 (R02): saves the working copy (409 SAVE_CONFLICT after someone else's save). */
+    savePlanLayout: async (id: string, body: SavePlanLayoutRequest): Promise<PlanLayoutView> =>
+      request(PlanLayoutView, `${plan(id)}/layout`, {
+        method: 'PUT',
+        body: parseInput(SavePlanLayoutRequest, body),
+      }),
+    /** Review 3 (R02): step 1 of adding a picture (PNG or JPEG, at most 5 MB). */
+    createPlanPictureUpload: async (
+      id: string,
+      body: CreatePlanPictureUploadRequest,
+    ): Promise<UploadPutTicket> =>
+      request(
+        UploadPutTicket,
+        `${plan(id)}/layout/pictures/upload`,
+        post(parseInput(CreatePlanPictureUploadRequest, body)),
+      ),
+    /** Review 3 (R02): step 3, the stored picture checked: place it, then save the layout. */
+    confirmPlanPictureUpload: async (
+      id: string,
+      body: ConfirmPlanPictureUploadRequest,
+    ): Promise<PlanPictureFile> =>
+      request(
+        PlanPictureFile,
+        `${plan(id)}/layout/pictures`,
+        post(parseInput(ConfirmPlanPictureUploadRequest, body)),
+      ),
+    /** Review 3 (R02): a picture of one of the plan's saved layouts, to show it. */
+    planPicture: async (id: string, pictureId: string): Promise<ApiBinaryFile> =>
+      binary(`${plan(id)}/layout/pictures/${parseInput(PlanPictureId, pictureId)}`, 'picture'),
 
     // ----- Strategy library -----
     strategies: async (query: PlanningStrategiesQuery = {}): Promise<PlanningStrategyPage> =>

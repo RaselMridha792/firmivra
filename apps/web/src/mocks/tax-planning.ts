@@ -3,6 +3,16 @@ import {
   ApiRequestError,
   AttachPlanDocumentRequest,
   CalculateSavingsRequest,
+  ConfirmPlanPictureUploadRequest,
+  CreatePlanPictureUploadRequest,
+  DEFAULT_PLAN_LAYOUT,
+  PLAN_LAYOUT_LIMITS,
+  PLAN_LAYOUT_PICTURE_TYPES,
+  SavePlanLayoutRequest,
+  planDocumentTexts,
+  planLayoutBytes,
+  type PlanLayout,
+  type PlanLayoutPictureType,
   CreatePlanningStrategyRequest,
   CreateTaxOpportunityRequest,
   CreateTaxPlanRequest,
@@ -71,6 +81,15 @@ const mockLogo = () =>
   `data:image/svg+xml,${encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="48"><rect width="180" height="48" rx="8" fill="#0a5c8f"/><text x="90" y="31" font-family="Arial" font-size="18" font-weight="bold" fill="#ffffff" text-anchor="middle">LVP (sample)</text></svg>',
   )}`;
+
+/** Mock mode only: the bytes of a saved document picture (a one-pixel synthetic PNG). */
+const mockPicture = () =>
+  Uint8Array.from(
+    atob(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    ),
+    (c) => c.charCodeAt(0),
+  );
 
 /**
  * Mock data for `api.taxPlanning` (R55 contract, Tax Planning & Strategy). Synthetic clients only,
@@ -497,6 +516,23 @@ export function createTaxPlanningMock({
       brandColor: '#0a5c8f',
       logo: mockLogo(),
     };
+  };
+  /**
+   * Review 3 (R02): each plan's saved layouts, as the API keeps them: `<plan>:now` is the working
+   * copy, `<plan>:<version>` the layout kept with a version (fake).
+   */
+  type SavedLayout = { layout: PlanLayout; etag: string; updatedAt: string; updatedByName: string };
+  const layouts = new Map<string, SavedLayout>();
+  /** The pictures uploaded in this mock, by id (fake). */
+  const pictures = new Map<string, PlanLayoutPictureType>();
+  const layoutOf = (pid: string, v?: number) => {
+    const saved = layouts.get(`${pid}:${v ?? 'now'}`) ?? null;
+    return { saved, layout: saved?.layout ?? DEFAULT_PLAN_LAYOUT };
+  };
+  /** A kept version keeps the working copy's layout (a delivery: the approved version's). */
+  const freezeLayout = (pid: string, version: number, from?: number) => {
+    const source = layouts.get(`${pid}:${from ?? 'now'}`);
+    if (source) layouts.set(`${pid}:${version}`, { ...copy(source), updatedAt: nowIso() });
   };
   const CONTENT_FROZEN: readonly string[] = [
     'FINALIZED',
@@ -1910,6 +1946,7 @@ export function createTaxPlanningMock({
           clientNotes: p.clientNotes,
           sharedDocuments: sharedFiles(p),
         });
+        freezeLayout(p.id, p.version);
         return strip(recompute(p));
       }),
     send: (pid, body) =>
@@ -1932,6 +1969,7 @@ export function createTaxPlanningMock({
             createdAt: nowIso(),
             sharedDocuments: sharedFiles(p),
           });
+          freezeLayout(p.id, v, p._versions[1]!.version);
           flowOf(p.id).delivered = { at: nowIso(), version: v };
           planEvent(p, 'DELIVERED', p.status, p.status, null);
           return strip(p);
@@ -1946,6 +1984,7 @@ export function createTaxPlanningMock({
           // R04: the files shared with the client when it is sent go with the version.
           sharedDocuments: sharedFiles(p),
         });
+        freezeLayout(p.id, p.version);
         // C09: a plan sent for the client's review is Awaiting Client Review.
         const sentFrom = p.status;
         if (
@@ -2247,10 +2286,12 @@ export function createTaxPlanningMock({
     // kept version as it was kept; without one, the newest kept version while the content is
     // frozen, else the plan as it is now, marked Draft.
     planDocument: (pid, v) => run(() => documentOf(pid, v)),
-    planDocx: (pid, v, layout = {}) =>
+    planDocx: (pid, v) =>
       run(() => {
         const d = documentOf(pid, v);
-        const margins = { narrow: 720, normal: 1440, wide: 2160 }[layout.margins ?? 'normal'];
+        const { layout } = layoutOf(pid, v);
+        const texts = planDocumentTexts(d, layout.texts);
+        const margins = { narrow: 720, normal: 1440, wide: 2160 }[layout.margins];
         const label = d.workingCopy
           ? 'Working copy (not the sent version)'
           : d.draft
@@ -2266,12 +2307,12 @@ export function createTaxPlanningMock({
           bytes: mockPlanDocx(
             [
               d.firmName,
-              `Logo: ${layout.logo ?? 'left'}`,
-              d.planName,
-              `Prepared for ${d.clientName}`,
+              `Logo: ${layout.logo}`,
+              texts.title,
+              texts.preparedFor,
               `Tax year ${d.taxYear} - ${label}`,
-              ...(d.clientNotes ? ['Notes for you', d.clientNotes] : []),
-              'Recommended strategies',
+              ...(texts.notes ? [texts.notesHeading, texts.notes] : []),
+              texts.strategiesHeading,
               ...d.strategies.map(
                 (s) =>
                   `${s.name} - ${s.category}: ${s.estimateCents === null ? 'Not estimated' : usd(s.estimateCents)}`,
@@ -2279,11 +2320,97 @@ export function createTaxPlanningMock({
               ...(d.projectedSavingsCents === null
                 ? []
                 : [`Projected savings (estimated): ${usd(d.projectedSavingsCents)}`]),
+              texts.importantHeading,
               d.disclaimer,
+              ...layout.boxes.map((b) => `Text box (page ${b.page}): ${b.text}`),
+              ...(layout.pictures.length ? [`Pictures: ${layout.pictures.length}`] : []),
             ],
             margins,
           ),
         };
+      }),
+    // Review 3 (R02): the document's saved layout. The working copy changes for every staff
+    // member; a kept version keeps the layout it had when it was kept.
+    planLayout: (pid, v) =>
+      run(() => {
+        const p = findPlan(pid);
+        if (v !== undefined && !p._versions.some((r) => r.version === v))
+          throw fail(404, 'NOT_FOUND', 'That version was not found.');
+        const kept = layoutOf(pid, v);
+        return {
+          layout: kept.layout,
+          version: v ?? null,
+          saved: kept.saved !== null,
+          etag: kept.saved?.etag ?? null,
+          updatedAt: kept.saved?.updatedAt ?? null,
+          updatedByName: kept.saved?.updatedByName ?? null,
+          canEdit: v === undefined && role !== 'STAFF' && !p.archived && p.status !== 'CLOSED',
+        };
+      }),
+    savePlanLayout: (pid, body) =>
+      run(() => {
+        const input = parseInput(SavePlanLayoutRequest, body);
+        const p = findPlan(pid);
+        editable(p);
+        if (planLayoutBytes(input.layout) > PLAN_LAYOUT_LIMITS.maxBytes)
+          throw fail(
+            413,
+            'LAYOUT_TOO_LARGE',
+            'The document is too large to save (at most 256 KB). Shorten the text or remove some text boxes.',
+          );
+        const now = layouts.get(`${pid}:now`);
+        if ((now?.etag ?? null) !== input.etag)
+          throw fail(409, 'SAVE_CONFLICT', 'Someone saved this after you opened it.');
+        if (input.layout.pictures.some((x) => !pictures.has(x.id)))
+          throw fail(
+            400,
+            'VALIDATION_FAILED',
+            'A picture was not uploaded for this plan. Add it again.',
+          );
+        const saved = {
+          layout: input.layout,
+          etag: `l${next++}`,
+          updatedAt: nowIso(),
+          updatedByName: mockMe.name,
+        };
+        layouts.set(`${pid}:now`, saved);
+        return {
+          ...saved,
+          version: null,
+          saved: true,
+          canEdit: true,
+        };
+      }),
+    createPlanPictureUpload: (pid, body) =>
+      run(() => {
+        const input = parseInput(CreatePlanPictureUploadRequest, body);
+        editable(findPlan(pid));
+        const pictureId = id('d970');
+        return {
+          uploadToken: `mock-plan-picture.${pictureId}.${input.contentType}`,
+          method: 'PUT' as const,
+          url: `mock:tax-plan-picture/${pictureId}`,
+          headers: { 'content-type': input.contentType },
+          expiresAt: new Date(Date.now() + 4 * 60_000).toISOString(),
+        };
+      }),
+    confirmPlanPictureUpload: (pid, body) =>
+      run(() => {
+        const input = parseInput(ConfirmPlanPictureUploadRequest, body);
+        editable(findPlan(pid));
+        const [, pictureId, type] = input.uploadToken.split('.');
+        const kind = PLAN_LAYOUT_PICTURE_TYPES.find((t) => t === type);
+        if (!pictureId || !kind)
+          throw fail(400, 'UPLOAD_EXPIRED', 'This upload expired. Add the picture again.');
+        pictures.set(pictureId, kind);
+        return { id: pictureId, type: kind, widthPx: 480, heightPx: 240 };
+      }),
+    planPicture: (pid, pictureId) =>
+      run(() => {
+        findPlan(pid);
+        const type = pictures.get(pictureId);
+        if (!type) throw fail(404, 'NOT_FOUND', 'That picture was not found.');
+        return { name: 'picture.png', type: 'image/png', bytes: mockPicture() };
       }),
 
     strategies: (q = {}) =>

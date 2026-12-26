@@ -1,7 +1,17 @@
 import { readImageHeader } from '../esign/engine/images.js';
 import type { PdfLogo } from '../payments/invoices/invoice-logo.js';
 import { zip } from '../reports/report-formats.js';
-import { type PlanPdfContent, planPdfFileName, WORKING_COPY_LABEL } from './plan-pdf.js';
+import {
+  BOX_TEXT,
+  DEFAULT_PDF_LAYOUT,
+  type PlanPart,
+  type PlanPdfBox,
+  type PlanPdfContent,
+  type PlanPdfLayout,
+  type PlanPdfPicture,
+  planPdfFileName,
+  WORKING_COPY_LABEL,
+} from './plan-pdf.js';
 
 // Tax Planning Review 3 (R02): a plan as an editable Word document (.docx), from the same
 // client-facing content as its PDF (R01): the firm with its logo, the client, the plan's name,
@@ -15,16 +25,11 @@ import { type PlanPdfContent, planPdfFileName, WORKING_COPY_LABEL } from './plan
 export const PLAN_DOCX_TYPE =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
-export type DocxLogoPlace = 'left' | 'center' | 'right' | 'none';
-export type DocxMargins = 'narrow' | 'normal' | 'wide';
-export interface PlanDocxLayout {
-  logo: DocxLogoPlace;
-  margins: DocxMargins;
-}
-export const DEFAULT_DOCX_LAYOUT: PlanDocxLayout = { logo: 'left', margins: 'normal' };
+/** The saved layout, as the PDF draws it too (plan-pdf.ts). */
+export type PlanDocxLayout = PlanPdfLayout;
 
 /** Page margins in twentieths of a point: 0.5, 1 and 1.5 inches on every side. */
-export const MARGIN_TWIPS: Record<DocxMargins, number> = {
+export const MARGIN_TWIPS: Record<PlanPdfLayout['margins'], number> = {
   narrow: 720,
   normal: 1440,
   wide: 2160,
@@ -159,6 +164,7 @@ const NS = [
   'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"',
   'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"',
   'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"',
+  'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"',
 ].join(' ');
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 
@@ -166,34 +172,125 @@ const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 export const docxLabel = (content: PlanPdfContent) =>
   content.workingCopy ? WORKING_COPY_LABEL : content.draft ? 'Draft' : `Version ${content.version}`;
 
-/** The document's body (word/document.xml). */
+/** Points to EMUs (12,700 to the point). */
+const emu = (points: number) => Math.round(points * 12700);
+
+/** A drawing placed on the page (in front of the text), at a position from the page's corner. */
+const anchored = (
+  at: { x: number; y: number; width: number; height: number },
+  id: number,
+  name: string,
+  graphic: string,
+) =>
+  `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>${emu(at.x)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>${emu(at.y)}</wp:posOffset></wp:positionV><wp:extent cx="${emu(at.width)}" cy="${emu(at.height)}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="${id}" name="${name} ${id}"/><wp:cNvGraphicFramePr>${
+    name === 'Picture' ? '<a:graphicFrameLocks noChangeAspect="1"/>' : ''
+  }</wp:cNvGraphicFramePr>${graphic}</wp:anchor></w:drawing></w:r>`;
+
+/** A picture staff placed (its image is the relationship `rel`). */
+const pictureAt = (p: PlanPdfPicture, id: number, rel: string) =>
+  anchored(
+    p,
+    id,
+    'Picture',
+    `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="Picture ${id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(p.width)}" cy="${emu(p.height)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`,
+  );
+
+/** About how tall a text box's text is (Word fits the box to it when the file opens). */
+export function boxHeight(box: PlanPdfBox): number {
+  const perLine = Math.max(1, Math.floor((box.width - BOX_TEXT.pad * 2) / (BOX_TEXT.size * 0.5)));
+  const lines = box.text
+    .split(/\r?\n/)
+    .reduce((n, line) => n + Math.max(1, Math.ceil(line.length / perLine)), 0);
+  return lines * BOX_TEXT.line + BOX_TEXT.pad * 2;
+}
+
+/** A text box staff placed: Word's own text box, no border, its text in 10 points. */
+const boxAt = (box: PlanPdfBox, id: number) => {
+  const height = boxHeight(box);
+  const inset = emu(BOX_TEXT.pad);
+  const text = box.text
+    .split(/\r?\n/)
+    .map(
+      (line) =>
+        `<w:p><w:pPr><w:spacing w:after="0" w:line="${BOX_TEXT.line * 20}" w:lineRule="exact"/></w:pPr>${
+          line ? run(line, { size: BOX_TEXT.size * 2 }) : ''
+        }</w:p>`,
+    )
+    .join('');
+  return anchored(
+    { ...box, height },
+    id,
+    'Text Box',
+    `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(box.width)}" cy="${emu(height)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent>${text}</w:txbxContent></wps:txbx><wps:bodyPr rot="0" vert="horz" wrap="square" lIns="${inset}" tIns="${inset}" rIns="${inset}" bIns="${inset}" anchor="t" anchorCtr="0"><a:spAutoFit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic>`,
+  );
+};
+
+/** Each placed picture's relationship id and file in the package. */
+export function pictureParts(layout: PlanDocxLayout) {
+  return layout.pictures.map((p, i) => ({
+    picture: p,
+    rel: `rIdPic${i + 1}`,
+    file: `media/picture${i + 1}.${p.file.type === 'image/png' ? 'png' : 'jpeg'}`,
+  }));
+}
+
+/**
+ * The document's body (word/document.xml). Review 3 (R02): the text staff changed, and their text
+ * boxes and pictures, each anchored to the part that starts its page in the PDF's flow (`starts`,
+ * see planPageStarts) and placed on that page where they put it. A page that starts inside the
+ * strategies table starts a new table there (its header again), so the anchor is on that page.
+ */
 export function planDocxBody(
   content: PlanPdfContent,
-  o: { accent: string; layout: PlanDocxLayout; logo: { cx: number; cy: number } | null },
+  o: {
+    accent: string;
+    layout: PlanDocxLayout;
+    logo: { cx: number; cy: number } | null;
+    starts?: PlanPart[];
+  },
 ): string {
+  const { texts } = content;
   const margin = MARGIN_TWIPS[o.layout.margins];
   const usable = PAGE.width - margin * 2;
   const align = o.layout.logo === 'none' ? 'left' : o.layout.logo;
   const unkept = content.workingCopy ? 'Working copy' : 'Draft';
   const body: string[] = [];
 
+  // Each page's boxes and pictures, by the part that starts the page.
+  const starts = o.starts && o.starts.length > 0 ? o.starts : ['top'];
+  const pageStart = (n: number) => starts[Math.min(n, starts.length) - 1]!;
+  const rels = new Map(pictureParts(o.layout).map((p) => [p.picture, p.rel]));
+  const anchors = new Map<PlanPart, string[]>();
+  const anchor = (partName: PlanPart, xml: string) =>
+    anchors.set(partName, [...(anchors.get(partName) ?? []), xml]);
+  let id = 100;
+  o.layout.pictures.forEach((p) => anchor(pageStart(p.page), pictureAt(p, ++id, rels.get(p)!)));
+  o.layout.boxes.forEach((b) => anchor(pageStart(b.page), boxAt(b, ++id)));
+  /** The anchors of a part, once: what was placed on the page it starts. */
+  const take = (partName: PlanPart) => {
+    const runs = anchors.get(partName)?.join('') ?? '';
+    anchors.delete(partName);
+    return runs;
+  };
+
   // The firm: its logo where the staff member placed it, with its name; or its name alone.
+  const top = take('top');
   if (o.logo && o.layout.logo !== 'none')
-    body.push(paragraph(drawing(o.logo, content.firmName), { align, after: 40 }));
+    body.push(paragraph(`${top}${drawing(o.logo, content.firmName)}`, { align, after: 40 }));
   body.push(
     paragraph(
-      run(
+      `${o.logo && o.layout.logo !== 'none' ? '' : top}${run(
         content.firmName,
         o.logo && o.layout.logo !== 'none'
           ? { color: GREY }
           : { bold: true, color: o.accent, size: 30 },
-      ),
+      )}`,
       { align, after: 240 },
     ),
   );
-  body.push(paragraph(run('TAX PLAN', { bold: true, color: NAVY, size: 20 }), { after: 60 }));
-  body.push(paragraph(run(content.planName), { style: 'Title' }));
-  body.push(paragraph(run(`Prepared for ${content.clientName}`, { size: 24 }), { after: 200 }));
+  body.push(paragraph(run('TAX PLAN', { bold: true, color: NAVY, size: 18 }), { after: 60 }));
+  body.push(paragraph(run(texts.title), { style: 'Title' }));
+  body.push(paragraph(run(texts.preparedFor, { size: 24 }), { after: 200 }));
 
   // Tax year, version and date, in one shaded band.
   const third = Math.floor(usable / 3);
@@ -248,15 +345,22 @@ export function planDocxBody(
     );
   else body.push(paragraph('', { after: 120 }));
 
-  if (content.clientNotes) {
-    body.push(paragraph(run('Notes for you'), { style: 'Heading1' }));
-    body.push(lines(content.clientNotes));
+  if (texts.notes) {
+    body.push(paragraph(`${take('notes-h')}${run(texts.notesHeading)}`, { style: 'Heading1' }));
+    // A paragraph per line, so the lines staff typed are kept.
+    texts.notes
+      .split(/\r?\n/)
+      .forEach((line, n) => body.push(paragraph(`${take(`note-${n}`)}${line ? run(line) : ''}`)));
   }
 
   // The strategies: name, category, estimate; a row never splits and the header repeats.
-  body.push(paragraph(run('Recommended strategies'), { style: 'Heading1' }));
+  body.push(
+    paragraph(`${take('strategies-h')}${run(texts.strategiesHeading)}`, { style: 'Heading1' }),
+  );
   if (content.strategies.length === 0) {
-    body.push(paragraph(run('This plan lists no strategies.', { color: GREY })));
+    body.push(
+      paragraph(`${take('none')}${run('This plan lists no strategies.', { color: GREY })}`),
+    );
   } else {
     const widths = [usable - 2 * 2000, 2000, 2000];
     const head = row(
@@ -277,47 +381,73 @@ export function planDocxBody(
       ].join(''),
       { header: true },
     );
-    const rows = content.strategies.map((s, i) => {
+    const rows: { part: PlanPart; xml: string }[] = content.strategies.map((s, i) => {
       const shade = i % 2 === 1 ? BAND : undefined;
-      return row(
-        [
-          cell(run(s.name), { width: widths[0]!, ...(shade ? { shade } : {}) }),
-          cell(run(s.category, { color: GREY }), {
-            width: widths[1]!,
-            ...(shade ? { shade } : {}),
-          }),
-          cell(
-            run(
-              s.estimateCents === null ? 'Not estimated' : money(s.estimateCents),
-              s.estimateCents === null ? { color: GREY } : {},
+      return {
+        part: `row-${i}`,
+        xml: row(
+          [
+            cell(run(s.name), { width: widths[0]!, ...(shade ? { shade } : {}) }),
+            cell(run(s.category, { color: GREY }), {
+              width: widths[1]!,
+              ...(shade ? { shade } : {}),
+            }),
+            cell(
+              run(
+                s.estimateCents === null ? 'Not estimated' : money(s.estimateCents),
+                s.estimateCents === null ? { color: GREY } : {},
+              ),
+              { width: widths[2]!, align: 'right', ...(shade ? { shade } : {}) },
             ),
-            { width: widths[2]!, align: 'right', ...(shade ? { shade } : {}) },
-          ),
-        ].join(''),
-      );
+          ].join(''),
+        ),
+      };
     });
-    const total =
-      content.projectedSavingsCents === null
-        ? []
-        : [
-            row(
-              [
-                cell(run('Projected savings (estimated)', { bold: true, size: 22 }), {
-                  width: widths[0]! + widths[1]!,
-                }).replace('<w:tcPr>', '<w:tcPr><w:gridSpan w:val="2"/>'),
-                cell(run(money(content.projectedSavingsCents), { bold: true, size: 22 }), {
-                  width: widths[2]!,
-                  align: 'right',
-                }),
-              ].join(''),
-            ),
-          ];
-    body.push(table(widths, [head, ...rows, ...total].join('')));
+    if (content.projectedSavingsCents !== null)
+      rows.push({
+        part: 'total',
+        xml: row(
+          [
+            cell(run('Projected savings (estimated)', { bold: true, size: 22 }), {
+              width: widths[0]! + widths[1]!,
+            }).replace('<w:tcPr>', '<w:tcPr><w:gridSpan w:val="2"/>'),
+            cell(run(money(content.projectedSavingsCents), { bold: true, size: 22 }), {
+              width: widths[2]!,
+              align: 'right',
+            }),
+          ].join(''),
+        ),
+      });
+    // A row that starts a page with something placed on it starts a new table: the anchor
+    // stands in a hairline paragraph just before it, kept with it.
+    let segment: string[] = [];
+    rows.forEach((r, i) => {
+      const placed = take(r.part);
+      if (placed && i > 0) {
+        body.push(table(widths, [head, ...segment].join('')));
+        body.push(
+          `<w:p><w:pPr><w:keepNext/><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr></w:pPr>${placed}</w:p>`,
+        );
+        segment = [];
+      } else if (placed) {
+        // The first row: the anchor goes with the heading just before the table.
+        body.push(
+          `<w:p><w:pPr><w:keepNext/><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr></w:pPr>${placed}</w:p>`,
+        );
+      }
+      segment.push(r.xml);
+    });
+    body.push(table(widths, [head, ...segment].join('')));
   }
 
   // The disclaimer, kept whole.
-  body.push(paragraph(run('Important'), { style: 'Heading1' }));
+  body.push(
+    paragraph(`${take('important-h')}${run(texts.importantHeading)}`, { style: 'Heading1' }),
+  );
   body.push(lines(content.disclaimer, { color: GREY, size: 18 }, { keepLines: true }));
+  // Anything placed on a page whose part the file has no paragraph for goes on the first page.
+  const rest = [...anchors.values()].flat().join('');
+  if (rest) body[0] = body[0]!.replace(/<\/w:p>$/, `${rest}</w:p>`);
 
   body.push(
     `<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="${PAGE.width}" w:h="${PAGE.height}"/><w:pgMar w:top="${margin}" w:right="${margin}" w:bottom="${margin}" w:left="${margin}" w:header="${Math.min(708, margin / 2)}" w:footer="${Math.min(708, margin / 2)}" w:gutter="0"/></w:sectPr>`,
@@ -346,13 +476,17 @@ const footer = (content: PlanPdfContent, usable: number) =>
 
 /**
  * The .docx file's bytes. The same content and layout give the same bytes every time: the zip
- * carries no times and the document's own dates are the day the version was kept.
+ * carries no times and the document's own dates are the day the version was kept. `starts` is
+ * the part that starts each page in the PDF's flow (planPageStarts), where a page's text boxes
+ * and pictures are anchored.
  */
 export function renderPlanDocx(
   content: PlanPdfContent,
   branding: { brandColor?: string | null; logo?: PdfLogo | null } = {},
-  layout: PlanDocxLayout = DEFAULT_DOCX_LAYOUT,
+  layout: PlanDocxLayout = DEFAULT_PDF_LAYOUT,
+  starts: PlanPart[] = ['top'],
 ): Buffer {
+  const pictures = pictureParts(layout);
   const accent = docxAccent(branding.brandColor);
   const extent = branding.logo ? logoExtent(branding.logo) : null;
   const logo = extent && branding.logo && layout.logo !== 'none' ? branding.logo : null;
@@ -384,9 +518,17 @@ export function renderPlanDocx(
         logo
           ? `<Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.${ext}"/>`
           : ''
-      }</Relationships>`,
+      }${pictures
+        .map(
+          (p) =>
+            `<Relationship Id="${p.rel}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${p.file}"/>`,
+        )
+        .join('')}</Relationships>`,
     ],
-    ['word/document.xml', planDocxBody(content, { accent, layout, logo: logo ? extent : null })],
+    [
+      'word/document.xml',
+      planDocxBody(content, { accent, layout, logo: logo ? extent : null, starts }),
+    ],
     ['word/styles.xml', styles(accent)],
     [
       'word/settings.xml',
@@ -395,6 +537,7 @@ export function renderPlanDocx(
     ['word/header1.xml', header(content, accent)],
     ['word/footer1.xml', footer(content, PAGE.width - margin * 2)],
     ...(logo ? [[`word/media/logo.${ext}`, logo.bytes] as [string, Uint8Array]] : []),
+    ...pictures.map((p) => [`word/${p.file}`, p.picture.file.bytes] as [string, Uint8Array]),
   ];
   return zip(
     files.map(([name, data]) => [

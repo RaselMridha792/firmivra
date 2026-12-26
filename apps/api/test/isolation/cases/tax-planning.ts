@@ -259,6 +259,51 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /**
+   * Review 3 (R02): a plan whose document layout (the working copy) holds a picture,
+   * `taxPlanPicture`. No file store in tests, so the picture is found, then 503.
+   */
+  taxPlanWithPicture: {
+    async create({ tx, businessId, owner, get, set }) {
+      const row = await tx.taxPlan.create({
+        data: {
+          businessId,
+          clientId: await get('client'),
+          name: `Fake plan with a picture ${tag()}`,
+          planYear: 2026,
+          filingStatus: 'SINGLE',
+          createdByUserId: owner.id,
+        },
+      });
+      const pictureId = randomUUID();
+      await tx.taxPlanLayout.create({
+        data: {
+          businessId,
+          planId: row.id,
+          content: {
+            v: 1,
+            logo: 'left',
+            margins: 'normal',
+            texts: {},
+            boxes: [],
+            pictures: [
+              { id: pictureId, type: 'image/png', page: 1, x: 72, y: 72, width: 72, height: 72 },
+            ],
+          },
+          updatedByUserId: owner.id,
+        },
+      });
+      set('taxPlanPicture', pictureId);
+      return row.id;
+    },
+  },
+  /** The picture in `taxPlanWithPicture`'s layout, made with it (above). */
+  taxPlanPicture: {
+    async create({ get }) {
+      await get('taxPlanWithPicture');
+      return get('taxPlanPicture');
+    },
+  },
   taxScenario: {
     async create({ tx, businessId, owner, get }) {
       const row = await tx.taxSavingsScenario.create({
@@ -431,6 +476,31 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/plans/:id/versions/:version/document`]: { params: { id: 'taxPlan' } },
   [`GET ${BASE}/plans/:id/docx`]: { params: { id: 'taxPlan' } },
   [`GET ${BASE}/plans/:id/versions/:version/docx`]: { params: { id: 'taxPlan' } },
+  // Review 3 (R02): the document's saved layout (the working copy and a kept version's), and
+  // its pictures: a ticket, the confirm (a token that is not one: 410) and a placed picture (no
+  // file store in tests: found, then 503).
+  [`GET ${BASE}/plans/:id/layout`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/versions/:version/layout`]: { params: { id: 'taxPlan' } },
+  [`PUT ${BASE}/plans/:id/layout`]: {
+    params: { id: 'taxPlan' },
+    body: {
+      etag: null,
+      layout: { logo: 'center', margins: 'wide', texts: {}, boxes: [], pictures: [] },
+    },
+  },
+  [`POST ${BASE}/plans/:id/layout/pictures/upload`]: {
+    params: { id: 'taxPlan' },
+    body: { contentType: 'image/png', sizeBytes: 1, sha256: '0'.repeat(64) },
+  },
+  [`POST ${BASE}/plans/:id/layout/pictures`]: {
+    params: { id: 'taxPlan' },
+    body: { uploadToken: 'not-a-ticket' },
+    expect: 410,
+  },
+  [`GET ${BASE}/plans/:id/layout/pictures/:pictureId`]: {
+    params: { id: 'taxPlanWithPicture', pictureId: 'taxPlanPicture' },
+    expect: 503,
+  },
 
   [`GET ${BASE}/strategies/:id`]: { params: { id: 'taxStrategy' } },
   [`PATCH ${BASE}/strategies/:id`]: {

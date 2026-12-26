@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LAYOUT, type DocBlock, TABLE_HEAD, layoutOf, packPages } from './document-pages';
+import { type DocBlock, TABLE_HEAD, packPages } from './document-pages';
 
 // Tax Planning Review 3 (R02): the document view's pages break like Word's.
 const b = (id: string, height: number, extra: Partial<DocBlock> = {}): DocBlock => ({
@@ -59,17 +59,5 @@ describe('packPages', () => {
 
   it('gives no empty pages', () => {
     expect(packPages([], 500, 20)).toEqual([]);
-  });
-});
-
-describe('layoutOf', () => {
-  it('reads a stored layout and falls back to the default for anything else', () => {
-    expect(layoutOf('{"logo":"center","margins":"wide"}')).toEqual({
-      logo: 'center',
-      margins: 'wide',
-    });
-    expect(layoutOf('{"logo":"top","margins":"wide"}')).toEqual({ logo: 'left', margins: 'wide' });
-    expect(layoutOf('not json')).toEqual(DEFAULT_LAYOUT);
-    expect(layoutOf(null)).toEqual(DEFAULT_LAYOUT);
   });
 });

@@ -1,5 +1,8 @@
 import {
   AddPlanStrategyRequest,
+  ConfirmPlanPictureUploadRequest,
+  CreatePlanPictureUploadRequest,
+  SavePlanLayoutRequest,
   AttachPlanDocumentRequest,
   CalculateSavingsRequest,
   CreatePlanningStrategyRequest,
@@ -89,6 +92,10 @@ export const UpdateStrategyBody = clean(UpdatePlanStrategyRequest);
 export const ReorderBody = clean(ReorderPlanStrategiesRequest);
 export const AttachDocumentBody = clean(AttachPlanDocumentRequest);
 export const ShareDocumentBody = clean(SharePlanDocumentRequest);
+// Review 3 R02: the document's layout and its pictures.
+export const SaveLayoutBody = clean(SavePlanLayoutRequest);
+export const PictureUploadBody = clean(CreatePlanPictureUploadRequest);
+export const ConfirmPictureBody = clean(ConfirmPlanPictureUploadRequest);
 export const SetStatusBody = clean(SetPlanStatusRequest);
 export const FinalizeBody = clean(FinalizePlanRequest);
 export const SendBody = clean(SendPlanRequest);

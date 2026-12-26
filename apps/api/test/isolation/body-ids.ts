@@ -201,6 +201,16 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     why: 'the sharing list of a report saved together with its schedule (target kind NEW, which this case cannot also be SAVED): each person must be a member of the firm (409 NOT_A_MEMBER), checked by the code POST /reports/saved uses, which has its own case (R55)',
   },
   {
+    field: 'layout.boxes.id',
+    routes: /^PUT \/api\/v1\/business\/tax-planning\/plans\/:id\/layout$/,
+    why: 'a text box’s own id inside the saved layout (JSON), made in the browser; it names no record (Tax Planning R02)',
+  },
+  {
+    field: 'layout.pictures.id',
+    routes: /^PUT \/api\/v1\/business\/tax-planning\/plans\/:id\/layout$/,
+    why: 'a picture placed in the layout: only a file uploaded for this plan, under the plan’s own folder in the firm’s prefix, is taken (else 400), so another firm’s picture id names nothing here; tax-plan-layout-editing.e2e.test.ts sends one (Tax Planning R02)',
+  },
+  {
     field: 'checklist.id',
     routes: /^POST \/api\/v1\/business\/tasks(\/drafts)?$/,
     why: 'a new task or draft has no checklist steps yet: any step id is refused (400), so the field names no record (R55, R1)',

@@ -177,6 +177,8 @@ export const TP_ERRORS: Record<string, string> = {
   DOCUMENT_NOT_ALLOWED: 'That document does not belong to this client.',
   CALCULATION_UNAVAILABLE: 'The estimate could not be calculated now.',
   FORBIDDEN: 'Your role cannot do this.',
+  LAYOUT_TOO_LARGE:
+    'The document is too large to save (at most 256 KB). Shorten the text or remove some text boxes.',
 };
 
 /**

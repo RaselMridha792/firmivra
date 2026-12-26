@@ -35,6 +35,7 @@ import {
 } from '../workspaces/common.js';
 import { LIVE_DOCUMENT } from '../storage/document-records.js';
 import { inputDef } from './catalog.js';
+import { freezeLayout } from './plan-layout.js';
 import {
   type PlanShape,
   type TaxCtx,
@@ -1308,18 +1309,22 @@ export class TaxPlansService {
     }));
   }
 
+  /**
+   * Keeps a version of the plan. Review 3 (R02): the document's layout is frozen with it: the
+   * working copy's, or for a delivery the approved version's own (`layoutFrom`).
+   */
   private async keepVersion(
     ctx: TaxCtx,
     plan: PlanShape,
     event: 'FINALIZED' | 'SENT' | 'DELIVERED',
-    kept: { snapshot: Snapshot; asOf: Date | null },
+    kept: { snapshot: Snapshot; asOf: Date | null; layoutFrom?: number },
   ) {
     const last = await ctx.tx.taxPlanVersion.findFirst({
       where: { businessId: ctx.businessId, planId: plan.id },
       orderBy: { version: 'desc' },
       select: { version: true },
     });
-    return ctx.tx.taxPlanVersion.create({
+    const v = await ctx.tx.taxPlanVersion.create({
       data: {
         businessId: ctx.businessId,
         planId: plan.id,
@@ -1332,6 +1337,15 @@ export class TaxPlansService {
       },
       select: { version: true },
     });
+    await freezeLayout(
+      ctx.tx,
+      ctx.businessId,
+      plan.id,
+      v.version,
+      ctx.actor.userId,
+      kept.layoutFrom ?? null,
+    );
+    return v;
   }
 
   /**
@@ -1406,7 +1420,7 @@ export class TaxPlansService {
         throw tpErrors.invalidStatus(
           "Deliver to Client comes after the client's approval: use Record Client Approval first",
         );
-      let kept: { snapshot: Snapshot; asOf: Date | null };
+      let kept: { snapshot: Snapshot; asOf: Date | null; layoutFrom?: number };
       if (body.purpose === 'DELIVERY') {
         // The exact version the client approved, as it was kept: implementation work since then
         // never changes what is delivered.
@@ -1418,7 +1432,7 @@ export class TaxPlansService {
         const approvedVersion = approval
           ? await ctx.tx.taxPlanVersion.findFirst({
               where: { businessId, planId: id, version: approval.version },
-              select: { snapshot: true, sourceDataAsOf: true },
+              select: { version: true, snapshot: true, sourceDataAsOf: true },
             })
           : null;
         if (!approvedVersion)
@@ -1433,6 +1447,8 @@ export class TaxPlansService {
             sharedDocuments: await this.sharedDocuments(ctx, id),
           },
           asOf: approvedVersion.sourceDataAsOf,
+          // R02: delivered as approved, the document laid out as it was then.
+          layoutFrom: approvedVersion.version,
         };
       } else {
         const finalized = await ctx.tx.taxPlanVersion.findFirst({

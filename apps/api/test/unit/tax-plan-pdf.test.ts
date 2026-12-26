@@ -1,10 +1,15 @@
 // Tax Planning Review 3 (R01): the plan's PDF. What reaches it (the client-facing fields only),
-// its file name, the Draft mark, the table over several pages and the firm's branding.
+// its file name, the Draft mark, the table over several pages and the firm's branding. R02: the
+// saved layout (margins, changed text, text boxes and pictures placed on a page).
 // Synthetic data only.
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_PLAN_LAYOUT } from '@firmivra/types';
+import { withLayoutTexts } from '../../src/tax-planning/plan-layout.js';
 import {
   accentOf,
+  DEFAULT_PDF_LAYOUT,
+  planPageStarts,
   planPdfContent,
   planPdfFileName,
   type PlanPdfSnapshot,
@@ -92,6 +97,15 @@ describe('planPdfContent', () => {
       ],
       projectedSavingsCents: 420_000,
       disclaimer: DISCLAIMER,
+      // R02: the document's own text until staff change it in Document View.
+      texts: {
+        title: 'Fake 2026 Tax Plan',
+        preparedFor: 'Prepared for Jamie Sample (fake)',
+        notesHeading: 'Notes for you',
+        notes: 'Fake note for the client: bring your HSA statement.',
+        strategiesHeading: 'Recommended strategies',
+        importantHeading: 'Important',
+      },
     });
     expect(JSON.stringify(content)).not.toMatch(/STAFF-|9876500|priority/i);
   });
@@ -303,5 +317,86 @@ describe('renderPlanPdf', () => {
     expect(accentOf('#0a7f5a')).toEqual(accentOf('#0A7F5A'));
     expect(accentOf('green')).toEqual(accentOf(null));
     expect(accentOf('#0a7f5a')).not.toEqual(accentOf(null));
+  });
+});
+
+describe('renderPlanPdf with a saved layout (R02)', () => {
+  const png = Uint8Array.from(
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  );
+
+  it('uses the text staff changed and leaves out a note they emptied', async () => {
+    const content = withLayoutTexts(planPdfContent(kept, about), {
+      ...DEFAULT_PLAN_LAYOUT,
+      texts: { title: 'Fake year-end plan', strategiesHeading: 'What we suggest', notes: '' },
+    });
+    const [text] = await pdfPages(await renderPlanPdf(content));
+    expect(text).toContain('Fake year-end plan');
+    expect(text).toContain('What we suggest');
+    expect(text).not.toContain('Recommended strategies');
+    expect(text).toContain('Prepared for Jamie Sample (fake)');
+  });
+
+  it('draws text boxes on their page, and one past the end on the last page', async () => {
+    const content = planPdfContent(many(70), about);
+    const bytes = await renderPlanPdf(
+      content,
+      {},
+      {
+        ...DEFAULT_PDF_LAYOUT,
+        boxes: [
+          { page: 1, x: 72, y: 300, width: 200, text: 'Fake first box' },
+          { page: 40, x: 72, y: 300, width: 200, text: 'Fake last box' },
+        ],
+      },
+    );
+    const pages = await pdfPages(bytes);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages[0]).toContain('Fake first box');
+    expect(pages[pages.length - 1]).toContain('Fake last box');
+    expect(pages.slice(1, -1).join(' ')).not.toContain('Fake' + ' first box');
+  });
+
+  it('draws a picture, sets the margins, and never moves the text for a box', async () => {
+    const content = planPdfContent(many(70), about);
+    const plain = await renderPlanPdf(content);
+    const pictured = await renderPlanPdf(
+      content,
+      {},
+      {
+        ...DEFAULT_PDF_LAYOUT,
+        pictures: [
+          {
+            page: 1,
+            x: 300,
+            y: 400,
+            width: 60,
+            height: 60,
+            file: { type: 'image/png', bytes: png },
+          },
+        ],
+      },
+    );
+    expect(pictured.byteLength).toBeGreaterThan(plain.byteLength);
+    const doc = await PDFDocument.load(pictured);
+    expect(doc.getPageCount()).toBe((await PDFDocument.load(plain)).getPageCount());
+    // Wide margins give less room on a page: more pages.
+    const wide = await planPageStarts(content, {}, { logo: 'left', margins: 'wide' });
+    const narrow = await planPageStarts(content, {}, { logo: 'left', margins: 'narrow' });
+    expect(wide.length).toBeGreaterThan(narrow.length);
+    expect(wide[0]).toBe('top');
+    // Boxes are drawn over the page: the pages start at the same parts with or without them.
+    const boxed = await renderPlanPdf(
+      content,
+      {},
+      {
+        ...DEFAULT_PDF_LAYOUT,
+        boxes: [{ page: 1, x: 72, y: 72, width: 300, text: 'Fake box' }],
+      },
+    );
+    expect((await PDFDocument.load(boxed)).getPageCount()).toBe(doc.getPageCount());
   });
 });

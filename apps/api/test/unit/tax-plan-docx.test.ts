@@ -1,18 +1,27 @@
 // Tax Planning Review 3 (R02): the plan as an editable Word file. It holds the same client-facing
 // content as the PDF and nothing staff-only, opens as a real .docx (read back with mammoth), keeps
-// the layout chosen (logo place, margins), marks a draft, and gives the same bytes for the same
-// version every time. Synthetic data only.
+// the saved layout (logo place, margins, changed text, text boxes and pictures placed on a page),
+// marks a draft, and gives the same bytes for the same version every time. Synthetic data only.
 import { crc32, deflateSync, inflateRawSync } from 'node:zlib';
 import mammoth from 'mammoth';
 import { describe, expect, it } from 'vitest';
 import {
+  boxHeight,
   docxAccent,
   logoExtent,
   planDocxFileName,
   renderPlanDocx,
   xmlText,
 } from '../../src/tax-planning/plan-docx.js';
-import { planPdfContent, type PlanPdfSnapshot } from '../../src/tax-planning/plan-pdf.js';
+import { withLayoutTexts } from '../../src/tax-planning/plan-layout.js';
+import {
+  DEFAULT_PDF_LAYOUT,
+  type PlanPdfLayout,
+  planPageStarts,
+  planPdfContent,
+  type PlanPdfSnapshot,
+} from '../../src/tax-planning/plan-pdf.js';
+import { DEFAULT_PLAN_LAYOUT } from '@firmivra/types';
 
 const kept = {
   planName: 'Fake 2026 Tax Plan & Co <draft>',
@@ -78,6 +87,12 @@ function unzip(bytes: Buffer): Map<string, Buffer> {
   }
   return files;
 }
+/** A layout with the logo place and margins given, and nothing placed. */
+const placed = (logo: PlanPdfLayout['logo'], margins: PlanPdfLayout['margins']): PlanPdfLayout => ({
+  ...DEFAULT_PDF_LAYOUT,
+  logo,
+  margins,
+});
 const textOf = async (bytes: Buffer) => (await mammoth.extractRawText({ buffer: bytes })).value;
 
 describe('plan .docx', () => {
@@ -162,7 +177,7 @@ describe('plan .docx', () => {
   it('places the logo and sets the margins as chosen', () => {
     const content = planPdfContent(kept, { ...about, version: 1 });
     const logo = { type: 'image/png' as const, bytes: new Uint8Array(PNG) };
-    const centred = unzip(renderPlanDocx(content, { logo }, { logo: 'center', margins: 'narrow' }));
+    const centred = unzip(renderPlanDocx(content, { logo }, placed('center', 'narrow')));
     expect(centred.get('word/media/logo.png')!.equals(PNG)).toBe(true);
     const xml = centred.get('word/document.xml')!.toString('utf8');
     expect(xml).toMatch(/<w:jc w:val="center"\/><\/w:pPr><w:r><w:drawing>/);
@@ -173,13 +188,13 @@ describe('plan .docx', () => {
     );
     expect(centred.get('[Content_Types].xml')!.toString('utf8')).toContain('Extension="png"');
 
-    const right = unzip(renderPlanDocx(content, { logo }, { logo: 'right', margins: 'wide' }));
+    const right = unzip(renderPlanDocx(content, { logo }, placed('right', 'wide')));
     const rightXml = right.get('word/document.xml')!.toString('utf8');
     expect(rightXml).toMatch(/<w:jc w:val="right"\/><\/w:pPr><w:r><w:drawing>/);
     expect(rightXml).toContain('w:left="2160"');
 
     // Hidden: no image at all, and the firm's name stands alone.
-    const hidden = unzip(renderPlanDocx(content, { logo }, { logo: 'none', margins: 'normal' }));
+    const hidden = unzip(renderPlanDocx(content, { logo }, placed('none', 'normal')));
     expect(hidden.has('word/media/logo.png')).toBe(false);
     expect(hidden.get('word/document.xml')!.toString('utf8')).not.toContain('<w:drawing>');
     expect(hidden.get('word/document.xml')!.toString('utf8')).toContain('w:left="1440"');
@@ -205,6 +220,97 @@ describe('plan .docx', () => {
       'Fake-2026-Tax-Plan-2026-draft.docx',
     );
     expect(planDocxFileName('Fake', 2026, null, true)).toBe('Fake-2026-working-copy.docx');
+  });
+
+  it('uses the document text staff changed, and the plan’s own for the rest', async () => {
+    const content = withLayoutTexts(planPdfContent(kept, { ...about, version: 1 }), {
+      ...DEFAULT_PLAN_LAYOUT,
+      texts: { title: 'Fake year-end plan', notesHeading: 'Before we meet', notes: '' },
+    });
+    const text = await textOf(renderPlanDocx(content));
+    expect(text).toContain('Fake year-end plan');
+    expect(text).not.toContain('Fake 2026 Tax Plan & Co <draft>');
+    expect(text).toContain('Prepared for Jamie Sample (fake)');
+    // An empty note leaves the notes section out.
+    expect(text).not.toContain('Before we meet');
+    expect(text).not.toContain('Fake note for the client.');
+    expect(text).toContain('Recommended strategies');
+  });
+
+  it('places text boxes and pictures on the page where staff put them', async () => {
+    const content = planPdfContent(kept, { ...about, version: 1 });
+    const layout: PlanPdfLayout = {
+      ...DEFAULT_PDF_LAYOUT,
+      boxes: [{ page: 1, x: 72, y: 216, width: 216, text: 'Fake box: call us & ask <first>' }],
+      pictures: [
+        {
+          page: 1,
+          x: 300,
+          y: 400,
+          width: 120,
+          height: 60,
+          file: { type: 'image/png', bytes: new Uint8Array(PNG) },
+        },
+      ],
+    };
+    const starts = await planPageStarts(content, {}, layout);
+    expect(starts[0]).toBe('top');
+    const files = unzip(renderPlanDocx(content, {}, layout, starts));
+    const xml = files.get('word/document.xml')!.toString('utf8');
+    // The box: a Word text box at 1 inch by 3 inches from the page's corner, 3 inches wide.
+    expect(xml).toContain('<wps:wsp>');
+    expect(xml).toContain('<wp:positionH relativeFrom="page"><wp:posOffset>914400</wp:posOffset>');
+    expect(xml).toContain('<wp:positionV relativeFrom="page"><wp:posOffset>2743200</wp:posOffset>');
+    expect(xml).toContain('Fake box: call us &amp; ask &lt;first&gt;');
+    expect(xml).toContain(`cx="2743200" cy="${Math.round(boxHeight(layout.boxes[0]!) * 12700)}"`);
+    // The picture: its own file, at its place and size.
+    expect(files.get('word/media/picture1.png')!.equals(PNG)).toBe(true);
+    expect(files.get('word/_rels/document.xml.rels')!.toString('utf8')).toContain('Id="rIdPic1"');
+    expect(xml).toContain('r:embed="rIdPic1"');
+    expect(xml).toContain('<wp:extent cx="1524000" cy="762000"/>');
+    // Still a real Word file (mammoth reads the body text; Word draws the text box itself).
+    expect(await textOf(renderPlanDocx(content, {}, layout, starts))).toContain(
+      'Recommended strategies',
+    );
+  });
+
+  it('anchors what is placed on a later page to the part that starts that page', async () => {
+    const many = {
+      ...kept,
+      strategies: Array.from({ length: 70 }, (_, i) => ({
+        name: `Fake strategy ${i + 1}`,
+        category: 'RETIREMENT',
+        estimate: { cents: 1000 * (i + 1) },
+      })),
+    } as unknown as PlanPdfSnapshot;
+    const content = planPdfContent(many, { ...about, version: 1 });
+    const starts = await planPageStarts(content, {}, DEFAULT_PDF_LAYOUT);
+    expect(starts.length).toBeGreaterThan(1);
+    expect(starts[1]).toMatch(/^row-\d+$/);
+    const layout: PlanPdfLayout = {
+      ...DEFAULT_PDF_LAYOUT,
+      boxes: [{ page: 2, x: 72, y: 72, width: 144, text: 'Fake page two box' }],
+    };
+    const xmlOf = (l: PlanPdfLayout) =>
+      unzip(renderPlanDocx(content, {}, l, starts))
+        .get('word/document.xml')!
+        .toString('utf8');
+    const xml = xmlOf(layout);
+    const tables = (x: string) => x.split('<w:tbl>').length;
+    // The table is split where page 2 starts, so the box sits on that page.
+    expect(tables(xml)).toBe(tables(xmlOf(DEFAULT_PDF_LAYOUT)) + 1);
+    const box = xml.indexOf('Fake page two box');
+    const row = xml.indexOf(`Fake strategy ${Number(starts[1]!.slice(4)) + 1}<`);
+    expect(box).toBeGreaterThan(0);
+    expect(box).toBeLessThan(row);
+    // A box past the last page is drawn on the last page.
+    const at = (page: number) =>
+      xmlOf({
+        ...DEFAULT_PDF_LAYOUT,
+        boxes: [{ page, x: 72, y: 72, width: 144, text: 'Fake late' }],
+      });
+    expect(at(40)).toContain('Fake late');
+    expect(at(40)).toBe(at(starts.length));
   });
 
   it('keeps text safe for XML and reads the brand colour', () => {

@@ -9,12 +9,6 @@ export const PAGE_PX = { width: 816, height: 1056 } as const;
 /** The margins the Word file uses (0.5, 1 and 1.5 inches), in pixels. */
 export const MARGIN_PX: Record<PlanDocumentMargins, number> = { narrow: 48, normal: 96, wide: 144 };
 
-export interface DocLayout {
-  logo: PlanDocumentLogo;
-  margins: PlanDocumentMargins;
-}
-export const DEFAULT_LAYOUT: DocLayout = { logo: 'left', margins: 'normal' };
-
 export const LOGO_CHOICES: { id: PlanDocumentLogo; label: string }[] = [
   { id: 'left', label: 'Left' },
   { id: 'center', label: 'Center' },
@@ -26,19 +20,6 @@ export const MARGIN_CHOICES: { id: PlanDocumentMargins; label: string }[] = [
   { id: 'normal', label: 'Normal (1 in)' },
   { id: 'wide', label: 'Wide (1.5 in)' },
 ];
-
-/** The layout kept in this browser, if it is a valid one; else the default. */
-export function layoutOf(stored: string | null): DocLayout {
-  try {
-    const v = JSON.parse(stored ?? '') as Partial<DocLayout>;
-    return {
-      logo: LOGO_CHOICES.some((c) => c.id === v.logo) ? v.logo! : DEFAULT_LAYOUT.logo,
-      margins: MARGIN_CHOICES.some((c) => c.id === v.margins) ? v.margins! : DEFAULT_LAYOUT.margins,
-    };
-  } catch {
-    return DEFAULT_LAYOUT;
-  }
-}
 
 export interface DocBlock {
   id: string;
