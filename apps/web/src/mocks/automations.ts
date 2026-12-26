@@ -46,6 +46,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockProviderName } from './integrations';
 import { teamFixtures } from './team';
 
 /**
@@ -2162,7 +2163,9 @@ export function createAutomationsMock({
             category: input.template.category,
             starter: false,
             requiredIntegrations: required,
-            integrationsMissing: required.filter((x) => !catalog().connectedProviders.includes(x)),
+            integrationsMissing: required
+              .filter((x) => !catalog().connectedProviders.includes(x))
+              .map((provider) => ({ provider, name: mockProviderName(provider) })),
             triggerSummary: triggerText(v.trigger),
             actionsSummary: actionsText(v),
             archived: false,

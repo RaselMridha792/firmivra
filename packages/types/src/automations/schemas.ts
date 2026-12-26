@@ -835,8 +835,11 @@ export const AutomationTemplateRow = z.object({
   /** One of the firm's installed starter templates ("Popular Automation Templates"). */
   starter: z.boolean(),
   requiredIntegrations: z.array(z.string()),
-  /** A required integration is not connected. */
-  integrationsMissing: z.array(z.string()),
+  /**
+   * The required integrations that are not connected: the provider's code and its name as
+   * Integrations shows it ("QuickBooks Online"), which the screens name (#81, Dec 26).
+   */
+  integrationsMissing: z.array(z.object({ provider: z.string(), name: z.string() })),
   triggerSummary: z.string(),
   actionsSummary: z.string(),
   archived: z.boolean(),
@@ -1159,9 +1162,17 @@ export const AutomationEventConfirmation = z.object({
   reference: z.string().nullable(),
   note: z.string().nullable(),
   evidenceDocumentId: z.uuid().nullable(),
-  /** "Manually confirmed", never relabelled as provider evidence; this is added beside it. */
+  /**
+   * "Manually confirmed", never relabelled as provider evidence; this is added beside it. The
+   * provider's code, and its name as Integrations shows it ("QuickBooks Online", #81 Dec 26).
+   */
   providerEvidence: z
-    .object({ verifiedAt: DateTime, provider: z.string(), reference: z.string() })
+    .object({
+      verifiedAt: DateTime,
+      provider: z.string(),
+      providerName: z.string(),
+      reference: z.string(),
+    })
     .nullable(),
 });
 export type AutomationEventConfirmation = z.infer<typeof AutomationEventConfirmation>;

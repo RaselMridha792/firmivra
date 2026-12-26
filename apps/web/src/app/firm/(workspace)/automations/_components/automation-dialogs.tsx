@@ -1186,7 +1186,7 @@ export function TemplatePreviewDialog({
           )}
           {missing.length > 0 ? (
             <p className="text-danger" role="alert">
-              Connect {missing.join(', ')} in Integrations first.
+              Connect {missing.map((m) => m.name).join(', ')} in Integrations first.
             </p>
           ) : null}
         </div>

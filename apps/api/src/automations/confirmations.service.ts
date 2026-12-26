@@ -11,6 +11,7 @@ import {
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
+import { providerName } from './audit-events.js';
 import { autoErrors } from './automations.common.js';
 import { AutomationsReadService } from './automations-read.service.js';
 import { eventOf } from './catalog.js';
@@ -70,6 +71,7 @@ const viewOf = (r: Row): AutomationEventConfirmation => ({
       ? {
           verifiedAt: r.providerVerifiedAt.toISOString(),
           provider: r.providerCode,
+          providerName: providerName(r.providerCode),
           reference: r.providerReference,
         }
       : null,

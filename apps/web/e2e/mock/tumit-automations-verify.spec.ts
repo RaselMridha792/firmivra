@@ -513,12 +513,12 @@ test('R34: importing pasted text adds a template only; a record id is refused, a
   await expect(page.getByText('Needs QuickBooks imported.')).toBeVisible();
   const row = table.getByRole('row').filter({ hasText: 'Needs QuickBooks' });
   await expect(row.getByTestId('template-needs-connection')).toHaveText(
-    'Needs a connection first: quickbooks',
+    'Needs a connection first: QuickBooks Online',
   );
   await row.getByRole('button', { name: 'Use template Needs QuickBooks' }).click();
   const preview = page.getByRole('dialog');
   await expect(preview.getByRole('alert')).toContainText(
-    'Connect quickbooks in Integrations first.',
+    'Connect QuickBooks Online in Integrations first.',
   );
   await expect(page.getByTestId('template-preview-use')).toBeDisabled();
 });

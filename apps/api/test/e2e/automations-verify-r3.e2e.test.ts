@@ -2411,11 +2411,14 @@ describe('R34 manual confirmation and import', () => {
         201,
       ),
     );
-    expect(needs.integrationsMissing).toEqual(['quickbooks']);
-    expectError(
-      await call('post', `/templates/${needs.id}/use`, ownerA, {}),
-      409,
-      'TEMPLATE_UNAVAILABLE',
+    // Named as Integrations names it, never by its code (#81, Dec 26).
+    expect(needs.integrationsMissing).toEqual([
+      { provider: 'quickbooks', name: 'QuickBooks Online' },
+    ]);
+    const refused = await call('post', `/templates/${needs.id}/use`, ownerA, {});
+    expectError(refused, 409, 'TEMPLATE_UNAVAILABLE');
+    expect((refused.body as { error: { message: string } }).error.message).toBe(
+      'Connect QuickBooks Online first',
     );
     expect(await rulesNow()).toBe(before);
   });
