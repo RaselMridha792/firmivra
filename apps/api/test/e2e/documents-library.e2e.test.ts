@@ -818,6 +818,63 @@ describe('a firm file shown to its client later (C2-052)', () => {
         .status,
     ).toBe(400);
   });
+
+  it('Clients Review 3 R11: a replacement or an edit never publishes an internal file', async () => {
+    const internal = ok(await upload({}), FirmDocument);
+    expect(internal.direction).toBe('INTERNAL');
+    // A new version of an internal file is internal too.
+    const v2 = ok(
+      await upload({ replacesId: internal.id, fileName: 'fake-internal-v2.pdf' }),
+      FirmDocument,
+    );
+    expect(v2.direction).toBe('INTERNAL');
+    // Rename, move and tags change details only.
+    const edited = ok(
+      await call('patch', `/documents/${v2.id}`, ownerA, {
+        fileName: 'fake-internal-renamed.pdf',
+        folderId: ids.folder,
+        tags: ['R11'],
+      }),
+      LibraryDocument,
+    );
+    expect(edited).toMatchObject({ direction: 'INTERNAL', visibleToClient: false });
+    // A replacement can't publish it: it keeps the sharing of the file it replaces.
+    expectError(
+      await upload({ replacesId: v2.id, fileName: 'fake-publish.pdf', shareWithClient: true }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    // Once shown to the client, a replacement stays shown; hidden again, the next stays hidden.
+    ok(
+      await call('post', `/documents/${v2.id}/visibility`, ownerA, { clientVisible: true }),
+      LibraryDocument,
+    );
+    const v3 = ok(
+      await upload({ replacesId: v2.id, fileName: 'fake-shown-v3.pdf', shareWithClient: true }),
+      FirmDocument,
+    );
+    expect(v3.direction).toBe('FIRM_TO_CLIENT');
+    ok(
+      await call('post', `/documents/${v3.id}/visibility`, ownerA, { clientVisible: false }),
+      LibraryDocument,
+    );
+    const v4 = ok(
+      await upload({ replacesId: v3.id, fileName: 'fake-hidden-v4.pdf' }),
+      FirmDocument,
+    );
+    expect(v4.direction).toBe('INTERNAL');
+    // Nothing on the way was made visible by anyone but the explicit visibility calls.
+    const changes = await inFirm('a', (tx) =>
+      tx.auditLog.count({
+        where: {
+          businessId: firms.a,
+          action: 'document.visibility_changed',
+          entityId: { in: [internal.id, v2.id, v3.id, v4.id] },
+        },
+      }),
+    );
+    expect(changes).toBe(2);
+  });
 });
 
 describe('N8-17: a document review started activates a New client; an upload alone never does', () => {

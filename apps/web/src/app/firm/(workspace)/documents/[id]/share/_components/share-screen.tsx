@@ -748,12 +748,46 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
               <Skeleton className="h-32" />
             ) : access.isError ? (
               <p className="text-sm text-muted">Current access could not be loaded right now.</p>
-            ) : shares.length ? (
-              <ul className="flex flex-col divide-y divide-divider">{shares.map(shareRow)}</ul>
             ) : (
-              <p className="text-sm text-muted">
-                Only your team, by their roles. Nobody was given access on its own.
-              </p>
+              // Clients Review 3 R11: effective access first, each with its basis (the file's
+              // visibility, a role, the assignment, a household login), then the explicit grants.
+              <div className="flex flex-col gap-4">
+                <p data-testid="access-visibility" className="text-sm text-heading">
+                  {internal
+                    ? 'Internal: the client does not see this file in their portal.'
+                    : d.direction === 'CLIENT_TO_FIRM'
+                      ? 'The client uploaded this file, so their portal shows it.'
+                      : "Visible to the client: it shows in their portal's Firm Uploaded Documents."}
+                </p>
+                <section aria-labelledby="access-inherited" className="flex flex-col gap-1">
+                  <h3 id="access-inherited" className="text-sm font-semibold text-heading">
+                    Access without a grant
+                  </h3>
+                  <ul
+                    data-testid="access-inherited"
+                    className="flex flex-col divide-y divide-divider"
+                  >
+                    {(a?.inherited ?? []).map((i) => (
+                      <li key={`${i.name}-${i.reason}`} className="py-2 text-sm">
+                        <span className="block font-medium text-heading">{i.name}</span>
+                        <span className="block text-muted">{i.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+                <section aria-labelledby="access-granted" className="flex flex-col gap-1">
+                  <h3 id="access-granted" className="text-sm font-semibold text-heading">
+                    Given access
+                  </h3>
+                  {shares.length ? (
+                    <ul className="flex flex-col divide-y divide-divider">
+                      {shares.map(shareRow)}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted">Nobody was given access on its own.</p>
+                  )}
+                </section>
+              </div>
             )}
           </Card>
           <Card
