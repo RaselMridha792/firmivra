@@ -86,6 +86,11 @@ test('Changing a statutory date needs a reason', async ({ page }) => {
   await expect(page.getByText('Give a reason for changing the statutory date')).toBeVisible();
   await page.getByLabel('Reason for changing the statutory date *').fill('IRS disaster relief');
   await page.getByTestId('deadline-save').click();
+  // Red-N4 (#91): the moved date is reviewed before it is saved.
+  await page
+    .getByRole('dialog', { name: 'Review Changes' })
+    .getByTestId('preview-continue')
+    .click();
   await expect(page).toHaveURL(new RegExp(`/compliance/${FIRST}$`));
   await expect(page.getByTestId('detail-dates')).toContainText('IRS disaster relief');
 });
@@ -153,6 +158,12 @@ test('R07: editing deadline date prompts for linked tasks update and offers expl
   await page.locator('#df-due').fill(newDate);
   await page.getByLabel('Reason for changing the statutory date *').fill('Relief extension');
   await page.getByTestId('deadline-save').click();
+
+  // Red-N4 (#91): the review lists the linked task, which keeps its date until chosen.
+  const review = page.getByRole('dialog', { name: 'Review Changes' });
+  await expect(review.getByTestId('preview-tasks').getByRole('listitem')).toHaveCount(1);
+  await expect(review.getByTestId('preview-continue')).toHaveText('Continue');
+  await review.getByTestId('preview-continue').click();
 
   // Dialog appears with explicit keep/update choice
   const modal = page.getByRole('dialog', { name: 'Update linked task due dates?' });
