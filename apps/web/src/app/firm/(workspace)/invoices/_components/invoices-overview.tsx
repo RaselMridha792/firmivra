@@ -1535,12 +1535,13 @@ function Side({ paymentsEnabled, loaded }: { paymentsEnabled?: boolean; loaded: 
   const links = [
     { href: '/invoices/new', label: 'Create Invoice', icon: FileText, change: true },
     { href: '/invoices/record-payment', label: 'Record Payment', icon: Receipt, change: true },
-    // I-N09: the invoice templates (Settings > Payments), with Back to this list.
+    // I-N09: the invoice templates (Settings > Payments), with Back to this list. R18: Settings >
+    // Payments is the Owner's and Admins' (Staff get no access there), so only they see the link.
     {
       href: '/settings/payments#invoice-templates',
       label: 'Invoice Templates',
       icon: Copy,
-      change: false,
+      change: true,
     },
     { href: '/services-pricing', label: 'Services & Pricing', icon: ListBullets, change: false },
     { href: '/reports', label: 'Payment Reports', icon: ChartBar, change: false },
@@ -1651,11 +1652,14 @@ function Side({ paymentsEnabled, loaded }: { paymentsEnabled?: boolean; loaded: 
           <Lifebuoy aria-hidden weight="fill" className="size-6 text-danger" /> Need Help?
         </h2>
         <ul className="flex flex-col gap-1 text-sm">
-          <li>
-            <Link href="/settings/payments" className={linkBtn}>
-              Setting Up Payments <ArrowSquareOut aria-hidden className="size-3.5" />
-            </Link>
-          </li>
+          {/* R18: as Payment Settings above, only for the Owner and Admins. */}
+          <RequireRole roles={['OWNER', 'ADMIN']}>
+            <li>
+              <Link href="/settings/payments" className={linkBtn}>
+                Setting Up Payments <ArrowSquareOut aria-hidden className="size-3.5" />
+              </Link>
+            </li>
+          </RequireRole>
           <li>
             <Link href="/services-pricing" className={linkBtn}>
               Services &amp; Pricing <ArrowSquareOut aria-hidden className="size-3.5" />

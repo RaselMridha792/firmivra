@@ -10,7 +10,8 @@ import { Badge, Button, Input, Select, Table, type Column } from '@firmivra/ui';
 import { type Icon, LinkSimple, ListBullets, Receipt, Scroll } from '@phosphor-icons/react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { BackToDashboard } from '../../../../../components/back-to-dashboard';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
@@ -274,6 +275,7 @@ export function AllPaymentsScreen({
 /** /invoices/statement: one client's invoices in a range, what was paid and what is still due. */
 export function ClientStatementScreen() {
   const zone = useFirmZone();
+  const { firm } = useFirm();
   const all = useAllInvoices();
   const items = all.data?.items ?? [];
   const today = all.data?.today ?? localToday();
@@ -295,10 +297,17 @@ export function ClientStatementScreen() {
   const clients = [...new Map(items.map((i) => [i.client.id, i.client.displayName])).entries()]
     .sort((a, b) => a[1].localeCompare(b[1]))
     .map(([value, label]) => ({ value, label }));
+  const clientName = clients.find((c) => c.value === clientId)?.label ?? '';
   const day = (i: InvoiceListItem) => invoiceDay(i, zone);
-  // Drafts are not billed yet: a statement shows what the client was sent.
+  // Invoices Review 3 R18: a statement shows what the client was sent. Drafts and invoices still
+  // waiting for their Send On day (Scheduled) are not billed yet.
   const rows = items.filter(
-    (i) => i.client.id === clientId && i.status !== 'DRAFT' && day(i) >= from && day(i) <= to,
+    (i) =>
+      i.client.id === clientId &&
+      i.status !== 'DRAFT' &&
+      i.status !== 'SCHEDULED' &&
+      day(i) >= from &&
+      day(i) <= to,
   );
   const billed = rows.filter((i) => i.status !== 'CANCELED');
   const sum = (f: (i: InvoiceListItem) => number) => billed.reduce((n, i) => n + f(i), 0);
@@ -330,6 +339,38 @@ export function ClientStatementScreen() {
     },
     { id: 'status', label: 'Status', cell: (i) => <ViewPill invoice={i} /> },
   ];
+  const totals = (testId?: string) => (
+    <dl className="grid gap-3 sm:grid-cols-3" data-testid={testId}>
+      {(
+        [
+          ['Billed', sum((i) => i.totalCents)],
+          ['Paid', sum((i) => Math.max(0, i.totalCents - i.balanceDueCents))],
+          ['Balance due', sum((i) => i.balanceDueCents)],
+        ] as const
+      ).map(([label, cents]) => (
+        <div key={label} className="rounded-lg bg-canvas p-3">
+          <dt className="text-sm text-muted">{label}</dt>
+          <dd className="font-display text-2xl font-bold text-heading">{money(cents)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+  const table = (
+    <Table
+      rows={rows}
+      columns={columns}
+      rowKey={(i) => i.id}
+      caption="Statement invoices"
+      dense
+      noun="invoices"
+      // R18: every invoice of the statement on one page, so Print shows them all.
+      showPagination={false}
+      loading={all.isPending}
+      keepHeaderWhenEmpty
+      emptyTitle="No invoices in this range"
+      emptyText="Change the dates, or choose another client."
+    />
+  );
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="client-statement">
       <SubHeader
@@ -341,6 +382,12 @@ export function ClientStatementScreen() {
           Print
         </Button>
       </SubHeader>
+      {all.data?.capped ? (
+        <p className="text-sm text-muted">
+          Only the newest {items.length} invoices are counted here; older ones are not in this
+          statement.
+        </p>
+      ) : null}
       <section className={`${card} flex flex-col gap-3`} aria-label="Statement">
         <div className="grid gap-3 sm:grid-cols-3">
           <Select
@@ -361,37 +408,54 @@ export function ClientStatementScreen() {
           <p className={quiet}>Choose a client to see their statement.</p>
         ) : (
           <>
-            <dl className="grid gap-3 sm:grid-cols-3" data-testid="statement-totals">
-              {(
-                [
-                  ['Billed', sum((i) => i.totalCents)],
-                  ['Paid', sum((i) => Math.max(0, i.totalCents - i.balanceDueCents))],
-                  ['Balance due', sum((i) => i.balanceDueCents)],
-                ] as const
-              ).map(([label, cents]) => (
-                <div key={label} className="rounded-lg bg-canvas p-3">
-                  <dt className="text-sm text-muted">{label}</dt>
-                  <dd className="font-display text-2xl font-bold text-heading">{money(cents)}</dd>
-                </div>
-              ))}
-            </dl>
-            <Table
-              rows={rows}
-              columns={columns}
-              rowKey={(i) => i.id}
-              caption="Statement invoices"
-              dense
-              noun="invoices"
-              pageSize={25}
-              loading={all.isPending}
-              keepHeaderWhenEmpty
-              emptyTitle="No invoices in this range"
-              emptyText="Change the dates, or choose another client."
-            />
+            {totals('statement-totals')}
+            {table}
           </>
         )}
       </section>
+      {clientId ? (
+        <StatementPrint>
+          {/* R18: the printed statement names the firm, the client and the days it covers. */}
+          <header
+            className="flex flex-col gap-1 border-b border-border pb-3"
+            data-testid="statement-print-header"
+          >
+            <p className="text-sm text-muted">{firm?.name}</p>
+            <h1 className="font-display text-2xl font-bold text-heading">
+              Statement for {clientName}
+            </h1>
+            <p className="text-sm text-text">
+              {dayText(from)} – {dayText(to)} · Printed {dayText(today)}
+            </p>
+          </header>
+          {totals()}
+          {table}
+        </StatementPrint>
+      ) : null}
     </div>
+  );
+}
+
+const noStore = () => () => {};
+/**
+ * Invoices Review 3 R18: the statement as printed, a copy beside the app under <body> that only
+ * print shows, so the sidebar, the header and the filters are left out (as Reports print).
+ */
+function StatementPrint({ children }: { children: ReactNode }) {
+  const browser = useSyncExternalStore(
+    noStore,
+    () => true,
+    () => false,
+  );
+  if (!browser) return null;
+  return createPortal(
+    <div data-print-statement className="hidden flex-col gap-4 bg-surface p-6 text-text print:flex">
+      <style>
+        {'@media print { body > *:not([data-print-statement]) { display: none !important; } }'}
+      </style>
+      {children}
+    </div>,
+    document.body,
   );
 }
 
