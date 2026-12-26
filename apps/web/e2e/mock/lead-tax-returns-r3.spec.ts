@@ -231,7 +231,8 @@ test("F10: Upload Document sits beside Request a document on a client's Document
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(app('/clients'));
-  const link = page.locator('a[href^="/clients/"]').first();
+  // Clients Review 3 R09: a client with an open service (one with none is told to start one).
+  const link = page.locator('main').getByRole('link', { name: 'Jamie Sample', exact: true });
   const href = await link.getAttribute('href', { timeout: 60_000 });
   const id = /\/clients\/([0-9a-f-]{36})/.exec(href ?? '')![1];
   await page.goto(app(`/clients/${id}/documents`));
