@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { statesForZip, zipStateCheck, zipStateWarning } from '../../src/index.js';
+import { clientFormIssues, statesForZip, zipStateCheck, zipStateWarning } from '../../src/index.js';
 
 // Clients Review 2 (G10; P4-6 moved it here so the web forms and the API share it): the ZIP prefix
 // table, a soft warning on a mismatch, and "can't verify" kept apart from an invalid ZIP.
@@ -34,28 +34,69 @@ describe('zipStateWarning', () => {
     expect(zipStateWarning('30043', '')).toBeUndefined();
   });
 
-  it('warns on a mismatch with the state the ZIP belongs to', () => {
+  it('names the state the ZIP belongs to on a mismatch', () => {
     expect(zipStateWarning('10001', 'GA')).toBe(
-      'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code; you can still save.',
+      'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code.',
     );
   });
 
-  it("says it can't verify an unknown prefix, never that it is invalid", () => {
+  it("says it can't verify a prefix no US ZIP code has, 00000 among them", () => {
     expect(zipStateWarning('42801', 'KY')).toBe(
-      "We can't verify ZIP code 42801. Check it before saving.",
+      "We can't verify ZIP code 42801: no US ZIP code starts with 428. Check the ZIP code.",
+    );
+    expect(zipStateWarning('00000', 'GA')).toBe(
+      "We can't verify ZIP code 00000: no US ZIP code starts with 000. Check the ZIP code.",
     );
   });
 });
 
-describe('zipStateCheck (P4-6: the API answers it as a warning)', () => {
-  it('names the kind of warning beside its words', () => {
+describe('zipStateCheck (R03: the API refuses it)', () => {
+  it('names the kind of problem beside its words', () => {
     expect(zipStateCheck('30043', 'GA')).toBeUndefined();
     expect(zipStateCheck('10001', 'ga')).toEqual({
       code: 'ZIP_STATE_MISMATCH',
-      message:
-        'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code; you can still save.',
+      message: 'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code.',
     });
     expect(zipStateCheck('42801', 'KY')?.code).toBe('ZIP_UNVERIFIED');
     expect(zipStateCheck('abc', 'GA')).toBeUndefined();
+  });
+});
+
+describe('clientFormIssues (Clients Review 3 R03: Add, Edit and its unsaved-changes Save)', () => {
+  const form = (state: string, postalCode: string) =>
+    clientFormIssues({
+      accountType: 'INDIVIDUAL',
+      email: 'zip@example.test',
+      phone: '(404) 555-0100',
+      profile: { address: { line1: '1 Fake St', city: 'Atlanta', state, postalCode } },
+    });
+
+  it('refuses a ZIP of another state and one no US ZIP code has, on the ZIP field', () => {
+    expect(form('GA', '10001')).toEqual([
+      {
+        path: ['profile', 'address', 'postalCode'],
+        message: 'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code.',
+      },
+    ]);
+    expect(form('GA', '00000')).toEqual([
+      {
+        path: ['profile', 'address', 'postalCode'],
+        message:
+          "We can't verify ZIP code 00000: no US ZIP code starts with 000. Check the ZIP code.",
+      },
+    ]);
+  });
+
+  it('takes a matching ZIP with its leading zeros or ZIP+4', () => {
+    expect(form('GA', '30301')).toEqual([]);
+    expect(form('GA', '30301-1234')).toEqual([]);
+    expect(form('NY', '00501')).toEqual([]);
+    expect(form('MA', '01001')).toEqual([]);
+  });
+
+  it('keeps the 5-digit rule first: one problem per field', () => {
+    expect(form('GA', '3030')).toEqual([
+      { path: ['profile', 'address', 'postalCode'], message: 'Enter a 5-digit ZIP code' },
+    ]);
   });
 });

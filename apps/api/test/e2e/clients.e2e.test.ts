@@ -1097,61 +1097,79 @@ describe('Create Anyway in the audit (Clients Review 2 §5 duplicate safeguards,
   });
 });
 
-describe('the ZIP and the state, checked on the server (Clients Review 2 §5, P4-6)', () => {
+describe('the ZIP and the state, refused on the server (Clients Review 3 R03; P4-6 warned only)', () => {
   const put = (id: string, body: object) => call('put', `/${id}/profile`, people.ownerA, 'a', body);
+  const refusedOn = (res: Response, path: string, message: string) => {
+    expect(res.status, JSON.stringify(res.body)).toBe(400);
+    const { error } = res.body as {
+      error: { code: string; details: { path: string; message: string }[] };
+    };
+    expect(error.code).toBe('VALIDATION_FAILED');
+    expect(error.details).toEqual([{ path, message }]);
+  };
 
-  it('a mismatched ZIP saves and answers a warning; a matching one has none', async () => {
-    const mismatched = await create({
-      displayName: 'Zip Mismatch (fake)',
-      email: email('zip-mismatch'),
-      profile: {
-        address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '10001' },
-      },
+  it('Add refuses a ZIP of another state and 00000, saving nothing; a matching ZIP keeps its leading zeros and ZIP+4', async () => {
+    const atlanta = (postalCode: string, state = 'GA') => ({
+      displayName: `Zip Check ${postalCode} (fake)`,
+      email: email(`zip-${postalCode}`),
+      profile: { address: { line1: '1 Fake St', city: 'Atlanta', state, postalCode } },
     });
-    // Saved as typed, with the warning naming the field.
-    expect(mismatched.profile.address).toMatchObject({ state: 'GA', postalCode: '10001' });
-    expect(mismatched.profile.warnings).toEqual([
-      {
-        path: 'profile.address.postalCode',
-        code: 'ZIP_STATE_MISMATCH',
-        message:
-          'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code; you can still save.',
-      },
-    ]);
-    const matching = await create({
-      displayName: 'Zip Match (fake)',
-      email: email('zip-match'),
+    refusedOn(
+      await call('post', '', people.ownerA, 'a', atlanta('10001')),
+      'profile.address.postalCode',
+      'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code.',
+    );
+    refusedOn(
+      await call('post', '', people.ownerA, 'a', atlanta('00000')),
+      'profile.address.postalCode',
+      "We can't verify ZIP code 00000: no US ZIP code starts with 000. Check the ZIP code.",
+    );
+    // Nothing was saved for either.
+    const none = await list(`?search=${encodeURIComponent('Zip Check 10001')}`);
+    expect(none.items).toHaveLength(0);
+
+    const plus4 = await create(atlanta('30301-1234'));
+    expect(plus4.profile.address).toMatchObject({ state: 'GA', postalCode: '30301-1234' });
+    expect(plus4.profile.warnings).toBeUndefined();
+    const zeros = await create({ ...atlanta('00501', 'NY'), email: email('zip-00501') });
+    expect(zeros.profile.address.postalCode).toBe('00501');
+  });
+
+  it('Edit checks the ZIP against the stored state, refuses without saving, and takes the fix', async () => {
+    const client = await create({
+      displayName: 'Zip Edit (fake)',
+      email: email('zip-edit'),
       profile: {
         address: { line1: '1 Fake St', city: 'Atlanta', state: 'GA', postalCode: '30301' },
       },
     });
-    expect(matching.profile.warnings).toBeUndefined();
-
-    // Edit: the ZIP alone is checked against the stored state.
-    const edited = await put(matching.id, { address: { postalCode: '73301' } });
-    expect(edited.status, JSON.stringify(edited.body)).toBe(200);
-    const profile = Profile.parse(edited.body);
-    expect(profile.address).toMatchObject({ state: 'GA', postalCode: '73301' });
-    expect(profile.warnings).toEqual([
-      expect.objectContaining({ path: 'address.postalCode', code: 'ZIP_STATE_MISMATCH' }),
-    ]);
-    // Fixed: no warning.
-    const fixed = await put(matching.id, { address: { state: 'TX' } });
-    expect(Profile.parse(fixed.body).warnings).toBeUndefined();
-    // A prefix the table doesn't know is "can't verify", never invalid; still saved.
-    const unknown = await put(matching.id, { address: { postalCode: '00012' } });
-    expect(unknown.status).toBe(200);
-    expect(Profile.parse(unknown.body).warnings).toEqual([
-      {
-        path: 'address.postalCode',
-        code: 'ZIP_UNVERIFIED',
-        message: "We can't verify ZIP code 00012. Check it before saving.",
-      },
-    ]);
-    // A change that leaves the address alone answers no warning, and the record reads none.
-    const other = await put(matching.id, { referralSource: 'A friend (fake)' });
-    expect(Profile.parse(other.body).warnings).toBeUndefined();
-    const read = Record_.parse((await call('get', `/${matching.id}`, people.ownerA)).body);
-    expect(read.profile.warnings).toBeUndefined();
+    // The ZIP alone, against the stored GA: refused, and the stored ZIP stays.
+    refusedOn(
+      await put(client.id, { address: { postalCode: '10001' } }),
+      'address.postalCode',
+      'ZIP code 10001 is usually in NY, not GA. Check the state and ZIP code.',
+    );
+    refusedOn(
+      await put(client.id, { address: { postalCode: '00000' } }),
+      'address.postalCode',
+      "We can't verify ZIP code 00000: no US ZIP code starts with 000. Check the ZIP code.",
+    );
+    const kept = Record_.parse((await call('get', `/${client.id}`, people.ownerA)).body);
+    expect(kept.profile.address).toMatchObject({ state: 'GA', postalCode: '30301' });
+    // The state and ZIP changed together: saved.
+    const moved = await put(client.id, { address: { state: 'TX', postalCode: '73301' } });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(Profile.parse(moved.body).address).toMatchObject({ state: 'TX', postalCode: '73301' });
+    // A change that leaves the address alone is not checked again.
+    const other = await put(client.id, { referralSource: 'A friend (fake)' });
+    expect(other.status).toBe(200);
+    // Another firm's member never reaches it.
+    expect(
+      (
+        await call('put', `/${client.id}/profile`, people.ownerB, 'b', {
+          address: { postalCode: '10001' },
+        })
+      ).status,
+    ).toBe(404);
   });
 });

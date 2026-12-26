@@ -253,8 +253,11 @@ export function EditClient({
     { invalidate: CLIENTS },
   );
   const business = client.accountType === 'BUSINESS';
-  // Clients Review 2 (G10): a ZIP that doesn't match the state warns, never blocks.
-  const zipWarning = zipStateWarning(form.watch('postalCode') ?? '', form.watch('state') ?? '');
+  // Clients Review 3 R03: a ZIP of another state, or one no US ZIP has, is said while typing and
+  // refused on Save (clientFormIssues), here, in the unsaved-changes dialog and on the server.
+  const zipWarning = form.formState.errors.postalCode
+    ? undefined
+    : zipStateWarning(form.watch('postalCode') ?? '', form.watch('state') ?? '');
   const field = (name: keyof Values) => ({
     error: form.formState.errors[name]?.message,
     ...form.register(name),
@@ -535,7 +538,7 @@ export function EditClient({
               <p
                 role="status"
                 data-testid="zip-warning"
-                className="text-sm text-warning sm:col-span-2"
+                className="text-sm text-danger sm:col-span-2"
               >
                 {zipWarning}
               </p>

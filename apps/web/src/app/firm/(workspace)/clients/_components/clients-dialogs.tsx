@@ -106,8 +106,11 @@ export function AddClientDialog({
     invalidate: CLIENTS,
   });
   const business = values.accountType === 'BUSINESS';
-  // Clients Review 2 (G10): a ZIP that doesn't match the state warns, never blocks.
-  const zipWarning = zipStateWarning(values.postalCode, values.state);
+  // Clients Review 3 R03: a ZIP of another state, or one no US ZIP has, is said while typing and
+  // refused on Add Client (NewClientForm) and on the server.
+  const zipWarning = errors.postalCode
+    ? undefined
+    : zipStateWarning(values.postalCode, values.state);
   const field = (name: Field) => ({
     value: values[name],
     error: errors[name],
@@ -248,7 +251,7 @@ export function AddClientDialog({
             <p
               role="status"
               data-testid="zip-warning"
-              className="text-sm text-warning sm:col-span-2"
+              className="text-sm text-danger sm:col-span-2"
             >
               {zipWarning}
             </p>

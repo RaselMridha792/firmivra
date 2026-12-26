@@ -20,7 +20,6 @@ import {
   type ClientListRow,
   type ClientOverviewSummary,
   type ClientProfile,
-  type ClientProfileWarning,
   type ClientRecord,
   type ClientServiceRef,
   type ClientsSummary,
@@ -517,16 +516,30 @@ async function syncComplianceFacts(
 }
 
 /**
- * Clients Review 2 §5 (ZIP validity on the server, P4-6): the saved US address's ZIP against its
- * state, by the forms' own prefix table (zipStateCheck in packages/types): a mismatch or an
- * unknown prefix is a warning on the ZIP's field, never a refusal. Null when there is nothing to
- * say, or no ZIP and state to compare. The city is not checked.
+ * Clients Review 3 R03 (ZIP validity on the server; P4-6 warned only): the US address as saved
+ * (the parts sent over what is stored) against the forms' own prefix table (zipStateCheck in
+ * packages/types). A ZIP of another state, or a prefix no US ZIP code has (00000 among them), is
+ * 400 VALIDATION_FAILED on the ZIP's field, in the transaction, so nothing is saved. Kept as typed:
+ * leading zeros and ZIP+4 stay. The city is not checked.
  */
-function addressWarnings(profile: ClientProfile, prefix: string): ClientProfileWarning[] | null {
-  const { country, postalCode, state } = profile.address;
-  if (country !== 'US' || !postalCode || !state) return null;
-  const warning = zipStateCheck(postalCode, state);
-  return warning ? [{ path: `${prefix}address.postalCode`, ...warning }] : null;
+async function refuseZip(
+  tx: TxClient,
+  businessId: string,
+  clientId: string,
+  prefix: string,
+): Promise<void> {
+  const saved = await tx.clientProfile.findFirst({
+    where: { businessId, clientId },
+    select: { country: true, state: true, postalCode: true },
+  });
+  if (!saved?.postalCode || !saved.state || (saved.country ?? 'US') !== 'US') return;
+  const problem = zipStateCheck(saved.postalCode, saved.state);
+  if (!problem) return;
+  throw new BadRequestException({
+    code: 'VALIDATION_FAILED',
+    message: 'The request is not valid',
+    details: [{ path: `${prefix}address.postalCode`, message: problem.message }],
+  });
 }
 
 /**
@@ -1451,6 +1464,7 @@ export class ClientsService {
           ...secrets,
         } as Prisma.ClientProfileUncheckedCreateInput,
       });
+      if (body.profile?.address) await refuseZip(tx, businessId, client.id, 'profile.');
       if (body.profile) {
         await syncComplianceFacts(tx, businessId, client.id, body.profile, actor.userId);
       }
@@ -1466,11 +1480,9 @@ export class ClientsService {
         ...(anyway ? { createdAnyway: anyway } : {}),
       },
     );
-    const record = await this.record(businessId, actor, created.row, {
+    return this.record(businessId, actor, created.row, {
       dateOfBirth: body.profile?.dateOfBirth ?? null,
     });
-    const warnings = body.profile?.address ? addressWarnings(record.profile, 'profile.') : null;
-    return warnings ? { ...record, profile: { ...record.profile, warnings } } : record;
   }
 
   async update(
@@ -1632,6 +1644,7 @@ export class ClientsService {
         } as Prisma.ClientProfileUncheckedCreateInput,
         update: data,
       });
+      if (body.address) await refuseZip(tx, businessId, current.id, '');
       await syncComplianceFacts(tx, businessId, current.id, body, actor.userId);
       for (const fieldKey of changedCustomFieldKeys) {
         await this.audit.logIn(
@@ -1651,12 +1664,8 @@ export class ClientsService {
     if (fields.length > 0) {
       await this.audit.log('client.profile_updated', { type: 'client', id }, { fields });
     }
-    const profile = (
-      await this.record(businessId, actor, updated.row, { dateOfBirth: body.dateOfBirth })
-    ).profile;
-    // P4-6: the address just saved, checked as the forms check it; a warning never blocks.
-    const warnings = body.address ? addressWarnings(profile, '') : null;
-    return warnings ? { ...profile, warnings } : profile;
+    return (await this.record(businessId, actor, updated.row, { dateOfBirth: body.dateOfBirth }))
+      .profile;
   }
 
   /**

@@ -15,6 +15,7 @@ import {
 import { US_STATES } from '../intake/options.js';
 import { ClientAccountStatus } from '../schemas.js';
 import { clearable, clearableInt, SearchText, text } from './text.js';
+import { zipStateCheck } from './zip-state.js';
 
 // Database enums, also exported from here as before db-enums.ts (other modules import them).
 export { ClientAccountType, ClientPortalRole, ContactMethod };
@@ -541,7 +542,8 @@ export const ClientProfile = z.object({
    * with `address`); never on a read. The ZIP's first three digits against the state, by the same
    * table as the forms (zipStateCheck): ZIP_STATE_MISMATCH or ZIP_UNVERIFIED (a prefix the table
    * doesn't know), each naming its field (`profile.address.postalCode` on create,
-   * `address.postalCode` on the profile route). A warning never blocks the save; the city is not
+   * `address.postalCode` on the profile route). Clients Review 3 R03: both are now refused (400
+   * VALIDATION_FAILED on the ZIP's field), so a saved address carries none; the city is not
    * checked.
    */
   warnings: z.array(ClientProfileWarning).optional(),
@@ -763,6 +765,11 @@ export function clientFormIssues(body: ClientFormFields): { path: string[]; mess
     }
     if (address?.postalCode && !/^\d{5}(-\d{4})?$/.test(address.postalCode)) {
       out.push({ path: at('postalCode'), message: 'Enter a 5-digit ZIP code' });
+    } else if (address?.postalCode && address.state) {
+      // Clients Review 3 R03: the ZIP must exist and belong to the state (kept as typed, so
+      // leading zeros and ZIP+4 stay).
+      const problem = zipStateCheck(address.postalCode, address.state);
+      if (problem) out.push({ path: at('postalCode'), message: problem.message });
     }
   }
   if (body.accountType === 'BUSINESS') {

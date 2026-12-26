@@ -1,7 +1,7 @@
 // Clients Review 2 (G10, and P4-6 on the server): a ZIP code's first three digits name its state
-// (USPS sectional centers). A static table, no lookup service and no ZIP data file: a ZIP that
-// doesn't match the state is a soft warning, never a block, and a prefix the table doesn't know is
-// "can't verify", kept apart from an invalid ZIP (the 5-digit or ZIP+4 rule). Military (AA, AE,
+// (USPS sectional centers). A static table, no lookup service and no ZIP data file. Clients Review
+// 3 R03: a ZIP that doesn't match the state, or a prefix no US ZIP code has (00000 among them), is
+// refused on Add, Edit and the server, kept apart from an invalid ZIP (the 5-digit or ZIP+4 rule). Military (AA, AE,
 // AP) and territory prefixes are listed so they don't read as wrong. The web forms and the API
 // share this one copy. The ZIP's city is not checked (that needs a licensed ZIP data source).
 
@@ -86,9 +86,9 @@ export function statesForZip(zip: string): string[] | null {
   return hit ? hit[2].split(' ') : null;
 }
 
-/** A soft warning about a US address's ZIP and state: it never blocks a save. */
+/** A problem with a US address's ZIP and state (R03: it blocks the save). */
 export interface ZipStateWarning {
-  /** ZIP_STATE_MISMATCH: the prefix belongs to another state; ZIP_UNVERIFIED: an unknown prefix. */
+  /** ZIP_STATE_MISMATCH: the prefix belongs to another state; ZIP_UNVERIFIED: no ZIP has it. */
   code: 'ZIP_STATE_MISMATCH' | 'ZIP_UNVERIFIED';
   message: string;
 }
@@ -105,17 +105,17 @@ export function zipStateCheck(zip: string, state: string): ZipStateWarning | und
   if (!states) {
     return {
       code: 'ZIP_UNVERIFIED',
-      message: `We can't verify ZIP code ${z}. Check it before saving.`,
+      message: `We can't verify ZIP code ${z}: no US ZIP code starts with ${z.slice(0, 3)}. Check the ZIP code.`,
     };
   }
   if (states.includes(s)) return undefined;
   return {
     code: 'ZIP_STATE_MISMATCH',
-    message: `ZIP code ${z} is usually in ${states.join(' or ')}, not ${s}. Check the state and ZIP code; you can still save.`,
+    message: `ZIP code ${z} is usually in ${states.join(' or ')}, not ${s}. Check the state and ZIP code.`,
   };
 }
 
-/** The form's soft warning under the address (zipStateCheck's message), or undefined. */
+/** The form's note under the address while typing (zipStateCheck's message), or undefined. */
 export function zipStateWarning(zip: string, state: string): string | undefined {
   return zipStateCheck(zip, state)?.message;
 }
