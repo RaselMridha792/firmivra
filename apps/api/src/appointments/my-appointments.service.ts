@@ -374,6 +374,7 @@ export class MyAppointmentsService {
           durationMinutes: true,
           locationKind: true,
           meetingMethods: true,
+          serviceId: true,
           ...BOOKING_RULES_SELECT,
         },
       });
@@ -423,6 +424,8 @@ export class MyAppointmentsService {
           clientId: me.clientId,
           staffUserId: staff.userId,
           typeId: type.id,
+          // Client Portal Review 3 R16: the type's service is on the record, as when the firm books.
+          serviceId: type.serviceId,
           // S12: the firm sees the package named in its staff notes (never shown to the client).
           ...(named ? { internalNotes: `Booked from the package "${named}".` } : {}),
           startsAt: new Date(slot.start),

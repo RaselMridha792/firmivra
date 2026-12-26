@@ -5,7 +5,7 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import type { Database, TxClient } from '@firmivra/db';
+import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   TaxAmountHistory,
   TaxReturnBlocker,
@@ -70,6 +70,14 @@ type Out<S extends z.ZodType> = z.output<S>;
 const toDay = (v: string) => new Date(`${v}T00:00:00Z`);
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
 const iso = (d: Date | null) => d?.toISOString() ?? null;
+/** Client Portal Review 3 R09: the current files the client uploaded for this return, not trashed. */
+const clientUploadFor = (taxReturnId: string) =>
+  ({
+    taxReturnId,
+    direction: 'CLIENT_TO_FIRM',
+    trashedAt: null,
+    supersededAt: null,
+  }) satisfies Prisma.DocumentWhereInput;
 export { toDollar } from './workspace.common.js';
 
 /**
@@ -1272,7 +1280,7 @@ export class TaxReturnReviewService {
     tx: TxClient,
     businessId: string,
     id: string,
-  ): Promise<TaxReturnDocumentList['items']> {
+  ): Promise<TaxReturnDocumentList> {
     const rows = await tx.taxReturnDocument.findMany({
       where: { businessId, taxReturnId: id },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -1285,7 +1293,17 @@ export class TaxReturnReviewService {
       businessId,
       rows.map((r) => r.createdByUserId),
     );
-    return rows.map((r) => ({
+    // R09: what the client uploaded for this return and nobody linked yet.
+    const uploads = await tx.document.findMany({
+      where: {
+        businessId,
+        ...clientUploadFor(id),
+        taxReturnDocuments: { none: { taxReturnId: id } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, fileName: true, scanStatus: true, createdAt: true },
+    });
+    const items = rows.map((r) => ({
       id: r.id,
       kind: r.kind,
       jurisdiction: r.jurisdiction,
@@ -1298,11 +1316,16 @@ export class TaxReturnReviewService {
       addedBy: memberRef(names, r.createdByUserId),
       createdAt: r.createdAt.toISOString(),
     }));
+    return {
+      items,
+      clientUploads: uploads.map((d) => ({ ...d, createdAt: d.createdAt.toISOString() })),
+    };
   }
 
   /**
    * F18: a 5-minute link to a document linked to this return, for anyone who reaches the return
-   * (its preparer or reviewer too, without the client): 404 for a document not linked to it, then
+   * (its preparer or reviewer too, without the client), or (R09) to one the client uploaded for
+   * it: 404 for any other document, then
    * 409 SCAN_PENDING or FILE_BLOCKED. Audited as every download link is.
    */
   async documentDownload(
@@ -1317,8 +1340,13 @@ export class TaxReturnReviewService {
         where: { businessId: tenant.businessId, taxReturnId: id, documentId },
         select: { document: { select: documentSelect } },
       });
-      if (!link) throw notFound();
-      return link.document;
+      if (link) return link.document;
+      const upload = await tx.document.findFirst({
+        where: { businessId: tenant.businessId, id: documentId, ...clientUploadFor(id) },
+        select: documentSelect,
+      });
+      if (!upload) throw notFound();
+      return upload;
     });
     return this.uploads.downloadLink(doc);
   }

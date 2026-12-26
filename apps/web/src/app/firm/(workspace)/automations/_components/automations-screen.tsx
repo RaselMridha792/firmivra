@@ -793,9 +793,8 @@ export function AutomationsScreen({
                           </span>
                           <button
                             type="button"
-                            disabled={
-                              !canManage || use.isPending || t.integrationsMissing.length > 0
-                            }
+                            // R34: a missing connection is explained in the preview.
+                            disabled={!canManage || use.isPending}
                             aria-label={`Use template ${t.name}`}
                             onClick={() => setPreviewing({ id: t.id, name: t.name })}
                             className="shrink-0 rounded-control border border-action px-3 py-1 text-xs font-medium text-action hover:bg-accent-soft disabled:opacity-50"

@@ -217,11 +217,17 @@ export const f = {
   upload: (
     key: string,
     label: string,
-    o: Common & { notAvailable?: boolean; examples?: string[]; maxFiles?: number } = {},
+    o: Common & {
+      notAvailable?: boolean;
+      optionalWhen?: IntakeCondition;
+      examples?: string[];
+      maxFiles?: number;
+    } = {},
   ): IntakeField => ({
     ...base(key, label, o),
     type: 'upload',
     notAvailable: o.notAvailable ?? false,
+    ...(o.optionalWhen === undefined ? {} : { optionalWhen: o.optionalWhen }),
     ...(o.examples === undefined ? {} : { examples: o.examples }),
     maxFiles: o.maxFiles ?? INTAKE_LIMITS.maxFilesPerSlot,
   }),
