@@ -115,7 +115,7 @@ test('P15: an archived template leaves the pickers and comes back, the same reco
   await page.getByRole('menuitem', { name: 'Restore' }).click();
   await expect(page.getByText(`${NAME} restored. It can be chosen again.`)).toBeVisible();
   await manage.getByLabel('Status').selectOption('ACTIVE');
-  await expect(manage.getByText(NAME, { exact: true })).toBeVisible();
+  await expect(actions()).toBeVisible();
 
   await tabs.getByRole('tab', { name: 'Setup Recurring Deadline' }).click();
   await expect(page.getByTestId('quick-templates')).toContainText(NAME);
@@ -171,9 +171,9 @@ test('P39: a keyboard Save with errors moves the focus to the first wrong field,
   const name = page.getByLabel('Deadline Name *');
   await expect(name).toBeFocused();
   await expect(name).toHaveAttribute('aria-invalid', 'true');
-  await expect(page.getByText('Enter the deadline name')).toBeVisible();
-  await expect(page.getByText('Choose a client')).toBeVisible();
-  await expect(page.getByText('Choose the due date')).toBeVisible();
+  await expect(page.getByText('Enter the deadline name', { exact: true })).toBeVisible();
+  await expect(page.getByText('Choose a client', { exact: true })).toBeVisible();
+  await expect(page.getByText('Choose the due date', { exact: true })).toBeVisible();
 
   await name.fill('P39 Annual Report');
   await save.focus();
@@ -287,8 +287,11 @@ test('Red-N2: the At Risk queue says why, who and what next, and filters without
 
   // Opening a deadline from the queue and coming Back keeps the filter.
   await queue.getByRole('button', { name: /^Overdue/ }).click();
+  await expect(page).toHaveURL(/[?&]queue=OVERDUE/);
+  const firstOverdue = rows.locator('li').first();
+  await expect(firstOverdue.getByText('Overdue', { exact: true })).toBeVisible();
   const list = page.url();
-  await rows.getByTestId('queue-link').first().click();
+  await firstOverdue.getByTestId('queue-link').click();
   await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
   await page.getByTestId('back-to-origin').click();
   await expect(page).toHaveURL(list);
@@ -319,7 +322,7 @@ test('Red-N3: Why? names the rule, the client inputs, a missing field and the da
     'from the library entry “Form 1065 Partnership Return”',
   );
   await expect(dialog.getByRole('link', { name: 'Official source' })).toBeVisible();
-  await dialog.getByRole('button', { name: 'Close' }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 
   await page
     .getByRole('button', { name: 'Why Form 1065 Partnership Return for Nova Creations' })
@@ -345,6 +348,8 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
 
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
   await page.locator('#df-due').fill('2031-04-22');
+  // The statutory date stays Apr 15, so moving the firm's date asks why.
+  await page.getByLabel('Reason for changing the statutory date *').fill('Filed a week later');
   await page.getByTestId('deadline-save').click();
   const dialog = page.getByRole('dialog', { name: 'Review Changes' });
   await expect(dialog.getByTestId('preview-scope')).toContainText('This deadline only');
@@ -352,6 +357,9 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
   await expect(dates).toContainText('Due date');
   await expect(dates).toContainText('Apr 15, 2031 → Apr 22, 2031');
   await expect(dates.getByText('Changes', { exact: true })).toBeVisible();
+  const statutory = dates.locator('li', { hasText: 'Statutory date' });
+  await expect(statutory).toContainText('Apr 15, 2031');
+  await expect(statutory.getByText('Stays', { exact: true })).toBeVisible();
   await expect(dialog).toContainText('No reminders before or after.');
   await expect(dialog).toContainText('No open tasks are linked.');
 
@@ -363,7 +371,8 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
   await page.getByTestId('deadline-save').click();
   await dialog.getByTestId('preview-continue').click();
   await expect(page).toHaveURL(detail);
-  await expect(page.getByTestId('due-original')).toContainText('Apr 22, 2031');
+  await expect(page.getByTestId('due-original')).toContainText('Apr 15, 2031');
+  await expect(page.getByTestId('headline-target')).toContainText('Apr 22, 2031');
 
   // An edit that changes no date or reminder saves without a preview.
   await page.getByRole('link', { name: 'Edit', exact: true }).click();

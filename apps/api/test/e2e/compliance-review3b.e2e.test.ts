@@ -530,7 +530,9 @@ describe('Red-N3: why a deadline was suggested', () => {
     expectError(await explain(suggested, people.staffA), 404, 'NOT_FOUND');
     expectError(await explain(suggested, people.ownerB, ids.firmB), 404, 'NOT_FOUND');
     expectError(await explain(randomUUID()), 404, 'NOT_FOUND');
-    expect((await explain(suggested, undefined)).status).toBe(401);
+    expect(
+      (await call('get', `/compliance/suggestions/${suggested}/explanation`, undefined)).status,
+    ).toBe(401);
   });
 });
 
@@ -611,7 +613,10 @@ describe('Red-N4: preview a deadline edit before saving', () => {
     expectError(await preview(other.id, body, people.staffA), 404, 'NOT_FOUND');
     expectError(await preview(mine.id, body, people.ownerB, ids.firmB), 404, 'NOT_FOUND');
     expectError(await preview(mine.id, { dueOn: 'soon' }), 400, 'VALIDATION_FAILED');
-    expect((await preview(mine.id, body, undefined)).status).toBe(401);
+    expect(
+      (await call('post', `/compliance/deadlines/${mine.id}/change-preview`, undefined, body))
+        .status,
+    ).toBe(401);
   });
 });
 
@@ -746,7 +751,9 @@ describe('P15: restore an archived recurring template or definition', () => {
     expectError(await restore(t.id, people.staffA), 403, 'FORBIDDEN');
     expectError(await restore(t.id, people.ownerB, ids.firmB), 404, 'NOT_FOUND');
     expectError(await restore(randomUUID()), 404, 'NOT_FOUND');
-    expect((await restore(t.id, undefined)).status).toBe(401);
+    expect((await call('post', `/compliance/recurrences/${t.id}/restore`, undefined)).status).toBe(
+      401,
+    );
     expect(await auditActions(t.id)).not.toContain('compliance.recurrence.restored');
   });
 });
