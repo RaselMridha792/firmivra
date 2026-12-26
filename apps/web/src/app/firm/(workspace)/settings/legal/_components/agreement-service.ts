@@ -11,7 +11,7 @@ const mentions = (text: string, name: string) => {
 };
 
 /**
- * Intake guide A SH-04.3: checks an agreement's whole text, not just its title. Answers the names
+ * Intake guide A SH-04.3: checks an agreement's own text, never its title. Answers the names
  * of the firm's other services that it speaks of when it never names its own, as when Payroll's
  * agreement is pasted for Bookkeeping; none when it names its own service or no service at all.
  */

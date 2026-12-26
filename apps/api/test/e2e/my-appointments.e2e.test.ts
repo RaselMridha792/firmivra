@@ -571,6 +571,40 @@ describe('booking', () => {
     });
   });
 
+  it('R16: keeps the type’s service on the record, so the firm sees what was booked', async () => {
+    const service = await asOwner(ids.firmP, (tx) =>
+      tx.service.create({
+        data: { businessId: ids.firmP, name: `Tax planning ${run}`, kind: 'OTHER' },
+        select: { id: true },
+      }),
+    );
+    const typed = exact(
+      AppointmentType,
+      await firm('post', '/appointment-types', {
+        name: `Planning call ${run}`,
+        durationMinutes: 30,
+        clientBookable: true,
+      }),
+      201,
+    );
+    await asOwner(ids.firmP, (tx) =>
+      tx.appointmentType.update({ where: { id: typed.id }, data: { serviceId: service.id } }),
+    );
+    const mine = await book(people.clientB, typed.id, at(45, '09:00'));
+    const other = await book(people.clientB, consult.id, at(45, '10:00'));
+    const stored = await asOwner(ids.firmP, (tx) =>
+      tx.appointment.findMany({
+        where: { businessId: ids.firmP, id: { in: [mine.id, other.id] } },
+        orderBy: { startsAt: 'asc' },
+        select: { serviceId: true, typeId: true },
+      }),
+    );
+    expect(stored).toEqual([
+      { serviceId: service.id, typeId: typed.id },
+      { serviceId: null, typeId: consult.id },
+    ]);
+  });
+
   it('otherwise the free member with the fewest appointments that day (then by name)', async () => {
     await firmBook({ clientId: ids.cX, staffUserId: people.staffP1.id, startsAt: at(4, '11:00') });
     // staffP1 has one that day, staffP2 none: staffP2.
@@ -763,6 +797,28 @@ describe('reschedule and cancel', () => {
       from: { startsAt: at(10, '10:00'), staff: { userId: people.staffP1.id } },
       to: { startsAt: at(10, '11:00'), staff: { userId: people.staffP2.id } },
     });
+  });
+
+  it('R17: a move that fails leaves the original as it was: time, member, status, history', async () => {
+    const mine = await book(people.clientA, consult.id, at(46, '09:00'));
+    const second = await book(people.clientA, consult.id, at(46, '11:00'));
+    const before = await firmDetail(mine.id);
+    outbox.length = 0;
+    // Outside working hours; then over the client's own other appointment.
+    for (const [startsAt, code] of [
+      [at(46, '13:00'), 'SLOT_UNAVAILABLE'],
+      [second.startsAt, 'SLOT_TAKEN'],
+    ] as const) {
+      expectError(
+        await portal('post', `/${mine.id}/reschedule`, people.clientA, { startsAt }),
+        409,
+        code,
+      );
+    }
+    expect(await firmDetail(mine.id)).toEqual(before);
+    expect(outbox).toEqual([]);
+    const listed = exact(MyAppointmentList, await portal('get', '', people.clientA)).items;
+    expect(listed.find((i) => i.id === mine.id)).toEqual(mine);
   });
 
   it('cancels with a reason the firm reads; final after that (409 APPOINTMENT_CLOSED)', async () => {

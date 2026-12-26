@@ -3,6 +3,7 @@
 // the logs do today; what the review asks for and the code does not do yet is an `it.todo` with
 // the reason, never a passing test that hides it. Synthetic data only.
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -11,9 +12,11 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
+  AutomationCatalog,
   AutomationConfirmationList,
   AutomationEventConfirmation,
   AutomationLogExport,
+  AutomationMatches,
   AutomationOverview,
   AutomationRuleDetail,
   AutomationRulePage,
@@ -52,11 +55,15 @@ const people = {
   ownerA: person('owner-a'),
   adminA: person('admin-a'),
   staffA: person('staff-a'),
+  // R33: roles whose Automations row in the permission grid is View only, and one with no row.
+  managerA: person('manager-a'),
+  preparerA: person('preparer-a'),
+  readOnlyA: person('read-only-a'),
   ownerB: person('owner-b'),
 };
 type Who = (typeof people)[keyof typeof people];
 const firms = {} as Record<'a' | 'b', string>;
-const { ownerA, adminA, staffA, ownerB } = people;
+const { ownerA, adminA, staffA, managerA, preparerA, readOnlyA, ownerB } = people;
 
 let app: INestApplication;
 let engine: AutomationEngine;
@@ -234,6 +241,9 @@ beforeAll(async () => {
     ['a', ownerA.id, 'OWNER'],
     ['a', adminA.id, 'ADMIN'],
     ['a', staffA.id, 'STAFF'],
+    ['a', managerA.id, 'MANAGER'],
+    ['a', preparerA.id, 'TAX_PREPARER'],
+    ['a', readOnlyA.id, 'READ_ONLY'],
     ['b', ownerB.id, 'OWNER'],
   ] as const) {
     await inFirm(firm, (tx) =>
@@ -549,6 +559,171 @@ describe('R11 missed-run recovery', () => {
       ok(await pause(live.id));
     }
   });
+
+  const firmMissed = (missedRunPolicy: string, missedRunWindowDays = 7) =>
+    call('put', '/settings', ownerA, { missedRunPolicy, missedRunWindowDays });
+  const explain = async (ruleId: string, clientId: string) =>
+    ok(await call('get', `/rules/${ruleId}/explain?clientId=${clientId}`, ownerA)) as {
+      outcome: string;
+      message: string;
+      runId: string | null;
+    };
+
+  it('R11 the firm default decides for a rule with no choice of its own, and a rule’s own choice wins over it', async () => {
+    // The firm skips missed runs. One rule follows the firm; the other chose Run once.
+    ok(await firmMissed('SKIP'));
+    const follows = await createRule(clientCreated(), { name: mark('R11 follows firm') });
+    const own = await createRule(
+      clientCreated([note()], { settings: { missedRunPolicy: 'RUN_ONCE' } }),
+      { name: mark('R11 own choice') },
+    );
+    expect((await rule(follows.id)).definition?.settings.missedRunPolicy).toBeNull();
+    for (const r of [follows, own]) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R11 Firm default');
+      // The outage: the next scan is 20 minutes after the change.
+      const later = new Date(Date.now() + 20 * 60_000);
+      expect(await engine.scanRule(firms.a, follows.id, later)).toMatchObject({
+        started: 0,
+        skipped: 1,
+      });
+      expect(await engine.scanRule(firms.a, own.id, later)).toMatchObject({
+        started: 1,
+        skipped: 0,
+      });
+      // Only the rule with its own Run once acted.
+      expect(await notesOf(id)).toBe(1);
+      const skipped = (await runs(`?ruleId=${follows.id}&pageSize=10`)).items[0]!;
+      const detail = await runDetail(skipped.id);
+      expect(detail.status).toBe('SKIPPED');
+      expect(detail.error?.code).toBe('MISSED_RUN');
+      expect(detail.error?.message).toContain('Missed runs is set to Skip');
+      // "Why didn't it run?" gives the same reason, with the run to open.
+      const why = await explain(follows.id, id);
+      expect(why).toMatchObject({ outcome: 'SKIPPED', runId: skipped.id });
+      expect(why.message).toContain('Missed runs is set to Skip');
+
+      // The firm changes to Run once: the next missed change runs for the rule that follows it.
+      ok(await firmMissed('RUN_ONCE'));
+      const next = await freshClient('R11 Firm run once');
+      expect(await engine.scanRule(firms.a, follows.id, later)).toMatchObject({ started: 1 });
+      expect(await notesOf(next)).toBe(1);
+      // A change already skipped is never brought back by the new setting.
+      expect(await notesOf(id)).toBe(1);
+      expect((await runDetail(skipped.id)).status).toBe('SKIPPED');
+    } finally {
+      for (const r of [follows, own]) ok(await pause(r.id));
+      ok(await firmMissed('RUN_ONCE'));
+    }
+  });
+
+  it('R11 the firm’s replay window is the bound: a change found inside it runs once, one found after it is skipped', async () => {
+    ok(await firmMissed('REPLAY_WINDOW', 2));
+    const live = await createRule(clientCreated(), { name: mark('R11 firm window') });
+    ok(await activate(live.id));
+    try {
+      const inside = await freshClient('R11 Window inside');
+      // Found 47 hours late, inside the firm's 2 days: replayed once.
+      const late = new Date(Date.now() + 47 * 3_600_000);
+      expect(await engine.scanRule(firms.a, live.id, late)).toMatchObject({
+        started: 1,
+        skipped: 0,
+      });
+      expect(await engine.scanRule(firms.a, live.id, late)).toMatchObject({ started: 0 });
+      expect(await notesOf(inside)).toBe(1);
+      const outside = await freshClient('R11 Window outside');
+      // Found 49 hours late, past the 2 days: skipped, and the run says which window.
+      const tooLate = new Date(Date.now() + 49 * 3_600_000);
+      expect(await engine.scanRule(firms.a, live.id, tooLate)).toMatchObject({
+        started: 0,
+        skipped: 1,
+      });
+      const skip = (await runs(`?ruleId=${live.id}&clientId=${outside}`)).items[0]!;
+      const detail = await runDetail(skip.id);
+      expect(detail.error?.code).toBe('MISSED_RUN');
+      expect(detail.error?.message).toContain('more than 2 days');
+      expect(detail.error?.message).toContain('replay window');
+      expect(await notesOf(outside)).toBe(0);
+      // Later scans, even back inside the window's reach, never run what was skipped.
+      expect(await engine.scanRule(firms.a, live.id, tooLate)).toMatchObject({ started: 0 });
+      expect(await notesOf(outside)).toBe(0);
+    } finally {
+      ok(await pause(live.id));
+      ok(await firmMissed('RUN_ONCE'));
+    }
+  });
+
+  it('R11 the replay window takes 1 to 90 days on the firm and on a rule; the change is audited and Staff can’t make it', async () => {
+    for (const days of [0, 91, 1.5]) {
+      expectError(await firmMissed('REPLAY_WINDOW', days), 400, 'VALIDATION_FAILED');
+      expectError(
+        await call('post', '/rules', ownerA, {
+          name: mark('R11 bad window'),
+          category: 'CLIENTS',
+          definition: clientCreated([note()], {
+            settings: { missedRunPolicy: 'REPLAY_WINDOW', missedRunWindowDays: days },
+          }),
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+    }
+    expectError(await firmMissed('REPLAY_EVERYTHING'), 400, 'VALIDATION_FAILED');
+    expectError(
+      await call('put', '/settings', staffA, { missedRunPolicy: 'SKIP' }),
+      403,
+      'FORBIDDEN',
+    );
+    try {
+      for (const days of [1, 90]) {
+        expect(
+          AutomationSettingsView.parse(ok(await firmMissed('REPLAY_WINDOW', days))),
+        ).toMatchObject({ missedRunPolicy: 'REPLAY_WINDOW', missedRunWindowDays: days });
+      }
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { businessId: firms.a, action: 'automation_settings.updated' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { metadata: true, actorUserId: true },
+        }),
+      );
+      expect(audit.actorUserId).toBe(ownerA.id);
+      expect((audit.metadata as { fields: string[] }).fields).toEqual(
+        expect.arrayContaining(['missedRunPolicy', 'missedRunWindowDays']),
+      );
+      // What the settings screen reads back is what was saved.
+      expect(
+        AutomationSettingsView.parse(ok(await call('get', '/settings', ownerA))),
+      ).toMatchObject({ missedRunPolicy: 'REPLAY_WINDOW', missedRunWindowDays: 90 });
+    } finally {
+      ok(await firmMissed('RUN_ONCE'));
+    }
+  });
+
+  it('R11 an action that was waiting when the scheduler stopped runs once when it is back', async () => {
+    const live = await createRule(clientCreated([{ ...note(), delayMinutes: 60 }]), {
+      name: mark('R11 queued'),
+    });
+    ok(await activate(live.id));
+    try {
+      const id = await freshClient('R11 Queued');
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      expect((await actionsOf(live.id, id))[0]).toMatchObject({ status: 'PENDING' });
+      // Its time passed while nothing ran.
+      await makeDue(live.id);
+      expect(await notesOf(id)).toBe(0);
+      // Back up: the due action runs, and a second pass (or a second worker) repeats nothing.
+      await engine.runDue(firms.a);
+      await engine.runDue(firms.a);
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+      expect((await actionsOf(live.id, id)).map((a) => a.status)).toEqual(['SUCCESS']);
+      expect(await notesOf(id)).toBe(1);
+      const r = (await runs(`?ruleId=${live.id}&clientId=${id}`)).items[0]!;
+      expect(r).toMatchObject({ status: 'SUCCESS', actionCount: 1, actionsSucceeded: 1 });
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
 });
 
 // ---------- R12: conflicting rules ----------
@@ -647,6 +822,260 @@ describe('R12 conflicting rules', () => {
       }
     } finally {
       for (const r of [progress, hold]) await pause(r.id);
+      ok(await call('put', '/settings', ownerA, { conflictPolicy: 'PRIORITY_THEN_OLDEST' }));
+    }
+  });
+
+  const clientRow = (id: string) =>
+    inFirm('a', (tx) =>
+      tx.client.findUniqueOrThrow({
+        where: { id },
+        select: { status: true, priority: true, assignedUserId: true },
+      }),
+    );
+  const skipReason = async (ruleId: string, clientId: string) => {
+    const page = await runs(`?ruleId=${ruleId}&clientId=${clientId}&pageSize=10`);
+    expect(page.items.map((r) => r.status)).toEqual(['SKIPPED']);
+    const detail = await runDetail(page.items[0]!.id);
+    expect(detail.error?.code).toBe('RULE_CONFLICT');
+    // A skip did nothing: no action row, nothing to retry.
+    expect(detail.actions).toEqual([]);
+    expect(detail.canRerun).toBe(false);
+    return detail.error!.message;
+  };
+  const newTag = (name: string) =>
+    inFirm(
+      'a',
+      async (tx) => (await tx.tag.create({ data: { businessId: firms.a, name: mark(name) } })).id,
+    );
+  const tagNamesOf = (clientId: string) =>
+    inFirm('a', async (tx) =>
+      (await tx.clientTag.findMany({ where: { clientId }, select: { tagId: true } })).map(
+        (t) => t.tagId,
+      ),
+    );
+
+  it('R12 at the same priority the older rule acts and the newer one gives way, whatever the scan order', async () => {
+    const older = await createRule(clientCreated([setStatus('IN_PROGRESS')]), {
+      name: mark('R12 older'),
+      priority: 'MEDIUM',
+    });
+    // A later moment, so "older" is not a tie.
+    await new Promise((r) => setTimeout(r, 15));
+    const newer = await createRule(clientCreated([setStatus('ON_HOLD')]), {
+      name: mark('R12 newer'),
+      priority: 'MEDIUM',
+    });
+    // Turned on in the other order: the rule's age decides, not when it was activated.
+    for (const r of [newer, older]) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Same priority');
+      expect(await engine.scanRule(firms.a, newer.id)).toMatchObject({ started: 0, skipped: 1 });
+      expect(await engine.scanRule(firms.a, older.id)).toMatchObject({ started: 1, skipped: 0 });
+      expect((await clientRow(id)).status).toBe('IN_PROGRESS');
+      const why = await skipReason(newer.id, id);
+      expect(why).toContain(older.name);
+      expect(why).toContain('status');
+      expect(why).toContain('goes first');
+    } finally {
+      for (const r of [older, newer]) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 assigned staff and priority conflict the same way: one value is set, by the rule that goes first', async () => {
+    const assign = (assigneeUserId: string) => ({
+      id: 'assign',
+      type: 'ASSIGN_CLIENT',
+      config: { assigneeUserId },
+    });
+    const setPriority = (priority: string) => ({
+      id: 'priority',
+      type: 'UPDATE_CLIENT_PRIORITY',
+      config: { priority },
+    });
+    const wins = await createRule(clientCreated([assign(adminA.id), setPriority('HIGH')]), {
+      name: mark('R12 fields win'),
+      priority: 'HIGH',
+    });
+    const staffRival = await createRule(clientCreated([assign(ownerA.id)]), {
+      name: mark('R12 assign rival'),
+      priority: 'LOW',
+    });
+    const priorityRival = await createRule(clientCreated([setPriority('LOW')]), {
+      name: mark('R12 priority rival'),
+      priority: 'LOW',
+    });
+    const all = [wins, staffRival, priorityRival];
+    for (const r of all) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Fields');
+      expect(await engine.scanRule(firms.a, staffRival.id)).toMatchObject({
+        started: 0,
+        skipped: 1,
+      });
+      expect(await engine.scanRule(firms.a, priorityRival.id)).toMatchObject({
+        started: 0,
+        skipped: 1,
+      });
+      expect(await engine.scanRule(firms.a, wins.id)).toMatchObject({ started: 1, skipped: 0 });
+      expect(await clientRow(id)).toMatchObject({ assignedUserId: adminA.id, priority: 'HIGH' });
+      expect(await skipReason(staffRival.id, id)).toContain('assigned staff');
+      expect(await skipReason(priorityRival.id, id)).toContain('priority');
+      // The losers never run later, and the winner never runs twice.
+      for (const r of all)
+        expect(await engine.scanRule(firms.a, r.id)).toMatchObject({ started: 0 });
+      expect(await clientRow(id)).toMatchObject({ assignedUserId: adminA.id, priority: 'HIGH' });
+    } finally {
+      for (const r of all) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 one rule adding a tag another removes is a conflict; rules on different tags both act', async () => {
+    const vip = await newTag('R12 VIP');
+    const other = await newTag('R12 Other');
+    const tagAction = (type: string, tagIds: string[]) => ({
+      id: 'tags',
+      type,
+      config: { tagIds },
+    });
+    const adds = await createRule(clientCreated([tagAction('ADD_CLIENT_TAGS', [vip])]), {
+      name: mark('R12 adds tag'),
+      priority: 'HIGH',
+    });
+    const removes = await createRule(clientCreated([tagAction('REMOVE_CLIENT_TAGS', [vip])]), {
+      name: mark('R12 removes tag'),
+      priority: 'LOW',
+    });
+    const unrelated = await createRule(clientCreated([tagAction('REMOVE_CLIENT_TAGS', [other])]), {
+      name: mark('R12 other tag'),
+      priority: 'LOW',
+    });
+    const all = [adds, removes, unrelated];
+    for (const r of all) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Tags');
+      await inFirm('a', (tx) =>
+        tx.clientTag.create({ data: { businessId: firms.a, clientId: id, tagId: other } }),
+      );
+      expect(await engine.scanRule(firms.a, removes.id)).toMatchObject({ started: 0, skipped: 1 });
+      expect(await engine.scanRule(firms.a, adds.id)).toMatchObject({ started: 1, skipped: 0 });
+      // A different tag is no conflict: that rule acts too.
+      expect(await engine.scanRule(firms.a, unrelated.id)).toMatchObject({
+        started: 1,
+        skipped: 0,
+      });
+      expect(await tagNamesOf(id)).toEqual([vip]);
+      const why = await skipReason(removes.id, id);
+      expect(why).toContain(adds.name);
+      expect(why).toContain('tags');
+    } finally {
+      for (const r of all) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 Skip both with a tag conflict: the tag is neither added nor removed, and both runs name the other rule', async () => {
+    const vip = await newTag('R12 Skip tag');
+    ok(await call('put', '/settings', ownerA, { conflictPolicy: 'SKIP_BOTH' }));
+    const adds = await createRule(
+      clientCreated([{ id: 'tags', type: 'ADD_CLIENT_TAGS', config: { tagIds: [vip] } }]),
+      { name: mark('R12 skip adds') },
+    );
+    const removes = await createRule(
+      clientCreated([{ id: 'tags', type: 'REMOVE_CLIENT_TAGS', config: { tagIds: [vip] } }]),
+      { name: mark('R12 skip removes') },
+    );
+    for (const r of [adds, removes]) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Skip tags');
+      expect(await engine.scanRule(firms.a, adds.id)).toMatchObject({ started: 0, skipped: 1 });
+      expect(await engine.scanRule(firms.a, removes.id)).toMatchObject({ started: 0, skipped: 1 });
+      expect(await tagNamesOf(id)).toEqual([]);
+      const first = await skipReason(adds.id, id);
+      expect(first).toContain(removes.name);
+      expect(first).toContain('neither acted');
+      expect(await skipReason(removes.id, id)).toContain(adds.name);
+    } finally {
+      for (const r of [adds, removes]) await pause(r.id);
+      ok(await call('put', '/settings', ownerA, { conflictPolicy: 'PRIORITY_THEN_OLDEST' }));
+    }
+  });
+
+  it('R12 no conflict, so both rules act: another field, conditions that never meet, a rival that is paused or a draft', async () => {
+    const setPriority = {
+      id: 'priority',
+      type: 'UPDATE_CLIENT_PRIORITY',
+      config: { priority: 'HIGH' },
+    };
+    const status = await createRule(clientCreated([setStatus('IN_PROGRESS')]), {
+      name: mark('R12 status only'),
+      priority: 'LOW',
+    });
+    // Another field of the same client.
+    const priority = await createRule(clientCreated([setPriority]), {
+      name: mark('R12 priority only'),
+      priority: 'HIGH',
+    });
+    // The opposite status, but only for business clients: it never meets an individual.
+    const business = await createRule(
+      clientCreated([setStatus('ON_HOLD')], {
+        conditions: [{ field: 'clientType', operator: 'IS', value: 'BUSINESS' }],
+      }),
+      { name: mark('R12 business only'), priority: 'HIGH' },
+    );
+    // The opposite status from a rule that is paused, and from one never turned on.
+    const paused = await createRule(clientCreated([setStatus('ON_HOLD')]), {
+      name: mark('R12 paused rival'),
+      priority: 'HIGH',
+    });
+    await createRule(clientCreated([setStatus('ON_HOLD')]), {
+      name: mark('R12 draft rival'),
+      priority: 'HIGH',
+    });
+    for (const r of [status, priority, business, paused]) ok(await activate(r.id));
+    ok(await pause(paused.id));
+    try {
+      const id = await freshClient('R12 No conflict', { accountType: 'INDIVIDUAL' });
+      expect(await engine.scanRule(firms.a, status.id)).toMatchObject({ started: 1, skipped: 0 });
+      expect(await engine.scanRule(firms.a, priority.id)).toMatchObject({ started: 1, skipped: 0 });
+      expect(await engine.scanRule(firms.a, business.id)).toMatchObject({ started: 0, skipped: 0 });
+      expect(await clientRow(id)).toMatchObject({ status: 'IN_PROGRESS', priority: 'HIGH' });
+    } finally {
+      for (const r of [status, priority, business]) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 the firm chooses between the two policies; the choice is audited, an unknown one refused, and Staff can’t change it', async () => {
+    expectError(
+      await call('put', '/settings', ownerA, { conflictPolicy: 'NEWEST_WINS' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expectError(
+      await call('put', '/settings', staffA, { conflictPolicy: 'SKIP_BOTH' }),
+      403,
+      'FORBIDDEN',
+    );
+    try {
+      for (const conflictPolicy of ['SKIP_BOTH', 'PRIORITY_THEN_OLDEST'] as const) {
+        expect(
+          AutomationSettingsView.parse(
+            ok(await call('put', '/settings', adminA, { conflictPolicy })),
+          ).conflictPolicy,
+        ).toBe(conflictPolicy);
+        expect(
+          AutomationSettingsView.parse(ok(await call('get', '/settings', ownerA))).conflictPolicy,
+        ).toBe(conflictPolicy);
+      }
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { businessId: firms.a, action: 'automation_settings.updated' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { metadata: true, actorUserId: true },
+        }),
+      );
+      expect(audit.actorUserId).toBe(adminA.id);
+      expect((audit.metadata as { fields: string[] }).fields).toEqual(['conflictPolicy']);
+    } finally {
       ok(await call('put', '/settings', ownerA, { conflictPolicy: 'PRIORITY_THEN_OLDEST' }));
     }
   });
@@ -926,6 +1355,404 @@ describe('R32 rule and action behaviour', () => {
     expect((await runs(`?ruleId=${old.id}`)).total).toBe(0);
     expect(await auditActions(old.id)).toContain('automation_rule.expired');
   });
+
+  const NY = 'America/New_York';
+  const matching = async (body: object) =>
+    AutomationMatches.parse(ok(await call('post', '/rules/matches', ownerA, body)));
+  const tagOf = (name: string) =>
+    inFirm(
+      'a',
+      async (tx) => (await tx.tag.create({ data: { businessId: firms.a, name: mark(name) } })).id,
+    );
+  const tagClient = (clientId: string, tagId: string) =>
+    inFirm('a', (tx) => tx.clientTag.create({ data: { businessId: firms.a, clientId, tagId } }));
+
+  it('R32 the end date: a rule runs through its last day, one already past its date can’t be turned on, and clearing the date keeps a rule on', async () => {
+    const today = zonedDate(NY, Date.now());
+    const live = await createRule(clientCreated(), {
+      name: mark('R32 last day'),
+      expiresOn: today,
+    });
+    expect((await rule(live.id)).expiresOn).toBe(today);
+    ok(await activate(live.id));
+    try {
+      // On its last day the rule still acts.
+      const id = await freshClient('R32 Last day');
+      const scanned = await engine.scanFirm(firms.a);
+      expect(scanned.started).toBeGreaterThanOrEqual(1);
+      expect((await rule(live.id)).status).toBe('ACTIVE');
+      expect(await notesOf(id)).toBe(1);
+      // A rule whose end date has passed can't be turned on, and says why.
+      const past = await createRule(clientCreated(), {
+        name: mark('R32 already ended'),
+        expiresOn: addDays(today, -1),
+      });
+      expect(past.activationBlockers.join(' ')).toMatch(/end date has passed/);
+      expectError(await activate(past.id), 409, 'NOT_READY');
+      expect((await rule(past.id)).status).toBe('DRAFT');
+      const current = await rule(live.id);
+      // No end date: the rule stays on.
+      const cleared = AutomationRuleDetail.parse(
+        ok(
+          await call('patch', `/rules/${live.id}`, ownerA, { expiresOn: null, etag: current.etag }),
+        ),
+      );
+      expect(cleared.expiresOn).toBeNull();
+      await engine.scanFirm(firms.a);
+      expect((await rule(live.id)).status).toBe('ACTIVE');
+      expect(await auditActions(live.id)).not.toContain('automation_rule.expired');
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R32 rescheduling: a reminder for an appointment that moved stops, and its new time gets its own reminder, once', async () => {
+    const client = await freshClient('R32 Moved');
+    const appointmentAt = (startsAt: Date) =>
+      inFirm(
+        'a',
+        async (tx) =>
+          (
+            await tx.appointment.create({
+              data: {
+                businessId: firms.a,
+                clientId: client,
+                staffUserId: ownerA.id,
+                startsAt,
+                endsAt: new Date(startsAt.getTime() + 30 * 60_000),
+                locationKind: 'VIDEO',
+              },
+              select: { id: true },
+            })
+          ).id,
+      );
+    const moveTo = (id: string, startsAt: Date) =>
+      inFirm('a', (tx) =>
+        tx.appointment.update({
+          where: { id },
+          data: { startsAt, endsAt: new Date(startsAt.getTime() + 30 * 60_000) },
+        }),
+      );
+    const first = new Date(Date.now() + DAY + 37 * 60_000);
+    const soon = await appointmentAt(first);
+    // Five days out: outside a 2-day reminder's reach for now.
+    const far = await appointmentAt(new Date(Date.now() + 5 * DAY));
+    const live = await createRule(
+      {
+        trigger: {
+          module: 'APPOINTMENTS',
+          event: 'appointment.upcoming',
+          timing: 'BEFORE',
+          offsetValue: 2,
+          offsetUnit: 'DAY',
+        },
+        actions: [
+          {
+            id: 'msg',
+            type: 'SEND_CLIENT_MESSAGE',
+            config: { body: 'See you soon' },
+            delayMinutes: 60,
+          },
+        ],
+      },
+      { name: mark('R32 reminder'), category: 'APPOINTMENTS' },
+    );
+    ok(await activate(live.id));
+    const of = async (recordId: string) =>
+      (await runs(`?ruleId=${live.id}&pageSize=100`)).items.filter((r) => r.recordId === recordId);
+    try {
+      const start = new Date();
+      await engine.scanRule(firms.a, live.id, start);
+      // Timing bound: only the appointment inside the 2 days has a run.
+      expect(await of(soon)).toHaveLength(1);
+      expect(await of(far)).toHaveLength(0);
+      const original = (await of(soon))[0]!;
+      expect((await runDetail(original.id)).actions[0]).toMatchObject({ status: 'PENDING' });
+
+      // Moved three hours later before the reminder went out.
+      const moved = new Date(first.getTime() + 3 * 3_600_000);
+      await moveTo(soon, moved);
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect((await runDetail(original.id)).actions[0]).toMatchObject({
+        status: 'SKIPPED',
+        detail: 'The appointment was canceled or moved, so this reminder stopped',
+      });
+      // The new time is its own occurrence: one new run, and never a third.
+      await engine.scanRule(firms.a, live.id, start);
+      await engine.scanRule(firms.a, live.id, start);
+      const after = await of(soon);
+      expect(after).toHaveLength(2);
+      const fresh = await runDetail(after.find((r) => r.id !== original.id)!.id);
+      expect(fresh.sourceEventKey).toBe(`appointment.upcoming:${soon}:${moved.toISOString()}`);
+      expect(fresh.actions[0]).toMatchObject({ status: 'PENDING' });
+
+      // An appointment moved into the 2 days is picked up then, for its new time.
+      const closer = new Date(Date.now() + DAY + 5 * 3_600_000);
+      await moveTo(far, closer);
+      await engine.scanRule(firms.a, live.id, start);
+      const farRuns = await of(far);
+      expect(farRuns).toHaveLength(1);
+      expect((await runDetail(farRuns[0]!.id)).sourceEventKey).toBe(
+        `appointment.upcoming:${far}:${closer.toISOString()}`,
+      );
+    } finally {
+      ok(await pause(live.id));
+    }
+  });
+
+  it('R32 condition operators: every operator the catalog offers decides as it reads, on controlled clients and invoices', async () => {
+    const guard = await tagOf('R32 guard');
+    const extra = await tagOf('R32 extra');
+    const second = await tagOf('R32 second');
+    const a = await freshClient('R32 Op A', {
+      accountType: 'BUSINESS',
+      source: 'Referral (fake)',
+      assignedUserId: staffA.id,
+    });
+    const b = await freshClient('R32 Op B', {
+      accountType: 'INDIVIDUAL',
+      status: 'ON_HOLD',
+      source: 'Website',
+      assignedUserId: adminA.id,
+    });
+    const c = await freshClient('R32 Op C', { accountType: 'INDIVIDUAL' });
+    for (const id of [a, b, c]) await tagClient(id, guard);
+    await tagClient(a, extra);
+    await tagClient(b, second);
+    await inFirm('a', (tx) =>
+      tx.clientProfile.create({ data: { businessId: firms.a, clientId: a, state: 'GA' } }),
+    );
+    const today = zonedDate(NY, Date.now());
+    const invoiceFor = (clientId: string, number: string, daysAgo: number, cents: number) =>
+      inFirm('a', async (tx) => {
+        const inv = await tx.invoice.create({
+          data: {
+            businessId: firms.a,
+            clientId,
+            number,
+            dueOn: new Date(`${addDays(today, -daysAgo)}T00:00:00.000Z`),
+          },
+          select: { id: true },
+        });
+        await tx.invoiceLine.create({
+          data: {
+            businessId: firms.a,
+            invoiceId: inv.id,
+            description: 'Fake',
+            unitAmountCents: cents,
+          },
+        });
+        await tx.invoice.update({
+          where: { id: inv.id },
+          data: { status: 'OPEN', issuedAt: new Date() },
+        });
+      });
+    const one = `INV-R32-${run}-1`;
+    const two = `INV-R32-${run}-2`;
+    await invoiceFor(a, one, 2, 9_000);
+    await invoiceFor(b, two, 10, 5_000);
+
+    const used = new Set<string>();
+    type Condition = { field: string; operator: string; value?: unknown };
+    const names = { [a]: 'A', [b]: 'B', [c]: 'C' };
+    /** The controlled clients a condition matches (the guard tag keeps every other record out). */
+    const clientsFor = async (conditions: Condition[], matchMode: 'ALL' | 'ANY' = 'ALL') => {
+      for (const x of conditions) used.add(x.operator);
+      const found = await matching({
+        trigger: { module: 'CLIENTS', event: 'client.created' },
+        matchMode,
+        conditions:
+          matchMode === 'ALL'
+            ? [{ field: 'tags', operator: 'INCLUDES', value: [guard] }, ...conditions]
+            : conditions,
+        sample: 10,
+      });
+      if (matchMode === 'ALL') expect(found.matchCount).toBe(found.sample.length);
+      return found.sample.map((r) => names[r.recordId] ?? r.label).sort();
+    };
+    const invoicesFor = async (conditions: Condition[]) => {
+      for (const x of conditions) used.add(x.operator);
+      const found = await matching({
+        trigger: { module: 'INVOICES_PAYMENTS', event: 'invoice.overdue' },
+        conditions: [{ field: 'clientTags', operator: 'INCLUDES', value: [guard] }, ...conditions],
+        sample: 10,
+      });
+      return found.sample.map((r) => r.label).sort();
+    };
+    used.add('INCLUDES');
+
+    expect(await clientsFor([])).toEqual(['A', 'B', 'C']);
+    // Status-like fields.
+    expect(await clientsFor([{ field: 'clientType', operator: 'IS', value: 'BUSINESS' }])).toEqual([
+      'A',
+    ]);
+    expect(
+      await clientsFor([{ field: 'clientType', operator: 'IS_NOT', value: 'BUSINESS' }]),
+    ).toEqual(['B', 'C']);
+    expect(
+      await clientsFor([{ field: 'status', operator: 'INCLUDES', value: ['NEW', 'IN_PROGRESS'] }]),
+    ).toEqual(['A', 'C']);
+    expect(await clientsFor([{ field: 'status', operator: 'EXCLUDES', value: ['NEW'] }])).toEqual([
+      'B',
+    ]);
+    expect(
+      await clientsFor([{ field: 'assignedUserId', operator: 'IS', value: staffA.id }]),
+    ).toEqual(['A']);
+    expect(await clientsFor([{ field: 'clientState', operator: 'IS', value: 'GA' }])).toEqual([
+      'A',
+    ]);
+    // Text.
+    expect(await clientsFor([{ field: 'source', operator: 'CONTAINS', value: 'ferr' }])).toEqual([
+      'A',
+    ]);
+    expect(
+      await clientsFor([{ field: 'source', operator: 'NOT_CONTAINS', value: 'ferr' }]),
+    ).toEqual(['B', 'C']);
+    expect(await clientsFor([{ field: 'source', operator: 'IS', value: 'Website' }])).toEqual([
+      'B',
+    ]);
+    expect(await clientsFor([{ field: 'source', operator: 'EXISTS' }])).toEqual(['A', 'B']);
+    expect(await clientsFor([{ field: 'source', operator: 'NOT_EXISTS' }])).toEqual(['C']);
+    // Lists.
+    expect(await clientsFor([{ field: 'tags', operator: 'INCLUDES', value: [extra] }])).toEqual([
+      'A',
+    ]);
+    expect(await clientsFor([{ field: 'tags', operator: 'EXCLUDES', value: [extra] }])).toEqual([
+      'B',
+      'C',
+    ]);
+    // All of, and any of.
+    expect(
+      await clientsFor([
+        { field: 'clientType', operator: 'IS', value: 'INDIVIDUAL' },
+        { field: 'status', operator: 'IS', value: 'NEW' },
+      ]),
+    ).toEqual(['C']);
+    expect(
+      await clientsFor(
+        [
+          { field: 'tags', operator: 'INCLUDES', value: [extra] },
+          { field: 'tags', operator: 'INCLUDES', value: [second] },
+        ],
+        'ANY',
+      ),
+    ).toEqual(['A', 'B']);
+    // Dates, from the firm's today.
+    expect(
+      await clientsFor([{ field: 'clientCreatedOn', operator: 'WITHIN_LAST', value: 2 }]),
+    ).toEqual(['A', 'B', 'C']);
+    expect(
+      await clientsFor([
+        { field: 'clientCreatedOn', operator: 'BEFORE', value: addDays(today, -3) },
+      ]),
+    ).toEqual([]);
+
+    // Money, numbers and a record's own date: 9,000 due 2 days ago; 5,000 due 10 days ago.
+    expect(await invoicesFor([])).toEqual([one, two]);
+    expect(
+      await invoicesFor([{ field: 'balanceCents', operator: 'GREATER_THAN', value: 7_000 }]),
+    ).toEqual([one]);
+    expect(
+      await invoicesFor([{ field: 'balanceCents', operator: 'LESS_THAN', value: 7_000 }]),
+    ).toEqual([two]);
+    expect(await invoicesFor([{ field: 'balanceCents', operator: 'IS', value: 5_000 }])).toEqual([
+      two,
+    ]);
+    expect(await invoicesFor([{ field: 'balanceCents', operator: 'EXISTS' }])).toEqual([one, two]);
+    expect(
+      await invoicesFor([{ field: 'daysOverdue', operator: 'GREATER_THAN', value: 5 }]),
+    ).toEqual([two]);
+    const fiveAgo = addDays(today, -5);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'BEFORE', value: fiveAgo }])).toEqual([
+      two,
+    ]);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'AFTER', value: fiveAgo }])).toEqual([
+      one,
+    ]);
+    expect(
+      await invoicesFor([{ field: 'dueOn', operator: 'ON', value: addDays(today, -2) }]),
+    ).toEqual([one]);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'WITHIN_LAST', value: 5 }])).toEqual([
+      one,
+    ]);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'WITHIN_NEXT', value: 5 }])).toEqual([]);
+    expect(await invoicesFor([{ field: 'dueOn', operator: 'NOT_EXISTS' }])).toEqual([]);
+    expect(
+      await invoicesFor([{ field: 'clientStatus', operator: 'IS_NOT', value: 'NEW' }]),
+    ).toEqual([two]);
+    expect(
+      await invoicesFor([{ field: 'clientTags', operator: 'EXCLUDES', value: [extra] }]),
+    ).toEqual([two]);
+
+    // Every operator any trigger's conditions offer was decided above.
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    const offered = new Set(
+      catalog.events.flatMap((e) => e.conditionFields.flatMap((f) => f.operators)),
+    );
+    expect([...offered].filter((o) => !used.has(o))).toEqual([]);
+    // An operator a field does not take is refused, never ignored.
+    expectError(
+      await call('post', '/rules/matches', ownerA, {
+        trigger: { module: 'CLIENTS', event: 'client.created' },
+        conditions: [{ field: 'source', operator: 'GREATER_THAN', value: 3 }],
+      }),
+      400,
+      'INVALID_DEFINITION',
+    );
+  });
+
+  it('R32 the approved catalog: every trigger listed reads this firm’s records, and every action is one the engine runs', async () => {
+    const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+    expect(catalog.events.length).toBeGreaterThan(40);
+    const today = zonedDate(NY, Date.now());
+    const failures: string[] = [];
+    for (const e of catalog.events) {
+      // Each timing the trigger offers, as a rule would save it.
+      for (const timing of e.timings) {
+        const offset = timing === 'BEFORE' || timing === 'AFTER';
+        const res = await call('post', '/rules/matches', ownerA, {
+          trigger: {
+            module: e.module,
+            event: e.code,
+            timing,
+            ...(offset ? { offsetValue: 1, offsetUnit: 'DAY' } : {}),
+            ...(e.code === 'client.on_date' ? { onDate: today } : {}),
+          },
+          sample: 1,
+        });
+        if (res.status !== 200) failures.push(`${e.code} ${timing}: ${res.status} ${codeOf(res)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    // An event outside the catalog is refused for a rule and for a count.
+    expectError(
+      await call('post', '/rules', ownerA, {
+        name: mark('R32 unknown'),
+        category: 'CLIENTS',
+        definition: { trigger: { module: 'CLIENTS', event: 'client.deleted' }, actions: [note()] },
+      }),
+      400,
+      'INVALID_DEFINITION',
+    );
+    // So is an action outside it.
+    expectError(
+      await call('post', '/rules', ownerA, {
+        name: mark('R32 unknown action'),
+        category: 'CLIENTS',
+        definition: clientCreated([{ id: 'x', type: 'DELETE_CLIENT', config: {} }]),
+      }),
+      400,
+      'INVALID_DEFINITION',
+    );
+    // Every action the catalog lists has its own step in the engine (none falls to "unknown").
+    const source = await readFile(
+      new URL('../../src/automations/engine.service.ts', import.meta.url),
+      'utf8',
+    );
+    expect(
+      catalog.actions.map((x) => x.type).filter((t) => !source.includes(`case '${t}'`)),
+    ).toEqual([]);
+  });
 });
 
 // ---------- R33: permissions and history ----------
@@ -1035,6 +1862,302 @@ describe('R33 permissions and history', () => {
     const now = await appliesTo();
     expect(now).toContain(`R33 After ${run}`);
     expect(now).not.toContain(tagId);
+  });
+
+  it('R33 view-only roles (Manager, Tax Preparer) read rules, versions, runs and templates, and every change is refused; a role with no Automations right reads nothing', async () => {
+    const live = await createRule(clientCreated(), { name: mark('R33 view only') });
+    ok(await activate(live.id));
+    const id = await freshClient('R33 Viewed');
+    expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+    const ran = (await runs(`?ruleId=${live.id}`)).items[0]!;
+    const draft = await createRule(clientCreated(), { name: mark('R33 view draft') });
+    const gone = await createRule(clientCreated(), { name: mark('R33 view archived') });
+    ok(await call('post', `/rules/${gone.id}/archive`, ownerA));
+    const template = AutomationTemplateDetail.parse(
+      ok(
+        await call('post', '/templates', ownerA, {
+          name: mark('R33 view template'),
+          category: 'CLIENTS',
+          definition: clientCreated(),
+        }),
+        201,
+      ),
+    );
+    // A failed run an Owner could retry.
+    const failing = await createRule(
+      clientCreated([{ id: 'mail', type: 'SEND_CLIENT_MESSAGE', config: { body: 'Hi' } }]),
+      { name: mark('R33 view failing') },
+    );
+    ok(await activate(failing.id));
+    await freshClient('R33 No contact');
+    await engine.scanRule(firms.a, failing.id);
+    const failed = (await runs(`?ruleId=${failing.id}`)).items[0]!;
+    expect(failed.status).toBe('FAILED');
+    const settingsBefore = AutomationSettingsView.parse(ok(await call('get', '/settings', ownerA)));
+    const exported = ok(await call('get', `/templates/${template.id}/export`, ownerA)) as object;
+    try {
+      for (const who of [managerA, preparerA]) {
+        // Reading: the rule, the version it ran, its runs and one run, the templates.
+        expect(
+          AutomationRulePage.parse(ok(await call('get', '/rules', who))).total,
+        ).toBeGreaterThan(0);
+        const seen = await rule(live.id, who);
+        expect(seen).toMatchObject({ id: live.id, canEdit: false, canActivate: false });
+        ok(await call('get', `/rules/${live.id}/versions/1`, who));
+        expect((await runs(`?ruleId=${live.id}`, who)).items.map((r) => r.id)).toEqual([ran.id]);
+        expect(await runDetail(ran.id, who)).toMatchObject({
+          status: 'SUCCESS',
+          client: { id },
+          canRerun: false,
+        });
+        ok(await call('get', '/runs/summary', who));
+        ok(await call('get', '/templates', who));
+        ok(await call('get', `/templates/${template.id}`, who));
+        ok(await call('get', '/overview', who));
+
+        // Every change, by its own route.
+        const etag = seen.etag;
+        const refused: [string, Response][] = [
+          [
+            'create',
+            await call('post', '/rules', who, {
+              name: mark('R33 not allowed'),
+              category: 'CLIENTS',
+              definition: clientCreated(),
+            }),
+          ],
+          ['rename', await call('patch', `/rules/${live.id}`, who, { name: mark('x'), etag })],
+          [
+            'edit',
+            await call('put', `/rules/${live.id}/definition`, who, {
+              definition: clientCreated(),
+              etag,
+            }),
+          ],
+          ['activate', await activate(draft.id, who)],
+          ['pause', await call('post', `/rules/${live.id}/pause`, who, {})],
+          ['duplicate', await call('post', `/rules/${live.id}/duplicate`, who, {})],
+          ['archive', await call('post', `/rules/${draft.id}/archive`, who)],
+          ['restore', await call('post', `/rules/${gone.id}/restore`, who)],
+          ['test', await call('post', `/rules/${live.id}/test`, who, {})],
+          [
+            'save as template',
+            await call('post', `/rules/${live.id}/save-as-template`, who, { name: mark('x') }),
+          ],
+          [
+            'count matches',
+            await call('post', '/rules/matches', who, {
+              trigger: { module: 'CLIENTS', event: 'client.created' },
+            }),
+          ],
+          [
+            'new template',
+            await call('post', '/templates', who, {
+              name: mark('x'),
+              category: 'CLIENTS',
+              definition: clientCreated(),
+            }),
+          ],
+          ['import template', await call('post', '/templates/import', who, exported)],
+          ['use template', await call('post', `/templates/${template.id}/use`, who, {})],
+          ['archive template', await call('post', `/templates/${template.id}/archive`, who)],
+          ['export template', await call('get', `/templates/${template.id}/export`, who)],
+          ['retry', await call('post', `/runs/${failed.id}/rerun`, who, { reason: 'Again' })],
+          ['export CSV', await call('post', '/runs/export', who, { filter: {} })],
+          ['export PDF', await call('post', '/runs/export', who, { filter: {}, format: 'PDF' })],
+          ['settings', await call('put', '/settings', who, { maxDepth: 4 })],
+          ['missed runs', await call('put', '/settings', who, { missedRunPolicy: 'SKIP' })],
+          ['conflicts', await call('put', '/settings', who, { conflictPolicy: 'SKIP_BOTH' })],
+          ['pause all', await call('post', '/settings/pause', who)],
+          ['resume all', await call('post', '/settings/resume', who, { backlog: 'RUN_NOW' })],
+          [
+            'confirm',
+            await call('post', '/confirmations', who, {
+              event: 'client.custom_event',
+              recordId: id,
+              occurrence: 'r33',
+              reference: 'Fake event',
+            }),
+          ],
+        ];
+        expect(
+          refused.filter(([, res]) => res.status !== 403).map(([what, res]) => [what, res.status]),
+        ).toEqual([]);
+      }
+      // Nothing changed.
+      expect((await rule(live.id)).status).toBe('ACTIVE');
+      expect((await rule(draft.id)).status).toBe('DRAFT');
+      expect((await rule(gone.id)).status).toBe('ARCHIVED');
+      expect((await runDetail(failed.id)).rerun.count).toBe(0);
+      expect(
+        AutomationSettingsView.parse(ok(await call('get', '/settings', ownerA))),
+      ).toMatchObject({
+        maxDepth: settingsBefore.maxDepth,
+        missedRunPolicy: settingsBefore.missedRunPolicy,
+        conflictPolicy: settingsBefore.conflictPolicy,
+        pausedAt: null,
+      });
+      // No Automations right at all: not even the list or a run.
+      for (const path of ['/rules', `/rules/${live.id}`, '/runs', `/runs/${ran.id}`, '/templates'])
+        expect([path, (await call('get', path, readOnlyA)).status]).toEqual([path, 403]);
+    } finally {
+      await resumeIfPaused();
+      for (const r of [live, failing]) ok(await pause(r.id));
+    }
+  });
+
+  it('R33 history: an edit makes a new version, the run keeps the version it used, and each change names who made it', async () => {
+    const live = await createRule(clientCreated([note({ config: { body: 'First wording' } })]), {
+      name: mark('R33 versions'),
+    });
+    ok(await activate(live.id, adminA));
+    const id = await freshClient('R33 Versioned');
+    expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+    const ran = (await runs(`?ruleId=${live.id}`)).items[0]!;
+    // Edited after it ran.
+    const edited = AutomationRuleDetail.parse(
+      ok(
+        await call('put', `/rules/${live.id}/definition`, adminA, {
+          definition: clientCreated([note({ config: { body: 'Second wording' } })]),
+          etag: (await rule(live.id)).etag,
+        }),
+      ),
+    );
+    expect(edited.currentVersion).toBe(2);
+    expect(
+      edited.versions
+        .map((v) => [v.version, v.runCount, v.createdBy?.userId])
+        .sort((x, y) => Number(x[0]) - Number(y[0])),
+    ).toEqual([
+      [1, 1, ownerA.id],
+      [2, 0, adminA.id],
+    ]);
+    // The run still shows the rule as it was when it ran, and says it changed since.
+    const detail = await runDetail(ran.id);
+    expect(detail).toMatchObject({ ruleVersion: 1, ruleChanged: true });
+    expect(detail.ruleSnapshot.actions[0]?.config).toMatchObject({ body: 'First wording' });
+    const v1 = ok(await call('get', `/rules/${live.id}/versions/1`, ownerA)) as {
+      definition: { actions: { config: { body: string } }[] };
+    };
+    expect(v1.definition.actions[0]?.config.body).toBe('First wording');
+    expect(await notesOf(id)).toBe(1);
+
+    // Archived and restored: versions, run counts and the run are as they were.
+    ok(await pause(live.id));
+    ok(await call('post', `/rules/${live.id}/archive`, ownerA));
+    // An archived rule can't be turned on or edited until it is restored.
+    expect((await activate(live.id)).status).toBeGreaterThanOrEqual(400);
+    const restored = AutomationRuleDetail.parse(
+      ok(await call('post', `/rules/${live.id}/restore`, ownerA)),
+    );
+    expect(restored).toMatchObject({ status: 'DRAFT', archived: false, currentVersion: 2 });
+    expect(restored.versions.map((v) => v.runCount).sort()).toEqual([0, 1]);
+    expect(restored.stats).toMatchObject({ runs: 1, succeeded: 1 });
+    expect(await runDetail(ran.id)).toMatchObject({ status: 'SUCCESS', ruleVersion: 1 });
+    // Restored as a draft, it does nothing until it is turned on; then it acts on what is new and
+    // never again on the client it already handled.
+    const whileDraft = await freshClient('R33 While draft');
+    expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+    expect(await notesOf(whileDraft)).toBe(0);
+    ok(await activate(live.id));
+    try {
+      const later = await freshClient('R33 After restore');
+      await engine.scanRule(firms.a, live.id);
+      expect(await notesOf(later)).toBe(1);
+      expect(await notesOf(id)).toBe(1);
+      expect(await runDetail(ran.id)).toMatchObject({ status: 'SUCCESS', ruleVersion: 1 });
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 0 });
+    } finally {
+      ok(await pause(live.id));
+    }
+
+    // The audit trail: each change in order, with the member who made it.
+    const trail = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a, entityId: live.id },
+        select: { action: true, actorUserId: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    );
+    const by = (action: string) =>
+      trail.filter((t) => t.action === action).map((t) => t.actorUserId);
+    expect(by('automation_rule.created')).toEqual([ownerA.id]);
+    expect(by('automation_rule.activated')).toEqual([adminA.id, ownerA.id]);
+    expect(by('automation_rule.archived')).toEqual([ownerA.id]);
+    expect(by('automation_rule.restored')).toEqual([ownerA.id]);
+    expect(trail.map((t) => t.action)).toEqual(
+      expect.arrayContaining(['automation_rule.paused', 'automation_rule.version_saved']),
+    );
+    expect(trail.every((t) => t.actorUserId !== null)).toBe(true);
+  });
+
+  it('R33 a renamed tag reads by its new name everywhere a rule shows it, and an archived one never as an id', async () => {
+    const [condTag, actionTag] = await inFirm('a', async (tx) => [
+      (await tx.tag.create({ data: { businessId: firms.a, name: `R33 Cond old ${run}` } })).id,
+      (await tx.tag.create({ data: { businessId: firms.a, name: `R33 Act old ${run}` } })).id,
+    ]);
+    const live = await createRule(
+      clientCreated([{ id: 'tags', type: 'ADD_CLIENT_TAGS', config: { tagIds: [actionTag] } }], {
+        conditions: [{ field: 'tags', operator: 'INCLUDES', value: [condTag] }],
+      }),
+      { name: mark('R33 tag names') },
+    );
+    ok(await activate(live.id));
+    try {
+      const id = await freshClient('R33 Tagged');
+      await inFirm('a', (tx) =>
+        tx.clientTag.create({ data: { businessId: firms.a, clientId: id, tagId: condTag } }),
+      );
+      expect(await engine.scanRule(firms.a, live.id)).toMatchObject({ started: 1 });
+      await inFirm('a', async (tx) => {
+        await tx.tag.update({ where: { id: condTag }, data: { name: `R33 Cond new ${run}` } });
+        await tx.tag.update({ where: { id: actionTag }, data: { name: `R33 Act new ${run}` } });
+      });
+      const ids = [condTag, actionTag];
+      const noIds = (text: string) => ids.every((x) => !text.includes(x));
+      // The rule, in the list and opened.
+      const detail = await rule(live.id);
+      expect(detail.appliesTo).toContain(`R33 Cond new ${run}`);
+      expect(detail.appliesTo).not.toContain('R33 Cond old');
+      expect(noIds(`${detail.appliesTo} ${detail.actionsSummary} ${detail.triggerSummary}`)).toBe(
+        true,
+      );
+      // The builder's choices for the condition and for the action.
+      const catalog = AutomationCatalog.parse(ok(await call('get', '/catalog', ownerA)));
+      const choice = catalog.events
+        .find((e) => e.code === 'client.created')
+        ?.conditionFields.find((f) => f.field === 'tags')
+        ?.options.find((o) => o.value === condTag);
+      expect(choice?.label).toBe(`R33 Cond new ${run}`);
+      // The preview before activation.
+      const preview = ok(await call('post', `/rules/${live.id}/test`, ownerA, {})) as Record<
+        string,
+        unknown
+      >;
+      const previewText = JSON.stringify(preview);
+      expect(previewText).not.toContain('R33 Cond old');
+      // The logs: the run's own lines and the exported file read in words too.
+      const ran = (await runs(`?ruleId=${live.id}`)).items[0]!;
+      expect(noIds(`${ran.trigger} ${ran.rule.name}`)).toBe(true);
+      const file = AutomationLogExport.parse(
+        ok(await call('post', '/runs/export', ownerA, { filter: { ruleId: live.id } })),
+      );
+      const csv = (
+        files.objects.get(decodeURIComponent(file.url.slice('memory:'.length).split('?')[0]!)) ??
+        Buffer.alloc(0)
+      ).toString('utf8');
+      expect(csv).toContain(live.name);
+      expect(noIds(csv)).toBe(true);
+      // Archived later: still a name, marked as removed, never the id.
+      await inFirm('a', (tx) =>
+        tx.tag.update({ where: { id: condTag }, data: { archivedAt: new Date() } }),
+      );
+      const after = (await rule(live.id)).appliesTo;
+      expect(after).toContain(`R33 Cond new ${run}`);
+      expect(after).not.toContain(condTag);
+    } finally {
+      ok(await pause(live.id));
+    }
   });
 });
 
@@ -1215,6 +2338,399 @@ describe('R34 manual confirmation and import', () => {
       'TEMPLATE_UNAVAILABLE',
     );
     expect(await rulesNow()).toBe(before);
+  });
+
+  const switchTo = async (on: boolean) =>
+    ok(await call('put', '/settings', ownerA, { manualConfirmationEnabled: on }));
+  const documentFor = (clientId: string) =>
+    inFirm('a', async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId: firms.a, kind: 'ANNUAL_TAX', name: mark('R34 service') },
+        select: { id: true },
+      });
+      const engagement = await tx.engagement.create({
+        data: { businessId: firms.a, clientId, serviceId: service.id, title: 'Tax (fake)' },
+        select: { id: true },
+      });
+      const tag = randomUUID();
+      const doc = await tx.document.create({
+        data: {
+          businessId: firms.a,
+          clientId,
+          engagementId: engagement.id,
+          direction: 'CLIENT_TO_FIRM',
+          fileName: 'Fake acknowledgment.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          sha256: tag.replace(/-/g, '').padEnd(64, '0'),
+          s3Key: `tenant/${firms.a}/e2e/${tag}.pdf`,
+        },
+        select: { id: true },
+      });
+      return doc.id;
+    });
+
+  it('R34 one occurrence at a time: no list is taken, each occurrence is its own confirmation, and another firm’s record is never found', async () => {
+    await switchTo(true);
+    try {
+      const client = await freshClient('R34 One at a time');
+      const other = await freshClient('R34 Second return');
+      const [first, second] = [await taxReturn(client), await taxReturn(other)];
+      const body = { event: 'tax_return.accepted', recordId: first, occurrence: '2025' };
+      // One record and one occurrence per request: a list in any shape is refused.
+      for (const many of [
+        [body, { ...body, recordId: second }],
+        { ...body, recordId: [first, second] },
+        { ...body, recordIds: [first, second] },
+        { ...body, occurrence: ['2024', '2025'] },
+        { confirmations: [body] },
+      ]) {
+        expect((await confirm(many)).status).toBe(400);
+      }
+      expect(
+        AutomationConfirmationList.parse(
+          ok(await call('get', `/confirmations?recordId=${first}`, ownerA)),
+        ).items,
+      ).toEqual([]);
+
+      const manual = await createRule(
+        {
+          trigger: { module: 'TAX_RETURNS', event: 'tax_return.accepted' },
+          actions: [note()],
+          // No duplicate window, so a second year of the same return is not held back by it.
+          settings: { preventDuplicatesDays: 0 },
+        },
+        { name: mark('R34 each occurrence'), category: 'TAX_RETURNS' },
+      );
+      ok(await activate(manual.id));
+      try {
+        // One by one: the first return's 2025, then the second return's, then another year.
+        ok(await confirm(body), 201);
+        ok(await confirm({ ...body, recordId: second }), 201);
+        ok(await confirm({ ...body, occurrence: '2024' }), 201);
+        expectError(await confirm(body), 409, 'ALREADY_CONFIRMED');
+        expect(await engine.scanRule(firms.a, manual.id)).toMatchObject({ started: 3 });
+        expect(await engine.scanRule(firms.a, manual.id)).toMatchObject({ started: 0 });
+        // One run per confirmed occurrence: two for the first client, one for the second.
+        expect(await notesOf(client)).toBe(2);
+        expect(await notesOf(other)).toBe(1);
+        const keys = (await runs(`?ruleId=${manual.id}&pageSize=10`)).items.map((r) => r.id);
+        expect(keys).toHaveLength(3);
+      } finally {
+        ok(await pause(manual.id));
+      }
+
+      // Firm B can neither confirm firm A's return nor see its confirmations.
+      ok(await call('put', '/settings', ownerB, { manualConfirmationEnabled: true }, 'b'));
+      expect((await call('post', '/confirmations', ownerB, body, 'b')).status).toBe(404);
+      expect(
+        AutomationConfirmationList.parse(
+          ok(await call('get', `/confirmations?recordId=${first}`, ownerB, undefined, 'b')),
+        ).items,
+      ).toEqual([]);
+      ok(await call('put', '/settings', ownerB, { manualConfirmationEnabled: false }, 'b'));
+    } finally {
+      await switchTo(false);
+    }
+  });
+
+  it('R34 who may confirm, and what is kept: the switch, the roles, the client’s own evidence, and an audit row without the typed text', async () => {
+    const client = await freshClient('R34 Evidence');
+    const stranger = await freshClient('R34 Someone else');
+    const id = await taxReturn(client);
+    const mine = await documentFor(client);
+    const theirs = await documentFor(stranger);
+    const body = {
+      event: 'tax_return.accepted',
+      recordId: id,
+      occurrence: '2025',
+      reference: `ACK-${run}`,
+      note: `Called the fake agency ${run}`,
+    };
+    // Off (the default): nobody confirms, not even the Owner.
+    expectError(await confirm(body), 409, 'MANUAL_CONFIRMATION_OFF');
+    await switchTo(true);
+    try {
+      // Staff and the view-only roles are refused; nothing is recorded for them.
+      for (const who of [staffA, managerA, preparerA, readOnlyA])
+        expect([who.email, (await confirm(body, who)).status]).toEqual([who.email, 403]);
+      // Evidence must be a document of the same client, in this firm.
+      expect((await confirm({ ...body, evidenceDocumentId: theirs })).status).toBe(404);
+      expect((await confirm({ ...body, evidenceDocumentId: randomUUID() })).status).toBe(404);
+      expect(
+        AutomationConfirmationList.parse(
+          ok(await call('get', `/confirmations?recordId=${id}`, ownerA)),
+        ).items,
+      ).toEqual([]);
+
+      // An Admin confirms, with the client's own document as evidence.
+      const made = AutomationEventConfirmation.parse(
+        ok(await confirm({ ...body, evidenceDocumentId: mine }, adminA), 201),
+      );
+      expect(made).toMatchObject({
+        recordKind: 'tax_return',
+        recordId: id,
+        occurrence: '2025',
+        client: { id: client },
+        confirmedBy: { userId: adminA.id },
+        reference: body.reference,
+        note: body.note,
+        evidenceDocumentId: mine,
+        providerEvidence: null,
+      });
+      expect(Date.parse(made.confirmedAt)).toBeGreaterThan(Date.now() - 60_000);
+      // The audit row: who, what record and occurrence, and that there was a reference and
+      // evidence. Never the reference or the note themselves.
+      const audit = await inFirm('a', (tx) =>
+        tx.auditLog.findFirstOrThrow({
+          where: { businessId: firms.a, action: 'automation_event.confirmed', entityId: made.id },
+          select: { metadata: true, actorUserId: true },
+        }),
+      );
+      expect(audit.actorUserId).toBe(adminA.id);
+      expect(audit.metadata).toMatchObject({
+        event: 'tax_return.accepted',
+        recordId: id,
+        clientId: client,
+        occurrence: '2025',
+        hasReference: true,
+        hasEvidence: true,
+      });
+      const text = JSON.stringify(audit.metadata);
+      expect(text).not.toContain(body.reference);
+      expect(text).not.toContain('fake agency');
+      // A member who can't see every client can't list confirmations they could not make.
+      const listed = await call('get', `/confirmations?recordId=${id}`, readOnlyA);
+      expect(listed.status).toBe(403);
+    } finally {
+      await switchTo(false);
+    }
+  });
+
+  it('R34 the same event from both sides: a member confirms, the provider confirms later, and each rule (Manual, Integration verified, Either) runs once', async () => {
+    await switchTo(true);
+    const onAccepted = (source: string | undefined, name: string) =>
+      createRule(
+        {
+          trigger: {
+            module: 'TAX_RETURNS',
+            event: 'tax_return.accepted',
+            ...(source ? { source } : {}),
+          },
+          actions: [note({ config: { body: name } })],
+        },
+        { name: mark(name), category: 'TAX_RETURNS' },
+      );
+    const manual = await onAccepted(undefined, 'R34 manual');
+    const verified = await onAccepted('INTEGRATION_VERIFIED', 'R34 verified');
+    const either = await onAccepted('EITHER', 'R34 either source');
+    const all = [manual, verified, either];
+    for (const r of all) ok(await activate(r.id));
+    const scanAll = async () => {
+      let started = 0;
+      for (const r of all) started += (await engine.scanRule(firms.a, r.id)).started;
+      return started;
+    };
+    try {
+      const client = await freshClient('R34 Both sides');
+      const id = await taxReturn(client);
+      // Nothing confirmed: nothing runs.
+      expect(await scanAll()).toBe(0);
+      ok(await confirm({ event: 'tax_return.accepted', recordId: id, occurrence: '2025' }), 201);
+      // Manual and Either run now; Integration verified waits.
+      expect(await scanAll()).toBe(2);
+      expect(await scanAll()).toBe(0);
+      expect((await runs(`?ruleId=${verified.id}`)).total).toBe(0);
+      // The provider confirms the same event, and (as providers do) sends it twice.
+      const evidence = () =>
+        inFirm('a', (tx) =>
+          attachProviderEvidence(tx, firms.a, `tax_return.accepted:${id}:2025`, {
+            provider: 'fake_efile',
+            reference: 'PRV-R34-BOTH',
+            verifiedAt: new Date(),
+          }),
+        );
+      expect(await evidence()).toBe(true);
+      expect(await evidence()).toBe(false);
+      // Only the rule that was waiting runs; the two that already ran never run again.
+      expect(await scanAll()).toBe(1);
+      expect(await scanAll()).toBe(0);
+      for (const r of all)
+        expect([r.name, (await runs(`?ruleId=${r.id}`)).total]).toEqual([r.name, 1]);
+      expect(await notesOf(client)).toBe(3);
+      // Still one confirmation for the occurrence, with the evidence beside it.
+      const list = AutomationConfirmationList.parse(
+        ok(await call('get', `/confirmations?recordId=${id}`, ownerA)),
+      );
+      expect(list.items).toHaveLength(1);
+      expect(list.items[0]?.providerEvidence).toMatchObject({ reference: 'PRV-R34-BOTH' });
+      // Evidence for an occurrence nobody confirmed attaches to nothing and starts nothing.
+      expect(
+        await inFirm('a', (tx) =>
+          attachProviderEvidence(tx, firms.a, `tax_return.accepted:${id}:2031`, {
+            provider: 'fake_efile',
+            reference: 'PRV-NONE',
+            verifiedAt: new Date(),
+          }),
+        ),
+      ).toBe(false);
+      expect(await scanAll()).toBe(0);
+    } finally {
+      for (const r of all) ok(await pause(r.id));
+      await switchTo(false);
+    }
+  });
+
+  it('R34 import, the other cases: pasted text as it was exported, a rule or a broken file refused, another firm’s choices left out, and what is missing blocks activation', async () => {
+    const tagId = await inFirm(
+      'a',
+      async (tx) =>
+        (await tx.tag.create({ data: { businessId: firms.a, name: mark('R34 tag') } })).id,
+    );
+    const source = AutomationTemplateDetail.parse(
+      ok(
+        await call('post', '/templates', ownerA, {
+          name: mark('R34 source two'),
+          category: 'CLIENTS',
+          definition: clientCreated([
+            note({ config: { body: 'Welcome {{client.name}}' } }),
+            { id: 'tags', type: 'ADD_CLIENT_TAGS', config: { tagIds: [tagId] } },
+          ]),
+        }),
+        201,
+      ),
+    );
+    type Exported = {
+      format: string;
+      schemaVersion: number;
+      template: {
+        name: string;
+        category: string;
+        definition: {
+          conditions?: object[];
+          actions: { id: string; type: string; config: Record<string, unknown> }[];
+          settings?: Record<string, unknown>;
+        };
+      };
+    };
+    const exported = ok(await call('get', `/templates/${source.id}/export`, ownerA)) as Exported;
+    // The file names none of the firm's records: the tag it added is not in it.
+    expect(JSON.stringify(exported)).not.toContain(tagId);
+    const imp = (body: unknown) => call('post', '/templates/import', ownerA, body as object);
+    const named = (over: (e: Exported) => void = () => undefined) => {
+      const e = structuredClone(exported);
+      e.template.name = mark('R34 pasted');
+      over(e);
+      return e;
+    };
+    const rulesNow = () =>
+      inFirm('a', (tx) => tx.automationRule.count({ where: { businessId: firms.a } }));
+    const before = await rulesNow();
+
+    // Pasted text is the file's own text: read back from its JSON, it imports the same.
+    const pasted = AutomationTemplateDetail.parse(
+      ok(await imp(JSON.parse(JSON.stringify(named(), null, 2))), 201),
+    );
+    expect(pasted.definition.actions.map((x) => x.type)).toEqual([
+      'ADD_CLIENT_NOTE',
+      'ADD_CLIENT_TAGS',
+    ]);
+    expect(pasted.createdBy?.userId).toBe(ownerA.id);
+
+    // Not a template file: a rule's own JSON, an empty object, a list, a newer or older
+    // version, a version as text, an unknown extra part.
+    const asRule = { name: mark('R34 a rule'), category: 'CLIENTS', definition: clientCreated() };
+    for (const [what, body] of [
+      ['a rule', asRule],
+      ['an empty object', {}],
+      ['a list', [named()]],
+      [
+        'version 0',
+        named((e) => {
+          e.schemaVersion = 0;
+        }),
+      ],
+      [
+        'version 3',
+        named((e) => {
+          e.schemaVersion = 3;
+        }),
+      ],
+      ['version as text', { ...named(), schemaVersion: '1' }],
+      ['an extra part', { ...named(), activate: true }],
+      ['a status inside', { ...named(), template: { ...named().template, status: 'ACTIVE' } }],
+      [
+        'no actions',
+        named((e) => {
+          e.template.definition.actions = [];
+        }),
+      ],
+      [
+        'an unknown action',
+        named((e) => {
+          e.template.definition.actions[0]!.type = 'RUN_SCRIPT';
+        }),
+      ],
+    ] as const) {
+      const res = await imp(body);
+      expect([what, res.status]).toEqual([what, 400]);
+    }
+
+    // Another firm's choices typed into the file (a tag, a member, a message template) are
+    // left out; a value that looks like a key is left out too.
+    const foreign = AutomationTemplateDetail.parse(
+      ok(
+        await imp(
+          named((e) => {
+            e.template.definition.actions = [
+              { id: 'tags', type: 'ADD_CLIENT_TAGS', config: { tagIds: [randomUUID()] } },
+              {
+                id: 'assign',
+                type: 'ASSIGN_CLIENT',
+                config: { assigneeUserId: ownerB.id },
+              },
+              {
+                id: 'msg',
+                type: 'SEND_CLIENT_MESSAGE',
+                config: { templateId: randomUUID(), body: 'Hello {{client.name}}' },
+              },
+            ];
+            e.template.definition.conditions = [
+              { field: 'tags', operator: 'INCLUDES', value: [randomUUID()] },
+              { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+            ];
+          }),
+        ),
+        201,
+      ),
+    );
+    expect(foreign.definition.actions.map((x) => [x.type, x.config])).toEqual([
+      ['ADD_CLIENT_TAGS', {}],
+      ['ASSIGN_CLIENT', {}],
+      ['SEND_CLIENT_MESSAGE', { body: 'Hello {{client.name}}' }],
+    ]);
+    expect(foreign.definition.conditions).toEqual([
+      { field: 'clientType', operator: 'IS', value: 'BUSINESS' },
+    ]);
+    expect(JSON.stringify(foreign)).not.toContain(ownerB.id);
+
+    // Importing made templates only. Using one makes a draft that says what is still to choose
+    // and can't be turned on until it is chosen.
+    expect(await rulesNow()).toBe(before);
+    const draft = AutomationRuleDetail.parse(
+      ok(await call('post', `/templates/${foreign.id}/use`, ownerA, {}), 201),
+    );
+    expect(draft.status).toBe('DRAFT');
+    expect(draft.activationBlockers.length).toBeGreaterThanOrEqual(2);
+    expectError(await activate(draft.id), 409, 'NOT_READY');
+    expect((await rule(draft.id)).status).toBe('DRAFT');
+    expect(await rulesNow()).toBe(before + 1);
+    // Firm B never sees firm A's imported templates.
+    expectError(
+      await call('get', `/templates/${foreign.id}`, ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
   });
 });
 

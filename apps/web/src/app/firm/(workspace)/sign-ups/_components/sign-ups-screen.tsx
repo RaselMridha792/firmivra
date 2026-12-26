@@ -564,15 +564,25 @@ function RowCheck({ row }: { row: ClientSignUp }) {
       </Badge>
     );
   }
-  return row.match === 'POTENTIAL_MATCH' ? (
-    <span className="inline-flex items-center gap-2 whitespace-nowrap">
-      <WarningCircle aria-hidden weight="fill" className="size-5 text-warning" />
-      <Badge tone="warning">Potential match</Badge>
+  const check =
+    row.match === 'POTENTIAL_MATCH' ? (
+      <span className="inline-flex items-center gap-2 whitespace-nowrap">
+        <WarningCircle aria-hidden weight="fill" className="size-5 text-warning" />
+        <Badge tone="warning">Potential match</Badge>
+      </span>
+    ) : (
+      <span className="inline-flex items-center gap-2 whitespace-nowrap font-medium text-success">
+        <CheckCircle aria-hidden weight="fill" className="size-5" />
+        No match found
+      </span>
+    );
+  // R04: the applicant wasn't sure of the account type, so the firm confirms it.
+  return row.classificationReview ? (
+    <span className="flex flex-col items-start gap-1">
+      {check}
+      <Badge tone="warning">Confirm account type</Badge>
     </span>
   ) : (
-    <span className="inline-flex items-center gap-2 whitespace-nowrap font-medium text-success">
-      <CheckCircle aria-hidden weight="fill" className="size-5" />
-      No match found
-    </span>
+    check
   );
 }

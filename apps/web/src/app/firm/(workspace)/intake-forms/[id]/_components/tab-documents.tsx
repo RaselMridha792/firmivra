@@ -6,6 +6,7 @@ import { InfoCard } from './detail-cards';
 import { useDetail } from './detail-frame';
 import { FileTile } from './detail-rail';
 import { Quiet, stamp } from './detail-shared';
+import { OutstandingList, useOutstanding } from './outstanding-list';
 
 const SCAN = {
   CLEAN: { label: 'Clean', tone: 'success' },
@@ -18,6 +19,7 @@ const SCAN = {
 export function DocumentsTab() {
   const { record, loading } = useDetail();
   const docs = record?.documents ?? [];
+  const outstanding = useOutstanding();
   return (
     <InfoCard
       icon={FolderOpen}
@@ -56,6 +58,12 @@ export function DocumentsTab() {
           ))}
         </ul>
       )}
+      {outstanding.length > 0 ? (
+        <section className="mt-4 border-t border-divider pt-3" data-testid="documents-outstanding">
+          <h3 className="mb-2 font-display text-base font-bold text-heading">Outstanding Items</h3>
+          <OutstandingList items={outstanding} />
+        </section>
+      ) : null}
     </InfoCard>
   );
 }

@@ -142,6 +142,8 @@ const clientFields = () => [
   ]),
 ];
 
+/** Automations Review 3 R03: "Provider event received" (offered with an accounting app connected). */
+const PROVIDER_EVENT = 'integration.provider_event';
 /** [code, module, label, example, phrase after an offset, timings, extra fields]. */
 const buildEvents = (): [
   string,
@@ -282,6 +284,34 @@ const buildEvents = (): [
     ['IMMEDIATE'],
     [],
   ],
+  // Automations Review 3 R15: Invoices' own changes, as the API's catalog has them.
+  [
+    'invoice.partially_paid',
+    'INVOICES_PAYMENTS',
+    'Invoice partially paid',
+    'When a payment is recorded and part of the invoice is still owed',
+    'partial payment',
+    ['IMMEDIATE', 'AFTER'],
+    [COND('balanceCents', 'Balance due', 'MONEY'), COND('paymentCents', 'Payment amount', 'MONEY')],
+  ],
+  [
+    'invoice.paid_in_full',
+    'INVOICES_PAYMENTS',
+    'Invoice paid in full',
+    'When an invoice is fully paid, online or offline',
+    'payment in full',
+    ['IMMEDIATE', 'AFTER'],
+    [COND('balanceCents', 'Balance due', 'MONEY')],
+  ],
+  [
+    'invoice.canceled',
+    'INVOICES_PAYMENTS',
+    'Invoice canceled',
+    'When an invoice is canceled',
+    'cancellation',
+    ['IMMEDIATE', 'AFTER'],
+    [COND('balanceCents', 'Balance due', 'MONEY')],
+  ],
   [
     'payroll.run_completed',
     'PAYROLL',
@@ -336,6 +366,26 @@ const buildEvents = (): [
     'sync failed',
     ['IMMEDIATE'],
     [],
+  ],
+  // Automations Review 3 R03: a supported integration event about one client. The API lists it
+  // only while a provider adapter reports client events; here that is the mock firm with its
+  // accounting app connected (`catalog()` below leaves it out otherwise).
+  [
+    PROVIDER_EVENT,
+    'INTEGRATIONS',
+    'Provider event received',
+    'When a connected app reports a supported event for a client',
+    'provider event',
+    ['IMMEDIATE', 'AFTER'],
+    [
+      COND('integrationConnectionId', 'Connection', 'STATUS', [
+        ['0195b000-0000-7000-8000-0000000000c1', 'QuickBooks Online · Synthetic Books LLC'],
+      ]),
+      COND('providerEventType', 'Event type', 'STATUS', [
+        ['invoice.paid', 'Invoice paid in the accounting app'],
+        ['estimate.accepted', 'Estimate accepted'],
+      ]),
+    ],
   ],
   [
     'custom.scheduled_check',
@@ -459,6 +509,16 @@ const ACTIONS: Omit<AutomationActionTypeInfo, 'needsClient'>[] = [
         choices: [],
         templateKind: 'EMAIL',
         help: 'Only active email templates that are included in automations.',
+      },
+      // The email written in the rule itself, with merge fields, as the API's action has it.
+      {
+        key: 'body',
+        label: 'Email',
+        type: 'LONG_TEXT',
+        required: false,
+        choices: [],
+        templateKind: null,
+        help: 'Merge fields like {{client.name}} are filled in.',
       },
     ],
   },
@@ -585,10 +645,15 @@ const ACTIONS: Omit<AutomationActionTypeInfo, 'needsClient'>[] = [
     ],
   },
 ];
-const VARIABLES = [
+const VARIABLES: AutomationCatalog['variables'] = [
   { key: 'client.name', label: 'Client name' },
   { key: 'deadline.name', label: 'Deadline name' },
   { key: 'deadline.dueOn', label: 'Deadline due date' },
+  // Automations Review 3 R15: an invoice trigger's own values, as the API's catalog has them.
+  { key: 'invoice.number', label: 'Invoice number', recordKind: 'invoice' },
+  { key: 'invoice.balanceDue', label: 'Invoice balance still owed', recordKind: 'invoice' },
+  { key: 'invoice.total', label: 'Invoice total', recordKind: 'invoice' },
+  { key: 'invoice.dueDate', label: 'Invoice due date', recordKind: 'invoice' },
 ];
 
 const buildCatalog = (): AutomationCatalog => ({
@@ -599,7 +664,14 @@ const buildCatalog = (): AutomationCatalog => ({
     label,
     example,
     recordKind:
-      CONFIRMABLE[code] ?? (module === 'COMPLIANCE_DEADLINES' ? 'deadline' : module.toLowerCase()),
+      CONFIRMABLE[code] ??
+      (code === PROVIDER_EVENT
+        ? 'client'
+        : module === 'COMPLIANCE_DEADLINES'
+          ? 'deadline'
+          : module === 'INVOICES_PAYMENTS'
+            ? 'invoice'
+            : module.toLowerCase()),
     timings,
     anchor: timings.includes('BEFORE')
       ? `the ${phrase}`
@@ -609,7 +681,8 @@ const buildCatalog = (): AutomationCatalog => ({
     conditionFields: [...clientFields(), ...extra],
     confirmation: CONFIRMABLE[code] ? { integrationAvailable: false } : null,
     // The firm's own events (a team member, a connection) have no client.
-    hasClient: module !== 'STAFF_MANAGEMENT' && module !== 'INTEGRATIONS',
+    hasClient:
+      code === PROVIDER_EVENT || (module !== 'STAFF_MANAGEMENT' && module !== 'INTEGRATIONS'),
   })),
   actions: ACTIONS.map((a) => ({ ...a, needsClient: a.type !== 'NOTIFY_STAFF' })),
   variables: VARIABLES,
@@ -625,6 +698,9 @@ const catalog = () => {
     if (providers === 'mail-only') value.connectedProviders = [];
     if (providers === 'accounting') value.connectedProviders = ['quickbooks'];
   }
+  // Automations Review 3 R03: no provider that reports client events, no "Provider event received".
+  if (value.connectedProviders.length === 0)
+    value.events = value.events.filter((e) => e.code !== PROVIDER_EVENT);
   return value;
 };
 
@@ -748,6 +824,15 @@ export function createAutomationsMock({
     pausedAt: null,
     pausedBy: null,
     updatedAt: null,
+    // Automations Review 3 R20: the mock firm closes at 1:00 PM on Fridays and has two holidays
+    // on its calendar (fixed synthetic days, as the API would list the coming ones).
+    businessDays: {
+      hours: [
+        ...[1, 2, 3, 4].map((weekday) => ({ weekday, opensAt: '09:00', closesAt: '17:00' })),
+        { weekday: 5, opensAt: '09:00', closesAt: '13:00' },
+      ],
+      closedDays: ['2027-01-01', '2027-01-18'],
+    },
   };
 
   const matchCount = (v: AutomationDefinitionView) =>
@@ -1284,6 +1369,29 @@ export function createAutomationsMock({
       'PENDING',
       'PARTIAL_SUCCESS',
     ];
+    const SKIP_REASONS = [
+      {
+        code: 'MISSED_RUN',
+        message:
+          'This came due on Dec 1, 2026, 9:00 AM while automations were not running, and Missed runs is set to Skip.',
+      },
+      {
+        code: 'RULE_CONFLICT',
+        message:
+          'The rule “Client Reminder – 7 Days Before” also changes this client’s status for this event and goes first (higher priority, or older at the same priority).',
+      },
+      {
+        code: 'DUPLICATE_WINDOW',
+        message:
+          "This record already had a run of this rule in the last 7 days (Prevent duplicates, in the rule's Settings).",
+      },
+      {
+        code: 'MISSED_RUN',
+        message:
+          'This came due on Nov 20, 2026, 9:00 AM, more than 7 days before automations ran again, outside the Missed runs replay window.',
+      },
+    ];
+    let skips = 0;
     for (let n = 0; n < 60; n += 1) {
       const r = rules[n % (rules.length - 1)]!;
       if (!r.detail.definition) continue;
@@ -1293,7 +1401,10 @@ export function createAutomationsMock({
       const status =
         picked === 'PARTIAL_SUCCESS' && r.detail.definition.actions.length < 2 ? 'SUCCESS' : picked;
       const at = new Date(Date.now() - (n * 11 + (n % 5)) * 3_600_000 * 4);
-      const acts = actionsFor(r, status, at);
+      // Automations Review 3 R11, R12: a run the engine skipped has no action and says why, as
+      // the API does (a missed run, a conflicting rule, the duplicate window).
+      const skip = status === 'SKIPPED' ? SKIP_REASONS[skips++ % SKIP_REASONS.length]! : null;
+      const acts = skip ? [] : actionsFor(r, status, at);
       const ok = acts.filter((a) => a.status === 'SUCCESS').length;
       const bad = acts.filter((a) => a.status === 'FAILED').length;
       const client = CLIENT_NAMES[n % CLIENT_NAMES.length]!;
@@ -1319,8 +1430,9 @@ export function createAutomationsMock({
         depth: 0,
         parentRunId: null,
         finishedAt: status === 'PENDING' ? null : new Date(at.getTime() + 5000).toISOString(),
-        error:
-          status === 'FAILED' || (status === 'PARTIAL_SUCCESS' && bad > 0)
+        error: skip
+          ? { ...skip, remediation: null }
+          : status === 'FAILED' || (status === 'PARTIAL_SUCCESS' && bad > 0)
             ? {
                 code: 'INVALID_EMAIL',
                 message: 'Email could not be delivered.',
@@ -1705,7 +1817,13 @@ export function createAutomationsMock({
             last.id,
           );
         if (last?.status === 'SKIPPED')
-          return out('SKIPPED', 'It was skipped inside the rule’s duplicate window.', last.id);
+          return out(
+            'SKIPPED',
+            last.error && last.error.code !== 'DUPLICATE_WINDOW'
+              ? `It was skipped: ${last.error.message}`
+              : 'It was skipped inside the rule’s duplicate window.',
+            last.id,
+          );
         if (last) return out('IN_PROGRESS', 'It started and is still running.', last.id);
         if (r.detail.status !== 'ACTIVE')
           return out(
@@ -2011,7 +2129,31 @@ export function createAutomationsMock({
         const input = parseInput(ImportAutomationTemplateRequest, body);
         if (templates.some((t) => t.d.name.toLowerCase() === input.template.name.toLowerCase()))
           throw fail(409, 'DUPLICATE_NAME', 'A template with this name already exists.');
-        const v = viewOf(parseInput(AutomationDefinition, input.template.definition));
+        const definition = parseInput(AutomationDefinition, input.template.definition);
+        // Automations Review 3 R34, as the API does: a template names no record (an id typed
+        // into an action's text is refused), another firm's own choices (a person, a template,
+        // tags) are left out, and a connection the firm lacks is flagged.
+        const recordId = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+        definition.actions.forEach((a, i) => {
+          const fields = ACTIONS.find((x) => x.type === a.type)?.fields ?? [];
+          for (const [key, value] of Object.entries(a.config)) {
+            const kind = fields.find((f) => f.key === key)?.type;
+            if (kind === 'TEMPLATE' || kind === 'MEMBER' || kind === 'MEMBERS' || kind === 'TAGS') {
+              delete a.config[key];
+            } else if (typeof value === 'string' && recordId.test(value)) {
+              throw new ApiRequestError(
+                400,
+                'INVALID_DEFINITION',
+                'The definition is not valid',
+                undefined,
+                undefined,
+                [{ path: `actions.${i}.config.${key}`, message: 'A template names no record' }],
+              );
+            }
+          }
+        });
+        const v = viewOf(definition);
+        const required = input.template.requiredIntegrations ?? [];
         const t: Starter = {
           id: id('a200'),
           d: {
@@ -2020,8 +2162,8 @@ export function createAutomationsMock({
             description: input.template.description ?? null,
             category: input.template.category,
             starter: false,
-            requiredIntegrations: input.template.requiredIntegrations ?? [],
-            integrationsMissing: [],
+            requiredIntegrations: required,
+            integrationsMissing: required.filter((x) => !catalog().connectedProviders.includes(x)),
             triggerSummary: triggerText(v.trigger),
             actionsSummary: actionsText(v),
             archived: false,
@@ -2079,7 +2221,8 @@ export function createAutomationsMock({
       run(() => {
         const r = runs.find((x) => x.id === runId);
         if (!r) throw fail(404, 'NOT_FOUND', 'That run was not found.');
-        return r;
+        // R33: as the API answers a member who may not retry.
+        return role === 'STAFF' ? { ...r, canRerun: false, retryableActionKeys: [] } : r;
       }),
     rerun: (runId, body) =>
       run(() => {

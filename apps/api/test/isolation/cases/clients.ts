@@ -234,6 +234,18 @@ export const cases: CaseModule['cases'] = {
     body: () => ({ version: 1, idempotencyKey: randomUUID(), reason: 'Fake reason' }),
     expect: 409,
   },
+  // R04: another firm's request is never reached; the firm's own has no open match to override
+  // (409): reached, and refused for that reason.
+  'POST /api/v1/client-sign-ups/:clientAccountId/override-match': {
+    params: { clientAccountId: 'pendingClientAccount' },
+    body: () => ({
+      version: 1,
+      idempotencyKey: randomUUID(),
+      reason: 'Fake reason',
+      evidence: 'Fake evidence',
+    }),
+    expect: 409,
+  },
   'POST /api/v1/client-sign-ups/:clientAccountId/keep-pending': {
     params: { clientAccountId: 'pendingClientAccount' },
     body: () => ({ idempotencyKey: randomUUID() }),

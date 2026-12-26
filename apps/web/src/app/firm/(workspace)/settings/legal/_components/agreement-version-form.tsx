@@ -141,8 +141,9 @@ export function AgreementVersionForm({
     },
   });
   // SH-04.3: another service's agreement put here by mistake is said before it is published.
-  const [title, body] = useWatch({ control: form.control, name: ['title', 'bodyMarkdown'] });
-  const others = service ? otherServicesNamed(`${title}\n${body}`, service, services) : [];
+  // By its text alone: a right title over the wrong text is the mistake to catch.
+  const body = useWatch({ control: form.control, name: 'bodyMarkdown' });
+  const others = service ? otherServicesNamed(body, service, services) : [];
   const boxes = useFieldArray({ control: form.control, name: 'acknowledgments' });
   // The current version's PDF stays unless it is replaced or removed (a published PDF is CLEAN).
   const [pdf, setPdf] = useState<PdfChoice | null>(

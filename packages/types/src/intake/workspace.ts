@@ -511,6 +511,8 @@ export const FormDocument = z.object({
   contentType: z.string(),
   /** The upload question it answers. */
   questionLabel: z.string().nullable(),
+  /** That question's key; null for a file of no question (BK-02.2: what is still outstanding). */
+  slot: z.string().nullable().default(null),
   uploadedAt: DateTime,
   scanStatus: z.enum(['PENDING', 'CLEAN', 'INFECTED', 'FAILED']),
 });

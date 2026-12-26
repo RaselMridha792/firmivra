@@ -126,6 +126,11 @@ export interface ReviewLook {
   skipSteps?: string[];
   /** The rows by sections instead of by step: each row's title and the sections it holds. */
   rows?: { title: string; sections: string[]; icon?: LucideIcon; open?: boolean }[];
+  /**
+   * Intake guide B BD-01.2: the rows follow the form's own order, a section the firm added in the
+   * form builder in its place too, instead of after the look's rows.
+   */
+  formOrder?: boolean;
   /** By-step cards two to a row. */
   twoColumns?: boolean;
   /** The review's own panels' titles, numbered with the agreement's (Bookkeeping). */
@@ -155,6 +160,13 @@ export interface FormLook {
   banners?: string[];
   /** The agreement panel's title ("4. Review & Sign Our Agreement"). */
   agreementTitle?: string;
+  /** Intake guide B TP-03.1: each agreement can be opened whole, beside its scroll box. */
+  viewFullAgreement?: boolean;
+  /**
+   * Intake guide B PS-03.2: the review step's sections to confirm after reading the agreement
+   * (by key), set between it and the signature. With nothing to sign they stay after the files.
+   */
+  confirmSections?: string[];
   /** The words before "Intake Form" as a spaced eyebrow over it ("· PAYROLL SERVICES ·"). */
   eyebrow?: boolean;
   /** A second line under the form's subtitle, as its mockup has it. */

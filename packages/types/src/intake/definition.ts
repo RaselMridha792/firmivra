@@ -318,6 +318,11 @@ export type IntakeGroupField = z.infer<typeof IntakeGroupField>;
 export const IntakeUploadField = field('upload', {
   /** Offer "I don't have this document" with a "Please explain why" box. */
   notAvailable: z.boolean(),
+  /**
+   * Intake guide B BK-02.1: a required slot is optional while an earlier field of the form has this
+   * answer ("I will provide my documents later"). See `intakeUploadRequired`.
+   */
+  optionalWhen: IntakeCondition.optional(),
   /** "Examples of Income Documents": shown next to the drop zone. */
   examples: z.array(OptionText).max(INTAKE_LIMITS.maxBullets).optional(),
   /**
@@ -483,6 +488,9 @@ function checkField(
   inGroup = false,
 ) {
   if (f.showIf) checkCondition(ctx, [...path, 'showIf'], f.showIf, earlier);
+  if (f.type === 'upload' && f.optionalWhen) {
+    checkCondition(ctx, [...path, 'optionalWhen'], f.optionalWhen, earlier);
+  }
   checkOptions(ctx, path, f, earlier, inGroup);
   if ((f.type === 'number' || f.type === 'currency') && f.min > f.max) {
     problem(ctx, path, `"${f.key}" has min above max`);

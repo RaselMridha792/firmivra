@@ -229,7 +229,7 @@ export function ServicesScreen() {
                     {messagesAllowed ? (
                       <Link
                         // Client Portal Review 3 R13: the message says it is about My Services.
-                        href={supportHref(slug, { page: 'My Services', reference: null }, false)}
+                        href={supportHref(slug, 'My Services')}
                         data-testid="services-contact-support"
                         className="mt-4 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-control bg-action px-4 py-2 text-sm font-semibold text-on-action hover:bg-action-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                       >

@@ -31,7 +31,7 @@ test('an agreement pasted for one service is listed under that service only', as
   await expect(bookkeeping).toContainText('Version 1');
 });
 
-// SH-04.3: the text itself is checked, not just the title.
+// SH-04.3: the text itself is checked: the title still says Bookkeeping here.
 test("another service's text is pointed out before it is published", async ({ page }) => {
   await page.goto(app('/settings/legal?tab=agreements'));
   const bookkeeping = page
@@ -43,7 +43,6 @@ test("another service's text is pointed out before it is published", async ({ pa
   await expect(text).not.toHaveValue('');
   await expect(warning).toHaveCount(0);
 
-  await page.getByLabel('Title', { exact: true }).fill('Client Terms (sample)');
   await text.fill('Synthetic text: we run your payroll twice a month.');
   await expect(warning).toContainText('it is for Bookkeeping, but it mentions Payroll');
   await page.screenshot({ path: 'test-results/sh-other-service.png', fullPage: true });

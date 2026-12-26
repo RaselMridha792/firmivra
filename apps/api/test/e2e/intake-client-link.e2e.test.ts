@@ -577,6 +577,8 @@ describe("a client's request email carries a secure link (R2-19b/21)", () => {
     // The firm's record shows it off, and the link opens nothing any more.
     const record = AssignedFormRecord.parse(ok(await firmCall('get', `/intakes/${id}/record`)));
     expect(record.secureLink).toEqual({ active: false, expiresAt: null });
+    // Intake guide B BK-02.2: each file says which upload question it answers.
+    expect(record.documents.map((d) => [d.id, d.slot])).toEqual([[saved.id, SLOT]]);
     expectError(
       await v.put('/steps/goals', { answers: stepAnswers('goals') }),
       410,

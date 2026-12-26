@@ -48,7 +48,7 @@ import {
   TAX_RETURN_IN_PROGRESS_STATUSES,
   canSeeFullTaxId,
 } from '@firmivra/types';
-import { mockFirmDocument } from './documents';
+import { mockClientUploadsFor, mockFirmDocument } from './documents';
 import { esignStore } from './esign';
 import { registerServiceEngagement } from './service-engagements';
 import { mockDelay } from '../lib/mock';
@@ -1952,6 +1952,19 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
           : d;
       });
     },
+    // R09, as the API: the client's uploads for this return that are not linked to it yet.
+    clientUploads: async (id) => {
+      await mockDelay();
+      const linked = new Set(find(id).documents.map((d) => d.document.id));
+      return mockClientUploadsFor(id)
+        .filter((d) => !linked.has(d.id))
+        .map((d) => ({
+          id: d.id,
+          fileName: d.fileName,
+          scanStatus: d.scanStatus,
+          createdAt: d.createdAt,
+        }));
+    },
     linkDocument: async (id, body) => {
       await mockDelay();
       const b = parseInput(LinkTaxReturnDocumentRequest, body);
@@ -1982,10 +1995,12 @@ export function createTaxReturnWorkspaceMock(options: Options = {}): TaxReturnWo
       await mockDelay();
       const r = find(id);
       const linked = r.documents.find((x) => x.document.id === documentId);
-      if (!linked) throw notFound();
+      const upload = mockClientUploadsFor(id).find((d) => d.id === documentId);
+      const fileName = linked?.document.fileName ?? upload?.fileName;
+      if (!fileName) throw notFound();
       // As the documents mock: a data link the browser does not open as a page.
       return {
-        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock file: ${linked.document.fileName}`)}`,
+        url: `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock file: ${fileName}`)}`,
         expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
       };
     },

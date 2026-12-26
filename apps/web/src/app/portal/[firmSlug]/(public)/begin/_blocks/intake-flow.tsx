@@ -13,6 +13,7 @@ import {
   type IntakeUpload,
   type LegalAcceptanceInput,
   ShareCampaign,
+  intakeStepFields,
   shownIntakeKeys,
   StartBeginDraftRequest,
   UPLOAD_LIMITS,
@@ -201,7 +202,8 @@ export function StepBanner({
         {number}
       </span>
       <div className="min-w-0">
-        <p className="font-display text-2xl leading-tight font-bold sm:text-3xl">{title}</p>
+        {/* Intake guide B TP-01.2: the step's heading, also for a screen reader. */}
+        <h2 className="font-display text-2xl leading-tight font-bold sm:text-3xl">{title}</h2>
         {subtitle && <p className="text-sm">{subtitle}</p>}
       </div>
     </div>
@@ -839,7 +841,15 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
     setValues((v) => ({ ...v, [key]: value }));
     // Clear the field's messages, its cells' and rows' included.
     setErrors((all) => {
-      const left = Object.entries(all).filter(([k]) => k !== key && !k.startsWith(`${key}.`));
+      // BK-02.1: and those of the documents this answer makes optional.
+      const freed = new Set(
+        intakeStepFields(step)
+          .filter((f) => f.type === 'upload' && f.optionalWhen?.field === key)
+          .map((f) => f.key),
+      );
+      const left = Object.entries(all).filter(
+        ([k]) => k !== key && !k.startsWith(`${key}.`) && !freed.has(k),
+      );
       return left.length === Object.keys(all).length ? all : Object.fromEntries(left);
     });
   };
@@ -1012,9 +1022,15 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const infoOnly = (sec: IntakeStep['sections'][number]) =>
     sec.fields.every((f) => f.type === 'info');
   const intro = { ...step, sections: step.review ? step.sections.filter(infoOnly) : [] };
+  // PS-03.2: what is confirmed with the signature, once the agreement is read.
+  const withSignature = (sec: IntakeStep['sections'][number]) =>
+    step.review === true && !unsigned && look.confirmSections?.includes(sec.key) === true;
+  const confirm = { ...step, sections: step.sections.filter(withSignature) };
   const rest = {
     ...step,
-    sections: step.review ? step.sections.filter((sec) => !infoOnly(sec)) : step.sections,
+    sections: step.review
+      ? step.sections.filter((sec) => !infoOnly(sec) && !withSignature(sec))
+      : step.sections,
   };
   const sectionProps = {
     values,
@@ -1205,7 +1221,13 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 }}
                 error={agreementError}
                 title={look.agreementTitle}
+                viewFull={look.viewFullAgreement}
                 stacked={agreementRight}
+                confirm={
+                  confirm.sections.length > 0 && (
+                    <StepSections {...sectionProps} step={confirm} look={look} />
+                  )
+                }
               />
             )}
           </div>

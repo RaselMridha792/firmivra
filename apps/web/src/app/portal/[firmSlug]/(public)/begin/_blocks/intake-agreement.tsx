@@ -9,8 +9,8 @@ import {
   type LegalKind,
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal, Tabs } from '@firmivra/ui';
-import { Download, FileSignature, ShieldCheck } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { Download, FileSignature, FileText, ShieldCheck } from 'lucide-react';
+import { type ReactNode, useRef, useState } from 'react';
 import { DrawPanel } from '../../../../../../components/esign/signature-pad';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
@@ -135,8 +135,17 @@ const usDate = (iso: string) => {
   return m ? `${m[2]}/${m[3]}/${m[1]}` : iso;
 };
 
-function AgreementCard({ firmSlug, agreement }: { firmSlug: string; agreement: IntakeAgreement }) {
+function AgreementCard({
+  firmSlug,
+  agreement,
+  viewFull,
+}: {
+  firmSlug: string;
+  agreement: IntakeAgreement;
+  viewFull: boolean;
+}) {
   const [pdfError, setPdfError] = useState('');
+  const [open, setOpen] = useState(false);
   async function download() {
     setPdfError('');
     try {
@@ -152,13 +161,34 @@ function AgreementCard({ firmSlug, agreement }: { firmSlug: string; agreement: I
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold text-heading">{agreement.title}</p>
-        {agreement.pdf.available && (
-          <Button variant="outline" onClick={() => void download()} className="text-sm! sm:min-h-7">
-            <Download aria-hidden="true" className="size-4" />
-            Download original (PDF)
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {viewFull && (
+            <Button variant="outline" onClick={() => setOpen(true)} className="text-sm! sm:min-h-7">
+              <FileText aria-hidden="true" className="size-4" />
+              View Full Agreement
+            </Button>
+          )}
+          {agreement.pdf.available && (
+            <Button
+              variant="outline"
+              onClick={() => void download()}
+              className="text-sm! sm:min-h-7"
+            >
+              <Download aria-hidden="true" className="size-4" />
+              Download original (PDF)
+            </Button>
+          )}
+        </div>
       </div>
+      {viewFull && (
+        <Modal open={open} title={agreement.title} onClose={() => setOpen(false)}>
+          {open && (
+            <div className="text-sm">
+              <AgreementText body={agreement.bodyMarkdown} />
+            </div>
+          )}
+        </Modal>
+      )}
       {agreement.effectiveDate && (
         <p className="text-sm text-muted">Effective {usDate(agreement.effectiveDate)}</p>
       )}
@@ -289,6 +319,8 @@ export function AgreementPanel({
   error,
   title = 'Service Agreement',
   stacked = false,
+  viewFull = false,
+  confirm,
 }: {
   firmSlug: string;
   block: IntakeAgreementBlock | undefined;
@@ -302,6 +334,10 @@ export function AgreementPanel({
   title?: string | undefined;
   /** The signature fields one under another (the agreement in a narrow column). */
   stacked?: boolean;
+  /** A button that opens each agreement's whole text in a window (TP-03.1). */
+  viewFull?: boolean | undefined;
+  /** The form's own confirmations, between the agreement and the signature (PS-03.2). */
+  confirm?: ReactNode;
 }) {
   const [today] = useState(() => usDate(localToday()));
   if (!block && failed) {
@@ -349,7 +385,12 @@ export function AgreementPanel({
       >
         <div className="space-y-4">
           {block.agreements.map((a) => (
-            <AgreementCard key={a.agreementId} firmSlug={firmSlug} agreement={a} />
+            <AgreementCard
+              key={a.agreementId}
+              firmSlug={firmSlug}
+              agreement={a}
+              viewFull={viewFull}
+            />
           ))}
         </div>
       </SectionPanel>
@@ -369,6 +410,7 @@ export function AgreementPanel({
               onChange={onChange}
             />
           ))}
+          {confirm}
           {block.legal && (
             <LegalAcceptanceField
               firmSlug={firmSlug}

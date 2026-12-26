@@ -155,7 +155,8 @@ const conditionField = (showIf: unknown): string | undefined =>
  * `oneOf`, `yearIn`, an option's or a section's condition, a group's `rowsFrom`) goes when the
  * field it reads is no longer in the form, so deleting that question in the builder never leaves
  * a form the admin can't save. A condition the builder shows (`equals` on a question) is the
- * builder's own and stays as sent.
+ * builder's own and stays as sent. An upload's `optionalWhen` (Intake guide B BK-02.1) goes too
+ * when the answer it names is gone: the builder never shows it, so nobody could clear it there.
  */
 function dropOrphanConditions(steps: StoredStep[]): StoredStep[] {
   const top = new Set<string>();
@@ -170,6 +171,19 @@ function dropOrphanConditions(steps: StoredStep[]): StoredStep[] {
     const field = conditionField(showIf);
     return field !== undefined && !known.has(field);
   };
+  // The fields before the one being cleaned: what an upload's `optionalWhen` may read.
+  const earlier = new Map<string, Json>();
+  const answerable = (condition: Json) => {
+    const target = earlier.get(condition['field'] as string);
+    if (!target) return false;
+    if (typeof condition['equals'] === 'boolean') {
+      return target['type'] === 'yesNo' || target['type'] === 'checkbox';
+    }
+    const codes = condition['equals'] ?? condition['oneOf'] ?? condition['includesAny'];
+    if (codes === undefined || target['type'] === 'state') return true;
+    const options = (target['options'] as Json[] | undefined) ?? [];
+    return [codes].flat().every((code) => options.some((o) => o['value'] === code));
+  };
   const cleanOptions = (f: Json, known: ReadonlySet<string>) => {
     if (!Array.isArray(f['options'])) return;
     f['options'] = (f['options'] as Json[]).map((o) => {
@@ -180,6 +194,7 @@ function dropOrphanConditions(steps: StoredStep[]): StoredStep[] {
   };
   const cleanField = (f: Json, known: ReadonlySet<string>) => {
     if (builderCannotEdit(f['showIf']) && orphan(f['showIf'], known)) delete f['showIf'];
+    if (f['optionalWhen'] && !answerable(f['optionalWhen'] as Json)) delete f['optionalWhen'];
     cleanOptions(f, known);
     const rowsFrom = f['rowsFrom'] as Json | undefined;
     if (rowsFrom && typeof rowsFrom['field'] === 'string' && !top.has(rowsFrom['field'])) {
@@ -199,7 +214,10 @@ function dropOrphanConditions(steps: StoredStep[]): StoredStep[] {
     const sections = step.sections.map((section) => {
       const out: Json = { ...section };
       if (orphan(out['showIf'], top)) delete out['showIf'];
-      for (const f of (out['fields'] as Json[] | undefined) ?? []) cleanField(f, top);
+      for (const f of (out['fields'] as Json[] | undefined) ?? []) {
+        cleanField(f, top);
+        earlier.set(f['key'] as string, f);
+      }
       return out;
     });
     return {

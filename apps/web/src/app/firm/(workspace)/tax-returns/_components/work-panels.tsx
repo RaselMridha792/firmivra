@@ -277,7 +277,13 @@ export function ReturnDocumentsPanel({
 }) {
   const act = useAct(onNotice);
   const q = usePart(detail.id, 'documents', () => api.taxReturnWorkspace.documents(detail.id));
-  const [linking, setLinking] = useState(false);
+  // R09: what the client uploaded for this return, until someone links it (the full list only).
+  const uploads = usePart(detail.id, 'client-uploads', () =>
+    api.taxReturnWorkspace.clientUploads(detail.id),
+  );
+  const waiting = kinds ? [] : (uploads.data ?? []);
+  /** The Link Document dialog: closed, or open on a file ('' lets the member pick one). */
+  const [linking, setLinking] = useState<string | null>(null);
   const all = (q.data ?? []).filter((d) => !kinds || kinds.includes(d.kind));
   const shown = limit ? all.slice(0, limit) : all;
   // Client Portal Review 3 R09: the return's client copy, the one PDF the client sees in Tax
@@ -305,7 +311,7 @@ export function ReturnDocumentsPanel({
               View All ({all.length})
             </Link>
           ) : null}
-          <button type="button" className={smallButton} onClick={() => setLinking(true)}>
+          <button type="button" className={smallButton} onClick={() => setLinking('')}>
             <Plus aria-hidden weight="bold" className="size-4" /> Link Document
           </button>
         </span>
@@ -344,7 +350,9 @@ export function ReturnDocumentsPanel({
         </p>
       ) : !shown.length ? (
         <p className={quiet}>
-          {q.isPending ? 'Loading…' : 'No documents linked to this return yet.'}
+          {q.isPending || (!kinds && uploads.isPending)
+            ? 'Loading…'
+            : 'No documents linked to this return yet.'}
         </p>
       ) : (
         <ul className="flex flex-col divide-y divide-divider text-sm">
@@ -411,8 +419,58 @@ export function ReturnDocumentsPanel({
           ))}
         </ul>
       )}
-      {linking ? (
-        <LinkDocumentDialog detail={detail} onClose={() => setLinking(false)} onNotice={onNotice} />
+      {!kinds && uploads.isError ? (
+        <p role="alert" className={quiet}>
+          The client&apos;s uploads are not available right now.
+        </p>
+      ) : null}
+      {waiting.length ? (
+        <section
+          className="mt-3 border-t border-divider pt-3"
+          aria-labelledby={`client-uploads-${detail.id}`}
+          data-testid="return-client-uploads"
+        >
+          <h3 id={`client-uploads-${detail.id}`} className="text-sm font-semibold text-heading">
+            Uploaded by the client for this return
+          </h3>
+          <ul className="flex flex-col divide-y divide-divider text-sm">
+            {waiting.map((d) => (
+              <li key={d.id} className="flex flex-wrap items-center gap-3 py-2">
+                <FileText aria-hidden weight="fill" className="size-5 text-danger" />
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 truncate text-left text-heading hover:text-link hover:underline disabled:hover:no-underline"
+                  disabled={d.scanStatus !== 'CLEAN'}
+                  onClick={() => void download(d.id)}
+                >
+                  {d.fileName}
+                </button>
+                {d.scanStatus !== 'CLEAN' ? (
+                  <Badge tone={d.scanStatus === 'PENDING' ? 'neutral' : 'danger'}>
+                    {d.scanStatus === 'PENDING' ? 'Scanning' : 'Blocked'}
+                  </Badge>
+                ) : null}
+                <span className="w-24 text-muted">{dayText(d.createdAt.slice(0, 10))}</span>
+                <button
+                  type="button"
+                  className={smallButton}
+                  aria-label={`Link ${d.fileName} to this return`}
+                  onClick={() => setLinking(d.id)}
+                >
+                  Link
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {linking !== null ? (
+        <LinkDocumentDialog
+          detail={detail}
+          documentId={linking}
+          onClose={() => setLinking(null)}
+          onNotice={onNotice}
+        />
       ) : null}
     </Panel>
   );
@@ -420,10 +478,13 @@ export function ReturnDocumentsPanel({
 
 function LinkDocumentDialog({
   detail,
+  documentId,
   onClose,
   onNotice,
 }: {
   detail: TaxReturnDetail;
+  /** The file picked when it opens, or '' for none. */
+  documentId: string;
   onClose: () => void;
   onNotice: Notice;
 }) {
@@ -431,7 +492,7 @@ function LinkDocumentDialog({
   const docs = useApiQuery([...TR_KEY, 'client-docs', detail.client.id], () =>
     api.documents.list(detail.client.id, { limit: 100 }),
   );
-  const [doc, setDoc] = useState('');
+  const [doc, setDoc] = useState(documentId);
   const [kind, setKind] = useState<TaxReturnDocument['kind']>('DRAFT_RETURN');
   const [jurisdiction, setJurisdiction] = useState('');
   const bad = !!jurisdiction && !/^(US|[A-Z]{2})$/.test(jurisdiction);

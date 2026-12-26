@@ -15,9 +15,17 @@ import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
+import { useMe } from '../../../../../../../components/signed-in';
 import { usePortal } from '../../../../layout';
 import { ATTACH_ERRORS, AttachFiles } from './attach-files';
-import { draftKey, draftStore, type MessageDraft, readDraft } from './message-draft';
+import {
+  draftKey,
+  draftStore,
+  filledDraftKey,
+  type MessageDraft,
+  readDraft,
+  untouched,
+} from './message-draft';
 import { fromLabel, textareaClass, when } from './message-parts';
 import { useMessageDraft } from './use-message-draft';
 
@@ -129,13 +137,14 @@ function Messages({ thread, slug }: { thread: MyMessageThreadDetail; slug: strin
 
 /** R11: the reply is kept until it is sent (closing the conversation or a failed send loses nothing). */
 function ReplyForm({ slug, threadId }: { slug: string; threadId: string }) {
-  const [kept] = useState(() => readDraft(draftStore(), draftKey(slug, threadId)));
+  const key = draftKey(slug, useMe().me.user.id, threadId);
+  const [kept] = useState(() => readDraft(draftStore(), key));
   const form = useForm<SendMessageRequest>({
     resolver: zodResolver(SendMessageRequest),
     defaultValues: { body: kept?.body ?? '' },
   });
   const [files, setFiles] = useState<MessageDraft['files']>(kept?.files ?? []);
-  const draft = useMessageDraft(draftKey(slug, threadId), {
+  const draft = useMessageDraft(key, {
     body: form.watch('body') ?? '',
     files,
   });
@@ -224,7 +233,7 @@ export function NewMessageDialog({
   );
 }
 
-/** R11: a new message is kept until it is sent; one the screen fills (draft) is not. */
+/** R11: a new message is kept until it is sent; one the screen filled in, once it is changed. */
 function NewMessageForm({
   slug,
   onClose,
@@ -236,18 +245,23 @@ function NewMessageForm({
   onSent: (threadId: string) => void;
   draft?: CreateMyMessageThreadRequest;
 }) {
-  const key = draft ? null : draftKey(slug, null);
-  const [saved] = useState(() => (key ? readDraft(draftStore(), key) : null));
+  const { me } = useMe();
+  const key = draft ? filledDraftKey(slug, me.user.id, draft) : draftKey(slug, me.user.id, null);
+  const [saved] = useState(() => readDraft(draftStore(), key));
   const form = useForm<CreateMyMessageThreadRequest>({
     resolver: zodResolver(CreateMyMessageThreadRequest),
-    defaultValues: draft ?? { subject: saved?.subject ?? '', body: saved?.body ?? '' },
+    defaultValues: {
+      subject: saved?.subject ?? draft?.subject ?? '',
+      body: saved?.body ?? draft?.body ?? '',
+    },
   });
   const [files, setFiles] = useState<MessageDraft['files']>(saved?.files ?? []);
-  const kept = useMessageDraft(key, {
+  const now: MessageDraft = {
     subject: form.watch('subject') ?? '',
     body: form.watch('body') ?? '',
     files,
-  });
+  };
+  const kept = useMessageDraft(key, draft && untouched(now, draft) ? null : now);
   const create = useApiMutation(
     (body: CreateMyMessageThreadRequest) => api.myMessages(slug).create(body),
     { invalidate: ['my-messages', slug] },
