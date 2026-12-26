@@ -47,6 +47,12 @@ test('with more than 100 shared files, Show all and the filters cover every one'
   const showAll = page.getByRole('button', { name: /^Show all \d+ documents$/ });
   const total = Number((await showAll.textContent())!.match(/\d+/)![0]);
   expect(total).toBeGreaterThan(100);
+  // The pager counts, pages and sorts the whole list, not only the five on screen.
+  await expect(page.getByText(`Showing 1 – 5 of ${total} records`)).toBeVisible();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByText(`Showing 6 – 10 of ${total} records`)).toBeVisible();
+  await page.getByRole('button', { name: /^Date Shared/ }).click();
+  await expect(rows(page).first()).toContainText('Fake_Shared_Notice_001.pdf');
   await showAll.click();
   await expect(rows(page)).toHaveCount(total);
   // The same page, expanded.

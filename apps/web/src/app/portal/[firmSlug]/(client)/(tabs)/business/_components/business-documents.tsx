@@ -195,7 +195,7 @@ export function BusinessDocuments({ slug }: { slug: string }) {
             <>
               <Table
                 caption="Your business documents"
-                rows={all ? rows : rows.slice(0, PAGE)}
+                rows={rows}
                 columns={columns}
                 rowKey={(d) => d.id}
                 pageSize={all ? Math.max(rows.length, PAGE) : PAGE}
