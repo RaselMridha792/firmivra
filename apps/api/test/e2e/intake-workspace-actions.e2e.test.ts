@@ -1387,6 +1387,20 @@ describe('the form builder', () => {
       400,
       'VALIDATION_FAILED',
     );
+    // Intake guide A SH-02.2: nor by another service's category; the form keeps its service, so
+    // its clients keep signing that service's agreement.
+    const before = IntakeFormDetail.parse(
+      ok(await call('get', `/intake-forms/${ids.built}`, ownerA)),
+    );
+    expectError(
+      await call('put', `/intake-forms/${ids.built}`, ownerA, { name: 'x', category: 'PAYROLL' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    const after = IntakeFormDetail.parse(
+      ok(await call('get', `/intake-forms/${ids.built}`, ownerA)),
+    );
+    expect(after).toEqual(before);
   });
 
   it('starts a form from a template, duplicates and archives', async () => {

@@ -57,6 +57,12 @@ const uuid = (group: string, n: number) =>
 export const SAMPLE_SERVICE_ID = '0199b6a3-0000-7000-8000-000000000001';
 // Appointments Review 4 (R10): signing is on for it (its agreement is not turned off).
 const SAMPLE_SERVICE = { id: SAMPLE_SERVICE_ID, name: 'Bookkeeping', agreementOff: false };
+// Intake guide A SH-02.2: a second service, so an agreement can be given to the wrong one.
+const PAYROLL_SERVICE = {
+  id: '0199b6a3-0000-7000-8000-000000000002',
+  name: 'Payroll',
+  agreementOff: false,
+};
 const hex = (n: number) => n.toString(16).padStart(64, '0');
 
 const firmWideText = `# Client Intake Agreement (sample)
@@ -266,7 +272,10 @@ export function createAgreementsMock(
       await allowed();
       return structuredClone({
         items: ordered().map((s) => s.summary),
-        services: [{ ...SAMPLE_SERVICE, kind: 'BOOKKEEPING' as const }],
+        services: [
+          { ...SAMPLE_SERVICE, kind: 'BOOKKEEPING' as const },
+          { ...PAYROLL_SERVICE, kind: 'PAYROLL' as const },
+        ],
       });
     },
     create: async (body) => {
@@ -278,7 +287,11 @@ export function createAgreementsMock(
       if (input.scope === 'ALL_INTAKES' && firmWideOpen) {
         throw fail(409, 'FIRM_WIDE_EXISTS', 'The firm already has a firm-wide agreement');
       }
-      if (input.scope === 'SERVICE' && input.serviceId !== SAMPLE_SERVICE_ID) throw notFound();
+      const service =
+        input.scope === 'SERVICE'
+          ? [SAMPLE_SERVICE, PAYROLL_SERVICE].find((sv) => sv.id === input.serviceId)
+          : null;
+      if (service === undefined) throw notFound();
       const open = series.filter(
         (s) => s.summary.service?.id === input.serviceId && !s.summary.archivedAt,
       );
@@ -288,7 +301,7 @@ export function createAgreementsMock(
       const summary: FirmAgreementSummary = {
         id: uuid('0001', next++),
         scope: input.scope,
-        service: input.scope === 'SERVICE' ? SAMPLE_SERVICE : null,
+        service,
         sortOrder: 0,
         archivedAt: null,
         current: null,

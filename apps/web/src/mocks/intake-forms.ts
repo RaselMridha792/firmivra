@@ -1194,6 +1194,10 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       const input = parseInput(SaveIntakeFormRequest, body);
       const f = findForm(id);
       if (f.status === 'RETIRED') throw fail(409, 'INVALID_STATUS', 'This form is archived');
+      // Intake guide A SH-02.2, as the API: a form stays with its service and so its agreement.
+      if (input.category !== f.category || (input.serviceId && input.serviceId !== f.service?.id)) {
+        throw fail(400, 'VALIDATION_FAILED', "A form's service cannot change");
+      }
       // As the API: a published version stays as it is; the changes are the next draft version.
       if (f.status === 'PUBLISHED') {
         f.version += 1;
@@ -1201,7 +1205,6 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         f.publishedAt = null;
       }
       f.name = input.name;
-      f.category = input.category;
       f.description = input.description ?? null;
       f.internalNotes = input.internalNotes ?? null;
       if (input.sections) {
