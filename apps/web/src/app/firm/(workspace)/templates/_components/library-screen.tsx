@@ -1,6 +1,10 @@
 'use client';
 
-import type { MessageTemplateRow, MessageTemplatesQuery } from '@firmivra/types';
+import type {
+  MessageTemplateRow,
+  MessageTemplateStatus,
+  MessageTemplatesQuery,
+} from '@firmivra/types';
 import { BulkBar, Button, type Column, Input, Modal, Select, Table, Toast } from '@firmivra/ui';
 import {
   Archive,
@@ -19,6 +23,7 @@ import { useDeferredValue, useEffect, useState } from 'react';
 import { OriginLink } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone, zonedDay } from '../../../../../lib/firm-zone';
 import { pageOf, writeListQuery } from '../../../../../lib/list-query';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { TemplateMenu, UseTemplate } from './template-actions';
@@ -30,8 +35,9 @@ import {
   StatusPill,
   TEMPLATES_KEY,
   TEMPLATE_ERRORS,
+  HAS_SUBJECT,
+  STATUS_LABEL,
   card,
-  dayText,
   gold,
   kindBySlug,
   outlined,
@@ -61,6 +67,7 @@ export function LibraryScreen({ slug }: { slug: string }) {
   // TP-F01: the view comes from the address and goes back into it, so the editor's Cancel and
   // breadcrumb, browser Back and Use's Back open this list as it was left.
   const params = useSearchParams();
+  const zone = useFirmZone();
   const [initial] = useState(() => viewOf(params, LIBRARY_VIEW));
   const [categoryId, setCategoryId] = useState(
     initial.category === NONE || UUID.test(initial.category) ? initial.category : '',
@@ -229,12 +236,18 @@ export function LibraryScreen({ slug }: { slug: string }) {
         </span>
       ),
     },
-    {
-      id: 'subject',
-      label: 'Subject Line',
-      className: 'hidden 2xl:table-cell',
-      cell: (r) => <span className="block min-w-40 text-xs text-text">{r.subject ?? '—'}</span>,
-    },
+    ...(HAS_SUBJECT.includes(kind)
+      ? [
+          {
+            id: 'subject',
+            label: 'Subject Line',
+            className: 'hidden 2xl:table-cell',
+            cell: (r: MessageTemplateRow) => (
+              <span className="block min-w-40 text-xs text-text">{r.subject ?? '—'}</span>
+            ),
+          },
+        ]
+      : []),
     {
       id: 'category',
       label: 'Category',
@@ -267,7 +280,7 @@ export function LibraryScreen({ slug }: { slug: string }) {
       label: 'Last Updated',
       cell: (r) => (
         <span className="block whitespace-nowrap">
-          {dayText(r.updatedAt)}
+          {zonedDay(r.updatedAt, zone)}
           <span className="block text-xs text-muted" data-testid="updated-by">
             by {r.updatedBy?.name ?? r.owner.name}
           </span>
@@ -529,7 +542,7 @@ export function LibraryScreen({ slug }: { slug: string }) {
                   setPage(1);
                 }}
               >
-                Status: {status} ×
+                Status: {STATUS_LABEL[status as MessageTemplateStatus] ?? status} ×
               </button>
             )}
             {owner && (
