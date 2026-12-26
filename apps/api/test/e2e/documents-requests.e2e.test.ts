@@ -15,6 +15,7 @@ import {
   DocumentAccess,
   DocumentActivityList,
   DocumentShare,
+  notificationLink,
   RequestPacketDetail,
   RequestPacketPage,
   RequestPacketSummary,
@@ -313,6 +314,86 @@ describe('sharing (Frame 5)', () => {
       DocumentActivityList,
     );
     expect(history.items.map((h) => h.kind)).toEqual(['SHARE_REVOKED', 'SHARE_CHANGED', 'SHARED']);
+  });
+
+  it('Clients Review 3 R12: the share notice, in the bell and by email, opens that exact file under Firm Uploaded Documents', async () => {
+    const slug = firms.a.slug;
+    const portal = async (path: string) =>
+      request(app.getHttpServer())
+        .get(`/api/v1/portal/${slug}/me${path}`)
+        .set('authorization', `Bearer ${await tokenFor(people.client)}`);
+    // A clean firm file of its own, beside the client's other files.
+    const id = await inFirm('a', async (tx) => {
+      const tag = randomUUID();
+      const row = await tx.document.create({
+        data: {
+          businessId: firms.a.id,
+          clientId: ids.c1!,
+          engagementId: ids.c1e0!,
+          direction: 'FIRM_TO_CLIENT',
+          fileName: 'R12 notice (fake).pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          sha256: createHash('sha256').update(tag).digest('hex'),
+          s3Key: `tenant/${firms.a.id}/e2e/${tag}.pdf`,
+        },
+        select: { id: true },
+      });
+      // Every file starts unscanned; this one has come back clean.
+      await tx.document.update({
+        where: { id: row.id },
+        data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+      });
+      return row.id;
+    });
+    outbox.length = 0;
+    ok(
+      await call('post', `/documents/${id}/shares`, ownerA, {
+        recipient: { kind: 'CLIENT', clientAccountId: ids.login },
+        notify: true,
+      }),
+      DocumentShare,
+      201,
+    );
+    const page = `/${slug}/documents?source=firm&doc=${id}`;
+
+    // The bell item names this file, and the portal opens it under Firm Uploaded Documents.
+    const bell = await portal('/notifications');
+    expect(bell.status, JSON.stringify(bell.body)).toBe(200);
+    const items = (bell.body as { items: { type: string; target: { kind: string; id: string } }[] })
+      .items;
+    const notice = items.filter((n) => n.target.id === id);
+    expect(notice).toHaveLength(1);
+    expect(notice[0]!.target.kind).toBe('document');
+    expect(
+      notificationLink(
+        { ...notice[0]!.target, kind: 'document', clientId: null },
+        {
+          site: 'portal',
+          firmSlug: slug,
+        },
+      ),
+    ).toBe(page);
+
+    // The email goes to the login's own address with the same page, under the portal's address.
+    const mail = outbox.filter((m) => m.template === 'document.shared');
+    expect(mail.map((m) => m.to)).toEqual([people.client.email]);
+    const link = String((mail[0]!.data as { link: string }).link);
+    expect(link.endsWith(page), link).toBe(true);
+    expect(new URL(link).pathname).toBe(`/${slug}/documents`);
+
+    // The page's file is that file, as a firm file, for this login.
+    const opened = await portal(`/documents/${id}`);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    expect(opened.body).toMatchObject({ id, fileName: 'R12 notice (fake).pdf', source: 'FIRM' });
+    const firmList = await portal('/documents?source=FIRM');
+    expect(firmList.status, JSON.stringify(firmList.body)).toBe(200);
+    expect((firmList.body as { items: { id: string }[] }).items.map((d) => d.id)).toContain(id);
+
+    // A file the login can't see (an internal one, or none) is not found, never another file:
+    // the page says so and stays on the list.
+    expect((await portal(`/documents/${ids.internal}`)).status).toBe(404);
+    expect((await portal(`/documents/${randomUUID()}`)).status).toBe(404);
   });
 });
 
