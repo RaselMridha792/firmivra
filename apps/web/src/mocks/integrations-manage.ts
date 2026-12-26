@@ -1,4 +1,8 @@
-import { IntegrationCompanies, IntegrationConnectionDetail } from '@firmivra/types';
+import {
+  IntegrationCompanies,
+  IntegrationConnectionDetail,
+  IntegrationSyncPreview,
+} from '@firmivra/types';
 
 export const MANAGE_INTEGRATION_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -206,5 +210,36 @@ export function integrationCompaniesFixture(empty = false) {
           },
         ],
     clientTotal: empty ? 0 : 2,
+  });
+}
+
+/**
+ * Integrations Review 3 (R10): the first sync's preview of the connection above, as the provider's
+ * connector counts it: every object switched on, with invoices and customers to bring in.
+ */
+export function integrationPreviewFixture() {
+  const connection = integrationManageFixture();
+  const counts: Record<string, [number, number, number, number]> = {
+    invoices: [12, 3, 1, 2],
+    customers: [5, 0, 4, 0],
+  };
+  const items = connection.entities.map((entity) => {
+    const [adds, updates, skips, duplicates] = counts[entity] ?? [0, 0, 0, 0];
+    const label = connection.provider.entities.find((e) => e.key === entity)?.label ?? entity;
+    return { entity, entityLabel: label, adds, updates, skips, duplicates };
+  });
+  const total = (key: 'adds' | 'updates' | 'skips' | 'duplicates') =>
+    items.reduce((n, item) => n + item[key], 0);
+  return IntegrationSyncPreview.parse({
+    environment: connection.environment,
+    direction: connection.direction,
+    items,
+    totals: {
+      adds: total('adds'),
+      updates: total('updates'),
+      skips: total('skips'),
+      duplicates: total('duplicates'),
+    },
+    previewedAt: new Date().toISOString(),
   });
 }

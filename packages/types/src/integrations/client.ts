@@ -26,6 +26,7 @@ import {
   IntegrationRequestRow,
   IntegrationsOverview,
   IntegrationsQuery,
+  IntegrationSyncPreview,
   IntegrationSyncRun,
   IntegrationSyncRunDetail,
   IntegrationSyncRunId,
@@ -103,6 +104,9 @@ export function createIntegrationsClient(request: ApiRequest) {
         `${connection(id)}/sync`,
         post(parseInput(SyncIntegrationRequest, body)),
       ),
+    /** R10: the first sync's counts per object; reads only. 409 NOT_SUPPORTED, NOT_CONNECTED. */
+    preview: async (id: string): Promise<IntegrationSyncPreview> =>
+      request(IntegrationSyncPreview, `${connection(id)}/preview`),
     pause: async (id: string): Promise<IntegrationConnectionSummary> =>
       request(IntegrationConnectionSummary, `${connection(id)}/pause`, post()),
     resume: async (id: string): Promise<IntegrationConnectionSummary> =>

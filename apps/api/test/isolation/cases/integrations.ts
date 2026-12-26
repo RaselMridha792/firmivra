@@ -82,6 +82,8 @@ export const cases: CaseModule['cases'] = {
     body: {},
     expect: 409,
   },
+  // Integrations Review 3 (R10): a provider with no adapter cannot preview: found, then refused.
+  [`GET ${BASE}/integrations/connections/:id/preview`]: { params: { id: 'intConn' }, expect: 409 },
   [`POST ${BASE}/integrations/connections/:id/pause`]: { params: { id: 'intConn' } },
   [`POST ${BASE}/integrations/connections/:id/resume`]: { params: { id: 'intConnPaused' } },
   [`POST ${BASE}/integrations/connections/:id/test`]: { params: { id: 'intConn' } },

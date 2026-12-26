@@ -32,6 +32,7 @@ import {
   type IntegrationRequestList,
   type IntegrationRequestRow,
   type IntegrationsOverview,
+  type IntegrationSyncPreview,
   type IntegrationSyncRun,
   type IntegrationSyncRunDetail,
   IntegrationSyncRunId,
@@ -205,6 +206,17 @@ export class IntegrationsController {
   ): Promise<IntegrationSyncRun> {
     const { userId } = staff(auth, tenant);
     return this.integrations.syncNow(tenant.businessId, tenant, userId, id, body);
+  }
+
+  /** Integrations Review 3 (R10): the first sync's preview; reads only, writes nothing. */
+  @Get('connections/:id/preview')
+  preview(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<IntegrationSyncPreview> {
+    const { userId } = staff(auth, tenant);
+    return this.integrations.preview(tenant.businessId, tenant, userId, id);
   }
 
   @Post('connections/:id/pause')

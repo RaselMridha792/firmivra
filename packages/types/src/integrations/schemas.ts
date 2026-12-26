@@ -633,6 +633,39 @@ export const UpdateIntegrationSettingsRequest = z
   .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
 export type UpdateIntegrationSettingsRequest = z.input<typeof UpdateIntegrationSettingsRequest>;
 
+/**
+ * Integrations Review 3 (R10, P07, I-UA06): one object's first-sync preview: the records the sync
+ * would add, update and skip, and the possible duplicates (a record matching more than one).
+ */
+const PreviewCounts = {
+  adds: z.number().int().min(0),
+  updates: z.number().int().min(0),
+  skips: z.number().int().min(0),
+  duplicates: z.number().int().min(0),
+};
+export const IntegrationSyncPreviewItem = z.object({
+  entity: z.string(),
+  entityLabel: z.string(),
+  ...PreviewCounts,
+});
+export type IntegrationSyncPreviewItem = z.infer<typeof IntegrationSyncPreviewItem>;
+
+/**
+ * GET .../connections/{id}/preview (the first sync's review): the provider's connector counts,
+ * per object switched on, what a sync would do. Nothing is written, no sync or job starts and
+ * nobody is notified; only the audit trail records who looked. Manage only (403). 409
+ * NOT_SUPPORTED (the provider's connector cannot preview), NOT_CONNECTED (reconnect first),
+ * INVALID_CONFIGURATION (no object switched on); 503 PROVIDER_UNAVAILABLE.
+ */
+export const IntegrationSyncPreview = z.object({
+  environment: IntegrationEnvironment,
+  direction: IntegrationSyncDirection,
+  items: z.array(IntegrationSyncPreviewItem).max(50),
+  totals: z.object(PreviewCounts),
+  previewedAt: DateTime,
+});
+export type IntegrationSyncPreview = z.infer<typeof IntegrationSyncPreview>;
+
 /** POST .../sync (Sync Now): all enabled objects, or the ones named. 409 SYNC_IN_PROGRESS. */
 export const SyncIntegrationRequest = z.strictObject({
   entities: z.array(z.string().max(60)).min(1).max(50).optional(),

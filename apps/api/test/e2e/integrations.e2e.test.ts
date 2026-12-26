@@ -31,6 +31,7 @@ import {
   IntegrationRequestRow,
   IntegrationsOverview,
   IntegrationSyncRun,
+  IntegrationSyncPreview,
   IntegrationSyncRunDetail,
   IntegrationTestResult,
 } from '@firmivra/types';
@@ -63,6 +64,8 @@ const behavior = {
   syncFailed: 0,
   checks: null as AdapterCheck[] | null,
   revoked: 0,
+  syncs: 0,
+  previewError: null as AdapterError | null,
 };
 const quickbooks: ProviderAdapter = {
   provider: 'quickbooks',
@@ -85,6 +88,7 @@ const quickbooks: ProviderAdapter = {
       ],
     ),
   sync: async () => {
+    behavior.syncs += 1;
     if (behavior.syncGate) await behavior.syncGate;
     if (behavior.syncError) throw behavior.syncError;
     return { records: 42, failed: behavior.syncFailed };
@@ -93,6 +97,15 @@ const quickbooks: ProviderAdapter = {
     behavior.revoked += 1;
     return Promise.resolve();
   },
+  // Integrations Review 3 (R10): counts only; a preview never writes.
+  preview: ({ entity }) =>
+    behavior.previewError
+      ? Promise.reject(behavior.previewError)
+      : Promise.resolve(
+          entity === 'invoices'
+            ? { adds: 12, updates: 3, skips: 1, duplicates: 2 }
+            : { adds: 5, updates: 0, skips: 4, duplicates: 0 },
+        ),
 };
 const textmagic: ProviderAdapter = {
   provider: 'textmagic',
@@ -971,6 +984,89 @@ describe('sync, pause, test and health', () => {
     expect(activity.items.some((a) => a.kind === 'TEST')).toBe(true);
     expect(activity.items.some((a) => a.kind === 'CONNECT')).toBe(true);
     expect(everywhere(activity)).not.toMatch(/SUPERSECRET/);
+  });
+});
+
+describe('Integrations Review 3 (R10): the first sync is previewed without moving data', () => {
+  /** Everything a preview must leave alone: runs, the connection, notices, other audit rows. */
+  const snapshot = async (id: string) =>
+    inFirm('a', async (tx) => ({
+      runs: await tx.integrationSyncRun.count({ where: { businessId: firms.a } }),
+      connection: await tx.integrationConnection.findFirstOrThrow({
+        where: { businessId: firms.a, id },
+        select: {
+          status: true,
+          statusReason: true,
+          lastSyncAt: true,
+          nextSyncAt: true,
+          lastCheckAt: true,
+          updatedAt: true,
+        },
+      }),
+      notifications: await tx.notification.count({ where: { businessId: firms.a } }),
+      audit: await tx.auditLog.count({
+        where: { businessId: firms.a, action: { not: 'integration.sync_previewed' } },
+      }),
+    }));
+
+  it('counts adds, updates, skips and possible duplicates per object, and writes nothing', async () => {
+    const c = await connectionOf('quickbooks');
+    const before = await snapshot(c.id);
+    const syncs = behavior.syncs;
+    const preview = IntegrationSyncPreview.parse(
+      ok(await call('get', `/integrations/connections/${c.id}/preview`, people.ownerA)),
+    );
+    expect(preview).toMatchObject({ environment: 'LIVE', direction: c.direction });
+    expect(preview.items.map((i) => [i.entity, i.adds, i.updates, i.skips, i.duplicates])).toEqual(
+      c.entities.map((e) => (e === 'invoices' ? [e, 12, 3, 1, 2] : [e, 5, 0, 4, 0])),
+    );
+    expect(preview.items.find((i) => i.entity === 'invoices')?.entityLabel).toBe('Invoices');
+    const others = c.entities.length - 1;
+    expect(preview.totals).toEqual({
+      adds: 12 + 5 * others,
+      updates: 3,
+      skips: 1 + 4 * others,
+      duplicates: 2,
+    });
+    noSecrets(preview);
+    // No sync ran, no job was queued, the connection is as it was and nobody was notified.
+    expect(behavior.syncs).toBe(syncs);
+    expect(await snapshot(c.id)).toEqual(before);
+    // Only the audit trail says who looked.
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { businessId: firms.a, action: 'integration.sync_previewed', entityId: c.id },
+        orderBy: { createdAt: 'desc' },
+        select: { actorUserId: true, metadata: true },
+      }),
+    );
+    expect(audit).toMatchObject({
+      actorUserId: people.ownerA.id,
+      metadata: { provider: 'quickbooks', entities: c.entities },
+    });
+  });
+
+  it('is for those who manage integrations; a provider that cannot preview or answer says so', async () => {
+    const c = await connectionOf('quickbooks');
+    const path = `/integrations/connections/${c.id}/preview`;
+    expectError(await call('get', path, people.staffA), 403, 'FORBIDDEN');
+    const before = await snapshot(c.id);
+    behavior.previewError = new AdapterError('provider_outage');
+    expectError(await call('get', path, people.ownerA), 503, 'PROVIDER_UNAVAILABLE');
+    behavior.previewError = new AdapterError('authorization_expired');
+    expectError(await call('get', path, people.ownerA), 409, 'NOT_CONNECTED');
+    behavior.previewError = null;
+    // A refused preview changes nothing either: the connection does not even need attention.
+    expect(await snapshot(c.id)).toEqual(before);
+    // TextMagic's connector has no preview.
+    const text = await connectionOf('textmagic');
+    expectError(
+      await call('get', `/integrations/connections/${text.id}/preview`, people.ownerA),
+      409,
+      'NOT_SUPPORTED',
+    );
+    // Another firm's connection is unknown here.
+    expectError(await call('get', path, people.ownerB, undefined, 'b'), 404, 'NOT_FOUND');
   });
 });
 

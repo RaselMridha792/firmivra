@@ -1,0 +1,118 @@
+import { expect, test, type Page } from '@playwright/test';
+import {
+  integrationManageFixture,
+  integrationPreviewFixture,
+  MANAGE_INTEGRATION_ID,
+} from '../../src/mocks/integrations-manage';
+
+// Integrations Review 3 (R10, P07, I-UA06): before the first sync, its review shows what the sync
+// would do, counted by the provider's connector: records to add, update and skip and possible
+// duplicates, per object and in total. The preview only reads; the sync starts only on Start
+// First Sync. Mock mode, as an Owner; the firm API is answered with synthetic contract fixtures.
+const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+const base = `http://app.localhost:${port}/integrations/${MANAGE_INTEGRATION_ID}`;
+
+/** A connection that has never synced, so its first sync opens the review. */
+function neverSynced() {
+  const fresh = integrationManageFixture();
+  return {
+    ...fresh,
+    lastSyncAt: null,
+    nextSyncAt: null,
+    health: { ...fresh.health, lastSuccessAt: null, lastAttemptAt: null },
+  };
+}
+
+async function serve(page: Page, preview: 'counts' | 'unsupported') {
+  const writes: string[] = [];
+  let previews = 0;
+  await page.route(
+    `**/api/v1/business/integrations/connections/${MANAGE_INTEGRATION_ID}**`,
+    (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (request.method() !== 'GET') writes.push(path);
+      if (path.endsWith('/preview')) {
+        previews += 1;
+        return preview === 'counts'
+          ? route.fulfill({ json: integrationPreviewFixture() })
+          : route.fulfill({
+              status: 409,
+              json: {
+                error: {
+                  code: 'NOT_SUPPORTED',
+                  message: 'QuickBooks Online cannot preview a sync yet',
+                },
+              },
+            });
+      }
+      if (path.endsWith('/sync'))
+        return route.fulfill({ json: integrationManageFixture().recentRuns[0] });
+      return route.fulfill({ json: neverSynced() });
+    },
+  );
+  return { writes, previews: () => previews };
+}
+
+test('R10: the first sync’s review previews the counts per object; only Start begins the sync', async ({
+  page,
+}) => {
+  const sent = await serve(page, 'counts');
+  await page.goto(base);
+  const run = page.getByRole('button', { name: 'Run First Sync' }).first();
+  await expect(run).toBeVisible({ timeout: 60_000 });
+  await run.click();
+  const dialog = page.getByRole('dialog', { name: 'Run First Sync' });
+  const preview = dialog.getByTestId('first-sync-preview');
+  const table = preview.getByRole('table', { name: 'What the first sync would do, per object' });
+  await expect(table).toBeVisible();
+  for (const heading of ['Object', 'Add', 'Update', 'Skip', 'Possible duplicates'])
+    await expect(table.getByRole('columnheader', { name: heading, exact: true })).toBeVisible();
+  const invoices = table.getByRole('row', { name: /^Invoices/ });
+  await expect(invoices.getByRole('cell')).toHaveText(['12', '3', '1', '2']);
+  const customers = table.getByRole('row', { name: /^Customers/ });
+  await expect(customers.getByRole('cell')).toHaveText(['5', '0', '4', '0']);
+  await expect(table.getByRole('row', { name: /^Total/ }).getByRole('cell')).toHaveText([
+    '17',
+    '3',
+    '5',
+    '2',
+  ]);
+  await expect(preview).toContainText(
+    'The preview only reads: it writes no records, starts no sync or job and sends no notifications.',
+  );
+  // Looking at the preview sent nothing but reads; Cancel starts nothing.
+  expect(sent.writes).toEqual([]);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(sent.writes).toEqual([]);
+
+  // Opening the review again counts again; Start First Sync is what starts it.
+  await run.click();
+  await expect(table).toBeVisible();
+  expect(sent.previews()).toBe(2);
+  await dialog.getByTestId('first-sync-start').click();
+  await expect
+    .poll(() => sent.writes)
+    .toEqual([`/api/v1/business/integrations/connections/${MANAGE_INTEGRATION_ID}/sync`]);
+});
+
+test('R10: a provider whose connector cannot preview says so, and the first sync still waits for Start', async ({
+  page,
+}) => {
+  const sent = await serve(page, 'unsupported');
+  await page.goto(base);
+  const run = page.getByRole('button', { name: 'Run First Sync' }).first();
+  await expect(run).toBeVisible({ timeout: 60_000 });
+  await run.click();
+  const dialog = page.getByRole('dialog', { name: 'Run First Sync' });
+  const preview = dialog.getByTestId('first-sync-preview');
+  await expect(preview).toContainText(
+    "QuickBooks Online can't preview a sync yet, so no counts are shown.",
+  );
+  await expect(preview.getByRole('table')).toHaveCount(0);
+  // Asking again would not change the answer, so there is no Try again.
+  await expect(preview.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  expect(sent.writes).toEqual([]);
+  await dialog.getByTestId('first-sync-start').click();
+  await expect.poll(() => sent.writes).toHaveLength(1);
+});

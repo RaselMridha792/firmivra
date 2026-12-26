@@ -32,6 +32,18 @@ export interface AdapterCheck {
   message?: string;
 }
 
+/**
+ * Integrations Review 3 (R10): what one object's sync would do, counted before it runs: records
+ * it would add, update and skip, and the possible duplicates (a record that matches more than one
+ * on the other side).
+ */
+export interface AdapterPreview {
+  adds: number;
+  updates: number;
+  skips: number;
+  duplicates: number;
+}
+
 /** A failure an adapter reports; `code` is a short lower-case code that never carries data. */
 export class AdapterError extends Error {
   constructor(
@@ -77,6 +89,15 @@ export interface ProviderAdapter {
     connection: AdapterConnection;
     entity: string;
   }): Promise<{ records: number; failed: number }>;
+  /**
+   * Integrations Review 3 (R10): one object's first-sync preview. Reads the provider and the
+   * records the sync would meet and counts what it would do; it never writes, on either side.
+   */
+  preview?(input: {
+    secret: string | null;
+    connection: AdapterConnection;
+    entity: string;
+  }): Promise<AdapterPreview>;
   /** Revokes the provider's access on disconnect (best effort). */
   revoke?(secret: string | null, connection: AdapterConnection): Promise<void>;
 }

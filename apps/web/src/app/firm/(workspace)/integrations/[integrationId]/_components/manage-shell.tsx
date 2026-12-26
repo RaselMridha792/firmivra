@@ -27,6 +27,7 @@ import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import {
   ConnectionBadge,
+  INTEGRATION_ERROR_TEXTS,
   manageTabs,
   providerDisc,
   relativeTime,
@@ -43,19 +44,6 @@ import {
 
 export type ManageTab = (typeof manageTabs)[number]['suffix'];
 
-/** The integration codes of the contract, in plain words (`IntegrationErrorCode`). */
-export const INTEGRATION_ERROR_TEXTS: Record<string, string> = {
-  ALREADY_CONNECTED: 'This provider is already connected.',
-  NOT_SUPPORTED: 'The provider does not support that setting.',
-  NOT_CONNECTED: 'Reconnect or resume the integration first.',
-  SYNC_IN_PROGRESS: 'A sync is running. Wait for it to finish.',
-  ALREADY_PAUSED: 'The integration is already in that state.',
-  CREDENTIALS_REJECTED: 'The provider refused the credentials. Nothing was saved.',
-  AUTHORIZATION_FAILED: 'The authorization could not be completed. Try again.',
-  INVALID_CONFIGURATION: 'A field is not offered by the provider, or two settings conflict.',
-  PROVIDER_UNAVAILABLE: 'The provider cannot be reached right now. Try again later.',
-  COMING_SOON: 'This provider is not available yet.',
-};
 export const integrationError = (error: unknown) => errorMessage(error, INTEGRATION_ERROR_TEXTS);
 
 /**
