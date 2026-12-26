@@ -382,8 +382,7 @@ const buildEvents = (): [
         ['0195b000-0000-7000-8000-0000000000c1', 'QuickBooks Online · Synthetic Books LLC'],
       ]),
       COND('providerEventType', 'Event type', 'STATUS', [
-        ['invoice.paid', 'Invoice paid in the accounting app'],
-        ['estimate.accepted', 'Estimate accepted'],
+        ['invoice.paid', 'Invoice paid (QuickBooks Online)'],
       ]),
     ],
   ],

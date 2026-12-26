@@ -4,8 +4,10 @@ import {
   ACTIONS,
   EVENTS,
   OPERATORS,
+  PROVIDER_EVENT,
   VARIABLE_KEYS,
   eventOf,
+  setProviderEventTypes,
 } from '../../src/automations/catalog.js';
 import { mayAct, permsOf } from '../../src/automations/automations.common.js';
 import { quietUntil } from '../../src/automations/engine.service.js';
@@ -590,5 +592,34 @@ describe('Automations Review 3 R24: a template saved in the first shape exports'
       ],
     } as unknown as Parameters<typeof viewOf>[0];
     expect(() => forTemplate(defOf(viewOf(typed)))).toThrow();
+  });
+});
+
+describe('Automations Review 3 R03: provider events, QuickBooks first (#81, Dec 26)', () => {
+  const choices = () =>
+    eventOf(PROVIDER_EVENT)?.conditionFields.find((f) => f.field === 'providerEventType')?.options;
+
+  it('is hidden until an adapter lists an event, and names each provider as Integrations does', () => {
+    try {
+      setProviderEventTypes([]);
+      expect(eventOf(PROVIDER_EVENT)).toBeUndefined();
+      setProviderEventTypes([
+        { type: 'invoice.paid', label: 'Invoice paid', provider: 'quickbooks' },
+      ]);
+      expect(choices()).toEqual([
+        { value: 'invoice.paid', label: 'Invoice paid (QuickBooks Online)' },
+      ]);
+      // The same event from two apps is one choice naming both; a code it can't take is dropped.
+      setProviderEventTypes([
+        { type: 'invoice.paid', label: 'Invoice paid', provider: 'quickbooks' },
+        { type: 'invoice.paid', label: 'Paid', provider: 'xero' },
+        { type: 'Invoice Paid!', label: 'Not a code', provider: 'xero' },
+      ]);
+      expect(choices()).toEqual([
+        { value: 'invoice.paid', label: 'Invoice paid (QuickBooks Online, Xero)' },
+      ]);
+    } finally {
+      setProviderEventTypes([]);
+    }
   });
 });

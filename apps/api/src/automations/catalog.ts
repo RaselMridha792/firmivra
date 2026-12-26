@@ -6,6 +6,7 @@ import type {
   AutomationFieldType,
   AutomationOperator,
 } from '@firmivra/types';
+import { providerName } from './audit-events.js';
 
 // What a rule can start from and do. This is data the API serves (GET /automations/catalog): a new
 // event or action is a new entry here and a loader or an executor, never a new screen. The events
@@ -1327,20 +1328,30 @@ export const eventOf = (code: string) => EVENTS.find((e) => e.code === code);
  * Automations Review 3 R03: "Provider event received", a supported integration event about one
  * client. It is in the catalog, and a rule may start from it, only while a registered provider
  * adapter reports client events (provider-adapter.ts `automationEvents`); its Event type choices
- * are those adapters' own fixed lists, in plain words. With no such adapter the event is not
- * offered and a rule naming it is refused, so nothing is listed that can never start.
+ * are those adapters' own fixed lists, in plain words, each naming its provider as Integrations
+ * does ("Invoice paid (QuickBooks Online)", #81 Dec 26: QuickBooks first). With no such adapter the
+ * event is not offered and a rule naming it is refused, so nothing is listed that can never start.
  */
 export const PROVIDER_EVENT = 'integration.provider_event';
 const PROVIDER_EVENT_TYPE = /^[a-z][a-z0-9_.-]{0,99}$/;
-export function setProviderEventTypes(types: readonly { type: string; label: string }[]): void {
+export function setProviderEventTypes(
+  types: readonly { type: string; label: string; provider: string }[],
+): void {
   const at = EVENTS.findIndex((e) => e.code === PROVIDER_EVENT);
   if (at >= 0) EVENTS.splice(at, 1);
-  const choices = new Map<string, string>();
+  // One choice per event type: its first adapter's words, and every provider that reports it.
+  const reported = new Map<string, { label: string; providers: string[] }>();
   for (const t of types) {
     const label = t.label.trim();
-    if (PROVIDER_EVENT_TYPE.test(t.type) && label && !choices.has(t.type))
-      choices.set(t.type, label);
+    if (!PROVIDER_EVENT_TYPE.test(t.type) || !label) continue;
+    const name = providerName(t.provider);
+    const seen = reported.get(t.type);
+    if (!seen) reported.set(t.type, { label, providers: [name] });
+    else if (!seen.providers.includes(name)) seen.providers.push(name);
   }
+  const choices = new Map(
+    [...reported].map(([type, r]) => [type, `${r.label} (${r.providers.join(', ')})`] as const),
+  );
   if (choices.size === 0) return;
   EVENTS.push(
     listed({
