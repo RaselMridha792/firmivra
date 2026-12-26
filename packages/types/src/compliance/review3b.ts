@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { DeliveryChannel } from '../db-enums.js';
-import { ComplianceDay } from './schemas.js';
+import {
+  ComplianceDay,
+  ComplianceDeadlineRow,
+  CompliancePage,
+  compliancePageQuery,
+} from './schemas.js';
 
 // Compliance & Deadlines Review 3 (firmivra-team #91, part 2): the deadline's four due dates and
 // what it shows next to them. Firm routes under /api/v1/business/compliance, with the same reach as
@@ -103,3 +108,47 @@ export const ComplianceDeadlineOverview = z.object({
   dueDates: ComplianceDueDates,
 });
 export type ComplianceDeadlineOverview = z.infer<typeof ComplianceDeadlineOverview>;
+
+// ---------- Red-N2: the At Risk work queue ----------
+
+/**
+ * Why an open deadline is at risk: OVERDUE (its date has passed), BLOCKED (waiting on the client),
+ * UNASSIGNED (nobody owns it) or HIGH_PRIORITY. Every reason but OVERDUE counts only when the
+ * deadline is due within the firm's At Risk window (settings `atRiskDays`).
+ */
+export const ComplianceRiskReason = z.enum(['OVERDUE', 'BLOCKED', 'UNASSIGNED', 'HIGH_PRIORITY']);
+export type ComplianceRiskReason = z.infer<typeof ComplianceRiskReason>;
+
+export const ComplianceWorkQueueFilter = z.enum(['ALL', 'UNASSIGNED', 'OVERDUE', 'BLOCKED']);
+export type ComplianceWorkQueueFilter = z.infer<typeof ComplianceWorkQueueFilter>;
+
+/** GET /business/compliance/work-queue: the at-risk deadlines, soonest first. */
+export const ComplianceWorkQueueQuery = z.strictObject({
+  filter: ComplianceWorkQueueFilter.optional().default('ALL'),
+  ...compliancePageQuery(10),
+});
+export type ComplianceWorkQueueQuery = z.input<typeof ComplianceWorkQueueQuery>;
+
+export const ComplianceWorkQueueItem = z.object({
+  /** The deadline as the list shows it (its owner is `assignedTo`, null when unassigned). */
+  deadline: ComplianceDeadlineRow,
+  /** Most urgent first; never empty. */
+  reasons: z.array(ComplianceRiskReason).min(1),
+  nextAction: ComplianceNextAction,
+});
+export type ComplianceWorkQueueItem = z.infer<typeof ComplianceWorkQueueItem>;
+
+export const ComplianceWorkQueue = z.object({
+  items: z.array(ComplianceWorkQueueItem).max(100),
+  /** How many at-risk deadlines each filter has, so a filter shows its count before it is chosen. */
+  counts: z.object({
+    all: z.number().int(),
+    unassigned: z.number().int(),
+    overdue: z.number().int(),
+    blocked: z.number().int(),
+  }),
+  /** The firm's At Risk window in days (settings `atRiskDays`). */
+  atRiskDays: z.number().int(),
+  ...CompliancePage,
+});
+export type ComplianceWorkQueue = z.infer<typeof ComplianceWorkQueue>;

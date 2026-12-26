@@ -239,3 +239,61 @@ test('Red-N1: the header leads with the official due date, the owner, status and
   await page.getByRole('button', { name: 'Waiting on Client' }).click();
   await expect(head.getByTestId('headline-action')).toContainText('Follow up with the client');
 });
+
+test('Red-N2: the At Risk queue says why, who and what next, and filters without opening a record', async ({
+  page,
+}) => {
+  // A new deadline due in three days has no owner yet: at risk inside the 7-day window whatever
+  // the hour, as Unassigned.
+  const inThreeDays = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Deadline Name *').fill('N2 Unowned Filing');
+  await page.getByLabel('Client', { exact: true }).selectOption({ index: 1 });
+  await page.locator('#df-due').fill(inThreeDays);
+  await page.getByTestId('deadline-save').click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}$/);
+  await page.getByRole('link', { name: /^Back to Compliance/ }).click();
+
+  const queue = page.getByTestId('at-risk-queue');
+  const rows = queue.getByTestId('queue-rows');
+  await expect(rows.locator('li').first()).toBeVisible();
+  await expect(queue.getByTestId('queue-count-ALL')).toHaveText(/\(\d+\)/);
+
+  await queue.getByRole('button', { name: /^Overdue/ }).click();
+  await expect(page).toHaveURL(/[?&]queue=OVERDUE/);
+  await expect(queue.getByRole('button', { name: /^Overdue/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  const overdue = rows.locator('li');
+  await expect(overdue.first()).toBeVisible();
+  for (const row of await overdue.all()) {
+    await expect(row.getByText('Overdue', { exact: true })).toBeVisible();
+    await expect(row.getByTestId('queue-action')).toHaveText(
+      'File it or file an extension: it is past due',
+    );
+    await expect(row.getByTestId('queue-owner')).not.toBeEmpty();
+  }
+
+  await queue.getByRole('button', { name: /^Unassigned/ }).click();
+  await expect(page).toHaveURL(/[?&]queue=UNASSIGNED/);
+  await expect(queue.getByTestId('queue-count-UNASSIGNED')).toHaveText('(1)');
+  const unowned = rows.locator('li');
+  await expect(unowned).toHaveCount(1);
+  await expect(unowned.getByTestId('queue-link')).toHaveText('N2 Unowned Filing');
+  await expect(unowned.getByTestId('queue-owner')).toHaveText('Unassigned');
+  await expect(unowned.getByText('No owner', { exact: true })).toBeVisible();
+  await expect(unowned.getByTestId('queue-action')).toHaveText('Assign an owner');
+
+  // Opening a deadline from the queue and coming Back keeps the filter.
+  await queue.getByRole('button', { name: /^Overdue/ }).click();
+  const list = page.url();
+  await rows.getByTestId('queue-link').first().click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
+  await page.getByTestId('back-to-origin').click();
+  await expect(page).toHaveURL(list);
+  await expect(queue.getByRole('button', { name: /^Overdue/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+});

@@ -1,7 +1,11 @@
-import { type ApiRequest, parseInput } from '../client.js';
+import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { ComplianceRecurrence, ComplianceRecurrenceId } from './rules.js';
 import { ComplianceDeadlineId } from './schemas.js';
-import { ComplianceDeadlineOverview } from './review3b.js';
+import {
+  ComplianceDeadlineOverview,
+  ComplianceWorkQueue,
+  ComplianceWorkQueueQuery,
+} from './review3b.js';
 
 const deadline = (id: string) =>
   `/business/compliance/deadlines/${parseInput(ComplianceDeadlineId, id)}`;
@@ -25,6 +29,12 @@ export function review3bCompliance(request: ApiRequest) {
         ComplianceRecurrence,
         `/business/compliance/recurrences/${parseInput(ComplianceRecurrenceId, id)}/restore`,
         { method: 'POST' },
+      ),
+    /** Red-N2: the at-risk deadlines with why, who owns them and what to do next. */
+    workQueue: async (query: ComplianceWorkQueueQuery = {}): Promise<ComplianceWorkQueue> =>
+      request(
+        ComplianceWorkQueue,
+        `/business/compliance/work-queue${toQuery(parseInput(ComplianceWorkQueueQuery, query))}`,
       ),
   };
 }

@@ -1,5 +1,11 @@
-import { Controller, Get, Param } from '@nestjs/common';
-import { type ComplianceDeadlineOverview, ComplianceDeadlineId } from '@firmivra/types';
+import { Controller, Get, Param, Query } from '@nestjs/common';
+import {
+  type ComplianceDeadlineOverview,
+  ComplianceDeadlineId,
+  type ComplianceWorkQueue,
+  ComplianceWorkQueueQuery,
+} from '@firmivra/types';
+import type { z } from 'zod';
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
@@ -26,5 +32,16 @@ export class ComplianceInsightsController {
     deadlineId: string,
   ): Promise<ComplianceDeadlineOverview> {
     return this.insights.overview(tenant.businessId, actorOf(auth, tenant), deadlineId);
+  }
+
+  /** Red-N2: the at-risk deadlines, why, who owns them and what to do next. */
+  @Get('work-queue')
+  workQueue(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Query(new ZodValidationPipe(ComplianceWorkQueueQuery))
+    q: z.output<typeof ComplianceWorkQueueQuery>,
+  ): Promise<ComplianceWorkQueue> {
+    return this.insights.workQueue(tenant.businessId, actorOf(auth, tenant), q);
   }
 }

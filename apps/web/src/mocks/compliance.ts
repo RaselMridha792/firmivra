@@ -261,6 +261,8 @@ export function createComplianceMock({
     find,
     recurrences: store.recurrences,
     staffBlocked,
+    live,
+    settings: () => store.settings,
   });
 
   return {

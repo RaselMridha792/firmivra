@@ -1,12 +1,25 @@
 import { Injectable } from '@nestjs/common';
-import type { ComplianceDeadlineOverview } from '@firmivra/types';
+import type {
+  ComplianceDeadlineOverview,
+  ComplianceWorkQueue,
+  ComplianceWorkQueueItem,
+  ComplianceWorkQueueQuery,
+} from '@firmivra/types';
+import type { z } from 'zod';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { zonedDate } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
 import { TenantPrisma } from '../database/database.module.js';
-import { type ComplianceActor, reachWhere, txOf } from './compliance.mappers.js';
-import { headerOf } from './compliance-overview.js';
-import { errors } from './compliance.shared.js';
+import {
+  type ComplianceActor,
+  loadSettings,
+  reachWhere,
+  rowSelect,
+  toRow,
+  txOf,
+} from './compliance.mappers.js';
+import { headerOf, nextActionOf, riskReasonsOf } from './compliance-overview.js';
+import { addDays, errors, OPEN_STATUSES, parseDay } from './compliance.shared.js';
 
 /**
  * Compliance Review 3 (firmivra-team #91, part 2): what Compliance works out beyond the stored
@@ -58,5 +71,78 @@ export class ComplianceInsightsService {
       { clientId: d.clientId },
     );
     return { id: d.id, ...headerOf(d, await this.firmDay(businessId)) };
+  }
+
+  /**
+   * Red-N2: the at-risk deadlines (see riskReasonsOf), soonest first, each with why, who owns it
+   * and the next step; filtered to the unassigned, overdue or blocked ones, with every filter's
+   * count. Staff see only their clients' deadlines.
+   */
+  async workQueue(
+    businessId: string,
+    actor: ComplianceActor,
+    q: z.output<typeof ComplianceWorkQueueQuery>,
+  ): Promise<ComplianceWorkQueue> {
+    const db = this.tenantPrisma.db;
+    const [today, settings] = await Promise.all([
+      this.firmDay(businessId),
+      loadSettings(txOf(db), businessId),
+    ]);
+    const last = addDays(parseDay(today), settings.atRiskDays);
+    const rows = await db.complianceDeadline.findMany({
+      where: {
+        AND: [
+          { businessId, archivedAt: null, status: { in: [...OPEN_STATUSES] } },
+          // Due within the window (by the extended date when there is one), or already past it.
+          { OR: [{ extendedDueOn: null, dueOn: { lte: last } }, { extendedDueOn: { lte: last } }] },
+          reachWhere(actor),
+        ],
+      },
+      select: rowSelect,
+      orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
+      take: 1000,
+    });
+    const at = parseDay(today);
+    const all: ComplianceWorkQueueItem[] = rows
+      .map((r) => toRow(r, at, settings.dueSoonDays))
+      .map((deadline) => ({
+        deadline,
+        reasons: riskReasonsOf(deadline, settings.atRiskDays),
+        nextAction: nextActionOf(
+          {
+            status: deadline.status,
+            assignedUserId: deadline.assignedTo?.userId ?? null,
+            effectiveDue: deadline.extendedDueOn ?? deadline.dueOn,
+          },
+          today,
+        ),
+      }))
+      .filter((x) => x.reasons.length > 0)
+      .sort(
+        (a, b) =>
+          a.deadline.daysUntilDue - b.deadline.daysUntilDue ||
+          a.deadline.name.localeCompare(b.deadline.name),
+      );
+    const having = (reason: 'UNASSIGNED' | 'OVERDUE' | 'BLOCKED') =>
+      all.filter((x) => x.reasons.includes(reason));
+    const shown = q.filter === 'ALL' ? all : having(q.filter);
+    await this.audit.log(
+      'compliance.work-queue.viewed',
+      { type: 'compliance' },
+      { filter: q.filter, count: shown.length },
+    );
+    return {
+      items: shown.slice((q.page - 1) * q.pageSize, q.page * q.pageSize),
+      counts: {
+        all: all.length,
+        unassigned: having('UNASSIGNED').length,
+        overdue: having('OVERDUE').length,
+        blocked: having('BLOCKED').length,
+      },
+      atRiskDays: settings.atRiskDays,
+      total: shown.length,
+      page: q.page,
+      pageSize: q.pageSize,
+    };
   }
 }

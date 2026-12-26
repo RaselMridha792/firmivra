@@ -1,8 +1,10 @@
 import type {
   ComplianceDeadlineOverview,
+  ComplianceDeadlineRow,
   ComplianceDueDates,
   ComplianceNextAction,
   ComplianceNextReminder,
+  ComplianceRiskReason,
   DeadlineStatus,
   DeliveryChannel,
 } from '@firmivra/types';
@@ -112,4 +114,23 @@ export function headerOf(d: HeaderFields, today: string): Omit<ComplianceDeadlin
     nextReminder: upcoming[0] ?? null,
     dueDates,
   };
+}
+
+/**
+ * Red-N2: why an open deadline is at risk, most urgent first, or none when it is not. A deadline
+ * past its date is OVERDUE; one due within the firm's At Risk window (`atRiskDays`), or overdue, is
+ * also BLOCKED while it waits on the client, UNASSIGNED with no owner and HIGH_PRIORITY when so.
+ * The row's `daysUntilDue` is counted from the firm's day.
+ */
+export function riskReasonsOf(
+  row: Pick<ComplianceDeadlineRow, 'status' | 'daysUntilDue' | 'assignedTo' | 'priority'>,
+  atRiskDays: number,
+): ComplianceRiskReason[] {
+  if (!OPEN.includes(row.status) || row.daysUntilDue > atRiskDays) return [];
+  return [
+    ...(row.daysUntilDue < 0 ? (['OVERDUE'] as const) : []),
+    ...(row.status === 'WAITING_ON_CLIENT' ? (['BLOCKED'] as const) : []),
+    ...(row.assignedTo ? [] : (['UNASSIGNED'] as const)),
+    ...(row.priority === 'HIGH' ? (['HIGH_PRIORITY'] as const) : []),
+  ];
 }

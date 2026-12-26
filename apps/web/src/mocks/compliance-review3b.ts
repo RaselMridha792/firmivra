@@ -1,12 +1,17 @@
-import type {
-  ComplianceClient,
-  ComplianceDeadline,
-  ComplianceDeadlineOverview,
-  ComplianceDueDates,
-  ComplianceNextAction,
-  ComplianceRecurrence,
+import {
+  type ComplianceClient,
+  type ComplianceDeadline,
+  type ComplianceDeadlineOverview,
+  type ComplianceDueDates,
+  type ComplianceNextAction,
+  type ComplianceRecurrence,
+  type ComplianceRiskReason,
+  type ComplianceSettings,
+  type ComplianceWorkQueueItem,
+  ComplianceWorkQueueQuery,
+  parseInput,
 } from '@firmivra/types';
-import { effectiveDue, fail, nowIso, plus, today } from './compliance-base';
+import { effectiveDue, fail, nowIso, plus, toRow, today } from './compliance-base';
 
 /**
  * The calls Compliance Review 3 (firmivra-team #91, part 2) adds to `api.compliance`, as the API
@@ -21,6 +26,9 @@ interface Context {
   recurrences: ComplianceRecurrence[];
   /** 403 FORBIDDEN for Staff. */
   staffBlocked: () => void;
+  /** Every stored deadline, its Due Soon and Overdue worked out for today. */
+  live: () => ComplianceDeadline[];
+  settings: () => ComplianceSettings;
 }
 
 const weekday = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay();
@@ -82,9 +90,27 @@ export function mockOverview(d: ComplianceDeadline): ComplianceDeadlineOverview 
   };
 }
 
-type Methods = Pick<ComplianceClient, 'deadlineOverview' | 'restoreRecurrence'>;
+/** Red-N2: why a deadline is at risk, as the API judges it (empty when it is not). */
+export function mockRiskReasons(d: ComplianceDeadline, atRiskDays: number): ComplianceRiskReason[] {
+  if (!OPEN.includes(d.status) || d.archived || d.daysUntilDue > atRiskDays) return [];
+  return [
+    ...(d.daysUntilDue < 0 ? (['OVERDUE'] as const) : []),
+    ...(d.status === 'WAITING_ON_CLIENT' ? (['BLOCKED'] as const) : []),
+    ...(d.assignedTo ? [] : (['UNASSIGNED'] as const)),
+    ...(d.priority === 'HIGH' ? (['HIGH_PRIORITY'] as const) : []),
+  ];
+}
 
-export function createReview3bMock({ run, find, recurrences, staffBlocked }: Context): Methods {
+type Methods = Pick<ComplianceClient, 'deadlineOverview' | 'restoreRecurrence' | 'workQueue'>;
+
+export function createReview3bMock({
+  run,
+  find,
+  recurrences,
+  staffBlocked,
+  live,
+  settings,
+}: Context): Methods {
   return {
     deadlineOverview: (deadlineId) => run(() => mockOverview(find(deadlineId))),
     restoreRecurrence: (recurrenceId) =>
@@ -103,6 +129,39 @@ export function createReview3bMock({ run, find, recurrences, staffBlocked }: Con
         r.nextDueOn = null;
         r.updatedAt = at;
         return r;
+      }),
+    workQueue: (query = {}) =>
+      run(() => {
+        const q = parseInput(ComplianceWorkQueueQuery, query);
+        const { atRiskDays } = settings();
+        const all: ComplianceWorkQueueItem[] = live()
+          .map((d) => ({
+            deadline: toRow(d),
+            reasons: mockRiskReasons(d, atRiskDays),
+            nextAction: mockNextAction(d),
+          }))
+          .filter((x) => x.reasons.length > 0)
+          .sort(
+            (a, b) =>
+              a.deadline.daysUntilDue - b.deadline.daysUntilDue ||
+              a.deadline.name.localeCompare(b.deadline.name),
+          );
+        const having = (reason: ComplianceRiskReason) =>
+          all.filter((x) => x.reasons.includes(reason));
+        const shown = q.filter === 'ALL' ? all : having(q.filter);
+        return {
+          items: shown.slice((q.page - 1) * q.pageSize, q.page * q.pageSize),
+          counts: {
+            all: all.length,
+            unassigned: having('UNASSIGNED').length,
+            overdue: having('OVERDUE').length,
+            blocked: having('BLOCKED').length,
+          },
+          atRiskDays,
+          total: shown.length,
+          page: q.page,
+          pageSize: q.pageSize,
+        };
       }),
   };
 }

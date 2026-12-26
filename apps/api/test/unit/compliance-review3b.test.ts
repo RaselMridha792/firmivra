@@ -6,6 +6,7 @@ import {
   headerOf,
   type HeaderFields,
   nextActionOf,
+  riskReasonsOf,
 } from '../../src/compliance/compliance-overview.js';
 import { parseDay } from '../../src/compliance/compliance.shared.js';
 
@@ -152,5 +153,30 @@ describe('Red-N1 / N2: nextActionOf', () => {
     for (const status of ['COMPLETED', 'NOT_APPLICABLE', 'CANCELLED'] as const) {
       expect(nextActionOf({ ...base, status }, '2031-07-09')).toBe('NONE');
     }
+  });
+});
+
+describe('Red-N2: riskReasonsOf', () => {
+  const row = (over: Partial<Parameters<typeof riskReasonsOf>[0]> = {}) => ({
+    status: 'UPCOMING' as const,
+    daysUntilDue: 3,
+    assignedTo: { userId: 'f0000000-0000-4000-8000-000000000001', name: 'Fake Owner' },
+    priority: 'MEDIUM' as const,
+    ...over,
+  });
+  it('names every reason, overdue first, and none for an assigned, ordinary one', () => {
+    expect(riskReasonsOf(row(), 7)).toEqual([]);
+    expect(riskReasonsOf(row({ daysUntilDue: -1 }), 7)).toEqual(['OVERDUE']);
+    expect(
+      riskReasonsOf(
+        row({ daysUntilDue: -2, status: 'WAITING_ON_CLIENT', assignedTo: null, priority: 'HIGH' }),
+        7,
+      ),
+    ).toEqual(['OVERDUE', 'BLOCKED', 'UNASSIGNED', 'HIGH_PRIORITY']);
+  });
+  it('counts the other reasons only inside the At Risk window, and never a closed deadline', () => {
+    expect(riskReasonsOf(row({ assignedTo: null, daysUntilDue: 7 }), 7)).toEqual(['UNASSIGNED']);
+    expect(riskReasonsOf(row({ assignedTo: null, daysUntilDue: 8 }), 7)).toEqual([]);
+    expect(riskReasonsOf(row({ daysUntilDue: -5, status: 'COMPLETED' }), 7)).toEqual([]);
   });
 });

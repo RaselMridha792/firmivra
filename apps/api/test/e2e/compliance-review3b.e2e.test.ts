@@ -14,6 +14,7 @@ import {
   ComplianceDeadline,
   ComplianceDeadlineOverview,
   ComplianceRecurrence,
+  ComplianceWorkQueue,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
@@ -321,6 +322,107 @@ describe('Red-N1: the deadline header', () => {
       nextAction: 'START_WORK',
       nextReminder: { on: '2031-10-14', daysBefore: 1 },
     });
+  });
+});
+
+describe('Red-N2: the At Risk work queue', () => {
+  const queue = async (filter = 'ALL', who: Who = people.ownerA, businessId = ids.firmA) =>
+    exact(
+      ComplianceWorkQueue,
+      await call(
+        'get',
+        `/compliance/work-queue?filter=${filter}&pageSize=100`,
+        who,
+        undefined,
+        businessId,
+      ),
+    );
+  const find = (q: ComplianceWorkQueue, id: string) => q.items.find((x) => x.deadline.id === id);
+
+  it('says why each deadline is at risk, who owns it and the next step, and filters', async () => {
+    // The default At Risk window is 7 days.
+    const overdue = await mkDeadline({ dueOn: plus(-3), assignedUserId: people.adminA.id });
+    const blocked = await mkDeadline({ dueOn: plus(3), assignedUserId: people.adminA.id });
+    expect((await act(blocked.id, 'waiting-on-client')).status).toBe(200);
+    const unassigned = await mkDeadline({ dueOn: plus(2), priority: 'HIGH' });
+    const fine = await mkDeadline({ dueOn: plus(2), assignedUserId: people.adminA.id });
+    const later = await mkDeadline({ dueOn: plus(30) });
+
+    const all = await queue();
+    expect(find(all, overdue.id)).toMatchObject({
+      reasons: ['OVERDUE'],
+      nextAction: 'FILE_OR_EXTEND',
+      deadline: { assignedTo: { userId: people.adminA.id }, daysUntilDue: -3 },
+    });
+    expect(find(all, blocked.id)).toMatchObject({
+      reasons: ['BLOCKED'],
+      nextAction: 'FOLLOW_UP_CLIENT',
+    });
+    expect(find(all, unassigned.id)).toMatchObject({
+      reasons: ['UNASSIGNED', 'HIGH_PRIORITY'],
+      nextAction: 'ASSIGN_OWNER',
+      deadline: { assignedTo: null },
+    });
+    expect(find(all, fine.id)).toBeUndefined();
+    expect(find(all, later.id)).toBeUndefined();
+    // Soonest first.
+    const days = all.items.map((x) => x.deadline.daysUntilDue);
+    expect(days).toEqual([...days].sort((a, b) => a - b));
+    expect(all.atRiskDays).toBe(7);
+
+    for (const [filter, id, reason] of [
+      ['UNASSIGNED', unassigned.id, 'UNASSIGNED'],
+      ['OVERDUE', overdue.id, 'OVERDUE'],
+      ['BLOCKED', blocked.id, 'BLOCKED'],
+    ] as const) {
+      const q = await queue(filter);
+      expect(q.items.map((x) => x.deadline.id)).toContain(id);
+      expect(q.items.every((x) => x.reasons.includes(reason))).toBe(true);
+      expect(q.total).toBe(q.items.length);
+    }
+    expect(all.counts).toEqual({
+      all: all.total,
+      unassigned: (await queue('UNASSIGNED')).total,
+      overdue: (await queue('OVERDUE')).total,
+      blocked: (await queue('BLOCKED')).total,
+    });
+    expect(
+      await asOwner(
+        ids.firmA,
+        async (tx) =>
+          (await tx.auditLog.findMany({ where: { action: 'compliance.work-queue.viewed' } }))
+            .length,
+      ),
+    ).toBeGreaterThan(0);
+  });
+
+  it('pages the queue and refuses an unknown filter', async () => {
+    await mkDeadline({ dueOn: plus(-1) });
+    await mkDeadline({ dueOn: plus(-2) });
+    const first = exact(
+      ComplianceWorkQueue,
+      await call('get', '/compliance/work-queue?pageSize=1&page=2', people.ownerA),
+    );
+    expect(first).toMatchObject({ page: 2, pageSize: 1 });
+    expect(first.items).toHaveLength(1);
+    expectError(
+      await call('get', '/compliance/work-queue?filter=LATE', people.ownerA),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
+  it('shows Staff their clients only and firm B none of firm A', async () => {
+    const mine = await mkDeadline({ dueOn: plus(-4) });
+    const other = await mkDeadline({ clientId: s.c2, dueOn: plus(-4) });
+    const staff = await queue('ALL', people.staffA);
+    expect(staff.items.map((x) => x.deadline.id)).toContain(mine.id);
+    expect(staff.items.map((x) => x.deadline.id)).not.toContain(other.id);
+    expect(staff.items.every((x) => x.deadline.client.id === s.c1)).toBe(true);
+    const b = await queue('ALL', people.ownerB, ids.firmB);
+    expect(b.items.map((x) => x.deadline.id)).not.toContain(mine.id);
+    expect(b.counts.all).toBe(0);
+    expect((await call('get', '/compliance/work-queue', undefined)).status).toBe(401);
   });
 });
 
