@@ -526,6 +526,32 @@ function checkField(
   }
 }
 
+/** A `#rrggbb` colour's WCAG contrast against white. */
+function contrastOnWhite(hex: string): number {
+  const channel = (i: number) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 1.05 / (0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5) + 0.05);
+}
+
+/** White text sits on it, and it is text on white: WCAG AA (4.5) either way. */
+const FormColor = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #1d4ed8')
+  .transform((value) => value.toLowerCase())
+  .refine(
+    (value) => contrastOnWhite(value) >= 4.5,
+    'Text would be hard to read. Pick a darker shade.',
+  );
+
+/**
+ * Intake guide A SH-02.1: a form's own colours. `main`: headings, text and the step banner;
+ * `accent`: buttons, links and highlights. A form without them has the firm's colours.
+ */
+export const FormColors = z.strictObject({ main: FormColor, accent: FormColor });
+export type FormColors = z.infer<typeof FormColors>;
+
 /**
  * A form definition. Checked as it is read: keys unique in the form (and in each group row),
  * conditions that read an earlier field with values it can have, options unique, and only the
@@ -542,6 +568,8 @@ export const IntakeFormDefinition = z
     title: Label,
     subtitle: Help.optional(),
     steps: z.array(IntakeStep).min(1).max(10),
+    /** SH-02.1: the form's own colours (its Form Settings), added by the API as it returns it. */
+    colors: FormColors.optional(),
   })
   .superRefine((definition, ctx) => {
     const fields = definition.steps

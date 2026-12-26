@@ -1335,6 +1335,25 @@ describe('the form builder', () => {
     ok(await call('post', `/intake-forms/${d.id}/publish`, ownerA));
   });
 
+  it("SH-02.1: a form keeps its own colours, goes back to the firm's, and refuses pale ones", async () => {
+    const colors = { main: '#14532D', accent: '#9d174d' };
+    const body = { name: 'Fake Colour Form', category: 'PERSONAL_TAX', sections };
+    const made = IntakeFormDetail.parse(
+      ok(await call('post', '/intake-forms', ownerA, { ...body, settings: { colors } }), 201),
+    );
+    const saved = { main: '#14532d', accent: '#9d174d' };
+    expect(made.settings.colors).toEqual(saved);
+    const save = (settings?: object) =>
+      call('put', `/intake-forms/${made.id}`, ownerA, {
+        ...body,
+        ...(settings ? { settings } : {}),
+      });
+    // A save without them keeps them.
+    expect(IntakeFormDetail.parse(ok(await save())).settings.colors).toEqual(saved);
+    expectError(await save({ colors: { ...saved, accent: '#fde68a' } }), 400, 'VALIDATION_FAILED');
+    expect(IntakeFormDetail.parse(ok(await save({ colors: null }))).settings.colors).toBeNull();
+  });
+
   it('saving a published form starts the next draft version; publishing retires the old one', async () => {
     const next = IntakeFormDetail.parse(
       ok(

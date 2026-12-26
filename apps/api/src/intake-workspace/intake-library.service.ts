@@ -24,6 +24,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { AuditService } from '../audit/audit.service.js';
+import { storedColors } from '../intake/intake-forms.js';
 import { conflict, memberNames, memberRef, notFound } from '../workspaces/common.js';
 import { intakeShareHash, intakeShareUrl } from './intake-share.js';
 import type { FormsQ } from './workspace-input.js';
@@ -261,6 +262,7 @@ export class IntakeLibraryService {
             typeof saved['successMessage'] === 'string' || saved['successMessage'] === null
               ? (saved['successMessage'] as string | null)
               : (settings?.thankYouMessage ?? null),
+          colors: storedColors(definition),
         },
         version: shown?.version ?? 1,
         publishedAt: iso(shown?.publishedAt),

@@ -1180,6 +1180,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
           showProgressBar: input.settings?.showProgressBar ?? true,
           expiresAfterDays: input.settings?.expiresAfterDays ?? null,
           successMessage: input.settings?.successMessage ?? null,
+          colors: input.settings?.colors ?? null,
         },
         version: 1,
         publishedAt: null,

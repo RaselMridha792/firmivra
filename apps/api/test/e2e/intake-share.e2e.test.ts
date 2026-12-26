@@ -28,6 +28,7 @@ import { loadEnv } from '../../src/config/env.js';
 import { NOTIFY_SERVICE, type NotifyMessage } from '../../src/notify/notify.types.js';
 import { firmWideVersion, publishFirmWideAgreement, signatureFor } from '../intake-signing.js';
 
+const COLORS = { main: '#14532d', accent: '#9d174d' };
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
 const outbox: NotifyMessage[] = [];
@@ -163,7 +164,11 @@ beforeAll(async () => {
         data: { businessId, kind: 'QUARTERLY_TAX', name: `Quarterly ${run}`, status: 'ACTIVE' },
       })
     ).id;
-    const template = async (status: 'PUBLISHED' | 'DRAFT', title: string) => {
+    const template = async (
+      status: 'PUBLISHED' | 'DRAFT',
+      title: string,
+      formSettings?: object,
+    ) => {
       const t = await tx.intakeTemplate.create({
         data: { businessId, serviceId: ids.service, createdByUserId: people.ownerA.id },
       });
@@ -174,14 +179,16 @@ beforeAll(async () => {
           templateId: t.id,
           version: 1,
           title,
-          definition: { ...FORM, title } as object,
+          definition: { ...FORM, title, ...(formSettings ? { formSettings } : {}) } as object,
           status,
           ...(status === 'PUBLISHED' ? { publishedAt: new Date() } : {}),
         },
       });
       return t.id;
     };
-    ids.shared = await template('PUBLISHED', 'Quarterly Check-In (shared)');
+    ids.shared = await template('PUBLISHED', 'Quarterly Check-In (shared)', {
+      colors: COLORS,
+    });
     ids.draft = await template('DRAFT', 'Quarterly Draft');
     ids.fresh = await template('DRAFT', 'Quarterly First Publish');
     // R03: a form still named by the builder's placeholder, as a draft and as published earlier.
@@ -355,6 +362,9 @@ describe('the shared link (public)', () => {
     expect(form).toMatchObject({ form: 'QUARTERLY_TAX', title: 'Quarterly Check-In (shared)' });
     const draft = BeginDraft.parse(ok(await v.post(`/share/${token}/draft`, contact()), 201));
     expect(draft).toMatchObject({ form: 'QUARTERLY_TAX', title: 'Quarterly Check-In (shared)' });
+    // Intake guide A SH-02.1: the form's own colours, before and in the draft.
+    expect(form.definition.colors).toEqual(COLORS);
+    expect(draft.definition.colors).toEqual(COLORS);
     // It goes on as any draft of its kind, through the same cookie.
     expect(BeginDraft.parse(ok(await v.get('/quarterly-tax/draft'))).version).toBe(draft.version);
     IntakeAgreementBlock.parse(ok(await v.get('/quarterly-tax/draft/agreements')));

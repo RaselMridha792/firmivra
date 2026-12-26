@@ -30,6 +30,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
+import { FormColorScope } from '../../../../../../components/form-colors';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
@@ -191,7 +192,7 @@ export function StepBanner({
     <div className="mb-3 flex items-center gap-4 rounded-card bg-navigation px-4 py-3 text-on-action">
       <span
         aria-hidden="true"
-        className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl leading-none font-bold text-heading lining-nums"
+        className="grid size-14 shrink-0 place-items-center rounded-full bg-action font-display text-4xl leading-none font-bold text-(--color-step-number,var(--color-heading)) lining-nums"
       >
         {number}
       </span>
@@ -244,7 +245,9 @@ export function IntakePage({
           <PageState query={draft} isEmpty={() => false}>
             {(found) =>
               found && typeof found === 'object' ? (
-                <IntakeFlow key={found.form} firmSlug={firmSlug} draft={found} />
+                <FormColorScope colors={found.definition.colors}>
+                  <IntakeFlow key={found.form} firmSlug={firmSlug} draft={found} />
+                </FormColorScope>
               ) : (
                 <StartCard firmSlug={firmSlug} form={form} ended={found} />
               )
@@ -445,18 +448,22 @@ function SharedForm({
     <PageState query={draft} isEmpty={() => false}>
       {(d) =>
         d && typeof d === 'object' && d.version === found.version && d.title === found.title ? (
-          <IntakeFlow key={d.form} firmSlug={firmSlug} draft={d} />
+          <FormColorScope colors={d.definition.colors}>
+            <IntakeFlow key={d.form} firmSlug={firmSlug} draft={d} />
+          </FormColorScope>
         ) : (
-          <StartForm
-            notice={null}
-            unavailable={false}
-            found={found}
-            honeypot
-            onStart={async (body) => {
-              const started = await client.startShare(token, { ...body, ...campaignOf() });
-              queryClient.setQueryData(draftKey(firmSlug, found.form), started);
-            }}
-          />
+          <FormColorScope colors={found.definition.colors}>
+            <StartForm
+              notice={null}
+              unavailable={false}
+              found={found}
+              honeypot
+              onStart={async (body) => {
+                const started = await client.startShare(token, { ...body, ...campaignOf() });
+                queryClient.setQueryData(draftKey(firmSlug, found.form), started);
+              }}
+            />
+          </FormColorScope>
         )
       }
     </PageState>
@@ -581,15 +588,17 @@ function StartCard({
   return (
     <PageState query={definition} isEmpty={() => false}>
       {(found) => (
-        <StartForm
-          notice={notice}
-          unavailable={!found || !found.definition || !found.definition.steps?.length}
-          found={found}
-          onStart={async (body) => {
-            const started = await client.start(form, body);
-            queryClient.setQueryData(draftKey(firmSlug, form), started);
-          }}
-        />
+        <FormColorScope colors={found.definition.colors}>
+          <StartForm
+            notice={notice}
+            unavailable={!found || !found.definition || !found.definition.steps?.length}
+            found={found}
+            onStart={async (body) => {
+              const started = await client.start(form, body);
+              queryClient.setQueryData(draftKey(firmSlug, form), started);
+            }}
+          />
+        </FormColorScope>
       )}
     </PageState>
   );

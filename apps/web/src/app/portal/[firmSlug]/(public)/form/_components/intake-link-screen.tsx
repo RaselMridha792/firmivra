@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle, LockKeyhole } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { FormColorScope } from '../../../../../../components/form-colors';
 import { api } from '../../../../../../lib/api';
 import { errorMessage } from '../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
@@ -208,7 +209,9 @@ function LinkForm({ firmSlug }: { firmSlug: string }) {
           to sign and submit it.
         </p>
       ) : null}
-      <IntakeForm slug={firmSlug} intake={found} source={source} />
+      <FormColorScope colors={found.definition.colors}>
+        <IntakeForm slug={firmSlug} intake={found} source={source} />
+      </FormColorScope>
     </div>
   );
 }

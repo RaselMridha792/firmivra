@@ -23,6 +23,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, CircleCheck, Info, Save } from 'lucide-react';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { FormColorScope } from '../../../../../../../components/form-colors';
 import { PageState } from '../../../../../../../components/page-state';
 import { api } from '../../../../../../../lib/api';
 import { errorMessage } from '../../../../../../../lib/errors';
@@ -163,7 +164,11 @@ export function AssignedIntake({ slug, id }: { slug: string; id: string }) {
   return (
     <div data-theme="begin-online" data-testid="assigned-intake" className="min-w-0">
       <PageState query={intake} isEmpty={() => false}>
-        {(found) => <IntakeForm slug={slug} intake={found} source={source} />}
+        {(found) => (
+          <FormColorScope colors={found.definition.colors}>
+            <IntakeForm slug={slug} intake={found} source={source} />
+          </FormColorScope>
+        )}
       </PageState>
     </div>
   );

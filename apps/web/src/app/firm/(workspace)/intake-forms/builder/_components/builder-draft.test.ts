@@ -72,6 +72,17 @@ describe('checkDraft on Publish (I3)', () => {
     expect(toRequest(draft).settings?.requireSignature).toBe(false);
   });
 
+  it("SH-02.1: keeps the form's own colours, and says which one is too pale", () => {
+    expect(fromDetail(saved).settings.colors).toBeNull();
+    const colors = { main: '#14532d', accent: '#9d174d' };
+    const draft = fromDetail({ ...saved, settings: { ...saved.settings, colors } });
+    expect(toRequest(draft).settings?.colors).toEqual(colors);
+    draft.settings.colors = { ...colors, accent: '#fde68a' };
+    expect(checkDraft(draft, false)).toEqual({
+      'colors.accent': 'Text would be hard to read. Pick a darker shade.',
+    });
+  });
+
   it('still asks for a question after a section break added in the builder', () => {
     const draft = fromDetail(saved);
     const added = blankQuestion('SECTION_BREAK', 'More wages');

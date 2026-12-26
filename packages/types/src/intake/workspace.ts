@@ -4,6 +4,7 @@ import { CalendarDate, MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
 import { IntakeFormStatus, IntakeStatus } from '../db-enums.js';
 import { UPLOAD_LIMITS } from '../documents/schemas.js';
+import { FormColors } from './definition.js';
 
 /** The most a firm may set as its intake files' size limit: the documents' limit, in MB. */
 export const INTAKE_MAX_FILE_SIZE_MB = UPLOAD_LIMITS.maxBytes / (1024 * 1024);
@@ -236,6 +237,8 @@ export const FormSettingsInput = z.strictObject({
   /** Days after sending; null = no expiration. */
   expiresAfterDays: z.number().int().min(1).max(365).nullable().optional(),
   successMessage: clearable(text(200, 'many')),
+  /** Intake guide A SH-02.1: the form's own colours; null = the firm's. */
+  colors: FormColors.nullable().optional(),
 });
 export type FormSettingsInput = z.input<typeof FormSettingsInput>;
 
@@ -248,6 +251,8 @@ export const FormSettings = z.object({
   showProgressBar: z.boolean(),
   expiresAfterDays: z.number().int().nullable(),
   successMessage: z.string().nullable(),
+  /** SH-02.1: the form's own colours; null = the firm's. */
+  colors: FormColors.nullable().optional(),
 });
 export type FormSettings = z.infer<typeof FormSettings>;
 
