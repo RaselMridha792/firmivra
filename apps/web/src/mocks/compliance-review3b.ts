@@ -12,8 +12,10 @@ import {
   type ComplianceRuleInput,
   type ComplianceSettings,
   type ComplianceSuggestion,
+  type ComplianceChangeKind,
   type ComplianceWorkQueueItem,
   ComplianceWorkQueueQuery,
+  DeadlineChangePreviewRequest,
   parseInput,
 } from '@firmivra/types';
 import { effectiveDue, fail, nowIso, plus, toRow, today } from './compliance-base';
@@ -159,7 +161,11 @@ function mockInputs(
 
 type Methods = Pick<
   ComplianceClient,
-  'deadlineOverview' | 'restoreRecurrence' | 'workQueue' | 'suggestionExplanation'
+  | 'deadlineOverview'
+  | 'restoreRecurrence'
+  | 'workQueue'
+  | 'suggestionExplanation'
+  | 'deadlineChangePreview'
 >;
 
 export function createReview3bMock({
@@ -259,6 +265,51 @@ export function createReview3bMock({
                 }
               : null,
           },
+        };
+      }),
+    deadlineChangePreview: (deadlineId, body) =>
+      run(() => {
+        const next = parseInput(DeadlineChangePreviewRequest, body);
+        const d = find(deadlineId);
+        const change = (before: string | null, after: string | null): ComplianceChangeKind =>
+          before === after
+            ? 'STAYS'
+            : before === null
+              ? 'ADDED'
+              : after === null
+                ? 'REMOVED'
+                : 'CHANGES';
+        const judgedBefore = d.extendedDueOn ?? d.dueOn;
+        const judgedAfter = d.extendedDueOn ?? next.dueOn;
+        const oldDays = new Set(d.reminders.map((r) => r.daysBefore));
+        const newDays = new Set(next.reminders.map((r) => r.daysBefore));
+        const date = (
+          field: 'DUE' | 'STATUTORY' | 'PAYMENT',
+          before: string | null,
+          after: string | null,
+        ) => ({ field, before, after, change: change(before, after) });
+        return {
+          dates: [
+            date('DUE', d.dueOn, next.dueOn),
+            date('STATUTORY', d.statutoryDueOn, next.statutoryDueOn),
+            date('PAYMENT', d.paymentDueOn, next.paymentDueOn),
+          ],
+          reminders: [...new Set([...oldDays, ...newDays])]
+            .sort((a, b) => b - a)
+            .map((daysBefore) => {
+              const before = oldDays.has(daysBefore) ? plus(judgedBefore, -daysBefore) : null;
+              const after = newDays.has(daysBefore) ? plus(judgedAfter, -daysBefore) : null;
+              return { daysBefore, before, after, change: change(before, after) };
+            }),
+          tasks: d.tasks
+            .filter((t) => t.status !== 'DONE' && t.status !== 'CANCELLED')
+            .map((t) => ({
+              id: t.id,
+              title: t.title,
+              dueOn: t.dueOn,
+              followsDueDate: t.dueOn === d.dueOn,
+            })),
+          recurrence: d.recurrence,
         };
       }),
   };

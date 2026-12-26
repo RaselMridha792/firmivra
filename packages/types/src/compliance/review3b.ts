@@ -3,6 +3,7 @@ import { ApplicabilityDecision, DeliveryChannel } from '../db-enums.js';
 import {
   ComplianceDay,
   ComplianceDeadlineRow,
+  ComplianceReminders,
   CompliancePage,
   compliancePageQuery,
 } from './schemas.js';
@@ -224,3 +225,66 @@ export const ComplianceSuggestionExplanation = z.object({
   dateSource: ComplianceSuggestionDateSource,
 });
 export type ComplianceSuggestionExplanation = z.infer<typeof ComplianceSuggestionExplanation>;
+
+// ---------- Red-N4: preview a deadline edit before saving ----------
+
+/**
+ * POST /business/compliance/deadlines/{id}/change-preview: what saving these dates and reminders
+ * would change on the deadline, before anything is saved. Writes nothing.
+ */
+export const DeadlineChangePreviewRequest = z.strictObject({
+  dueOn: ComplianceDay,
+  statutoryDueOn: ComplianceDay.nullable(),
+  paymentDueOn: ComplianceDay.nullable(),
+  reminders: ComplianceReminders,
+});
+export type DeadlineChangePreviewRequest = z.input<typeof DeadlineChangePreviewRequest>;
+
+export const ComplianceChangeKind = z.enum(['CHANGES', 'STAYS', 'ADDED', 'REMOVED']);
+export type ComplianceChangeKind = z.infer<typeof ComplianceChangeKind>;
+
+export const DeadlineChangePreview = z.object({
+  /** The due date, the statutory date and the payment date, each before and after. */
+  dates: z
+    .array(
+      z.object({
+        field: z.enum(['DUE', 'STATUTORY', 'PAYMENT']),
+        before: ComplianceDay.nullable(),
+        after: ComplianceDay.nullable(),
+        change: ComplianceChangeKind,
+      }),
+    )
+    .length(3),
+  /** Each reminder by days before, with the day it falls on before and after. */
+  reminders: z
+    .array(
+      z.object({
+        daysBefore: z.number().int(),
+        before: ComplianceDay.nullable(),
+        after: ComplianceDay.nullable(),
+        change: ComplianceChangeKind,
+      }),
+    )
+    .max(20),
+  /**
+   * The open linked tasks and their dates. A task keeps its date unless it is chosen in the
+   * linked-task step that follows a due-date change; `followsDueDate` marks the ones due on the
+   * current due date (the usual ones to move).
+   */
+  tasks: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        title: z.string(),
+        dueOn: ComplianceDay.nullable(),
+        followsDueDate: z.boolean(),
+      }),
+    )
+    .max(100),
+  /**
+   * The recurring deadline this one was made from: the edit changes this occurrence only; the
+   * recurring definition and its future occurrences keep their schedule. Null for a one-off.
+   */
+  recurrence: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+});
+export type DeadlineChangePreview = z.infer<typeof DeadlineChangePreview>;

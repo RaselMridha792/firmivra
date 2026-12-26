@@ -1,10 +1,12 @@
 import type {
+  ComplianceChangeKind,
   ComplianceDeadlineOverview,
   ComplianceDeadlineRow,
   ComplianceDueDates,
   ComplianceNextAction,
   ComplianceNextReminder,
   ComplianceRiskReason,
+  DeadlineChangePreview,
   DeadlineStatus,
   DeliveryChannel,
 } from '@firmivra/types';
@@ -133,4 +135,73 @@ export function riskReasonsOf(
     ...(row.assignedTo ? [] : (['UNASSIGNED'] as const)),
     ...(row.priority === 'HIGH' ? (['HIGH_PRIORITY'] as const) : []),
   ];
+}
+
+const changeOf = (before: string | null, after: string | null): ComplianceChangeKind =>
+  before === after ? 'STAYS' : before === null ? 'ADDED' : after === null ? 'REMOVED' : 'CHANGES';
+const minus = (date: string, days: number) => isoDay(addDays(parseDay(date), -days));
+
+/** The stored deadline a change preview compares with. */
+export interface PreviewCurrent {
+  dueOn: Date;
+  extendedDueOn: Date | null;
+  statutoryDueOn: Date | null;
+  paymentDueOn: Date | null;
+  reminders: { daysBefore: number }[];
+  tasks: { id: string; title: string; dueOn: Date | null }[];
+  recurrence: { id: string; name: string } | null;
+}
+
+/**
+ * Red-N4: what saving the edited dates and reminders would change on the deadline: each date and
+ * each reminder before and after (a reminder falls `daysBefore` the date the deadline is judged
+ * by, the extended date when one was filed, which an edit of the due date does not move), and
+ * the open linked tasks, which keep their dates unless chosen in the linked-task step.
+ */
+export function changePreviewOf(
+  current: PreviewCurrent,
+  next: {
+    dueOn: string;
+    statutoryDueOn: string | null;
+    paymentDueOn: string | null;
+    reminders: { daysBefore: number }[];
+  },
+): DeadlineChangePreview {
+  const dueBefore = isoDay(current.dueOn);
+  const judgedBefore = day(current.extendedDueOn) ?? dueBefore;
+  const judgedAfter = day(current.extendedDueOn) ?? next.dueOn;
+  const oldDays = new Set(current.reminders.map((r) => r.daysBefore));
+  const newDays = new Set(next.reminders.map((r) => r.daysBefore));
+  const reminders = [...new Set([...oldDays, ...newDays])]
+    .sort((a, b) => b - a)
+    .map((daysBefore) => {
+      const before = oldDays.has(daysBefore) ? minus(judgedBefore, daysBefore) : null;
+      const after = newDays.has(daysBefore) ? minus(judgedAfter, daysBefore) : null;
+      return { daysBefore, before, after, change: changeOf(before, after) };
+    });
+  const date = (
+    field: 'DUE' | 'STATUTORY' | 'PAYMENT',
+    before: string | null,
+    after: string | null,
+  ) => ({
+    field,
+    before,
+    after,
+    change: changeOf(before, after),
+  });
+  return {
+    dates: [
+      date('DUE', dueBefore, next.dueOn),
+      date('STATUTORY', day(current.statutoryDueOn), next.statutoryDueOn),
+      date('PAYMENT', day(current.paymentDueOn), next.paymentDueOn),
+    ],
+    reminders,
+    tasks: current.tasks.map((t) => ({
+      id: t.id,
+      title: t.title,
+      dueOn: day(t.dueOn),
+      followsDueDate: day(t.dueOn) === dueBefore,
+    })),
+    recurrence: current.recurrence,
+  };
 }

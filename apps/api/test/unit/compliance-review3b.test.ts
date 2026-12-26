@@ -1,6 +1,7 @@
 // Unit tests of Compliance & Deadlines Review 3 (firmivra-team #91, part 2): the four due dates.
 import { describe, expect, it } from 'vitest';
 import {
+  changePreviewOf,
   dueDatesOf,
   type DueDateFields,
   headerOf,
@@ -229,5 +230,54 @@ describe('Red-N3: ruleInputsOf and manualChecksOf', () => {
     expect(
       manualChecksOf({ fiscalYearEndMonth: 6, election: 'S', payrollRegistered: true }),
     ).toEqual(['election', 'payrollRegistered']);
+  });
+});
+
+describe('Red-N4: changePreviewOf', () => {
+  const current = {
+    dueOn: d('2031-04-15'),
+    extendedDueOn: null,
+    statutoryDueOn: d('2031-04-15'),
+    paymentDueOn: null,
+    reminders: [{ daysBefore: 3 }],
+    tasks: [
+      { id: 't1', title: 'Prepare return', dueOn: d('2031-04-15') },
+      { id: 't2', title: 'Collect documents', dueOn: d('2031-04-01') },
+    ],
+    recurrence: { id: 'r1', name: 'Fake annual return' },
+  };
+  it('marks each date and reminder as changing, staying, added or removed', () => {
+    const p = changePreviewOf(current, {
+      dueOn: '2031-04-15',
+      statutoryDueOn: '2031-04-15',
+      paymentDueOn: '2031-04-30',
+      reminders: [{ daysBefore: 3 }],
+    });
+    expect(p.dates.map((x) => x.change)).toEqual(['STAYS', 'STAYS', 'ADDED']);
+    expect(p.reminders).toEqual([
+      { daysBefore: 3, before: '2031-04-12', after: '2031-04-12', change: 'STAYS' },
+    ]);
+    expect(p.recurrence).toEqual({ id: 'r1', name: 'Fake annual return' });
+  });
+  it('flags the tasks due on the current due date, which keep their dates until chosen', () => {
+    const p = changePreviewOf(current, {
+      dueOn: '2031-04-18',
+      statutoryDueOn: '2031-04-15',
+      paymentDueOn: null,
+      reminders: [],
+    });
+    expect(p.dates[0]).toEqual({
+      field: 'DUE',
+      before: '2031-04-15',
+      after: '2031-04-18',
+      change: 'CHANGES',
+    });
+    expect(p.reminders).toEqual([
+      { daysBefore: 3, before: '2031-04-12', after: null, change: 'REMOVED' },
+    ]);
+    expect(p.tasks).toEqual([
+      { id: 't1', title: 'Prepare return', dueOn: '2031-04-15', followsDueDate: true },
+      { id: 't2', title: 'Collect documents', dueOn: '2031-04-01', followsDueDate: false },
+    ]);
   });
 });

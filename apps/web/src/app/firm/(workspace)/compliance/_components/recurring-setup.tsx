@@ -40,6 +40,7 @@ import {
   today,
 } from './compliance-shared';
 import { focusFirstError } from './focus-first-error';
+import { RecurrenceChangePreviewDialog } from './change-preview';
 import {
   type ReminderDraft,
   RemindersEditor,
@@ -317,17 +318,32 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
   const endOk =
     (s.endMode !== 'AFTER_COUNT' || Number(s.endAfterCount) >= 1) &&
     (s.endMode !== 'ON_DATE' || (s.endOn !== '' && s.endOn >= s.startOn));
-  const previewBody = {
-    frequency: s.frequency,
-    ...(s.frequency === 'CUSTOM' ? { interval: Number(s.interval) } : {}),
-    repeatRule: repeatRuleOf(s),
-    startOn: s.startOn || today(),
-    endMode: s.endMode,
-    ...(s.endMode === 'AFTER_COUNT' ? { endAfterCount: Number(s.endAfterCount) } : {}),
-    ...(s.endMode === 'ON_DATE' ? { endOn: s.endOn } : {}),
-    holidayRule: holidayOf(s),
-    count: more ? 12 : 5,
-  };
+  const scheduleOf = (x: Setup) => ({
+    frequency: x.frequency,
+    ...(x.frequency === 'CUSTOM' ? { interval: Number(x.interval) } : {}),
+    repeatRule: repeatRuleOf(x),
+    startOn: x.startOn || today(),
+    endMode: x.endMode,
+    ...(x.endMode === 'AFTER_COUNT' ? { endAfterCount: Number(x.endAfterCount) } : {}),
+    ...(x.endMode === 'ON_DATE' ? { endOn: x.endOn } : {}),
+    holidayRule: holidayOf(x),
+  });
+  const previewBody = { ...scheduleOf(s), count: more ? 12 : 5 };
+  // Compliance Review 3, Red-N4: an edit that changes the schedule shows the next dates now and
+  // after, before it is saved.
+  const scheduleChanged =
+    Boolean(editId) && JSON.stringify(scheduleOf(initial)) !== JSON.stringify(scheduleOf(s));
+  const [reviewing, setReviewing] = useState(false);
+  const before = useApiQuery(
+    [...COMPLIANCE_KEY, 'preview', 'saved', editId ?? 'new', scheduleOf(initial)],
+    async () =>
+      editId
+        ? api.compliance.previewRecurrence({
+            ...scheduleOf(initial),
+            count: 5,
+          } as Parameters<typeof api.compliance.previewRecurrence>[0])
+        : { dates: [], message: null },
+  );
   const preview = useApiQuery([...COMPLIANCE_KEY, 'preview', previewBody], async () =>
     intervalOk && endOk
       ? api.compliance.previewRecurrence(
@@ -426,9 +442,13 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
     setErrors(e);
     return Object.keys(e).length === 0;
   };
-  const submit = (asTemplate: boolean) => {
+  const submit = (asTemplate: boolean, reviewed = false) => {
     if (!check(asTemplate)) {
       focusFirstError();
+      return;
+    }
+    if (scheduleChanged && !asTemplate && !reviewed) {
+      setReviewing(true);
       return;
     }
     save.mutate(asTemplate, {
@@ -1170,6 +1190,17 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
           </Button>
         </div>
       </footer>
+      {reviewing ? (
+        <RecurrenceChangePreviewDialog
+          before={(before.data?.dates ?? []).map((d) => d.dueOn)}
+          after={(preview.data?.dates ?? []).slice(0, 5).map((d) => d.dueOn)}
+          onBack={() => setReviewing(false)}
+          onContinue={() => {
+            setReviewing(false);
+            submit(false, true);
+          }}
+        />
+      ) : null}
       {templateAsk ? (
         <Modal
           open

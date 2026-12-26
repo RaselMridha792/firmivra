@@ -331,3 +331,66 @@ test('Red-N3: Why? names the rule, the client inputs, a missing field and the da
   await expect(fix).toHaveAttribute('href', /\/clients\/[0-9a-f-]{36}\?edit=1/);
   await expect(dialog.getByTestId('explain-input-ENTITY_TYPE')).toContainText('Not recorded');
 });
+
+test('Red-N4: an edit of the dates shows what changes or stays before it is saved', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Deadline Name *').fill('N4 Sales Tax Return');
+  await page.getByLabel('Client', { exact: true }).selectOption({ index: 1 });
+  await page.locator('#df-due').fill('2031-04-15');
+  await page.getByTestId('deadline-save').click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}$/);
+  const detail = page.url();
+
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await page.locator('#df-due').fill('2031-04-22');
+  await page.getByTestId('deadline-save').click();
+  const dialog = page.getByRole('dialog', { name: 'Review Changes' });
+  await expect(dialog.getByTestId('preview-scope')).toContainText('This deadline only');
+  const dates = dialog.getByTestId('preview-dates');
+  await expect(dates).toContainText('Due date');
+  await expect(dates).toContainText('Apr 15, 2031 → Apr 22, 2031');
+  await expect(dates.getByText('Changes', { exact: true })).toBeVisible();
+  await expect(dialog).toContainText('No reminders before or after.');
+  await expect(dialog).toContainText('No open tasks are linked.');
+
+  // Back to Editing saves nothing and keeps what was typed.
+  await dialog.getByRole('button', { name: 'Back to Editing' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#df-due')).toHaveValue('2031-04-22');
+
+  await page.getByTestId('deadline-save').click();
+  await dialog.getByTestId('preview-continue').click();
+  await expect(page).toHaveURL(detail);
+  await expect(page.getByTestId('due-original')).toContainText('Apr 22, 2031');
+
+  // An edit that changes no date or reminder saves without a preview.
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await page.getByLabel('Description').fill('N4 description only');
+  await page.getByTestId('deadline-save').click();
+  await expect(page).toHaveURL(detail);
+});
+
+test('Red-N4: a recurring schedule change shows the next dates now and after, before saving', async ({
+  page,
+}) => {
+  await page.goto(`${base}/recurring/new?edit=0199c0f0-3e00-7000-8000-000000000001`);
+  await expect(page.getByLabel('Deadline Name')).not.toHaveValue('');
+  const day = page.getByLabel('Day of Month');
+  const was = await day.inputValue();
+  await day.selectOption(was === '20' ? '21' : '20');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Review Schedule Change' });
+  await expect(dialog).toContainText('the deadlines already made keep their dates');
+  await expect(dialog.getByTestId('schedule-before').locator('li').first()).toBeVisible();
+  await expect(dialog.getByTestId('schedule-after').locator('li').first()).toBeVisible();
+  await expect(dialog.getByTestId('schedule-before')).not.toHaveText(
+    (await dialog.getByTestId('schedule-after').innerText()).trim(),
+  );
+  await dialog.getByRole('button', { name: 'Back to Editing' }).click();
+  await expect(page).toHaveURL(/edit=/);
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await dialog.getByTestId('schedule-continue').click();
+  await expect(page).toHaveURL(/tab=manage&saved=/);
+});

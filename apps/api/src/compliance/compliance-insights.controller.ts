@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import {
   type ComplianceDeadlineOverview,
   ComplianceDeadlineId,
@@ -6,6 +6,8 @@ import {
   ComplianceSuggestionId,
   type ComplianceWorkQueue,
   ComplianceWorkQueueQuery,
+  type DeadlineChangePreview,
+  DeadlineChangePreviewRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
@@ -56,5 +58,19 @@ export class ComplianceInsightsController {
     suggestion: string,
   ): Promise<ComplianceSuggestionExplanation> {
     return this.insights.explainSuggestion(tenant.businessId, actorOf(auth, tenant), suggestion);
+  }
+
+  /** Red-N4: what saving the edited dates and reminders would change, before saving. */
+  @Post('deadlines/:id/change-preview')
+  @HttpCode(200)
+  changePreview(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(ComplianceDeadlineId))
+    deadlineId: string,
+    @Body(new ZodValidationPipe(DeadlineChangePreviewRequest))
+    body: z.output<typeof DeadlineChangePreviewRequest>,
+  ): Promise<DeadlineChangePreview> {
+    return this.insights.changePreview(tenant.businessId, actorOf(auth, tenant), deadlineId, body);
   }
 }

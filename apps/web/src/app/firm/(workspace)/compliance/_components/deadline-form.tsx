@@ -46,6 +46,7 @@ import {
 import { ComplianceHelp } from './compliance-help';
 import { SaveTemplateDialog, type TemplateSource } from './save-template-dialog';
 import { focusFirstError } from './focus-first-error';
+import { DeadlineChangePreviewDialog, datesChange } from './change-preview';
 import { DeadlineAttachments } from './deadline-attachments';
 
 const ENTITY_TYPES = [
@@ -362,6 +363,7 @@ function DeadlineForm({
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [asTemplate, setAsTemplate] = useState(false);
+  const [previewing, setPreviewing] = useState<'open' | 'again' | 'recurring' | null>(null);
   const [taskPrompt, setTaskPrompt] = useState<{
     after: 'open' | 'again' | 'recurring';
     selectedTaskIds: Set<string>;
@@ -548,12 +550,28 @@ function DeadlineForm({
     }
   };
 
+  // Compliance Review 3, Red-N4: the dates and reminders an edit would save, for its preview.
+  const previewBody = () => ({
+    dueOn: f.dueOn,
+    statutoryDueOn: initial?.statutoryDueOn ?? null,
+    paymentDueOn: f.paymentDueOn || null,
+    reminders: f.remindersOn ? draftsToReminders(f.reminders) : [],
+  });
+  const needsTaskChoice = () =>
+    Boolean(id && initial && f.dueOn !== initial.dueOn && (initial.tasks?.length ?? 0) > 0);
   const run = (after: 'open' | 'again' | 'recurring') => {
     if (!check()) {
       focusFirstError();
       return;
     }
-    if (id && initial && f.dueOn !== initial.dueOn && (initial.tasks?.length ?? 0) > 0) {
+    if (id && initial && datesChange(initial, previewBody())) {
+      setPreviewing(after);
+      return;
+    }
+    proceed(after);
+  };
+  const proceed = (after: 'open' | 'again' | 'recurring') => {
+    if (needsTaskChoice()) {
       setTaskPrompt({
         after,
         selectedTaskIds: new Set(),
@@ -1187,6 +1205,18 @@ function DeadlineForm({
               text: `Template “${name}” saved. No deadline was created.`,
               tone: 'success',
             });
+          }}
+        />
+      ) : null}
+      {previewing && id ? (
+        <DeadlineChangePreviewDialog
+          deadlineId={id}
+          body={previewBody()}
+          continueLabel={needsTaskChoice() ? 'Continue' : 'Save Changes'}
+          onBack={() => setPreviewing(null)}
+          onContinue={() => {
+            setPreviewing(null);
+            proceed(previewing);
           }}
         />
       ) : null}

@@ -17,6 +17,7 @@ import {
   ComplianceSuggestionExplanation,
   ComplianceSuggestionPage,
   ComplianceWorkQueue,
+  DeadlineChangePreview,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
@@ -530,6 +531,87 @@ describe('Red-N3: why a deadline was suggested', () => {
     expectError(await explain(suggested, people.ownerB, ids.firmB), 404, 'NOT_FOUND');
     expectError(await explain(randomUUID()), 404, 'NOT_FOUND');
     expect((await explain(suggested, undefined)).status).toBe(401);
+  });
+});
+
+describe('Red-N4: preview a deadline edit before saving', () => {
+  const preview = (id: string, body: object, who: Who = people.ownerA, businessId = ids.firmA) =>
+    call('post', `/compliance/deadlines/${id}/change-preview`, who, body, businessId);
+
+  it('shows which dates, reminders and linked tasks change or stay, and saves nothing', async () => {
+    const d = await mkDeadline({
+      dueOn: '2031-04-15',
+      paymentDueOn: '2031-04-15',
+      reminders: [
+        { daysBefore: 7, inApp: true },
+        { daysBefore: 1, inApp: true },
+      ],
+    });
+    expect((await act(d.id, 'tasks', {})).status).toBe(200);
+    const p = exact(
+      DeadlineChangePreview,
+      await preview(d.id, {
+        dueOn: '2031-04-20',
+        statutoryDueOn: null,
+        paymentDueOn: '2031-04-15',
+        reminders: [
+          { daysBefore: 7, inApp: true },
+          { daysBefore: 14, inApp: true },
+        ],
+      }),
+    );
+    expect(p.dates).toEqual([
+      { field: 'DUE', before: '2031-04-15', after: '2031-04-20', change: 'CHANGES' },
+      { field: 'STATUTORY', before: null, after: null, change: 'STAYS' },
+      { field: 'PAYMENT', before: '2031-04-15', after: '2031-04-15', change: 'STAYS' },
+    ]);
+    expect(p.reminders).toEqual([
+      { daysBefore: 14, before: null, after: '2031-04-06', change: 'ADDED' },
+      { daysBefore: 7, before: '2031-04-08', after: '2031-04-13', change: 'CHANGES' },
+      { daysBefore: 1, before: '2031-04-14', after: null, change: 'REMOVED' },
+    ]);
+    expect(p.tasks).toHaveLength(1);
+    expect(p.recurrence).toBeNull();
+    const after = exact(
+      ComplianceDeadline,
+      await call('get', `/compliance/deadlines/${d.id}`, people.ownerA),
+    );
+    expect(after.dueOn).toBe('2031-04-15');
+    expect(after.reminders.map((r) => r.daysBefore)).toEqual([7, 1]);
+    expect(await auditActions(d.id)).toContain('compliance.deadline.change-previewed');
+  });
+
+  it('keeps reminders on the extended date when the due date moves', async () => {
+    const d = await mkDeadline({
+      dueOn: '2031-04-15',
+      reminders: [{ daysBefore: 5, inApp: true }],
+    });
+    expect(
+      (await act(d.id, 'extension', { filedOn: plus(0), extendedDueOn: '2031-10-15' })).status,
+    ).toBe(200);
+    const p = exact(
+      DeadlineChangePreview,
+      await preview(d.id, {
+        dueOn: '2031-04-10',
+        statutoryDueOn: null,
+        paymentDueOn: null,
+        reminders: [{ daysBefore: 5, inApp: true }],
+      }),
+    );
+    expect(p.reminders).toEqual([
+      { daysBefore: 5, before: '2031-10-10', after: '2031-10-10', change: 'STAYS' },
+    ]);
+  });
+
+  it('has the deadline reach and refuses a bad body', async () => {
+    const mine = await mkDeadline();
+    const other = await mkDeadline({ clientId: s.c2 });
+    const body = { dueOn: '2031-05-01', statutoryDueOn: null, paymentDueOn: null, reminders: [] };
+    exact(DeadlineChangePreview, await preview(mine.id, body, people.staffA));
+    expectError(await preview(other.id, body, people.staffA), 404, 'NOT_FOUND');
+    expectError(await preview(mine.id, body, people.ownerB, ids.firmB), 404, 'NOT_FOUND');
+    expectError(await preview(mine.id, { dueOn: 'soon' }), 400, 'VALIDATION_FAILED');
+    expect((await preview(mine.id, body, undefined)).status).toBe(401);
   });
 });
 

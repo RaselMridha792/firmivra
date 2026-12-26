@@ -5,9 +5,12 @@ import type {
   ComplianceWorkQueue,
   ComplianceWorkQueueItem,
   ComplianceWorkQueueQuery,
+  DeadlineChangePreview,
+  DeadlineChangePreviewRequest,
 } from '@firmivra/types';
 import type { z } from 'zod';
 import { firmTimeZone } from '../appointments/calendar-data.js';
+import { LIVE_TASK } from '../tasks/task-common.js';
 import { zonedDate } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
 import { TenantPrisma } from '../database/database.module.js';
@@ -21,7 +24,7 @@ import {
   txOf,
 } from './compliance.mappers.js';
 import { manualChecksOf, ruleInputsOf } from './compliance-explain.js';
-import { headerOf, nextActionOf, riskReasonsOf } from './compliance-overview.js';
+import { changePreviewOf, headerOf, nextActionOf, riskReasonsOf } from './compliance-overview.js';
 import { addDays, day, errors, isoDay, OPEN_STATUSES, parseDay } from './compliance.shared.js';
 
 /**
@@ -256,5 +259,42 @@ export class ComplianceInsightsService {
             calendar: null,
           },
     };
+  }
+
+  /**
+   * Red-N4: what saving the edited dates and reminders would change on one deadline, before it is
+   * saved (see changePreviewOf). Same reach as the deadline. Writes nothing but the audit row.
+   */
+  async changePreview(
+    businessId: string,
+    actor: ComplianceActor,
+    id: string,
+    body: z.output<typeof DeadlineChangePreviewRequest>,
+  ): Promise<DeadlineChangePreview> {
+    const d = await this.tenantPrisma.db.complianceDeadline.findFirst({
+      where: { AND: [{ businessId, id }, reachWhere(actor)] },
+      select: {
+        clientId: true,
+        dueOn: true,
+        extendedDueOn: true,
+        statutoryDueOn: true,
+        paymentDueOn: true,
+        reminders: { select: { daysBefore: true } },
+        tasks: {
+          where: { ...LIVE_TASK, status: 'OPEN' },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: { id: true, title: true, dueOn: true },
+          take: 100,
+        },
+        recurrence: { select: { id: true, name: true } },
+      },
+    });
+    if (!d) throw errors.notFound();
+    await this.audit.log(
+      'compliance.deadline.change-previewed',
+      { type: 'compliance_deadline', id },
+      { clientId: d.clientId },
+    );
+    return changePreviewOf(d, body);
   }
 }

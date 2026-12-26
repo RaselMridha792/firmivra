@@ -3,6 +3,8 @@ import { ComplianceRecurrence, ComplianceRecurrenceId, ComplianceSuggestionId } 
 import { ComplianceDeadlineId } from './schemas.js';
 import {
   ComplianceDeadlineOverview,
+  DeadlineChangePreview,
+  DeadlineChangePreviewRequest,
   ComplianceSuggestionExplanation,
   ComplianceWorkQueue,
   ComplianceWorkQueueQuery,
@@ -31,6 +33,15 @@ export function review3bCompliance(request: ApiRequest) {
         `/business/compliance/recurrences/${parseInput(ComplianceRecurrenceId, id)}/restore`,
         { method: 'POST' },
       ),
+    /** Red-N4: what saving these dates and reminders would change, before saving. */
+    deadlineChangePreview: async (
+      id: string,
+      body: DeadlineChangePreviewRequest,
+    ): Promise<DeadlineChangePreview> =>
+      request(DeadlineChangePreview, `${deadline(id)}/change-preview`, {
+        method: 'POST',
+        body: parseInput(DeadlineChangePreviewRequest, body),
+      }),
     /** Red-N3: which rule matched, the client inputs it read and where the date came from. */
     suggestionExplanation: async (id: string): Promise<ComplianceSuggestionExplanation> =>
       request(
