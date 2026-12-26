@@ -8,6 +8,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
 import { COMPLIANCE_ERRORS, COMPLIANCE_KEY, Label, Selectbox } from './compliance-shared';
+import { focusFirstError } from './focus-first-error';
 
 const MONTHS = [
   'January',
@@ -77,16 +78,26 @@ export function SaveTemplateDialog({
     if (!day) e.day = 'Choose the day of the month';
     setErrors(e);
     setFailure(undefined);
-    if (Object.keys(e).length > 0) return;
+    if (Object.keys(e).length > 0) {
+      focusFirstError();
+      return;
+    }
     save.mutate(undefined, {
       onSuccess: (t) => onSaved(t.name),
       onError: (error) => {
         const details = error instanceof ApiRequestError ? (error.details ?? []) : [];
         const onName = details.find((d) => d.path.split('.')[0] === 'name');
-        if (onName) setErrors({ name: onName.message });
-        else if (error instanceof ApiRequestError && error.code === 'DUPLICATE') {
-          setErrors({ name: 'A template with this name already exists. Choose another name.' });
-        } else setFailure(errorMessage(error, COMPLIANCE_ERRORS));
+        const duplicate = error instanceof ApiRequestError && error.code === 'DUPLICATE';
+        if (!onName && !duplicate) {
+          setFailure(errorMessage(error, COMPLIANCE_ERRORS));
+          return;
+        }
+        setErrors({
+          name: onName
+            ? onName.message
+            : 'A template with this name already exists. Choose another name.',
+        });
+        focusFirstError();
       },
     });
   };
@@ -130,6 +141,7 @@ export function SaveTemplateDialog({
             <Selectbox
               id="tpl-month"
               label="Month"
+              invalid={Boolean(errors.month)}
               value={month}
               onChange={setMonth}
               options={[
@@ -142,6 +154,7 @@ export function SaveTemplateDialog({
             <Selectbox
               id="tpl-day"
               label="Day"
+              invalid={Boolean(errors.day)}
               value={day}
               onChange={setDay}
               options={[

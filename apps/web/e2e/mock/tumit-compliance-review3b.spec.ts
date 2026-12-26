@@ -160,3 +160,56 @@ test('P08 / P40: Back from a deadline opened in At Risk returns to the same tab,
   await page.getByTestId('back-to-origin').click();
   await expect(page).toHaveURL(atRisk);
 });
+
+test('P39: a keyboard Save with errors moves the focus to the first wrong field, messages kept', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  const save = page.getByTestId('deadline-save');
+  await save.focus();
+  await page.keyboard.press('Enter');
+  const name = page.getByLabel('Deadline Name *');
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByText('Enter the deadline name')).toBeVisible();
+  await expect(page.getByText('Choose a client')).toBeVisible();
+  await expect(page.getByText('Choose the due date')).toBeVisible();
+
+  await name.fill('P39 Annual Report');
+  await save.focus();
+  await page.keyboard.press('Enter');
+  const client = page.getByLabel('Client', { exact: true });
+  await expect(client).toBeFocused();
+  await expect(client).toHaveAttribute('aria-invalid', 'true');
+  await expect(client).toHaveAttribute('aria-describedby', 'df-client-error');
+  await expect(page.locator('#df-client-error')).toHaveText('Choose a client');
+  await expect(page.getByText('Enter the deadline name')).toHaveCount(0);
+
+  await client.selectOption({ index: 1 });
+  await save.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#df-due')).toBeFocused();
+});
+
+test('P39: Recurring setup and Save as Template focus the first wrong field too', async ({
+  page,
+}) => {
+  await page.goto(`${base}/recurring/new`);
+  const save = page.getByTestId('recurring-save');
+  await save.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('Deadline Name *')).toBeFocused();
+
+  await page.goto(`${base}/new`);
+  await page.getByRole('button', { name: 'Save as Template' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save as Template' });
+  await dialog.getByLabel('Template name *').fill('P39 template');
+  await dialog.getByTestId('template-save').focus();
+  await page.keyboard.press('Enter');
+  const month = dialog.getByLabel('Month');
+  await expect(month).toBeFocused();
+  await expect(month).toHaveAttribute('aria-describedby', 'tpl-month-error');
+  await expect(dialog.locator('#tpl-month-error')).toHaveText(
+    'Choose the month the deadline falls in',
+  );
+});

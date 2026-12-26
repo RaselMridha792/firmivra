@@ -45,6 +45,7 @@ import {
 } from './deadline-dialogs';
 import { ComplianceHelp } from './compliance-help';
 import { SaveTemplateDialog, type TemplateSource } from './save-template-dialog';
+import { focusFirstError } from './focus-first-error';
 import { DeadlineAttachments } from './deadline-attachments';
 
 const ENTITY_TYPES = [
@@ -548,7 +549,10 @@ function DeadlineForm({
   };
 
   const run = (after: 'open' | 'again' | 'recurring') => {
-    if (!check()) return;
+    if (!check()) {
+      focusFirstError();
+      return;
+    }
     if (id && initial && f.dueOn !== initial.dueOn && (initial.tasks?.length ?? 0) > 0) {
       setTaskPrompt({
         after,
@@ -730,6 +734,7 @@ function DeadlineForm({
                   <Selectbox
                     id="df-client"
                     label="Client"
+                    invalid={Boolean(errors.clientId)}
                     value={f.clientId}
                     disabled={Boolean(id)}
                     onChange={(v) =>

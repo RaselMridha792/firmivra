@@ -39,6 +39,7 @@ import {
   subtle,
   today,
 } from './compliance-shared';
+import { focusFirstError } from './focus-first-error';
 import {
   type ReminderDraft,
   RemindersEditor,
@@ -426,7 +427,10 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
     return Object.keys(e).length === 0;
   };
   const submit = (asTemplate: boolean) => {
-    if (!check(asTemplate)) return;
+    if (!check(asTemplate)) {
+      focusFirstError();
+      return;
+    }
     save.mutate(asTemplate, {
       onSuccess: (r) => {
         setTemplateAsk(false);
@@ -443,9 +447,7 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
         }
         if (Object.keys(shown).length) {
           setErrors(shown);
-          requestAnimationFrame(() =>
-            document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(),
-          );
+          focusFirstError();
           return;
         }
         const detail =
@@ -596,7 +598,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     ]}
                   />
                   <Selectbox
+                    id="rs-entry"
                     label="Deadline"
+                    invalid={Boolean(errors.entryId)}
                     value={s.entryId}
                     disabled={s.origin !== 'import' || !s.calendarId}
                     onChange={(v) => applyEntry(s.calendarId, v)}
@@ -609,7 +613,11 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     ]}
                   />
                 </div>
-                {errors.entryId ? <p className="text-xs text-danger">{errors.entryId}</p> : null}
+                {errors.entryId ? (
+                  <p id="rs-entry-error" className="text-xs text-danger">
+                    {errors.entryId}
+                  </p>
+                ) : null}
               </fieldset>
               <div
                 className="rounded-lg border border-divider bg-canvas p-3"
@@ -887,6 +895,8 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                       type="number"
                       min={1}
                       aria-label="Occurrences"
+                      aria-invalid={errors.endAfterCount ? true : undefined}
+                      aria-describedby={errors.endAfterCount ? 'rs-count-error' : undefined}
                       disabled={s.endMode !== 'AFTER_COUNT'}
                       value={s.endAfterCount}
                       onChange={(e) => set({ endAfterCount: e.target.value })}
@@ -894,7 +904,9 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     />
                     <span className="text-sm text-text">occurrences</span>
                     {errors.endAfterCount ? (
-                      <span className="text-xs text-danger">{errors.endAfterCount}</span>
+                      <span id="rs-count-error" className="text-xs text-danger">
+                        {errors.endAfterCount}
+                      </span>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
@@ -907,13 +919,17 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
                     <input
                       type="date"
                       aria-label="End date"
+                      aria-invalid={errors.endOn ? true : undefined}
+                      aria-describedby={errors.endOn ? 'rs-end-error' : undefined}
                       disabled={s.endMode !== 'ON_DATE'}
                       value={s.endOn}
                       onChange={(e) => set({ endOn: e.target.value })}
                       className="min-h-10 rounded-control border border-border bg-surface px-3 text-sm disabled:bg-canvas"
                     />
                     {errors.endOn ? (
-                      <span className="text-xs text-danger">{errors.endOn}</span>
+                      <span id="rs-end-error" className="text-xs text-danger">
+                        {errors.endOn}
+                      </span>
                     ) : null}
                   </div>
                 </fieldset>
