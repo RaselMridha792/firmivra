@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import type { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import {
   isGridFirmRole,
   roleCan,
@@ -60,23 +61,36 @@ export interface Perms {
 }
 
 /**
- * Owner and Admin may always; the other roles follow the grid's AUTOMATIONS row. Everyone with the
- * module reads. The legacy Staff role reads only.
+ * Owner and Admin may always; the other roles follow the AUTOMATIONS row as the role guard and the
+ * screens resolve it (Automations Review 3 R33): the member's own change, then their custom role,
+ * then their role's grid with the firm's changes. Everyone with the module reads. The legacy Staff
+ * role reads only, unless it was given more.
  */
-export function permsOf(tenant: TenantContext | undefined): Perms {
+export async function permsOf(
+  grants: PermissionGrantsService,
+  tenant: TenantContext | undefined,
+  userId: string,
+): Promise<Perms> {
   const none = { admin: false, write: false, activate: false, export: false, manage: false };
   if (tenant?.kind !== 'staff') return none;
   const role = tenant.role;
   if (role === 'OWNER' || role === 'ADMIN')
     return { admin: true, write: true, activate: true, export: true, manage: true };
-  if (!isGridFirmRole(role)) return none;
-  const can = (cap: PermissionCapability) => roleCan(role, 'AUTOMATIONS', cap);
-  const manage = can('MANAGE');
+  const can = async (cap: PermissionCapability) =>
+    (await grants.memberCell(tenant.businessId, userId, 'AUTOMATIONS', cap)) ??
+    (await grants.canTenant(tenant, 'AUTOMATIONS', cap));
+  const [manage, create, edit, approve, exporting] = await Promise.all([
+    can('MANAGE'),
+    can('CREATE'),
+    can('EDIT'),
+    can('APPROVE'),
+    can('EXPORT'),
+  ]);
   return {
     admin: false,
-    write: can('CREATE') || can('EDIT') || manage,
-    activate: can('APPROVE') || manage,
-    export: can('EXPORT') || manage,
+    write: create || edit || manage,
+    activate: approve || manage,
+    export: exporting || manage,
     manage,
   };
 }

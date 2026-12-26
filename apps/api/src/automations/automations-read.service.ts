@@ -13,6 +13,7 @@ import { legacyFirmRole, type TenantContext } from '../common/request-context.js
 import { DATABASE } from '../database/database.module.js';
 import { day, memberNames, memberRef, notFound } from '../workspaces/common.js';
 import { actionOf, eventOf, RESOURCE_PAGES } from './catalog.js';
+import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import { type Perms, autoErrors, hhmm, iso, mayAct, permsOf } from './automations.common.js';
 import { type BusinessCalendar, businessCalendarLookbackStart, hoursOf } from './business-days.js';
 import {
@@ -95,7 +96,10 @@ const dayFor = (def: Def, today: string) =>
 
 @Injectable()
 export class AutomationsReadService {
-  constructor(@Inject(DATABASE) private readonly database: Database) {}
+  constructor(
+    @Inject(DATABASE) private readonly database: Database,
+    private readonly grants: PermissionGrantsService,
+  ) {}
 
   /** The firm's office hours and holidays, shared by runtime scans and every read-only preview. */
   async businessCalendar(
@@ -138,9 +142,10 @@ export class AutomationsReadService {
     userId: string,
   ): Promise<AutoCtx> {
     const role = tenant.kind === 'staff' ? legacyFirmRole(tenant.role) : 'STAFF';
-    const [timezone, s] = await Promise.all([
+    const [timezone, s, perms] = await Promise.all([
       firmTimeZone(tx, businessId),
       tx.automationSettings.findUnique({ where: { businessId } }),
+      permsOf(this.grants, tenant, userId),
     ]);
     return {
       tx,
@@ -149,7 +154,7 @@ export class AutomationsReadService {
       timezone,
       today: todayIn(timezone),
       actor: { userId, role },
-      perms: permsOf(tenant),
+      perms,
       settings: {
         quietHours:
           s?.quietStart && s.quietEnd

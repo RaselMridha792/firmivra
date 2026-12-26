@@ -59,11 +59,15 @@ const people = {
   managerA: person('manager-a'),
   preparerA: person('preparer-a'),
   readOnlyA: person('read-only-a'),
+  // R33: rights given by a custom role, and by the member's own change.
+  customA: person('custom-a'),
+  grantedA: person('granted-a'),
   ownerB: person('owner-b'),
 };
 type Who = (typeof people)[keyof typeof people];
 const firms = {} as Record<'a' | 'b', string>;
-const { ownerA, adminA, staffA, managerA, preparerA, readOnlyA, ownerB } = people;
+const { ownerA, adminA, staffA, managerA, preparerA, readOnlyA, customA, grantedA, ownerB } =
+  people;
 
 let app: INestApplication;
 let engine: AutomationEngine;
@@ -243,6 +247,8 @@ beforeAll(async () => {
     ['a', staffA.id, 'STAFF'],
     ['a', managerA.id, 'MANAGER'],
     ['a', preparerA.id, 'TAX_PREPARER'],
+    ['a', customA.id, 'STAFF'],
+    ['a', grantedA.id, 'MANAGER'],
     ['a', readOnlyA.id, 'READ_ONLY'],
     ['b', ownerB.id, 'OWNER'],
   ] as const) {
@@ -970,6 +976,28 @@ describe('R12 conflicting rules', () => {
       expect(why).toContain('tags');
     } finally {
       for (const r of all) ok(await pause(r.id));
+    }
+  });
+
+  it('R12 a tag added now and removed later is a sequence, not a conflict: both rules act', async () => {
+    const vip = await newTag('R12 Later tag');
+    const tagRule = (type: string, more: object, name: string) =>
+      createRule(clientCreated([{ id: 'tags', type, config: { tagIds: [vip] }, ...more }]), {
+        name: mark(name),
+      });
+    const adds = await tagRule('ADD_CLIENT_TAGS', {}, 'R12 adds now');
+    const removes = await tagRule('REMOVE_CLIENT_TAGS', { delayMinutes: 60 }, 'R12 removes later');
+    for (const r of [adds, removes]) ok(await activate(r.id));
+    try {
+      const id = await freshClient('R12 Later');
+      const start = new Date();
+      expect(await engine.scanRule(firms.a, removes.id, start)).toMatchObject({ started: 1 });
+      expect(await engine.scanRule(firms.a, adds.id, start)).toMatchObject({ started: 1 });
+      expect(await tagNamesOf(id)).toEqual([vip]);
+      await engine.runDue(firms.a, new Date(start.getTime() + 61 * 60_000));
+      expect(await tagNamesOf(id)).toEqual([]);
+    } finally {
+      for (const r of [adds, removes]) ok(await pause(r.id));
     }
   });
 
@@ -1800,6 +1828,58 @@ describe('R33 permissions and history', () => {
       );
     } finally {
       ok(await pause(live.id));
+    }
+  });
+
+  it('R33 a custom role or the member’s own change gives the right, as the role guard reads it', async () => {
+    await inFirm('a', async (tx) => {
+      const role = await tx.customRole.create({
+        data: { businessId: firms.a, name: `R33 Builder ${run}`, basedOn: 'STAFF' },
+      });
+      await tx.customRolePermission.createMany({
+        data: (['VIEW', 'CREATE', 'EDIT'] as const).map((capability) => ({
+          businessId: firms.a,
+          customRoleId: role.id,
+          module: 'AUTOMATIONS' as const,
+          capability,
+          granted: true,
+        })),
+      });
+      await tx.membership.updateMany({
+        where: { businessId: firms.a, userId: customA.id },
+        data: { customRoleId: role.id },
+      });
+      const granted = await tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: grantedA.id },
+      });
+      await tx.memberPermission.createMany({
+        data: (['CREATE', 'EDIT'] as const).map((capability) => ({
+          businessId: firms.a,
+          membershipId: granted.id,
+          module: 'AUTOMATIONS' as const,
+          capability,
+          granted: true,
+        })),
+      });
+    });
+    for (const [who, name] of [
+      [customA, 'R33 custom role'],
+      [grantedA, 'R33 own grant'],
+    ] as const) {
+      const made = AutomationRuleDetail.parse(
+        ok(
+          await call('post', '/rules', who, {
+            name: mark(name),
+            category: 'CLIENTS',
+            definition: clientCreated(),
+          }),
+          201,
+        ),
+      );
+      // Creating is not activating, exporting or managing: those stay refused.
+      expectError(await activate(made.id, who), 403, 'FORBIDDEN');
+      expectError(await call('post', '/runs/export', who, { filter: {} }), 403, 'FORBIDDEN');
+      expectError(await call('put', '/settings', who, { maxDepth: 4 }), 403, 'FORBIDDEN');
     }
   });
 

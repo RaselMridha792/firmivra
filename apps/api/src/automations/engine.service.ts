@@ -140,6 +140,27 @@ export const actionsConflict = (a: ActionLike, b: ActionLike): boolean => {
   }
   return false;
 };
+/**
+ * When each action is set to act, counted from the trigger, by action id: plain minutes and
+ * business days apart, a delay from the previous action added to that action's own. Two rules'
+ * actions conflict only at the same moment: a tag added now and removed in 30 days is a sequence.
+ */
+export function actionMoments(
+  actions: readonly Pick<Action, 'id' | 'delayMinutes' | 'delayUnit' | 'delayFrom'>[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  let previous = { minutes: 0, businessMinutes: 0 };
+  for (const a of actions) {
+    const from = a.delayFrom === 'PREVIOUS_ACTION' ? previous : { minutes: 0, businessMinutes: 0 };
+    const delay = a.delayMinutes || 0;
+    previous =
+      a.delayUnit === 'BUSINESS_DAYS'
+        ? { ...from, businessMinutes: from.businessMinutes + delay }
+        : { ...from, minutes: from.minutes + delay };
+    out.set(a.id, `${previous.minutes}:${previous.businessMinutes}`);
+  }
+  return out;
+}
 const conflictField = (type: string): string =>
   type in FIELD_ACTIONS ? FIELD_ACTIONS[type as keyof typeof FIELD_ACTIONS] : 'tags';
 const RANK: Record<string, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
@@ -432,6 +453,7 @@ export class AutomationEngine {
         policy: missed.policy,
         days: missed.days,
       });
+      const moments = actionMoments(view.actions as Action[]);
       const rivalIds = [...new Set(rivals.map((r) => r.id))];
       const rivalKeys = [
         ...new Set(fresh.map((c) => `${v.triggerEvent}:${c.recordId}:${c.occurrence}`)),
@@ -537,7 +559,9 @@ export class AutomationEngine {
               r.actionConditions.map((c2) => ({ ...c2, value: c2.value ?? undefined })),
               ctx.today,
             ) &&
-            applicableActions.some((action) => actionsConflict(action, r));
+            applicableActions.some(
+              (action) => moments.get(action.id) === r.moment && actionsConflict(action, r),
+            );
           if (!matchesRule) return false;
 
           const sourceEventKey = `${v.triggerEvent}:${c.recordId}:${c.occurrence}`;
@@ -637,7 +661,7 @@ export class AutomationEngine {
   /**
    * Automations Review 3 R12: the other live rules on this event and timing whose actions set one
    * of the client fields this rule sets, to a different value, or add a tag this rule removes (or
-   * remove one it adds).
+   * remove one it adds), at the same moment (actionMoments).
    */
   private async rivalsOf(
     tx: TxClient,
@@ -654,6 +678,7 @@ export class AutomationEngine {
   ) {
     const mine = actions.filter((a) => a.type in FIELD_ACTIONS || TAG_ACTIONS.includes(a.type));
     if (mine.length === 0) return [];
+    const moments = actionMoments(actions);
     const others = await tx.automationRule.findMany({
       where: {
         businessId,
@@ -674,10 +699,14 @@ export class AutomationEngine {
       )
         return [];
       const view = viewOf(ov);
+      const theirs = actionMoments(view.actions as Action[]);
       return view.actions.flatMap((action) => {
-        if (!mine.some((m) => actionsConflict(m, action))) return [];
+        const moment = theirs.get(action.id);
+        if (!mine.some((m) => moments.get(m.id) === moment && actionsConflict(m, action)))
+          return [];
         return [
           {
+            moment,
             id: o.id,
             name: o.name,
             priority: o.priority,
@@ -2120,7 +2149,7 @@ export class AutomationEngine {
   ): Promise<Record<string, string>> {
     const invoice = await tx.invoice.findFirst({
       where: { businessId, id: invoiceId },
-      select: { number: true, totalCents: true, dueOn: true },
+      select: { number: true, status: true, totalCents: true, dueOn: true },
     });
     if (!invoice) return {};
     const [row] = await tx.$queryRaw<{ paid: string }[]>`
@@ -2132,7 +2161,12 @@ export class AutomationEngine {
       })}`;
     return {
       'invoice.number': invoice.number,
-      'invoice.balanceDue': usd(Math.max(invoice.totalCents - Number(row?.paid ?? 0), 0)),
+      // Nothing is owed on a canceled invoice, whatever was left to pay.
+      'invoice.balanceDue': usd(
+        invoice.status === 'CANCELED'
+          ? 0
+          : Math.max(invoice.totalCents - Number(row?.paid ?? 0), 0),
+      ),
       'invoice.total': usd(invoice.totalCents),
       'invoice.dueDate': invoice.dueOn
         ? new Intl.DateTimeFormat('en-US', {
