@@ -11,6 +11,11 @@ export { dayText, firmMonth, invoiceDay } from './invoice-dates';
 
 /** Every query of the Invoices module starts here, as on the client record's Invoices tab. */
 export const INV_KEY = ['invoices'] as const;
+/**
+ * Invoices Review 3 R19: where the invoice list's address (tab, filters, search, page) and scroll are
+ * kept for an invoice's Back to Invoices & Payments (lib/list-return.ts).
+ */
+export const INVOICE_LIST_KEY = 'fv-invoices-list';
 
 /** At most this many pages of 100 are read for the KPIs, charts and the table. */
 const MAX_PAGES = 20;

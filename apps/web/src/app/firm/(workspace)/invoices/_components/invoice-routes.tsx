@@ -9,12 +9,14 @@ import {
 import { Badge, Button, Input, Select, Table, type Column } from '@firmivra/ui';
 import { type Icon, LinkSimple, ListBullets, Receipt, Scroll } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { type ReactNode, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { type ReactNode, useEffect, useState } from 'react';
 import { BackToDashboard } from '../../../../../components/back-to-dashboard';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useFirmZone } from '../../../../../lib/firm-zone';
+import { pageOf, writeListQuery } from '../../../../../lib/list-query';
 import { useApiQuery } from '../../../../../lib/query';
 import {
   card,
@@ -82,6 +84,8 @@ export function SubHeader({
   );
 }
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 // ---------- View All Payments ----------
 
 const STATUS_TONE = { RECEIVED: 'success', REFUNDED: 'warning', VOIDED: 'neutral' } as const;
@@ -102,10 +106,25 @@ export function AllPaymentsScreen({
 } = {}) {
   const year = localToday().slice(0, 4);
   const [from, setFrom] = useState(initial.from ?? `${year}-01-01`);
-  const [to, setTo] = useState(initial.to ?? localToday());
+  const [to, setTo] = useState(() => initial.to ?? localToday());
   const [serviceId, setServiceId] = useState(initial.serviceId ?? '');
-  const [search, setSearch] = useState('');
-  const [page, setPage] = useState(1);
+  // Invoices Review 3 R19: the days, service, search and page are kept in the address (the page
+  // reads start, end and service), so Back from an invoice opens this list as it was left.
+  const params = useSearchParams();
+  const [search, setSearch] = useState(() => params.get('q') ?? '');
+  const [page, setPage] = useState(() => pageOf(params.get('page') ?? ''));
+  useEffect(() => {
+    writeListQuery(
+      {
+        start: from,
+        end: to,
+        service: serviceId,
+        q: search.trim(),
+        page: page > 1 ? String(page) : '',
+      },
+      {},
+    );
+  }, [from, to, serviceId, search, page]);
   const bad = from && to && from > to;
   const q = useApiQuery([...INV_KEY, 'payments', from, to, serviceId, search, page], () =>
     bad
@@ -258,9 +277,21 @@ export function ClientStatementScreen() {
   const all = useAllInvoices();
   const items = all.data?.items ?? [];
   const today = all.data?.today ?? localToday();
-  const [clientId, setClientId] = useState('');
-  const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
-  const [to, setTo] = useState(today);
+  // Invoices Review 3 R19: the client and the days chosen are kept in the address, so Back from an
+  // invoice opens the statement as it was left. Days not chosen are this year to the firm's today.
+  const params = useSearchParams();
+  const said = (k: string) => {
+    const v = params.get(k) ?? '';
+    return DAY.test(v) ? v : '';
+  };
+  const [clientId, setClientId] = useState(() => params.get('client') ?? '');
+  const [chosenFrom, setChosenFrom] = useState(() => said('from'));
+  const [chosenTo, setChosenTo] = useState(() => said('to'));
+  const from = chosenFrom || `${today.slice(0, 4)}-01-01`;
+  const to = chosenTo || today;
+  useEffect(() => {
+    writeListQuery({ client: clientId, from: chosenFrom, to: chosenTo }, {});
+  }, [clientId, chosenFrom, chosenTo]);
   const clients = [...new Map(items.map((i) => [i.client.id, i.client.displayName])).entries()]
     .sort((a, b) => a[1].localeCompare(b[1]))
     .map(([value, label]) => ({ value, label }));
@@ -318,8 +349,13 @@ export function ClientStatementScreen() {
             onChange={(e) => setClientId(e.target.value)}
             options={[{ value: '', label: 'Choose a client' }, ...clients]}
           />
-          <Input label="From" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-          <Input label="To" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          <Input
+            label="From"
+            type="date"
+            value={from}
+            onChange={(e) => setChosenFrom(e.target.value)}
+          />
+          <Input label="To" type="date" value={to} onChange={(e) => setChosenTo(e.target.value)} />
         </div>
         {!clientId ? (
           <p className={quiet}>Choose a client to see their statement.</p>

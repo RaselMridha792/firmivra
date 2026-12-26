@@ -66,13 +66,15 @@ import {
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useMemo, useState } from 'react';
 import { RequireRole } from '../../../../../components/require-role';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useFirmZone } from '../../../../../lib/firm-zone';
+import { mergeListQuery } from '../../../../../lib/list-query';
+import { useListReturn } from '../../../../../lib/list-return';
 import { useApiQuery } from '../../../../../lib/query';
 import { InvoiceCancelForm } from './invoice-cancel-form';
 import { InvoiceCorrectForm } from './invoice-correct-form';
@@ -108,6 +110,7 @@ import {
   VIEW_LABEL,
   VIEW_ORDER,
   inView,
+  INVOICE_LIST_KEY,
   type InvoiceView,
   viewOf,
   ViewPill,
@@ -200,9 +203,11 @@ function Header() {
       </div>
       <div className="grid w-full grid-cols-1 gap-2 sm:w-auto sm:grid-cols-2">
         <RequireRole roles={['OWNER', 'ADMIN']}>
-          <Link href="/invoices/new" className={primary}>
+          {/* R19: Create Invoice keeps the way back, so Cancel and Back return to this list as
+              it was (its search, filters and page). */}
+          <OriginLink href="/invoices/new" className={primary}>
             <Plus aria-hidden weight="bold" className="size-5" /> Create Invoice
-          </Link>
+          </OriginLink>
           <Link href="/invoices/record-payment" className={outlined}>
             <Receipt aria-hidden weight="fill" className="size-5 text-action" /> Record Payment
           </Link>
@@ -713,25 +718,27 @@ function InvoiceTable({
   const [size, setSize] = useState(() =>
     SIZES.includes(Number(said('size'))) ? Number(said('size')) : 10,
   );
-  useEffect(() => {
-    const next = new URLSearchParams(window.location.search);
-    const put = (k: string, v: string) => (v ? next.set(k, v) : next.delete(k));
-    put('tab', tab === 'ALL' ? '' : tab);
-    put('client', clientId);
-    put('service', service);
-    put('method', method);
-    put('status', status);
-    put('from', from);
-    put('to', to);
-    put('q', search.trim());
-    put('page', page > 1 ? String(page) : '');
-    put('size', size !== 10 ? String(size) : '');
-    const qs = next.toString();
-    const url = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
-    if (url !== `${window.location.pathname}${window.location.search}`) {
-      window.history.replaceState(window.history.state, '', url);
-    }
-  }, [tab, clientId, service, method, status, from, to, search, page, size]);
+  // Invoices Review 3 R19: written with Next's own history state (useListReturn), so browser Back
+  // from an invoice reopens the list with its search and filters, not as it first loaded; the
+  // invoice's Back to Invoices & Payments opens this address too, and the scroll comes back.
+  const pathname = usePathname();
+  const listQuery = mergeListQuery(
+    params.toString(),
+    {
+      tab: tab === 'ALL' ? '' : tab,
+      client: clientId,
+      service,
+      method,
+      status,
+      from,
+      to,
+      q: search.trim(),
+      page: page > 1 ? String(page) : '',
+      size: size !== 10 ? String(size) : '',
+    },
+    {},
+  );
+  useListReturn(INVOICE_LIST_KEY, `${pathname}${listQuery}`, !loading);
   const [selected, setSelected] = useState<string[]>([]);
   const [canceling, setCanceling] = useState<InvoiceListItem>();
   // IP-F10: Archive, Delete (a draft never sent: archived) and Restore, each confirmed.
@@ -1538,8 +1545,8 @@ function Side({ paymentsEnabled, loaded }: { paymentsEnabled?: boolean; loaded: 
             const item = (
               <li key={l.href}>
                 {/* IP-F11: another module (Templates, Reports…) opens with Back to Invoices &
-                    Payments, which returns to this list with its filters. */}
-                {l.href.startsWith('/invoices') ? (
+                    Payments, which returns to this list with its filters; R19: Create Invoice too. */}
+                {l.href.startsWith('/invoices') && l.href !== '/invoices/new' ? (
                   <Link href={l.href} className="flex min-h-9 items-center gap-3 text-sm text-link">
                     <l.icon aria-hidden weight="fill" className="size-5 text-action" />
                     {l.label}

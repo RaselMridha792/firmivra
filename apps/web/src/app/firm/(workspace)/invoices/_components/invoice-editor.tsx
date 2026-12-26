@@ -37,6 +37,9 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
+import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
+import { useUnsavedChanges } from '../../../../../lib/unsaved';
+import { LeaveGuard } from '../../../../../components/leave-guard';
 import {
   card,
   dayText,
@@ -185,6 +188,7 @@ export function InvoiceEditor({ invoiceId }: { invoiceId?: string }) {
 /** The form, filled from the draft being edited or the invoice being copied (`source`). */
 function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice | null }) {
   const router = useRouter();
+  const params = useSearchParams();
   const qc = useQueryClient();
   const clients = useApiQuery(['clients', 'invoice-picker'], () =>
     api.clients.list({ limit: 100 }),
@@ -303,6 +307,41 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   // Invoices R05 (the lead's Dec 25 answer): a one-time $0.00 draft is kept only after an explicit
   // "Save $0 invoice"; it still can't be sent.
   const [zeroAsk, setZeroAsk] = useState(false);
+  // Invoices Review 3 R19: what is typed here and not saved yet. Back, Cancel, the menu and closing
+  // the tab ask before it is lost (LeaveGuard, the Back bar); a save makes it the saved state.
+  const snapshot = JSON.stringify({
+    clientId,
+    engagementId,
+    catalogId,
+    plan,
+    enrolledPlan,
+    scheduledFor,
+    dueOn,
+    lines: lines.map((l) => [
+      l.description,
+      l.quantity,
+      l.rate,
+      l.serviceId,
+      l.packageId,
+      l.taxable,
+    ]),
+    discountKind,
+    discount,
+    discountReason,
+    taxRateId,
+    templateId,
+    assignedUserId,
+    documentIds,
+    paymentTerms,
+    notesToClient,
+    internalNote,
+    emailClient,
+    allowTip,
+    recurring,
+    reason,
+  });
+  const [savedSnapshot, setSavedSnapshot] = useState(snapshot);
+  useUnsavedChanges(snapshot !== savedSnapshot && !busy);
   const future = !!scheduledFor && scheduledFor > localToday();
   const services = useApiQuery(['engagements', clientId], () =>
     clientId ? api.engagements.listForClient(clientId) : Promise.resolve([]),
@@ -513,6 +552,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
         ? await api.invoices.update(savedId, body)
         : await api.invoices.create({ clientId, ...body });
       setSavedId(saved.id);
+      setSavedSnapshot(snapshot);
       await qc.invalidateQueries({ queryKey: [...INV_KEY] });
       // I-N01: a catalog service may have added a Requested engagement to the client.
       if (catalogId) await qc.invalidateQueries({ queryKey: ['engagements'] });
@@ -571,8 +611,14 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
     </p>
   );
 
+  // R19: Cancel goes back where the editor was opened from (the list with its search, filters and
+  // page), else to the invoice or the list.
+  const cancelHref =
+    safeOrigin(params.get(ORIGIN_PARAM)) ?? (invoiceId ? `/invoices/${invoiceId}` : '/invoices');
+
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="invoice-editor">
+      <LeaveGuard />
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-4">
           <span
@@ -1218,10 +1264,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                 </button>
               )}
               {correcting ? null : previewLine('DRAFT')}
-              <Link
-                href={invoiceId ? `/invoices/${invoiceId}` : '/invoices'}
-                className={`${linkBtn} justify-center py-2`}
-              >
+              <Link href={cancelHref} className={`${linkBtn} justify-center py-2`}>
                 Cancel
               </Link>
             </div>

@@ -25,12 +25,14 @@ import {
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { type MouseEvent, useEffect, useState } from 'react';
 import { RequireRole } from '../../../../../components/require-role';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useFirmZone } from '../../../../../lib/firm-zone';
+import { listReturnHref, markReturning } from '../../../../../lib/list-return';
 import { useApiQuery } from '../../../../../lib/query';
 import { InvoiceCancelForm } from './invoice-cancel-form';
 import { ReceiptButton } from './receipt-button';
@@ -38,6 +40,7 @@ import {
   card,
   dayText,
   INV_KEY,
+  INVOICE_LIST_KEY,
   localToday,
   money,
   OFFLINE_METHOD,
@@ -101,7 +104,18 @@ export function InvoiceDetail({
   portalBase?: string;
 }) {
   const qc = useQueryClient();
+  const router = useRouter();
   const { firm } = useFirm();
+  // Invoices Review 3 R19: Back opens the list as it was left (tab, filters, search, page), scrolled
+  // back to where it was.
+  const backToList = (event: MouseEvent<HTMLAnchorElement>) => {
+    const last = listReturnHref(INVOICE_LIST_KEY, '/invoices');
+    markReturning(INVOICE_LIST_KEY);
+    if (last !== '/invoices') {
+      event.preventDefault();
+      router.push(last);
+    }
+  };
   // Invoices R17: dates of moments (issued, paid, canceled) on the firm's calendar.
   const zone = useFirmZone();
   const q = useApiQuery([...INV_KEY, 'one', invoiceId], () => api.invoices.get(invoiceId));
@@ -155,7 +169,11 @@ export function InvoiceDetail({
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="invoice-detail">
-      <Link href="/invoices" className="inline-flex items-center gap-2 text-sm text-link">
+      <Link
+        href="/invoices"
+        onClick={backToList}
+        className="inline-flex items-center gap-2 text-sm text-link"
+      >
         <ArrowLeft aria-hidden weight="bold" className="size-4" /> Back to Invoices &amp; Payments
       </Link>
       {q.isError ? (
