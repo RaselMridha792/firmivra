@@ -214,8 +214,9 @@ const fromDeadline = (d: ComplianceDeadline): Form => ({
 
 /** /compliance/new and /compliance/[id]/edit. */
 export function DeadlineFormScreen({ id }: { id?: string }) {
+  // A new deadline loads nothing: null, as a query may not answer undefined.
   const deadline = useApiQuery([...COMPLIANCE_KEY, 'deadline', id ?? 'new'], async () =>
-    id ? api.compliance.getDeadline(id) : undefined,
+    id ? api.compliance.getDeadline(id) : null,
   );
   if (id && !deadline.data) {
     return (
@@ -236,7 +237,9 @@ export function DeadlineFormScreen({ id }: { id?: string }) {
   // The form starts again from the deadline after a Reopen (closed to open), never after a save:
   // a save goes on to the deadline's page.
   const open = !deadline.data || (STATUSES as readonly string[]).includes(deadline.data.status);
-  return <DeadlineForm key={`${id ?? 'new'}-${open}`} id={id} initial={deadline.data} />;
+  return (
+    <DeadlineForm key={`${id ?? 'new'}-${open}`} id={id} initial={deadline.data ?? undefined} />
+  );
 }
 
 function Related({

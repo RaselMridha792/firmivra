@@ -86,6 +86,24 @@ test('P13: Save as Template saves one template, checks its fields and makes no d
   await expect(rows.getByText('P13 Annual Report template')).toHaveCount(1);
 });
 
+test('P13: Add Deadline and its Save as Template dialog log no query error', async ({ page }) => {
+  // The new-deadline form once asked its query for undefined, which TanStack Query logs as an
+  // error (the Next.js dev overlay's "1 Issue").
+  const errors: string[] = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text());
+  });
+  await page.goto(`${base}/new`);
+  await expect(page.getByLabel('Deadline Name *')).toBeVisible();
+  await page.getByRole('button', { name: 'Save as Template' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save as Template' });
+  await dialog.getByTestId('template-save').click();
+  await expect(dialog.locator('#tpl-month-error')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  expect(errors.filter((e) => e.includes('Query data cannot be undefined'))).toEqual([]);
+});
+
 test('P15: an archived template leaves the pickers and comes back, the same record, on Restore', async ({
   page,
 }) => {
