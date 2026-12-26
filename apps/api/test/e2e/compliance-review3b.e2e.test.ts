@@ -10,7 +10,11 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import type { z } from 'zod';
-import { ComplianceDeadline, ComplianceDeadlineOverview } from '@firmivra/types';
+import {
+  ComplianceDeadline,
+  ComplianceDeadlineOverview,
+  ComplianceRecurrence,
+} from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -254,5 +258,54 @@ describe('D05: four separate due dates', () => {
     expect((await call('get', `/compliance/deadlines/${mine.id}/overview`, undefined)).status).toBe(
       401,
     );
+  });
+});
+
+const deadlineCount = () =>
+  asOwner(ids.firmA, (tx) => tx.complianceDeadline.count({ where: { businessId: ids.firmA } }));
+const mkTemplate = async (body: object = {}, who: Who = people.ownerA) =>
+  call('post', '/compliance/recurrences', who, {
+    name: name('template'),
+    type: 'TAX_FILING',
+    frequency: 'ANNUAL',
+    repeatRule: { month: 3, day: 15 },
+    isTemplate: true,
+    ...body,
+  });
+
+describe('P13: Save as Template makes one template and no deadline', () => {
+  it('saves exactly one template without a one-off due date or a deadline', async () => {
+    const before = await deadlineCount();
+    const t = exact(ComplianceRecurrence, await mkTemplate({ agency: 'IRS' }), 201);
+    expect(t).toMatchObject({
+      isTemplate: true,
+      status: 'ACTIVE',
+      startOn: null,
+      nextDueOn: null,
+      deadlineCount: 0,
+      repeatRule: { month: 3, day: 15 },
+    });
+    expect(await deadlineCount()).toBe(before);
+    const same = await asOwner(ids.firmA, (tx) =>
+      tx.complianceRecurrence.count({ where: { businessId: ids.firmA, name: t.name } }),
+    );
+    expect(same).toBe(1);
+    expect(await auditActions(t.id)).toEqual(['compliance.recurrence.created']);
+  });
+
+  it('names the missing template fields and refuses a second template with the same name', async () => {
+    const res = await mkTemplate({ name: '', repeatRule: {} });
+    expect(res.status, JSON.stringify(res.body)).toBe(400);
+    const fields = (res.body as { error: { details?: { path: string }[] } }).error.details?.map(
+      (d) => d.path,
+    );
+    expect(fields).toEqual(expect.arrayContaining(['name', 'repeatRule']));
+    const t = exact(ComplianceRecurrence, await mkTemplate(), 201);
+    expectError(await mkTemplate({ name: t.name }), 409, 'DUPLICATE');
+  });
+
+  it('is for the Owner and Admin only', async () => {
+    exact(ComplianceRecurrence, await mkTemplate({}, people.adminA), 201);
+    expectError(await mkTemplate({}, people.staffA), 403, 'FORBIDDEN');
   });
 });

@@ -45,3 +45,43 @@ test('D05: the original, adjusted, extended filing and payment dates are labelle
     'the filing extension does not extend the time to pay',
   );
 });
+
+test('P13: Save as Template saves one template, checks its fields and makes no deadline', async ({
+  page,
+}) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Deadline Name *').fill('P13 Annual Report');
+  await page.locator('#df-due').fill('2031-04-15');
+  await page.getByRole('button', { name: 'Save as Template' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save as Template' });
+  await expect(dialog).toContainText('No deadline is created.');
+  await expect(dialog.getByLabel('Template name *')).toHaveValue('P13 Annual Report template');
+  await expect(dialog.getByLabel('Month')).toHaveValue('4');
+  await expect(dialog.getByLabel('Day')).toHaveValue('15');
+
+  await dialog.getByLabel('Template name *').fill('');
+  await dialog.getByLabel('Month').selectOption('');
+  await dialog.getByTestId('template-save').click();
+  await expect(dialog).toContainText('Enter the template name');
+  await expect(dialog).toContainText('Choose the month the deadline falls in');
+  await expect(dialog).not.toContainText('Choose the day of the month');
+
+  await dialog.getByLabel('Template name *').fill('P13 Annual Report template');
+  await dialog.getByLabel('Month').selectOption('4');
+  await dialog.getByTestId('template-save').click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByText('Template “P13 Annual Report template” saved. No deadline was created.'),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/\/compliance\/new$/);
+
+  // In-app navigation keeps the mock's store: one template, and no deadline by that name.
+  await page.getByRole('link', { name: 'Cancel' }).click();
+  await page.getByRole('tab', { name: 'All Deadlines' }).click();
+  await page.getByPlaceholder('Deadline, client or form').fill('P13 Annual Report');
+  await expect(page.getByTestId('deadline-table')).toContainText('No deadlines');
+  await page.getByRole('tab', { name: 'Recurring' }).click();
+  const rows = page.getByTestId('recurring-rows');
+  await rows.getByLabel('Search').fill('P13 Annual Report');
+  await expect(rows.getByText('P13 Annual Report template')).toHaveCount(1);
+});
