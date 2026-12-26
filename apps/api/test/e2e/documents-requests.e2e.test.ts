@@ -16,6 +16,7 @@ import {
   DocumentActivityList,
   DocumentShare,
   notificationLink,
+  ShareEmailResult,
   RequestPacketDetail,
   RequestPacketPage,
   RequestPacketSummary,
@@ -218,6 +219,31 @@ afterAll(async () => {
   await app.close();
 });
 
+/** A clean firm file for the client c1 (every file starts unscanned; this one came back clean). */
+const cleanFirmFile = (fileName: string) =>
+  inFirm('a', async (tx) => {
+    const tag = randomUUID();
+    const row = await tx.document.create({
+      data: {
+        businessId: firms.a.id,
+        clientId: ids.c1!,
+        engagementId: ids.c1e0!,
+        direction: 'FIRM_TO_CLIENT',
+        fileName,
+        contentType: 'application/pdf',
+        sizeBytes: 100,
+        sha256: createHash('sha256').update(tag).digest('hex'),
+        s3Key: `tenant/${firms.a.id}/e2e/${tag}.pdf`,
+      },
+      select: { id: true },
+    });
+    await tx.document.update({
+      where: { id: row.id },
+      data: { scanStatus: 'CLEAN', scannedAt: new Date() },
+    });
+    return row.id;
+  });
+
 describe('sharing (Frame 5)', () => {
   it('Client Portal Review 3 R08: names the access that needs no grant, apart from grants', async () => {
     const shared = ok(await call('get', `/documents/${ids.shared}/access`, ownerA), DocumentAccess);
@@ -323,29 +349,7 @@ describe('sharing (Frame 5)', () => {
         .get(`/api/v1/portal/${slug}/me${path}`)
         .set('authorization', `Bearer ${await tokenFor(people.client)}`);
     // A clean firm file of its own, beside the client's other files.
-    const id = await inFirm('a', async (tx) => {
-      const tag = randomUUID();
-      const row = await tx.document.create({
-        data: {
-          businessId: firms.a.id,
-          clientId: ids.c1!,
-          engagementId: ids.c1e0!,
-          direction: 'FIRM_TO_CLIENT',
-          fileName: 'R12 notice (fake).pdf',
-          contentType: 'application/pdf',
-          sizeBytes: 100,
-          sha256: createHash('sha256').update(tag).digest('hex'),
-          s3Key: `tenant/${firms.a.id}/e2e/${tag}.pdf`,
-        },
-        select: { id: true },
-      });
-      // Every file starts unscanned; this one has come back clean.
-      await tx.document.update({
-        where: { id: row.id },
-        data: { scanStatus: 'CLEAN', scannedAt: new Date() },
-      });
-      return row.id;
-    });
+    const id = await cleanFirmFile('R12 notice (fake).pdf');
     outbox.length = 0;
     ok(
       await call('post', `/documents/${id}/shares`, ownerA, {
@@ -394,6 +398,108 @@ describe('sharing (Frame 5)', () => {
     // the page says so and stays on the list.
     expect((await portal(`/documents/${ids.internal}`)).status).toBe(404);
     expect((await portal(`/documents/${randomUUID()}`)).status).toBe(404);
+  });
+
+  it('Clients Review 3 R13: Resend email sends the share email again, the grant and the file untouched', async () => {
+    const id = await cleanFirmFile('R13 resend (fake).pdf');
+    const grant = ok(
+      await call('post', `/documents/${id}/shares`, staffA, {
+        recipient: { kind: 'CLIENT', clientAccountId: ids.login },
+        canUpload: true,
+        expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      }),
+      DocumentShare,
+      201,
+    );
+    const before = ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess);
+    outbox.length = 0;
+
+    // Sent: to the client's main login, the same page as the first share email.
+    const sent = ok(
+      await call('post', `/documents/${id}/shares/${grant.id}/resend`, staffA),
+      ShareEmailResult,
+    );
+    expect(sent).toMatchObject({
+      shareId: grant.id,
+      status: 'SENT',
+      to: people.client.email,
+      reason: null,
+    });
+    expect(outbox.map((m) => [m.template, m.to])).toEqual([
+      ['document.shared', people.client.email],
+    ]);
+    const link = String((outbox[0]!.data as { link: string }).link);
+    expect(link.endsWith(`/${firms.a.slug}/documents?source=firm&doc=${id}`), link).toBe(true);
+
+    // The grant is as it was: same person, permissions, expiry and grantor; the file stays shared.
+    const after = ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess);
+    expect(after.shares).toEqual(before.shares);
+    // Logged: the access history says it, with its result.
+    const history = ok(
+      await call('get', `/documents/${id}/access-history`, ownerA),
+      DocumentActivityList,
+    );
+    expect(history.items[0]).toMatchObject({
+      kind: 'SHARE_RESENT',
+      label: 'Share email sent again',
+      by: 'Fake staffA',
+    });
+
+    // No active main login: nothing is sent, and the answer says why.
+    await inFirm('a', (tx) =>
+      tx.clientAccount.update({ where: { id: ids.login! }, data: { status: 'DISABLED' } }),
+    );
+    try {
+      outbox.length = 0;
+      const none = ok(
+        await call('post', `/documents/${id}/shares/${grant.id}/resend`, ownerA),
+        ShareEmailResult,
+      );
+      expect(none).toMatchObject({ status: 'FAILED', to: null });
+      expect(none.reason).toMatch(/no active main portal login/);
+      expect(outbox).toEqual([]);
+    } finally {
+      await inFirm('a', (tx) =>
+        tx.clientAccount.update({ where: { id: ids.login! }, data: { status: 'ACTIVE' } }),
+      );
+    }
+    const later = ok(
+      await call('get', `/documents/${id}/access-history`, ownerA),
+      DocumentActivityList,
+    );
+    expect(later.items[0]!.label).toBe('Share email not sent again (failed)');
+
+    // Only a live client grant has a share email.
+    const member = ok(
+      await call('post', `/documents/${id}/shares`, ownerA, {
+        recipient: { kind: 'MEMBER', userId: adminA.id },
+      }),
+      DocumentShare,
+      201,
+    );
+    expectError(
+      await call('post', `/documents/${id}/shares/${member.id}/resend`, ownerA),
+      409,
+      'INVALID_STATUS',
+    );
+    ok(await call('post', `/documents/${id}/shares/${grant.id}/revoke`, ownerA), {
+      parse: (v) => v,
+    });
+    expectError(
+      await call('post', `/documents/${id}/shares/${grant.id}/resend`, ownerA),
+      409,
+      'INVALID_STATUS',
+    );
+    expectError(
+      await call('post', `/documents/${id}/shares/${randomUUID()}/resend`, ownerA),
+      404,
+      'NOT_FOUND',
+    );
+    // Another firm never reaches it.
+    expect(
+      (await call('post', `/documents/${id}/shares/${member.id}/resend`, ownerB, undefined, 'b'))
+        .status,
+    ).toBe(404);
   });
 });
 

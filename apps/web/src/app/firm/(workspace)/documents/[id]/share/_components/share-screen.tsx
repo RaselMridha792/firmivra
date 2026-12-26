@@ -5,6 +5,7 @@ import {
   DOCUMENT_ERRORS,
   type DocumentShare,
   type LibraryDocument,
+  type ShareEmailResult,
   type UpdateDocumentShareRequest,
 } from '@firmivra/types';
 import {
@@ -55,6 +56,7 @@ const ERRORS: Record<string, string> = {
   INTERNAL_DOCUMENT: 'An internal document is never shared with the client.',
   FILE_NOT_CLEAN: 'The file is still being checked for viruses, or it failed the check.',
   NOT_A_MEMBER: 'That team member is no longer active. Choose another.',
+  FILE_NOT_READY: 'The file is still being checked for viruses, or it failed the check.',
 };
 const REVIEW: Record<
   NonNullable<LibraryDocument['reviewStatus']>,
@@ -206,6 +208,17 @@ function Card({
  * on the library API's access, shares and access history. A share goes to one of the client's
  * portal logins or a team member; an internal document never goes to the client.
  */
+/** R13: a grant that has expired has no share email to send again. */
+const expired = (s: DocumentShare) =>
+  s.expiresAt !== null && new Date(s.expiresAt).getTime() <= Date.now();
+
+/** R13: what became of a resent share email, in a line. */
+function emailResultText(r: ShareEmailResult): string {
+  if (r.status === 'SENT') return `The share email was sent again to ${r.to ?? 'the client'}.`;
+  if (r.status === 'RETRYING') return r.reason ?? 'The email is being tried again.';
+  return r.reason ?? 'No email was sent.';
+}
+
 export function ShareScreen({ id, portalBase }: { id: string; portalBase: string }) {
   const queryClient = useQueryClient();
   const { firm, role } = useFirm();
@@ -242,6 +255,9 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
   const [note, setNote] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
   const [editing, setEditing] = useState<{ share: DocumentShare; grant: Grant } | null>(null);
   const [revoking, setRevoking] = useState<DocumentShare | null>(null);
+  // Clients Review 3 R13: Resend Email asks first (where it goes), then shows what became of it.
+  const [resending, setResending] = useState<DocumentShare | null>(null);
+  const [resent, setResent] = useState<Record<string, ShareEmailResult>>({});
 
   const days = settings.data?.shareExpiryDays ?? null;
   const fresh: Grant = {
@@ -356,6 +372,25 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
           label: `${m.user.name} (${m.user.email})${hasAccess(shares, 'MEMBER', m.user.id) ? ': has access' : ''}`,
           taken: hasAccess(shares, 'MEMBER', m.user.id),
         }));
+
+  // R13: where the share email goes, as the first one did (the client's main portal login).
+  const mainLogin = logins.find((l) => l.primary) ?? null;
+  async function resend(s: DocumentShare) {
+    setBusy(true);
+    try {
+      const result = await api.documentLibrary.resendShare(id, s.id);
+      setResent((was) => ({ ...was, [s.id]: result }));
+      setNote({
+        text: emailResultText(result),
+        tone: result.status === 'SENT' ? 'success' : 'error',
+      });
+      await queryClient.invalidateQueries({ queryKey: [...key, 'history'] });
+    } catch (e) {
+      setNote({ text: errorMessage(e, ERRORS), tone: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function share() {
     if (!recipient) return setError('Choose who to share it with.');
@@ -548,6 +583,14 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
           {dateText(s.createdAt)}
           {s.expiresAt ? ` · until ${dateText(s.expiresAt)}` : ''}
         </p>
+        {resent[s.id] ? (
+          <p
+            data-testid="share-email-result"
+            className={`text-xs ${resent[s.id]!.status === 'SENT' ? 'text-success' : 'text-danger'}`}
+          >
+            {emailResultText(resent[s.id]!)}
+          </p>
+        ) : null}
       </div>
       <RowMenu
         label={`Access of ${s.recipient.name}`}
@@ -565,6 +608,9 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
                 },
               }),
           },
+          ...(s.recipient.kind === 'CLIENT' && !expired(s)
+            ? [{ label: 'Resend Email', onSelect: () => setResending(s) }]
+            : []),
           { label: 'Revoke Access', danger: true, onSelect: () => setRevoking(s) },
         ]}
       />
@@ -665,8 +711,18 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
             items={history.data.map((h) => ({
               id: h.id,
               icon:
-                h.kind === 'SHARE_REVOKED' ? ShieldCheck : h.kind === 'DOWNLOADED' ? Eye : Clock,
-              tone: h.kind === 'SHARE_REVOKED' ? 'red' : 'blue',
+                h.kind === 'SHARE_REVOKED'
+                  ? ShieldCheck
+                  : h.kind === 'DOWNLOADED'
+                    ? Eye
+                    : h.kind === 'SHARE_RESENT'
+                      ? EnvelopeSimple
+                      : Clock,
+              tone:
+                h.kind === 'SHARE_REVOKED' ||
+                (h.kind === 'SHARE_RESENT' && h.label.includes('not sent'))
+                  ? 'red'
+                  : 'blue',
               title: h.label,
               time: formatTime(h.at),
               dateTime: h.at,
@@ -902,6 +958,46 @@ export function ShareScreen({ id, portalBase }: { id: string; portalBase: string
         <p className="text-sm text-text">
           They can no longer open or download this document. The access history keeps the record.
         </p>
+      </Modal>
+      <Modal
+        open={resending !== null}
+        title="Send the share email again?"
+        onClose={() => setResending(null)}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setResending(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={() => {
+                const s = resending;
+                if (!s) return;
+                void resend(s).then(() => setResending(null));
+              }}
+            >
+              Send Email
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-2 text-sm text-text" data-testid="resend-email">
+          {mainLogin ? (
+            <p>
+              It goes to <span className="font-medium text-heading">{mainLogin.email}</span>, the
+              client&apos;s main portal login, with a portal notice.
+            </p>
+          ) : (
+            <p>
+              {d.client.name} has no active main portal login, so no email can go out. Invite them
+              to the portal first.
+            </p>
+          )}
+          <p>
+            {resending?.recipient.name ?? 'Their'} access stays as it is: the same permissions and
+            expiry. The access history keeps a record.
+          </p>
+        </div>
       </Modal>
     </div>
   );

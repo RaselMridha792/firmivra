@@ -70,6 +70,15 @@ const ACTIVITY: Record<string, [DocumentActivity['kind'], string]> = {
   'document.shared': ['SHARED', 'Shared'],
   'document.share_changed': ['SHARE_CHANGED', 'Access changed'],
   'document.share_revoked': ['SHARE_REVOKED', 'Access revoked'],
+  'document.share_resent': ['SHARE_RESENT', 'Share email sent again'],
+};
+
+/** Clients Review 3 R13: a share email sent again, with what became of it. */
+const RESENT: Record<string, string> = {
+  SENT: 'Share email sent again',
+  RETRYING: 'Share email sent again: retrying',
+  SKIPPED: 'Share email not sent again (skipped)',
+  FAILED: 'Share email not sent again (failed)',
 };
 
 /**
@@ -653,6 +662,10 @@ export class DocumentLibraryService {
               : f.length === 1 && f[0] === 'folderId'
                 ? ['MOVED', 'Moved']
                 : ['UPDATED', 'Details changed'];
+        }
+        if (l.action === 'document.share_resent') {
+          const status = (l.metadata as { status?: string } | null)?.status ?? '';
+          entry = ['SHARE_RESENT', RESENT[status] ?? 'Share email sent again'];
         }
         if (!entry) return [];
         return [
