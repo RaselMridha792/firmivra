@@ -6,12 +6,14 @@ import {
   type SignUpCandidate,
 } from '@firmivra/types';
 import { Button, Modal, Select } from '@firmivra/ui';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
+import { CLIENTS } from '../../clients/_components/client-parts';
 import { TextArea } from '../../../setup/_components/fields';
-import { SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
+import { matchedOnText, SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
 
 type Checks = Omit<RecordSignUpChecksRequest, 'candidateClientId'>;
 
@@ -403,6 +405,106 @@ export function KeepPendingDialog({
           </Button>
           <Button type="submit" disabled={keep.isPending}>
             Keep Pending
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/**
+ * Clients Review 3 R02, Approve as Separate Account (Owner and Admin): the open phone and business
+ * contact matches are a different person, so in one step they are marked Not a Match with the
+ * reason, and the request is approved as a new client. Nothing is merged; an email match never
+ * offers this. Each record shows the field it matched on, with a link to it.
+ */
+export function ApproveSeparateDialog({
+  request,
+  open,
+  onClose,
+  onDone,
+}: {
+  request: ClientSignUpDetail;
+  open: boolean;
+  onClose: () => void;
+  onDone: (text: string, clientId: string) => void;
+}) {
+  const key = useKey();
+  const queryClient = useQueryClient();
+  const [reason, setReason] = useState('');
+  const matches = request.candidates.filter((c) => c.resolution === 'OPEN');
+  const approve = useApiMutation(
+    async (why: string) => {
+      const done = await api.clientSignUps.approve(request.clientAccountId, {
+        separateReason: why,
+        version: request.version,
+        idempotencyKey: key.get(),
+      });
+      key.clear();
+      return done;
+    },
+    { invalidate: SIGN_UPS },
+  );
+  const close = () => {
+    approve.reset();
+    key.clear();
+    setReason('');
+    onClose();
+  };
+  return (
+    <Modal open={open} title="Approve as Separate Account" onClose={close}>
+      <form
+        noValidate
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!reason.trim()) return;
+          approve.mutate(reason.trim(), {
+            onSuccess: (done) => {
+              void queryClient.invalidateQueries({ queryKey: CLIENTS });
+              setReason('');
+              approve.reset();
+              onDone(
+                `${request.name} is approved as a new client. Nothing was merged.`,
+                done.clientId,
+              );
+            },
+          });
+        }}
+      >
+        <p className="text-sm text-text">
+          {request.name} ({request.email}) gets a new client record and their portal opens. These
+          records stay as they are, each marked not this person with your name, the time and the
+          reason:
+        </p>
+        <ul className="flex flex-col gap-1 text-sm" data-testid="separate-candidates">
+          {matches.map((c) => (
+            <li key={c.clientId}>
+              <span className="font-medium text-heading">
+                {c.clientNumber} · {c.displayName}
+              </span>{' '}
+              <span className="text-muted">matched on {matchedOnText(c.matchedOn)}</span>
+            </li>
+          ))}
+        </ul>
+        <TextArea
+          label="Why this is a different person"
+          rows={3}
+          maxLength={300}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        {approve.error ? (
+          <p role="alert" className="text-sm text-danger">
+            {errorMessage(approve.error, SIGN_UP_ERRORS)}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-3">
+          <Button type="button" variant="secondary" onClick={close}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={!reason.trim() || approve.isPending}>
+            {approve.isPending ? 'Approving…' : 'Approve as Separate Account'}
           </Button>
         </div>
       </form>

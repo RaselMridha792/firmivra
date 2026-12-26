@@ -17,7 +17,13 @@ import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { ACCOUNT_TYPES, formatPhone } from '../../clients/_components/client-parts';
 import { ApproveDialog } from './approve-dialog';
 import { DeclineDialog } from './decline-dialog';
-import { ChecksDialog, KeepPendingDialog, NotAMatchDialog, ResolveDialog } from './resolve-dialogs';
+import {
+  ApproveSeparateDialog,
+  ChecksDialog,
+  KeepPendingDialog,
+  NotAMatchDialog,
+  ResolveDialog,
+} from './resolve-dialogs';
 import {
   dayText,
   EVENT_TEXT,
@@ -248,6 +254,7 @@ function MatchReview({
     candidate: SignUpCandidate;
   } | null>(null);
   const [notMatch, setNotMatch] = useState(false);
+  const [separate, setSeparate] = useState(false);
   const [keeping, setKeeping] = useState(false);
   // A record resolved as not a match no longer holds the request back (an email match always does).
   const open = request.candidates.filter(
@@ -363,6 +370,10 @@ function MatchReview({
             Not a Match
           </Button>
         ) : null}
+        {/* Clients Review 3 R02: a different person with the same phone or business contact. */}
+        {request.allowedActions.includes('APPROVE_SEPARATE') ? (
+          <Button onClick={() => setSeparate(true)}>Approve as Separate Account</Button>
+        ) : null}
       </div>
 
       <ChecksDialog request={request} candidate={checking} onClose={() => setChecking(null)} />
@@ -379,6 +390,15 @@ function MatchReview({
         onDone={(text) => {
           setNotMatch(false);
           onNotice({ ok: true, text });
+        }}
+      />
+      <ApproveSeparateDialog
+        request={request}
+        open={separate}
+        onClose={() => setSeparate(false)}
+        onDone={(text, clientId) => {
+          setSeparate(false);
+          onNotice({ ok: true, text, clientId });
         }}
       />
       <KeepPendingDialog

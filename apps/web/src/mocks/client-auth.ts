@@ -857,7 +857,7 @@ export function createClientSignUpsMock(
               ...(open.length ? [] : ['APPROVE']),
               'DECLINE',
               'KEEP_PENDING',
-              ...(resolvable ? ['NOT_A_MATCH'] : []),
+              ...(resolvable ? ['NOT_A_MATCH', 'APPROVE_SEPARATE'] : []),
             ]
           : delivery?.status === 'FAILED' && delivery.email === 'APPROVAL'
             ? ['RETRY_EMAIL']
@@ -912,11 +912,24 @@ export function createClientSignUpsMock(
     approve: async (clientAccountId, body) => {
       await pause();
       allowed();
-      const { clientId, version, idempotencyKey } = parseInput(ApproveSignUpRequest, body);
+      const { clientId, separateReason, version, idempotencyKey } = parseInput(
+        ApproveSignUpRequest,
+        body,
+      );
       const prior = outcomes.get(idempotencyKey);
       if (prior) return copy(prior as Awaited<ReturnType<ClientSignUpsClient['approve']>>);
       const row = pending(clientAccountId);
       current(row, version);
+      // Clients Review 3 R02, as the API: the open phone matches become Not a Match, then approve.
+      if (separateReason) {
+        const open = holding(row);
+        if (open.some((c) => c.matchedOn.includes('email'))) throw fail(409, errors.duplicateEmail);
+        const phone = open.filter((c) => c.resolution === 'OPEN');
+        if (!phone.length) throw fail(409, error('NOT_A_CANDIDATE', 'Nothing to resolve'));
+        for (const c of phone)
+          resolutions.set(pair(row.clientAccountId, c.record.clientId), 'NOT_A_MATCH');
+        step(row.clientAccountId, 'NOT_A_MATCH', separateReason);
+      }
       if (clientId) {
         const record = records.find((r) => r.clientId === clientId);
         if (!record) throw fail(404, error('NOT_FOUND', 'Not found'));

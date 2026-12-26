@@ -531,10 +531,18 @@ export const ClientSignUpDetail = ClientSignUp.extend({
   /**
    * What may be done now, checked on the server: a waiting request may be declined or kept
    * pending; approved as a new client only once no candidate holds it back; Not a Match only for
-   * phone matches (an email match never). Empty once decided.
+   * phone matches (an email match never). Clients Review 3 R02: Approve as Separate Account (Not a
+   * Match and Approve in one step) whenever Not a Match is allowed. Empty once decided.
    */
   allowedActions: z.array(
-    z.enum(['APPROVE', 'DECLINE', 'KEEP_PENDING', 'NOT_A_MATCH', 'RETRY_EMAIL']),
+    z.enum([
+      'APPROVE',
+      'APPROVE_SEPARATE',
+      'DECLINE',
+      'KEEP_PENDING',
+      'NOT_A_MATCH',
+      'RETRY_EMAIL',
+    ]),
   ),
 });
 export type ClientSignUpDetail = z.infer<typeof ClientSignUpDetail>;
@@ -589,10 +597,22 @@ export type UpdateClientSignUpSettingsRequest = z.input<typeof UpdateClientSignU
  * has no primary portal login yet; else 409 CLIENT_NOT_LINKABLE (404 if the firm has no such
  * client). Any other field is refused (400), so a typo never approves the wrong way.
  */
-export const ApproveSignUpRequest = z.strictObject({
-  clientId: z.uuid().optional(),
-  ...SignUpWrite,
-});
+export const ApproveSignUpRequest = z
+  .strictObject({
+    clientId: z.uuid().optional(),
+    /**
+     * Clients Review 3 R02, Approve as Separate Account: why the open phone or business-contact
+     * matches are not this person. In one step they are marked Not a Match (who, when, this reason)
+     * and a new client is created; nothing is merged. An email match still refuses (409
+     * DUPLICATE_EMAIL), and with no open match it is 409 NOT_A_CANDIDATE. Not with `clientId`.
+     */
+    separateReason: text(300, 'many', 'Say why this is a different person').optional(),
+    ...SignUpWrite,
+  })
+  .refine((b) => !(b.clientId && b.separateReason), {
+    message: 'Link a record or approve as a separate account, not both',
+    path: ['separateReason'],
+  });
 export type ApproveSignUpRequest = z.input<typeof ApproveSignUpRequest>;
 
 /** The client can use the portal. */

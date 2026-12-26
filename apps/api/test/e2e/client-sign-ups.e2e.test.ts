@@ -68,6 +68,7 @@ const signUps = {} as Record<
   | 'linkB'
   | 'restoreB'
   | 'notMatchB'
+  | 'separateB'
   | 'emailB'
   | 'keepB'
   | 'contactEmail'
@@ -86,6 +87,7 @@ const records = {} as Record<
   | 'linkB'
   | 'restoreB'
   | 'notMatchB'
+  | 'separateB'
   | 'emailB'
   | 'business'
   | 'businessAuto',
@@ -1024,11 +1026,13 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
     await signUp('notMatchB', firmX, 32);
     await signUp('emailB', firmX, 33);
     await signUp('keepB', firmX, 34);
+    await signUp('separateB', firmX, 35);
     // Each record has the sign-up's phone written another way and another email.
     await record('linkB', firmX, `r3-q-link-record-${tag}@example.com`, '(770) 555-0130');
     await record('restoreB', firmX, `r3-q-restore-record-${tag}@example.com`, '770.555.0131');
     await record('notMatchB', firmX, `r3-q-other-person-${tag}@example.com`, '7705550132');
     await record('emailB', firmX, signUps.emailB.email);
+    await record('separateB', firmX, `r3-q-separate-record-${tag}@example.com`, '770-555-0135');
     // The person behind restoreB already has a login on that record.
     const owner = person('restoreOwner');
     await asOwner({ kind: 'platform' }, (tx) =>
@@ -1052,7 +1056,12 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
 
   it('F08 to F10: Link Existing Record waits for the three checks with permission to link, then keeps the Client ID', async () => {
     const before = await detail(signUps.linkB);
-    expect(before.allowedActions).toEqual(['DECLINE', 'KEEP_PENDING', 'NOT_A_MATCH']);
+    expect(before.allowedActions).toEqual([
+      'DECLINE',
+      'KEEP_PENDING',
+      'NOT_A_MATCH',
+      'APPROVE_SEPARATE',
+    ]);
     expect(before.candidates).toMatchObject([
       {
         clientId: records.linkB,
@@ -1187,6 +1196,84 @@ describe('Resolve Existing Account (D2, Rasel of Oct 26)', () => {
       reason: 'Not her',
     });
     expect([email.status, codeOf(email)]).toEqual([409, 'DUPLICATE_EMAIL']);
+  });
+
+  it('Clients Review 3 R02: Approve as Separate Account resolves the phone match and approves in one step, audited', async () => {
+    const s = signUps.separateB;
+    const before = await detail(s);
+    expect(before.allowedActions).toContain('APPROVE_SEPARATE');
+    expect(before.candidates).toMatchObject([
+      { clientId: records.separateB, matchedOn: ['phone'], resolution: 'OPEN' },
+    ]);
+    // Staff may not; a reason is required; not together with linking a record.
+    expect((await approve(s, { separateReason: 'Different person' }, staff.staffX)).status).toBe(
+      403,
+    );
+    expect((await approve(s, { separateReason: '' })).status).toBe(400);
+    expect(
+      (await approve(s, { separateReason: 'Different person', clientId: records.separateB }))
+        .status,
+    ).toBe(400);
+    expect((await account(s)).status).toBe('PENDING_APPROVAL');
+
+    const body = {
+      version: (await account(s)).version,
+      idempotencyKey: randomUUID(),
+      separateReason: 'Different person, other date of birth',
+    };
+    const done = await as(staff.adminX, 'post', `/${s.accountId}/approve`, body);
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    // A new client: the matched record is kept as it is, nothing merged.
+    expect(done.body.clientId).not.toBe(records.separateB);
+    // The same key returns the same outcome and does nothing again.
+    const again = await as(staff.adminX, 'post', `/${s.accountId}/approve`, body);
+    expect(again.body.clientId).toBe(done.body.clientId);
+    const after = await detail(s);
+    expect(after.status).toBe('APPROVED');
+    // The record is marked not this person, with who and the reason.
+    const marked = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.clientSignupMatchCandidate.findFirstOrThrow({
+        where: { clientAccountId: s.accountId, candidateClientId: records.separateB },
+        select: { resolution: true, reviewedByUserId: true, rationale: true },
+      }),
+    );
+    expect(marked).toEqual({
+      resolution: 'NOT_A_MATCH',
+      reviewedByUserId: staff.adminX.id,
+      rationale: 'Different person, other date of birth',
+    });
+    expect(after.history.map((h) => [h.kind, h.note])).toEqual(
+      expect.arrayContaining([
+        ['NOT_A_MATCH', 'Different person, other date of birth'],
+        ['APPROVED', null],
+      ]),
+    );
+    const entries = await asOwner({ kind: 'business', businessId: firmX.id }, (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firmX.id, entityId: s.accountId },
+        orderBy: { createdAt: 'asc' },
+        select: { action: true, actorUserId: true, metadata: true },
+      }),
+    );
+    const resolved = entries.find((e) => e.action === 'client_sign_up.not_a_match');
+    expect(resolved).toMatchObject({
+      actorUserId: staff.adminX.id,
+      metadata: { resolved: 1, matchedClientIds: [records.separateB], separateAccount: true },
+    });
+    // The reason is in the request's history only, never in the audit log.
+    expect(JSON.stringify(resolved?.metadata)).not.toContain('date of birth');
+    expect(entries.find((e) => e.action === 'client_account.approved')?.metadata).toMatchObject({
+      separateFrom: [records.separateB],
+      linked: false,
+    });
+
+    // An email match never offers it, and the API refuses it.
+    expect((await detail(signUps.emailB)).allowedActions).not.toContain('APPROVE_SEPARATE');
+    const email = await approve(signUps.emailB, { separateReason: 'Not her' });
+    expect([email.status, codeOf(email)]).toEqual([409, 'DUPLICATE_EMAIL']);
+    // With no open match there is nothing to resolve.
+    const none = await approve(signUps.keepB, { separateReason: 'Nobody' });
+    expect([none.status, codeOf(none)]).toEqual([409, 'NOT_A_CANDIDATE']);
   });
 
   it('F11: Keep Pending changes nothing and keeps the note in the history', async () => {

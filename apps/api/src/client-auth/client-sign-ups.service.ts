@@ -351,7 +351,7 @@ export class ClientSignUpsService {
             ...(open.length ? [] : ['APPROVE']),
             'DECLINE',
             'KEEP_PENDING',
-            ...(resolvable ? ['NOT_A_MATCH'] : []),
+            ...(resolvable ? ['NOT_A_MATCH', 'APPROVE_SEPARATE'] : []),
           ]
         : canRetry
           ? ['RETRY_EMAIL']
@@ -498,11 +498,13 @@ export class ClientSignUpsService {
     clientAccountId: string,
     body: ApproveBody,
   ): Promise<ApproveSignUpResponse> {
-    const { clientId, version, idempotencyKey } = body;
+    const { clientId, separateReason, version, idempotencyKey } = body;
     const hash = requestHash({
       kind: 'APPROVE',
       clientAccountId,
       clientId: clientId ?? null,
+      // R02: the reason is part of the request, so a retry with another reason is refused.
+      ...(separateReason ? { separateReason } : {}),
       version,
     });
     const approvedAt = new Date();
@@ -513,10 +515,14 @@ export class ClientSignUpsService {
         result: ApproveSignUpResponse;
         account: Awaited<ReturnType<ClientSignUpsService['pendingSignUp']>>;
         policy: number;
+        separated: string[];
       }
     >(actor.businessId, idempotencyKey, hash, async (tx) => {
       const account = await this.pendingSignUp(tx, actor.businessId, clientAccountId);
       if (account.version !== version) throw staleVersion();
+      // Clients Review 3 R02, Approve as Separate Account: the open matches must be ones Not a
+      // Match may resolve (an email match never is); they are checked before anything changes.
+      const separate = separateReason ? await this.separableCandidates(tx, account.id) : [];
       const policy = await this.policyVersion(tx, actor.businessId);
       const claimed = await tx.clientAccount.updateMany({
         where: { id: account.id, status: 'PENDING_APPROVAL', version },
@@ -531,6 +537,9 @@ export class ClientSignUpsService {
         },
       });
       if (claimed.count !== 1) throw staleVersion();
+      for (const c of separate) {
+        await this.resolve(tx, actor, account.id, c, 'NOT_A_MATCH', separateReason ?? null);
+      }
       const linkedTo = clientId
         ? await this.lockLinkable(tx, actor.businessId, clientId, account.email)
         : await this.createUnlessTaken(tx, actor.businessId, account);
@@ -554,14 +563,30 @@ export class ClientSignUpsService {
         kind: 'APPROVE',
         idempotencyKey,
         hash,
-        result,
+        // R02: the reason shows as the Not a Match step of the request's history (firm only).
+        result: separateReason ? { ...result, note: separateReason } : result,
         correlationId,
         actorUserId: actor.userId,
       });
-      return { result, account, policy };
+      return { result, account, policy, separated: separate.map((c) => c.clientId) };
     });
     if ('replay' in done) return done.replay;
-    const { result, account, policy } = done.fresh;
+    const { result, account, policy, separated } = done.fresh;
+
+    if (separated.length) {
+      // R02: who (the actor), when (the entry), and which records; the reason stays in the
+      // request's history, not the audit log.
+      await this.audit.log(
+        'client_sign_up.not_a_match',
+        { type: 'client_account', id: account.id },
+        {
+          resolved: separated.length,
+          matchedClientIds: separated,
+          separateAccount: true,
+          correlationId,
+        },
+      );
+    }
 
     if (!clientId) {
       await this.audit.log(
@@ -576,6 +601,7 @@ export class ClientSignUpsService {
       {
         clientId: result.clientId,
         linked: clientId !== undefined,
+        ...(separated.length ? { separateFrom: separated } : {}),
         policyVersion: policy,
         correlationId,
       },
@@ -1226,6 +1252,18 @@ export class ClientSignUpsService {
     if (record.archivedAt || record._count.accounts > 0) throw notLinkable();
   }
 
+  /**
+   * R02: the open matches Approve as Separate Account resolves: phone and business-contact ones.
+   * An email match is 409 DUPLICATE_EMAIL; none open is 409 NOT_A_CANDIDATE.
+   */
+  private async separableCandidates(tx: TxClient, clientAccountId: string) {
+    const open = (await signUpCandidates(tx, clientAccountId)).filter(holdsBack);
+    if (open.some((c) => c.byEmail)) throw duplicateEmail();
+    const phone = open.filter((c) => c.resolution === 'OPEN');
+    if (!phone.length) throw notACandidate();
+    return phone;
+  }
+
   /** Records a member's resolution of one candidate (who, when, and Not a Match's reason). */
   private async resolve(
     tx: TxClient,
@@ -1332,7 +1370,11 @@ export class ClientSignUpsService {
         select: { createdAt: true, actorUserId: true },
       }),
       tx.clientSignupOperation.findMany({
-        where: { clientAccountId, kind: { in: Object.keys(KIND) as (keyof typeof KIND)[] } },
+        // R02: an approval as a separate account carries its Not a Match reason.
+        where: {
+          clientAccountId,
+          kind: { in: [...(Object.keys(KIND) as (keyof typeof KIND)[]), 'APPROVE'] },
+        },
         select: { kind: true, createdAt: true, actorUserId: true, result: true },
       }),
     ]);
@@ -1347,12 +1389,16 @@ export class ClientSignUpsService {
         actorUserId: c.actorUserId as string | null,
         note: null as string | null,
       })),
-      ...ops.map((o) => ({
-        kind: KIND[o.kind as keyof typeof KIND],
-        at: o.createdAt,
-        actorUserId: o.actorUserId,
-        note: noteOf(o.result),
-      })),
+      ...ops
+        // A plain approval is the Approved step itself; one as a separate account adds its Not a
+        // Match step (Clients Review 3 R02), with the reason.
+        .filter((o) => o.kind !== 'APPROVE' || noteOf(o.result) !== null)
+        .map((o) => ({
+          kind: o.kind === 'APPROVE' ? ('NOT_A_MATCH' as const) : KIND[o.kind as keyof typeof KIND],
+          at: o.createdAt,
+          actorUserId: o.actorUserId,
+          note: noteOf(o.result),
+        })),
     ];
   }
 
