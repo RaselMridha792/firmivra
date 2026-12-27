@@ -4528,9 +4528,12 @@ model AppointmentType {
   createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  /// Clients reschedule or cancel until this many hours before the start (0 to 720; 0 = until
-  /// the start).
-  cancelCutoffHours Int @default(24) @map("cancel_cutoff_hours")
+  /// Client Portal Review 3 R17: clients reschedule until this many hours before the start (0 to
+  /// 720; 0 = until the start). Canceling has no cutoff: any time before the start.
+  rescheduleCutoffHours Int @default(0) @map("reschedule_cutoff_hours")
+  /// R17: a rescheduled appointment's new time starts at least this many hours from now (0 to 720;
+  /// 0 = nothing on top of `minNoticeMinutes`).
+  rescheduleNoticeHours Int @default(0) @map("reschedule_notice_hours")
 
   // R37: shown in Manage Appointment Types.
   /// Up to 500 characters.
