@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { zonedInstant } from '../../src/appointments/calendar.js';
 import { InvoiceJobs } from '../../src/payments/invoices/invoice-jobs.js';
-import { expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
+import { codeOf, expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
 
 const NY = 'America/New_York';
 const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
@@ -203,5 +203,142 @@ describe('recurring generation on a controlled clock (Invoices Review 3 R13)', (
       occurrences: 1,
       nextSendOn: null,
     });
+  });
+});
+
+describe('editing an invoice of a schedule that already started (Invoices Review 3 R05)', () => {
+  const RULE = { ...EVERY_3_WEEKS, maxOccurrences: 6 };
+  const edited = (extra: object = {}) => ({
+    lines: [{ description: 'Corrected (fake)', unitAmountCents: 55_000 }],
+    dueOn: nyDay(40),
+    reason: 'Wrong amount (fake)',
+    ...extra,
+  });
+  const put = (id: string, body: object) => t.firm('put', `/${id}`, t.people.ownerA, body);
+  const schedules = () =>
+    t.inScope(t.ids.firmA, (tx) =>
+      tx.recurringInvoice.count({ where: { businessId: t.ids.firmA } }),
+    );
+  /** The draft the daily run made for today, for a schedule whose first invoice was sent. */
+  const madeDraft = async () => {
+    const { id } = await startedDueOn(nyDay(0));
+    await runAt();
+    const draft = (await made(id)).find((i) => day(i.recurringPeriodOn) === nyDay(0))!;
+    expect(draft.status).toBe('DRAFT');
+    return { id, draft };
+  };
+
+  it('a scheduled one: the edit is its own, and the next period makes one invoice', async () => {
+    const draft = Invoice.parse(
+      expectOk(
+        await t.firm('post', '', t.people.ownerA, {
+          clientId: t.ids.one,
+          lines: [{ description: 'Monthly bookkeeping (fake)', unitAmountCents: 40_000 }],
+          dueOn: nyDay(40),
+          scheduledFor: nyDay(5),
+          recurring: RULE,
+        }),
+      ).body,
+    );
+    expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {}));
+    const id = draft.recurring!.id;
+    const before = [await schedules(), await scheduleOf(id)];
+    // With the same Recurring values, and with none named.
+    for (const recurring of [{ recurring: RULE }, {}]) {
+      const saved = Invoice.parse(
+        expectOk(await put(draft.id, edited({ scheduledFor: nyDay(5), ...recurring }))).body,
+      );
+      expect(saved).toMatchObject({ status: 'SCHEDULED', totalCents: 55_000 });
+      expect(saved.recurring).toMatchObject({ id, status: 'ACTIVE', occurrences: 1 });
+    }
+    expect([await schedules(), await scheduleOf(id)]).toEqual(before);
+
+    await runAt(nyAt(nyDay(26), 12 * 60));
+    await runAt(nyAt(nyDay(26), 13 * 60));
+    const invoices = await made(id);
+    expect(invoices.map((i) => day(i.recurringPeriodOn))).toEqual([nyDay(5), nyDay(26)]);
+    expect(await schedules()).toBe(before[0]);
+    // The later invoice keeps the schedule's own lines.
+    const next = expectOk(await t.firm('get', `/${invoices[1]!.id}`, t.people.ownerA)).body;
+    expect(next).toMatchObject({ totalCents: 40_000 });
+  });
+
+  it('one the schedule made: edited, then sent, it starts no second schedule', async () => {
+    const { id, draft } = await madeDraft();
+    const before = await schedules();
+    expectOk(await put(draft.id, edited({ recurring: RULE })));
+    const sent = Invoice.parse(
+      expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {})).body,
+    );
+    expect(sent.recurring?.id).toBe(id);
+    expect(await schedules()).toBe(before);
+    await runAt(nyAt(nyDay(21), 12 * 60));
+    expect((await made(id)).map((i) => day(i.recurringPeriodOn))).toEqual([
+      nyDay(-21),
+      nyDay(0),
+      nyDay(21),
+    ]);
+    expect(await schedules()).toBe(before);
+  });
+
+  it('refuses to change or turn off Recurring, on a draft and on a sent one, and saves nothing', async () => {
+    const { id, draft } = await madeDraft();
+    const first = (await made(id))[0]!;
+    const before = [await schedules(), await scheduleOf(id)];
+    for (const invoice of [draft, first]) {
+      for (const recurring of [
+        null,
+        { frequency: 'MONTHLY', maxOccurrences: 6 },
+        { ...RULE, maxOccurrences: 7 },
+      ]) {
+        const r = await put(invoice.id, edited({ recurring }));
+        expect(r.status).toBe(400);
+        expect(codeOf(r)).toBe('VALIDATION_FAILED');
+        expect(JSON.stringify(r.body)).toContain('"path":"recurring"');
+      }
+      const kept = expectOk(await t.firm('get', `/${invoice.id}`, t.people.ownerA)).body;
+      expect(kept).toMatchObject({ totalCents: 40_000, recurring: { id } });
+    }
+    expect([await schedules(), await scheduleOf(id)]).toEqual(before);
+  });
+
+  it('an edit after the schedule ended does not start it again', async () => {
+    const { id, draft } = await madeDraft();
+    expectOk(await t.firm('post', `/recurring/${id}/end`, t.people.ownerA, {}));
+    const before = await schedules();
+    expectOk(await put(draft.id, edited({ recurring: RULE })));
+    expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {}));
+    expect(await schedules()).toBe(before);
+    expect((await scheduleOf(id)).status).toBe('ENDED');
+  });
+
+  it('two edits at once leave one schedule: a started one, and one just turned on', async () => {
+    const { id, draft } = await madeDraft();
+    const both = async (invoiceId: string) => {
+      const answers = await Promise.all([
+        put(invoiceId, edited({ recurring: RULE })),
+        put(invoiceId, edited({ recurring: RULE })),
+      ]);
+      // The second waits a moment for the first, or is told to try again.
+      const statuses = answers.map((r) => r.status);
+      expect(statuses).toContain(200);
+      expect(statuses.every((s) => s === 200 || s === 409)).toBe(true);
+    };
+    const before = await schedules();
+    await both(draft.id);
+    expect(await schedules()).toBe(before);
+    expect((await made(id)).map((i) => i.id)).toContain(draft.id);
+
+    const oneTime = Invoice.parse(
+      expectOk(
+        await t.firm('post', '', t.people.ownerA, {
+          clientId: t.ids.one,
+          lines: [{ description: 'One time (fake)', unitAmountCents: 10_000 }],
+          dueOn: nyDay(14),
+        }),
+      ).body,
+    );
+    await both(oneTime.id);
+    expect(await schedules()).toBe(before + 1);
   });
 });

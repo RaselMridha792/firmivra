@@ -65,7 +65,13 @@ import {
   readPdfLogo,
 } from './invoice-logo.js';
 import { invoicePdfLink } from './invoice-pdf-link.js';
-import { endDraftRecurrence, startRecurrence, syncDraftRecurrence } from './invoice-recurrence.js';
+import {
+  checkStartedSchedule,
+  endDraftRecurrence,
+  inStartedSchedule,
+  startRecurrence,
+  syncDraftRecurrence,
+} from './invoice-recurrence.js';
 import {
   conflict,
   dateIn,
@@ -678,6 +684,7 @@ export class InvoicesService {
     body: DraftBody,
   ) {
     const row = await this.load(tx, businessId, actor, id);
+    if (inStartedSchedule(row)) return;
     // Invoices Review 3 R05: a schedule that would bill $0 is never started. Thrown inside the
     // save's transaction, so neither the invoice nor a waiting schedule is left behind.
     if (body.recurring && row.totalCents <= 0) {
@@ -1012,6 +1019,8 @@ export class InvoicesService {
     ) {
       throw archived();
     }
+    // R05: an invoice of a schedule that already started changes alone, never its schedule.
+    checkStartedSchedule(current, body.recurring);
     const sent = current.status === 'OPEN';
     // I-N06: a scheduled or sent invoice changes only with a reason.
     if (current.status !== 'DRAFT' && !body.reason) {

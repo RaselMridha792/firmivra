@@ -2,8 +2,12 @@ import type { TxClient } from '@firmivra/db';
 import {
   type InvoiceRecurrenceInput,
   type RecurrenceRule,
+  recurrenceWaiting,
+  RECURRING_STARTED_ERROR,
   recurringPeriodOn,
+  sameRecurrence,
 } from '@firmivra/types';
+import { BadRequestException } from '@nestjs/common';
 import type { AuditService } from '../../audit/audit.service.js';
 import { conflict, day, type InvoiceRow, titleOf, toDate } from './invoice-view.js';
 
@@ -12,7 +16,8 @@ import { conflict, day, type InvoiceRow, titleOf, toDate } from './invoice-view.
 // draft; sending the invoice starts it ACTIVE from the day the invoice opens, as its first
 // period. Recurrence never turns on auto-send or AutoPay (Octavia's IP-010): both are written off.
 // A schedule is never deleted (no DELETE grant): turning Recurring off, or canceling the draft,
-// ends it.
+// ends it. Once a schedule started, editing one of its invoices (the first, or a later one it made)
+// changes that invoice only (Invoices Review 3 R05): never the schedule, and never a second one.
 
 type RecurringRow = NonNullable<InvoiceRow['recurring']>;
 
@@ -23,8 +28,26 @@ export const endTooSoon = () =>
   );
 
 /** A schedule that only waits for its draft: it never made or sent anything. */
-const waiting = (r: RecurringRow | null): r is RecurringRow =>
-  r !== null && r.status === 'PAUSED' && r.occurrences === 0;
+const waiting = (r: RecurringRow | null): r is RecurringRow => r !== null && recurrenceWaiting(r);
+
+/** The invoice belongs to a schedule that already started (running, paused by the firm or over). */
+export const inStartedSchedule = (row: InvoiceRow): boolean =>
+  row.recurring !== null && !waiting(row.recurring);
+
+/** 400 on `recurring` when an edit would change or turn off a schedule that already started. */
+export function checkStartedSchedule(
+  row: InvoiceRow,
+  input: InvoiceRecurrenceInput | null | undefined,
+): void {
+  const r = row.recurring;
+  if (r === null || !inStartedSchedule(row)) return;
+  if (sameRecurrence({ ...r, frequency: ruleOf(r).frequency, endOn: day(r.endOn) }, input)) return;
+  throw new BadRequestException({
+    code: 'VALIDATION_FAILED',
+    message: 'The request is not valid',
+    details: [{ path: 'recurring', message: RECURRING_STARTED_ERROR }],
+  });
+}
 
 const ruleOf = (r: {
   frequency: string;
@@ -49,7 +72,8 @@ function nextAfter(startOn: string, rule: RecurrenceRule, endOn: string | null):
 
 /**
  * After a draft's fields and lines are written (`row` read again): keeps its waiting schedule in
- * step with `input` (made, changed, or ended when Recurring is off). `today` is the firm's.
+ * step with `input` (made, changed, or ended when Recurring is off). `today` is the firm's. An
+ * invoice of a schedule that already started is left alone.
  */
 export async function syncDraftRecurrence(
   tx: TxClient,
@@ -60,7 +84,8 @@ export async function syncDraftRecurrence(
   input: InvoiceRecurrenceInput | null | undefined,
   today: string,
 ): Promise<void> {
-  const current = waiting(row.recurring) ? row.recurring : null;
+  if (inStartedSchedule(row)) return;
+  const current = row.recurring;
   const invoiceWhere = { businessId_id: { businessId, id: row.id } };
   if (!input) {
     if (!current) return;

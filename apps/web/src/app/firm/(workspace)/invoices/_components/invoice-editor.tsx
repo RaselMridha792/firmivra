@@ -12,6 +12,7 @@ import {
   PaymentTerm,
   paymentTermDays,
   paymentTermLabel,
+  recurrenceWaiting,
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import {
@@ -59,7 +60,13 @@ import { type SendAction, SendInvoiceDialog, type SendTarget } from './invoice-s
 import { attachedText, InvoiceDocument, issuerOf } from './invoice-preview';
 import { InvoiceServicePlan, type PlanLine } from './invoice-service-plan';
 import { startingNote } from './starting-note';
-import { RecurringCard, recurringBody, recurringDraftOf, upcomingDays } from './recurring-card';
+import {
+  RecurringCard,
+  recurringBody,
+  recurringDraftOf,
+  StartedRecurringCard,
+  upcomingDays,
+} from './recurring-card';
 
 /** Where a problem shows: the form's own key for a request field (`lines.0.quantity`: `qty0`). */
 function errorKey(path: readonly PropertyKey[]): string {
@@ -68,7 +75,8 @@ function errorKey(path: readonly PropertyKey[]): string {
   if (field === 'lines' && row >= 0) {
     return `${sub === 'description' ? 'desc' : sub === 'quantity' ? 'qty' : 'rate'}${row}`;
   }
-  if (field === 'recurring') return `recurring.${String(index)}`;
+  if (field === 'recurring')
+    return index === undefined ? 'recurring' : `recurring.${String(index)}`;
   const key = String(field ?? 'form');
   return key === 'lines' ? 'form' : key;
 }
@@ -98,7 +106,7 @@ function errorLabel(key: string): string {
     const what = line[1] === 'desc' ? 'description' : line[1] === 'qty' ? 'quantity' : 'rate';
     return `Line ${Number(line[2]) + 1} ${what}`;
   }
-  if (key.startsWith('recurring.')) return 'Recurring';
+  if (key.startsWith('recurring')) return 'Recurring';
   return ERROR_LABELS[key] ?? 'Invoice';
 }
 
@@ -311,6 +319,10 @@ function EditorForm({
   const tipOffered = !!prefs.data?.taxesAndFees.tippingEnabled || !!editing?.allowTip;
   // IP-F05: off keeps a one-time invoice; on, the schedule starts the day the invoice opens.
   const [recurring, setRecurring] = useState(() => recurringDraftOf(editing?.recurring));
+  // R05: once its schedule started, an edit changes this invoice alone and never names one.
+  const startedSchedule =
+    editing?.recurring && !recurrenceWaiting(editing.recurring) ? editing.recurring : null;
+  const repeats = recurring.on && !startedSchedule;
   const startOn = scheduledFor && scheduledFor > today ? scheduledFor : today;
   // I-N02: every term counts from the day the invoice is sent (Send On, else today), and the due
   // date follows Send On when it changes; a due date typed by hand is a custom one.
@@ -525,9 +537,8 @@ function EditorForm({
       next['dueOn'] = 'Choose the Send On date or later';
     }
     // A recurring invoice's later due dates come from its terms.
-    if (recurring.on && terms === CUSTOM)
-      next['paymentTerms'] = 'Choose terms for a recurring invoice';
-    if (recurring.on && recurring.ends === 'ON') {
+    if (repeats && terms === CUSTOM) next['paymentTerms'] = 'Choose terms for a recurring invoice';
+    if (repeats && recurring.ends === 'ON') {
       const second = upcomingDays(recurring, startOn, 1)[0];
       if (!recurring.endOn) next['recurring.endOn'] = 'Choose an end date';
       else if (second && recurring.endOn < second) {
@@ -546,7 +557,7 @@ function EditorForm({
       paymentTerms: terms === CUSTOM ? null : terms,
       ...(note === undefined ? {} : { notesToClient: note || null }),
       internalNote: internalNote || null,
-      recurring: recurringBody(recurring),
+      ...(startedSchedule ? {} : { recurring: recurringBody(recurring) }),
       taxRateId: rateId || null,
       assignedUserId: assignedUserId || null,
       templateId: template || null,
@@ -566,9 +577,9 @@ function EditorForm({
     // a one-time $0.00 invoice can still be kept with Save Draft.
     setErrors(next);
     if (Object.keys(next).length > 0) return;
-    if (totalCents <= 0 && (recurring.on || (action && !correcting))) {
+    if (totalCents <= 0 && (repeats || (action && !correcting))) {
       setFailure(
-        recurring.on
+        repeats
           ? INVOICE_ERRORS.RECURRING_ZERO_TOTAL
           : 'A $0.00 invoice cannot be sent, so nothing was saved. Add an amount, or use Save Draft to keep it as a $0.00 draft.',
       );
@@ -1405,12 +1416,16 @@ function EditorForm({
               </>
             )}
           </section>
-          <RecurringCard
-            value={recurring}
-            onChange={setRecurring}
-            startOn={startOn}
-            errors={errors}
-          />
+          {startedSchedule ? (
+            <StartedRecurringCard schedule={startedSchedule} />
+          ) : (
+            <RecurringCard
+              value={recurring}
+              onChange={setRecurring}
+              startOn={startOn}
+              errors={errors}
+            />
+          )}
         </aside>
       </div>
       <Modal

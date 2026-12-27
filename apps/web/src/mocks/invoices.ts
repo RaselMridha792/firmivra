@@ -46,6 +46,9 @@ import {
   VoidOfflinePaymentRequest,
   type PaymentTerm,
   type InvoiceRecurrence,
+  recurrenceWaiting,
+  RECURRING_STARTED_ERROR,
+  sameRecurrence,
   recurringPeriodOn,
   type InvoiceAttachment,
   invoiceTaxCents,
@@ -1179,7 +1182,7 @@ export function createInvoicesMock(
       });
   /** Sending starts it from the day the invoice opens. */
   const startSchedule = (r: InvoiceRecurrence | null, openOn: string) =>
-    r && r.status === 'PAUSED' && r.occurrences === 0
+    r && recurrenceWaiting(r)
       ? {
           ...r,
           status: 'ACTIVE' as const,
@@ -1388,6 +1391,18 @@ export function createInvoicesMock(
         throw fail(409, 'INVOICE_CLOSED', 'This invoice is paid or canceled');
       if (r.archivedAt) throw fail(409, 'INVOICE_ARCHIVED', 'Restore this invoice first');
       if (isArchived(r)) throw archived();
+      // R05: an invoice of a schedule that already started changes alone, never its schedule.
+      const started = !!r.recurring && !recurrenceWaiting(r.recurring);
+      if (r.recurring && started && !sameRecurrence(r.recurring, b.recurring)) {
+        throw new ApiRequestError(
+          400,
+          'VALIDATION_FAILED',
+          'The request is not valid',
+          undefined,
+          undefined,
+          [{ path: 'recurring', message: RECURRING_STARTED_ERROR }],
+        );
+      }
       const sent = r.status === 'OPEN';
       if (r.status !== 'DRAFT' && !b.reason) {
         throw new ApiRequestError(
@@ -1414,7 +1429,7 @@ export function createInvoicesMock(
         )
           throw fail(409, 'HAS_PAYMENTS', 'This invoice has a payment on it');
       }
-      if (!sent) zeroRecurring(b);
+      if (!sent && !started) zeroRecurring(b);
       const link = linkOf(r.clientId, b);
       const before = figures(r).totalCents;
       const was = { ...r };
@@ -1423,7 +1438,7 @@ export function createInvoicesMock(
       const change: Partial<Row> = {
         ...s.draft(b, r.discountReason, r.lines),
         ...extras(r.clientId, r, b),
-        ...(sent
+        ...(sent || started
           ? {}
           : {
               recurring: waitingSchedule(r.recurring ?? null, b.recurring, b.scheduledFor ?? null),
@@ -1531,7 +1546,31 @@ export function createInvoicesMock(
         throw fail(409, 'DUE_DATE_PASSED', 'The due date has passed; change it first');
       }
       const at = now();
+      // R05: once started it is a schedule of its own, in Recurring Invoices.
+      const waited = waitingSchedules().find((w) => w.id === r.recurring?.id);
       const recurring = startSchedule(r.recurring ?? null, later ? r.scheduledFor! : day);
+      if (waited && recurring) {
+        const { status, startOn, nextSendOn, occurrences } = recurring;
+        mockSchedules().set(waited.id, {
+          ...waited,
+          status,
+          startOn,
+          nextSendOn,
+          occurrences,
+          waiting: false,
+          upcoming: nextSendOn ? [nextSendOn] : [],
+          invoices: [
+            {
+              id: r.id,
+              number: r.number,
+              periodOn: startOn,
+              status: later ? 'SCHEDULED' : 'OPEN',
+              totalCents: figures(r).totalCents,
+            },
+          ],
+          history: [{ action: 'started', at, by: mockMe.name }, ...waited.history],
+        });
+      }
       // A scheduled one opens on its day (the API's daily job); otherwise it opens now.
       const change: Partial<Row> = later
         ? { status: 'SCHEDULED', recurring, updatedAt: at, ...chosen }

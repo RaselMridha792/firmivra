@@ -6,8 +6,10 @@ import {
   InvoiceRecurrenceInput,
   RECURRING_FREQUENCY_LABELS,
   recurrenceLabel,
+  recurrenceWaiting,
   RecurringFrequency,
   recurringPeriodOn,
+  sameRecurrence,
 } from '../../src/index.js';
 
 const days = (start: string, rule: Parameters<typeof recurringPeriodOn>[1], n = 4) =>
@@ -117,5 +119,35 @@ describe('the Recurring settings a draft carries', () => {
         recurring: { frequency: 'WEEKLY', endOn: '2026-11-17' },
       }).success,
     ).toBe(true);
+  });
+});
+
+describe('an edit against the schedule it belongs to (Invoices Review 3 R05)', () => {
+  const none = { intervalCount: null, intervalUnit: null, endOn: null, maxOccurrences: null };
+  const monthly = { frequency: 'MONTHLY', ...none } as const;
+
+  it('waits only while paused with nothing made', () => {
+    expect(recurrenceWaiting({ status: 'PAUSED', occurrences: 0 })).toBe(true);
+    expect(recurrenceWaiting({ status: 'PAUSED', occurrences: 1 })).toBe(false);
+    expect(recurrenceWaiting({ status: 'ACTIVE', occurrences: 0 })).toBe(false);
+    expect(recurrenceWaiting({ status: 'ENDED', occurrences: 0 })).toBe(false);
+  });
+
+  it('is the same when left out or when every value matches; off or any change is not', () => {
+    expect(sameRecurrence(monthly, undefined)).toBe(true);
+    expect(sameRecurrence(monthly, { frequency: 'MONTHLY' })).toBe(true);
+    expect(sameRecurrence(monthly, monthly)).toBe(true);
+    expect(sameRecurrence(monthly, null)).toBe(false);
+    expect(sameRecurrence(monthly, { frequency: 'WEEKLY' })).toBe(false);
+    expect(sameRecurrence(monthly, { frequency: 'MONTHLY', maxOccurrences: 6 })).toBe(false);
+    expect(sameRecurrence(monthly, { frequency: 'MONTHLY', endOn: '2027-01-01' })).toBe(false);
+    const custom = {
+      ...none,
+      frequency: 'CUSTOM',
+      intervalCount: 3,
+      intervalUnit: 'WEEK',
+    } as const;
+    expect(sameRecurrence(custom, { ...custom, intervalCount: 2 })).toBe(false);
+    expect(sameRecurrence(custom, { ...custom, intervalUnit: 'MONTH' })).toBe(false);
   });
 });

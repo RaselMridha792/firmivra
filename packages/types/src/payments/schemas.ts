@@ -808,7 +808,9 @@ const DraftFields = {
   requirePaymentBeforeDue: z.boolean().optional(),
   /**
    * IP-F05: repeat this invoice; null or left out keeps it one-time (and ends a schedule the
-   * draft had). The schedule starts from the day the invoice opens, when it is sent.
+   * draft had). The schedule starts from the day the invoice opens, when it is sent. Once it
+   * started, its invoices no longer change it (Invoices Review 3 R05): left out or the same values
+   * keep it, anything else is refused (sameRecurrence).
    */
   recurring: InvoiceRecurrenceInput.nullable().optional(),
 };

@@ -16,6 +16,15 @@ async function fill(page: Page, description: string, rate: string) {
   await page.getByLabel('Description 1 *').fill(description);
   await page.getByLabel('Rate 1 *').fill(rate);
 }
+const SHOTS = process.env['INVOICE_SHOTS'];
+/** A picture at desktop width and at 390 px, where nothing makes the page scroll sideways. */
+async function shoot(page: Page, name: string) {
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/desktop-${name}.png`, fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/phone-${name}.png`, fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.setViewportSize({ width: 1440, height: 1100 });
+}
 const recurringList = async (page: Page) => {
   await page.getByRole('link', { name: 'Invoices & Payments' }).first().click();
   await page.getByRole('link', { name: 'Recurring Invoices' }).first().click();
@@ -117,4 +126,47 @@ test('End on a schedule waiting for its draft ends it, and the draft stays one-t
   // Its own page reads Ended too.
   await page.getByRole('link', { name: 'Monthly close (fake R05)' }).click();
   await expect(page.getByTestId('recurring-detail')).toContainText('Ended');
+});
+
+test('an invoice of a started schedule is edited alone: Recurring is read only', async ({
+  page,
+}) => {
+  const name = 'Monthly plan (fake R05)';
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.goto(app('/invoices/new'));
+  await fill(page, name, '120');
+  await page.getByLabel('Send On').fill('2099-10-01');
+  const card = page.getByTestId('invoice-recurring');
+  await card.getByRole('switch', { name: 'Repeat this invoice' }).click();
+  await page.getByRole('button', { name: 'Schedule Send' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Schedule Send' }).click();
+  await page.waitForURL(/\/invoices\/[0-9a-f-]+$/);
+  await expect(page.getByTestId('invoice-detail-status')).toContainText('Scheduled');
+
+  await page.getByRole('link', { name: /^Edit/ }).first().click();
+  await expect(page.getByTestId('invoice-correction')).toBeVisible({ timeout: 60_000 });
+  await expect(card.getByTestId('recurring-locked')).toContainText('changes this invoice only');
+  await expect(card.getByTestId('recurring-summary')).toContainText('Monthly, from 10/01/2099');
+  await expect(card.getByRole('switch')).toHaveCount(0);
+  await expect(card.getByRole('combobox')).toHaveCount(0);
+  await shoot(page, 'r05-started-schedule');
+
+  await page.getByLabel('Rate 1 *').fill('150');
+  await page.getByLabel('Reason for the change *').fill('Wrong amount (fake)');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await page.waitForURL(/\/invoices\/[0-9a-f-]+$/);
+  await expect(page.getByTestId('invoice-detail')).toContainText('$150.00');
+
+  // Still one schedule, running, with its own amount; the card's link opens it.
+  const list = await recurringList(page);
+  const row = list.getByRole('row').filter({ hasText: name });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Active');
+  await expect(row).toContainText('$120.00');
+  await page.goBack();
+  await page.goBack();
+  await expect(page.getByTestId('invoice-detail')).toBeVisible();
+  await page.getByRole('link', { name: /^Edit/ }).first().click();
+  await card.getByRole('link', { name: 'Manage the schedule in Recurring Invoices' }).click();
+  await expect(page.getByTestId('recurring-detail')).toContainText(name);
 });
