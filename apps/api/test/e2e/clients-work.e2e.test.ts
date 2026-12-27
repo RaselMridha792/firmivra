@@ -19,6 +19,7 @@ import {
   ClientsSummary,
   ClientTimelinePage,
   ListClientsResponse,
+  UploadTargets,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { TokenService } from '../../src/auth/token.service.js';
@@ -1142,6 +1143,213 @@ describe('Clients Review 3 R16: Activity and Last Activity agree; what is activi
     ]);
     expect(rows.every((r) => r.kind === 'OTHER' && r.href === null)).toBe(true);
     expect(await lastActivity(c.id)).toBe(rows[0]?.occurredAt);
+  });
+});
+
+describe('Clients Review 3 R17: one client through New, Active, Inactive, Archive and Restore', () => {
+  /** Any route of the API (the helper above is /business/clients only). */
+  const at = async (
+    method: 'get' | 'post',
+    path: string,
+    who: { id: string },
+    body?: object,
+    pool: 'STAFF' | 'CLIENT' = 'STAFF',
+  ) => {
+    const { token } = await app.get(TokenService).signLocal(who.id, pool);
+    const req = request(app.getHttpServer())
+      [method](`/api/v1${path}`)
+      .set('authorization', `Bearer ${token}`);
+    if (pool === 'STAFF') req.set('x-business-id', firms.a.id);
+    return body === undefined ? req : req.send(body);
+  };
+  const portal = (path: string, login: { id: string }) =>
+    at('get', `/portal/r1w-a-${run}/me${path}`, login, undefined, 'CLIENT');
+
+  it('stage, archive and restore each do only their own part; the services, files, consent and portal login stay', async () => {
+    const login = { id: randomUUID() };
+    await runInScope(db, { kind: 'platform' }, (tx) =>
+      tx.user.create({
+        data: {
+          id: login.id,
+          cognitoSub: login.id,
+          pool: 'CLIENT',
+          email: `r17-${run}@r1w.test`,
+          name: 'R17 client (fake)',
+        },
+      }),
+    );
+    const c = await inFirm('a', async (tx) => {
+      const businessId = firms.a.id;
+      const client = await tx.client.create({
+        data: { businessId, displayName: 'R17 lifecycle (fake)', status: 'NEW' },
+      });
+      await tx.clientAccount.create({
+        data: {
+          businessId,
+          userId: login.id,
+          clientId: client.id,
+          email: `r17-${run}@r1w.test`,
+          portalRole: 'PRIMARY',
+          status: 'ACTIVE',
+        },
+      });
+      const plan = await tx.engagement.create({
+        data: {
+          businessId,
+          clientId: client.id,
+          serviceId: ids.personal,
+          title: 'Fake R17 return',
+          status: 'ACTIVE',
+        },
+      });
+      const tag = randomUUID();
+      const doc = await tx.document.create({
+        data: {
+          businessId,
+          clientId: client.id,
+          engagementId: plan.id,
+          direction: 'CLIENT_TO_FIRM',
+          fileName: 'fake-r17.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 100,
+          sha256: tag.replace(/-/g, '').padEnd(64, '0'),
+          s3Key: `tenant/${businessId}/e2e/${tag}.pdf`,
+        },
+      });
+      await tx.communicationConsent.create({
+        data: {
+          businessId,
+          clientId: client.id,
+          channel: 'SMS',
+          status: 'OPTED_OUT',
+          source: 'fake',
+        },
+      });
+      return { id: client.id, plan: plan.id, doc: doc.id };
+    });
+    /** What none of the steps may change: the services' plan status, the file, consent, the login. */
+    const kept = () =>
+      inFirm('a', async (tx) => ({
+        plans: await tx.engagement.findMany({
+          where: { businessId: firms.a.id, clientId: c.id },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, status: true },
+        }),
+        doc: await tx.document.findFirst({
+          where: { businessId: firms.a.id, id: c.doc },
+          select: { trashedAt: true, archivedAt: true },
+        }),
+        consent: await tx.communicationConsent.findMany({
+          where: { businessId: firms.a.id, clientId: c.id },
+          select: { channel: true, status: true },
+        }),
+        login: await tx.clientAccount.findFirst({
+          where: { businessId: firms.a.id, userId: login.id },
+          select: { status: true, portalRole: true, clientId: true },
+        }),
+      }));
+    const before = await kept();
+    expect(before.login).toEqual({ status: 'ACTIVE', portalRole: 'PRIMARY', clientId: c.id });
+    const stage = async (status: string, expected = 200) => {
+      const res = await call('post', `/${c.id}/status`, people.ownerA, 'a', { status });
+      expect(res.status, JSON.stringify(res.body)).toBe(expected);
+      return res;
+    };
+    // What a member may do with the client: add a service, write to them, bill them.
+    const work = async () => ({
+      service: await call('post', `/${c.id}/engagements`, people.ownerA, 'a', {
+        serviceId: ids.books,
+        title: `Fake R17 books ${randomUUID().slice(0, 4)}`,
+      }),
+      message: await at('post', `/business/clients/${c.id}/message-threads`, people.ownerA, {
+        subject: 'Fake R17 subject',
+        body: 'Fake R17 body',
+      }),
+      invoice: await at('post', '/business/invoices', people.ownerA, {
+        clientId: c.id,
+        lines: [{ description: 'Fake R17 line', unitAmountCents: 1000 }],
+        dueOn: nyDay(10),
+      }),
+    });
+    const statuses = (w: Awaited<ReturnType<typeof work>>) =>
+      [w.service, w.message, w.invoice].map((r) => [r.status, codeOf(r.body) ?? null]);
+
+    // New, Active, Inactive: a stage only. Each is recorded from and to; nothing else changes.
+    await stage('ACTIVE');
+    await stage('INACTIVE');
+    const stages = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: { businessId: firms.a.id, entityId: c.id, action: 'client.updated' },
+        orderBy: { createdAt: 'asc' },
+        select: { metadata: true },
+      }),
+    );
+    expect(stages.map((a) => a.metadata)).toEqual([
+      { fields: ['status'], from: 'NEW', to: 'ACTIVE' },
+      { fields: ['status'], from: 'ACTIVE', to: 'INACTIVE' },
+    ]);
+    expect(await kept()).toEqual(before);
+    // Inactive is not archived: the client can still be served, written to and billed (a new
+    // service and a thread are 201; a draft invoice is 200).
+    const inactive = await work();
+    expect(statuses(inactive)).toEqual([
+      [201, null],
+      [201, null],
+      [200, null],
+    ]);
+    // ... and still uses the portal: their files and where to upload.
+    expect((await portal('/documents', login)).status).toBe(200);
+    const targets = await portal('/documents/upload-targets', login);
+    expect(targets.status).toBe(200);
+    expect(UploadTargets.parse(targets.body).tax.length).toBeGreaterThan(0);
+    const afterInactive = await kept();
+
+    // Archive: the client leaves the active list; services, files, consent and the login stay.
+    const archived = await call('post', `/${c.id}/archive`, people.ownerA);
+    expect(archived.status, JSON.stringify(archived.body)).toBe(200);
+    expect(await kept()).toEqual(afterInactive);
+    // While archived, nothing new is done for them: each says to restore the client first.
+    expect(statuses(await work())).toEqual([
+      [409, 'CLIENT_ARCHIVED'],
+      [409, 'CLIENT_ARCHIVED'],
+      [409, 'CLIENT_ARCHIVED'],
+    ]);
+    const stageWhileArchived = await stage('ACTIVE', 409);
+    expect(codeOf(stageWhileArchived.body)).toBe('CLIENT_ARCHIVED');
+    // The portal login still signs in, but the client has nowhere to upload to.
+    const files = await portal('/documents', login);
+    expect(files.status, JSON.stringify(files.body)).toBe(200);
+    expect(JSON.stringify(files.body)).toContain(c.doc);
+    const archivedTargets = await portal('/documents/upload-targets', login);
+    expect(archivedTargets.status).toBe(200);
+    expect(UploadTargets.parse(archivedTargets.body)).toMatchObject({
+      tax: [],
+      business: [],
+      taxReturns: [],
+    });
+
+    // Restore: the client is back at the stage it had, and can be served again.
+    const restored = await call('post', `/${c.id}/restore`, people.ownerA);
+    expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+    expect(ClientRecord.parse(restored.body).status).toBe('INACTIVE');
+    expect(await kept()).toEqual(afterInactive);
+    expect(statuses(await work())).toEqual([
+      [201, null],
+      [201, null],
+      [200, null],
+    ]);
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findMany({
+        where: {
+          businessId: firms.a.id,
+          entityId: c.id,
+          action: { in: ['client.archived', 'client.restored'] },
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { action: true },
+      }),
+    );
+    expect(audit.map((a) => a.action)).toEqual(['client.archived', 'client.restored']);
   });
 });
 

@@ -48,9 +48,15 @@ export function ArchiveAction({ client }: { client: ClientRecord }) {
         title={`Archive ${client.displayName}?`}
         onClose={() => setConfirming(false)}
       >
-        <p className="text-sm text-muted">
+        <p className="text-sm text-muted" data-testid="archive-effects">
           The client leaves your active list and their record can&apos;t be changed until you
-          restore it. Nothing is deleted.
+          restore it. Nothing is deleted: their services, files and contact choices stay as they
+          are.
+        </p>
+        <p className="mt-2 text-sm text-muted">
+          Until you restore them, no service, message or invoice can be added for them, automations
+          send them nothing, and they can&apos;t upload files in the client portal. Restore brings
+          them back with the status they had.
         </p>
         {archive.error ? (
           <p role="alert" className="mt-3 text-sm text-danger">
