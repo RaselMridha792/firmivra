@@ -14,9 +14,10 @@ test('Dashboard: range, four KPIs, category cards, quick reports and the three l
   await expect(page.getByTestId('reports-kpis').getByRole('listitem')).toHaveCount(4);
   await expect(page.getByTestId('category-cards').locator(':scope > li')).toHaveCount(9);
   // 12, Tax Planning's two (C18: Projected Savings by Plan, Planning Plans by Status), R04's four
-  // (Revenue by Service, AR Aging, Clients by Service, Client Lifecycle), and R-N02's two
+  // (Revenue by Service, AR Aging, Clients by Service, Client Lifecycle) with Item 11's Client
+  // Retention, and R-N02's two
   // (Compliance & Deadlines, Deadlines by Status).
-  await expect(page.getByTestId('quick-reports').getByRole('link')).toHaveCount(20);
+  await expect(page.getByTestId('quick-reports').getByRole('link')).toHaveCount(21);
   await expect(page.getByTestId('recent')).toContainText('Revenue Summary');
   await expect(page.getByTestId('scheduled')).toContainText('Weekly Revenue Report');
   await expect(page.getByTestId('insights')).toContainText('Insights');
@@ -761,7 +762,7 @@ test('R08: Financial metric definitions in field picker and accurate labeling of
   await expect(page.getByTestId('help-tip').getByText(/Gross Invoiced/)).toHaveCount(0);
 });
 
-test('R04: Missing named reports for Financial (Revenue by Service, AR Aging) and Client (Retention, By Service, Lifecycle)', async ({
+test('R04: Missing named reports for Financial (Revenue by Service, AR Aging)', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -781,27 +782,6 @@ test('R04: Missing named reports for Financial (Revenue by Service, AR Aging) an
   await expect(arTable.locator('th').first()).toContainText('Aging Bucket');
   await expect(arTable).toContainText('Current');
   await expect(arTable).toContainText('1-30 days');
-
-  // 3. Client category: Client Retention
-  await page.goto(`${base}/client-retention`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Client Retention');
-  const retTable = page.getByTestId('report-table');
-  await expect(retTable.locator('th').first()).toContainText('Status');
-
-  // 4. Client category: Clients by Service
-  await page.goto(`${base}/clients-by-service`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Clients by Service');
-  const cbsTable = page.getByTestId('report-table');
-  await expect(cbsTable.locator('th').first()).toContainText('Primary Service');
-  await expect(cbsTable).toContainText('Tax Preparation');
-
-  // 5. Client category: Client Lifecycle
-  await page.goto(`${base}/client-lifecycle`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Client Lifecycle');
-  const clTable = page.getByTestId('report-table');
-  await expect(clTable.locator('th').first()).toContainText('Lifecycle Stage');
-  await expect(clTable).toContainText('Active');
-  await expect(clTable).toContainText('Lead');
 });
 
 test('R05: Rename and Edit Definition controls on saved report detail and library rows', async ({
@@ -890,7 +870,7 @@ test('R02: Total Clients KPI counts all 25 active clients and drilldown scope is
 
   // 2. Click Total Clients drilldown -> reproduces 25 clients and explains scope
   await totalClientsCard.getByTestId('kpi-link').click();
-  await expect(page).toHaveURL(/\/reports\/client-retention\?range=this_year/);
+  await expect(page).toHaveURL(/\/reports\/clients-by-status\?range=this_year/);
   await expect(
     page.getByText('All Active Clients: Showing all 25 active clients across all statuses'),
   ).toBeVisible();

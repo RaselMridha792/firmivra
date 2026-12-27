@@ -81,6 +81,9 @@ const PAGE = 10;
  */
 /** C18 (Tax Planning Review 2): service areas inside a category, by their reports' data source. */
 const SERVICE_AREAS = [
+  { value: 'CLIENT:client_retention', label: 'Client Retention' },
+  { value: 'CLIENT:client_services', label: 'Clients by Service' },
+  { value: 'CLIENT:client_lifecycle', label: 'Client Lifecycle' },
   { value: 'TAX:tax_plans', label: 'Tax Planning' },
   { value: 'TAX:tax_returns', label: 'Tax Returns' },
   { value: 'TAX:compliance_deadlines', label: 'Compliance & Deadlines' },

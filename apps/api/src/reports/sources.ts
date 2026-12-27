@@ -6,6 +6,7 @@ import {
   CommunicationChannel,
   ComplianceDisplayStatus,
   DeadlineType,
+  EngagementStatus,
   InvoiceStatus,
   LeadSource,
   LeadStatus,
@@ -86,6 +87,11 @@ export interface SourceDef {
   measure?: string;
   /** What the report's figures are, said under its title. */
   basis?: string;
+  /**
+   * Percent fields that are a share of the rows: the yes/no (1 or 0) number field each counts. Worked
+   * out for a group, the total and the card, never added up.
+   */
+  rates?: Readonly<Record<string, string>>;
   /** What its rows are called on the count card, when the label is not that ("Deadlines"). */
   rowsLabel?: string;
   /** What a field counts, said under the title of a report that shows it. */
@@ -1080,6 +1086,214 @@ const deadlines: SourceDef = {
   },
 };
 
+// ---------- Client retention, lifecycle and services ----------
+
+/** A client's stage is their status, in the order the work goes, or Archived. Nothing is derived. */
+export const LIFECYCLE_STAGES = [...ClientStatus.options, 'ARCHIVED'] as const;
+
+/** Still a client today: not archived, and not set Inactive. On Hold is still a client. */
+export const isRetained = (stage: string) => stage !== 'ARCHIVED' && stage !== 'INACTIVE';
+
+const clientLifeFields: ReportField[] = [
+  field('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+  field('cohort', 'Joined Month', 'TEXT'),
+  field('joinedOn', 'Joined', 'DATE', { groupable: false }),
+  field('stage', 'Lifecycle Stage', 'STATUS', { options: LIFECYCLE_STAGES }),
+  field('stageSince', 'In Stage Since', 'DATE', { groupable: false }),
+  field('accountType', 'Client Type', 'STATUS', { options: ['INDIVIDUAL', 'BUSINESS'] }),
+  field('assignedTo', 'Assigned To', 'TEXT'),
+  field('retained', 'Retained', 'NUMBER'),
+  field('left', 'Left', 'NUMBER'),
+  field('retentionRate', 'Retention Rate', 'PERCENT', { sortable: false, filterable: false }),
+];
+
+/** One row a client, archived ones too; `ranged` loads only those who joined in the range. */
+async function loadClientLife(c: LoadContext, ranged: boolean): Promise<Row[]> {
+  const joined = windowOf(c.from, c.to);
+  const where = {
+    businessId: c.businessId,
+    ...(c.reachOnly ? { assignedUserId: c.actor.userId } : {}),
+    ...(ranged ? { OR: [{ clientSince: joined }, { clientSince: null, createdAt: joined }] } : {}),
+  };
+  const rows = await c.tx.client.findMany({
+    where,
+    take: MAX_ROWS + 1,
+    select: {
+      id: true,
+      displayName: true,
+      accountType: true,
+      status: true,
+      assignedUserId: true,
+      clientSince: true,
+      createdAt: true,
+      archivedAt: true,
+    },
+  });
+  // The newest status change of each; a client from before the history was kept has none.
+  const changes = await c.tx.clientStatusHistory.findMany({
+    where: { businessId: c.businessId, client: where },
+    orderBy: [{ clientId: 'asc' }, { seq: 'desc' }],
+    distinct: ['clientId'],
+    select: { clientId: true, changedAt: true },
+  });
+  const changedAt = new Map(changes.map((h) => [h.clientId, h.changedAt]));
+  const names = await memberNames(
+    c.tx,
+    c.businessId,
+    rows.map((r) => r.assignedUserId),
+  );
+  return rows.map((r) => {
+    const joinedOn =
+      r.clientSince?.toISOString().slice(0, 10) ?? localDay(r.createdAt, c.timezone)!;
+    const stage = r.archivedAt ? 'ARCHIVED' : r.status;
+    const retained = isRetained(stage);
+    return {
+      id: r.id,
+      cells: {
+        client: r.displayName,
+        cohort: joinedOn.slice(0, 7),
+        joinedOn,
+        stage,
+        stageSince: localDay(r.archivedAt ?? changedAt.get(r.id), c.timezone),
+        accountType: r.accountType,
+        assignedTo: r.assignedUserId ? (names.get(r.assignedUserId) ?? null) : null,
+        retained: retained ? 1 : 0,
+        left: retained ? 0 : 1,
+        // A share of a group: one client has none.
+        retentionRate: null,
+      },
+      links: [link('CLIENT', r.id)],
+    };
+  });
+}
+
+/** Reports Review 3 R04, Item 11: retention by the month clients joined. */
+const clientRetention: SourceDef = {
+  key: 'client_retention',
+  category: 'CLIENT',
+  label: 'Client Retention',
+  rowsLabel: 'Clients Joined',
+  description: 'Clients by the month they joined, and how many are still clients today.',
+  basis:
+    'Clients who joined in the range, by the month they joined: Client Since, or the day they were added when it is blank. Retained means still a client today: not archived and not Inactive. Archived clients are counted as left.',
+  dateField: 'joinedOn',
+  defaultColumns: ['client', 'joinedOn', 'stage', 'retained', 'left'],
+  supportsComparison: true,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'stage',
+  ordered: ['stage'],
+  rates: { retentionRate: 'retained' },
+  fields: clientLifeFields,
+  load: (c) => loadClientLife(c, true),
+};
+
+/** Reports Review 3 R04, Item 11: where every client stands today. */
+const clientLifecycle: SourceDef = {
+  key: 'client_lifecycle',
+  category: 'CLIENT',
+  label: 'Client Lifecycle',
+  rowsLabel: 'Clients',
+  description: 'Every client at the stage they are in today, and since when.',
+  basis:
+    'Every client as of today, archived ones too. The stage is the client’s own status today, or Archived. It is not limited to a date range.',
+  dateField: null,
+  defaultColumns: ['client', 'stage', 'stageSince', 'joinedOn', 'assignedTo'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'stage',
+  ordered: ['stage'],
+  rates: { retentionRate: 'retained' },
+  fields: clientLifeFields,
+  load: (c) => loadClientLife(c, false),
+};
+
+/** Which of a client's engagements of one service speaks for it: the one that is most current. */
+const SERVICE_STATUS_ORDER = ['ACTIVE', 'PENDING', 'COMPLETED', 'CANCELLED'] as const;
+
+/** Reports Review 3 R04, Item 11: one row a client and service, however many engagements it has. */
+const clientServices: SourceDef = {
+  key: 'client_services',
+  category: 'CLIENT',
+  label: 'Client Services',
+  description: 'Each client’s services, with their status and when they were added.',
+  basis:
+    'Clients who have each service as of today. A client with two services counts once in each, so the total can be more than your number of clients. Archived clients are left out.',
+  dateField: null,
+  defaultColumns: ['client', 'service', 'serviceStatus', 'addedOn', 'assignedTo'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'service',
+  fields: [
+    field('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+    field('service', 'Service', 'TEXT'),
+    field('serviceStatus', 'Service Status', 'STATUS', { options: EngagementStatus.options }),
+    field('addedOn', 'Service Added', 'DATE', { groupable: false }),
+    field('clientStatus', 'Client Status', 'STATUS', { options: ClientStatus.options }),
+    field('accountType', 'Client Type', 'STATUS', { options: ['INDIVIDUAL', 'BUSINESS'] }),
+    field('assignedTo', 'Assigned To', 'TEXT'),
+  ],
+  async load(c) {
+    const rows = await c.tx.engagement.findMany({
+      where: {
+        businessId: c.businessId,
+        client: {
+          archivedAt: null,
+          ...(c.reachOnly ? { assignedUserId: c.actor.userId } : {}),
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        clientId: true,
+        status: true,
+        createdAt: true,
+        service: { select: { name: true } },
+        client: {
+          select: { displayName: true, status: true, accountType: true, assignedUserId: true },
+        },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.client.assignedUserId),
+    );
+    const place = (s: string) => (SERVICE_STATUS_ORDER as readonly string[]).indexOf(s);
+    // The first added gives the date; the most current gives the status.
+    const byService = new Map<string, Row>();
+    for (const r of rows) {
+      const key = JSON.stringify([r.clientId, r.service.name]);
+      const seen = byService.get(key);
+      if (seen) {
+        if (place(r.status) < place(String(seen.cells.serviceStatus)))
+          seen.cells.serviceStatus = r.status;
+        continue;
+      }
+      byService.set(key, {
+        id: r.id,
+        cells: {
+          client: r.client.displayName,
+          service: r.service.name,
+          serviceStatus: r.status,
+          addedOn: localDay(r.createdAt, c.timezone),
+          clientStatus: r.client.status,
+          accountType: r.client.accountType,
+          assignedTo: r.client.assignedUserId ? (names.get(r.client.assignedUserId) ?? null) : null,
+        },
+        links: [link('CLIENT', r.clientId)],
+      });
+    }
+    // Past the most rows a report loads, the engagements themselves say so.
+    return rows.length > MAX_ROWS
+      ? rows.map((r) => ({ id: r.id, cells: {}, links: [] }))
+      : [...byService.values()];
+  },
+};
+
 // ---------- Bookkeeping ----------
 
 /**
@@ -1351,6 +1565,9 @@ const campaigns: SourceDef = {
 
 export const SOURCES: readonly SourceDef[] = [
   clients,
+  clientRetention,
+  clientLifecycle,
+  clientServices,
   invoices,
   receivables,
   payments,

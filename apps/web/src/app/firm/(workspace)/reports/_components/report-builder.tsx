@@ -83,6 +83,27 @@ const NOT_SUPPORTED_ACCRUAL =
  * computes it (apps/api/src/reports/sources.ts). The same key means different things in different
  * sources (Payments' `amount` is collected, never invoiced), so a definition is looked up by both.
  */
+function clientLifeDefinitions(): Record<string, FieldDefinition> {
+  return {
+    cohort: { definition: 'The month the client joined, from Joined.' },
+    joinedOn: {
+      definition: 'Client Since, or the day the client was added when Client Since is blank.',
+    },
+    stage: { definition: 'The client’s status today, or Archived.' },
+    stageSince: {
+      definition:
+        'The day of the last status change, or the day the client was archived; empty when it was not recorded.',
+    },
+    retained: {
+      definition: '1 when still a client today: not archived and not Inactive. On Hold counts.',
+    },
+    left: { definition: '1 when archived or Inactive today.' },
+    retentionRate: {
+      definition: 'Retained divided by the clients in the group. Shown when the report is grouped.',
+    },
+  };
+}
+
 export const FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> = {
   invoices_payments: {
     subtotal: {
@@ -123,6 +144,16 @@ export const FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> 
     daysOverdue: {
       definition: 'Days past the due date, in the firm’s days; empty before it is due.',
     },
+  },
+  // Reports Review 3 R04, Item 11: the cohort, service and lifecycle rules, as the API's (sources.ts).
+  client_retention: clientLifeDefinitions(),
+  client_lifecycle: clientLifeDefinitions(),
+  client_services: {
+    serviceStatus: {
+      definition:
+        'The service’s status today. With more than one engagement of a service, the most current: Active, then Pending, Completed, Cancelled.',
+    },
+    addedOn: { definition: 'The day the client’s first engagement of the service was added.' },
   },
   // Reports Review 3 R03: as the API counts them (sources.ts).
   bookkeeping_clients: {

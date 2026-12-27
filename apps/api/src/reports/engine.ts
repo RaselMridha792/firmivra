@@ -573,6 +573,12 @@ const sum = (rows: Row[], key: string) =>
 const pct = (n: number, d: number) =>
   d === 0 ? null : Math.round(((n - d) / Math.abs(d)) * 1000) / 10;
 
+/** A percent field that is a share of the rows (SourceDef.rates), to one decimal; none of no rows. */
+const rateOf = (source: SourceDef, key: string, rows: Row[]) => {
+  const of = source.rates?.[key];
+  return !of || rows.length === 0 ? null : Math.round((sum(rows, of) / rows.length) * 1000) / 10;
+};
+
 function buckets(range: ReportRange): {
   keys: string[];
   of: (day: string) => string;
@@ -715,6 +721,16 @@ export function compute(input: ComputeInput): Computed {
     );
   }
 
+  // A share is worked out from the rows, never added up; a change between two shares is not a percent.
+  for (const f of def.columns.map((k) => fields.get(k))) {
+    const value = f && rateOf(source, f.key, rows);
+    if (f && typeof value === 'number')
+      kpis.push({
+        ...kpi(f.key, f.label, f.type, value, null, null),
+        previous: previous ? rateOf(source, f.key, previous) : null,
+      });
+  }
+
   // The time chart over the range, the main series and the comparison aligned by position.
   const b = buckets(input.range);
   const series = (list: Row[], range: ReportRange, comparison: boolean) => {
@@ -824,6 +840,9 @@ export function compute(input: ComputeInput): Computed {
     const sums = def.columns
       .map((k) => fields.get(k))
       .filter((f): f is ReportField => !!f && f.aggregatable && f.key !== def.groupBy);
+    const rates = def.columns
+      .map((k) => fields.get(k))
+      .filter((f): f is ReportField => !!f && !!source.rates?.[f.key]);
     const groups = new Map<string, Row[]>();
     for (const r of searched) {
       const v = r.cells[def.groupBy];
@@ -833,11 +852,14 @@ export function compute(input: ComputeInput): Computed {
     const grand = {
       count: searched.length,
       ...Object.fromEntries(sums.map((f) => [f.key, sum(searched, f.key)])),
+      ...Object.fromEntries(
+        searched.length ? rates.map((f) => [f.key, rateOf(source, f.key, searched)]) : [],
+      ),
     } as Record<string, number>;
     columns = [
       { key: def.groupBy, label: gf.label, type: gf.type, locked: true, sortable: true },
       { key: 'count', label: 'Count', type: 'NUMBER', locked: false, sortable: true },
-      ...sums.map((f) => ({
+      ...[...sums, ...rates].map((f) => ({
         key: f.key,
         label: f.label,
         type: f.type,
@@ -866,6 +888,7 @@ export function compute(input: ComputeInput): Computed {
     all = [...groups.entries()].map(([key, list]) => {
       const cells: Record<string, Cell> = { [def.groupBy!]: key, count: list.length };
       for (const f of sums) cells[f.key] = sum(list, f.key);
+      for (const f of rates) cells[f.key] = rateOf(source, f.key, list);
       if (def.showPercentage) {
         cells.countPct = grand.count ? Math.round((list.length / grand.count) * 1000) / 10 : null;
         for (const f of sums)

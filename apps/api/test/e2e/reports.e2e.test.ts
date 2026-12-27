@@ -456,6 +456,9 @@ describe('the dashboard', () => {
     );
     expect(staffSources.items.map((s) => s.key)).toEqual([
       'clients',
+      'client_retention',
+      'client_lifecycle',
+      'client_services',
       'leads',
       'tax_returns',
       'tax_plans',
@@ -3258,5 +3261,194 @@ describe('Bookkeeping, Payroll and Communications in the builder (Reports Review
     const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
     expect(csv).toContain('"Client","Status","Accounting Software"');
     expect(csv).toContain('"OVERDUE","Not connected"');
+  });
+});
+
+describe('Client Reports coverage (Reports Review 3 R04, Item 11)', () => {
+  const tag = mark('Coverage');
+  const made = {} as Record<string, string>;
+  const cellsOf = (r: ReportResult) => r.table.rows.map((x) => x.cells);
+  const year2020 = { date: { rule: 'FIXED', from: '2020-01-01', to: '2020-12-31' }, search: tag };
+  const byKey = (r: ReportResult, key: string) =>
+    Object.fromEntries(cellsOf(r).map((c) => [c[key], c.count]));
+  const fromB = async (body: object) =>
+    ReportResult.parse(ok(await runReport({ search: tag, ...body }, people.ownerB, 'b')));
+
+  beforeAll(async () => {
+    const add = (firm: 'a' | 'b', name: string, since: string | null, over: object = {}) =>
+      inFirm(firm, async (tx) => {
+        const c = await tx.client.create({
+          data: {
+            businessId: firms[firm],
+            displayName: `${tag} ${name}`,
+            clientSince: since ? new Date(`${since}T00:00:00.000Z`) : null,
+            ...over,
+          },
+          select: { id: true },
+        });
+        made[name] = c.id;
+      });
+    await add('a', 'kept', '2020-01-05', { assignedUserId: people.staffA.id });
+    await add('a', 'archived', '2020-01-31', { status: 'ACTIVE', archivedAt: ago(1) });
+    await add('a', 'inactive', '2020-02-01', { status: 'INACTIVE' });
+    await add('a', 'hold', '2020-02-29', { status: 'ON_HOLD' });
+    // No Client Since: the day it was added, today, so never in the 2020 cohorts.
+    await add('a', 'no date', null);
+    await add('b', 'other firm', '2020-01-05');
+    await inFirm('a', (tx) =>
+      tx.client.update({ where: { id: made.kept! }, data: { status: 'ACTIVE' } }),
+    );
+  });
+
+  it('all three are Quick Reports, under Client Reports, for Staff too', async () => {
+    for (const who of [people.ownerA, people.staffA]) {
+      const quickReports = ReportsDashboard.parse(
+        ok(await call('get', '/reports?preset=this_year', who)),
+      ).quickReports;
+      for (const name of ['Client Retention', 'Clients by Service', 'Client Lifecycle'])
+        expect(quickReports.find((q) => q.name === name)?.category).toBe('CLIENT');
+      const catalog = ReportCatalog.parse(ok(await call('get', '/reports/catalog', who)));
+      const names = catalog.categories
+        .find((c) => c.category === 'CLIENT')!
+        .reports.map((r) => r.name);
+      expect(names).toEqual(
+        expect.arrayContaining(['Client Retention', 'Clients by Service', 'Client Lifecycle']),
+      );
+    }
+  });
+
+  it('Retention: each month’s joiners, who stayed and the rate, with its rule; page and file agree', async () => {
+    const r = await quick('client_retention', year2020);
+    expect(cellsOf(r)).toEqual([
+      { cohort: '2020-01', count: 2, retained: 1, left: 1, retentionRate: 50 },
+      { cohort: '2020-02', count: 2, retained: 1, left: 1, retentionRate: 50 },
+    ]);
+    expect(r.table.totals).toMatchObject({ count: 4, retained: 2, left: 2, retentionRate: 50 });
+    expect(r.notices.join(' ')).toMatch(/Client Since, or the day they were added/);
+    expect(r.notices.join(' ')).toMatch(/not archived and not Inactive/);
+
+    const run = { target: { kind: 'SYSTEM', key: 'client_retention' }, ...year2020 };
+    const file = ReportRunStatusView.parse(
+      ok(await call('post', '/reports/exports', people.ownerA, { run, format: 'CSV' })),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: file.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Joined Month","Count","Retained","Left","Retention Rate"');
+    expect(csv).toContain('"2020-01","2","1","1","50"');
+
+    // Staff: only their own client. Firm B: only its own.
+    expect(cellsOf(await quick('client_retention', year2020, people.staffA))).toEqual([
+      { cohort: '2020-01', count: 1, retained: 1, left: 0, retentionRate: 100 },
+    ]);
+    const other = await fromB({ ...run });
+    expect(other.table.totals).toMatchObject({ count: 1, retained: 1 });
+  });
+
+  it('Lifecycle: every client at today’s stage, the archived too, in stage order; a list opens the client', async () => {
+    const r = await quick('client_lifecycle', { search: tag });
+    expect(cellsOf(r).map((c) => [c.stage, c.count])).toEqual([
+      ['NEW', 1],
+      ['ACTIVE', 1],
+      ['ON_HOLD', 1],
+      ['INACTIVE', 1],
+      ['ARCHIVED', 1],
+    ]);
+    expect(r.range.label).toMatch(/^As of /);
+    expect(r.notices.join(' ')).toMatch(/not limited to a date range/);
+
+    const definition = def({
+      dataSource: 'client_lifecycle',
+      columns: ['client', 'stage', 'stageSince', 'joinedOn'],
+      filters: {
+        logic: 'AND',
+        conditions: [{ field: 'stage', op: 'IS_ANY_OF', value: ['ARCHIVED', 'ACTIVE'] }],
+        groups: [],
+      },
+      sortBy: 'stage',
+    });
+    const list = await result({ target: { kind: 'DEFINITION', definition }, search: tag });
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: list.range.timezone });
+    expect(cellsOf(list)).toEqual([
+      {
+        client: `${tag} kept`,
+        stage: 'ACTIVE',
+        stageSince: today.format(new Date()),
+        joinedOn: '2020-01-05',
+      },
+      {
+        client: `${tag} archived`,
+        stage: 'ARCHIVED',
+        stageSince: today.format(ago(1)),
+        joinedOn: '2020-01-31',
+      },
+    ]);
+    expect(list.table.rows[0]!.links).toEqual([{ kind: 'CLIENT', id: made.kept }]);
+
+    expect(byKey(await quick('client_lifecycle', { search: tag }, people.staffA), 'stage')).toEqual(
+      { ACTIVE: 1 },
+    );
+    const other = await fromB({ target: { kind: 'SYSTEM', key: 'client_lifecycle' } });
+    expect(byKey(other, 'stage')).toEqual({ NEW: 1 });
+  });
+
+  it('Clients by Service: a client once for each active service, never twice for one, nor archived', async () => {
+    const services = await inFirm('a', async (tx) => {
+      const add = (name: string) =>
+        tx.service.create({
+          data: { businessId: firms.a, kind: 'OTHER', name: `${name} ${run}` },
+          select: { id: true, name: true },
+        });
+      const tax = await add('Fake tax');
+      const books = await add('Fake books');
+      const give = (client: string, serviceId: string, over: object = {}) =>
+        tx.engagement.create({
+          data: {
+            businessId: firms.a,
+            clientId: made[client]!,
+            serviceId,
+            title: 'Fake',
+            ...over,
+          },
+        });
+      // Two years of the same service, the older one done: one client of it, and active.
+      await give('kept', tax.id, { status: 'COMPLETED', completedAt: ago(300) });
+      await give('kept', tax.id);
+      await give('kept', books.id);
+      await give('hold', tax.id);
+      await give('inactive', books.id, { status: 'COMPLETED', completedAt: ago(30) });
+      await give('archived', books.id);
+      return { tax: tax.name, books: books.name };
+    });
+    const r = await quick('clients_by_service', { search: tag });
+    expect(byKey(r, 'service')).toEqual({ [services.tax]: 2, [services.books]: 1 });
+    expect(r.table.totals).toMatchObject({ count: 3 });
+    expect(r.notices.join(' ')).toMatch(/counts once in each/);
+    expect(
+      byKey(await quick('clients_by_service', { search: tag }, people.staffA), 'service'),
+    ).toEqual({ [services.tax]: 1, [services.books]: 1 });
+    const other = await fromB({ target: { kind: 'SYSTEM', key: 'clients_by_service' } });
+    expect(other.table.rows).toEqual([]);
+
+    // Saved from the builder, by service status, a completed one shows as completed.
+    const saved = await saveReport({
+      definition: def({
+        dataSource: 'client_services',
+        columns: ['client', 'service', 'serviceStatus', 'addedOn'],
+        sortBy: 'client',
+      }),
+    });
+    const all = await result({ target: { kind: 'SAVED', id: saved.id }, search: tag });
+    expect(
+      cellsOf(all)
+        .map((c) => [String(c.client).slice(tag.length + 1), c.service, c.serviceStatus])
+        .sort(),
+    ).toEqual([
+      ['hold', services.tax, 'ACTIVE'],
+      ['inactive', services.books, 'COMPLETED'],
+      ['kept', services.books, 'ACTIVE'],
+      ['kept', services.tax, 'ACTIVE'],
+    ]);
   });
 });

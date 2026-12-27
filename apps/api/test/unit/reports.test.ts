@@ -31,6 +31,7 @@ import {
   SOURCES,
   type Row,
   agingBucketOf,
+  isRetained,
   daysPastDue,
   sourceOf,
   taskAge,
@@ -877,5 +878,86 @@ describe('schedules', () => {
         runTime: '12:00',
       }),
     ).toBe('Every year on December 31 at 12:00 PM');
+  });
+});
+
+describe('Client Retention (Reports Review 3 R04, Item 11)', () => {
+  const source = sourceOf('client_retention')!;
+  const report = SYSTEM_REPORTS.find((r) => r.key === 'client_retention')!;
+  const row = (id: string, joinedOn: string, stage: string): Row => ({
+    id,
+    links: [],
+    cells: {
+      client: id,
+      cohort: joinedOn.slice(0, 7),
+      joinedOn,
+      stage,
+      retained: isRetained(stage) ? 1 : 0,
+      left: isRetained(stage) ? 0 : 1,
+      retentionRate: null,
+    },
+  });
+  const run = (rows: Row[], over: object = {}, compareRows: Row[] | null = null) =>
+    compute({
+      source,
+      def: {
+        ...report.definition,
+        category: 'CLIENT',
+        dataSource: 'client_retention',
+        date: { rule: 'FIXED', from: '2020-01-01', to: '2020-12-31' },
+        ...over,
+      },
+      rows,
+      compareRows,
+      range: rangeOf({ rule: 'FIXED', from: '2020-01-01', to: '2020-12-31' }, TZ),
+      comparisonRange: compareRows
+        ? rangeOf({ rule: 'FIXED', from: '2019-01-01', to: '2019-12-31' }, TZ)
+        : null,
+      filters: [],
+      includeTax: false,
+      page: 1,
+      pageSize: 25,
+      preview: false,
+    } as never);
+
+  it('only an archived or Inactive client has left; On Hold is still a client', () => {
+    expect(isRetained('ON_HOLD')).toBe(true);
+    expect(isRetained('NEW')).toBe(true);
+    expect(isRetained('INACTIVE')).toBe(false);
+    expect(isRetained('ARCHIVED')).toBe(false);
+  });
+
+  it('works the rate out for each month, the total and the card, and never adds rates up', () => {
+    const r = run([
+      row('a', '2020-01-05', 'ACTIVE'),
+      row('b', '2020-01-20', 'ARCHIVED'),
+      row('c', '2020-01-21', 'INACTIVE'),
+      row('d', '2020-03-01', 'ON_HOLD'),
+    ]);
+    expect(r.rows.map((x) => x.cells)).toEqual([
+      { cohort: '2020-01', count: 3, retained: 1, left: 2, retentionRate: 33.3 },
+      { cohort: '2020-03', count: 1, retained: 1, left: 0, retentionRate: 100 },
+    ]);
+    expect(r.totals).toEqual({ count: 4, retained: 2, left: 2, retentionRate: 50 });
+    expect(r.kpis.find((k) => k.key === 'retentionRate')).toMatchObject({
+      label: 'Retention Rate',
+      type: 'PERCENT',
+      value: 50,
+    });
+  });
+
+  it('has no rate with no clients, and beside an earlier period gives both rates, not a change', () => {
+    const none = run([]);
+    expect(none.kpis.some((k) => k.key === 'retentionRate')).toBe(false);
+    expect(none.totals).toEqual({ count: 0, retained: 0, left: 0 });
+    const both = run([row('a', '2020-01-05', 'ACTIVE')], { compareTo: 'SAME_PERIOD_LAST_YEAR' }, [
+      row('b', '2019-01-05', 'ACTIVE'),
+      row('c', '2019-01-06', 'ARCHIVED'),
+    ]);
+    expect(both.kpis.find((k) => k.key === 'retentionRate')).toMatchObject({
+      value: 100,
+      previous: 50,
+      deltaPercent: null,
+    });
   });
 });

@@ -2,11 +2,13 @@ import {
   ApiRequestError,
   BookkeepingStatus,
   BookkeepingSyncStatus,
+  ClientStatus,
   CommunicationChannel,
   ComplianceDisplayStatus,
   CreateReportScheduleRequest,
   DeadlineType,
   DuplicateSavedReportRequest,
+  EngagementStatus,
   ExportReportRequest,
   PayrollRunStatus,
   RecentReportsQuery,
@@ -162,6 +164,15 @@ const AGING_BASIS =
 const TASK_AGE_BASIS =
   'Task Age is whole days from the day a task is created: to today while it is open, or to the day it is completed. A reopened task counts from its creation again; a canceled task has no age.';
 
+const STAGES: string[] = [...ClientStatus.options, 'ARCHIVED'];
+const CLIENT_BASIS: Record<string, string> = {
+  client_retention:
+    'Clients who joined in the range, by the month they joined: Client Since, or the day they were added when it is blank. Retained means still a client today: not archived and not Inactive. Archived clients are counted as left.',
+  client_lifecycle:
+    'Every client as of today, archived ones too. The stage is the client’s own status today, or Archived. It is not limited to a date range.',
+  client_services:
+    'Clients who have each service as of today. A client with two services counts once in each, so the total can be more than your number of clients. Archived clients are left out.',
+};
 const PAYROLL_BASIS =
   'Pay runs by pay date. Amounts are the confirmed figures of submitted runs only: a run not confirmed yet has none.';
 const CAMPAIGN_BASIS: Record<string, string> = {
@@ -194,6 +205,9 @@ function buildRows(empty: boolean) {
     receivables: [],
     payments_received: [],
     clients: [],
+    client_retention: [],
+    client_lifecycle: [],
+    client_services: [],
     returns: [],
     bookkeeping_clients: [],
     payroll_runs: [],
@@ -263,9 +277,6 @@ function buildRows(empty: boolean) {
     }
   }
   for (let i = 0; i < 25; i += 1) {
-    const lifecycleStage =
-      i % 9 === 0 ? 'Inactive' : i < 5 ? 'Lead' : i < 10 ? 'Onboarding' : 'Active';
-    const primaryService = SERVICES[i % SERVICES.length]!;
     rows.clients!.push({
       clientName: `${NAMES[i % NAMES.length]} ${i < 12 ? '' : i}`.trim(),
       clientType: i % 3 === 0 ? 'Individual' : 'Business',
@@ -273,9 +284,43 @@ function buildRows(empty: boolean) {
       createdAt: at(i * 7),
       assignedTo: STAFF[i % STAFF.length]!,
       services: 1 + (i % 3),
-      primaryService,
-      lifecycleStage,
     });
+    // R04, Item 11: the same clients by when they joined, their stage and their services.
+    const client = `${NAMES[i % NAMES.length]} ${i < 12 ? '' : i}`.trim();
+    const joinedOn = at(i * 11);
+    const stage =
+      i % 9 === 4
+        ? 'ARCHIVED'
+        : i % 9 === 0
+          ? 'INACTIVE'
+          : i < 4
+            ? 'NEW'
+            : i % 5
+              ? 'ACTIVE'
+              : 'ON_HOLD';
+    const kept = stage !== 'ARCHIVED' && stage !== 'INACTIVE';
+    const life = {
+      client,
+      cohort: joinedOn.slice(0, 7),
+      joinedOn,
+      stage,
+      stageSince: at(i * 5),
+      assignedTo: STAFF[i % STAFF.length]!,
+      retained: kept ? 1 : 0,
+      left: kept ? 0 : 1,
+      retentionRate: null,
+    };
+    rows.client_retention!.push(life);
+    rows.client_lifecycle!.push(life);
+    if (stage !== 'ARCHIVED')
+      for (let s = 0; s <= i % 3; s += 1)
+        rows.client_services!.push({
+          client,
+          service: SERVICES[(i + s) % SERVICES.length]!,
+          serviceStatus: i % 6 === 5 ? 'COMPLETED' : 'ACTIVE',
+          addedOn: joinedOn,
+          assignedTo: STAFF[i % STAFF.length]!,
+        });
   }
   const ST = ['Filed', 'Accepted', 'Pending', 'Rejected'];
   for (let i = 0; i < 40; i += 1) {
@@ -411,6 +456,7 @@ function buildRows(empty: boolean) {
 
 const sum = (rows: Row[], key: string) =>
   rows.reduce((n, r) => n + (typeof r[key] === 'number' ? (r[key] as number) : 0), 0);
+const pctOf = (a: number, b: number) => (b ? Math.round((a / b) * 1000) / 10 : null);
 const distinct = (rows: Row[], key: string) => new Set(rows.map((r) => r[key])).size;
 
 function sources(): Record<string, SourceDef> {
@@ -454,6 +500,19 @@ function sources(): Record<string, SourceDef> {
     type: ReportField['type'] = 'NUMBER',
     definition = '',
   ): SourceDef['kpis'][number] => ({ key, label, type, of, definition });
+  const lifeFields = () => [
+    fld('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+    fld('cohort', 'Joined Month', 'TEXT'),
+    fld('joinedOn', 'Joined', 'DATE', { groupable: false }),
+    fld('stage', 'Lifecycle Stage', 'STATUS', {
+      options: opts(...STAGES),
+    }),
+    fld('stageSince', 'In Stage Since', 'DATE', { groupable: false }),
+    fld('assignedTo', 'Assigned To', 'TEXT'),
+    fld('retained', 'Retained', 'NUMBER'),
+    fld('left', 'Left', 'NUMBER'),
+    fld('retentionRate', 'Retention Rate', 'PERCENT', { sortable: false, filterable: false }),
+  ];
   return {
     // IP-F22: as the API's payments_received source (sources.ts).
     payments_received: def(
@@ -624,10 +683,6 @@ function sources(): Record<string, SourceDef> {
         fld('createdAt', 'Client Since', 'DATE'),
         fld('assignedTo', 'Assigned To', 'STATUS', { options: opts(...STAFF) }),
         fld('services', 'Services', 'NUMBER'),
-        fld('primaryService', 'Primary Service', 'STATUS', { options: opts(...SERVICES) }),
-        fld('lifecycleStage', 'Lifecycle Stage', 'STATUS', {
-          options: opts('Lead', 'Onboarding', 'Active', 'Inactive'),
-        }),
       ],
       ['clientName', 'clientType', 'status', 'createdAt', 'assignedTo'],
       'createdAt',
@@ -657,6 +712,61 @@ function sources(): Record<string, SourceDef> {
           'Clients with an active service.',
         ),
       ],
+    ),
+    // R04, Item 11: as the API's client_retention, client_lifecycle and client_services sources.
+    client_retention: def(
+      'client_retention',
+      'CLIENT',
+      'Client Retention',
+      'Clients by the month they joined, and how many are still clients today.',
+      lifeFields(),
+      ['client', 'joinedOn', 'stage', 'retained', 'left'],
+      'joinedOn',
+      null,
+      'stage',
+      '# of Clients',
+      [
+        m('count', 'Total Clients Joined', (r) => r.length, 'NUMBER'),
+        m('retained', 'Total Retained', (r) => sum(r, 'retained'), 'NUMBER'),
+        m('left', 'Total Left', (r) => sum(r, 'left'), 'NUMBER'),
+        m('retentionRate', 'Retention Rate', (r) => pctOf(sum(r, 'retained'), r.length), 'PERCENT'),
+      ],
+    ),
+    client_lifecycle: def(
+      'client_lifecycle',
+      'CLIENT',
+      'Client Lifecycle',
+      'Every client at the stage they are in today, and since when.',
+      lifeFields(),
+      ['client', 'stage', 'stageSince', 'joinedOn', 'assignedTo'],
+      'joinedOn',
+      null,
+      'stage',
+      '# of Clients',
+      [m('count', 'Total Clients', (r) => r.length, 'NUMBER')],
+      { dateField: null, supportsComparison: false },
+    ),
+    client_services: def(
+      'client_services',
+      'CLIENT',
+      'Client Services',
+      'Each client’s services, with their status and when they were added.',
+      [
+        fld('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+        fld('service', 'Service', 'TEXT'),
+        fld('serviceStatus', 'Service Status', 'STATUS', {
+          options: opts(...EngagementStatus.options),
+        }),
+        fld('addedOn', 'Service Added', 'DATE', { groupable: false }),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
+      ],
+      ['client', 'service', 'serviceStatus', 'addedOn', 'assignedTo'],
+      'addedOn',
+      null,
+      'service',
+      '# of Clients',
+      [m('count', 'Total Client Services', (r) => r.length, 'NUMBER')],
+      { dateField: null, supportsComparison: false },
     ),
     returns: def(
       'returns',
@@ -1032,32 +1142,42 @@ const SYSTEM: {
     groupBy: null,
   },
   {
-    key: 'client-retention',
-    name: 'Client Retention',
-    description: 'Clients by status.',
+    key: 'clients-by-status',
+    name: 'Clients by Status',
+    description: 'How many clients are in each status.',
     category: 'CLIENT',
     source: 'clients',
     groupBy: 'status',
     columns: ['status', 'services'],
   },
   {
+    key: 'client-retention',
+    name: 'Client Retention',
+    description: 'Of the clients who joined each month, how many are still clients today.',
+    category: 'CLIENT',
+    source: 'client_retention',
+    groupBy: 'cohort',
+    columns: ['retained', 'left', 'retentionRate'],
+    showTotals: true,
+  },
+  {
     key: 'clients-by-service',
     name: 'Clients by Service',
-    description: 'Clients grouped by primary service.',
+    description: 'How many clients have each service today.',
     category: 'CLIENT',
-    source: 'clients',
-    groupBy: 'primaryService',
-    columns: ['primaryService', 'services'],
+    source: 'client_services',
+    groupBy: 'service',
+    columns: [],
     showTotals: true,
   },
   {
     key: 'client-lifecycle',
     name: 'Client Lifecycle',
-    description: 'Clients grouped by lifecycle stage (Lead, Onboarding, Active, Inactive).',
+    description: 'How many clients are at each stage today, from new to archived.',
     category: 'CLIENT',
-    source: 'clients',
-    groupBy: 'lifecycleStage',
-    columns: ['lifecycleStage', 'services'],
+    source: 'client_lifecycle',
+    groupBy: 'stage',
+    columns: [],
     showTotals: true,
   },
   {
@@ -1325,7 +1445,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       },
       groupBy: s.groupBy,
       sortBy:
-        s.groupBy === 'agingBucket'
+        s.groupBy && ['agingBucket', 'cohort', 'stage'].includes(s.groupBy)
           ? s.groupBy
           : key === 'outstanding-invoices'
             ? 'dueOn'
@@ -1708,11 +1828,15 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     if (d.groupBy) {
       const g = d.groupBy;
       const numeric = fieldsOf(d.columns).filter((f) => f.aggregatable && f.key !== g);
+      const rates = d.columns.includes('retentionRate')
+        ? fieldsOf(d.columns).filter((f) => f.key === 'retentionRate')
+        : [];
       const groups = new Map<string, Row[]>();
       for (const r of list) groups.set(String(r[g]), [...(groups.get(String(r[g])) ?? []), r]);
       const base = [...groups].map(([k, rs]) => {
         const cells: Row = { [g]: k };
         for (const f of numeric) cells[f.key] = sum(rs, f.key);
+        for (const f of rates) cells[f.key] = pctOf(sum(rs, 'retained'), rs.length);
         cells['_count'] = rs.length;
         return cells;
       });
@@ -1724,7 +1848,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           locked: true,
           sortable: true,
         },
-        ...numeric.map((f) => ({
+        ...[...numeric, ...rates].map((f) => ({
           key: f.key,
           label: f.label,
           type: f.type,
@@ -1754,6 +1878,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       if (d.showTotals)
         totals = Object.fromEntries([
           ...numeric.map((f) => [f.key, base.reduce((n, c) => n + Number(c[f.key]), 0)]),
+          ...rates.map((f) => [f.key, pctOf(sum(list, 'retained'), list.length)]),
           ['_count', totalCount],
         ]);
       tableRows = base.map((cells) => ({ cells, links: [] }));
@@ -1780,9 +1905,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     if (sortKey)
       tableRows.sort(
         (a, b) =>
-          (sortKey === 'agingBucket'
-            ? AGING_BUCKETS.indexOf(String(a.cells[sortKey])) -
-              AGING_BUCKETS.indexOf(String(b.cells[sortKey]))
+          (sortKey === 'agingBucket' || sortKey === 'stage'
+            ? (sortKey === 'stage' ? STAGES : AGING_BUCKETS).indexOf(String(a.cells[sortKey])) -
+              (sortKey === 'stage' ? STAGES : AGING_BUCKETS).indexOf(String(b.cells[sortKey]))
             : String(a.cells[sortKey] ?? '').localeCompare(
                 String(b.cells[sortKey] ?? ''),
                 undefined,
@@ -1836,6 +1961,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     if (d.dataSource === 'compliance_deadlines') notices.push(DEADLINE_BASIS);
     if (d.dataSource === 'tasks' && !d.groupBy && d.columns.includes('taskAge'))
       notices.push(TASK_AGE_BASIS);
+    if (CLIENT_BASIS[d.dataSource]) notices.push(CLIENT_BASIS[d.dataSource]!);
     if (d.dataSource === 'bookkeeping_clients')
       notices.push('Bookkeeping clients as of today, as the Bookkeeping page lists them.');
     if (d.dataSource === 'payroll_runs') notices.push(PAYROLL_BASIS);
@@ -2131,7 +2257,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           };
         };
         const kpis = [
-          card('client-retention', 'clients', 'total-clients', 'Total Clients'),
+          card('clients-by-status', 'clients', 'total-clients', 'Total Clients'),
           card('new-clients-month', 'clients', 'new-clients', 'New Clients'),
           card('revenue-summary', 'invoices_payments', 'total-revenue', 'Total Revenue'),
           card('returns-by-filing-status', 'returns', 'returns-filed', 'Returns Filed'),
