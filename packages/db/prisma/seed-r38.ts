@@ -88,6 +88,9 @@ export const SEED_R38_IDS = {
   planApproval: id(215),
   planRequestFirm: id(216),
   planRequestClient: id(217),
+  // Tax Planning Review 3 R02: the plan's document as staff laid it out (its working copy).
+  planLayout: id(226),
+  planLayoutBox: id(227),
   // R56 (Nov 15, Tax Planning Review 2 Project Deadlines): one private, one shared with Staff.
   projectDeadline1: id(218),
   projectDeadline2: id(219),
@@ -1448,6 +1451,34 @@ async function seedTaxPlanDetails(tx: TxClient, c: WorkSeedContext) {
       status: 'ANSWERED',
       response: 'Yes, contributions until the filing deadline count (sample).',
       answeredAt: new Date('2026-10-22T15:00:00Z'),
+    },
+  });
+  // Tax Planning Review 3 R02: the working copy of the plan's document layout (version null),
+  // one changed heading and one text box; every staff member sees the same one.
+  await tx.taxPlanLayout.upsert({
+    where: { id: SEED_R38_IDS.planLayout },
+    update: {},
+    create: {
+      id: SEED_R38_IDS.planLayout,
+      businessId,
+      planId: SEED_R38_IDS.plan,
+      content: {
+        logo: 'left',
+        margins: 'normal',
+        texts: { notesHeading: 'Notes for this plan' },
+        boxes: [
+          {
+            id: SEED_R38_IDS.planLayoutBox,
+            page: 1,
+            x: 72,
+            y: 640,
+            width: 300,
+            text: 'Review with the client before year end (sample).',
+          },
+        ],
+        pictures: [],
+      },
+      updatedByUserId: c.staffId,
     },
   });
   await tx.taxSavingsScenario.upsert({
