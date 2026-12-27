@@ -21,6 +21,7 @@ export function CompaniesPanel({ detail }: { detail: IntegrationConnectionDetail
     api.integrations.companies(provider.provider),
   );
   const data = query.data;
+  const connected = !!data?.firm.some((c) => c.id === detail.id);
   return (
     <Card data-testid="provider-companies" className="p-5!">
       <CardTitle
@@ -43,28 +44,41 @@ export function CompaniesPanel({ detail }: { detail: IntegrationConnectionDetail
             <h3 id="firm-company-heading" className="font-semibold text-heading">
               Firm&apos;s own company
             </h3>
-            <ul className="mt-2 divide-y divide-divider" data-testid="firm-companies">
-              {data.firm.map((c) => (
-                <li key={c.id} className="py-2 text-sm">
-                  <span className="block font-medium break-words text-heading">
-                    {c.accountLabel ?? 'Company name not provided'}
-                  </span>
-                  <span className="block text-muted">
-                    {c.environment === 'TEST' ? 'Test / Sandbox' : 'Live (Production)'}
-                    {c.id === detail.id ? ' · This connection' : ''}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-2 text-sm text-text">
-              Sync Now and Sync History on this page update the firm&apos;s own books only.
-            </p>
+            {data.firm.length ? (
+              <ul className="mt-2 divide-y divide-divider" data-testid="firm-companies">
+                {data.firm.map((c) => (
+                  <li key={c.id} className="py-2 text-sm">
+                    <span className="block font-medium break-words text-heading">
+                      {c.accountLabel ?? 'Company name not provided'}
+                    </span>
+                    <span className="block text-muted">
+                      {c.environment === 'TEST' ? 'Test / Sandbox' : 'Live (Production)'}
+                      {c.id === detail.id ? ' · This connection' : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {connected ? (
+              <p className="mt-2 text-sm text-text">
+                Sync Now on this page updates the firm&apos;s own books only.
+              </p>
+            ) : (
+              <EmptyLine>
+                {`The firm's own company is not connected here, so its books do not sync. Connect ${provider.name} again from the Integrations page.`}
+              </EmptyLine>
+            )}
           </section>
           <section aria-labelledby="client-companies-heading" className="min-w-0">
             <h3 id="client-companies-heading" className="font-semibold text-heading">
-              Client companies ({data.clientTotal})
+              Client companies{data.canViewClients ? ` (${data.clientTotal})` : ''}
             </h3>
-            {data.clients.length === 0 ? (
+            {!data.canViewClients ? (
+              <EmptyLine>
+                Client companies are part of Bookkeeping, which you can&apos;t view. Ask an Owner or
+                Admin for Bookkeeping access to see them.
+              </EmptyLine>
+            ) : data.clients.length === 0 ? (
               <EmptyLine>
                 No client company is connected. A client connects its own company from that
                 client&apos;s Bookkeeping.

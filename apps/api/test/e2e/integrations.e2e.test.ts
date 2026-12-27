@@ -1044,6 +1044,37 @@ describe('Integrations Review 3 (R10): the first sync is previewed without movin
       actorUserId: people.ownerA.id,
       metadata: { provider: 'quickbooks', entities: c.entities },
     });
+    // Recent Activity lists changes: looking at a preview is not one ("settings changed").
+    const auditId = await inFirm('a', (tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: { businessId: firms.a, action: 'integration.sync_previewed', entityId: c.id },
+        select: { id: true },
+      }),
+    );
+    const activity = IntegrationActivityPage.parse(
+      ok(await call('get', '/integrations/activity?provider=quickbooks', people.ownerA)),
+    );
+    const settingsChanges = await inFirm('a', (tx) =>
+      tx.auditLog.count({
+        where: {
+          businessId: firms.a,
+          entityId: c.id,
+          entityType: 'integration_connection',
+          action: {
+            startsWith: 'integration.',
+            notIn: [
+              'integration.sync_previewed',
+              'integration.connected',
+              'integration.reconnected',
+              'integration.disconnected',
+            ],
+          },
+        },
+      }),
+    );
+    expect(settingsChanges).toBeGreaterThan(0);
+    expect(activity.items.map((i) => i.id)).not.toContain(auditId.id);
+    expect(activity.items.filter((i) => i.kind === 'SETTINGS')).toHaveLength(settingsChanges);
   });
 
   it('is for those who manage integrations; a provider that cannot preview or answer says so', async () => {

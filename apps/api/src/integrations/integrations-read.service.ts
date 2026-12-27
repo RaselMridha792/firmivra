@@ -34,6 +34,7 @@ import {
   cardAction,
   cardStatus,
   canManageIntegrationsAs,
+  canViewBookkeepingAs,
   connectionTypeOf,
   guidanceFor,
   maskLast4,
@@ -260,7 +261,8 @@ export class IntegrationsReadService {
 
   /**
    * Recent Activity: sync runs (sync, test, webhook, errors) and the audited changes (connect,
-   * disconnect, settings), newest first. Ids and sentences only: never record content.
+   * disconnect, settings), newest first. Ids and sentences only: never record content. Looking at
+   * a first sync's preview (R10) changes nothing, so it stays in the audit trail only.
    */
   private async activity(
     tx: TxClient,
@@ -299,7 +301,7 @@ export class IntegrationsReadService {
           businessId,
           entityType: 'integration_connection',
           entityId: { in: ids },
-          action: { startsWith: 'integration.' },
+          action: { startsWith: 'integration.', not: 'integration.sync_previewed' },
         },
         orderBy: { createdAt: 'desc' },
         take,
@@ -449,15 +451,19 @@ export class IntegrationsReadService {
    * The firm's own company is its IntegrationConnection (one per environment); each client
    * company is that client's BookkeepingConnection (one per provider company and one per client
    * and provider, so a reconnect reuses its row), listed read-only with the client's Bookkeeping
-   * to open. Staff see the companies of the clients assigned to them, as Bookkeeping does. The
-   * list reads client data, so it is audited (provider and count only).
+   * to open. The client companies are Bookkeeping's, so they need its view too: without it none is
+   * listed or counted and `canViewClients` says so. Staff see the companies of the clients
+   * assigned to them, as Bookkeeping does. The list reads client data, so it is audited (provider
+   * and count only).
    */
   async companies(
     businessId: string,
+    tenant: TenantContext,
     actor: ClientsActor,
     key: string,
   ): Promise<IntegrationCompanies> {
     if (!Object.hasOwn(BOOKKEEPING_PROVIDERS, key) || !this.registry.get(key)) throw notFound();
+    const canViewClients = await canViewBookkeepingAs(this.grants, tenant, actor.userId);
     const active = {
       businessId,
       provider: key,
@@ -465,11 +471,12 @@ export class IntegrationsReadService {
     };
     const clientWhere = { ...active, engagement: reachEngagement(actor) };
     const { firm, rows, total } = await this.inFirm(businessId, async (tx) => {
-      const [firm, rows, total] = await Promise.all([
-        tx.integrationConnection.findMany({
-          where: active,
-          orderBy: [{ environment: 'asc' }, { id: 'asc' }],
-        }),
+      const firm = await tx.integrationConnection.findMany({
+        where: active,
+        orderBy: [{ environment: 'asc' }, { id: 'asc' }],
+      });
+      if (!canViewClients) return { firm, rows: [], total: 0 };
+      const [rows, total] = await Promise.all([
         tx.bookkeepingConnection.findMany({
           where: clientWhere,
           select: {
@@ -501,6 +508,7 @@ export class IntegrationsReadService {
     return {
       provider: key,
       firm: firm.map(toSummary),
+      canViewClients,
       clients: rows.map((r) => ({
         id: r.id,
         client: { id: r.engagement.client.id, name: r.engagement.client.displayName },

@@ -182,6 +182,7 @@ export function integrationCompaniesFixture(empty = false) {
     provider: connection.provider.provider,
     // The summary's fields of the connection (parse leaves the Manage page's extras out).
     firm: [{ ...connection, provider: connection.provider.provider }],
+    canViewClients: true,
     clients: empty
       ? []
       : [

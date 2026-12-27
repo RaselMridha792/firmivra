@@ -426,13 +426,16 @@ export type IntegrationClientCompany = z.infer<typeof IntegrationClientCompany>;
  * accounting provider (a `BOOKKEEPING_PROVIDERS` key; any other is 404) is connected to in this
  * firm. `firm` is the firm's own company: its connection of the provider, one per environment.
  * `clients` are the client companies, each its client's own connection, A to Z by client, first
- * 100 (`clientTotal` counts them all); Staff see the clients assigned to them. A sync of one
+ * 100 (`clientTotal` counts them all); Staff see the clients assigned to them. They belong to
+ * Bookkeeping: a caller without its view gets none and `canViewClients` false. A sync of one
  * never touches another: the firm's syncs are its connection's runs, a client's syncs its
  * Bookkeeping connection's. Disconnected companies are left out.
  */
 export const IntegrationCompanies = z.object({
   provider: IntegrationProviderKey,
   firm: z.array(IntegrationConnectionSummary).max(2),
+  /** Whether the caller may view Bookkeeping; false leaves `clients` empty and uncounted. */
+  canViewClients: z.boolean(),
   clients: z.array(IntegrationClientCompany).max(100),
   clientTotal: z.number().int(),
 });

@@ -134,14 +134,14 @@ export class IntegrationsController {
     return this.reader.providerDetail(tenant.businessId, tenant, provider, auth.userId);
   }
 
-  /** Integrations Review 3 (R06): the firm's own company and the client companies. */
+  /** R06: the firm's own company, and the client companies for those who may view Bookkeeping. */
   @Get('providers/:provider/companies')
   companies(
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('provider', providerPipe) provider: string,
   ): Promise<IntegrationCompanies> {
-    return this.reader.companies(tenant.businessId, actorOf(auth, tenant), provider);
+    return this.reader.companies(tenant.businessId, tenant, actorOf(auth, tenant), provider);
   }
 
   @Post('providers/:provider/connect')

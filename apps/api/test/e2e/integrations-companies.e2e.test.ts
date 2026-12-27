@@ -1,7 +1,8 @@
 // End-to-end: Integrations Review 3 (R06, P13): the firm's own QuickBooks company and its
 // clients' companies at once. The firm's own company is its IntegrationConnection; each client
 // company is that client's BookkeepingConnection. Integrations lists both (Staff see their own
-// clients' companies, another firm sees none of them); a firm sync never writes into a client's
+// clients' companies, a member without the Bookkeeping view and another firm none of them); a
+// firm sync never writes into a client's
 // books, a client sync never into another client's or the firm's; reconnecting the same company,
 // the firm's or a client's, reuses its row. Synthetic data only.
 import { randomUUID } from 'node:crypto';
@@ -57,6 +58,10 @@ const person = (key: string) => ({ id: randomUUID(), email: `r06-${key}-${run}@r
 const people = {
   ownerA: person('owner-a'),
   staffA: person('staff-a'),
+  plainA: person('plain-a'),
+  customA: person('custom-a'),
+  customOffA: person('custom-off-a'),
+  adminA: person('admin-a'),
   ownerB: person('owner-b'),
 };
 type Who = (typeof people)[keyof typeof people];
@@ -220,12 +225,55 @@ beforeAll(async () => {
   for (const [firm, userId, role] of [
     ['a', people.ownerA.id, 'OWNER'],
     ['a', people.staffA.id, 'STAFF'],
+    ['a', people.plainA.id, 'STAFF'],
+    ['a', people.customA.id, 'STAFF'],
+    ['a', people.customOffA.id, 'STAFF'],
+    ['a', people.adminA.id, 'ADMIN'],
     ['b', people.ownerB.id, 'OWNER'],
   ] as const) {
     await inFirm(firm, (tx) =>
       tx.membership.create({ data: { businessId: firms[firm], userId, role, status: 'ACTIVE' } }),
     );
   }
+  // Who may view Bookkeeping: Staff do not by default. One is given it in Staff Management, one by
+  // a custom role; one has that role but it was taken away from them, and so it was from an Admin.
+  await inFirm('a', async (tx) => {
+    const role = await tx.customRole.create({
+      data: { businessId: firms.a, name: `R06 Books ${run}`, basedOn: 'STAFF' },
+    });
+    await tx.customRolePermission.createMany({
+      data: (['INTEGRATIONS', 'BOOKKEEPING'] as const).map((module) => ({
+        businessId: firms.a,
+        customRoleId: role.id,
+        module,
+        capability: 'VIEW' as const,
+        granted: true,
+      })),
+    });
+    await tx.membership.updateMany({
+      where: { businessId: firms.a, userId: { in: [people.customA.id, people.customOffA.id] } },
+      data: { customRoleId: role.id },
+    });
+    for (const [who, granted] of [
+      [people.staffA, true],
+      [people.customOffA, false],
+      [people.adminA, false],
+    ] as const) {
+      const member = await tx.membership.findFirstOrThrow({
+        where: { businessId: firms.a, userId: who.id },
+        select: { id: true },
+      });
+      await tx.memberPermission.create({
+        data: {
+          businessId: firms.a,
+          membershipId: member.id,
+          module: 'BOOKKEEPING',
+          capability: 'VIEW',
+          granted,
+        },
+      });
+    }
+  });
   for (const firm of ['a', 'b'] as const) {
     await inFirm(firm, async (tx) => {
       await tx.service.create({
@@ -315,6 +363,7 @@ describe('R06: the firm’s own company and its client companies', () => {
       [firmConnection, 'LIVE', 'Firm Books (fake)'],
     ]);
     expect(list.clientTotal).toBe(2);
+    expect(list.canViewClients).toBe(true);
     expect(
       list.clients.map((c) => [c.id, c.client.id, c.bookkeepingClientId, c.companyIdMasked]),
     ).toEqual([
@@ -350,6 +399,44 @@ describe('R06: the firm’s own company and its client companies', () => {
     expect(list.firm.map((c) => c.id)).toEqual([firmConnection]);
     expect(list.clients.map((c) => c.id)).toEqual([companies.one]);
     expect(list.clientTotal).toBe(1);
+  });
+
+  it('a member without the Bookkeeping view gets the firm’s company and no client company', async () => {
+    // By the role's grid, by the member's own change over a custom role, and for an Admin.
+    for (const who of [people.plainA, people.customOffA, people.adminA]) {
+      const list = await listCompanies(who);
+      expect(list.firm.map((c) => c.id)).toEqual([firmConnection]);
+      expect(list).toMatchObject({ canViewClients: false, clients: [], clientTotal: 0 });
+    }
+    const audit = await inFirm('a', (tx) =>
+      tx.auditLog.findFirstOrThrow({
+        where: {
+          businessId: firms.a,
+          action: 'integration.companies.listed',
+          actorUserId: people.plainA.id,
+        },
+        select: { metadata: true },
+      }),
+    );
+    expect(audit.metadata).toMatchObject({ firmCompanies: 1, clientCompanies: 0 });
+  });
+
+  it('a custom role with the Bookkeeping view lists the client companies its member reaches', async () => {
+    const reach = (assignedUserId: string | null) =>
+      inFirm('a', (tx) =>
+        tx.client.updateMany({
+          where: { businessId: firms.a, id: clients.two },
+          data: { assignedUserId },
+        }),
+      );
+    await reach(people.customA.id);
+    try {
+      const list = await listCompanies(people.customA);
+      expect(list.canViewClients).toBe(true);
+      expect(list.clients.map((c) => c.id)).toEqual([companies.two]);
+    } finally {
+      await reach(null);
+    }
   });
 
   it('another firm sees only its own company, never this firm’s', async () => {
