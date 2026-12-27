@@ -26,12 +26,13 @@ export const storedLayout = (layout: PlanLayout): Prisma.InputJsonObject => ({
 });
 
 /**
- * A stored layout. Only this API writes it, after checking it; content of another format (none
- * yet) reads as the default layout instead of failing the plan's document.
+ * A stored layout, checked again on every read. Content with no format number (the seed writes
+ * the layout as it is) is the first format. Content of another format (none yet) or content that
+ * fails the check reads as the default layout instead of failing the plan's document.
  */
 export function layoutOf(content: unknown): PlanLayout {
   if (!content || typeof content !== 'object' || Array.isArray(content)) return DEFAULT_PLAN_LAYOUT;
-  const { v, ...layout } = content as Record<string, unknown>;
+  const { v = FORMAT, ...layout } = content as Record<string, unknown>;
   if (v !== FORMAT) return DEFAULT_PLAN_LAYOUT;
   const parsed = PlanLayout.safeParse(layout);
   return parsed.success ? parsed.data : DEFAULT_PLAN_LAYOUT;
