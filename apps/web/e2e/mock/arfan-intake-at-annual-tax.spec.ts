@@ -34,6 +34,8 @@ test('Annual Tax: tax year, employer, residency and dependent questions', async 
     /^https:\/\/www\.irs\.gov\//,
   );
 
+  // AT-06.3: no year is named before the client gives one.
+  await expect(page.getByText('types of income you received in the tax year.')).toBeVisible();
   // The chosen year is the one the form says from then on.
   await year.fill('2023');
   await expect(page.getByText('types of income you received in 2023')).toBeVisible();
@@ -107,6 +109,14 @@ test('Annual Tax: the Child Tax Credit questions follow the tax year', async ({ 
 
   const advance = page.getByText(/Did you receive advance Child Tax Credit payments in 2021/);
   const ssn = page.getByText(/have a Social Security number valid for employment\?/);
+  // No year yet: the dependent's question names none, and no year's rules show.
+  await expect(
+    page.getByText(/qualifies for the Child Tax Credit for the tax year\?/).first(),
+  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Child Tax Credit for/ })).toHaveCount(0);
+  // The Credit for Other Dependents began in 2018.
+  await year.fill('2017');
+  await expect(page.getByText(/For 2017, .* it began in 2018\./)).toBeVisible();
   await year.fill('2021');
   await expect(page.getByRole('heading', { name: 'Child Tax Credit for 2021' })).toBeVisible();
   await expect(advance).toBeVisible();

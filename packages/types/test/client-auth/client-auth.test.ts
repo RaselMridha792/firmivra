@@ -12,6 +12,7 @@ import {
   SignUpRequest,
   SignUpState,
   KeepSignUpPendingRequest,
+  OverrideSignUpMatchRequest,
   RecordSignUpChecksRequest,
   SignUpNotAMatchRequest,
 } from '../../src/index.js';
@@ -106,6 +107,49 @@ describe('client-auth schemas', () => {
     });
     expect(SignUpRequest.safeParse({ ...body, password: 'short' }).success).toBe(false);
     expect(SignUpRequest.safeParse({ ...body, accountType: 'BOTH' }).success).toBe(false);
+  });
+
+  it('R04: a Business sign-up needs its name, address and EIN answer, and never takes the number', () => {
+    const body = {
+      name: 'John Doe',
+      email: 'john@example.com',
+      phone: '+17705550123',
+      password: 'Client-password-1',
+      accountType: 'BUSINESS',
+      accepted: { termsVersion: 2, privacyVersion: 1 },
+    };
+    const business = {
+      name: 'Example Bakery LLC',
+      addressLine1: '100 Example Street',
+      city: 'Lawrenceville',
+      state: 'GA',
+      postalCode: '30046',
+      einStatus: 'HAS_EIN',
+    };
+    const ok = (fields: object) => SignUpRequest.safeParse({ ...body, ...fields }).success;
+    expect(ok({ business })).toBe(true);
+    expect(ok({})).toBe(false);
+    for (const field of Object.keys(business)) {
+      expect([field, ok({ business: { ...business, [field]: undefined } })]).toEqual([
+        field,
+        false,
+      ]);
+    }
+    for (const wrong of [{ state: 'ZZ' }, { postalCode: '3004' }, { ein: '00-0000000' }]) {
+      expect([wrong, ok({ business: { ...business, ...wrong } })]).toEqual([wrong, false]);
+    }
+    expect(ok({ accountType: 'INDIVIDUAL', business })).toBe(false);
+    expect(SignUpRequest.parse({ ...body, business }).accountTypeUnsure).toBe(false);
+  });
+
+  it('R04: an override needs both the reason and the evidence', () => {
+    const write = { version: 1, idempotencyKey: '0190a000-0000-7000-8000-0000000000cc' };
+    const ok = (words: object) =>
+      OverrideSignUpMatchRequest.safeParse({ ...write, ...words }).success;
+    expect(ok({ reason: 'Shared phone', evidence: 'Called the record' })).toBe(true);
+    expect(ok({ reason: 'Shared phone' })).toBe(false);
+    expect(ok({ reason: ' ', evidence: 'Called the record' })).toBe(false);
+    expect(ok({ reason: 'Shared phone', evidence: 'x'.repeat(501) })).toBe(false);
   });
 
   it('defaults the sign-ups query to the waiting tab, newest first, 10 a page, at most 100', () => {

@@ -557,7 +557,7 @@ export class TaxReturnWorkspaceController {
     @CurrentTenant() tenant: TenantContext,
     @Param('id', idPipe) id: string,
   ): Promise<TaxReturnDocumentList> {
-    return { items: await this.review.documents(tenant, auth.userId, id) };
+    return this.review.documents(tenant, auth.userId, id);
   }
 
   /** F18: a document linked to the return, by the return's own reach. */
@@ -580,7 +580,7 @@ export class TaxReturnWorkspaceController {
     @Param('id', idPipe) id: string,
     @Body(new ZodValidationPipe(LinkDocumentBody)) body: Out<typeof LinkDocumentBody>,
   ): Promise<TaxReturnDocumentList> {
-    return { items: await this.review.linkDocument(tenant, auth.userId, id, body) };
+    return this.review.linkDocument(tenant, auth.userId, id, body);
   }
 
   @Delete(':id/documents/:documentId')

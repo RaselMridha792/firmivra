@@ -1,6 +1,7 @@
 import type { Prisma, TxClient } from '@firmivra/db';
 import {
   clientFormTitle,
+  FormColors,
   INTAKE_FORMS,
   IntakeFormDefinition,
   IntakeFormKey,
@@ -23,7 +24,20 @@ export function readDefinition(row: { version: number; definition: unknown }, ki
     storedSettings(row.definition).allowFileUploads === false ? withoutUploads(parsed) : parsed;
   const key = IntakeFormKey.parse(kind);
   // R03: a form still named "Untitled Intake Form" shows its built-in title instead.
-  return { ...shown, title: clientFormTitle(shown.title, key), key, version: row.version };
+  const colors = storedColors(row.definition);
+  return {
+    ...shown,
+    title: clientFormTitle(shown.title, key),
+    key,
+    version: row.version,
+    ...(colors ? { colors } : {}),
+  };
+}
+
+/** SH-02.1: the form's own colours from its Form Settings; null = the firm's. */
+export function storedColors(definition: unknown): FormColors | null {
+  const s = (definition as { formSettings?: { colors?: unknown } } | null)?.formSettings;
+  return FormColors.safeParse(s?.colors).data ?? null;
 }
 
 /** The Form Settings a version keeps beside its definition (`formSettings`, the engine ignores it). */

@@ -37,12 +37,20 @@ test('the sign-up form checks its fields, shows the policies and starts a sign-u
   await expect(form.getByRole('list', { name: 'Password rules' })).not.toContainText('not yet');
   await form.getByLabel('Confirm Password *').fill('Sample-pass-2027');
   await form.getByRole('radio', { name: /Business/ }).check();
-  await form.getByRole('checkbox').check();
+  await form.getByRole('checkbox', { name: 'I agree to the' }).check();
   await form.getByRole('button', { name: 'Create Account' }).click();
   await expect(form.getByText('The passwords do not match')).toBeVisible();
 
   // PRT-1: the firm has active locations, so the person picks theirs.
   await expect(form.getByText('Choose the office you will work with')).toBeVisible();
+  // Client Portal Review 3 R04: a Business account gives the business name and address.
+  await expect(form.getByText('Enter the business name')).toBeVisible();
+  await form.getByLabel('Business Name *').fill('Example Bakery LLC');
+  await form.getByLabel('Business Street Address *').fill('100 Example Street');
+  await form.getByLabel('City *').fill('Lawrenceville');
+  await form.getByLabel('State *').selectOption('GA');
+  await form.getByLabel('ZIP Code *').fill('30046');
+  await form.getByLabel('Does the business have an EIN? *').selectOption('NOT_APPLICABLE');
   await form.getByRole('radio', { name: /Lawrenceville Office/ }).check();
   await form.getByLabel('Confirm Password *').fill('Sample-pass-2026');
   await form.getByRole('button', { name: 'Create Account' }).click();

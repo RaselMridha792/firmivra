@@ -8,9 +8,10 @@ import {
   type LegalAcceptanceInput,
   type LegalKind,
 } from '@firmivra/types';
-import { Button, Checkbox, Input, Modal } from '@firmivra/ui';
-import { Download, FileSignature } from 'lucide-react';
-import { useState } from 'react';
+import { Button, Checkbox, Input, Modal, Tabs } from '@firmivra/ui';
+import { Download, FileSignature, FileText, ShieldCheck } from 'lucide-react';
+import { type ReactNode, useRef, useState } from 'react';
+import { DrawPanel } from '../../../../../../components/esign/signature-pad';
 import { PageState } from '../../../../../../components/page-state';
 import { api } from '../../../../../../lib/api';
 import { portalAuth } from '../../../../../../lib/auth';
@@ -25,7 +26,11 @@ export interface AgreementState {
   ticked: string[];
   acceptLegal: boolean;
   printedName: string;
+  /** Intake guide A SH-04.1: signed by typing or by drawing; each keeps what it holds. */
+  method: 'TYPED' | 'DRAWN';
   typedSignature: string;
+  /** The drawing as a PNG data URL. */
+  drawnPng: string | null;
   title: string;
 }
 
@@ -33,7 +38,9 @@ export const emptyAgreement: AgreementState = {
   ticked: [],
   acceptLegal: false,
   printedName: '',
+  method: 'TYPED',
   typedSignature: '',
+  drawnPng: null,
   title: '',
 };
 
@@ -63,6 +70,9 @@ export function agreementSignature(
   if (block.legal && !a.acceptLegal) {
     return { error: 'Please accept the Terms of Service and Privacy Policy to continue.' };
   }
+  if (a.method === 'DRAWN' && !a.drawnPng) {
+    return { error: 'Please draw your signature to continue.' };
+  }
   const signature: IntakeSignatureInput = {
     agreements: block.agreements.map((g) => ({
       agreementId: g.agreementId,
@@ -78,11 +88,18 @@ export function agreementSignature(
       block.legal && a.acceptLegal
         ? { termsVersion: block.legal.terms.version, privacyVersion: block.legal.privacy.version }
         : null,
-    signer: {
-      printedName: oneLine(a.printedName),
-      method: 'TYPED',
-      typedSignature: oneLine(a.typedSignature),
-    },
+    signer:
+      a.method === 'DRAWN'
+        ? {
+            printedName: oneLine(a.printedName),
+            method: 'DRAWN',
+            imagePng: (a.drawnPng ?? '').replace(/^data:image\/png;base64,/, ''),
+          }
+        : {
+            printedName: oneLine(a.printedName),
+            method: 'TYPED',
+            typedSignature: oneLine(a.typedSignature),
+          },
     title: a.title.trim() || null,
   };
   const checked = IntakeSignatureInput.safeParse(signature);
@@ -121,15 +138,14 @@ const usDate = (iso: string) => {
 function AgreementCard({
   firmSlug,
   agreement,
-  value,
-  onChange,
+  viewFull,
 }: {
   firmSlug: string;
   agreement: IntakeAgreement;
-  value: AgreementState;
-  onChange: (value: AgreementState) => void;
+  viewFull: boolean;
 }) {
   const [pdfError, setPdfError] = useState('');
+  const [open, setOpen] = useState(false);
   async function download() {
     setPdfError('');
     try {
@@ -145,13 +161,34 @@ function AgreementCard({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold text-heading">{agreement.title}</p>
-        {agreement.pdf.available && (
-          <Button variant="outline" onClick={() => void download()} className="text-sm! sm:min-h-7">
-            <Download aria-hidden="true" className="size-4" />
-            Download original (PDF)
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {viewFull && (
+            <Button variant="outline" onClick={() => setOpen(true)} className="text-sm! sm:min-h-7">
+              <FileText aria-hidden="true" className="size-4" />
+              View Full Agreement
+            </Button>
+          )}
+          {agreement.pdf.available && (
+            <Button
+              variant="outline"
+              onClick={() => void download()}
+              className="text-sm! sm:min-h-7"
+            >
+              <Download aria-hidden="true" className="size-4" />
+              Download original (PDF)
+            </Button>
+          )}
+        </div>
       </div>
+      {viewFull && (
+        <Modal open={open} title={agreement.title} onClose={() => setOpen(false)}>
+          {open && (
+            <div className="text-sm">
+              <AgreementText body={agreement.bodyMarkdown} />
+            </div>
+          )}
+        </Modal>
+      )}
       {agreement.effectiveDate && (
         <p className="text-sm text-muted">Effective {usDate(agreement.effectiveDate)}</p>
       )}
@@ -168,6 +205,26 @@ function AgreementCard({
       >
         <AgreementText body={agreement.bodyMarkdown} />
       </div>
+    </div>
+  );
+}
+
+/** One agreement's boxes, under its title when several agreements are signed at once. */
+function AcknowledgmentBoxes({
+  agreement,
+  named,
+  value,
+  onChange,
+}: {
+  agreement: IntakeAgreement;
+  named: boolean;
+  value: AgreementState;
+  onChange: (value: AgreementState) => void;
+}) {
+  if (agreement.acknowledgments.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      {named && <p className="text-sm font-semibold text-heading">{agreement.title}</p>}
       {agreement.acknowledgments.map((k) => {
         const id = tickKey(agreement, k.key);
         return (
@@ -195,10 +252,61 @@ function AgreementCard({
   );
 }
 
+/** "Your Signature": typed or drawn with a mouse, finger or pen (Payroll's Confirm & Sign). */
+function SignatureField({
+  value,
+  onChange,
+}: {
+  value: AgreementState;
+  onChange: (value: AgreementState) => void;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={rootRef} data-testid="intake-signature" className="[&_[role=tabpanel]]:py-2">
+      <p className="mb-1 text-sm font-semibold text-heading">
+        Your Signature <span className="text-danger">*</span>
+      </p>
+      <Tabs
+        variant="segmented"
+        label="How to sign"
+        value={value.method}
+        onChange={(id) => onChange({ ...value, method: id === 'DRAWN' ? 'DRAWN' : 'TYPED' })}
+        items={[
+          {
+            id: 'TYPED',
+            label: 'Type',
+            content: (
+              <Input
+                label="Signature (type your full name) *"
+                value={value.typedSignature}
+                onChange={(event) => onChange({ ...value, typedSignature: event.target.value })}
+                className="font-display text-lg italic"
+              />
+            ),
+          },
+          {
+            id: 'DRAWN',
+            label: 'Draw',
+            content: (
+              <DrawPanel
+                label="signature"
+                inkFrom={rootRef}
+                initial={value.drawnPng}
+                onChange={(drawnPng) => onChange({ ...value, drawnPng })}
+              />
+            ),
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
 /**
  * The review step's agreements and signature (R14): the firm's current agreements for this form,
- * each with its required boxes and the PDF original, the Terms and Privacy acceptance when the
- * firm has published both, and the typed signature.
+ * in full with its PDF original, then Payroll's "Confirm & Sign" (Intake guide A SH-04.1): each
+ * agreement's boxes, the Terms and Privacy acceptance when the firm has published both, the name,
+ * the date and the typed or drawn signature.
  */
 export function AgreementPanel({
   firmSlug,
@@ -211,6 +319,8 @@ export function AgreementPanel({
   error,
   title = 'Service Agreement',
   stacked = false,
+  viewFull = false,
+  confirm,
 }: {
   firmSlug: string;
   block: IntakeAgreementBlock | undefined;
@@ -224,6 +334,10 @@ export function AgreementPanel({
   title?: string | undefined;
   /** The signature fields one under another (the agreement in a narrow column). */
   stacked?: boolean;
+  /** A button that opens each agreement's whole text in a window (TP-03.1). */
+  viewFull?: boolean | undefined;
+  /** The form's own confirmations, between the agreement and the signature (PS-03.2). */
+  confirm?: ReactNode;
 }) {
   const [today] = useState(() => usDate(localToday()));
   if (!block && failed) {
@@ -259,65 +373,82 @@ export function AgreementPanel({
       </SectionPanel>
     );
   }
+  const number = /^(\d+)\. /.exec(title)?.[1];
+  const only = block.agreements.length === 1 ? block.agreements[0] : undefined;
   return (
-    <SectionPanel
-      title={title}
-      subtitle="Please read the agreement in full, then sign below."
-      badge={<FileSignature className="size-6" />}
-      className="mt-3"
-    >
-      <div className="space-y-4">
-        {block.agreements.map((a) => (
-          <AgreementCard
-            key={a.agreementId}
-            firmSlug={firmSlug}
-            agreement={a}
-            value={value}
-            onChange={onChange}
-          />
-        ))}
-        {block.legal && (
-          <LegalAcceptanceField
-            firmSlug={firmSlug}
-            checked={value.acceptLegal}
-            onChange={(acceptLegal) => onChange({ ...value, acceptLegal })}
-          />
-        )}
-        <div
-          className={`grid gap-2 [&_label]:text-sm ${stacked ? '' : form === 'ANNUAL_TAX' ? 'sm:grid-cols-3' : 'sm:grid-cols-2 lg:grid-cols-4'}`}
-        >
-          <Input
-            label="Full Name *"
-            autoComplete="name"
-            value={value.printedName}
-            onChange={(event) => onChange({ ...value, printedName: event.target.value })}
-          />
-          <Input
-            label="Signature (type your full name) *"
-            value={value.typedSignature}
-            onChange={(event) => onChange({ ...value, typedSignature: event.target.value })}
-            className="font-display text-lg italic"
-          />
-          {form !== 'ANNUAL_TAX' && (
-            <Input
-              label="Title / Position"
-              autoComplete="organization-title"
-              value={value.title}
-              onChange={(event) => onChange({ ...value, title: event.target.value })}
+    <>
+      <SectionPanel
+        title={title}
+        subtitle="Please read the agreement in full, then sign below."
+        badge={<FileSignature className="size-6" />}
+        className="mt-3"
+      >
+        <div className="space-y-4">
+          {block.agreements.map((a) => (
+            <AgreementCard
+              key={a.agreementId}
+              firmSlug={firmSlug}
+              agreement={a}
+              viewFull={viewFull}
+            />
+          ))}
+        </div>
+      </SectionPanel>
+      <SectionPanel
+        title={number ? `${Number(number) + 1}. Confirm & Sign` : 'Confirm & Sign'}
+        subtitle={`By signing below, you agree to the terms of ${only ? `the ${only.title}` : 'the agreements above'}.`}
+        badge={<ShieldCheck className="size-6" />}
+        className="mt-3"
+      >
+        <div className="space-y-4" data-testid="confirm-sign">
+          {block.agreements.map((a) => (
+            <AcknowledgmentBoxes
+              key={a.agreementId}
+              agreement={a}
+              named={!only}
+              value={value}
+              onChange={onChange}
+            />
+          ))}
+          {confirm}
+          {block.legal && (
+            <LegalAcceptanceField
+              firmSlug={firmSlug}
+              checked={value.acceptLegal}
+              onChange={(acceptLegal) => onChange({ ...value, acceptLegal })}
             />
           )}
-          <div className="text-sm">
-            <p className="font-medium text-firm-primary">Date</p>
-            <p className="mt-1">{today}</p>
+          <div
+            className={`grid gap-2 [&_label]:text-sm ${stacked ? 'sm:grid-cols-2' : form === 'ANNUAL_TAX' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}
+          >
+            <Input
+              label="Full Name *"
+              autoComplete="name"
+              value={value.printedName}
+              onChange={(event) => onChange({ ...value, printedName: event.target.value })}
+            />
+            {form !== 'ANNUAL_TAX' && (
+              <Input
+                label="Title / Position"
+                autoComplete="organization-title"
+                value={value.title}
+                onChange={(event) => onChange({ ...value, title: event.target.value })}
+              />
+            )}
+            <div className="text-sm">
+              <p className="font-medium text-firm-primary">Date</p>
+              <p className="mt-1">{today}</p>
+            </div>
           </div>
+          <SignatureField value={value} onChange={onChange} />
+          {error && (
+            <p role="alert" className="text-sm text-danger">
+              {error}
+            </p>
+          )}
         </div>
-        {error && (
-          <p role="alert" className="text-sm text-danger">
-            {error}
-          </p>
-        )}
-      </div>
-    </SectionPanel>
+      </SectionPanel>
+    </>
   );
 }
 

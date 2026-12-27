@@ -125,6 +125,14 @@ for (const f of FORMS) {
     // file it uploaded), then the review step's own fields and the agreement.
     const review = page.getByTestId('intake-review');
     await expect(review).toBeVisible();
+    // Intake guide A SH-04.2: the progress step, the step line and the heading say the same.
+    const label = ((await page.getByTestId('step-line').textContent()) ?? '').replace(
+      /^Step \d of \d: /,
+      '',
+    );
+    expect(label).toMatch(/^Review (& Sign Agreement|& Submit|and Submit)$/);
+    await expect(current(page)).toContainText(label);
+    await expect(page.getByTestId('step-banner')).toContainText(label);
     expect(
       await review.getByRole('button', { name: /^(Edit|Replace) / }).count(),
     ).toBeGreaterThanOrEqual(f.steps.length - 1);

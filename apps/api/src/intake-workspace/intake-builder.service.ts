@@ -17,6 +17,7 @@ import { conflict, notFound } from '../workspaces/common.js';
 import { publishable, toDefinition } from './form-builder.js';
 import { IntakeLibraryService } from './intake-library.service.js';
 import { intakeShareHash } from './intake-share.js';
+import { categoryOf } from './workspace.common.js';
 import type { SaveExistingFormBody, SaveFormBody } from './workspace-input.js';
 
 type Out<S extends z.ZodType> = z.output<S>;
@@ -194,8 +195,13 @@ export class IntakeBuilderService {
     const fields = await this.inFirm(tenant, async (tx) => {
       const t = await this.lockTemplate(tx, businessId, id);
       if (t.archivedAt) throw invalidStatus('This form is archived');
-      if (body.serviceId && body.serviceId !== t.serviceId) {
-        throw invalid("A form's service cannot change: duplicate it for another service");
+      // Intake guide A SH-02.2: the service decides which agreement a client signs, so asking for
+      // another one (by id or by its category) is refused, never dropped in silence.
+      if (
+        (body.serviceId && body.serviceId !== t.serviceId) ||
+        body.category !== categoryOf(t.service.kind)
+      ) {
+        throw invalid("A form's service cannot change: create a form for the other service");
       }
       const newest = t.forms[0];
       const definition = toDefinition(

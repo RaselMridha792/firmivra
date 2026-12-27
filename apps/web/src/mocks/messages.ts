@@ -41,6 +41,7 @@ import {
   type MessageThreadDetail,
   type MyMessage,
   type MyMessageFrom,
+  type MyDocumentsClient,
   type MyMessagesClient,
   type MyMessageThread,
   type MyMessageThreadDetail,
@@ -82,7 +83,7 @@ import {
   mockStaff,
 } from './clients';
 import { createLeadPipelineMock } from './leads-pipeline';
-import { documentFixtures } from './documents';
+import { documentFixtures, myDocumentsMock } from './documents';
 import { invoiceFixtures } from './invoices';
 import { BOOKKEEPING_ENGAGEMENT, taskFixtures } from './tasks';
 import { addTimelineEntry, setTimelineSource } from './client-timeline';
@@ -1875,8 +1876,43 @@ function myThread(t: ThreadRow): MyMessageThread {
   };
 }
 
-/** An in-memory `api.myMessages(slug)`. */
-export function createMyMessagesMock(): MyMessagesClient {
+/**
+ * R11: 'firmivra-mock:portal-messages' = 'many' lists 120 older conversations after the usual ones
+ * (the firm started them), so a spec can go past the API's 100 at a time.
+ */
+function olderThreads(like: MyMessageThread | undefined): MyMessageThread[] {
+  try {
+    if (!like || sessionStorage.getItem('firmivra-mock:portal-messages') !== 'many') return [];
+  } catch {
+    return [];
+  }
+  return Array.from({ length: 120 }, (_, n) => ({
+    ...like,
+    id: id('0199b6e9', n + 1),
+    subject: `Older conversation ${n + 1}`,
+    from: 'FIRM' as const,
+    senderName: null,
+    unreadCount: 0,
+  }));
+}
+
+/** An in-memory `api.myMessages(slug)`; `documents` is the same firm's `api.myDocuments`. */
+export function createMyMessagesMock(documents?: MyDocumentsClient): MyMessagesClient {
+  /** The client's own files a message names, as its attachments. */
+  const filesOf = async (ids: readonly string[] | undefined): Promise<MessageAttachment[]> => {
+    if (!ids?.length || !documents) return [];
+    const { items } = await documents.list({ source: 'MINE', limit: 100 });
+    return items
+      .filter((d) => ids.includes(d.id))
+      .map((d) => ({
+        kind: 'DOCUMENT',
+        id: d.id,
+        fileName: d.fileName,
+        contentType: d.contentType,
+        sizeBytes: d.sizeBytes,
+        status: d.status,
+      }));
+  };
   const mine = () => s().threads.filter((t) => t.clientId === firstClientId);
   const find = (threadId: string) => {
     const t = mine().find((x) => x.id === parseInput(MessageThreadId, threadId));
@@ -1893,18 +1929,22 @@ export function createMyMessagesMock(): MyMessagesClient {
       const q = parseInput(ListMyMessagesQuery, query);
       const rows = mine()
         .filter((t) => matches(t, q.search))
-        .sort(newestFirst)
-        .map(myThread)
+        // As the API (R11): by who sent any message in the conversation, not who started it.
         .filter(
           (t) =>
-            q.filter === 'all' || (q.filter === 'from-firm' ? t.from === 'FIRM' : t.from === 'ME'),
-        );
+            q.filter === 'all' ||
+            inThread(t.id).some((m) => fromOf(m).from === (q.filter === 'sent' ? 'ME' : 'FIRM')),
+        )
+        .sort(newestFirst)
+        .map(myThread);
+      if (q.filter !== 'sent' && !q.search) rows.push(...olderThreads(rows[0]));
       return page(rows, q.cursor, q.limit);
     },
     get: async (threadId) => (await mockDelay(), detail(find(threadId))),
     create: async (body) => {
       await mockDelay();
       const b = parseInput(CreateMyMessageThreadRequest, body);
+      const files = await filesOf(b.documentIds);
       const t: ThreadRow = {
         id: id('0199b6e1', next()),
         clientId: firstClientId,
@@ -1917,7 +1957,7 @@ export function createMyMessagesMock(): MyMessagesClient {
         createdAt: now(),
       };
       s().threads.push(t);
-      addMessage(t, client(JAMIE), b.body);
+      addMessage(t, client(JAMIE), b.body, files);
       return detail(t);
     },
     reply: async (threadId, body) => {
@@ -1925,9 +1965,10 @@ export function createMyMessagesMock(): MyMessagesClient {
       const b = parseInput(SendMessageRequest, body);
       const t = find(threadId);
       if (!t.repliesEnabled) throw fail(409, 'REPLIES_CLOSED', 'Replies are closed on this thread');
+      const files = await filesOf(b.documentIds);
       // MSG-F22: the client wrote again, so an archived conversation is back in the inbox.
       t.archivedAt = null;
-      return toMine(addMessage(t, client(JAMIE), b.body));
+      return toMine(addMessage(t, client(JAMIE), b.body, files));
     },
     markRead: async (threadId) => {
       await mockDelay();
@@ -2000,7 +2041,7 @@ export function myMessagesMock(firmSlug: string): MyMessagesClient {
   myMessagesMocks ??= new Map();
   const slug = firmSlug.toLowerCase();
   let mock = myMessagesMocks.get(slug);
-  if (!mock) myMessagesMocks.set(slug, (mock = createMyMessagesMock()));
+  if (!mock) myMessagesMocks.set(slug, (mock = createMyMessagesMock(myDocumentsMock(slug))));
   return mock;
 }
 

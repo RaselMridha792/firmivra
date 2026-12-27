@@ -1,5 +1,7 @@
 import type {
+  AccountType,
   ClientSignupMode,
+  EinStatus,
   SignUpCandidate,
   SignUpEvent,
   SignUpListStatus,
@@ -27,6 +29,8 @@ export const SIGN_UP_ERRORS: Record<string, string> = {
     'The client record has no such contact. Call a contact that is already on the record.',
   CHECKS_REQUIRED:
     'Record the three checks for this client record first: the call reached them, their identity is verified, and they gave permission. Checks count for 24 hours.',
+  CLASSIFICATION_REQUIRED:
+    'The applicant was not sure of the account type. Choose the right one, then approve.',
   NO_PORTAL_LOGIN: 'This client record has no portal login to restore. Link the record instead.',
 };
 
@@ -58,6 +62,7 @@ export const EVENT_TEXT: Record<SignUpEvent['kind'], string> = {
   PHONE_VERIFIED: 'Phone verified',
   CHECKS_RECORDED: 'Checks recorded',
   NOT_A_MATCH: 'Marked not a match',
+  MATCH_OVERRIDDEN: 'Possible match overridden',
   KEPT_PENDING: 'Kept pending',
   LINKED: 'Linked to the existing record',
   ACCESS_RESTORED: 'Access restored to the existing login',
@@ -71,11 +76,27 @@ export const EVENT_TEXT: Record<SignUpEvent['kind'], string> = {
  */
 export function waitingHelp(mode: ClientSignupMode | undefined): string {
   if (mode === 'AUTOMATIC')
-    return 'Automatic Approval is on: a sign-up with a verified email and phone that matches no client of your firm by email or phone is approved at once. A possible match waits here for your review.';
+    return 'Automatic Approval is on: a sign-up with a verified email and phone that matches no client of your firm by email or phone is approved at once. A possible match waits here for your review. So does an applicant who is not sure of their account type.';
   if (mode === 'MANUAL')
     return 'Manual Review is on: when someone signs up on your client portal and verifies their email and phone, their request waits here for your review.';
   return 'When someone signs up on your client portal and verifies their email and phone, their request waits here.';
 }
+
+/** R04: the account type to confirm, and a Business sign-up's answer about its EIN. */
+export const ACCOUNT_TYPE_CHOICES: { value: AccountType; label: string }[] = [
+  { value: 'INDIVIDUAL', label: 'Individual' },
+  { value: 'BUSINESS', label: 'Business' },
+];
+export const EIN_ANSWER: Record<EinStatus, string> = {
+  HAS_EIN: 'Has an EIN',
+  TO_BE_APPLIED_FOR: 'Still to apply for one',
+  NOT_APPLICABLE: 'Does not need one',
+};
+
+/** Whether a candidate still holds the request back (as the API): an email match always does. */
+export const stillOpen = (c: Pick<SignUpCandidate, 'resolution' | 'matchedOn'>) =>
+  c.matchedOn.includes('email') ||
+  (c.resolution !== 'NOT_A_MATCH' && c.resolution !== 'OVERRIDDEN');
 
 const MATCHED_ON: Record<SignUpCandidate['matchedOn'][number], string> = {
   email: 'email',

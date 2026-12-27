@@ -16,8 +16,9 @@ export const LOCATION_LABELS: Record<LocationKind, string> = {
 export const APPOINTMENT_ERRORS: Record<string, string> = {
   SLOT_TAKEN: 'Someone just booked that time. Please pick another one.',
   SLOT_UNAVAILABLE: 'That time is no longer free. Please pick another one.',
+  // R17: a client may change or cancel an appointment until its start.
   CHANGE_WINDOW_CLOSED:
-    'It is too close to the appointment to change it online. Please contact us.',
+    'This appointment has started, so it can no longer be changed online. Please contact us.',
   APPOINTMENT_CLOSED: 'This appointment can no longer be changed.',
   TYPE_ARCHIVED: 'This kind of appointment is no longer offered.',
   CLIENT_ARCHIVED: 'Your account is closed for new appointments. Please contact us.',

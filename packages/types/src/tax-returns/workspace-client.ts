@@ -378,6 +378,9 @@ export function createTaxReturnWorkspaceClient(request: ApiRequest) {
     // Documents
     documents: async (id: string): Promise<TaxReturnDocumentList['items']> =>
       (await request(TaxReturnDocumentList, `${ret(id)}/documents`)).items,
+    /** R09: the files the client uploaded for this return that are not linked to it yet. */
+    clientUploads: async (id: string): Promise<TaxReturnDocumentList['clientUploads']> =>
+      (await request(TaxReturnDocumentList, `${ret(id)}/documents`)).clientUploads,
     linkDocument: async (
       id: string,
       body: LinkTaxReturnDocumentRequest,
@@ -390,7 +393,7 @@ export function createTaxReturnWorkspaceClient(request: ApiRequest) {
         )
       ).items,
     /**
-     * F18: a 5-minute link to a document linked to the return, by the return's reach (its
+     * F18: a 5-minute link to a document linked to the return (or, R09, uploaded for it), by the return's reach (its
      * preparer or reviewer too). 409 SCAN_PENDING or FILE_BLOCKED.
      */
     documentDownload: async (id: string, documentId: string): Promise<DownloadLink> =>
