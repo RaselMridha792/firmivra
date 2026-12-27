@@ -308,6 +308,16 @@ test('R33: a view-only member reads the rules and opens one, with nothing to cre
   // The rule opens to read: its name and steps are there, the saving buttons are not.
   await expect(page.getByLabel('Rule Name *')).toHaveValue('Document Upload Notification');
   await expect(page.getByTestId('builder-read-only')).toContainText('You can read this rule.');
+  // Every field is locked, and what needs the write right says so instead of failing.
+  const fields = page.getByTestId('builder-fields');
+  await expect(page.getByLabel('Rule Name *')).toBeDisabled();
+  await expect(fields.getByRole('button', { name: 'Add Condition' })).toBeDisabled();
+  await expect(fields.getByRole('button', { name: 'Add Action' })).toBeDisabled();
+  await expect(page.getByTestId('condition-matches')).toHaveCount(0);
+  await expect(page.getByTestId('step-review')).toContainText(
+    'needs a create or edit right on Automations',
+  );
+  await expect(page.getByTestId('affects')).toContainText('needs a create or edit right');
   for (const id of ['save-draft', 'save-activate', 'test-only'])
     await expect(page.getByTestId(id)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Save as Template' })).toHaveCount(0);
@@ -339,6 +349,8 @@ test('R33: a view-only member reads the logs, the settings and the templates, wi
   await expect(page.getByTestId('settings-read-only')).toContainText(
     'Changing them needs the Manage right on Automations.',
   );
+  await expect(page.getByLabel('Do not contact clients during quiet hours')).toBeDisabled();
+  await expect(page.getByLabel('Longest chain')).toBeDisabled();
   await expect(page.getByLabel('Default missed-run policy')).toBeDisabled();
   await expect(page.getByLabel('Rule conflict policy')).toBeDisabled();
   await expect(page.getByLabel('Manual Event Confirmation')).toBeDisabled();
