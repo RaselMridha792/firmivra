@@ -45,7 +45,7 @@ import {
   dayText,
   INV_KEY,
   linkBtn,
-  localToday,
+  useFirmToday,
   money,
   outlined,
   primary,
@@ -140,9 +140,9 @@ const CATALOG = 'catalog:';
 const PACKAGE = 'package:';
 /** `/invoices/new?copyFrom=<id>`: start a new invoice from a copy of that one (Duplicate). */
 export const COPY_PARAM = 'copyFrom';
-/** The due date for terms, counted from the day the invoice is sent (Send On, else today). */
-function dueFor(terms: PaymentTerm, sendOn: string): string {
-  const from = sendOn && sendOn > localToday() ? sendOn : localToday();
+/** The due date for terms, counted from the day the invoice is sent (Send On, else the firm's today). */
+function dueFor(terms: PaymentTerm, sendOn: string, today: string): string {
+  const from = sendOn && sendOn > today ? sendOn : today;
   const due = new Date(`${from}T12:00:00Z`);
   due.setUTCDate(due.getUTCDate() + (paymentTermDays(terms) ?? 0));
   return due.toISOString().slice(0, 10);
@@ -159,6 +159,9 @@ export function InvoiceEditor({ invoiceId }: { invoiceId?: string }) {
   const source = useApiQuery([...INV_KEY, 'one', from], () =>
     from ? api.invoices.get(from) : Promise.resolve(null),
   );
+  // The firm's calendar day, which Send On, the due date and the terms count from (never the
+  // computer's day); the form waits until it is known.
+  const today = useFirmToday();
   if (from && source.isError) {
     return (
       <p role="alert" className={quiet}>
@@ -169,7 +172,7 @@ export function InvoiceEditor({ invoiceId }: { invoiceId?: string }) {
       </p>
     );
   }
-  if (from && !source.data) return <p className={quiet}>Loading the invoice…</p>;
+  if ((from && !source.data) || !today) return <p className={quiet}>Loading the invoice…</p>;
   // I-N06: a draft, a scheduled invoice, or a sent one with nothing paid is edited here.
   if (invoiceId && source.data && !canEditInvoice(source.data)) {
     return (
@@ -182,11 +185,29 @@ export function InvoiceEditor({ invoiceId }: { invoiceId?: string }) {
       </p>
     );
   }
-  return <EditorForm key={from ?? 'new'} invoiceId={invoiceId} source={source.data ?? null} />;
+  return (
+    <EditorForm
+      key={from ?? 'new'}
+      invoiceId={invoiceId}
+      source={source.data ?? null}
+      today={today}
+    />
+  );
 }
 
-/** The form, filled from the draft being edited or the invoice being copied (`source`). */
-function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice | null }) {
+/**
+ * The form, filled from the draft being edited or the invoice being copied (`source`). `today`:
+ * the firm's calendar day.
+ */
+function EditorForm({
+  invoiceId,
+  source,
+  today,
+}: {
+  invoiceId?: string;
+  source: Invoice | null;
+  today: string;
+}) {
   const router = useRouter();
   const params = useSearchParams();
   const qc = useQueryClient();
@@ -279,21 +300,22 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const tipOffered = !!prefs.data?.taxesAndFees.tippingEnabled || !!editing?.allowTip;
   // IP-F05: off keeps a one-time invoice; on, the schedule starts the day the invoice opens.
   const [recurring, setRecurring] = useState(() => recurringDraftOf(editing?.recurring));
-  const startOn = scheduledFor && scheduledFor > localToday() ? scheduledFor : localToday();
+  const startOn = scheduledFor && scheduledFor > today ? scheduledFor : today;
   // I-N02: every term counts from the day the invoice is sent (Send On, else today), and the due
   // date follows Send On when it changes; a due date typed by hand is a custom one.
-  const shownDue = dueOn || (!editing && terms !== CUSTOM ? dueFor(terms, scheduledFor) : '');
+  const shownDue =
+    dueOn || (!editing && terms !== CUSTOM ? dueFor(terms, scheduledFor, today) : '');
   const chooseTerms = (next: PaymentTerm | typeof CUSTOM) => {
     setPaymentTerms(next);
-    if (next !== CUSTOM) setDueOn(dueFor(next, scheduledFor));
+    if (next !== CUSTOM) setDueOn(dueFor(next, scheduledFor, today));
   };
   const chooseSendOn = (next: string) => {
     setScheduledFor(next);
-    if (terms !== CUSTOM) setDueOn(dueFor(terms, next));
+    if (terms !== CUSTOM) setDueOn(dueFor(terms, next, today));
   };
   const chooseDue = (next: string) => {
     setDueOn(next);
-    if (terms !== CUSTOM && next !== dueFor(terms, scheduledFor)) setPaymentTerms(CUSTOM);
+    if (terms !== CUSTOM && next !== dueFor(terms, scheduledFor, today)) setPaymentTerms(CUSTOM);
   };
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState('');
@@ -342,7 +364,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   });
   const [savedSnapshot, setSavedSnapshot] = useState(snapshot);
   useUnsavedChanges(snapshot !== savedSnapshot && !busy);
-  const future = !!scheduledFor && scheduledFor > localToday();
+  const future = !!scheduledFor && scheduledFor > today;
   const services = useApiQuery(['engagements', clientId], () =>
     clientId ? api.engagements.listForClient(clientId) : Promise.resolve([]),
   );
@@ -487,7 +509,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
     });
     if (correcting && !reason.trim()) next['reason'] = 'Say why the invoice changes';
     if (!shownDue) next['dueOn'] = 'Choose a due date';
-    else if (!invoiceId && shownDue < localToday()) next['dueOn'] = 'Choose today or a future date';
+    else if (!invoiceId && shownDue < today) next['dueOn'] = 'Choose today or a future date';
     else if (scheduledFor && shownDue < scheduledFor) {
       next['dueOn'] = 'Choose the Send On date or later';
     }
@@ -752,7 +774,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                 label="Send On"
                 type="date"
                 value={scheduledFor}
-                min={localToday()}
+                min={today}
                 error={errors['scheduledFor']}
                 // I-N06: a sent invoice has gone; it has no send day to change.
                 disabled={sentOne}
@@ -1426,7 +1448,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
               source?.client.displayName ??
               'No client chosen yet',
             number: editing ? editing.number : 'Numbered when saved',
-            issued: dayText(scheduledFor || localToday()),
+            issued: dayText(scheduledFor || today),
             due: shownDue ? dayText(shownDue) : 'Not chosen yet',
             // I-N02: a custom due date has no terms to show.
             terms: terms !== CUSTOM ? paymentTermLabel(terms) : null,

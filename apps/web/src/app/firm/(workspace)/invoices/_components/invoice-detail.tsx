@@ -41,7 +41,7 @@ import {
   dayText,
   INV_KEY,
   INVOICE_LIST_KEY,
-  localToday,
+  useFirmToday,
   money,
   OFFLINE_METHOD,
   canEditInvoice,
@@ -118,6 +118,8 @@ export function InvoiceDetail({
   };
   // Invoices R17: dates of moments (issued, paid, canceled) on the firm's calendar.
   const zone = useFirmZone();
+  // A draft whose Send On day is after the firm's today is scheduled (the firm's calendar).
+  const firmToday = useFirmToday();
   const q = useApiQuery([...INV_KEY, 'one', invoiceId], () => api.invoices.get(invoiceId));
   const [canceling, setCanceling] = useState(false);
   // I-N08: Preview on screen.
@@ -226,7 +228,10 @@ export function InvoiceDetail({
                 </button>
               ) : null}
               {/* R08: a draft with a later send day is scheduled; any other is sent or published. */}
-              {i.status === 'DRAFT' && i.scheduledFor && i.scheduledFor > localToday() ? (
+              {i.status === 'DRAFT' &&
+              i.scheduledFor &&
+              firmToday !== undefined &&
+              i.scheduledFor > firmToday ? (
                 <button
                   type="button"
                   className={primary}

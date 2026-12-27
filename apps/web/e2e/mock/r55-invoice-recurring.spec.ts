@@ -5,11 +5,6 @@ import { expect, test } from '@playwright/test';
 // with an end rule. The schedule waits until the invoice is sent, then starts from that day.
 // Mock mode, as the Owner.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
-const inDays = (n: number) => {
-  const d = new Date();
-  d.setDate(d.getDate() + n);
-  return d;
-};
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 /** `n` days from today on the mock firm's calendar (New York), as the API counts a schedule. */
@@ -20,6 +15,8 @@ const firmInDays = (n: number) => {
     .map(Number);
   return new Date(y!, m! - 1, d! + n);
 };
+/** Create Invoice counts its days on the firm's calendar too. */
+const inDays = firmInDays;
 const us = (d: Date) =>
   `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`;
 

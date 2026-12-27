@@ -99,7 +99,7 @@ import {
   INV_KEY,
   invoiceDay,
   linkBtn,
-  localToday,
+  useFirmToday,
   money,
   moneyWhole,
   outlined,
@@ -136,8 +136,10 @@ export function InvoicesOverview({
 } = {}) {
   const all = useAllInvoices();
   const items = useMemo(() => all.data?.items ?? [], [all.data]);
-  // IP-F06: the firm's calendar date from the API (the browser's only until it loads).
-  const today = all.data?.today ?? localToday();
+  // IP-F06: the firm's calendar date: the API's, else the firm's zone (never the computer's day,
+  // which is ahead of a New York firm's in Dhaka); the figures wait until it is known.
+  const firmToday = useFirmToday();
+  const today = all.data?.today ?? firmToday;
   const [notice, setNotice] = useState<{ text: string; tone: 'success' | 'error' }>();
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="invoices-page">
@@ -156,26 +158,32 @@ export function InvoicesOverview({
           Showing the newest {items.length} invoices; older ones are not counted here.
         </p>
       ) : null}
-      <Kpis items={items} today={today} loading={all.isPending} ready={!!all.data} />
-      <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_15rem]">
-        <div className="flex min-w-0 flex-col gap-5">
-          <div className="grid min-w-0 gap-5 lg:grid-cols-3">
-            <ActivityChart items={items} today={today} />
-            <StatusChart items={items} today={today} />
-            <MethodsChart />
+      {today ? (
+        <>
+          <Kpis items={items} today={today} loading={all.isPending} ready={!!all.data} />
+          <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_15rem]">
+            <div className="flex min-w-0 flex-col gap-5">
+              <div className="grid min-w-0 gap-5 lg:grid-cols-3">
+                <ActivityChart items={items} today={today} />
+                <StatusChart items={items} today={today} />
+                <MethodsChart />
+              </div>
+              <InvoiceTable
+                items={items}
+                today={today}
+                initialStatus={initialStatus}
+                loading={all.isPending}
+                failed={all.isError}
+                portalBase={portalBase}
+                onNotice={(text, tone) => setNotice({ text, tone })}
+              />
+            </div>
+            <Side paymentsEnabled={all.data?.paymentsEnabled} loaded={!!all.data} />
           </div>
-          <InvoiceTable
-            items={items}
-            today={today}
-            initialStatus={initialStatus}
-            loading={all.isPending}
-            failed={all.isError}
-            portalBase={portalBase}
-            onNotice={(text, tone) => setNotice({ text, tone })}
-          />
-        </div>
-        <Side paymentsEnabled={all.data?.paymentsEnabled} loaded={!!all.data} />
-      </div>
+        </>
+      ) : (
+        <p className={quiet}>Loading invoices…</p>
+      )}
     </div>
   );
 }
@@ -885,7 +893,7 @@ function InvoiceTable({
   const [sending, setSending] = useState<{ invoice: InvoiceListItem; action: SendAction } | null>(
     null,
   );
-  const later = (i: InvoiceListItem) => !!i.scheduledFor && i.scheduledFor > localToday();
+  const later = (i: InvoiceListItem) => !!i.scheduledFor && i.scheduledFor > today;
   // IP-F10 (Octavia, Oct 27): the invoice again to its client, and its payment page's link.
   // Invoices Review 3 R07: Resend first shows the last send and its recipient (ResendDialog).
   const [resending, setResending] = useState<InvoiceListItem | null>(null);

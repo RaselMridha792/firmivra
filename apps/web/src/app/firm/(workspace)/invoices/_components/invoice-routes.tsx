@@ -24,11 +24,11 @@ import {
   dayText,
   INV_KEY,
   invoiceDay,
-  localToday,
   money,
   outlined,
   quiet,
   useAllInvoices,
+  useFirmToday,
   ViewPill,
 } from './inv-shared';
 
@@ -105,30 +105,35 @@ export function AllPaymentsScreen({
   initial?: { from?: string; to?: string; serviceId?: string };
   fromDashboard?: boolean;
 } = {}) {
-  const year = localToday().slice(0, 4);
-  const [from, setFrom] = useState(initial.from ?? `${year}-01-01`);
-  const [to, setTo] = useState(() => initial.to ?? localToday());
+  // The days not chosen (null) are this year to today, on the firm's calendar: never the computer's
+  // day, which is ahead of a New York firm's in Dhaka. The list waits until the firm's day is known.
+  const firmToday = useFirmToday();
+  const [chosenFrom, setChosenFrom] = useState<string | null>(initial.from ?? null);
+  const [chosenTo, setChosenTo] = useState<string | null>(initial.to ?? null);
+  const from = chosenFrom ?? (firmToday ? `${firmToday.slice(0, 4)}-01-01` : '');
+  const to = chosenTo ?? firmToday ?? '';
+  const ready = (chosenFrom !== null && chosenTo !== null) || firmToday !== undefined;
   const [serviceId, setServiceId] = useState(initial.serviceId ?? '');
-  // Invoices Review 3 R19: the days, service, search and page are kept in the address (the page
-  // reads start, end and service), so Back from an invoice opens this list as it was left.
+  // Invoices Review 3 R19: the days chosen, service, search and page are kept in the address (the
+  // page reads start, end and service), so Back from an invoice opens this list as it was left.
   const params = useSearchParams();
   const [search, setSearch] = useState(() => params.get('q') ?? '');
   const [page, setPage] = useState(() => pageOf(params.get('page') ?? ''));
   useEffect(() => {
     writeListQuery(
       {
-        start: from,
-        end: to,
+        start: chosenFrom ?? '',
+        end: chosenTo ?? '',
         service: serviceId,
         q: search.trim(),
         page: page > 1 ? String(page) : '',
       },
       {},
     );
-  }, [from, to, serviceId, search, page]);
+  }, [chosenFrom, chosenTo, serviceId, search, page]);
   const bad = from && to && from > to;
-  const q = useApiQuery([...INV_KEY, 'payments', from, to, serviceId, search, page], () =>
-    bad
+  const q = useApiQuery([...INV_KEY, 'payments', ready, from, to, serviceId, search, page], () =>
+    bad || !ready
       ? Promise.resolve(null)
       : api.invoices.payments({
           ...(from ? { from } : {}),
@@ -208,7 +213,7 @@ export function AllPaymentsScreen({
             type="date"
             value={from}
             onChange={(e) => {
-              setFrom(e.target.value);
+              setChosenFrom(e.target.value);
               setPage(1);
             }}
           />
@@ -218,7 +223,7 @@ export function AllPaymentsScreen({
             value={to}
             error={bad ? 'The start date is after the end date.' : undefined}
             onChange={(e) => {
-              setTo(e.target.value);
+              setChosenTo(e.target.value);
               setPage(1);
             }}
           />
@@ -246,7 +251,7 @@ export function AllPaymentsScreen({
           dense
           noun="payments"
           pageSize={25}
-          loading={q.isPending}
+          loading={q.isPending || !ready}
           keepHeaderWhenEmpty
           emptyTitle={q.isError ? 'Payments are not available' : 'No payments in this range'}
           emptyText={
@@ -278,21 +283,24 @@ export function ClientStatementScreen() {
   const { firm } = useFirm();
   const all = useAllInvoices();
   const items = all.data?.items ?? [];
-  const today = all.data?.today ?? localToday();
+  // The firm's calendar day: the list's, else the firm's zone; never the computer's day first.
+  const firmToday = useFirmToday();
+  const today = all.data?.today ?? firmToday ?? '';
   // Invoices Review 3 R19: the client and the days chosen are kept in the address, so Back from an
-  // invoice opens the statement as it was left. Days not chosen are this year to the firm's today.
+  // invoice opens the statement as it was left. Days not chosen (null) are this year to the firm's
+  // today.
   const params = useSearchParams();
   const said = (k: string) => {
     const v = params.get(k) ?? '';
     return DAY.test(v) ? v : '';
   };
   const [clientId, setClientId] = useState(() => params.get('client') ?? '');
-  const [chosenFrom, setChosenFrom] = useState(() => said('from'));
-  const [chosenTo, setChosenTo] = useState(() => said('to'));
-  const from = chosenFrom || `${today.slice(0, 4)}-01-01`;
-  const to = chosenTo || today;
+  const [chosenFrom, setChosenFrom] = useState<string | null>(() => said('from') || null);
+  const [chosenTo, setChosenTo] = useState<string | null>(() => said('to') || null);
+  const from = chosenFrom ?? (today ? `${today.slice(0, 4)}-01-01` : '');
+  const to = chosenTo ?? today;
   useEffect(() => {
-    writeListQuery({ client: clientId, from: chosenFrom, to: chosenTo }, {});
+    writeListQuery({ client: clientId, from: chosenFrom ?? '', to: chosenTo ?? '' }, {});
   }, [clientId, chosenFrom, chosenTo]);
   const clients = [...new Map(items.map((i) => [i.client.id, i.client.displayName])).entries()]
     .sort((a, b) => a[1].localeCompare(b[1]))

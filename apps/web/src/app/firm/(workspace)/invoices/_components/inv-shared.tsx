@@ -3,7 +3,9 @@
 import { DUE_SOON_DAYS, type InvoiceListItem } from '@firmivra/types';
 import { Badge, type BadgeTone } from '@firmivra/ui';
 import { Clock, type Icon, PaperPlaneTilt, Prohibit } from '@phosphor-icons/react';
+import { useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { zonedDayKey } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { partlyPaidToo } from './partly-paid';
 
@@ -30,7 +32,7 @@ export function useAllInvoices() {
     let cursor: string | undefined;
     let paymentsEnabled = false;
     // IP-F06: the firm's calendar date, which every date rule on these screens counts from.
-    let today = localToday();
+    let today = '';
     for (let page = 0; page < MAX_PAGES; page += 1) {
       // IP-F10: archived ones too: the cards count all the money; the table leaves them to its
       // Archived tab.
@@ -211,11 +213,20 @@ export const moneyWhole = (cents: number) =>
     maximumFractionDigits: 0,
   }).format(cents / 100);
 
-/** Today on this computer, YYYY-MM-DD. */
-export const localToday = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-};
+/**
+ * Today on the firm's calendar, YYYY-MM-DD: the date rules and date defaults of these screens count
+ * from it, whatever the viewer's computer is set to (a member in Dhaka sees a New York firm's day).
+ * From the firm's time zone (the shared `availability` query the header clock reads); undefined
+ * until it is known, so a screen never shows the computer's day first. If the zone can't be read,
+ * the computer's day.
+ */
+export function useFirmToday(): string | undefined {
+  const availability = useApiQuery(['availability'], () => api.availability.get());
+  const [now] = useState(() => new Date().toISOString());
+  const zone = availability.data?.timezone;
+  if (zone) return zonedDayKey(now, zone);
+  return availability.isError ? zonedDayKey(now, undefined) : undefined;
+}
 
 /** "125.50" or "$1,250" typed in a money field, as cents; NaN when it is not an amount. */
 export const toCents = (input: string) => {
