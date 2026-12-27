@@ -18,6 +18,7 @@ import home from './art/footer/home.svg';
 import login from './art/footer/login.svg';
 import pricing from './art/footer/pricing.svg';
 import privacy from './art/footer/privacy.svg';
+import refund from './art/footer/refund.svg';
 import signup from './art/footer/signup.svg';
 import support from './art/footer/support.svg';
 import terms from './art/footer/terms.svg';
@@ -33,8 +34,8 @@ interface FooterLink {
 
 /**
  * The website footer (FIR-70 H04). Video Tutorials, Careers and Meet the Team are not in this
- * phase (no content yet), so they are left out. Terms and Privacy open the legal pages that exist
- * today on the firm workspace host.
+ * phase (no content yet), so they are left out. Terms, Privacy and Refund open the legal pages
+ * on the firm workspace host.
  */
 export function SiteFooter({ links }: { links: SiteAccountLinks }) {
   const columns: { title: string; items: FooterLink[] }[] = [
@@ -68,6 +69,7 @@ export function SiteFooter({ links }: { links: SiteAccountLinks }) {
   const legal: FooterLink[] = [
     { label: 'Terms of Service', href: COMPANY.termsUrl, icon: terms },
     { label: 'Privacy Policy', href: COMPANY.privacyUrl, icon: privacy },
+    { label: 'Refund Policy', href: COMPANY.refundUrl, icon: refund },
   ];
   const socials = [
     { label: 'YouTube', Icon: YoutubeLogo, tone: 'bg-danger' },
