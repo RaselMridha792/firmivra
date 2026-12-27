@@ -4,7 +4,6 @@
 // only; another firm's invoices never show. Synthetic data only.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { TxClient } from '@firmivra/db';
 import { InvoiceWorkQueue, type InvoiceWorkQueueView } from '@firmivra/types';
 import { expectOk, Invoice, nyDay, startInvoiceApp } from './invoice-setup.js';
 
@@ -37,58 +36,30 @@ const ids = (q: InvoiceWorkQueue, view: InvoiceWorkQueueView) =>
   q.items.filter((i) => i.view === view).map((i) => i.invoice.id);
 const row = (q: InvoiceWorkQueue, view: InvoiceWorkQueueView, id: string) =>
   q.items.find((i) => i.view === view && i.invoice.id === id);
-/** The newest email copy of the invoice's `invoice.sent` notice. */
-const newestEmail = (tx: TxClient, invoiceId: string) =>
-  tx.notificationDelivery.findFirstOrThrow({
-    where: {
-      businessId: t.ids.firmA,
-      channel: 'EMAIL',
-      notification: { type: 'invoice.sent', entityId: invoiceId },
-    },
-    orderBy: { createdAt: 'desc' },
-    include: { notification: true },
-  });
-/**
- * A copy of the invoice email that the provider refused, newer than the one the send made. The
- * outbox may already have sent that one (a sent row is final), so the failure is its own notice,
- * written as the sender records a refusal: queued, then failed after its tries.
- */
-const failEmail = (invoiceId: string) =>
-  t.inScope(t.ids.firmA, async (tx) => {
-    const { notification: n } = await newestEmail(tx, invoiceId);
-    const copy = await tx.notification.create({
-      data: {
-        businessId: t.ids.firmA,
-        recipientUserId: n.recipientUserId,
-        category: n.category,
-        type: n.type,
-        entityType: n.entityType,
-        entityId: n.entityId,
-        payload: n.payload ?? {},
-      },
-    });
-    const d = await tx.notificationDelivery.create({
-      data: {
-        businessId: t.ids.firmA,
-        notificationId: copy.id,
-        channel: 'EMAIL',
-      },
-    });
-    await tx.notificationDelivery.update({
-      where: { id: d.id },
-      data: { status: 'FAILED', attempts: 3, lastError: 'MessageRejected' },
-    });
-  });
-/** Marks the newest copy sent, as the sender job would, unless it is already final. */
-const markSent = (invoiceId: string) =>
-  t.inScope(t.ids.firmA, async (tx) => {
-    const d = await newestEmail(tx, invoiceId);
-    if (d.status === 'SENT' || d.status === 'SKIPPED') return;
-    await tx.notificationDelivery.update({
-      where: { id: d.id },
-      data: { status: 'SENT', attempts: d.attempts + 1, sentAt: new Date() },
-    });
-  });
+/** What `change` emails the client, the provider refuses. */
+const refused = async <T>(change: () => Promise<T>): Promise<T> => {
+  t.mail.refuse = true;
+  try {
+    return await change();
+  } finally {
+    t.mail.refuse = false;
+  }
+};
+/** The outcome of each `invoice.sent` email of the invoice, oldest first. */
+const outcomes = (invoiceId: string) =>
+  t.inScope(t.ids.firmA, async (tx) =>
+    (
+      await tx.notificationDelivery.findMany({
+        where: {
+          businessId: t.ids.firmA,
+          channel: 'EMAIL',
+          notification: { type: 'invoice.sent', entityId: invoiceId },
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { status: true },
+      })
+    ).map((d) => d.status),
+  );
 
 describe('GET /business/invoices/work-queue (R10)', () => {
   it('lists drafts, scheduled and overdue invoices with their next action', async () => {
@@ -125,9 +96,13 @@ describe('GET /business/invoices/work-queue (R10)', () => {
   });
 
   it('shows a failed send until a later email to that address goes', async () => {
-    const inv = await send((await create(t.ids.one)).id);
-    expect(ids(await queue(), 'FAILED_SENDS')).not.toContain(inv.id);
-    await failEmail(inv.id);
+    // An email that went is not a failed send.
+    const went = await send((await create(t.ids.one)).id);
+    expect(await outcomes(went.id)).toEqual(['SENT']);
+    expect(ids(await queue(), 'FAILED_SENDS')).not.toContain(went.id);
+    // One the provider refused is, although the invoice itself is open.
+    const inv = await refused(async () => send((await create(t.ids.one)).id));
+    expect(await outcomes(inv.id)).toEqual(['FAILED']);
     const failed = row(await queue(), 'FAILED_SENDS', inv.id);
     const email = t.people.primary.email;
     expect(failed).toMatchObject({
@@ -138,17 +113,18 @@ describe('GET /business/invoices/work-queue (R10)', () => {
         destination: `${email[0]}•••${email.slice(email.lastIndexOf('@'))}`,
       },
     });
-    // Resent: the new email is queued, so the invoice leaves the view.
-    expectOk(await t.firm('post', `/${inv.id}/resend`, t.people.ownerA, {}));
-    expect(ids(await queue(), 'FAILED_SENDS')).not.toContain(inv.id);
-    // That one sent: still clear.
-    await markSent(inv.id);
+    // Resent and refused again: still there. Resent and gone out: it leaves the view.
+    const resend = () => t.firm('post', `/${inv.id}/resend`, t.people.ownerA, {});
+    expectOk(await refused(resend));
+    expect(ids(await queue(), 'FAILED_SENDS')).toContain(inv.id);
+    expectOk(await resend());
+    expect(await outcomes(inv.id)).toEqual(['FAILED', 'FAILED', 'SENT']);
     expect(ids(await queue(), 'FAILED_SENDS')).not.toContain(inv.id);
   });
 
   it('never lists canceled, archived or paid invoices', async () => {
-    const canceled = await send((await create(t.ids.one)).id);
-    await failEmail(canceled.id);
+    const canceled = await refused(async () => send((await create(t.ids.one)).id));
+    expect(ids(await queue(), 'FAILED_SENDS')).toContain(canceled.id);
     expectOk(
       await t.firm('post', `/${canceled.id}/cancel`, t.people.ownerA, { reason: 'Billed twice' }),
     );
