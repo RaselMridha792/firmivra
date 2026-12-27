@@ -99,8 +99,11 @@ export function payrollPeriodAt(freq: PayrollFrequency, date: string, offset: nu
   return { start, end, pay: plus(end, 4) };
 }
 
-/** F01: the next pay date the frequency gives, on or after `today`. */
+/**
+ * F01: the next pay date the frequency gives, on or after `today`. The period that ended last is
+ * paid 4 days after its end, so its pay date can still be ahead, or today (Review 3 F06).
+ */
 export function scheduledPayDate(freq: PayrollFrequency, today: string): string {
-  const current = payrollPeriodAt(freq, today, 0);
-  return current.pay >= today ? current.pay : payrollPeriodAt(freq, today, 1).pay;
+  const ended = payrollPeriodAt(freq, today, -1);
+  return ended.pay >= today ? ended.pay : payrollPeriodAt(freq, today, 0).pay;
 }

@@ -70,6 +70,19 @@ describe('tasks, reports and audit log schemas', () => {
     expect(messages('2025-12-31T23:59:59.999Z')).toEqual(['The To date is before the From date']);
     expect(messages('2027-01-03T00:00:00.000Z')).toEqual(['Use a range of at most 366 days']);
   });
+
+  it('counts the 366 days of an audit range by the calendar, over a clock change too', () => {
+    const takes = (from: string, to: string) => AuditLogQuery.safeParse({ from, to }).success;
+    // New York, Nov 1, 2025 to the end of Nov 1, 2026: 366 days and an hour.
+    expect(takes('2025-11-01T04:00:00.000Z', '2026-11-02T04:59:59.999Z')).toBe(true);
+    // From Oct 31, 2025: 367 days.
+    expect(takes('2025-10-31T04:00:00.000Z', '2026-11-02T04:59:59.999Z')).toBe(false);
+    // The shortest 367 days, an hour lost (Mar 13, 2027 to the end of Mar 13, 2028), still don't fit.
+    expect(takes('2027-03-13T05:00:00.000Z', '2028-03-14T03:59:59.999Z')).toBe(false);
+    // Without a clock change: 366 days fit, 367 do not.
+    expect(takes('2026-01-01T00:00:00.000Z', '2027-01-01T23:59:59.999Z')).toBe(true);
+    expect(takes('2026-01-01T00:00:00.000Z', '2027-01-02T23:59:59.999Z')).toBe(false);
+  });
 });
 
 describe('#71 review', () => {

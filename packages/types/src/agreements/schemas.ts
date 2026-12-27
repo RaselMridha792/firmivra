@@ -491,7 +491,8 @@ export type IntakeSigningErrorCode = z.infer<typeof IntakeSigningErrorCode>;
 
 /** What signers see; R11 spreads it into INTAKE_ERRORS and BEGIN_ONLINE_ERRORS. */
 export const INTAKE_SIGNING_ERRORS: Record<IntakeSigningErrorCode, string> = {
-  NO_INTAKE_AGREEMENT: "This form can't be signed right now. Please contact the firm.",
+  NO_INTAKE_AGREEMENT:
+    "This form can't be submitted yet: the firm hasn't published an agreement for this service. Please contact the firm.",
   AGREEMENT_OUTDATED: 'The agreement has been updated. Please read the new version and sign again.',
   ACKNOWLEDGMENT_REQUIRED: 'Please tick each required box to continue.',
   SIGNATURE_MISMATCH: 'Type your name exactly as printed.',

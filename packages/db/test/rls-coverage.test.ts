@@ -157,6 +157,8 @@ describe('row-level security coverage', () => {
                    ('bookkeeping_terms', 'DELETE'), ('bookkeeping_terms_events', 'UPDATE'),
                    ('bookkeeping_terms_events', 'DELETE'),
                    ('client_compliance_facts', 'DELETE'),
+                   ('compliance_reminder_sends', 'UPDATE'),
+                   ('compliance_reminder_sends', 'DELETE'),
                    ('client_sales_tax_registrations', 'DELETE')) AS p(tbl, privilege)`);
     expect(rows.filter((r) => r.granted).map((r) => `${r.tbl} ${r.privilege}`)).toEqual([]);
   });

@@ -88,12 +88,19 @@ export const SEED_R38_IDS = {
   planApproval: id(215),
   planRequestFirm: id(216),
   planRequestClient: id(217),
+  // Tax Planning Review 3 R02: the plan's document as staff laid it out (its working copy).
+  planLayout: id(226),
+  planLayoutBox: id(227),
   // R56 (Nov 15, Tax Planning Review 2 Project Deadlines): one private, one shared with Staff.
   projectDeadline1: id(218),
   projectDeadline2: id(219),
   projectDeadlineReminder1: id(220),
   projectDeadlineReminder2: id(221),
   projectDeadlineReminder3: id(222),
+  // Compliance Review 3: the client's schedules for two services, and a reminder sent by hand.
+  serviceScheduleStaff: id(231),
+  serviceSchedulePortal: id(232),
+  complianceReminderSend: id(233),
 } as const;
 
 /** Stage C1: LVP's September ledger, a refund, a Stripe payout, a report version and the terms. */
@@ -422,6 +429,58 @@ export async function seedWorkModules(tx: TxClient, c: WorkSeedContext): Promise
       businessId,
       defaultReminders: [{ daysBefore: 14, inApp: true, channels: ['EMAIL'] }],
       taskTemplates: { ESTIMATED_TAX: SEED_R38_IDS.template },
+    },
+  });
+  // Compliance Review 3 (D01): the firm's default for Bookkeeping, and the client's own schedules:
+  // one staff saved, one the client chose in the portal.
+  await tx.firmServiceScheduleDefault.upsert({
+    where: { businessId_serviceId: { businessId, serviceId: c.bookkeepingServiceId } },
+    update: {},
+    create: {
+      businessId,
+      serviceId: c.bookkeepingServiceId,
+      cadence: 'MONTHLY',
+      dayOfPeriod: 15,
+      updatedByUserId: c.ownerId,
+    },
+  });
+  for (const row of [
+    {
+      id: SEED_R38_IDS.serviceScheduleStaff,
+      serviceId: c.bookkeepingServiceId,
+      cadence: 'MONTHLY' as const,
+      dayOfPeriod: 10,
+      source: 'STAFF' as const,
+      updatedByUserId: c.staffId,
+    },
+    {
+      id: SEED_R38_IDS.serviceSchedulePortal,
+      serviceId: c.taxServiceId,
+      cadence: 'QUARTERLY' as const,
+      dayOfPeriod: 5,
+      source: 'PORTAL' as const,
+    },
+  ]) {
+    await tx.clientServiceSchedule.upsert({
+      where: { id: row.id },
+      update: {},
+      create: { ...row, businessId, clientId: c.clientId },
+    });
+  }
+  // Send Reminder Now: the owner reminded the deadline's assigned staff member in the app.
+  await tx.complianceReminderSend.upsert({
+    where: { id: SEED_R38_IDS.complianceReminderSend },
+    update: {},
+    create: {
+      id: SEED_R38_IDS.complianceReminderSend,
+      businessId,
+      deadlineId: SEED_R38_IDS.deadline1,
+      kind: 'MANUAL',
+      recipientUserId: c.staffId,
+      channel: 'IN_APP',
+      status: 'SENT',
+      sentByUserId: c.ownerId,
+      createdAt: new Date('2026-12-15T15:00:00Z'),
     },
   });
   // Stage C2: tasks follow their deadline 3 days early; the client's compliance facts and its
@@ -1448,6 +1507,34 @@ async function seedTaxPlanDetails(tx: TxClient, c: WorkSeedContext) {
       status: 'ANSWERED',
       response: 'Yes, contributions until the filing deadline count (sample).',
       answeredAt: new Date('2026-10-22T15:00:00Z'),
+    },
+  });
+  // Tax Planning Review 3 R02: the working copy of the plan's document layout (version null),
+  // one changed heading and one text box; every staff member sees the same one.
+  await tx.taxPlanLayout.upsert({
+    where: { id: SEED_R38_IDS.planLayout },
+    update: {},
+    create: {
+      id: SEED_R38_IDS.planLayout,
+      businessId,
+      planId: SEED_R38_IDS.plan,
+      content: {
+        logo: 'left',
+        margins: 'normal',
+        texts: { notesHeading: 'Notes for this plan' },
+        boxes: [
+          {
+            id: SEED_R38_IDS.planLayoutBox,
+            page: 1,
+            x: 72,
+            y: 640,
+            width: 300,
+            text: 'Review with the client before year end (sample).',
+          },
+        ],
+        pictures: [],
+      },
+      updatedByUserId: c.staffId,
     },
   });
   await tx.taxSavingsScenario.upsert({
