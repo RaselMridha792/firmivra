@@ -163,6 +163,8 @@ describe('seed', () => {
       'sales_nurture_executions',
       'sales_demo_requests',
       'sales_demo_appointments',
+      // FIR-70: a website inquiry exists only after a visitor sends one.
+      'website_inquiries',
     ];
     const empty: string[] = [];
     for (const t of tables) {
