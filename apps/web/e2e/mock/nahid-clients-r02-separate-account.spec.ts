@@ -30,6 +30,9 @@ test('R02: Approve as Separate Account names the match, needs a reason, and appr
   const submit = dialog.getByRole('button', { name: 'Approve as Separate Account' });
   await expect(submit).toBeDisabled();
   await dialog.getByLabel('Why this is a different person').fill('Different date of birth (fake)');
+  // Lee wasn't sure of the account type (R04), so it is confirmed here too, as on Approve.
+  await expect(submit).toBeDisabled();
+  await dialog.getByLabel('Account type for the client record').selectOption('INDIVIDUAL');
   await expect(submit).toBeEnabled();
   await page.screenshot({ path: `${shots}/separate-dialog.png` });
   await submit.click();

@@ -41,7 +41,8 @@ import { mockUploadTicket } from './upload-ticket';
  * Any other file is PENDING for a few seconds, then CLEAN. A service takes at most
  * MAX_SERVICE_AGREEMENTS unarchived agreements (409 SERVICE_AGREEMENT_LIMIT).
  * The block: slug `not-ready` has no firm-wide agreement yet (ready: false); any other slug gets
- * the sample firm-wide agreement, plus the Bookkeeping one for the BOOKKEEPING form. A form
+ * the sample firm-wide agreement, plus the service's own for the BOOKKEEPING and QUARTERLY_TAX
+ * forms (Intake guide A QT-03.2). A form
  * INTAKE_FORMS doesn't have answers 404, as in the intake mocks. The block is seeded on its own:
  * versions published with the firm mock (`api.agreements`) never show in it.
  * The portal block knows the intake mock's six intakes (mocks/intake.ts, R11's contract B: ids
@@ -56,6 +57,12 @@ const uuid = (group: string, n: number) =>
 export const SAMPLE_SERVICE_ID = '0199b6a3-0000-7000-8000-000000000001';
 // Appointments Review 4 (R10): signing is on for it (its agreement is not turned off).
 const SAMPLE_SERVICE = { id: SAMPLE_SERVICE_ID, name: 'Bookkeeping', agreementOff: false };
+// Intake guide A SH-02.2: a second service, so an agreement can be given to the wrong one.
+const PAYROLL_SERVICE = {
+  id: '0199b6a3-0000-7000-8000-000000000002',
+  name: 'Payroll',
+  agreementOff: false,
+};
 const hex = (n: number) => n.toString(16).padStart(64, '0');
 
 const firmWideText = `# Client Intake Agreement (sample)
@@ -202,6 +209,23 @@ const link = () => ({
   expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
 });
 
+/** Quarterly Tax's own agreement, as a firm sets one on that service (QT-03.2). */
+const quarterlyTerms = (): Partial<IntakeAgreement> => ({
+  agreementId: uuid('0001', 3),
+  title: 'Quarterly Tax Terms (sample)',
+  bodyMarkdown:
+    '# Quarterly Tax Terms (sample)\n\n**Not legal text.** The firm prepares the quarterly filings and estimated payments named in your form.\n\n1. Send your totals after each quarter.\n\n2. Fees are due on receipt.',
+  bodySha256: hex(1021),
+  acknowledgments: [
+    {
+      key: 'quarterly_payments',
+      label: 'Quarterly payments',
+      text: 'I send each estimated payment by its due date.',
+      required: true,
+    },
+  ],
+});
+
 /**
  * An in-memory `api.agreements`. `role: 'STAFF'` gets 403 FORBIDDEN on every call, as in the API.
  * `pdfRequired: true` refuses a version without a PDF (AGREEMENT_PDF_REQUIRED on; off by default,
@@ -248,7 +272,10 @@ export function createAgreementsMock(
       await allowed();
       return structuredClone({
         items: ordered().map((s) => s.summary),
-        services: [{ ...SAMPLE_SERVICE, kind: 'BOOKKEEPING' as const }],
+        services: [
+          { ...SAMPLE_SERVICE, kind: 'BOOKKEEPING' as const },
+          { ...PAYROLL_SERVICE, kind: 'PAYROLL' as const },
+        ],
       });
     },
     create: async (body) => {
@@ -260,7 +287,11 @@ export function createAgreementsMock(
       if (input.scope === 'ALL_INTAKES' && firmWideOpen) {
         throw fail(409, 'FIRM_WIDE_EXISTS', 'The firm already has a firm-wide agreement');
       }
-      if (input.scope === 'SERVICE' && input.serviceId !== SAMPLE_SERVICE_ID) throw notFound();
+      const service =
+        input.scope === 'SERVICE'
+          ? [SAMPLE_SERVICE, PAYROLL_SERVICE].find((sv) => sv.id === input.serviceId)
+          : null;
+      if (service === undefined) throw notFound();
       const open = series.filter(
         (s) => s.summary.service?.id === input.serviceId && !s.summary.archivedAt,
       );
@@ -270,7 +301,7 @@ export function createAgreementsMock(
       const summary: FirmAgreementSummary = {
         id: uuid('0001', next++),
         scope: input.scope,
-        service: input.scope === 'SERVICE' ? SAMPLE_SERVICE : null,
+        service,
         sortOrder: 0,
         archivedAt: null,
         current: null,
@@ -402,7 +433,8 @@ export function createAgreementsMock(
 }
 
 /**
- * The block for a form: the sample firm-wide agreement, plus the Bookkeeping one for BOOKKEEPING.
+ * The block for a form: the sample firm-wide agreement, plus the service's own for BOOKKEEPING and
+ * QUARTERLY_TAX (never another service's).
  * `legal` is set only on Begin Online (both Terms and Privacy published).
  */
 export function intakeBlockFixture(
@@ -435,6 +467,7 @@ export function intakeBlockFixture(
   const [firmWide, service] = seed();
   const agreements = [block(firmWide!)];
   if (form === 'BOOKKEEPING') agreements.push(block(service!));
+  if (form === 'QUARTERLY_TAX') agreements.push({ ...block(service!), ...quarterlyTerms() });
   return IntakeAgreementBlock.parse({ ready: true, agreements, legal });
 }
 
@@ -459,9 +492,9 @@ export function publicAgreementsMock(firmSlug: string): PublicAgreementsClient {
       await mockDelay();
       uuidInput(agreementId);
       const wanted = parseInput(AgreementVersionNumber, version);
-      const found = intakeBlockFixture(firmSlug, 'BOOKKEEPING').agreements.find(
-        (a) => a.agreementId === agreementId && a.version === wanted && a.pdf.available,
-      );
+      const found = (['BOOKKEEPING', 'QUARTERLY_TAX'] as const)
+        .flatMap((form) => intakeBlockFixture(firmSlug, form).agreements)
+        .find((a) => a.agreementId === agreementId && a.version === wanted && a.pdf.available);
       if (!found) throw notFound();
       return link();
     },

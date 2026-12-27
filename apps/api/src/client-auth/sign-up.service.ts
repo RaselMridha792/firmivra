@@ -21,7 +21,7 @@ import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { CLIENT_CODE_SENDER, type ClientCodeSender } from './client-code-sender.js';
 import { canonicalIp, networkOf } from '../common/network.js';
-import { assignableOffice } from './client-records.js';
+import { assignableOffice, type SignUpBusinessColumns } from './client-records.js';
 import { PortalInfoService } from './portal-info.controller.js';
 import { type AutomaticDecision, approveAutomatically } from './sign-up-decisions.js';
 import {
@@ -37,6 +37,22 @@ import {
   type CodeOwner,
   VerificationCodesService,
 } from './verification-codes.service.js';
+
+/** What the form says about the account itself, kept with it like the account type (R04). */
+type AccountDetails = Pick<SignUpSession, 'accountType' | 'business' | 'classificationReview'>;
+const detailColumns = (
+  d: AccountDetails,
+): SignUpBusinessColumns & { accountType: AccountType; classificationReview: boolean } => ({
+  accountType: d.accountType,
+  classificationReview: d.classificationReview,
+  businessName: d.business?.name ?? null,
+  businessAddressLine1: d.business?.addressLine1 ?? null,
+  businessAddressLine2: d.business?.addressLine2 ?? null,
+  businessCity: d.business?.city ?? null,
+  businessState: d.business?.state ?? null,
+  businessPostalCode: d.business?.postalCode ?? null,
+  businessEinStatus: d.business?.einStatus ?? null,
+});
 
 type Step = SignUpState['step'];
 type Firm = { id: string; slug: string; name: string };
@@ -233,7 +249,17 @@ export class SignUpService {
       await this.admitEmail(firm.id, input.email);
       // Every path makes the attempt's login, so the work, timing and errors are the same.
       const userId = await this.createAttemptUser(input);
-      const accountId = await this.attach(firm, userId, { ...input, officeId }, true);
+      const details: AccountDetails = {
+        accountType: input.accountType,
+        business: input.business ?? null,
+        classificationReview: input.accountTypeUnsure,
+      };
+      const accountId = await this.attach(
+        firm,
+        userId,
+        { email: input.email, officeId, ...details },
+        true,
+      );
       if (accountId) {
         await this.sendCode(this.owner(firm.id, accountId, userId), 'EMAIL', input.email, firm);
       }
@@ -245,9 +271,9 @@ export class SignUpService {
         userId,
         email: input.email,
         phone: input.phone,
-        accountType: input.accountType,
         documents,
         officeId,
+        ...details,
       };
       const expiresAt = Math.floor(Date.now() / 1000) + SIGN_UP_SECONDS;
       await this.writeSession(res, session, expiresAt);
@@ -306,7 +332,7 @@ export class SignUpService {
             data: {
               emailVerifiedAt: new Date(),
               userId: s.userId,
-              accountType: s.accountType,
+              ...detailColumns(s),
               selectedOfficeId: await assignableOffice(tx, s.businessId, s.officeId),
             },
           });
@@ -493,7 +519,13 @@ export class SignUpService {
         accountId = await this.attach(
           firm,
           s.userId,
-          { email, accountType: s.accountType, officeId: s.officeId },
+          {
+            email,
+            officeId: s.officeId,
+            accountType: s.accountType,
+            business: s.business,
+            classificationReview: s.classificationReview,
+          },
           sendNow,
         );
       }
@@ -602,11 +634,11 @@ export class SignUpService {
   private async attach(
     firm: Firm,
     userId: string,
-    details: { email: string; accountType: AccountType; officeId?: string | null },
+    details: AccountDetails & { email: string; officeId: string | null },
     notify: boolean,
     retried = false,
   ): Promise<string | null> {
-    const { email, accountType } = details;
+    const { email } = details;
     const scope = this.db.forBusiness(firm.id);
     const existing = await scope.clientAccount.findUnique({
       where: { businessId_email: { businessId: firm.id, email } },
@@ -629,7 +661,7 @@ export class SignUpService {
           businessId: firm.id,
           userId,
           email,
-          accountType,
+          ...detailColumns(details),
           selectedOfficeId: await this.stillOpen(firm.id, details.officeId),
         },
         select: { id: true },

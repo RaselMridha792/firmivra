@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  type AccountType,
   type ClientSignUpDetail,
   type RecordSignUpChecksRequest,
   type SignUpCandidate,
@@ -13,7 +14,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
 import { CLIENTS } from '../../clients/_components/client-parts';
 import { TextArea } from '../../../setup/_components/fields';
-import { matchedOnText, SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
+import { ACCOUNT_TYPE_CHOICES, matchedOnText, SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
 
 type Checks = Omit<RecordSignUpChecksRequest, 'candidateClientId'>;
 
@@ -340,6 +341,109 @@ export function NotAMatchDialog({
   );
 }
 
+/**
+ * R04, Override Match (Owner and Admin): the sign-up gets its own client record although it shares
+ * a phone number or a business contact with another. The reason and what was checked are kept with
+ * the member's name and the time.
+ */
+export function OverrideMatchDialog({
+  request,
+  open,
+  onClose,
+  onDone,
+}: {
+  request: ClientSignUpDetail;
+  open: boolean;
+  onClose: () => void;
+  onDone: (text: string) => void;
+}) {
+  const key = useKey();
+  const [reason, setReason] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const override = useApiMutation(
+    async (words: { reason: string; evidence: string }) => {
+      const done = await api.clientSignUps.overrideMatch(request.clientAccountId, {
+        ...words,
+        version: request.version,
+        idempotencyKey: key.get(),
+      });
+      key.clear();
+      return done;
+    },
+    { invalidate: SIGN_UPS },
+  );
+  const reset = () => {
+    override.reset();
+    key.clear();
+    setReason('');
+    setEvidence('');
+  };
+  const close = () => {
+    reset();
+    onClose();
+  };
+  const ready = !!reason.trim() && !!evidence.trim();
+  return (
+    <Modal open={open} title="Override Match" onClose={close}>
+      <form
+        noValidate
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!ready) return;
+          override.mutate(
+            { reason: reason.trim(), evidence: evidence.trim() },
+            {
+              onSuccess: () => {
+                reset();
+                onDone(
+                  `The possible match for ${request.name} is overridden. You can now approve the request.`,
+                );
+              },
+            },
+          );
+        }}
+      >
+        <p className="text-sm text-text">
+          {request.name} gets a client record of their own, even though it shares a phone number or
+          a business contact with a record you have. Your name, the time, the reason and what you
+          checked are kept in the activity. Nothing is approved yet.
+        </p>
+        <TextArea
+          label="Reason for the override"
+          rows={3}
+          maxLength={300}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        <TextArea
+          label="What you checked"
+          rows={3}
+          maxLength={500}
+          value={evidence}
+          onChange={(e) => setEvidence(e.target.value)}
+        />
+        <p className="text-xs text-muted">
+          Describe the evidence in words. Leave out ID, SSN, EIN and bank numbers.
+        </p>
+        {override.error ? (
+          <p role="alert" className="text-sm text-danger">
+            {errorMessage(override.error, SIGN_UP_ERRORS)}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-3">
+          <Button type="button" variant="secondary" onClick={close}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={!ready || override.isPending}>
+            Override Match
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 /** Keep Pending: nothing changes; an optional note for the firm goes in the activity. */
 export function KeepPendingDialog({
   request,
@@ -432,11 +536,15 @@ export function ApproveSeparateDialog({
   const key = useKey();
   const queryClient = useQueryClient();
   const [reason, setReason] = useState('');
+  // As Approve (R04): a sign-up unsure of its account type has it confirmed first.
+  const [accountType, setAccountType] = useState<AccountType | ''>('');
+  const unsure = request.classificationReview;
   const matches = request.candidates.filter((c) => c.resolution === 'OPEN');
   const approve = useApiMutation(
     async (why: string) => {
       const done = await api.clientSignUps.approve(request.clientAccountId, {
         separateReason: why,
+        ...(unsure && accountType ? { accountType } : {}),
         version: request.version,
         idempotencyKey: key.get(),
       });
@@ -449,6 +557,7 @@ export function ApproveSeparateDialog({
     approve.reset();
     key.clear();
     setReason('');
+    setAccountType('');
     onClose();
   };
   return (
@@ -458,7 +567,7 @@ export function ApproveSeparateDialog({
         className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!reason.trim()) return;
+          if (!reason.trim() || (unsure && !accountType)) return;
           approve.mutate(reason.trim(), {
             onSuccess: (done) => {
               void queryClient.invalidateQueries({ queryKey: CLIENTS });
@@ -494,6 +603,18 @@ export function ApproveSeparateDialog({
           value={reason}
           onChange={(e) => setReason(e.target.value)}
         />
+        {unsure ? (
+          <Select
+            label="Account type for the client record"
+            value={accountType}
+            onChange={(e) => {
+              // Another choice is another request, so it needs its own key.
+              key.clear();
+              setAccountType(e.target.value as AccountType | '');
+            }}
+            options={[{ value: '', label: 'Choose the account type' }, ...ACCOUNT_TYPE_CHOICES]}
+          />
+        ) : null}
         {approve.error ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(approve.error, SIGN_UP_ERRORS)}
@@ -503,7 +624,10 @@ export function ApproveSeparateDialog({
           <Button type="button" variant="secondary" onClick={close}>
             Cancel
           </Button>
-          <Button type="submit" disabled={!reason.trim() || approve.isPending}>
+          <Button
+            type="submit"
+            disabled={!reason.trim() || (unsure && !accountType) || approve.isPending}
+          >
             {approve.isPending ? 'Approving…' : 'Approve as Separate Account'}
           </Button>
         </div>

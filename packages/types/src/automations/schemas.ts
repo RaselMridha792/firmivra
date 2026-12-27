@@ -218,7 +218,14 @@ export const AutomationCatalog = z.object({
   events: z.array(AutomationEvent),
   actions: z.array(AutomationActionTypeInfo),
   /** Approved merge fields a template or message may use. */
-  variables: z.array(z.object({ key: z.string(), label: z.string() })),
+  /**
+   * The merge fields a message or note may use. One with a `recordKind` (Automations Review 3
+   * R15: an invoice's number, balance still owed, total and due date) only works on a trigger
+   * about that kind of record.
+   */
+  variables: z.array(
+    z.object({ key: z.string(), label: z.string(), recordKind: z.string().optional() }),
+  ),
   /** Providers with a working firm connection, so integration triggers can be explained accurately. */
   connectedProviders: z.array(z.string()).default([]),
 });
@@ -1054,6 +1061,21 @@ export const AutomationSettingsView = z.object({
   pausedAt: DateTime.nullable(),
   pausedBy: MemberRef.nullable(),
   updatedAt: DateTime.nullable(),
+  /**
+   * Automations Review 3 R20: the calendar a delay in business days counts on, as the engine
+   * reads it, in the firm's time zone: Monday to Friday (weekday 1 to 5) with the firm's opening
+   * hours, and the coming days the firm calendar closes the whole firm (its holidays), as days.
+   */
+  businessDays: z.object({
+    hours: z.array(
+      z.object({
+        weekday: z.number().int().min(1).max(5),
+        opensAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+        closesAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      }),
+    ),
+    closedDays: z.array(z.iso.date()).max(12),
+  }),
 });
 export type AutomationSettingsView = z.infer<typeof AutomationSettingsView>;
 export const SaveAutomationSettingsRequest = z

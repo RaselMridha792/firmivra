@@ -10,6 +10,7 @@ import type {
 } from '@firmivra/types';
 import { MAX_AUTOMATION_CUSTOM_FIELDS } from '@firmivra/types';
 import type { z } from 'zod';
+import { zonedInstant } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
 import { FIRMIVRA_MAIL } from '../communications/firmivra-mail.js';
 import type { TenantContext } from '../common/request-context.js';
@@ -18,6 +19,7 @@ import { PROVIDERS } from '../integrations/catalog.js';
 import { memberNames, memberRef, notAMember, sentFields } from '../workspaces/common.js';
 import { autoErrors } from './automations.common.js';
 import { providerName } from './audit-events.js';
+import { upcomingClosedDays } from './business-days.js';
 import {
   type AutoCtx,
   AutomationsReadService,
@@ -543,7 +545,26 @@ export class AutomationsOverviewService {
       ...ctx.settings.failureAlertUserIds,
       ...(ctx.settings.pausedByUserId ? [ctx.settings.pausedByUserId] : []),
     ]);
+    // Automations Review 3 R20: the same calendar the engine counts business days on.
+    const calendar = await this.read.businessCalendar(
+      ctx.tx,
+      ctx.businessId,
+      ctx.timezone,
+      new Date(zonedInstant(ctx.timezone, ctx.today, 0)),
+    );
+    const clock = (minutes: number) =>
+      `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
     return {
+      businessDays: {
+        hours: [...calendar.hours]
+          .sort(([a], [b]) => a - b)
+          .map(([weekday, h]) => ({
+            weekday,
+            opensAt: clock(h.open),
+            closesAt: clock(h.close),
+          })),
+        closedDays: upcomingClosedDays(calendar, ctx.today),
+      },
       quietHours: ctx.settings.quietHours,
       defaultDedupeDays: ctx.settings.defaultDedupeDays,
       maxDepth: ctx.settings.maxDepth,

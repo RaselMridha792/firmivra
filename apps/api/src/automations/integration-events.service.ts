@@ -13,9 +13,10 @@ export interface ProviderAutomationEventInput {
 }
 
 /**
- * The integration adapter calls this only after its provider signature has been verified. There
- * is no unsigned generic webhook route. Only normalized fields are stored; the provider event id
- * is hashed before persistence and the provider payload is never accepted here.
+ * Automations Review 3 R03: keeps one client event a provider adapter reported (Integrations calls
+ * this with what an adapter's sync returned, for the types the adapter lists). There is no
+ * unsigned generic webhook route. Only normalized fields are stored; the provider event id is
+ * hashed before persistence and the provider payload is never accepted here.
  */
 @Injectable()
 export class AutomationIntegrationEventsService {
@@ -41,7 +42,12 @@ export class AutomationIntegrationEventsService {
       async (tx) => {
         const [connection, client] = await Promise.all([
           tx.integrationConnection.findFirst({
-            where: { businessId: input.businessId, id: input.connectionId, status: 'CONNECTED' },
+            // A sync that is still finishing its bookkeeping reports for a live connection too.
+            where: {
+              businessId: input.businessId,
+              id: input.connectionId,
+              status: { in: ['CONNECTED', 'SYNCING'] },
+            },
             select: { id: true },
           }),
           tx.client.findFirst({

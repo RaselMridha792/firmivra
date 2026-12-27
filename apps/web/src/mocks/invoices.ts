@@ -1701,6 +1701,21 @@ export function createMyInvoicesMock(
             m.title.toLowerCase().includes(search),
         )
         .sort(portalOrder);
+      // R10: 'firmivra-mock:portal-invoices' = 'many' adds 120 older paid invoices to the list.
+      try {
+        const paidOne = found.find((m) => m.status === 'PAID');
+        if (paidOne && sessionStorage.getItem('firmivra-mock:portal-invoices') === 'many') {
+          for (let n = 1; n <= 120; n++) {
+            found.push({
+              ...paidOne,
+              id: invoiceId(9_000 + n),
+              number: `INV-2020-${String(n).padStart(4, '0')}`,
+            });
+          }
+        }
+      } catch {
+        // No storage: only the usual invoices.
+      }
       // Q23: a spec turns the firm's bank payments on with sessionStorage 'firmivra-mock:ach'.
       let bankPayments = false;
       try {
