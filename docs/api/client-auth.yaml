@@ -519,9 +519,61 @@ paths:
             `NOT_PENDING` (someone already approved or declined it), `CLIENT_NOT_LINKABLE` (the
             record's email is not the sign-up's verified email, or the record already has a
             primary portal login) or `DUPLICATE_EMAIL` (no `clientId`, but a client of the firm
-            already has this email)
+            already has this email) or `CLASSIFICATION_REQUIRED` (the applicant was not sure of the
+            account type: send `accountType` to create a new record)
           content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+
+  /client-sign-ups/{clientAccountId}/override-match:
+    post:
+      tags: [sign-ups]
+      operationId: overrideClientSignUpMatch
+      summary: Override the open phone and business contact matches, with a reason and evidence
+      description: |
+        Records who, when, why and what was checked on each open match; the request can then be
+        approved as a new client. An email match is never overridden. A retry with the same
+        `idempotencyKey` returns the first outcome.
+      security: [{ firmCookie: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/BusinessId' }
+        - { $ref: '#/components/parameters/ClientAccountId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason, evidence, version, idempotencyKey]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 300 }
+                evidence: { type: string, minLength: 1, maxLength: 500 }
+                version: { type: integer, minimum: 1 }
+                idempotencyKey: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Overridden
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [clientAccountId, overridden, version, correlationId]
+                properties:
+                  clientAccountId: { type: string, format: uuid }
+                  overridden: { type: integer, minimum: 1 }
+                  version: { type: integer, minimum: 1 }
+                  correlationId: { type: string, format: uuid }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403':
+          description: '`FORBIDDEN` (only the owner and admins) or `ORIGIN_NOT_ALLOWED` (not sent from the site''s own pages)'
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: |
+            `DUPLICATE_EMAIL` (an email match), `NOT_A_CANDIDATE` (no open match),
+            `STALE_VERSION` or `NOT_PENDING`
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiError' } } }
 
   /client-sign-ups/{clientAccountId}/decline:
     post:
@@ -729,6 +781,23 @@ components:
           properties:
             termsVersion: { type: integer, minimum: 1 }
             privacyVersion: { type: integer, minimum: 1 }
+        business:
+          description: Required for BUSINESS, refused (400) for INDIVIDUAL. Never the EIN itself.
+          type: object
+          additionalProperties: false
+          required: [name, addressLine1, city, state, postalCode, einStatus]
+          properties:
+            name: { type: string, minLength: 1, maxLength: 200 }
+            addressLine1: { type: string, minLength: 1, maxLength: 100 }
+            addressLine2: { type: string, maxLength: 100 }
+            city: { type: string, minLength: 1, maxLength: 60 }
+            state: { type: string, description: 'Two-letter US state or territory code' }
+            postalCode: { type: string, pattern: '^\d{5}(-\d{4})?$' }
+            einStatus: { type: string, enum: [HAS_EIN, NOT_APPLICABLE, TO_BE_APPLIED_FOR] }
+        accountTypeUnsure:
+          type: boolean
+          default: false
+          description: The firm confirms the account type; never approved automatically
     SignUpState:
       type: object
       required: [step, email, phoneMasked, resendAvailableAt]
@@ -812,6 +881,10 @@ components:
             Link to this existing client record of the firm instead of creating one. Only a record
             whose email is the sign-up's verified email (both lower-cased) and that has no primary
             portal login yet.
+        accountType:
+          type: string
+          enum: [INDIVIDUAL, BUSINESS]
+          description: The type the firm confirms for a new record; needed when the applicant was not sure
     ApproveSignUpResponse:
       type: object
       required: [clientAccountId, clientId, status, approvedAt]

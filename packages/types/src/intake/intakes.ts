@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IntakeStatus, ScanStatus } from '../db-enums.js';
+import { IntakeStatus, ScanStatus, SignatureMethod } from '../db-enums.js';
 import { type ApiRequest, parseInput } from '../client.js';
 import { CalendarDate, ClientId } from '../clients/schemas.js';
 import { text } from '../clients/text.js';
@@ -82,6 +82,22 @@ export const IntakeView = IntakeSummary.extend({
   /** False while the client can change the answers (SENT, IN_PROGRESS, NEEDS_CORRECTION). */
   locked: z.boolean(),
   uploads: z.array(IntakeFile),
+  /**
+   * Intake guide A SH-04.1: how the latest submitted version was signed; null before that and when
+   * nothing was signed. `imagePng` is the drawing (PNG, base64) of a DRAWN signature.
+   */
+  signature: z
+    .object({
+      printedName: z.string(),
+      typedSignature: z.string(),
+      method: SignatureMethod,
+      title: z.string().nullable(),
+      signedAt: DateTime,
+      agreements: z.array(z.object({ title: z.string(), version: z.number().int() })),
+      imagePng: z.string().nullable(),
+    })
+    .nullable()
+    .optional(),
 }).superRefine(refuseFullNumbers);
 export type IntakeView = z.infer<typeof IntakeView>;
 

@@ -170,6 +170,11 @@ test.describe('Begin Online with the service agreement off', () => {
     await expect(page.getByRole('button', { name: 'Submit Intake Form' })).toBeVisible({
       timeout: 30_000,
     });
+    // Intake guide A SH-04.2: the step's name says so too, the same everywhere.
+    await expect(page.getByTestId('step-line')).toHaveText('Step 3 of 3: Review & Submit');
+    await expect(page.locator('[aria-current="step"]')).toContainText('Review & Submit');
+    await expect(page.getByTestId('step-banner')).toContainText('Review & Submit');
+    await expect(page.getByTestId('intake-page')).not.toContainText('Review & Sign');
     // No agreement and no signature fields; the Terms and Privacy box and its two policies stay.
     await expect(page.getByLabel('Signature (type your full name) *')).toHaveCount(0);
     const legal = page.getByTestId('legal-acceptance');

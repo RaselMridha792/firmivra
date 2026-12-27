@@ -1,19 +1,25 @@
 'use client';
 
-import { ApiRequestError, type ApproveSignUpResponse, type ClientSignUp } from '@firmivra/types';
-import { Button, Modal } from '@firmivra/ui';
+import {
+  type AccountType,
+  ApiRequestError,
+  type ApproveSignUpResponse,
+  type ClientSignUp,
+} from '@firmivra/types';
+import { Button, Modal, Select } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
 import { CLIENTS } from '../../clients/_components/client-parts';
-import { SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
+import { ACCOUNT_TYPE_CHOICES, SIGN_UP_ERRORS, SIGN_UPS } from './sign-up-parts';
 
 /**
  * Approve's confirmation (Octavia's spec, section 3): the applicant, the firm and what happens,
- * before anything changes. Cancel and Escape change nothing.
+ * before anything changes. Cancel and Escape change nothing. R04: when the applicant wasn't sure
+ * of the account type, the member chooses it here first.
  */
 export function ApproveDialog({
   signUp,
@@ -28,9 +34,12 @@ export function ApproveDialog({
   const queryClient = useQueryClient();
   // One key while the dialog is open: a retry after a lost answer returns the first outcome.
   const keyRef = useRef<string | null>(null);
+  const [accountType, setAccountType] = useState<AccountType | ''>('');
+  const unsure = signUp?.classificationReview === true;
   const approve = useApiMutation(
     (s: ClientSignUp) =>
       api.clientSignUps.approve(s.clientAccountId, {
+        ...(s.classificationReview && accountType ? { accountType } : {}),
         version: s.version,
         idempotencyKey: (keyRef.current ??= crypto.randomUUID()),
       }),
@@ -39,6 +48,7 @@ export function ApproveDialog({
   const close = () => {
     approve.reset();
     keyRef.current = null;
+    setAccountType('');
     onClose();
   };
   return (
@@ -49,6 +59,23 @@ export function ApproveDialog({
           client portal opens. We email them that it&apos;s ready. Approving enrolls them in no
           service and sends no invoice.
         </p>
+        {unsure ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-sm text-text">
+              {signUp?.name} was not sure which account type fits. Confirm it before you approve.
+            </p>
+            <Select
+              label="Account type for the client record"
+              value={accountType}
+              onChange={(e) => {
+                // Another choice is another request, so it needs its own key.
+                keyRef.current = null;
+                setAccountType(e.target.value as AccountType | '');
+              }}
+              options={[{ value: '', label: 'Choose the account type' }, ...ACCOUNT_TYPE_CHOICES]}
+            />
+          </div>
+        ) : null}
         {approve.error ? (
           <p role="alert" className="text-sm text-danger">
             {errorMessage(approve.error, SIGN_UP_ERRORS)}
@@ -63,7 +90,7 @@ export function ApproveDialog({
           </Button>
           <Button
             type="button"
-            disabled={approve.isPending || !signUp}
+            disabled={approve.isPending || !signUp || (unsure && !accountType)}
             onClick={() =>
               signUp &&
               approve.mutate(signUp, {
@@ -71,6 +98,7 @@ export function ApproveDialog({
                   void queryClient.invalidateQueries({ queryKey: CLIENTS });
                   approve.reset();
                   keyRef.current = null;
+                  setAccountType('');
                   onDone(done);
                 },
                 // Someone else decided, or a match appeared: reload what the server says now.

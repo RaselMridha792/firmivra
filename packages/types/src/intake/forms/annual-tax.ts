@@ -167,8 +167,10 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
               "Qualifying relative: not anyone's qualifying child, related to you or lived with you all year, with gross income under that year's limit.",
               'Support for a qualifying relative: you provided more than half of their total support for the year.',
               'Every dependent: a U.S. citizen, U.S. national, U.S. resident alien, or a resident of Canada or Mexico, and generally not filing a joint return.',
-              "Identification: each dependent needs an SSN, ITIN or ATIN. The Child Tax Credit needs an SSN valid for employment, issued by the return's due date.",
-              'Child Tax Credit: generally a qualifying child under 17 at the end of the year. Credit for Other Dependents: other dependents, such as older children or qualifying relatives.',
+              // AT-06.3: where a rule differs by year, the point names the years.
+              "Identification: each dependent needs an SSN, ITIN or ATIN. From 2018, the Child Tax Credit needs the child to have an SSN valid for employment, issued by the return's due date.",
+              'Child Tax Credit: generally a qualifying child under 17 at the end of the year (under 18 for 2021 only).',
+              'Credit for Other Dependents, from 2018: other dependents, such as older children or qualifying relatives.',
             ],
             links: [
               // AT-06.1: the current edition always; a past year's own edition when it is out.
@@ -295,11 +297,18 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
         'childTaxCredit',
         'Child Tax Credit for {taxYear}',
         [
+          // The Credit for Other Dependents began with 2018 returns, so an earlier year never names it.
+          f.info(
+            'childTaxCreditBefore2018',
+            'The rule for {taxYear}',
+            'For {taxYear}, the Child Tax Credit is for a qualifying child under 17 at the end of the year. The Credit for Other Dependents did not exist yet: it began in 2018.',
+            { showIf: yearIn('taxYear', undefined, 2017) },
+          ),
           f.info(
             'childTaxCreditBefore2021',
             'The rule for {taxYear}',
             'For {taxYear}, the Child Tax Credit is for a qualifying child under 17 at the end of the year. Older children and other dependents may qualify for the Credit for Other Dependents.',
-            { showIf: yearIn('taxYear', undefined, 2020) },
+            { showIf: yearIn('taxYear', 2018, 2020) },
           ),
           f.info(
             'childTaxCredit2021',

@@ -23,6 +23,7 @@ import {
   DeclineSignUpRequest,
   KeepSignUpPendingRequest,
   LinkSignUpRequest,
+  OverrideSignUpMatchRequest,
   RecordSignUpChecksRequest,
   RestoreSignUpAccessRequest,
   type SignUpChecks,
@@ -77,6 +78,7 @@ const signUpItem = (n: number, fields: Partial<ClientSignUp>): ClientSignUp => (
   declineReason: null,
   match: null,
   client: null,
+  classificationReview: false,
   version: 1,
   ...fields,
 });
@@ -682,6 +684,8 @@ export function createClientSignUpsMock(
       email: 'lee@example.com',
       phone: '+14045550199',
       signedUpAt: '2026-10-06T21:15:00.000Z',
+      // R04: Lee wasn't sure of the account type, so approving asks for it.
+      classificationReview: true,
     }),
     signUpItem(4, {
       name: 'Alex Moe',
@@ -726,14 +730,35 @@ export function createClientSignUpsMock(
   // Resolve Existing Account (D2): resolutions and checks per request and record, and the
   // review's own steps for the history.
   const pair = (accountId: string, clientId: string) => `${accountId}:${clientId}`;
-  const resolutions = new Map<string, 'NOT_A_MATCH' | 'VERIFIED'>();
+  const resolutions = new Map<string, 'NOT_A_MATCH' | 'VERIFIED' | 'OVERRIDDEN'>();
   const recordedChecks = new Map<string, SignUpChecks>();
   const steps = new Map<string, SignUpEvent[]>();
-  const step = (accountId: string, kind: SignUpEvent['kind'], note: string | null = null) =>
+  const step = (
+    accountId: string,
+    kind: SignUpEvent['kind'],
+    note: string | null = null,
+    evidence: string | null = null,
+  ) =>
     steps.set(accountId, [
       ...(steps.get(accountId) ?? []),
-      { kind, at: new Date().toISOString(), actorName: MOCK_DECIDER, note },
+      { kind, at: new Date().toISOString(), actorName: MOCK_DECIDER, note, evidence },
     ]);
+  /** R04: what the Business sign-ups say about their business. */
+  const businesses = new Map<string, NonNullable<ClientSignUpDetail['business']>>([
+    [
+      // Jane Roe, the Business sign-up.
+      signUpItem(2, {}).clientAccountId,
+      {
+        name: 'Roe Garden Supply LLC',
+        addressLine1: '456 Sample Rd',
+        addressLine2: 'Suite 2',
+        city: 'Lawrenceville',
+        state: 'GA',
+        postalCode: '30046',
+        einStatus: 'TO_BE_APPLIED_FOR',
+      },
+    ],
+  ]);
   const freshChecks = (accountId: string, clientId: string) => {
     const c = recordedChecks.get(pair(accountId, clientId));
     return c && Date.parse(c.expiresAt) > Date.now() ? c : null;
@@ -778,7 +803,9 @@ export function createClientSignUpsMock(
   /** As the API: an email match always holds a request back, a phone match until resolved. */
   const holding = (row: ClientSignUp) =>
     candidatesOf(row).filter(
-      (c) => c.matchedOn.includes('email') || c.resolution !== 'NOT_A_MATCH',
+      (c) =>
+        c.matchedOn.includes('email') ||
+        (c.resolution !== 'NOT_A_MATCH' && c.resolution !== 'OVERRIDDEN'),
     );
   const withMatch = (row: ClientSignUp): ClientSignUp => ({
     ...copy(row),
@@ -851,13 +878,14 @@ export function createClientSignUpsMock(
       return ClientSignUpDetail.parse({
         ...withMatch(row),
         automatic: false,
+        business: businesses.get(row.clientAccountId) ?? null,
         emailDelivery: delivery,
         allowedActions: waiting
           ? [
               ...(open.length ? [] : ['APPROVE']),
               'DECLINE',
               'KEEP_PENDING',
-              ...(resolvable ? ['NOT_A_MATCH'] : []),
+              ...(resolvable ? ['NOT_A_MATCH', 'OVERRIDE_MATCH'] : []),
             ]
           : delivery?.status === 'FAILED' && delivery.email === 'APPROVAL'
             ? ['RETRY_EMAIL']
@@ -912,11 +940,17 @@ export function createClientSignUpsMock(
     approve: async (clientAccountId, body) => {
       await pause();
       allowed();
-      const { clientId, version, idempotencyKey } = parseInput(ApproveSignUpRequest, body);
+      const { clientId, accountType, version, idempotencyKey } = parseInput(
+        ApproveSignUpRequest,
+        body,
+      );
       const prior = outcomes.get(idempotencyKey);
       if (prior) return copy(prior as Awaited<ReturnType<ClientSignUpsClient['approve']>>);
       const row = pending(clientAccountId);
       current(row, version);
+      if (row.classificationReview && !clientId && !accountType) {
+        throw fail(409, error('CLASSIFICATION_REQUIRED', 'Confirm the account type to approve'));
+      }
       if (clientId) {
         const record = records.find((r) => r.clientId === clientId);
         if (!record) throw fail(404, error('NOT_FOUND', 'Not found'));
@@ -935,7 +969,17 @@ export function createClientSignUpsMock(
         displayName: row.name,
       };
       rows = rows.map((r) =>
-        r === row ? { ...r, status: 'APPROVED', approvedAt, client, version: version + 1 } : r,
+        r === row
+          ? {
+              ...r,
+              status: 'APPROVED',
+              approvedAt,
+              client,
+              accountType: (clientId ? undefined : accountType) ?? r.accountType,
+              classificationReview: false,
+              version: version + 1,
+            }
+          : r,
       );
       decidedBy.set(row.clientAccountId, MOCK_DECIDER);
       const done = {
@@ -1108,6 +1152,35 @@ export function createClientSignUpsMock(
       const done = {
         clientAccountId: row.clientAccountId,
         resolved: phone.length,
+        version: version + 1,
+        correlationId: crypto.randomUUID(),
+      };
+      outcomes.set(idempotencyKey, done);
+      return copy(done);
+    },
+    // R04: recorded with who, when, the reason and what was checked; Approve is then possible.
+    overrideMatch: async (clientAccountId, body) => {
+      await pause();
+      allowed();
+      const { reason, evidence, version, idempotencyKey } = parseInput(
+        OverrideSignUpMatchRequest,
+        body,
+      );
+      const prior = outcomes.get(idempotencyKey);
+      if (prior) return copy(prior as Awaited<ReturnType<ClientSignUpsClient['overrideMatch']>>);
+      const row = pending(clientAccountId);
+      current(row, version);
+      const open = holding(row);
+      if (open.some((c) => c.matchedOn.includes('email'))) throw fail(409, errors.duplicateEmail);
+      const phone = open.filter((c) => c.resolution === 'OPEN');
+      if (!phone.length) throw fail(409, error('NOT_A_CANDIDATE', 'Nothing to resolve'));
+      for (const c of phone)
+        resolutions.set(pair(row.clientAccountId, c.record.clientId), 'OVERRIDDEN');
+      rows = rows.map((r) => (r === row ? { ...r, version: version + 1 } : r));
+      step(row.clientAccountId, 'MATCH_OVERRIDDEN', reason, evidence);
+      const done = {
+        clientAccountId: row.clientAccountId,
+        overridden: phone.length,
         version: version + 1,
         correlationId: crypto.randomUUID(),
       };

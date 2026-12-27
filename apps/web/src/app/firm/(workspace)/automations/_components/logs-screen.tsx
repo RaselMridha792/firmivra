@@ -574,7 +574,17 @@ function LogDetails({
             <dt className="text-text">Duration:</dt>
             <dd className="text-heading">{seconds(d.durationMs)}</dd>
           </dl>
-          {d.error ? (
+          {/* Automations Review 3 R11, R12: a run the engine skipped (a missed run, a conflicting
+              rule, the duplicate window) did not fail: it says why it did nothing, not "Error". */}
+          {d.error && d.status === 'SKIPPED' ? (
+            <p
+              role="status"
+              className="mt-3 rounded-lg bg-warning-soft p-3 text-sm text-warning"
+              data-testid="run-skip-reason"
+            >
+              Skipped: {d.error.message}
+            </p>
+          ) : d.error ? (
             <p
               role="alert"
               className="mt-3 rounded-lg bg-danger-soft p-3 text-sm text-danger"
@@ -618,6 +628,13 @@ function LogDetails({
                   </tr>
                 </thead>
                 <tbody data-testid="action-log">
+                  {d.actions.length === 0 ? (
+                    <tr className="border-t border-divider">
+                      <td colSpan={5} className="px-3 py-2 text-muted">
+                        No action ran for this record.
+                      </td>
+                    </tr>
+                  ) : null}
                   {d.actions.map((a) => (
                     <tr key={a.actionKey} className="border-t border-divider">
                       <td className="px-3 py-2 whitespace-nowrap">
