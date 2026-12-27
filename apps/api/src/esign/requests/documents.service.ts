@@ -44,6 +44,7 @@ import {
   savedOrRefused,
   toDocument,
 } from './requests.service.js';
+import { docxToPdf } from '../engine/docx-pdf.js';
 
 type Store = Pick<
   EsignStore,
@@ -77,6 +78,8 @@ const budgetFor = (file: { sizeBytes: number; contentType: string }) =>
   file.sizeBytes * (file.contentType === 'application/pdf' ? PDF_PARSE_FACTOR : 1);
 
 /** A CLEAN file's bytes for the page viewer. */
+const WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
 export interface EsignContent {
   bytes: Uint8Array;
   contentType: EsignContentType;
@@ -360,6 +363,10 @@ export class EsignDocumentsService {
         throw esignRefusal('FILE_BLOCKED');
       }
       await this.audit.log('esign.document_read', entity(id), { documentId });
+      // FS-C04: the page viewer shows a Word file as the PDF pages it is sent as.
+      if (doc.contentType === WORD) {
+        return { bytes: await docxToPdf(bytes), contentType: 'application/pdf' };
+      }
       return { bytes, contentType: doc.contentType };
     };
     return readBudget.hold(doc.sizeBytes, filesBusy, read, keep);

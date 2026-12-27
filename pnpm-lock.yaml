@@ -111,6 +111,9 @@ importers:
       jose:
         specifier: ^6.2.12
         version: 6.2.12
+      jszip:
+        specifier: 3.10.2
+        version: 3.10.2
       mammoth:
         specifier: 1.8.0
         version: 1.8.0

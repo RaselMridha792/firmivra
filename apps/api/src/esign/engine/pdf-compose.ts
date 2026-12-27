@@ -8,10 +8,7 @@ import {
   type PDFObject,
   type PDFPage,
   PDFRef,
-  rgb,
-  StandardFonts,
 } from 'pdf-lib';
-import mammoth from 'mammoth';
 import { ESIGN_MAX_PAGES, type EsignPage, UPLOAD_LIMITS } from '@firmivra/types';
 import {
   EsignEngineError,
@@ -20,7 +17,9 @@ import {
   type SourceFile,
 } from './engine.types.js';
 import { type ImageHeader, readImageHeader } from './images.js';
-import { printableWith } from './pdf-finalize.js';
+import { docxToPdf } from './docx-pdf.js';
+
+export { docxToPdf };
 
 // Inspect and compose (R18 step 3). Everything runs in memory on files of at most 10 MB.
 
@@ -177,86 +176,6 @@ function imageShownSize(header: ImageHeader): PageSize {
   return turned
     ? imagePageSize(header.height, header.width)
     : imagePageSize(header.width, header.height);
-}
-
-/** Converts a DOCX Word document to a clean PDF with its paragraphs rendered onto Letter pages. */
-export async function docxToPdf(bytes: Uint8Array): Promise<Uint8Array> {
-  let rawText: string;
-  try {
-    const res = await mammoth.extractRawText({ buffer: Buffer.from(bytes) });
-    rawText = res.value;
-  } catch {
-    rawText = '';
-  }
-
-  const doc = await PDFDocument.create({ updateMetadata: false });
-  const font = doc.embedStandardFont(StandardFonts.Helvetica);
-
-  const margin = 54;
-  const pageWidth = LETTER.short;
-  const pageHeight = LETTER.long;
-  const contentWidth = pageWidth - margin * 2;
-  const fontSize = 10.5;
-  const lineHeight = 15;
-  const paragraphGap = 8;
-
-  let page = doc.addPage([pageWidth, pageHeight]);
-  let y = pageHeight - margin;
-
-  const paragraphs = rawText.split(/\r?\n/);
-  for (const para of paragraphs) {
-    const trimmed = para.trim();
-    if (!trimmed) {
-      y -= paragraphGap;
-      if (y < margin + lineHeight) {
-        page = doc.addPage([pageWidth, pageHeight]);
-        y = pageHeight - margin;
-      }
-      continue;
-    }
-
-    const words = trimmed.split(/\s+/);
-    let currentLine = '';
-    for (const word of words) {
-      const candidate = currentLine ? `${currentLine} ${word}` : word;
-      const cleanCandidate = printableWith(font, candidate);
-      const width = font.widthOfTextAtSize(cleanCandidate, fontSize);
-      if (width > contentWidth && currentLine) {
-        if (y < margin + lineHeight) {
-          page = doc.addPage([pageWidth, pageHeight]);
-          y = pageHeight - margin;
-        }
-        page.drawText(printableWith(font, currentLine), {
-          x: margin,
-          y: y - fontSize,
-          size: fontSize,
-          font,
-          color: rgb(0.1, 0.1, 0.1),
-        });
-        y -= lineHeight;
-        currentLine = word;
-      } else {
-        currentLine = candidate;
-      }
-    }
-
-    if (currentLine) {
-      if (y < margin + lineHeight) {
-        page = doc.addPage([pageWidth, pageHeight]);
-        y = pageHeight - margin;
-      }
-      page.drawText(printableWith(font, currentLine), {
-        x: margin,
-        y: y - fontSize,
-        size: fontSize,
-        font,
-        color: rgb(0.1, 0.1, 0.1),
-      });
-      y -= lineHeight + paragraphGap;
-    }
-  }
-
-  return doc.save({ useObjectStreams: false });
 }
 
 /** Pages and their shown sizes; an image is one page. */

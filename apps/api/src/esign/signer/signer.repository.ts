@@ -1,4 +1,8 @@
-import type { EsignContentType, EsignRequestStatus, SignatureMethod } from '@firmivra/types';
+import type {
+  EsignRequestStatus,
+  SignatureMethod,
+  SignerAttachmentContentType,
+} from '@firmivra/types';
 import type { EsignCodeKind } from '../engine/engine.types.js';
 import type {
   EsignEventRecord,
@@ -43,7 +47,7 @@ export interface SignerAttachment {
   fieldId: string;
   key: string;
   fileName: string;
-  contentType: EsignContentType;
+  contentType: SignerAttachmentContentType;
   sizeBytes: number;
   sha256: string;
   scanStatus: 'PENDING' | 'CLEAN' | 'INFECTED' | 'FAILED';

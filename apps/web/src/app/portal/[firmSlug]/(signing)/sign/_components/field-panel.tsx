@@ -3,7 +3,7 @@
 import {
   ApiRequestError,
   DOCUMENT_ERRORS,
-  EsignContentType,
+  SignerAttachmentContentType,
   ESIGN_ERRORS,
   type SignerField,
   type SigningClient,
@@ -142,8 +142,8 @@ function AttachmentInput({
     try {
       const saved = await uploadFile(file, {
         start: (facts) => {
-          // Attachments take PDF, JPG and PNG only (uploadFile also knows Excel and Word).
-          const type = EsignContentType.safeParse(facts.contentType);
+          // Attachments take PDF, JPG and PNG only (uploadFile also knows Excel and Word; FS-C04).
+          const type = SignerAttachmentContentType.safeParse(facts.contentType);
           if (!type.success) {
             throw new ApiRequestError(400, 'FILE_TYPE_NOT_ALLOWED', 'Not PDF, JPG or PNG');
           }

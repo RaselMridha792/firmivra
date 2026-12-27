@@ -263,6 +263,14 @@ describe('Firm Sign signing on PostgreSQL', () => {
       ...{ fieldId: field.id, fileName: 'fake-id.pdf', contentType: 'application/pdf' },
       ...{ sizeBytes: bytes.byteLength, sha256: sha256(bytes) },
     };
+    // FS-C04: a Word file is refused with a clear 400, never a server error.
+    const word = await b.call('post', '/attachments/uploads', {
+      ...facts,
+      fileName: 'fake-id.docx',
+      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    expect(word.status).toBe(400);
+    expect(JSON.stringify(word.body)).toContain('Word files can’t be attached here');
     const started = await b.call('post', '/attachments/uploads', facts);
     expect(started.status).toBe(200);
     const ticket = started.body as { url: string; uploadToken: string };

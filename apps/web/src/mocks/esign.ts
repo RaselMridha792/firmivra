@@ -1112,8 +1112,9 @@ export function createEsignMock(
       const d = esignStore()
         .details.flatMap((r) => r.documents)
         .find((x) => x.id === documentId);
-      // Every image shows the same small PNG, whatever its type.
-      return d && d.contentType !== 'application/pdf'
+      // Every image shows the same small PNG, whatever its type; a Word file comes as its PDF
+      // (FS-C04), as from the API.
+      return d && d.contentType.startsWith('image/')
         ? `data:image/png;base64,${SAMPLE_PNG_BASE64}`
         : SAMPLE_PDF_URL;
     },

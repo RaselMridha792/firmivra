@@ -9,7 +9,7 @@ import {
   EsignRecipientRole,
   EsignRequestStatus,
 } from './enums.js';
-import { EsignContentType, EsignFieldId } from './schemas.js';
+import { EsignFieldId } from './schemas.js';
 
 // Firm Sign (R13), signer side: the pages a recipient opens from their email, on the portal host
 // at /{slug}/sign#t=<token>, and the portal's Signature center for signed-in clients.
@@ -255,6 +255,16 @@ export type SignerDeclineBody = z.input<typeof SignerDeclineBody>;
  * 100 MB; a PUT or, for a larger file, a multipart upload). Takes `uploadFile()`'s facts plus the
  * field. The file is checked for malware before the firm can open it.
  */
+/**
+ * FS-C04: what a signer may attach: PDF, JPG or PNG. Word files are refused with a 400 here (the
+ * attachment table takes no Word file).
+ */
+export const SignerAttachmentContentType = z.enum(
+  ['application/pdf', 'image/jpeg', 'image/png'],
+  'Attach a PDF, JPG or PNG file. Word files can’t be attached here.',
+);
+export type SignerAttachmentContentType = z.infer<typeof SignerAttachmentContentType>;
+
 export const SignerAttachmentUploadBody = z
   .strictObject({
     fieldId: EsignFieldId,
@@ -263,7 +273,7 @@ export const SignerAttachmentUploadBody = z
       .min(1)
       .max(255)
       .regex(/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}/\\]+$/u, 'This file name is not allowed'),
-    contentType: EsignContentType,
+    contentType: SignerAttachmentContentType,
     sizeBytes: z
       .number()
       .int()
