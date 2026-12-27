@@ -516,11 +516,20 @@ describe('R08 and R09: fiscal-year due dates and the liability year a rule needs
     expect(given.items.every((i) => i.dueOn === '2031-04-15' && i.basis === null)).toBe(true);
   });
 
-  const listOf = async (ruleId: string, clientId: string) =>
-    exact(
-      ComplianceSuggestionPage,
-      await call('get', `/compliance/suggestions?ruleId=${ruleId}&pageSize=100`, people.ownerA),
-    ).items.filter((i) => i.client.id === clientId);
+  /** The client's records for the rule, open and decided (the list shows only open ones by default). */
+  const listOf = async (ruleId: string, clientId: string) => {
+    const pages = [];
+    for (const decision of ['OPEN', 'CONFIRMED', 'DISMISSED']) {
+      const query = `ruleId=${ruleId}&clientId=${clientId}&decision=${decision}`;
+      pages.push(
+        exact(
+          ComplianceSuggestionPage,
+          await call('get', `/compliance/suggestions?${query}`, people.ownerA),
+        ),
+      );
+    }
+    return pages.flatMap((page) => page.items);
+  };
   const confirm = (id: string) =>
     call('post', `/compliance/suggestions/${id}/confirm`, people.ownerA, {});
   const saveYearEnd = async (clientId: string, month: number, day: number) =>
