@@ -177,6 +177,7 @@ function seed(): Store {
       durationMinutes: 30,
       locationKind: 'VIDEO',
       clientBookable: true,
+      serviceInactive: false,
       cancelCutoffHours: 0,
       sortOrder: n - 1,
       archivedAt: null,
@@ -193,6 +194,8 @@ function seed(): Store {
     }),
     type(3, { name: 'Internal planning', clientBookable: false }),
     type(4, { name: 'Old intake call', archivedAt: at }),
+    // R16: open to client booking, but its service is not active, so clients never see it.
+    type(5, { name: 'Payroll setup call', serviceInactive: true }),
   ];
   const hours = new Map<string, WorkingHoursRange[]>([
     [
@@ -481,6 +484,7 @@ export function createAppointmentTypesMock(
       const created: AppointmentType = {
         id: id('2', s.next++),
         ...input,
+        serviceInactive: false,
         sortOrder: input.sortOrder ?? s.types.length,
         archivedAt: null,
       };
@@ -545,7 +549,10 @@ export function createAppointmentTypesMock(
 const MOCK_PORTAL = process.env.NEXT_PUBLIC_PORTAL_BASE_URL ?? 'http://portal.localhost:3000';
 /** Whether a type's booking link takes bookings, as the API decides it. */
 const publicState = (t: AppointmentType) =>
-  t.archivedAt ? 'ARCHIVED' : t.clientBookable ? 'LIVE' : 'HIDDEN';
+  t.archivedAt ? 'ARCHIVED' : openToClients(t) ? 'LIVE' : 'HIDDEN';
+/** R16, as the API: open to client booking, and its service (if any) is active. */
+const openToClients = (t: AppointmentType) =>
+  t.clientBookable && !t.archivedAt && !t.serviceInactive;
 
 /**
  * `api.publicBooking(slug)` in mock mode: the types of the mock firm (every slug reads the same
@@ -980,10 +987,14 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
   const sameDayBlocked = () =>
     typeof window !== 'undefined' &&
     sessionStorage.getItem('firmivra-mock:same-day-block') === 'on';
+  /** A client with no appointments (mock switch: `firmivra-mock:my-appointments` = 'none'). */
+  const hasNone = () =>
+    typeof window !== 'undefined' &&
+    sessionStorage.getItem('firmivra-mock:my-appointments') === 'none';
   /** The firm's calendar date of an instant ('YYYY-MM-DD'). */
   const dateOf = (iso: string) => new Date(localDay(Date.parse(iso))).toISOString().slice(0, 10);
   const bookable = (typeId: string) => {
-    const t = db().types.find((x) => x.id === typeId && x.clientBookable && !x.archivedAt);
+    const t = db().types.find((x) => x.id === typeId && openToClients(x));
     if (!t) throw errors.notFound();
     return t;
   };
@@ -1050,7 +1061,7 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       await mockDelay();
       const { when } = parseInput(MyAppointmentsQuery, query);
       const now = Date.now();
-      const all = db().appointments.filter((a) => a.client?.id === client.id);
+      const all = hasNone() ? [] : db().appointments.filter((a) => a.client?.id === client.id);
       const upcoming = (a: Appointment) => a.status === 'SCHEDULED' && Date.parse(a.endsAt) > now;
       const items =
         when === 'upcoming'
@@ -1062,11 +1073,13 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       await mockDelay();
       return copy(
         db()
-          .types.filter((t) => t.clientBookable && !t.archivedAt)
+          .types.filter(openToClients)
           .map(
             ({ id: typeId, name, durationMinutes, locationKind, methods, cancelCutoffHours }) => ({
               id: typeId,
               name,
+              // R16: the mock's Tax consultation is for a service the firm shows to clients.
+              serviceName: name === 'Tax consultation' ? 'Tax Preparation' : null,
               durationMinutes,
               locationKind,
               methods,

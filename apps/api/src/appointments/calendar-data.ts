@@ -43,6 +43,33 @@ const memberRef = (m: { userId: string; user: { name: string } }): MemberRef => 
 });
 
 /** The firm's active members, by name. */
+/**
+ * Client Portal Review 3 R16: the types clients can book online. Open to client booking, not
+ * archived, and for no service or for one that is active now.
+ */
+export const CLIENT_BOOKABLE = {
+  clientBookable: true,
+  archivedAt: null,
+  OR: [{ serviceId: null }, { service: { is: { status: 'ACTIVE', archivedAt: null } } }],
+} satisfies Prisma.AppointmentTypeWhereInput;
+
+/** What `serviceInactive` and `openToClients` read of a type's service. */
+export const TYPE_SERVICE_SELECT = {
+  select: { status: true, archivedAt: true },
+} satisfies Prisma.ServiceDefaultArgs;
+
+/** R16: the type is for a service that is not active now. */
+export const serviceInactive = (
+  service: { status: string; archivedAt: Date | null } | null,
+): boolean => service !== null && (service.status !== 'ACTIVE' || service.archivedAt !== null);
+
+/** `CLIENT_BOOKABLE` for a type already read. */
+export const openToClients = (t: {
+  clientBookable: boolean;
+  archivedAt: Date | null;
+  service: { status: string; archivedAt: Date | null } | null;
+}): boolean => t.clientBookable && t.archivedAt === null && !serviceInactive(t.service);
+
 export async function activeMembers(tx: TxClient, businessId: string): Promise<MemberRef[]> {
   const rows = await tx.membership.findMany({
     where: { businessId, status: 'ACTIVE' },

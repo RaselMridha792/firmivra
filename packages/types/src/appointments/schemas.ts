@@ -164,8 +164,13 @@ export const AppointmentType = z.object({
   locationKind: LocationKind,
   /** The meeting methods it offers, in order (1 to 3). */
   methods: z.array(LocationKind),
-  /** Clients see and book only these. */
+  /** Clients see and book only these, and not while `serviceInactive`. */
   clientBookable: z.boolean(),
+  /**
+   * Client Portal Review 3 R16: the type is for a service that is not active now (a draft,
+   * inactive or archived), so clients can't book it online until the service is active again.
+   */
+  serviceInactive: z.boolean(),
   /** Clients reschedule or cancel until this many hours before; 0 = until the start. */
   cancelCutoffHours: z.number().int(),
   sortOrder: z.number().int(),
@@ -737,10 +742,12 @@ export const MyAppointmentsQuery = z.strictObject({
 });
 export type MyAppointmentsQuery = z.input<typeof MyAppointmentsQuery>;
 
-/** A type the client can book. */
+/** A type the client can book: open to client booking, and its service (if any) is active. */
 export const BookableType = z.object({
   id: z.uuid(),
   name: z.string(),
+  /** R16: the service it is for, when the firm shows that service to clients; else null. */
+  serviceName: z.string().nullable(),
   durationMinutes: z.number().int(),
   /** The first of `methods`. */
   locationKind: LocationKind,

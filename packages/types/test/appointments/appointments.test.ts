@@ -337,10 +337,15 @@ describe('meeting methods of an appointment type (A1)', () => {
       methods: ['PHONE', 'VIDEO'],
       cancelCutoffHours: 24,
     };
-    expect(BookableType.parse(read).methods).toEqual(['PHONE', 'VIDEO']);
+    expect(BookableType.parse({ ...read, serviceName: null }).methods).toEqual(['PHONE', 'VIDEO']);
     expect(
-      AppointmentType.parse({ ...read, clientBookable: true, sortOrder: 0, archivedAt: null })
-        .methods,
+      AppointmentType.parse({
+        ...read,
+        clientBookable: true,
+        serviceInactive: false,
+        sortOrder: 0,
+        archivedAt: null,
+      }).methods,
     ).toEqual(['PHONE', 'VIDEO']);
     const book = { typeId, startsAt: at };
     expect(BookMyAppointmentRequest.parse(book)).toEqual(book);

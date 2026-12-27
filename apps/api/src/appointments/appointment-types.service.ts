@@ -17,6 +17,7 @@ import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { DEFAULT_CUTOFF_HOURS } from './calendar.js';
+import { openToClients, serviceInactive, TYPE_SERVICE_SELECT } from './calendar-data.js';
 import { retryWhenBusy, tryLock, typeNamesLockKey } from './calendar-locks.js';
 import { errors, isUniqueViolation } from './errors.js';
 import { legacyKind, legacyMethods, sameMethods, typeMethods } from './scheduling-map.js';
@@ -34,18 +35,20 @@ const typeSelect = {
   clientBookable: true,
   sortOrder: true,
   archivedAt: true,
+  service: TYPE_SERVICE_SELECT,
 } satisfies Prisma.AppointmentTypeSelect;
 
 type TypeRow = Prisma.AppointmentTypeGetPayload<{ select: typeof typeSelect }>;
 
-/** Whether a type's public booking link takes bookings: archived first, then client self-booking. */
-const publicState = (t: { archivedAt: Date | null; clientBookable: boolean }) =>
-  t.archivedAt ? 'ARCHIVED' : t.clientBookable ? 'LIVE' : 'HIDDEN';
+/** Whether a type's public booking link takes bookings: archived first, then `openToClients`. */
+const publicState = (t: Parameters<typeof openToClients>[0]) =>
+  t.archivedAt ? 'ARCHIVED' : openToClients(t) ? 'LIVE' : 'HIDDEN';
 
 export function toAppointmentType(stored: TypeRow): AppointmentType {
-  const { meetingMethods: _stored, ...row } = stored;
+  const { meetingMethods: _stored, service, ...row } = stored;
   return {
     ...row,
+    serviceInactive: serviceInactive(service),
     methods: legacyMethods(typeMethods(stored)),
     locationKind: legacyKind(row.locationKind),
     // appointment_types.cancel_cutoff_hours is requested from R0; until then, the start (R17).
@@ -97,7 +100,13 @@ export class AppointmentTypesService {
     return this.database.withScope({ kind: 'business', businessId }, async (tx) => {
       const type = await tx.appointmentType.findFirst({
         where: { businessId, id },
-        select: { id: true, name: true, clientBookable: true, archivedAt: true },
+        select: {
+          id: true,
+          name: true,
+          clientBookable: true,
+          archivedAt: true,
+          service: TYPE_SERVICE_SELECT,
+        },
       });
       if (!type) throw errors.notFound();
       const firm = await tx.business.findUniqueOrThrow({

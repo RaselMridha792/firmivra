@@ -17,6 +17,7 @@ import {
   Appointment,
   AppointmentDetail,
   AppointmentType,
+  AppointmentTypeList,
   BookableTypeList,
   MyAppointment,
   MyAppointmentList,
@@ -368,6 +369,7 @@ describe('bookable types', () => {
       {
         id: consult.id,
         name: consult.name,
+        serviceName: null,
         durationMinutes: 30,
         locationKind: 'VIDEO',
         methods: ['VIDEO'],
@@ -376,6 +378,7 @@ describe('bookable types', () => {
       {
         id: long.id,
         name: long.name,
+        serviceName: null,
         durationMinutes: 60,
         locationKind: 'PHONE',
         methods: ['PHONE'],
@@ -603,6 +606,70 @@ describe('booking', () => {
       { serviceId: service.id, typeId: typed.id },
       { serviceId: null, typeId: consult.id },
     ]);
+  });
+
+  it('R16: a type is offered and booked only while its service is active', async () => {
+    const service = await asOwner(ids.firmP, (tx) =>
+      tx.service.create({
+        data: { businessId: ids.firmP, name: `Payroll setup ${run}`, kind: 'OTHER' },
+        select: { id: true },
+      }),
+    );
+    const typed = exact(
+      AppointmentType,
+      await firm('post', '/appointment-types', {
+        name: `Payroll call ${run}`,
+        durationMinutes: 30,
+        clientBookable: true,
+      }),
+      201,
+    );
+    expect(typed.serviceInactive).toBe(false);
+    await asOwner(ids.firmP, (tx) =>
+      tx.appointmentType.update({ where: { id: typed.id }, data: { serviceId: service.id } }),
+    );
+    const set = (data: {
+      status?: 'DRAFT' | 'ACTIVE' | 'INACTIVE';
+      archivedAt?: Date | null;
+      clientVisible?: boolean;
+    }) => asOwner(ids.firmP, (tx) => tx.service.update({ where: { id: service.id }, data }));
+    const offered = async () =>
+      exact(BookableTypeList, await portal('get', '/types', people.clientB)).items.find(
+        (t) => t.id === typed.id,
+      );
+    const startsAt = at(46, '09:00');
+    const slots = `/slots?typeId=${typed.id}&from=${startsAt.slice(0, 10)}&to=${startsAt.slice(0, 10)}`;
+
+    // Active: offered. Its name is the client's only once the firm shows the service to clients.
+    expect((await offered())?.serviceName).toBeNull();
+    await set({ clientVisible: true });
+    expect((await offered())?.serviceName).toBe(`Payroll setup ${run}`);
+    const mine = await book(people.clientB, typed.id, startsAt);
+
+    for (const state of [
+      { status: 'INACTIVE' as const },
+      { status: 'DRAFT' as const },
+      { status: 'ACTIVE' as const, archivedAt: new Date() },
+    ]) {
+      await set(state);
+      expect(await offered()).toBeUndefined();
+      expectError(await portal('get', slots, people.clientB), 404, 'NOT_FOUND');
+      expectError(
+        await portal('post', '', people.clientB, { typeId: typed.id, startsAt: at(46, '11:00') }),
+        404,
+        'NOT_FOUND',
+      );
+      const listed = exact(AppointmentTypeList, await firm('get', '/appointment-types')).items;
+      expect(listed.find((t) => t.id === typed.id)?.serviceInactive).toBe(true);
+    }
+    // One already booked can still be moved: its own times stay open to it.
+    const moving = await portal('get', `${slots}&excludeAppointmentId=${mine.id}`, people.clientB);
+    expect(exact(MySlotList, moving).slots.length).toBeGreaterThan(0);
+
+    await set({ status: 'ACTIVE', archivedAt: null });
+    expect((await offered())?.id).toBe(typed.id);
+    // The other tests count this firm's bookable types.
+    expect((await firm('post', `/appointment-types/${typed.id}/archive`)).status).toBe(200);
   });
 
   it('otherwise the free member with the fewest appointments that day (then by name)', async () => {
@@ -1074,6 +1141,7 @@ describe('meeting methods (A1), on the portal', () => {
     expect(await bookable()).toEqual({
       id: ways.id,
       name: ways.name,
+      serviceName: null,
       durationMinutes: 30,
       locationKind: 'PHONE',
       methods: ['PHONE', 'IN_PERSON', 'VIDEO'],

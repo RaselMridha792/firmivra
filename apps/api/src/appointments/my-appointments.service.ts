@@ -37,10 +37,13 @@ import {
   appointmentSelect,
   type AppointmentRow,
   busyTimes,
+  CLIENT_BOOKABLE,
   clientBusy,
   dateSpan,
   firmTimeZone,
   memberBusyBuffered,
+  openToClients,
+  TYPE_SERVICE_SELECT,
   workingHours,
 } from './calendar-data.js';
 import { lockAppointment, lockForBooking, retryWhenBusy } from './calendar-locks.js';
@@ -272,10 +275,13 @@ export class MyAppointmentsService {
     return me ? rows.map((r) => toMine(r, now.getTime(), me.clientId)) : [];
   }
 
-  /** The firm's client-bookable types that are not archived, with their meeting methods. */
+  /**
+   * The types clients can book (R16: `CLIENT_BOOKABLE`), with their meeting methods, and the
+   * service's name only when the firm shows that service to clients.
+   */
   async types(businessId: string): Promise<BookableType[]> {
     const rows = await this.database.forBusiness(businessId).appointmentType.findMany({
-      where: { businessId, clientBookable: true, archivedAt: null },
+      where: { businessId, ...CLIENT_BOOKABLE },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
@@ -283,11 +289,13 @@ export class MyAppointmentsService {
         durationMinutes: true,
         locationKind: true,
         meetingMethods: true,
+        service: { select: { name: true, clientVisible: true } },
       },
     });
     return rows.map((r) => ({
       id: r.id,
       name: r.name,
+      serviceName: r.service?.clientVisible ? r.service.name : null,
       durationMinutes: r.durationMinutes,
       locationKind: legacyKind(r.locationKind),
       methods: legacyMethods(typeMethods(r)),
@@ -314,6 +322,7 @@ export class MyAppointmentsService {
           durationMinutes: true,
           clientBookable: true,
           archivedAt: true,
+          service: TYPE_SERVICE_SELECT,
           ...BOOKING_RULES_SELECT,
         },
       });
@@ -321,9 +330,7 @@ export class MyAppointmentsService {
         moving !== null &&
         moving.typeId === q.typeId &&
         changeableUntil(moving, CLIENT_CHANGE_CUTOFF_HOURS, Date.now()) !== null;
-      if (!type || (!ownType && (!type.clientBookable || type.archivedAt))) {
-        throw errors.notFound();
-      }
+      if (!type || (!ownType && !openToClients(type))) throw errors.notFound();
       const minutes = moving && ownType ? lengthOf(moving) / MINUTE : type.durationMinutes;
       const members = await activeMembers(tx, businessId);
       const timeZone = await firmTimeZone(tx, businessId);
@@ -368,7 +375,7 @@ export class MyAppointmentsService {
       if (!me) throw errors.notFound();
       // Only types the client can book (as `types()`); anything else is 404.
       const type = await tx.appointmentType.findFirst({
-        where: { businessId, id: body.typeId, clientBookable: true, archivedAt: null },
+        where: { businessId, id: body.typeId, ...CLIENT_BOOKABLE },
         select: {
           id: true,
           durationMinutes: true,

@@ -82,7 +82,7 @@ const TONE: Record<Tone, string> = {
 
 /** Review 2 (row 3): whether a type's booking link takes bookings, as the API says it. */
 const linkState = (t: AppointmentType) =>
-  t.archivedAt ? 'ARCHIVED' : t.clientBookable ? 'LIVE' : 'HIDDEN';
+  t.archivedAt ? 'ARCHIVED' : t.clientBookable && !t.serviceInactive ? 'LIVE' : 'HIDDEN';
 
 /**
  * Octavia's A3 and Review 2 (P1 row 2): how far ahead clients can book: 2, 6 or 12 hours (kept in
@@ -260,7 +260,9 @@ export function TypesScreen({
               {
                 id: 'book',
                 label: 'Clients Can Book',
-                cell: (t) => (t.clientBookable ? 'Yes' : 'No'),
+                // R16: a type whose service is not active is not offered to clients.
+                cell: (t) =>
+                  !t.clientBookable ? 'No' : t.serviceInactive ? 'No, service inactive' : 'Yes',
               },
               {
                 id: 'cutoff',
