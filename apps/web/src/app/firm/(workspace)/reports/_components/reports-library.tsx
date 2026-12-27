@@ -20,7 +20,12 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
-import { EditScheduleDialog, RenameReportDialog, ScheduleReportDialog } from './report-dialogs';
+import {
+  EditScheduleDialog,
+  RenameReportDialog,
+  ScheduleReportDialog,
+  useMayChange,
+} from './report-dialogs';
 import {
   CATEGORY_META,
   CategoryTile,
@@ -110,6 +115,7 @@ export function ReportsLibrary() {
   const query = useDeferredValue(search);
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [schedule, setSchedule] = useState<SavedReportRow>();
+  const may = useMayChange();
   const [editing, setEditing] = useState<string>();
   const [renaming, setRenaming] = useState<SavedReportRow>();
   // RP-Y16 (Octavia, Oct 28): Archive asks first, and the report just archived can come back
@@ -591,34 +597,43 @@ export function ReportsLibrary() {
                   sections={[
                     {
                       items: [
-                        { label: 'Edit Schedule', onSelect: () => setEditing(r.id) },
+                        ...(may.schedule(r)
+                          ? [{ label: 'Edit Schedule', onSelect: () => setEditing(r.id) }]
+                          : []),
                         {
                           label: 'Run Now',
                           onSelect: () =>
                             void act(() => api.reports.runScheduleNow(r.id), 'Report run.'),
                         },
-                        r.active
-                          ? {
-                              label: 'Pause',
-                              onSelect: () =>
-                                void act(() => api.reports.pauseSchedule(r.id), 'Paused.'),
-                            }
-                          : {
-                              label: 'Resume',
-                              onSelect: () =>
-                                void act(() => api.reports.resumeSchedule(r.id), 'Resumed.'),
-                            },
-                        {
-                          label: 'Duplicate',
-                          onSelect: () =>
-                            void act(() => api.reports.duplicateSchedule(r.id), 'Duplicated.'),
-                        },
-                        {
-                          label: 'Delete',
-                          danger: true,
-                          onSelect: () =>
-                            void act(() => api.reports.deleteSchedule(r.id), 'Deleted.'),
-                        },
+                        ...(may.schedule(r)
+                          ? [
+                              r.active
+                                ? {
+                                    label: 'Pause',
+                                    onSelect: () =>
+                                      void act(() => api.reports.pauseSchedule(r.id), 'Paused.'),
+                                  }
+                                : {
+                                    label: 'Resume',
+                                    onSelect: () =>
+                                      void act(() => api.reports.resumeSchedule(r.id), 'Resumed.'),
+                                  },
+                              {
+                                label: 'Duplicate',
+                                onSelect: () =>
+                                  void act(
+                                    () => api.reports.duplicateSchedule(r.id),
+                                    'Duplicated.',
+                                  ),
+                              },
+                              {
+                                label: 'Delete',
+                                danger: true,
+                                onSelect: () =>
+                                  void act(() => api.reports.deleteSchedule(r.id), 'Deleted.'),
+                              },
+                            ]
+                          : []),
                       ],
                     },
                   ]}

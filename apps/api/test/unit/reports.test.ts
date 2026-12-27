@@ -1,6 +1,7 @@
 // R55: the Reports engine and its helpers, which need no database: date ranges in the firm's
 // zone and their comparisons, filter evaluation, definition checks, the one computation behind the
 // cards, chart and table, the CSV, and when a schedule next runs.
+import type { TenantContext } from '../../src/common/request-context.js';
 import { describe, expect, it } from 'vitest';
 import {
   asOfToday,
@@ -23,6 +24,7 @@ import {
   safeFileName,
   toRow,
   toView,
+  requireCustom,
 } from '../../src/reports/reports.common.js';
 import { toCsv } from '../../src/reports/reports-export.service.js';
 import { describeSchedule, nextRun, zonedInstant } from '../../src/reports/schedule-math.js';
@@ -856,6 +858,61 @@ describe('schedules', () => {
     expect(
       nextRun({ ...base, frequency: 'DAILY' }, TZ, new Date('2026-10-17T11:30:00Z')).toISOString(),
     ).toBe('2026-10-17T12:00:00.000Z');
+  });
+
+  it('custom ones count from their first date, at the same local time across daylight saving', () => {
+    const custom = (
+      intervalCount: number,
+      intervalUnit: 'DAY' | 'WEEK' | 'MONTH',
+      from: string,
+    ) => ({
+      frequency: 'CUSTOM' as const,
+      weekday: null,
+      dayOfMonth: null,
+      monthOfYear: null,
+      intervalCount,
+      intervalUnit,
+      startsOn: from,
+      runTime: '08:00',
+    });
+    const at = (rule: ReturnType<typeof custom>, after: string) =>
+      nextRun(rule, TZ, new Date(after)).toISOString();
+    const twoWeeks = custom(2, 'WEEK', '2026-10-26');
+    // Before it starts: the first date itself, never earlier.
+    expect(at(twoWeeks, '2026-09-01T00:00:00Z')).toBe('2026-10-26T12:00:00.000Z');
+    // At that moment: two weeks on, now in standard time; the Monday between is skipped.
+    expect(at(twoWeeks, '2026-10-26T12:00:00Z')).toBe('2026-11-09T13:00:00.000Z');
+    expect(at(twoWeeks, '2026-11-02T18:00:00Z')).toBe('2026-11-09T13:00:00.000Z');
+    // Years after: still on the same count.
+    expect(at(twoWeeks, '2028-10-25T00:00:00Z')).toBe('2028-11-06T13:00:00.000Z');
+    expect(at(custom(10, 'DAY', '2026-12-28'), '2026-12-29T00:00:00Z')).toBe(
+      '2027-01-07T13:00:00.000Z',
+    );
+    // From a 31st: a short month's last day, and back to the 31st after it.
+    const months = custom(1, 'MONTH', '2026-12-31');
+    expect(at(months, '2027-02-01T00:00:00Z')).toBe('2027-02-28T13:00:00.000Z');
+    expect(at(months, '2027-03-01T00:00:00Z')).toBe('2027-03-31T12:00:00.000Z');
+    expect(at(custom(3, 'MONTH', '2026-12-31'), '2027-01-01T00:00:00Z')).toBe(
+      '2027-03-31T12:00:00.000Z',
+    );
+    expect(describeSchedule(twoWeeks)).toBe('Every 2 weeks on Monday at 8:00 AM');
+    expect(describeSchedule(custom(1, 'WEEK', '2026-12-25'))).toBe(
+      'Every week on Friday at 8:00 AM',
+    );
+    expect(describeSchedule(custom(10, 'DAY', '2026-12-28'))).toBe('Every 10 days at 8:00 AM');
+    expect(describeSchedule(months)).toBe('Every month on the 31st at 8:00 AM');
+  });
+
+  it('are custom only for an Owner or an Admin; a standard one has no such rule', () => {
+    const as = (role: string) => ({ kind: 'staff', role }) as unknown as TenantContext;
+    for (const role of ['OWNER', 'ADMIN'])
+      expect(() => requireCustom(as(role), 'CUSTOM')).not.toThrow();
+    for (const role of ['MANAGER', 'STAFF', 'BOOKKEEPER', 'READ_ONLY']) {
+      expect(() => requireCustom(as(role), 'CUSTOM')).toThrow();
+      // To or from a custom one.
+      expect(() => requireCustom(as(role), 'WEEKLY', 'CUSTOM')).toThrow();
+      expect(() => requireCustom(as(role), 'WEEKLY')).not.toThrow();
+    }
   });
 
   it('describe themselves in words', () => {

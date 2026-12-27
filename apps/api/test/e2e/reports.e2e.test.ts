@@ -1464,6 +1464,90 @@ describe('Excel and PDF exports (IP-F23, Octavia Oct 27)', () => {
   });
 });
 
+describe('custom schedules (Reports Review 3 row 17)', () => {
+  const custom = {
+    frequency: 'CUSTOM',
+    intervalCount: 2,
+    intervalUnit: 'WEEK',
+    startsOn: '2099-01-05',
+  };
+  const body = (over: object = {}) => ({
+    target: { kind: 'SYSTEM', key: 'new_clients' },
+    name: mark('Two weeks'),
+    runTime: '08:00',
+    datePreset: 'last_30_days',
+    formats: ['CSV'],
+    recipientUserIds: [people.adminA.id],
+    ...custom,
+    ...over,
+  });
+  const path = (id: string, action = '') => `/reports/schedules/${id}${action}`;
+  const create = async (who: Who, over: object = {}) =>
+    ReportScheduleDetail.parse(ok(await call('post', '/reports/schedules', who, body(over)), 201));
+
+  it('an Owner and an Admin make, change, copy, pause and resume one', async () => {
+    const s = await create(people.adminA);
+    expect(s).toMatchObject({
+      ...custom,
+      weekday: null,
+      dayOfMonth: null,
+      monthOfYear: null,
+      description: 'Every 2 weeks on Monday at 8:00 AM',
+      // The first run is the first date itself, 8:00 AM in New York.
+      nextRunAt: '2099-01-05T13:00:00.000Z',
+    });
+    const patch = async (change: object) =>
+      ReportScheduleDetail.parse(ok(await call('patch', path(s.id), people.ownerA, change)));
+    // One field changes; the others stay.
+    expect(await patch({ intervalCount: 3 })).toMatchObject({ ...custom, intervalCount: 3 });
+    expect(await patch({ intervalUnit: 'MONTH', startsOn: '2099-01-31' })).toMatchObject({
+      description: 'Every 3 months on the 31st at 8:00 AM',
+      nextRunAt: '2099-01-31T13:00:00.000Z',
+    });
+    const copy = ReportScheduleDetail.parse(
+      ok(await call('post', path(s.id, '/duplicate'), people.ownerA), 201),
+    );
+    expect(copy).toMatchObject({ intervalUnit: 'MONTH', startsOn: '2099-01-31', active: false });
+    ok(await call('post', path(s.id, '/pause'), people.ownerA));
+    expect(
+      ReportScheduleDetail.parse(ok(await call('get', path(s.id), people.ownerA))),
+    ).toMatchObject({ active: false, nextRunAt: null });
+    ok(await call('post', path(s.id, '/resume'), people.ownerA));
+    // Back to a standard one: the interval is cleared. And from it, a custom one needs it again.
+    expect(await patch({ frequency: 'WEEKLY', weekday: 2 })).toMatchObject({
+      intervalCount: null,
+      intervalUnit: null,
+      startsOn: null,
+      description: 'Every Tuesday at 8:00 AM',
+    });
+    expectError(
+      await call('patch', path(s.id), people.ownerA, { frequency: 'CUSTOM' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+  });
+
+  it('Staff and a Manager may not make or change one', async () => {
+    const s = await create(people.ownerA);
+    for (const who of [people.staffA, people.managerA]) {
+      expectError(await call('post', '/reports/schedules', who, body()), 403, 'FORBIDDEN');
+      expectError(await call('patch', path(s.id), who, { intervalCount: 4 }), 403, 'FORBIDDEN');
+      for (const action of ['/duplicate', '/pause', '/resume'])
+        expectError(await call('post', path(s.id, action), who), 403, 'FORBIDDEN');
+      expectError(await call('delete', path(s.id), who), 403, 'FORBIDDEN');
+    }
+    // Another firm's Owner does not find it.
+    expectError(
+      await call('patch', path(s.id), people.ownerB, { intervalCount: 4 }),
+      404,
+      'NOT_FOUND',
+    );
+    expect(
+      ReportScheduleDetail.parse(ok(await call('get', path(s.id), people.ownerA))),
+    ).toMatchObject({ ...custom, active: true });
+  });
+});
+
 describe('scheduled reports', () => {
   const base = (target: object, over: object = {}) => ({
     target,
@@ -1704,17 +1788,6 @@ describe('scheduled reports', () => {
       409,
       'NOT_A_MEMBER',
     );
-    // In the database already, but refused here until custom schedules have a screen.
-    expectError(
-      await call(
-        'post',
-        '/reports/schedules',
-        people.ownerA,
-        base(target, { frequency: 'CUSTOM', dayOfMonth: undefined }),
-      ),
-      400,
-      'VALIDATION_FAILED',
-    );
     expectError(
       await call('post', '/reports/schedules', people.ownerA, base(target, { formats: [] })),
       400,
@@ -1764,6 +1837,17 @@ describe('scheduled reports', () => {
       ),
       404,
       'NOT_FOUND',
+    );
+    // A custom schedule without its interval.
+    expectError(
+      await call(
+        'post',
+        '/reports/schedules',
+        people.ownerA,
+        base(target, { frequency: 'CUSTOM', dayOfMonth: undefined, intervalCount: 2 }),
+      ),
+      400,
+      'VALIDATION_FAILED',
     );
     // A built-in report and a restricted one to an Admin work.
     const sys = ReportScheduleDetail.parse(

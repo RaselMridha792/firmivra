@@ -252,6 +252,31 @@ describe('schedules', () => {
     expect(CreateReportScheduleRequest.safeParse({ ...base, formats: [] }).success).toBe(false);
   });
 
+  it('a custom one needs a count from 1 to 52, a unit and its first date', () => {
+    const custom = {
+      ...base,
+      frequency: 'CUSTOM',
+      dayOfMonth: undefined,
+      intervalCount: 2,
+      intervalUnit: 'WEEK',
+      startsOn: '2026-12-28',
+    };
+    const ok = (over: object) =>
+      CreateReportScheduleRequest.safeParse({ ...custom, ...over }).success;
+    expect(ok({})).toBe(true);
+    for (const bad of [
+      { intervalCount: undefined },
+      { intervalCount: 0 },
+      { intervalCount: 53 },
+      { intervalCount: 1.5 },
+      { intervalUnit: undefined },
+      { intervalUnit: 'YEAR' },
+      { startsOn: undefined },
+      { startsOn: '2026-02-30' },
+    ])
+      expect(ok(bad)).toBe(false);
+  });
+
   it('Save & Schedule carries the new report with the schedule', () => {
     expect(
       CreateReportScheduleRequest.safeParse({

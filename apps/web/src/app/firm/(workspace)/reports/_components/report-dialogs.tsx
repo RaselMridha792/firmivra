@@ -4,6 +4,8 @@ import type {
   ReportDefinitionBody,
   ReportDefinitionView,
   ReportScheduleDetail,
+  ReportScheduleRow,
+  ScheduleIntervalUnit,
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import { useQueryClient } from '@tanstack/react-query';
@@ -11,6 +13,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
+import { useFirm } from '../../../../../components/firm-context';
 import { PRESETS, RP_ERRORS, RP_KEY } from './reports-shared';
 import { ReportHelp } from './report-help';
 import { schedulePreview } from './schedule-preview';
@@ -120,6 +123,19 @@ type Target =
   | { kind: 'SAVED'; id: string }
   | { kind: 'NEW'; definition: ReportDefinitionView; name: string };
 
+/**
+ * Reports Review 3 row 17: only an Owner or an Admin makes, copies or changes a custom schedule
+ * (the API refuses anyone else); standard schedules keep their own rules.
+ */
+export function useMayChange() {
+  const { role } = useFirm();
+  const custom = role === 'OWNER' || role === 'ADMIN';
+  return {
+    custom,
+    schedule: (s: Pick<ReportScheduleRow, 'frequency'>) => custom || s.frequency !== 'CUSTOM',
+  };
+}
+
 /** The current minute, kept fresh while a dialog is open (a preview that names "next"). */
 function useMinute(): number {
   const subscribe = useCallback((onChange: () => void) => {
@@ -151,9 +167,14 @@ export function ScheduleReportDialog({
   onNotice: Notice;
 }) {
   const [name, setName] = useState(defaultName);
-  const [frequency, setFrequency] = useState<
-    'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'ANNUAL'
-  >(schedule?.frequency ?? 'WEEKLY');
+  const may = useMayChange();
+  const [frequency, setFrequency] = useState<ReportScheduleRow['frequency']>(
+    schedule?.frequency ?? 'WEEKLY',
+  );
+  const [count, setCount] = useState(String(schedule?.intervalCount ?? 2));
+  const [unit, setUnit] = useState<ScheduleIntervalUnit>(schedule?.intervalUnit ?? 'WEEK');
+  // Empty until chosen: the form then uses today in the firm's zone.
+  const [firstDate, setFirstDate] = useState(schedule?.startsOn ?? undefined);
   const [weekday, setWeekday] = useState(String(schedule?.weekday ?? 1));
   const [dayOfMonth, setDayOfMonth] = useState(String(schedule?.dayOfMonth ?? 1));
   const [month, setMonth] = useState(String(schedule?.monthOfYear ?? 1));
@@ -179,6 +200,12 @@ export function ScheduleReportDialog({
   // A schedule keeps the zone it was made in.
   const zone = schedule?.timezone ?? settings.data?.timezone ?? 'America/New_York';
   const minute = useMinute();
+  const startsOn =
+    firstDate ?? new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(minute));
+  const interval =
+    frequency === 'CUSTOM'
+      ? { intervalCount: Number(count), intervalUnit: unit, startsOn: startsOn || null }
+      : {};
   const preview = schedulePreview(
     {
       frequency,
@@ -187,6 +214,7 @@ export function ScheduleReportDialog({
         ? Number(dayOfMonth)
         : null,
       monthOfYear: frequency === 'ANNUAL' ? Number(month) : null,
+      ...interval,
       runTime: time,
     },
     zone,
@@ -211,6 +239,7 @@ export function ScheduleReportDialog({
             disabled={
               busy ||
               !name.trim() ||
+              'problem' in preview ||
               formats.length === 0 ||
               sendTo.length + mails.length === 0 ||
               // Edit needs the rule loaded, so it never sends someone who would be refused.
@@ -227,6 +256,7 @@ export function ScheduleReportDialog({
                     ? { dayOfMonth: Number(dayOfMonth) }
                     : {}),
                   ...(frequency === 'ANNUAL' ? { monthOfYear: Number(month) } : {}),
+                  ...interval,
                   runTime: time,
                   datePreset: preset as never,
                   formats: formats as never,
@@ -276,6 +306,7 @@ export function ScheduleReportDialog({
               { value: 'MONTHLY', label: 'Monthly' },
               { value: 'QUARTERLY', label: 'Quarterly' },
               { value: 'ANNUAL', label: 'Annually' },
+              ...(may.custom ? [{ value: 'CUSTOM', label: 'Custom' }] : []),
             ]}
           />
           <Input
@@ -316,6 +347,34 @@ export function ScheduleReportDialog({
               value={month}
               onChange={(e) => setMonth(e.target.value)}
             />
+          ) : null}
+          {frequency === 'CUSTOM' ? (
+            <>
+              <Input
+                label="Every"
+                type="number"
+                min={1}
+                max={52}
+                value={count}
+                onChange={(e) => setCount(e.target.value)}
+              />
+              <Select
+                label="Days, weeks or months"
+                value={unit}
+                onChange={(e) => setUnit(e.target.value as ScheduleIntervalUnit)}
+                options={[
+                  { value: 'DAY', label: 'Days' },
+                  { value: 'WEEK', label: 'Weeks' },
+                  { value: 'MONTH', label: 'Months' },
+                ]}
+              />
+              <Input
+                label="First date"
+                type="date"
+                value={startsOn}
+                onChange={(e) => setFirstDate(e.target.value)}
+              />
+            </>
           ) : null}
           <Select
             label="Each run covers"

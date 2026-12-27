@@ -2,15 +2,13 @@ import type { Prisma, TxClient } from '@firmivra/db';
 import type { ReportScheduleRow } from '@firmivra/types';
 import { memberNames } from '../workspaces/common.js';
 import { SYSTEM_REPORTS } from './reports.common.js';
-import { describeSchedule, ruleFrequency } from './schedule-math.js';
+import { describeSchedule, ruleOf } from './schedule-math.js';
 
 export const scheduleInclude = {
   definition: { select: { id: true, name: true, category: true, dataSource: true } },
   recipients: { select: { userId: true, email: true } },
 } satisfies Prisma.ReportScheduleInclude;
 export type ScheduleShape = Prisma.ReportScheduleGetPayload<{ include: typeof scheduleInclude }>;
-
-const time = (d: Date) => d.toISOString().slice(11, 16);
 
 /** The rows of the dashboard's Scheduled Reports and the schedules list. */
 export async function toScheduleRows(
@@ -31,13 +29,7 @@ export async function toScheduleRows(
       reportName: r.definition?.name ?? sys?.name ?? 'Report',
       category: r.definition?.category ?? sys?.category ?? 'FINANCIAL',
       frequency: r.frequency,
-      description: describeSchedule({
-        frequency: ruleFrequency(r.frequency),
-        weekday: r.weekday,
-        dayOfMonth: r.dayOfMonth,
-        monthOfYear: r.monthOfYear,
-        runTime: time(r.runTime),
-      }),
+      description: describeSchedule(ruleOf(r)),
       nextRunAt: r.nextRunAt?.toISOString() ?? null,
       lastRunAt: r.lastRunAt?.toISOString() ?? null,
       lastStatus: r.lastStatus,

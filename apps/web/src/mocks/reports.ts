@@ -22,6 +22,7 @@ import {
   ReportSchedulesQuery,
   UpdateReportScheduleRequest,
   UpdateSavedReportRequest,
+  describeSchedule,
   nextRun,
   parseInput,
   type RecentReportRow,
@@ -2027,6 +2028,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       weekday: _w,
       dayOfMonth: _d,
       monthOfYear: _m,
+      intervalCount: _ic,
+      intervalUnit: _iu,
+      startsOn: _so,
       runTime: _r,
       timezone: _z,
       datePreset: _p,
@@ -2038,7 +2042,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       createdAt: _ca,
       ...row
     } = s;
-    void [_t, _ds, _w, _d, _m, _r, _z, _p, _u, _e, _de, _di, _c, _ca];
+    void [_t, _ds, _w, _d, _m, _ic, _iu, _so, _r, _z, _p, _u, _e, _de, _di, _c, _ca];
     return row;
   };
   const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -2046,8 +2050,22 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     frequency: string;
     weekday?: number | null;
     dayOfMonth?: number | null;
+    intervalCount?: number | null;
+    intervalUnit?: ReportScheduleDetail['intervalUnit'];
+    startsOn?: string | null;
     runTime: string;
   }) => {
+    if (s.frequency === 'CUSTOM')
+      return describeSchedule({
+        frequency: 'CUSTOM',
+        weekday: null,
+        dayOfMonth: null,
+        monthOfYear: null,
+        intervalCount: s.intervalCount,
+        intervalUnit: s.intervalUnit,
+        startsOn: s.startsOn,
+        runTime: s.runTime,
+      });
     const [h, m] = s.runTime.split(':').map(Number);
     const time = `${((h! + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h! >= 12 ? 'PM' : 'AM'}`;
     if (s.frequency === 'DAILY') return `Every day at ${time}`;
@@ -2091,6 +2109,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         weekday: wd,
         dayOfMonth: dom,
         monthOfYear: null,
+        intervalCount: null,
+        intervalUnit: null,
+        startsOn: null,
         runTime: '08:00',
         timezone: 'America/New_York',
         datePreset: 'this_month',
@@ -2206,6 +2227,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     weekday?: number | null;
     dayOfMonth?: number | null;
     monthOfYear?: number | null;
+    intervalCount?: number | null;
+    intervalUnit?: ReportScheduleDetail['intervalUnit'];
+    startsOn?: string | null;
     runTime: string;
   }) =>
     nextRun(
@@ -2214,6 +2238,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         weekday: s.weekday ?? null,
         dayOfMonth: s.dayOfMonth ?? null,
         monthOfYear: s.monthOfYear ?? null,
+        intervalCount: s.intervalCount ?? null,
+        intervalUnit: s.intervalUnit ?? null,
+        startsOn: s.startsOn ?? null,
         runTime: s.runTime,
       },
       'America/New_York',
@@ -2652,6 +2679,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           weekday: input.weekday ?? null,
           dayOfMonth: input.dayOfMonth ?? null,
           monthOfYear: input.monthOfYear ?? null,
+          intervalCount: input.intervalCount ?? null,
+          intervalUnit: input.intervalUnit ?? null,
+          startsOn: input.startsOn ?? null,
           runTime: input.runTime,
           timezone: 'America/New_York',
           datePreset: input.datePreset,

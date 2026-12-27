@@ -13,13 +13,19 @@ import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation, memberNames, notFound } from '../workspaces/common.js';
-import { isAdmin, reportErrors, requireWrite, systemReport } from './reports.common.js';
+import {
+  isAdmin,
+  reportErrors,
+  requireCustom,
+  requireWrite,
+  systemReport,
+} from './reports.common.js';
 import type { CreateScheduleBody, SchedulesQuery, UpdateScheduleBody } from './reports-input.js';
 import { ReportsExportService } from './reports-export.service.js';
 import { ReportsSavedService } from './reports-saved.service.js';
 import { ReportsService } from './reports.service.js';
 import { type ScheduleShape, scheduleInclude, toScheduleRows } from './schedule-rows.js';
-import { describeSchedule, nextRun, ruleFrequency } from './schedule-math.js';
+import { asDate, describeSchedule, fieldsOf, nextRun, ruleOf } from './schedule-math.js';
 import { sourceOf } from './sources.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
@@ -157,6 +163,9 @@ export class ReportsSchedulesService {
       weekday: r.weekday,
       dayOfMonth: r.dayOfMonth,
       monthOfYear: r.monthOfYear,
+      intervalCount: r.intervalCount,
+      intervalUnit: r.intervalUnit,
+      startsOn: r.startsOn?.toISOString().slice(0, 10) ?? null,
       runTime: hhmm(r.runTime),
       timezone: r.timezone,
       datePreset: r.datePreset as ReportScheduleDetail['datePreset'],
@@ -180,6 +189,7 @@ export class ReportsSchedulesService {
     body: Create,
   ): Promise<ReportScheduleDetail> {
     requireWrite(tenant);
+    requireCustom(tenant, body.frequency);
     this.formats(body.formats);
     // The target is checked and, for Save & Schedule, the report saved first: nothing is scheduled if that fails.
     let target: { definitionId: string | null; systemKey: string | null };
@@ -229,14 +239,14 @@ export class ReportsSchedulesService {
         body.recipientUserIds,
         body.recipientEmails,
       );
+      const fields = fieldsOf({
+        ...body,
+        weekday: body.weekday ?? null,
+        dayOfMonth: body.dayOfMonth ?? null,
+        monthOfYear: body.monthOfYear ?? null,
+      });
       const next = nextRun(
-        {
-          frequency: body.frequency,
-          weekday: body.weekday ?? null,
-          dayOfMonth: body.dayOfMonth ?? null,
-          monthOfYear: body.monthOfYear ?? null,
-          runTime: body.runTime,
-        },
+        { ...fields, frequency: body.frequency, runTime: body.runTime },
         ctx.timezone,
       );
       const row = await tx.reportSchedule.create({
@@ -245,11 +255,8 @@ export class ReportsSchedulesService {
           ...target,
           name: body.name.replace(/<[^>]*>/g, '').trim(),
           frequency: body.frequency,
-          weekday: body.frequency === 'WEEKLY' ? (body.weekday ?? null) : null,
-          dayOfMonth: ['MONTHLY', 'QUARTERLY', 'ANNUAL'].includes(body.frequency)
-            ? (body.dayOfMonth ?? null)
-            : null,
-          monthOfYear: body.frequency === 'ANNUAL' ? (body.monthOfYear ?? null) : null,
+          ...fields,
+          startsOn: asDate(fields.startsOn),
           runTime: asTime(body.runTime),
           timezone: ctx.timezone,
           datePreset: body.datePreset,
@@ -286,26 +293,34 @@ export class ReportsSchedulesService {
     if (body.formats) this.formats(body.formats);
     await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
-      const frequency = ruleFrequency(body.frequency ?? cur.frequency);
+      const frequency = body.frequency ?? cur.frequency;
+      requireCustom(tenant, frequency, cur.frequency);
+      const old = ruleOf(cur);
       const rule = {
         frequency,
-        weekday: body.weekday !== undefined ? body.weekday : cur.weekday,
-        dayOfMonth: body.dayOfMonth !== undefined ? body.dayOfMonth : cur.dayOfMonth,
-        monthOfYear: body.monthOfYear !== undefined ? body.monthOfYear : cur.monthOfYear,
-        runTime: body.runTime ?? hhmm(cur.runTime),
+        weekday: body.weekday !== undefined ? body.weekday : old.weekday,
+        dayOfMonth: body.dayOfMonth !== undefined ? body.dayOfMonth : old.dayOfMonth,
+        monthOfYear: body.monthOfYear !== undefined ? body.monthOfYear : old.monthOfYear,
+        intervalCount: body.intervalCount !== undefined ? body.intervalCount : old.intervalCount,
+        intervalUnit: body.intervalUnit !== undefined ? body.intervalUnit : old.intervalUnit,
+        startsOn: body.startsOn !== undefined ? body.startsOn : old.startsOn,
+        runTime: body.runTime ?? old.runTime,
       };
       // The day fields each frequency needs, and no others (the database insists).
       if (frequency === 'WEEKLY' && rule.weekday == null)
         throw reportErrors.invalid('weekday', 'Choose the weekday');
-      if (frequency !== 'DAILY' && frequency !== 'WEEKLY' && rule.dayOfMonth == null)
+      if (['MONTHLY', 'QUARTERLY', 'ANNUAL'].includes(frequency) && rule.dayOfMonth == null)
         throw reportErrors.invalid('dayOfMonth', 'Choose the day of the month');
       if (frequency === 'ANNUAL' && rule.monthOfYear == null)
         throw reportErrors.invalid('monthOfYear', 'Choose the month');
-      const clean = {
-        weekday: frequency === 'WEEKLY' ? rule.weekday : null,
-        dayOfMonth: ['MONTHLY', 'QUARTERLY', 'ANNUAL'].includes(frequency) ? rule.dayOfMonth : null,
-        monthOfYear: frequency === 'ANNUAL' ? rule.monthOfYear : null,
-      };
+      if (frequency === 'CUSTOM') {
+        if (rule.intervalCount == null)
+          throw reportErrors.invalid('intervalCount', 'Choose how many, from 1 to 52');
+        if (rule.intervalUnit == null)
+          throw reportErrors.invalid('intervalUnit', 'Choose days, weeks or months');
+        if (rule.startsOn == null) throw reportErrors.invalid('startsOn', 'Choose the first date');
+      }
+      const clean = fieldsOf(rule);
       const deliverEmail = body.deliverEmail ?? cur.deliverEmail;
       const deliverInApp = body.deliverInApp ?? cur.deliverInApp;
       if (!deliverEmail && !deliverInApp)
@@ -332,6 +347,7 @@ export class ReportsSchedulesService {
         ...(body.name ? { name: body.name.replace(/<[^>]*>/g, '').trim() } : {}),
         frequency,
         ...clean,
+        startsOn: asDate(clean.startsOn),
         runTime: asTime(rule.runTime),
         ...(body.datePreset ? { datePreset: body.datePreset } : {}),
         ...(body.formats ? { formats: body.formats } : {}),
@@ -366,24 +382,14 @@ export class ReportsSchedulesService {
     requireWrite(tenant);
     await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
+      requireCustom(tenant, cur.frequency);
       if (cur.active === active) return;
       await tx.reportSchedule.update({
         where: { id },
         data: {
           active,
           consecutiveFailures: active ? 0 : cur.consecutiveFailures,
-          nextRunAt: active
-            ? nextRun(
-                {
-                  frequency: ruleFrequency(cur.frequency),
-                  weekday: cur.weekday,
-                  dayOfMonth: cur.dayOfMonth,
-                  monthOfYear: cur.monthOfYear,
-                  runTime: hhmm(cur.runTime),
-                },
-                cur.timezone,
-              )
-            : null,
+          nextRunAt: active ? nextRun(ruleOf(cur), cur.timezone) : null,
         },
       });
       await this.audit.logIn(
@@ -406,6 +412,7 @@ export class ReportsSchedulesService {
     requireWrite(tenant);
     const newId = await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
+      requireCustom(tenant, cur.frequency);
       const row = await tx.reportSchedule.create({
         data: {
           businessId,
@@ -416,6 +423,9 @@ export class ReportsSchedulesService {
           weekday: cur.weekday,
           dayOfMonth: cur.dayOfMonth,
           monthOfYear: cur.monthOfYear,
+          intervalCount: cur.intervalCount,
+          intervalUnit: cur.intervalUnit,
+          startsOn: cur.startsOn,
           runTime: cur.runTime,
           timezone: cur.timezone,
           datePreset: cur.datePreset,
@@ -456,7 +466,8 @@ export class ReportsSchedulesService {
   ): Promise<OkResponse> {
     requireWrite(tenant);
     await this.inFirm(businessId, async (tx) => {
-      await this.load(tx, businessId, tenant, userId, id);
+      const cur = await this.load(tx, businessId, tenant, userId, id);
+      requireCustom(tenant, cur.frequency);
       await tx.reportSchedule.update({
         where: { id },
         data: { deletedAt: new Date(), active: false, nextRunAt: null },
@@ -624,13 +635,7 @@ export class ReportsSchedulesService {
 
   /** A schedule's one-line words. */
   describe(s: ScheduleShape): string {
-    return describeSchedule({
-      frequency: ruleFrequency(s.frequency),
-      weekday: s.weekday,
-      dayOfMonth: s.dayOfMonth,
-      monthOfYear: s.monthOfYear,
-      runTime: hhmm(s.runTime),
-    });
+    return describeSchedule(ruleOf(s));
   }
 
   isUnique(e: unknown): boolean {

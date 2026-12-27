@@ -5,6 +5,7 @@ import {
   ReportCategory,
   ReportFormat,
   ReportFrequency,
+  ReportIntervalUnit,
   ReportRunKind,
   ReportRunStatus,
   ReportVisibility,
@@ -783,14 +784,18 @@ const RunTime = z.string().regex(/^([01]\d|2[0-3]):[0-5][05]$/, 'Use HH:mm in 5 
 
 const ScheduleFields = {
   name: text(120),
-  /** CUSTOM is in the database but has no screen yet, so it is refused here until it does. */
-  frequency: ReportFrequency.exclude(['CUSTOM']),
+  /** CUSTOM (every so many days, weeks or months): only an Owner or an Admin makes or changes one. */
+  frequency: ReportFrequency,
   /** WEEKLY: 0 (Sunday) to 6. */
   weekday: z.number().int().min(0).max(6).nullable().optional(),
   /** MONTHLY, QUARTERLY and ANNUAL: 1 to 31 (clamped to a short month's last day). */
   dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
   /** ANNUAL: 1 to 12. */
   monthOfYear: z.number().int().min(1).max(12).nullable().optional(),
+  /** CUSTOM: every `intervalCount` units, counted from `startsOn`, its first date. */
+  intervalCount: z.number().int().min(1).max(52).nullable().optional(),
+  intervalUnit: ReportIntervalUnit.nullable().optional(),
+  startsOn: Day.nullable().optional(),
   runTime: RunTime,
   /** The range each run covers: a rolling preset (a recurring report is never fixed). */
   datePreset: ReportDatePreset,
@@ -812,6 +817,9 @@ const checkSchedule = (
     weekday?: number | null;
     dayOfMonth?: number | null;
     monthOfYear?: number | null;
+    intervalCount?: number | null;
+    intervalUnit?: string | null;
+    startsOn?: string | null;
     recipientUserIds: string[];
     recipientEmails: string[];
     deliverEmail: boolean;
@@ -827,6 +835,11 @@ const checkSchedule = (
     need(s.dayOfMonth != null, 'dayOfMonth', 'Choose the day of the month');
   }
   if (s.frequency === 'ANNUAL') need(s.monthOfYear != null, 'monthOfYear', 'Choose the month');
+  if (s.frequency === 'CUSTOM') {
+    need(s.intervalCount != null, 'intervalCount', 'Choose how many, from 1 to 52');
+    need(s.intervalUnit != null, 'intervalUnit', 'Choose days, weeks or months');
+    need(s.startsOn != null, 'startsOn', 'Choose the first date');
+  }
   need(
     s.recipientUserIds.length + s.recipientEmails.length > 0,
     'recipientUserIds',
@@ -860,6 +873,9 @@ export const UpdateReportScheduleRequest = z
     weekday: ScheduleFields.weekday,
     dayOfMonth: ScheduleFields.dayOfMonth,
     monthOfYear: ScheduleFields.monthOfYear,
+    intervalCount: ScheduleFields.intervalCount,
+    intervalUnit: ScheduleFields.intervalUnit,
+    startsOn: ScheduleFields.startsOn,
     runTime: RunTime.optional(),
     datePreset: ReportDatePreset.optional(),
     formats: ScheduleFields.formats.optional(),
@@ -881,6 +897,9 @@ export const ReportScheduleDetail = ReportScheduleRow.extend({
   weekday: z.number().int().nullable(),
   dayOfMonth: z.number().int().nullable(),
   monthOfYear: z.number().int().nullable(),
+  intervalCount: z.number().int().nullable(),
+  intervalUnit: ReportIntervalUnit.nullable(),
+  startsOn: Day.nullable(),
   runTime: z.string(),
   timezone: z.string(),
   datePreset: ReportDatePreset,

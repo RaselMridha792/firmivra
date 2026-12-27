@@ -21,7 +21,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
-import { EditScheduleDialog } from './report-dialogs';
+import { EditScheduleDialog, useMayChange } from './report-dialogs';
 import { CustomRangeDialog } from './report-date-controls';
 import { type DateState, datesFrom, withDates } from './report-dates';
 import {
@@ -52,6 +52,7 @@ const hrefOf = (i: ReportInsight, dates: DateState) =>
 /** /reports: the dashboard: range, KPI cards, report categories, quick reports, recent, scheduled and insights. */
 export function ReportsDashboard() {
   const qc = useQueryClient();
+  const may = useMayChange();
   const params = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
@@ -424,7 +425,7 @@ export function ReportsDashboard() {
                   <span className="block truncate text-sm font-medium text-heading">{s.name}</span>
                   <span className="block text-xs text-muted">{s.description}</span>
                 </span>
-                {d?.canCreate ? (
+                {d?.canCreate && may.schedule(s) ? (
                   <button
                     type="button"
                     aria-label={`Edit ${s.name}`}
@@ -436,6 +437,7 @@ export function ReportsDashboard() {
                 ) : null}
                 <span className="flex items-center gap-2 text-xs font-medium text-success">
                   <Toggle
+                    disabled={!may.schedule(s)}
                     label={`${s.name} ${s.active ? 'on' : 'off'}`}
                     checked={s.active}
                     onChange={() => void toggle(s.id, s.active)}

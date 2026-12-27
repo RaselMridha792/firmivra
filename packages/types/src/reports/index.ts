@@ -5,5 +5,6 @@ export {
   nextRun,
   zonedInstant,
   type ScheduleFrequency,
+  type ScheduleIntervalUnit,
   type ScheduleRule,
 } from './schedule-math.js';

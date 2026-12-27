@@ -72,6 +72,14 @@ export function requireWrite(t: TenantContext | undefined): void {
   if (!canWrite(t)) throw reportErrors.forbidden();
 }
 
+/**
+ * Reports Review 3 row 17: only an Owner or an Admin makes, copies or changes a custom schedule,
+ * whatever else a role may do. Standard schedules follow `requireWrite` alone.
+ */
+export function requireCustom(t: TenantContext | undefined, ...frequencies: string[]): void {
+  if (frequencies.includes('CUSTOM') && !isAdmin(t)) throw reportErrors.forbidden();
+}
+
 export const CATEGORY_LABELS: Record<ReportCategory, string> = {
   FINANCIAL: 'Financial Reports',
   CLIENT: 'Client Reports',
