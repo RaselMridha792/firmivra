@@ -1335,6 +1335,13 @@ export const IntegrationSyncRunStatus = z.enum([
 ]);
 export type IntegrationSyncRunStatus = z.infer<typeof IntegrationSyncRunStatus>;
 
+/** What a sync did, or tried to do, with one record. */
+export const IntegrationSyncRecordAction = z.enum(['ADD', 'UPDATE', 'SKIP']);
+export type IntegrationSyncRecordAction = z.infer<typeof IntegrationSyncRecordAction>;
+
+export const IntegrationSyncRecordStatus = z.enum(['SUCCEEDED', 'FAILED']);
+export type IntegrationSyncRecordStatus = z.infer<typeof IntegrationSyncRecordStatus>;
+
 export const IntegrationRequestStatus = z.enum([
   'NEW',
   'REVIEWING',

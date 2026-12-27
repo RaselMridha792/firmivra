@@ -108,7 +108,7 @@ async function seedIntegrations(tx: TxClient, businessId: string) {
     data: { ...link, scope: 'client', localField: 'client.name', externalField: 'Customer Name' },
   });
   const now = new Date();
-  await tx.integrationSyncRun.create({
+  const run = await tx.integrationSyncRun.create({
     data: {
       ...link,
       entity: 'invoices',
@@ -116,6 +116,16 @@ async function seedIntegrations(tx: TxClient, businessId: string) {
       recordCount: 42,
       startedAt: now,
       finishedAt: now,
+    },
+  });
+  await tx.integrationSyncRecord.create({
+    data: {
+      ...link,
+      runId: run.id,
+      entity: 'invoices',
+      externalId: 'QB-INV-1001',
+      action: 'UPDATE',
+      status: 'SUCCEEDED',
     },
   });
 }
