@@ -72,11 +72,11 @@ function seed(): Plan[] {
       strategies: [
         {
           name: 'Retirement contributions',
-          category: 'Retirement',
+          category: 'RETIREMENT',
           estimatedSavingsCents: 410_000,
         },
-        { name: 'Home office deduction', category: 'Deductions', estimatedSavingsCents: 125_000 },
-        { name: 'Charitable bunching', category: 'Charitable', estimatedSavingsCents: null },
+        { name: 'Home office deduction', category: 'DEDUCTIONS', estimatedSavingsCents: 125_000 },
+        { name: 'Charitable bunching', category: 'ESTATE_OTHER', estimatedSavingsCents: null },
       ],
       projectedSavingsCents: 535_000,
       // R04: the note the firm wrote for the client and the files it shared with this version.
@@ -105,7 +105,7 @@ function seed(): Plan[] {
       sentAt: day(120),
       state: 'APPROVED',
       strategies: [
-        { name: 'Health savings account', category: 'Health', estimatedSavingsCents: 98_000 },
+        { name: 'Health savings account', category: 'DEDUCTIONS', estimatedSavingsCents: 98_000 },
       ],
       projectedSavingsCents: 98_000,
       approval: { version: 1, approvedOn: day(110).slice(0, 10), method: 'PORTAL' },

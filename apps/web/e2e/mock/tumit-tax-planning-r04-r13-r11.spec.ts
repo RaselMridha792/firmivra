@@ -15,7 +15,8 @@ const openPlan = async (page: Page, client: string, plan: string) => {
   await page.goto(`${firm}/clients`);
   await page.getByTestId('tp-clients').getByLabel('Search clients').fill(client);
   await page.getByRole('link', { name: plan }).click();
-  await expect(page.getByTestId('plan-workflow')).toBeVisible();
+  // A first visit in dev mode builds the plan page, which can take a while.
+  await expect(page.getByTestId('plan-workflow')).toBeVisible({ timeout: 60_000 });
 };
 // The step's own part of the page, which a first visit in dev mode can take a while to build.
 const STEP_PART: Record<string, string> = {
@@ -321,8 +322,13 @@ test('R04: a sent plan says which version the client has, and its files go with 
   await expect(client.getByLabel('Note for the client')).toBeDisabled();
   await expect(client.getByTestId('client-note-locked')).toBeVisible();
 
-  // The kept version names the file given with it.
+  // The history says each step in words.
   await review.getByRole('tab', { name: 'Internal Work' }).click();
+  const history = review.getByTestId('plan-history');
+  await expect(history).toContainText('Staff sign-off recorded');
+  await expect(history).not.toContainText(/[A-Z]+_[A-Z]+/);
+
+  // The kept version names the file given with it.
   await review.getByTestId('view-version').first().click();
   await expect(dialog(page).getByTestId('version-client')).toContainText('Client_Document.pdf');
 });
@@ -390,6 +396,39 @@ test('R04: the portal plan with its files fits a phone', async ({ page }) => {
     .click();
   await expect(page.getByTestId('plan-files')).toBeVisible({ timeout: 60_000 });
   await noSidewaysScroll(page);
+  // Each strategy's name, category and savings stand apart, the category in words.
+  const strategies = page.getByTestId('plan-strategies').getByRole('listitem');
+  await expect(strategies).toHaveCount(3);
+  await expect(strategies.nth(0)).toContainText('Retirement');
+  await expect(strategies.nth(1)).toContainText('Deductions');
+  await expect(strategies.nth(2)).toContainText('Estate & Other');
+  await expect(page.getByTestId('plan-strategies')).not.toContainText(/[A-Z]{4,}/);
+  const overlaps = await strategies.evaluateAll((rows) =>
+    rows.flatMap((row) => {
+      // The text's own boxes: text can spill out of its element.
+      const boxes = [...row.children].map((part) => {
+        const range = document.createRange();
+        range.selectNodeContents(part);
+        return [...range.getClientRects()];
+      });
+      return boxes.flatMap((mine, i) =>
+        boxes
+          .slice(i + 1)
+          .flat()
+          .filter((b) =>
+            mine.some(
+              (a) =>
+                a.left < b.right - 1 &&
+                b.left < a.right - 1 &&
+                a.top < b.bottom - 1 &&
+                b.top < a.bottom - 1,
+            ),
+          )
+          .map(() => row.textContent),
+      );
+    }),
+  );
+  expect(overlaps).toEqual([]);
 });
 
 test('R11-R12: the method of a manual approval is chosen from the list and kept with the approval', async ({

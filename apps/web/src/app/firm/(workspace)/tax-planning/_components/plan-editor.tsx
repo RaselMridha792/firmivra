@@ -4,6 +4,7 @@ import {
   type PlanStrategy,
   type PlanningClientRow,
   TAX_PLAN_APPROVAL_METHOD_LABELS,
+  TAX_PLAN_EVENT_LABELS,
   type TaxPlanDetail,
 } from '@firmivra/types';
 import {
@@ -2234,7 +2235,7 @@ function StepReview({
                     className="flex flex-wrap justify-between gap-2 border-t border-divider py-1 text-sm first:border-t-0"
                   >
                     <span className="text-heading">
-                      {EVENT_LABEL[e.kind] ?? e.kind}
+                      {TAX_PLAN_EVENT_LABELS[e.kind]}
                       {e.toStatus ? ` · ${PLAN_STATUS[e.toStatus] ?? e.toStatus}` : ''}
                       {e.version ? ` · version ${e.version}` : ''}
                       {e.reason ? (
@@ -2310,21 +2311,6 @@ const FROZEN_STATUSES: readonly string[] = [
   'CLIENT_APPROVED',
   'IMPLEMENTED',
 ];
-
-const EVENT_LABEL: Record<string, string> = {
-  STATUS: 'Status changed',
-  REOPEN: 'Reopened',
-  REVISE: 'Revised',
-  FINALIZE: 'Finalized',
-  SEND: 'Sent for the client’s review',
-  ARCHIVE: 'Archived',
-  RESTORE: 'Restored',
-  REVIEW_REQUESTED: 'Sent for internal review',
-  INFO_REQUESTED: 'Information requested',
-  CLIENT_REQUEST: 'Client request recorded',
-  APPROVED: 'Client approval recorded',
-  DELIVERED: 'Delivered to the client',
-};
 
 /**
  * C12 (Review 2): the plan's client discussions: appointments made for this plan, with their

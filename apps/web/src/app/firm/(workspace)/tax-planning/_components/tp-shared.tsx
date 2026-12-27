@@ -1,4 +1,8 @@
-import { ApiRequestError, TAX_PLAN_ENTITY_PRESETS } from '@firmivra/types';
+import {
+  ApiRequestError,
+  STRATEGY_CATEGORY_LABELS,
+  TAX_PLAN_ENTITY_PRESETS,
+} from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import { errorMessage } from '../../../../../lib/errors';
 import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
@@ -94,16 +98,7 @@ export function OppPill({ status }: { status: string }) {
   return <Badge tone={tone}>{OPP_STATUS[status] ?? status}</Badge>;
 }
 
-export const CATEGORY_LABEL: Record<string, string> = {
-  RETIREMENT: 'Retirement',
-  DEDUCTIONS: 'Deductions',
-  BUSINESS: 'Business',
-  CREDITS: 'Credits',
-  ENTITY: 'Entity',
-  TIMING: 'Timing',
-  INVESTMENT: 'Investment',
-  ESTATE_OTHER: 'Estate & Other',
-};
+export const CATEGORY_LABEL: Record<string, string> = STRATEGY_CATEGORY_LABELS;
 export const PRIORITY_LABEL: Record<string, string> = {
   HIGH: 'High',
   MEDIUM: 'Medium',

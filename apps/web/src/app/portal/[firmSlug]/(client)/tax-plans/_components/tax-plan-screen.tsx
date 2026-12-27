@@ -5,6 +5,7 @@ import {
   MY_TAX_PLAN_STATE_LABELS,
   type MyTaxPlan,
   type MyTaxPlanRequestKind,
+  STRATEGY_CATEGORY_LABELS,
 } from '@firmivra/types';
 import { Badge, Button, Card, Modal, Textarea } from '@firmivra/ui';
 import Link from 'next/link';
@@ -25,6 +26,7 @@ const MONEY = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 0,
 });
 const money = (cents: number) => MONEY.format(cents / 100);
+const CATEGORY: Record<string, string> = STRATEGY_CATEGORY_LABELS;
 
 /** What each request button asks the client to write. */
 const ASK: Record<MyTaxPlanRequestKind, { button: string; title: string; hint: string }> = {
@@ -128,8 +130,12 @@ function PlanView({
                 key={s.name}
                 className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-divider py-2 first:border-t-0"
               >
-                <span className="min-w-0 flex-1 font-semibold text-heading">{s.name}</span>
-                {s.category ? <span className="text-sm text-muted">{s.category}</span> : null}
+                <span className="w-full min-w-0 break-words font-semibold text-heading sm:w-auto sm:flex-1">
+                  {s.name}
+                </span>
+                {s.category ? (
+                  <span className="text-sm text-muted">{CATEGORY[s.category] ?? s.category}</span>
+                ) : null}
                 <span className="text-sm text-text">
                   {s.estimatedSavingsCents === null
                     ? 'Not estimated'
