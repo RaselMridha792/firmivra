@@ -937,8 +937,16 @@ function FormBody({
   );
   const linkable = clientReturns.data ?? [];
   const [linkReturn, setLinkReturn] = useState(linkReturnId ?? record?.related.taxReturn?.id ?? '');
+  // The saved appointment's own return, kept while the client's list is not known.
+  const savedReturn =
+    record?.related.taxReturn &&
+    record.related.taxReturn.id === linkReturn &&
+    record.contact?.id === linkClientId &&
+    !clientReturns.data
+      ? record.related.taxReturn
+      : null;
   // Another client: a return of the one before never carries over.
-  const linkedReturn = linkable.some((r) => r.id === linkReturn) ? linkReturn : '';
+  const linkedReturn = savedReturn || linkable.some((r) => r.id === linkReturn) ? linkReturn : '';
   // Invoices Review 3 R06: the invoice this appointment is about: the one Schedule Follow-Up
   // sent, the saved appointment's, or a reopened draft's. Shown by its number as a link, sent
   // with the booking and kept on the appointment. Another client's invoice never carries over.
@@ -961,6 +969,14 @@ function FormBody({
   // Its link goes with the booking only once it is looked up, so saving waits for that.
   const invoiceLinkPending =
     !!linkInvoice && !!linkClientId && !linkedInvoice && invoiceLink.isPending;
+  // The tax return the same way, Try again included.
+  const returnLinkPending =
+    !!linkReturn &&
+    !!linkClientId &&
+    !linkedReturn &&
+    !clientReturns.data &&
+    clientReturns.isFetching;
+  const linkPending = invoiceLinkPending || returnLinkPending;
   // Review 2 (row 9): Send Intake Form Before Appointment, on a new appointment for a client. Its
   // form follows the Related Service (that service's default form), else the appointment type's
   // required form, until the member picks one; on while there is such a form, until changed.
@@ -1417,7 +1433,7 @@ function FormBody({
   const hardClash = clash !== null && !clash.canOverride && heldItems.length === 0;
 
   const submit = () => {
-    if (invoiceLinkPending) return;
+    if (linkPending) return;
     if (!check()) return;
     const c = contactInput();
     if (!c) return;
@@ -2106,10 +2122,15 @@ function FormBody({
                       value: '',
                       label: !linkClientId
                         ? 'Choose the client first'
-                        : linkable.length
-                          ? 'No tax return'
-                          : 'This client has no tax return yet',
+                        : clientReturns.isPending
+                          ? 'Loading tax returns…'
+                          : clientReturns.isError
+                            ? 'Tax returns aren’t available right now'
+                            : linkable.length
+                              ? 'No tax return'
+                              : 'This client has no tax return yet',
                     },
+                    ...(savedReturn ? [{ value: savedReturn.id, label: savedReturn.name }] : []),
                     ...linkable.map((r) => ({
                       value: r.id,
                       label: `${r.taxYear}${r.quarter ? ` Q${r.quarter}` : ''} ${r.formType ?? 'Tax'} Return`,
@@ -2117,6 +2138,23 @@ function FormBody({
                   ]}
                 />
               </div>
+              {returnLinkPending ? (
+                <p role="status" className="col-span-2 text-xs text-muted">
+                  Loading the linked tax return…
+                </p>
+              ) : linkReturn && linkClientId && !linkedReturn && clientReturns.isError ? (
+                <p role="alert" className="col-span-2 text-xs text-danger">
+                  The linked tax return couldn&apos;t be loaded, so it won&apos;t be saved with this
+                  appointment.{' '}
+                  <button
+                    type="button"
+                    className="text-link hover:underline"
+                    onClick={() => void clientReturns.refetch()}
+                  >
+                    Try again
+                  </button>
+                </p>
+              ) : null}
               {/* Invoices Review 3 R06: the invoice this appointment follows up, as a link. */}
               {linkedInvoice ? (
                 <p
@@ -2705,13 +2743,13 @@ function FormBody({
           </Link>
         )}
         {record || embedded ? null : (
-          <Button variant="secondary" disabled={busy || invoiceLinkPending} onClick={saveDraft}>
+          <Button variant="secondary" disabled={busy || linkPending} onClick={saveDraft}>
             Save as Draft
           </Button>
         )}
         <Button
           type="submit"
-          disabled={busy || invoiceLinkPending || (conflict && !override.trim())}
+          disabled={busy || linkPending || (conflict && !override.trim())}
           className="min-w-64 px-8"
         >
           {record ? 'Save Changes' : conflict ? 'Book Anyway' : 'Schedule Appointment'}

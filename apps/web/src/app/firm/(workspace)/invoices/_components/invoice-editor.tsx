@@ -138,6 +138,8 @@ const blankLine = (): LineDraft => ({
   packageName: '',
   taxable: false,
 });
+/** "tax rates, invoice templates and payment terms". */
+const listed = new Intl.ListFormat('en-GB', { type: 'conjunction' });
 /** 825 basis points: "8.25%". */
 const pct = (bps: number) => `${(bps / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
 const centsText = (cents: number) => (cents / 100).toFixed(2);
@@ -265,7 +267,10 @@ function EditorForm({
   const taxRates = useApiQuery(['invoice-tax-rates'], () => api.paymentPreferences.taxRates());
   const templates = useApiQuery(['invoice-templates'], () => api.paymentPreferences.templates());
   const team = useApiQuery(['team', 'invoice-staff'], () => api.team.list());
-  const [taxRateId, setTaxRateId] = useState<string | null>(editing ? editing.taxRateId : null);
+  // '' is no tax: an invoice saved without a rate stays without one.
+  const [taxRateId, setTaxRateId] = useState<string | null>(
+    editing ? (editing.taxRateId ?? '') : null,
+  );
   const [templateId, setTemplateId] = useState<string | null>(
     editing ? (editing.template?.id ?? '') : null,
   );
@@ -340,6 +345,17 @@ function EditorForm({
     setDueOn(next);
     if (terms !== CUSTOM && next !== dueFor(terms, scheduledFor, today)) setPaymentTerms(CUSTOM);
   };
+  // A new invoice starts from the firm's default tax rate, template, terms and memo, so it is not
+  // saved before they are known: it would be kept without them.
+  const missing = editing
+    ? []
+    : [
+        { what: 'tax rates', query: taxRates },
+        { what: 'invoice templates', query: templates },
+        { what: 'payment terms', query: prefs },
+      ].filter((d) => d.query.data === undefined);
+  const failed = missing.filter((d) => d.query.isError);
+  const held = missing.length > 0;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
@@ -522,6 +538,7 @@ function EditorForm({
     setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
   const save = async (action: SendAction | null, notify = false, zeroConfirmed = false) => {
+    if (held) return;
     setFailure('');
     setDraftNote('');
     const next: Record<string, string> = {};
@@ -1234,6 +1251,31 @@ function EditorForm({
                 ) : null}
               </div>
             ) : null}
+            {failed.length > 0 ? (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg bg-danger-soft p-3 text-sm text-danger"
+                data-testid="invoice-defaults-failed"
+              >
+                <p>
+                  Your firm&apos;s {listed.format(failed.map((d) => d.what))} couldn&apos;t be
+                  loaded. This invoice can&apos;t be saved until they are, or it would miss your
+                  defaults.
+                </p>
+                <button
+                  type="button"
+                  className={`${outlined} mt-2 min-h-9!`}
+                  disabled={failed.some((d) => d.query.isFetching)}
+                  onClick={() => failed.forEach((d) => void d.query.refetch())}
+                >
+                  Try again
+                </button>
+              </div>
+            ) : held ? (
+              <p role="status" className="mt-3 text-sm text-muted">
+                Loading your firm&apos;s defaults…
+              </p>
+            ) : null}
             <div className="mt-4 flex flex-col gap-2">
               {sentOne ? (
                 <>
@@ -1271,7 +1313,7 @@ function EditorForm({
                   <button
                     type="button"
                     className={`${primary} w-full`}
-                    disabled={busy || future}
+                    disabled={busy || held || future}
                     onClick={() => void save('SEND')}
                   >
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-5" /> Send to Client
@@ -1280,7 +1322,7 @@ function EditorForm({
                   <button
                     type="button"
                     className={`${outlined} w-full`}
-                    disabled={busy || future}
+                    disabled={busy || held || future}
                     onClick={() => void save('PUBLISH')}
                   >
                     <Globe aria-hidden weight="fill" className="size-5 text-action" /> Publish to
@@ -1290,7 +1332,7 @@ function EditorForm({
                   <button
                     type="button"
                     className={`${outlined} w-full`}
-                    disabled={busy || !future}
+                    disabled={busy || held || !future}
                     onClick={() => void save('SCHEDULE')}
                   >
                     <Clock aria-hidden weight="fill" className="size-5 text-action" /> Schedule Send
@@ -1309,7 +1351,7 @@ function EditorForm({
                 <button
                   type="button"
                   className={`${outlined} w-full`}
-                  disabled={busy}
+                  disabled={busy || held}
                   onClick={() => void save(null)}
                 >
                   <FloppyDisk aria-hidden weight="fill" className="size-5 text-action" /> Save Draft

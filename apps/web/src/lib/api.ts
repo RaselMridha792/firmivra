@@ -419,7 +419,7 @@ export const api = {
   /** Tax returns per client and year (R10): firm side. */
   taxReturns:
     dev && mocked('taxReturns')
-      ? createTaxReturnsMock({ role: MOCK_ROLE })
+      ? failable('taxReturns', createTaxReturnsMock({ role: MOCK_ROLE }))
       : createTaxReturnsClient(request),
   /** Tax Returns workspace (R55 contract): overview, a return's workspace, review and e-file. */
   taxReturnWorkspace:
