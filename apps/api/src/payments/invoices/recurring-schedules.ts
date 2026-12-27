@@ -35,6 +35,7 @@ import {
 import { ZodValidationPipe } from '../../common/zod-validation.pipe.js';
 import { DATABASE } from '../../database/database.module.js';
 import { memberNames } from '../../workspaces/common.js';
+import { lockInvoice } from '../checkout/checkout-sessions.js';
 import { conflict, day, firmToday, notFound, toDate } from './invoice-view.js';
 import { InvoiceNotices } from './invoice-notices.js';
 import { InvoicesService, scheduleTotal } from './invoices.service.js';
@@ -265,6 +266,16 @@ export class RecurringSchedulesService {
           throw stateError('This recurring invoice has already ended');
         }
         data = { status: 'ENDED', endedAt: new Date(), pausedAt: null, nextSendOn: null };
+      }
+      if (waiting(r)) {
+        // The draft before its schedule, the order Send, Save and Cancel take them in, so ending
+        // one while its draft is being sent waits instead of deadlocking.
+        const drafts = await tx.invoice.findMany({
+          where: { businessId, recurringInvoiceId: id, status: { in: ['DRAFT', 'SCHEDULED'] } },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+        });
+        for (const draft of drafts) await lockInvoice(tx, businessId, draft.id);
       }
       const { count } = await tx.recurringInvoice.updateMany({
         where: { businessId, id, status: r.status },

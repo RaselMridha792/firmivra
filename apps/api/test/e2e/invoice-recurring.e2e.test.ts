@@ -405,6 +405,30 @@ describe('recurring integrity (Invoices Review 3 R05)', () => {
     expect(afterRun.occurrences).toBe(0);
   });
 
+  it('End waits for the draft before it takes the schedule, the order Send takes them in', async () => {
+    const draft = await create();
+    const id = draft.recurring!.id;
+    let ending: ReturnType<typeof t.firm> | undefined;
+    // A send in progress: it holds the draft, then takes the schedule to start it.
+    await t.inScope(t.ids.firmA, async (tx) => {
+      await tx.$queryRaw`SELECT 1 AS one FROM invoices WHERE id = ${draft.id}::uuid FOR UPDATE`;
+      ending = t.firm('post', `/recurring/${id}/end`, t.people.ownerA, {});
+      void ending.catch(() => undefined);
+      const waits = async () => {
+        const [row] = await tx.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM pg_locks
+           WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))`;
+        return row!.n > 0;
+      };
+      await expect.poll(waits, { timeout: 4_000, interval: 50 }).toBe(true);
+      // End holds nothing the send still needs: the schedule is free at once.
+      await tx.$queryRaw`
+        SELECT 1 AS one FROM recurring_invoices WHERE id = ${id}::uuid FOR UPDATE NOWAIT`;
+    });
+    expectOk(await ending!);
+    expect((await schedule(id)).status).toBe('ENDED');
+  });
+
   it('Staff and another firm cannot end a waiting schedule', async () => {
     const draft = await create();
     const id = draft.recurring!.id;
