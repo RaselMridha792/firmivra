@@ -664,6 +664,8 @@ export function EditClient({
           {save.error && !duplicateOf(save.error) ? (
             <p role="alert" className="text-sm text-danger">
               {errorMessage(save.error, CLIENT_ERRORS)}
+              {/* Clients Review 3 R20: the draft stays; saving again is safe (the same values). */}{' '}
+              Your changes are still here; Save changes tries again.
             </p>
           ) : null}
           {duplicate ? (

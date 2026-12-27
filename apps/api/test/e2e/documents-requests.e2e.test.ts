@@ -220,14 +220,14 @@ afterAll(async () => {
 });
 
 /** A clean firm file for the client c1 (every file starts unscanned; this one came back clean). */
-const cleanFirmFile = (fileName: string) =>
+const cleanFirmFile = (fileName: string, of: 'c1' | 'c2' = 'c1') =>
   inFirm('a', async (tx) => {
     const tag = randomUUID();
     const row = await tx.document.create({
       data: {
         businessId: firms.a.id,
-        clientId: ids.c1!,
-        engagementId: ids.c1e0!,
+        clientId: ids[of]!,
+        engagementId: ids[`${of}e0`]!,
         direction: 'FIRM_TO_CLIENT',
         fileName,
         contentType: 'application/pdf',
@@ -500,6 +500,23 @@ describe('sharing (Frame 5)', () => {
       (await call('post', `/documents/${id}/shares/${member.id}/resend`, ownerB, undefined, 'b'))
         .status,
     ).toBe(404);
+
+    // Clients Review 3 R20, roles on the server: no sign-in is 401 and the client's own login 403.
+    // A Staff member reaches only their own clients' files: Cal Two's share is 404 to staffA,
+    // before anything is sent.
+    const resend = (doc: string, share: string, who?: Who) =>
+      call('post', `/documents/${doc}/shares/${share}/resend`, who);
+    expect((await resend(id, grant.id)).status).toBe(401);
+    expect((await resend(id, grant.id, people.client)).status).toBe(403);
+    const theirs = await cleanFirmFile('R20 not staffA (fake).pdf', 'c2');
+    const cal = ok(
+      await call('post', `/documents/${theirs}/shares`, ownerA, {
+        recipient: { kind: 'MEMBER', userId: adminA.id },
+      }),
+      DocumentShare,
+      201,
+    );
+    expect(codeOf(await resend(theirs, cal.id, staffA))).toBe('NOT_FOUND');
   });
 });
 
