@@ -1898,6 +1898,53 @@ describe('automatic sync (Payroll Review 3 Flow-N7): the scheduler syncs what is
     ).toBe(2);
   });
 
+  it('ends a sync with the settings changed while it ran: turned on, turned off, paused', async () => {
+    const due = await inC((tx) =>
+      tx.integrationConnection.findFirstOrThrow({
+        where: { businessId: firmC, provider: 'quickbooks' },
+      }),
+    );
+    const during = async (data: object, change: object) => {
+      await inC((tx) =>
+        tx.integrationConnection.update({
+          where: { id: due.id },
+          data: { status: 'CONNECTED', statusReason: null, syncMode: 'AUTO', ...data },
+        }),
+      );
+      let release!: () => void;
+      behavior.syncGate = new Promise<void>((r) => (release = r));
+      const running = await inC((tx) =>
+        tx.integrationSyncRun.create({
+          data: { businessId: firmC, connectionId: due.id, entity: 'invoices', status: 'QUEUED' },
+          select: { id: true, entity: true },
+        }),
+      );
+      const sync = app.get(IntegrationsService).execute(firmC, due.id, [running]);
+      const current = () =>
+        inC((tx) => tx.integrationConnection.findUniqueOrThrow({ where: { id: due.id } }));
+      await waitFor(async () => (await current()).status === 'SYNCING');
+      await inC((tx) => tx.integrationConnection.update({ where: { id: due.id }, data: change }));
+      behavior.syncGate = null;
+      release();
+      await sync;
+      return current();
+    };
+    const manual = { syncMode: 'MANUAL', syncEveryMinutes: null, nextSyncAt: null };
+    // Turned on during the first sync (nothing scheduled yet): that sync starts the schedule.
+    const on = await during(
+      { ...manual, lastSyncAt: null },
+      { syncMode: 'AUTO', syncEveryMinutes: 60 },
+    );
+    expect(on.status).toBe('CONNECTED');
+    expect(on.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
+    // Turned off during a sync: nothing is scheduled after it.
+    const off = await during({ syncEveryMinutes: 60 }, manual);
+    expect(off).toMatchObject({ status: 'CONNECTED', syncMode: 'MANUAL', nextSyncAt: null });
+    // Paused during a sync: it stays paused.
+    const paused = await during({ syncEveryMinutes: 60 }, { status: 'PAUSED', nextSyncAt: null });
+    expect(paused).toMatchObject({ status: 'PAUSED', nextSyncAt: null });
+  });
+
   it('one API task at a time: a run that cannot take the lock skips', async () => {
     await asOwner({ kind: 'platform' }, async (tx) => {
       const [row] = await tx.$queryRaw<{ locked: boolean }[]>`

@@ -753,6 +753,10 @@ export class IntegrationsService {
       }
     }
     await this.inFirm(businessId, async (tx) => {
+      // Payroll Review 3 Flow-N7: pause and the schedule may have changed while the sync ran, so the
+      // next sync follows the connection as it is now, not as it was at the start.
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const saved = (await tx.integrationConnection.findFirst({ where: { businessId, id } })) ?? c;
       const now = new Date();
       const attention =
         failedWith &&
@@ -769,11 +773,13 @@ export class IntegrationsService {
               nextSyncAt: null,
             }
           : {
-              status: c.status === 'PAUSED' ? 'PAUSED' : 'CONNECTED',
+              status: saved.status === 'PAUSED' ? 'PAUSED' : 'CONNECTED',
               statusReason: null,
               lastSyncAt: anyFailed ? c.lastSyncAt : now,
               nextSyncAt:
-                c.status === 'PAUSED' ? null : nextSyncOf(c.syncMode, c.syncEveryMinutes, now),
+                saved.status === 'PAUSED'
+                  ? null
+                  : nextSyncOf(saved.syncMode, saved.syncEveryMinutes, now),
             },
       });
     });
