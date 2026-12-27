@@ -55,7 +55,9 @@ function ClientContent({ v, files }: { v: TaxPlanClientView; files: ReactNode })
                 key={s.name}
                 className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-divider py-1.5 first:border-t-0"
               >
-                <span className="min-w-0 flex-1 font-medium text-heading">{s.name}</span>
+                <span className="w-full min-w-0 break-words font-medium text-heading sm:w-auto sm:flex-1">
+                  {s.name}
+                </span>
                 <span className="text-muted">{CATEGORY_LABEL[s.category] ?? s.category}</span>
                 <span className="text-text">
                   {s.estimatedSavingsCents === null
