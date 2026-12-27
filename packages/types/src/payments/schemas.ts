@@ -809,8 +809,8 @@ const DraftFields = {
   /**
    * IP-F05: repeat this invoice; null or left out keeps it one-time (and ends a schedule the
    * draft had). The schedule starts from the day the invoice opens, when it is sent. Once it
-   * started, its invoices no longer change it (Invoices Review 3 R05): left out or the same values
-   * keep it, anything else is refused (sameRecurrence).
+   * started, or once a one-time invoice is scheduled or sent, an edit can't change it (Invoices
+   * Review 3 R05): left out or the same values pass, anything else is refused (recurrenceProblem).
    */
   recurring: InvoiceRecurrenceInput.nullable().optional(),
 };

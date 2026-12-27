@@ -12,7 +12,7 @@ import {
   PaymentTerm,
   paymentTermDays,
   paymentTermLabel,
-  recurrenceWaiting,
+  recurrenceLocked,
 } from '@firmivra/types';
 import { Button, Checkbox, Input, Modal, Select, Textarea } from '@firmivra/ui';
 import {
@@ -64,7 +64,7 @@ import {
   RecurringCard,
   recurringBody,
   recurringDraftOf,
-  StartedRecurringCard,
+  LockedRecurringCard,
   upcomingDays,
 } from './recurring-card';
 
@@ -324,10 +324,10 @@ function EditorForm({
   const tipOffered = !!prefs.data?.taxesAndFees.tippingEnabled || !!editing?.allowTip;
   // IP-F05: off keeps a one-time invoice; on, the schedule starts the day the invoice opens.
   const [recurring, setRecurring] = useState(() => recurringDraftOf(editing?.recurring));
-  // R05: once its schedule started, an edit changes this invoice alone and never names one.
-  const startedSchedule =
-    editing?.recurring && !recurrenceWaiting(editing.recurring) ? editing.recurring : null;
-  const repeats = recurring.on && !startedSchedule;
+  // R05: once its schedule started, or once a one-time invoice was scheduled or sent, an edit
+  // changes this invoice alone and never names a schedule.
+  const lockedRecurring = editing && recurrenceLocked(editing) ? editing : null;
+  const repeats = recurring.on && !lockedRecurring;
   const startOn = scheduledFor && scheduledFor > today ? scheduledFor : today;
   // I-N02: every term counts from the day the invoice is sent (Send On, else today), and the due
   // date follows Send On when it changes; a due date typed by hand is a custom one.
@@ -574,7 +574,7 @@ function EditorForm({
       paymentTerms: terms === CUSTOM ? null : terms,
       ...(note === undefined ? {} : { notesToClient: note || null }),
       internalNote: internalNote || null,
-      ...(startedSchedule ? {} : { recurring: recurringBody(recurring) }),
+      ...(lockedRecurring ? {} : { recurring: recurringBody(recurring) }),
       taxRateId: rateId || null,
       assignedUserId: assignedUserId || null,
       templateId: template || null,
@@ -1458,8 +1458,8 @@ function EditorForm({
               </>
             )}
           </section>
-          {startedSchedule ? (
-            <StartedRecurringCard schedule={startedSchedule} />
+          {lockedRecurring ? (
+            <LockedRecurringCard invoice={lockedRecurring} />
           ) : (
             <RecurringCard
               value={recurring}

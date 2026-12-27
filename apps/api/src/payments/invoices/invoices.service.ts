@@ -66,7 +66,7 @@ import {
 } from './invoice-logo.js';
 import { invoicePdfLink } from './invoice-pdf-link.js';
 import {
-  checkStartedSchedule,
+  checkRecurrence,
   endDraftRecurrence,
   inStartedSchedule,
   startRecurrence,
@@ -1019,8 +1019,9 @@ export class InvoicesService {
     ) {
       throw archived();
     }
-    // R05: an invoice of a schedule that already started changes alone, never its schedule.
-    checkStartedSchedule(current, body.recurring);
+    // R05: an invoice of a schedule that already started changes alone, never its schedule, and a
+    // one-time invoice already scheduled or sent takes none.
+    checkRecurrence(current, body.recurring);
     const sent = current.status === 'OPEN';
     // I-N06: a scheduled or sent invoice changes only with a reason.
     if (current.status !== 'DRAFT' && !body.reason) {

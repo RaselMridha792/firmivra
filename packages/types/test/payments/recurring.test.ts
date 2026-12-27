@@ -5,7 +5,11 @@ import {
   CreateInvoiceRequest,
   InvoiceRecurrenceInput,
   RECURRING_FREQUENCY_LABELS,
+  RECURRING_NOT_DRAFT_ERROR,
+  RECURRING_STARTED_ERROR,
   recurrenceLabel,
+  recurrenceLocked,
+  recurrenceProblem,
   recurrenceWaiting,
   RecurringFrequency,
   recurringPeriodOn,
@@ -149,5 +153,32 @@ describe('an edit against the schedule it belongs to (Invoices Review 3 R05)', (
     } as const;
     expect(sameRecurrence(custom, { ...custom, intervalCount: 2 })).toBe(false);
     expect(sameRecurrence(custom, { ...custom, intervalUnit: 'MONTH' })).toBe(false);
+  });
+
+  it('takes no schedule on a one-time invoice past its draft; nothing named still passes', () => {
+    const oneTime = (status: string) => ({ status, recurring: null });
+    expect(recurrenceLocked(oneTime('DRAFT'))).toBe(false);
+    expect(recurrenceProblem(oneTime('DRAFT'), monthly)).toBeNull();
+    for (const status of ['SCHEDULED', 'OPEN']) {
+      expect(recurrenceLocked(oneTime(status))).toBe(true);
+      expect(recurrenceProblem(oneTime(status), monthly)).toBe(RECURRING_NOT_DRAFT_ERROR);
+      expect(recurrenceProblem(oneTime(status), null)).toBeNull();
+      expect(recurrenceProblem(oneTime(status), undefined)).toBeNull();
+    }
+  });
+
+  it('refuses a change to a started schedule, or to a waiting one once the invoice is sent', () => {
+    const started = { ...monthly, status: 'ACTIVE', occurrences: 1 } as const;
+    const waits = { ...monthly, status: 'PAUSED', occurrences: 0 } as const;
+    expect(recurrenceProblem({ status: 'DRAFT', recurring: started }, null)).toBe(
+      RECURRING_STARTED_ERROR,
+    );
+    expect(recurrenceProblem({ status: 'DRAFT', recurring: started }, monthly)).toBeNull();
+    for (const status of ['DRAFT', 'SCHEDULED'])
+      expect(recurrenceProblem({ status, recurring: waits }, null)).toBeNull();
+    expect(recurrenceProblem({ status: 'OPEN', recurring: waits }, null)).toBe(
+      RECURRING_NOT_DRAFT_ERROR,
+    );
+    expect(recurrenceProblem({ status: 'OPEN', recurring: waits }, monthly)).toBeNull();
   });
 });

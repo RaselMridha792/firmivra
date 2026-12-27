@@ -341,4 +341,34 @@ describe('editing an invoice of a schedule that already started (Invoices Review
     await both(oneTime.id);
     expect(await schedules()).toBe(before + 1);
   });
+
+  it('a one-time invoice already sent or scheduled takes no Recurring, and the same edit without it saves', async () => {
+    const before = await schedules();
+    for (const send of [{}, { scheduledFor: nyDay(5) }]) {
+      const draft = Invoice.parse(
+        expectOk(
+          await t.firm('post', '', t.people.ownerA, {
+            clientId: t.ids.one,
+            lines: [{ description: 'One time (fake)', unitAmountCents: 40_000 }],
+            dueOn: nyDay(40),
+            ...send,
+          }),
+        ).body,
+      );
+      expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {}));
+      const r = await put(draft.id, edited({ ...send, recurring: RULE }));
+      expect(r.status).toBe(400);
+      expect(codeOf(r)).toBe('VALIDATION_FAILED');
+      expect(JSON.stringify(r.body)).toContain('"path":"recurring"');
+      const kept = expectOk(await t.firm('get', `/${draft.id}`, t.people.ownerA)).body;
+      expect(kept).toMatchObject({ totalCents: 40_000, recurring: null });
+
+      // Off (as it is already) and left out both change nothing about it.
+      for (const recurring of [{ recurring: null }, {}]) {
+        const saved = expectOk(await put(draft.id, edited({ ...send, ...recurring }))).body;
+        expect(saved).toMatchObject({ totalCents: 55_000, recurring: null });
+      }
+    }
+    expect(await schedules()).toBe(before);
+  });
 });

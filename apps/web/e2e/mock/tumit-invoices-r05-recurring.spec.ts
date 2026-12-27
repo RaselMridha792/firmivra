@@ -170,3 +170,44 @@ test('an invoice of a started schedule is edited alone: Recurring is read only',
   await card.getByRole('link', { name: 'Manage the schedule in Recurring Invoices' }).click();
   await expect(page.getByTestId('recurring-detail')).toContainText(name);
 });
+
+test('a one-time invoice already sent or scheduled shows Recurring read only, with a copy to repeat it', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  // Sent and unpaid (INV-2026-0101).
+  const sent = '0199b6e1-0000-7000-8000-000000000001';
+  await page.goto(app(`/invoices/${sent}/edit`));
+  const card = page.getByTestId('invoice-recurring');
+  await expect(card.getByTestId('recurring-summary')).toHaveText('One-time invoice', {
+    timeout: 60_000,
+  });
+  await expect(card.getByTestId('recurring-locked')).toContainText('this one is already sent');
+  await expect(card.getByRole('switch')).toHaveCount(0);
+  await expect(card.getByRole('combobox')).toHaveCount(0);
+  await shoot(page, 'r05-sent-one-time');
+  // The edit itself still saves.
+  await page.getByLabel('Internal Note').fill('Fake private note');
+  await page.getByLabel('Reason for the change *').fill('Note added (fake)');
+  await page.getByRole('button', { name: 'Save Only' }).click();
+  await expect(page).toHaveURL(new RegExp(`/invoices/${sent}$`), { timeout: 30_000 });
+  // The copy is a new invoice, where Recurring can be turned on.
+  await page.getByRole('link', { name: /^Edit/ }).first().click();
+  await card.getByRole('link', { name: 'Copy into a new invoice' }).click();
+  await expect(page).toHaveURL(new RegExp(`/invoices/new\\?copyFrom=${sent}$`));
+  await expect(card.getByRole('switch', { name: 'Repeat this invoice' })).toBeEnabled({
+    timeout: 60_000,
+  });
+
+  // Scheduled for a later day: the same.
+  await page.goto(app('/invoices/new'));
+  await fill(page, 'One time (fake R05)', '90');
+  await page.getByLabel('Send On').fill('2099-10-01');
+  await page.getByRole('button', { name: 'Schedule Send' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Schedule Send' }).click();
+  await page.waitForURL(/\/invoices\/[0-9a-f-]+$/);
+  await expect(page.getByTestId('invoice-detail-status')).toContainText('Scheduled');
+  await page.getByRole('link', { name: /^Edit/ }).first().click();
+  await expect(card.getByTestId('recurring-locked')).toContainText('this one is already scheduled');
+  await expect(card.getByRole('switch')).toHaveCount(0);
+});

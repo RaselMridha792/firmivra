@@ -46,9 +46,9 @@ import {
   VoidOfflinePaymentRequest,
   type PaymentTerm,
   type InvoiceRecurrence,
+  recurrenceLocked,
+  recurrenceProblem,
   recurrenceWaiting,
-  RECURRING_STARTED_ERROR,
-  sameRecurrence,
   recurringPeriodOn,
   type InvoiceAttachment,
   invoiceTaxCents,
@@ -1391,16 +1391,18 @@ export function createInvoicesMock(
         throw fail(409, 'INVOICE_CLOSED', 'This invoice is paid or canceled');
       if (r.archivedAt) throw fail(409, 'INVOICE_ARCHIVED', 'Restore this invoice first');
       if (isArchived(r)) throw archived();
-      // R05: an invoice of a schedule that already started changes alone, never its schedule.
-      const started = !!r.recurring && !recurrenceWaiting(r.recurring);
-      if (r.recurring && started && !sameRecurrence(r.recurring, b.recurring)) {
+      // R05, as the API: the same rule for a started schedule and a one-time invoice past its draft.
+      const held = { status: r.status, recurring: r.recurring ?? null };
+      const locked = recurrenceLocked(held);
+      const problem = recurrenceProblem(held, b.recurring);
+      if (problem) {
         throw new ApiRequestError(
           400,
           'VALIDATION_FAILED',
           'The request is not valid',
           undefined,
           undefined,
-          [{ path: 'recurring', message: RECURRING_STARTED_ERROR }],
+          [{ path: 'recurring', message: problem }],
         );
       }
       const sent = r.status === 'OPEN';
@@ -1429,7 +1431,7 @@ export function createInvoicesMock(
         )
           throw fail(409, 'HAS_PAYMENTS', 'This invoice has a payment on it');
       }
-      if (!sent && !started) zeroRecurring(b);
+      if (!locked) zeroRecurring(b);
       const link = linkOf(r.clientId, b);
       const before = figures(r).totalCents;
       const was = { ...r };
@@ -1438,7 +1440,7 @@ export function createInvoicesMock(
       const change: Partial<Row> = {
         ...s.draft(b, r.discountReason, r.lines),
         ...extras(r.clientId, r, b),
-        ...(sent || started
+        ...(locked
           ? {}
           : {
               recurring: waitingSchedule(r.recurring ?? null, b.recurring, b.scheduledFor ?? null),

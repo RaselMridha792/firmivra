@@ -75,10 +75,16 @@ function scheduleState(r: InvoiceRecurrence): string {
 }
 
 /**
- * Invoices Review 3 R05: the Recurring card of an invoice whose schedule already started, read
- * only. Saving here changes this invoice alone; the schedule is managed in Recurring Invoices.
+ * Invoices Review 3 R05: the Recurring card of an invoice whose edit can't change it, read only.
+ * With a schedule, saving here changes this invoice alone and the schedule is managed in Recurring
+ * Invoices; a one-time invoice already scheduled or sent is copied into a new one to repeat it.
  */
-export function StartedRecurringCard({ schedule }: { schedule: InvoiceRecurrence }) {
+export function LockedRecurringCard({
+  invoice,
+}: {
+  invoice: { id: string; status: string; recurring: InvoiceRecurrence | null };
+}) {
+  const schedule = invoice.recurring;
   return (
     <section className={card} aria-labelledby="inv-recurring" data-testid="invoice-recurring">
       <h2
@@ -88,20 +94,29 @@ export function StartedRecurringCard({ schedule }: { schedule: InvoiceRecurrence
         <ArrowsClockwise aria-hidden weight="bold" className="size-6 text-action" /> Recurring
       </h2>
       <div className="rounded-lg bg-canvas p-3 text-sm" data-testid="recurring-summary">
-        <p className="font-semibold text-heading">
-          {recurrenceLabel(schedule)}, from {dayText(schedule.startOn)}
-        </p>
-        <p className="text-muted">{scheduleState(schedule)}</p>
+        {schedule ? (
+          <>
+            <p className="font-semibold text-heading">
+              {recurrenceLabel(schedule)}, from {dayText(schedule.startOn)}
+            </p>
+            <p className="text-muted">{scheduleState(schedule)}</p>
+          </>
+        ) : (
+          <p className="font-semibold text-heading">One-time invoice</p>
+        )}
       </div>
       <p className="mt-3 text-sm text-text" data-testid="recurring-locked">
-        This invoice already belongs to a recurring schedule, so what you save here changes this
-        invoice only. The schedule keeps its own lines and dates.
+        {schedule
+          ? 'This invoice already belongs to a recurring schedule, so what you save here changes this invoice only. The schedule keeps its own lines and dates.'
+          : `Recurring is chosen while an invoice is a draft, and this one is already ${invoice.status === 'SCHEDULED' ? 'scheduled' : 'sent'}. To repeat it, copy it into a new invoice and turn on Recurring there.`}
       </p>
       <Link
-        href={`/invoices/recurring/${schedule.id}`}
+        href={
+          schedule ? `/invoices/recurring/${schedule.id}` : `/invoices/new?copyFrom=${invoice.id}`
+        }
         className="mt-2 inline-block text-sm text-link"
       >
-        Manage the schedule in Recurring Invoices
+        {schedule ? 'Manage the schedule in Recurring Invoices' : 'Copy into a new invoice'}
       </Link>
     </section>
   );

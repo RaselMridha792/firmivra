@@ -2,10 +2,9 @@ import type { TxClient } from '@firmivra/db';
 import {
   type InvoiceRecurrenceInput,
   type RecurrenceRule,
+  recurrenceProblem,
   recurrenceWaiting,
-  RECURRING_STARTED_ERROR,
   recurringPeriodOn,
-  sameRecurrence,
 } from '@firmivra/types';
 import { BadRequestException } from '@nestjs/common';
 import type { AuditService } from '../../audit/audit.service.js';
@@ -17,7 +16,8 @@ import { conflict, day, type InvoiceRow, titleOf, toDate } from './invoice-view.
 // period. Recurrence never turns on auto-send or AutoPay (Octavia's IP-010): both are written off.
 // A schedule is never deleted (no DELETE grant): turning Recurring off, or canceling the draft,
 // ends it. Once a schedule started, editing one of its invoices (the first, or a later one it made)
-// changes that invoice only (Invoices Review 3 R05): never the schedule, and never a second one.
+// changes that invoice only (Invoices Review 3 R05): never the schedule, and never a second one. A
+// one-time invoice already scheduled or sent takes no schedule either: only sending a draft starts one.
 
 type RecurringRow = NonNullable<InvoiceRow['recurring']>;
 
@@ -34,18 +34,19 @@ const waiting = (r: RecurringRow | null): r is RecurringRow => r !== null && rec
 export const inStartedSchedule = (row: InvoiceRow): boolean =>
   row.recurring !== null && !waiting(row.recurring);
 
-/** 400 on `recurring` when an edit would change or turn off a schedule that already started. */
-export function checkStartedSchedule(
+/** 400 on `recurring` when an edit would change what this invoice can no longer change. */
+export function checkRecurrence(
   row: InvoiceRow,
   input: InvoiceRecurrenceInput | null | undefined,
 ): void {
   const r = row.recurring;
-  if (r === null || !inStartedSchedule(row)) return;
-  if (sameRecurrence({ ...r, frequency: ruleOf(r).frequency, endOn: day(r.endOn) }, input)) return;
+  const recurring = r && { ...r, frequency: ruleOf(r).frequency, endOn: day(r.endOn) };
+  const message = recurrenceProblem({ status: row.status, recurring }, input);
+  if (message === null) return;
   throw new BadRequestException({
     code: 'VALIDATION_FAILED',
     message: 'The request is not valid',
-    details: [{ path: 'recurring', message: RECURRING_STARTED_ERROR }],
+    details: [{ path: 'recurring', message }],
   });
 }
 
