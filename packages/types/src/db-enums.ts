@@ -1753,6 +1753,24 @@ export const PermissionCapability = z.enum([
 ]);
 export type PermissionCapability = z.infer<typeof PermissionCapability>;
 
+/** How often a service's work repeats for a client (Compliance Review 3, D01). */
+export const ServiceScheduleCadence = z.enum(['MONTHLY', 'QUARTERLY', 'SEMI_ANNUAL', 'ANNUAL']);
+export type ServiceScheduleCadence = z.infer<typeof ServiceScheduleCadence>;
+
+/** Where a client's schedule comes from: the client in the portal, an intake answer, or staff. */
+export const ServiceScheduleSource = z.enum(['PORTAL', 'INTAKE', 'STAFF']);
+export type ServiceScheduleSource = z.infer<typeof ServiceScheduleSource>;
+
+/** SCHEDULED: a deadline's reminder rule fired. MANUAL: a staff member pressed Send Reminder Now. */
+export const ComplianceReminderKind = z.enum(['SCHEDULED', 'MANUAL']);
+export type ComplianceReminderKind = z.infer<typeof ComplianceReminderKind>;
+
+export const ComplianceReminderChannel = z.enum(['IN_APP', 'EMAIL', 'SMS']);
+export type ComplianceReminderChannel = z.infer<typeof ComplianceReminderChannel>;
+
+export const ComplianceReminderStatus = z.enum(['SENT', 'FAILED']);
+export type ComplianceReminderStatus = z.infer<typeof ComplianceReminderStatus>;
+
 export const AutomationCustomFieldType = z.enum(['TEXT', 'NUMBER', 'DATE', 'BOOLEAN']);
 export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType>;
 

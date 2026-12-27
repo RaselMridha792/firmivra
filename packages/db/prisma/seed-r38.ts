@@ -97,6 +97,10 @@ export const SEED_R38_IDS = {
   projectDeadlineReminder1: id(220),
   projectDeadlineReminder2: id(221),
   projectDeadlineReminder3: id(222),
+  // Compliance Review 3: the client's schedules for two services, and a reminder sent by hand.
+  serviceScheduleStaff: id(231),
+  serviceSchedulePortal: id(232),
+  complianceReminderSend: id(233),
 } as const;
 
 /** Stage C1: LVP's September ledger, a refund, a Stripe payout, a report version and the terms. */
@@ -425,6 +429,58 @@ export async function seedWorkModules(tx: TxClient, c: WorkSeedContext): Promise
       businessId,
       defaultReminders: [{ daysBefore: 14, inApp: true, channels: ['EMAIL'] }],
       taskTemplates: { ESTIMATED_TAX: SEED_R38_IDS.template },
+    },
+  });
+  // Compliance Review 3 (D01): the firm's default for Bookkeeping, and the client's own schedules:
+  // one staff saved, one the client chose in the portal.
+  await tx.firmServiceScheduleDefault.upsert({
+    where: { businessId_serviceId: { businessId, serviceId: c.bookkeepingServiceId } },
+    update: {},
+    create: {
+      businessId,
+      serviceId: c.bookkeepingServiceId,
+      cadence: 'MONTHLY',
+      dayOfPeriod: 15,
+      updatedByUserId: c.ownerId,
+    },
+  });
+  for (const row of [
+    {
+      id: SEED_R38_IDS.serviceScheduleStaff,
+      serviceId: c.bookkeepingServiceId,
+      cadence: 'MONTHLY' as const,
+      dayOfPeriod: 10,
+      source: 'STAFF' as const,
+      updatedByUserId: c.staffId,
+    },
+    {
+      id: SEED_R38_IDS.serviceSchedulePortal,
+      serviceId: c.taxServiceId,
+      cadence: 'QUARTERLY' as const,
+      dayOfPeriod: 5,
+      source: 'PORTAL' as const,
+    },
+  ]) {
+    await tx.clientServiceSchedule.upsert({
+      where: { id: row.id },
+      update: {},
+      create: { ...row, businessId, clientId: c.clientId },
+    });
+  }
+  // Send Reminder Now: the owner reminded the deadline's assigned staff member in the app.
+  await tx.complianceReminderSend.upsert({
+    where: { id: SEED_R38_IDS.complianceReminderSend },
+    update: {},
+    create: {
+      id: SEED_R38_IDS.complianceReminderSend,
+      businessId,
+      deadlineId: SEED_R38_IDS.deadline1,
+      kind: 'MANUAL',
+      recipientUserId: c.staffId,
+      channel: 'IN_APP',
+      status: 'SENT',
+      sentByUserId: c.ownerId,
+      createdAt: new Date('2026-12-15T15:00:00Z'),
     },
   });
   // Stage C2: tasks follow their deadline 3 days early; the client's compliance facts and its
