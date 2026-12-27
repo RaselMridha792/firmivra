@@ -46,7 +46,7 @@ import {
   SaveTemplateDialog,
   TriggerSearch,
 } from './automation-dialogs';
-import { needsConnection } from './automation-trigger';
+import { listedIn, needsConnection } from './automation-trigger';
 import { businessHoursText, closedDaysText } from './business-days-text';
 import { triggerSentence } from './trigger-sentence';
 
@@ -355,7 +355,7 @@ function Builder({
   const ownerName =
     owners.find((m) => m.user.id === f.ownerUserId)?.user.name ??
     (saved?.owner?.userId === f.ownerUserId ? saved.owner?.name : undefined);
-  const events = catalog.events.filter((e) => e.module === f.module);
+  const events = catalog.events.filter((e) => listedIn(e, f.module));
   const ev = catalog.events.find((e) => e.code === f.event);
   // AU-F18 to F20: an event about the firm itself (no client) takes only actions that need none.
   const fitting = catalog.actions.filter(
@@ -408,7 +408,8 @@ function Builder({
           };
   const definition = (): AutomationDefinition => ({
     trigger: {
-      module: f.module,
+      // The event's own module: the Custom category only offers the firm's custom triggers too.
+      module: ev?.module ?? f.module,
       event: f.event,
       timing: f.timing,
       ...(offset ? { offsetValue: Number(f.offsetValue), offsetUnit: f.offsetUnit } : {}),
@@ -642,7 +643,7 @@ function Builder({
                 options={catalog.modules
                   .filter(
                     (m) =>
-                      m.module === f.module || catalog.events.some((e) => e.module === m.module),
+                      m.module === f.module || catalog.events.some((e) => listedIn(e, m.module)),
                   )
                   .map((m) => ({ value: m.module, label: m.label }))}
               />

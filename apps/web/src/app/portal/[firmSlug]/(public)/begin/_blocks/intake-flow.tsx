@@ -72,6 +72,7 @@ import {
   withoutSigning,
   withReviewStep,
 } from './intake-values';
+import { returnTypeLabel } from './return-type';
 
 export const draftKey = (slug: string, form: IntakeFormKey) => [
   'begin-online',
@@ -1222,6 +1223,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 error={agreementError}
                 title={look.agreementTitle}
                 viewFull={look.viewFullAgreement}
+                returnType={returnTypeLabel(answers)}
                 stacked={agreementRight}
                 confirm={
                   confirm.sections.length > 0 && (

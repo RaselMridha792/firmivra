@@ -432,9 +432,12 @@ test('R34: an outcome is confirmed for one record and one occurrence; the same o
   await expect(page.getByText('Outcome confirmed.')).toBeVisible();
   // The same occurrence again: refused, and it says a confirmation can't be changed.
   await confirmOnce('2026-12-01');
-  await expect(dialog.getByRole('alert')).toContainText(
-    'This occurrence is confirmed already; a confirmation can’t be changed.',
-  );
+  // (The Documents mock does not know this client, so its evidence list says so in its own alert.)
+  await expect(
+    dialog.getByRole('alert').filter({
+      hasText: 'This occurrence is confirmed already; a confirmation can’t be changed.',
+    }),
+  ).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   // Another occurrence is its own confirmation.
   await confirmOnce('2026-12-02');
@@ -513,12 +516,12 @@ test('R34: importing pasted text adds a template only; a record id is refused, a
   await expect(page.getByText('Needs QuickBooks imported.')).toBeVisible();
   const row = table.getByRole('row').filter({ hasText: 'Needs QuickBooks' });
   await expect(row.getByTestId('template-needs-connection')).toHaveText(
-    'Needs a connection first: quickbooks',
+    'Needs a connection first: QuickBooks Online',
   );
   await row.getByRole('button', { name: 'Use template Needs QuickBooks' }).click();
   const preview = page.getByRole('dialog');
   await expect(preview.getByRole('alert')).toContainText(
-    'Connect quickbooks in Integrations first.',
+    'Connect QuickBooks Online in Integrations first.',
   );
   await expect(page.getByTestId('template-preview-use')).toBeDisabled();
 });
