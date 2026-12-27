@@ -422,7 +422,9 @@ describe('retention and retrieval (AL-R12)', () => {
     // A 366-day window ending on the oldest kept day, nearly 7 years ago.
     const oldest = end - DEFAULT_RETENTION_DAYS * DAY;
     expect(read(oldest, oldest + 366 * DAY).success).toBe(true);
-    const tooLong = read(oldest, oldest + 366 * DAY + 1);
+    // A clock change may add an hour to 366 calendar days, never more.
+    expect(read(oldest, oldest + 366 * DAY + DAY / 24).success).toBe(true);
+    const tooLong = read(oldest, oldest + 366 * DAY + DAY / 24 + 1);
     expect(tooLong.success).toBe(false);
     expect(tooLong.error?.issues[0]?.message).toBe('Use a range of at most 366 days');
     // The range reaches the database as asked: no hidden 30-day or one-year floor.

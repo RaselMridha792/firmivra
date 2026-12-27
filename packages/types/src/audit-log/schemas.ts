@@ -17,7 +17,14 @@ import { AUDIT_LOG_MAX_RANGE_DAYS } from './constants.js';
 // Responses are plain objects; requests are strict.
 
 const DateTime = z.iso.datetime({ offset: true });
-const DAY_MS = 24 * 60 * 60_000;
+const HOUR_MS = 60 * 60_000;
+const DAY_MS = 24 * HOUR_MS;
+/**
+ * The longest range in elapsed time: the most calendar days, and the hour the clocks add when they
+ * go back once more than forward (Nov 1, 2025 to Nov 1, 2026 in New York). One day more is at
+ * least 23 hours longer, so it never fits.
+ */
+const MAX_RANGE_MS = AUDIT_LOG_MAX_RANGE_DAYS * DAY_MS + HOUR_MS;
 /** One line of at most `max` characters, without control characters. */
 const oneLine = (max: number) =>
   z
@@ -128,7 +135,7 @@ export const AuditLogQuery = z
       !q.from ||
       !q.to ||
       Date.parse(q.to) < Date.parse(q.from) ||
-      Date.parse(q.to) - Date.parse(q.from) <= AUDIT_LOG_MAX_RANGE_DAYS * DAY_MS,
+      Date.parse(q.to) - Date.parse(q.from) <= MAX_RANGE_MS,
     { message: `Use a range of at most ${AUDIT_LOG_MAX_RANGE_DAYS} days`, path: ['to'] },
   );
 export type AuditLogQuery = z.input<typeof AuditLogQuery>;
