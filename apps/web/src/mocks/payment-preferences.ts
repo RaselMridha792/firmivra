@@ -13,7 +13,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 
-/** Every option off, as the API answers a firm that never saved (IP-F13). */
+/** Every option off but Automatic Receipts (Client Portal Review 3 R10), as the API answers a firm that never saved (IP-F13). */
 const defaults = (): PaymentPreferences => ({
   invoiceDefaults: {
     invoicePrefix: 'INV-',
@@ -27,7 +27,7 @@ const defaults = (): PaymentPreferences => ({
     notifyOverdue: false,
     overdueReminderDays: 7,
     overdueReminderMax: 3,
-    autoReceipts: false,
+    autoReceipts: true,
     autoApplyPayments: false,
     retryAttempts: 0,
     retryIntervalDays: 3,

@@ -79,7 +79,7 @@ describe('payment preferences (IP-F13)', () => {
         notifyOverdue: false,
         overdueReminderDays: 7,
         overdueReminderMax: 3,
-        autoReceipts: false,
+        autoReceipts: true,
         autoApplyPayments: false,
         retryAttempts: 0,
         retryIntervalDays: 3,
@@ -106,7 +106,7 @@ describe('payment preferences (IP-F13)', () => {
         defaultMemo: 'Thank you (fake)',
         customTermDays: [],
       },
-      reminders: { ...start.reminders, autoReceipts: true, sendReminders: true },
+      reminders: { ...start.reminders, autoReceipts: false, sendReminders: true },
       taxesAndFees: {
         ...start.taxesAndFees,
         lateFeeEnabled: true,
@@ -149,11 +149,11 @@ describe('payment preferences (IP-F13)', () => {
       ].sort(),
     );
 
-    // Reset to Default (after the screen's confirmation): every option off again.
+    // Reset to Default (after the screen's confirmation): every option off again, but receipts (R10).
     const reset = prefs(
       await call('post', '/reset', fx.users.ownerA, { updatedAt: saved.updatedAt }),
     );
-    expect(reset.reminders.autoReceipts).toBe(false);
+    expect(reset.reminders).toMatchObject({ autoReceipts: true, sendReminders: false });
     expect(reset.invoiceDefaults.invoicePrefix).toBe('INV-');
   });
 

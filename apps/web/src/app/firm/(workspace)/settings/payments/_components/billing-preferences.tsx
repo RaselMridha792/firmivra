@@ -700,8 +700,8 @@ function PreferencesForm({
       >
         <p className="text-sm text-text">
           Invoice Defaults, Reminders & Automations and the late fee, tipping and early payment
-          options go back to their defaults, with every option off. Your tax rates and templates
-          stay.
+          options go back to their defaults, with every option off except Automatic receipts. Your
+          tax rates and templates stay.
         </p>
       </Modal>
     </div>

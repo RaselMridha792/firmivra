@@ -1,18 +1,19 @@
 import { expect, test } from '@playwright/test';
 
 // R55, Octavia's Invoices & Payments review of Oct 27, IP-F04: Create Invoice's Additional
-// Settings. The email to the client starts unchecked; the tip shows only once Settings > Payments
+// Settings. The email to the client starts checked (Client Portal Review 3 R10); the tip shows only once Settings > Payments
 // turns it on. Payment before the due date is withdrawn (Review Two, I-D01): offered nowhere.
 // Mock mode, as the Owner.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 
-test('nothing on to start; the tip follows Settings, and nothing asks for payment before the due date', async ({
+test('only the email is on to start; the tip follows Settings, and nothing asks for payment before the due date', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto(`http://app.localhost:${port}/invoices/new`);
   const options = page.getByRole('region', { name: 'Additional Settings' });
-  await expect(options.getByLabel('Send email notification to client')).not.toBeChecked();
+  await expect(options.getByLabel('Send email notification to client')).toBeChecked();
+  await options.getByLabel('Send email notification to client').uncheck();
   await expect(options).toContainText("No email: the invoice opens in the client's portal only.");
   await expect(options.getByLabel('Allow client to add a tip')).toHaveCount(0);
   await expect(options).toContainText('Tipping shows here once turned on in Settings > Payments.');
@@ -35,6 +36,7 @@ test('nothing on to start; the tip follows Settings, and nothing asks for paymen
   await page.getByLabel('Description 1 *').fill('Tax return preparation (fake)');
   await page.getByLabel('Rate 1 *').fill('100');
   await options.getByLabel('Allow client to add a tip').check();
+  await options.getByLabel('Send email notification to client').uncheck();
   // I-N05 (Q22): the tip is offered at the portal's Pay Now.
   await expect(options.getByTestId('tip-note')).toHaveText(
     'The client can add a tip at Pay Now. It is charged with the payment and does not count toward the invoice.',

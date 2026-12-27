@@ -42,8 +42,9 @@ type AccountBody = z.output<typeof SaveDepositAccountRequest>;
 
 /**
  * What a firm that never saved gets, and what Reset to Default restores: every option off
- * (Octavia's Oct 27 review, IP-F04 and IP-F12: nothing is on by default). The table's own column
- * defaults switch some on, so every save writes each field explicitly.
+ * (Octavia's Oct 27 review, IP-F04 and IP-F12), except Automatic Receipts, on by default since
+ * Client Portal Review 3 R10. The table's own column defaults switch others on, so every save
+ * writes each field explicitly.
  */
 export const DEFAULTS: Sections = {
   invoiceDefaults: {
@@ -58,7 +59,7 @@ export const DEFAULTS: Sections = {
     notifyOverdue: false,
     overdueReminderDays: 7,
     overdueReminderMax: 3,
-    autoReceipts: false,
+    autoReceipts: true,
     autoApplyPayments: false,
     retryAttempts: 0,
     retryIntervalDays: 3,

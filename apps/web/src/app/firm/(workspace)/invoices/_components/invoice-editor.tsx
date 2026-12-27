@@ -203,10 +203,11 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const [notesToClient, setNotesToClient] = useState(editing?.notesToClient ?? '');
   const [internalNote, setInternalNote] = useState(editing?.internalNote ?? '');
   const [previewing, setPreviewing] = useState(false);
-  // IP-F04: nothing on to start. The email is the invoice's own choice; the tip appears while
+  // Client Portal Review 3 R10: a new invoice is emailed when it is issued, unless the firm unticks
+  // it here (a draft keeps its own choice). IP-F04: the tip starts off, and appears while
   // Settings > Payments has it on (a draft keeps its own). Invoices Review 2 I-D01: no invoice
   // asks for payment before its due date (withdrawn).
-  const [emailClient, setEmailClient] = useState(editing?.emailClient ?? false);
+  const [emailClient, setEmailClient] = useState(editing?.emailClient ?? true);
   const [allowTip, setAllowTip] = useState(editing?.allowTip ?? false);
   const tipOffered = !!prefs.data?.taxesAndFees.tippingEnabled || !!editing?.allowTip;
   // IP-F05: off keeps a one-time invoice; on, the schedule starts the day the invoice opens.
@@ -964,6 +965,17 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                 No email: the invoice opens in the client&apos;s portal only.
               </p>
             ) : null}
+            {/* R10: off for everyone until text messages (SMS) are set up. */}
+            <Checkbox
+              label="Send text message to client"
+              checked={false}
+              disabled
+              readOnly
+              className="text-sm"
+            />
+            <p className="text-xs text-muted">
+              Text messages aren&apos;t available until SMS is set up.
+            </p>
             {tipOffered ? (
               <>
                 <Checkbox
