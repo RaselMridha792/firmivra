@@ -75,8 +75,8 @@ export function createSchedulesMock({
   const clients = new Map<string, ServiceSchedule>();
   const key = (clientId: string, serviceId: string, source: Source) =>
     `${clientId}:${serviceId}:${source}`;
-  // The first business chose its bookkeeping day in the portal; the second answered its intake.
-  clients.set(key(CLIENTS[2]!.id, BOOKS.id, 'portal'), { cadence: 'MONTHLY', dayOfMonth: 10 });
+  // Acme chose its bookkeeping day in the portal; another business answered its intake.
+  clients.set(key(CLIENTS[5]!.id, BOOKS.id, 'portal'), { cadence: 'MONTHLY', dayOfMonth: 10 });
   clients.set(key(CLIENTS[3]!.id, BOOKS.id, 'intake'), { cadence: 'QUARTERLY', dayOfMonth: 31 });
 
   const itemOf = (clientId: string, service: ScheduleService) => {

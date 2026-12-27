@@ -37,7 +37,7 @@ test.beforeEach(async ({ page }) => {
 async function add(
   page: Page,
   name: string,
-  { type = 'BOOKKEEPING', client = 'Taylor Construction LLC', visible = false } = {},
+  { type = 'BOOKKEEPING', client = 'Acme Widgets LLC (fake)', visible = false } = {},
 ) {
   await page.goto(`${base}/new`);
   await page.getByLabel('Deadline Name *').fill(name);
@@ -65,7 +65,7 @@ const assign = async (page: Page) => {
 test('D01: the target follows the client, then the firm, and never moves the due date', async ({
   page,
 }) => {
-  // Taylor chose the 10th in the portal; the firm's default for bookkeeping is the 15th.
+  // Acme chose the 10th in the portal; the firm's default for bookkeeping is the 15th.
   await add(page, 'D01 Monthly Books');
   const card = page.getByTestId('detail-target');
   await expect(card).toContainText('May 10, 2031');
@@ -248,7 +248,7 @@ test('Send Reminder Now: shows who and how, adds the client only when chosen, se
   await expect(people.first()).toContainText('assigned team member');
   await expect(people.first()).toContainText('In-app notification');
   await expect(people.first()).toContainText('Email to ');
-  const client = dialog.getByLabel('Also remind the client (Taylor Construction LLC)');
+  const client = dialog.getByLabel('Also remind the client (Acme Widgets LLC (fake))');
   await expect(client).not.toBeChecked();
   await client.check();
   await expect(people).toHaveCount(2);

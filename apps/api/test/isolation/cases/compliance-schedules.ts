@@ -1,6 +1,7 @@
 // Compliance & Deadlines Review 3 (firmivra-team #91): the routes of
 // src/compliance/compliance-schedules.controller.ts: a deadline's target date, the firm default
 // reminders, Send Reminder Now, the firm's and a client's schedules, and the client's own.
+import { randomUUID } from 'node:crypto';
 import type { CaseModule } from '../world.js';
 
 const BASE = '/api/v1/business/compliance';
@@ -15,7 +16,7 @@ export const records: CaseModule['records'] = {
         data: {
           businessId,
           kind: 'OTHER',
-          name: 'Fake scheduled service',
+          name: `Fake scheduled service ${randomUUID().slice(0, 8)}`,
           description: 'A fake service',
           status: 'ACTIVE',
           pricingType: 'FIXED',

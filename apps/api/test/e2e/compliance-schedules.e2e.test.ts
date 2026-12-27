@@ -327,6 +327,8 @@ describe('D01: schedules by service and the target date', () => {
             title: name('form'),
             version: (n += 1),
             definition: definition as never,
+            status: 'PUBLISHED',
+            publishedAt: new Date(),
           },
         });
         const intake = await tx.intake.create({
