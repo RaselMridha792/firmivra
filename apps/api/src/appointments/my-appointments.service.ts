@@ -34,7 +34,7 @@ import {
   zonedDate,
 } from './calendar.js';
 import {
-  activeMembers,
+  bookableMembers,
   appointmentSelect,
   type AppointmentRow,
   busyTimes,
@@ -345,7 +345,7 @@ export class MyAppointmentsService {
         reschedulableUntil(moving, Date.now()) !== null;
       if (!type || (!ownType && !openToClients(type))) throw errors.notFound();
       const minutes = moving && ownType ? lengthOf(moving) / MINUTE : type.durationMinutes;
-      const members = await activeMembers(tx, businessId);
+      const members = await bookableMembers(tx, businessId, q.typeId);
       const timeZone = await firmTimeZone(tx, businessId);
       const hours = await workingHours(
         tx,
@@ -435,7 +435,7 @@ export class MyAppointmentsService {
       const start = Date.parse(body.startsAt);
       const slot = { start, end: start + type.durationMinutes * MINUTE };
       endsInCalendar(slot.end);
-      const staff = await this.choose(tx, businessId, me, slot, retry, undefined, type);
+      const staff = await this.choose(tx, businessId, me, slot, retry, type.id, undefined, type);
       // A VIDEO meeting gets the chosen staff member's link (R14).
       const locationDetails =
         locationKind === 'VIDEO' ? await linkOf(this.links, tx, businessId, staff.userId) : null;
@@ -504,7 +504,16 @@ export class MyAppointmentsService {
           })
         : null;
       const rules = type ? rulesForMove(type) : null;
-      const staff = await this.choose(tx, businessId, me, slot, retry, current, rules);
+      const staff = await this.choose(
+        tx,
+        businessId,
+        me,
+        slot,
+        retry,
+        current.typeId,
+        current,
+        rules,
+      );
       const locationDetails = await detailsAfterStaffChange(
         this.links,
         tx,
@@ -609,6 +618,7 @@ export class MyAppointmentsService {
 
   /**
    * Who takes `slot` (R12 Decisions):
+   * Only the type's own staff, when it has any (Client Portal Review 3 R16: `bookableMembers`).
    * - not a start on the 15-minute grid of anyone's working hours that day, past, or outside
    *   the type's Minimum Notice and Booking Window (`rules`, Review 2 row 2): 409
    *   SLOT_UNAVAILABLE;
@@ -625,12 +635,13 @@ export class MyAppointmentsService {
     me: Me,
     slot: Interval,
     retry: boolean,
+    typeId: string | null,
     moving?: AppointmentRow,
     rules: BookingRules | null = null,
   ): Promise<MemberRef> {
     const timeZone = await firmTimeZone(tx, businessId);
     const date = zonedDate(timeZone, slot.start);
-    const members = await activeMembers(tx, businessId);
+    const members = await bookableMembers(tx, businessId, typeId);
     const hours = await workingHours(
       tx,
       businessId,

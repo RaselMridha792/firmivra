@@ -457,6 +457,63 @@ describe('appointment types', () => {
     expect(listed).toEqual(updated);
   });
 
+  it('R16: Owner and Admin choose a type’s staff among the firm’s active members', async () => {
+    const [a, a2] = [people.staffA.id, people.staffA2.id];
+    const member = (key: 'staffA' | 'staffA2', active = true) => ({
+      userId: people[key].id,
+      name: names[key],
+      active,
+    });
+    const t = await createType({
+      name: `Staffed ${run}`,
+      durationMinutes: 30,
+      staffUserIds: [a2, a, a2.toUpperCase()],
+    });
+    expect(t.staff).toEqual([member('staffA'), member('staffA2')]);
+    const path = `/appointment-types/${t.id}`;
+    const set = (staffUserIds: string[], who: Who = people.adminA) =>
+      call('patch', path, who, { staffUserIds });
+    const audits = () =>
+      asOwner(ids.firmA, (tx) =>
+        tx.auditLog.findMany({
+          where: { action: 'appointment_type.updated', entityId: t.id },
+          select: { metadata: true },
+        }),
+      );
+    expect(exact(AppointmentType, await set([a])).staff).toEqual([member('staffA')]);
+    // The same again changes and records nothing; the audit names the field only.
+    exact(AppointmentType, await set([a]));
+    expect((await audits()).map((r) => r.metadata)).toEqual([{ fields: ['staffUserIds'] }]);
+
+    // Staff cannot, and another firm's Owner never reaches it.
+    expectError(await set([], people.staffA), 403, 'FORBIDDEN');
+    expectError(
+      await call('patch', path, people.ownerB, { staffUserIds: [] }, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    // A former member, another firm's member, or no one at all: 400, and nothing is kept.
+    for (const id of [people.formerA.id, people.ownerB.id, randomUUID()]) {
+      expectError(await set([a, a2, id]), 400, 'VALIDATION_FAILED');
+      expectError(
+        await call('post', '/appointment-types', people.ownerA, {
+          name: `Refused ${run}`,
+          durationMinutes: 30,
+          staffUserIds: [id],
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+    }
+    const all = exact(
+      AppointmentTypeList,
+      await call('get', '/appointment-types?status=all', people.staffA),
+    ).items;
+    expect(all.find((x) => x.id === t.id)?.staff).toEqual([member('staffA')]);
+    expect(all.some((x) => x.name === `Refused ${run}`)).toBe(false);
+    await call('post', `${path}/archive`, people.ownerA, {});
+  });
+
   it('updates only what is sent; a type has no cancel cutoff (R17); bad input is 400', async () => {
     const t = await createType({ name: `Editable ${run}`, durationMinutes: 30 });
     const updated = exact(

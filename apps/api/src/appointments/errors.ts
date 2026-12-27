@@ -109,6 +109,9 @@ export const errors = {
   /** 400 at `path`: a booking or change in a meeting method its type does not offer (A1). */
   methodNotOffered: (path: string) =>
     invalidField(path, 'This appointment type is not offered that way. Choose another method.'),
+  /** Client Portal Review 3 R16: a type's new staff member is not an active member of the firm. */
+  typeStaffNotActive: () =>
+    invalidField('staffUserIds', 'Choose active members of your team as assigned staff.'),
   /**
    * P4-1: a lead's own appointment (no client yet) on a path that needs a client (the portal, the
    * waitlist, invoices, a client's own list): refused, never skipped.

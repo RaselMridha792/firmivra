@@ -127,7 +127,7 @@ async function portal(
 
 /** A firm route: /api/v1/business/... */
 async function firm(
-  method: Method | 'put',
+  method: Method | 'put' | 'patch',
   path: string,
   body?: object,
   who: Who = people.ownerP,
@@ -672,6 +672,83 @@ describe('booking', () => {
     expect((await offered())?.id).toBe(typed.id);
     // The other tests count this firm's bookable types.
     expect((await firm('post', `/appointment-types/${typed.id}/archive`)).status).toBe(200);
+  });
+
+  it('R16: clients see and book only the type’s assigned staff, and a move goes to them too', async () => {
+    const { id: p1 } = people.staffP1;
+    const { id: p2 } = people.staffP2;
+    const type = exact(
+      AppointmentType,
+      await firm('post', '/appointment-types', {
+        name: `Assigned ${run}`,
+        durationMinutes: 30,
+        clientBookable: true,
+        staffUserIds: [p2],
+      }),
+      201,
+    );
+    const assign = async (staffUserIds: string[]) =>
+      exact(
+        AppointmentType,
+        await firm('patch', `/appointment-types/${type.id}`, { staffUserIds }),
+      );
+    const starts = async (typeId = type.id) =>
+      exact(
+        MySlotList,
+        await portal(
+          'get',
+          `/slots?typeId=${typeId}&from=${day(60)}&to=${day(60)}`,
+          people.clientB,
+        ),
+      ).slots.map((s) => s.startsAt);
+
+    // staffP2 is busy at 9: that time is not offered, though staffP1 is free (and any type without
+    // assigned staff still offers it).
+    await firmBook({ clientId: ids.cA, staffUserId: p2, startsAt: at(60, '09:00') });
+    expect(await starts()).not.toContain(at(60, '09:00'));
+    expect(await starts()).toContain(at(60, '09:30'));
+    expect(await starts(consult.id)).toContain(at(60, '09:00'));
+    const nine = { typeId: type.id, startsAt: at(60, '09:00') };
+    expectError(await portal('post', '', people.clientB, nine), 409, 'SLOT_UNAVAILABLE');
+    const mine = await book(people.clientB, type.id, at(60, '10:00'));
+    expect(mine.staffName).toBe(names.staffP2);
+
+    // Now staffP1 only: the client's move goes to staffP1, though staffP2 is free.
+    await assign([p1]);
+    const moved = exact(
+      MyAppointment,
+      await portal('post', `/${mine.id}/reschedule`, people.clientB, {
+        startsAt: at(60, '11:00'),
+      }),
+    );
+    expect(moved.staffName).toBe(names.staffP1);
+
+    // The one person assigned leaves the firm: no times, never everyone else.
+    const status = (value: 'ACTIVE' | 'DEACTIVATED') =>
+      asOwner(ids.firmP, (tx) =>
+        tx.membership.updateMany({
+          where: { businessId: ids.firmP, userId: p1 },
+          data: { status: value },
+        }),
+      );
+    await status('DEACTIVATED');
+    try {
+      expect(await starts()).toEqual([]);
+      const ten = { typeId: type.id, startsAt: at(60, '10:00') };
+      expectError(await portal('post', '', people.clientB, ten), 409, 'SLOT_UNAVAILABLE');
+    } finally {
+      await status('ACTIVE');
+    }
+    // The firm itself still books anyone for it.
+    await firmBook({
+      clientId: ids.cY,
+      staffUserId: p2,
+      typeId: type.id,
+      startsAt: at(60, '10:30'),
+    });
+    // No one chosen again: every active member, as before.
+    expect((await assign([])).staff).toEqual([]);
+    expect(await starts()).toContain(at(60, '10:00'));
   });
 
   it('otherwise the free member with the fewest appointments that day (then by name)', async () => {

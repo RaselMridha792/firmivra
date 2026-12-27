@@ -80,6 +80,27 @@ export async function activeMembers(tx: TxClient, businessId: string): Promise<M
     .sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId));
 }
 
+/**
+ * Client Portal Review 3 R16: who a client can book for a type: its chosen staff who are still
+ * active, or every active member when none was ever chosen. Chosen staff who all left the firm
+ * leave no one. An appointment without a type may go to any active member.
+ */
+export async function bookableMembers(
+  tx: TxClient,
+  businessId: string,
+  typeId: string | null,
+): Promise<MemberRef[]> {
+  const members = await activeMembers(tx, businessId);
+  if (!typeId) return members;
+  const chosen = await tx.appointmentTypeStaff.findMany({
+    where: { businessId, appointmentTypeId: typeId },
+    select: { userId: true },
+  });
+  if (chosen.length === 0) return members;
+  const ids = new Set(chosen.map((c) => c.userId));
+  return members.filter((m) => ids.has(m.userId));
+}
+
 /** An active member of this firm, else 404 (another firm's, a former member, or no one). */
 export async function activeMember(
   tx: TxClient,

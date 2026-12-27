@@ -168,6 +168,7 @@ function seed(): Store {
       locationKind: 'VIDEO',
       clientBookable: true,
       serviceInactive: false,
+      staff: [],
       rescheduleCutoffHours: 0,
       rescheduleNoticeHours: 0,
       sortOrder: n - 1,
@@ -378,6 +379,17 @@ function freeStarts(
 }
 
 const members = () => [mockMe, mockStaff];
+/** Client Portal Review 3 R16, as the API: a type's own staff, or everyone when none is chosen. */
+const bookableMembers = (typeId: string | undefined) => {
+  const chosen = db().types.find((t) => t.id === typeId)?.staff ?? [];
+  return members().filter((m) => !chosen.length || chosen.some((c) => c.userId === m.userId));
+};
+const typeStaff = (userIds: string[]) =>
+  userIds.map((userId) => {
+    const m = member(userId);
+    if (!m) throw fail(400, 'VALIDATION_FAILED', 'Choose active members of your team');
+    return { ...m, active: true };
+  });
 const member = (userId: string) => members().find((m) => m.userId === userId);
 const linkOf = (s: Store, userId: string) => s.links.get(userId) ?? null;
 const memberAvailability = (s: Store, m: MemberRef) => ({
@@ -471,9 +483,11 @@ export function createAppointmentTypesMock(
       const s = db();
       if (s.types.some((t) => t.name.toLowerCase() === input.name.toLowerCase()))
         throw errors.duplicate();
+      const { staffUserIds, ...fields } = input;
       const created: AppointmentType = {
         id: id('2', s.next++),
-        ...input,
+        ...fields,
+        staff: typeStaff(staffUserIds),
         serviceInactive: false,
         sortOrder: input.sortOrder ?? s.types.length,
         archivedAt: null,
@@ -492,8 +506,8 @@ export function createAppointmentTypesMock(
       ) {
         throw errors.duplicate();
       }
-      const { methods, ...rest } = input;
-      Object.assign(t, rest);
+      const { methods, staffUserIds, ...rest } = input;
+      Object.assign(t, rest, staffUserIds ? { staff: typeStaff(staffUserIds) } : {});
       // As the database: new methods replace the old and their first is the location kind; the
       // location kind alone becomes the first method and keeps the others.
       if (methods?.[0]) Object.assign(t, { methods, locationKind: methods[0] });
@@ -1037,10 +1051,10 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
     return a;
   };
   /** The client's staff member if free, else the free member with the fewest appointments that day. */
-  const pick = (minutes: number, startsAt: string) => {
+  const pick = (minutes: number, startsAt: string, typeId: string | undefined) => {
     const s = db();
     const day = localDay(Date.parse(startsAt));
-    const free = members().filter((m) =>
+    const free = bookableMembers(typeId).filter((m) =>
       freeStarts(s, m, minutes, day, day).some(
         (slot) => slot.startsAt === new Date(startsAt).toISOString(),
       ),
@@ -1110,7 +1124,7 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       const moving = q.excludeAppointmentId ? mine(q.excludeAppointmentId) : undefined;
       const blockedDay = moving && sameDayBlocked() ? dateOf(moving.startsAt) : undefined;
       const starts = new Map<string, string>();
-      for (const m of members()) {
+      for (const m of bookableMembers(t.id)) {
         for (const slot of freeStarts(db(), m, t.durationMinutes, from, to, q.excludeAppointmentId))
           starts.set(slot.startsAt, slot.endsAt);
       }
@@ -1128,7 +1142,7 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       const t = bookable(input.typeId);
       const kind = input.locationKind ?? t.methods[0] ?? t.locationKind;
       requireOffered(t, kind, 'locationKind');
-      const staff = pick(t.durationMinutes, input.startsAt);
+      const staff = pick(t.durationMinutes, input.startsAt, t.id);
       const startsAt = new Date(input.startsAt).toISOString();
       const range = { startsAt, endsAt: plus(startsAt, t.durationMinutes) };
       assertFree(s, range, staff.userId, client.id);
@@ -1174,6 +1188,8 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
       }
       const range = { startsAt, endsAt: plus(startsAt, minutes) };
       // Keep the same staff member when free; otherwise pick again.
+      const typeId = a.type?.id;
+      const suits = bookableMembers(typeId).some((m) => m.userId === a.staff.userId);
       const sameFree = freeStarts(
         s,
         a.staff,
@@ -1181,7 +1197,7 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
         localDay(Date.parse(startsAt)),
         localDay(Date.parse(startsAt)),
       ).some((slot) => slot.startsAt === startsAt);
-      const staff = sameFree ? a.staff : pick(minutes, startsAt);
+      const staff = suits && sameFree ? a.staff : pick(minutes, startsAt, typeId);
       assertFree(s, range, staff.userId, client.id, a.id);
       const before = copy(a);
       const moved = startsAt !== new Date(a.startsAt).toISOString();

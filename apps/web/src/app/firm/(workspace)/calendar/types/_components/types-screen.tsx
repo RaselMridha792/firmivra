@@ -33,6 +33,7 @@ import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import { hasUnsavedChanges, useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { BackToWorkflow } from '../../../settings/workflow/_components/back-to-workflow';
 import { RowMenu } from '../../../team/_components/row-menu';
+import { AVAILABILITY } from '../../_components/shared';
 import { METHOD_LABELS, NOT_LOADED, SCHEDULING } from '../../_components/appointments-parts';
 import { TypeReminders } from './type-reminders';
 import {
@@ -260,9 +261,8 @@ export function TypesScreen({
               {
                 id: 'book',
                 label: 'Clients Can Book',
-                // R16: a type whose service is not active is not offered to clients.
-                cell: (t) =>
-                  !t.clientBookable ? 'No' : t.serviceInactive ? 'No, service inactive' : 'Yes',
+                // R16: not while its service is inactive; only its assigned staff, when it has any.
+                cell: bookableText,
               },
               {
                 id: 'cutoff',
@@ -488,10 +488,20 @@ function EmbedDialog({ type, onClose }: { type: AppointmentType; onClose: () => 
   );
 }
 
+/** Client Portal Review 3 R16: whether clients can book a type now, and with whom. */
+function bookableText(t: AppointmentType): string {
+  if (!t.clientBookable) return 'No';
+  if (t.serviceInactive) return 'No, service inactive';
+  if (t.staff.length === 0) return 'Yes';
+  const [first, ...others] = t.staff.filter((m) => m.active);
+  if (!first) return 'No, assigned staff left';
+  return others.length === 0 ? `Yes, with ${first.name}` : `Yes, with ${others.length + 1} staff`;
+}
+
 /** R17: whole hours the API takes for a reschedule rule (0 to 720). */
 const isHours = (value: string) => /^\d{1,3}$/.test(value.trim()) && Number(value) <= 720;
 
-/** Add or edit a type's basics (R12): name, length, location, self-booking and the reschedule rule. */
+/** Add or edit a type's basics (R12): name, length, location, self-booking, staff and the reschedule rule. */
 function TypeModal({
   type,
   onClose,
@@ -508,6 +518,15 @@ function TypeModal({
   // Client Portal Review 3 R17: rescheduling has its own cutoff and notice; canceling has none.
   const [cutoff, setCutoff] = useState(String(type?.rescheduleCutoffHours ?? 0));
   const [notice, setNotice] = useState(String(type?.rescheduleNoticeHours ?? 0));
+  // R16: who clients can book for it. Someone who left the firm stays listed until unticked.
+  const [staff, setStaff] = useState((type?.staff ?? []).map((m) => m.userId));
+  const team = useApiQuery(AVAILABILITY, () => api.availability.get());
+  const people = [
+    ...(team.data?.members ?? []).map(({ member }) => ({ ...member, active: true })),
+    ...(type?.staff ?? []).filter(
+      (m) => !team.data?.members.some(({ member }) => member.userId === m.userId),
+    ),
+  ];
   const [error, setError] = useState('');
   const save = useApiMutation(
     () => {
@@ -518,13 +537,22 @@ function TypeModal({
         clientBookable: bookable,
         rescheduleCutoffHours: Number(cutoff),
         rescheduleNoticeHours: Number(notice),
+        staffUserIds: staff,
       };
       return type ? api.appointmentTypes.update(type.id, body) : api.appointmentTypes.create(body);
     },
     { invalidate: TYPES_KEY },
   );
   // Settings C (G-WF-4): Cancel, the close button or Escape with edits asks before discarding.
-  const entries = JSON.stringify([name, minutes, location, bookable, cutoff, notice]);
+  const entries = JSON.stringify([
+    name,
+    minutes,
+    location,
+    bookable,
+    cutoff,
+    notice,
+    [...staff].sort(),
+  ]);
   const [loaded] = useState(entries);
   const dirty = entries !== loaded && !save.isSuccess;
   useUnsavedChanges(dirty);
@@ -572,6 +600,7 @@ function TypeModal({
             clientBookable: bookable,
             rescheduleCutoffHours: Number(cutoff),
             rescheduleNoticeHours: Number(notice),
+            staffUserIds: staff,
           });
           if (!check.success) {
             setError(
@@ -616,6 +645,40 @@ function TypeModal({
           onChange={(e) => setBookable(e.target.checked)}
           className="text-sm"
         />
+        <fieldset className="flex flex-col gap-2" data-testid="type-staff">
+          <legend className="mb-2 text-sm font-semibold text-heading">Assigned staff</legend>
+          {people.length > 0 ? (
+            <div className="grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
+              {people.map((m) => (
+                <Checkbox
+                  key={m.userId}
+                  label={m.active ? m.name : `${m.name} (left the firm)`}
+                  checked={staff.includes(m.userId)}
+                  onChange={(e) =>
+                    setStaff((ids) =>
+                      e.target.checked
+                        ? [...ids, m.userId]
+                        : ids.filter((userId) => userId !== m.userId),
+                    )
+                  }
+                  className="text-sm"
+                />
+              ))}
+            </div>
+          ) : team.isPending ? (
+            <Skeleton className="h-10" />
+          ) : null}
+          {team.isError ? (
+            <p className="text-sm text-danger">
+              Your team could not be loaded. Close this and try again to change the staff.
+            </p>
+          ) : null}
+          <p className="text-sm text-text">
+            {staff.length > 0
+              ? 'Clients see and book only the free times of the staff you chose.'
+              : 'No one chosen: clients can book any active staff member.'}
+          </p>
+        </fieldset>
         <div className="grid gap-4 sm:grid-cols-2">
           <Input
             label="Reschedule until (hours before the start)"

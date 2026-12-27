@@ -181,6 +181,12 @@ export const AppointmentType = z.object({
    * type's Minimum Notice when that is longer (0 = nothing more).
    */
   rescheduleNoticeHours: z.number().int(),
+  /**
+   * Client Portal Review 3 R16: the staff members clients can book for this type, by name. Empty:
+   * every active member. `active` false: they left the firm, so clients can't book them; a type
+   * whose staff all left offers no times.
+   */
+  staff: z.array(MemberRef.extend({ active: z.boolean() })),
   sortOrder: z.number().int(),
   /** Archived types stay on past appointments; nobody books them. */
   archivedAt: DateTime.nullable(),
@@ -210,6 +216,12 @@ const locationIsFirstMethod = (
   }
 };
 
+/** R16: who clients can book for a type; [] = every active member. Repeats count once. */
+const TypeStaff = z
+  .array(z.uuid())
+  .max(200)
+  .transform((ids) => [...new Set(ids.map((id) => id.toLowerCase()))]);
+
 /**
  * Owner and Admin. A duplicate name is 409 DUPLICATE_NAME. `methods` (A1) are the meeting methods
  * it offers; `locationKind` alone offers that one. Both may be sent when `locationKind` is the
@@ -224,6 +236,8 @@ export const CreateAppointmentTypeRequest = z
     clientBookable: z.boolean().default(false),
     rescheduleCutoffHours: CutoffHours.default(0),
     rescheduleNoticeHours: CutoffHours.default(0),
+    /** Active members of the firm; anyone else is 400 VALIDATION_FAILED naming this field. */
+    staffUserIds: TypeStaff.default([]),
     sortOrder: SortOrder.optional(),
   })
   .superRefine(locationIsFirstMethod)
@@ -247,6 +261,8 @@ export const UpdateAppointmentTypeRequest = z
     clientBookable: z.boolean().optional(),
     rescheduleCutoffHours: CutoffHours.optional(),
     rescheduleNoticeHours: CutoffHours.optional(),
+    /** Replaces the staff. Someone already on the type may stay after leaving the firm. */
+    staffUserIds: TypeStaff.optional(),
     sortOrder: SortOrder.optional(),
   })
   .refine(nonEmpty, 'Change at least one field')
