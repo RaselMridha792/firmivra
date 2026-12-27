@@ -19,6 +19,7 @@ import {
   notFound,
   sentFields,
 } from '../workspaces/common.js';
+import { providerName } from './audit-events.js';
 import { autoErrors } from './automations.common.js';
 import { type AutoCtx, AutomationsReadService } from './automations-read.service.js';
 import type {
@@ -100,7 +101,9 @@ export class TemplatesService {
       category: r.category,
       starter: STARTERS.some((s) => s.name === r.name),
       requiredIntegrations: r.requiredIntegrations,
-      integrationsMissing: r.requiredIntegrations.filter((p) => !connected.has(p)),
+      integrationsMissing: r.requiredIntegrations
+        .filter((p) => !connected.has(p))
+        .map((p) => ({ provider: p, name: providerName(p) })),
       triggerSummary: triggerSummary(view.trigger),
       actionsSummary: actionsSummary(view.actions),
       archived: r.archivedAt !== null,
@@ -343,7 +346,8 @@ export class TemplatesService {
     if (row.archivedAt) throw autoErrors.templateUnavailable('This template is archived');
     const connected = await this.connected(ctx);
     const gone = row.requiredIntegrations.filter((p) => !connected.has(p));
-    if (gone.length > 0) throw autoErrors.templateUnavailable(`Connect ${gone.join(', ')} first`);
+    if (gone.length > 0)
+      throw autoErrors.templateUnavailable(`Connect ${gone.map(providerName).join(', ')} first`);
     const def = defOf(this.view(ctx, row));
     return { row, def };
   }

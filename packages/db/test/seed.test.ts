@@ -83,6 +83,7 @@ describe('seed', () => {
       'template_workflow_links',
       'service_template_links',
       'bookkeeping_draft_approvals',
+      'esign_folders',
       // would be gone (no longer read) within the hour.
       'staff_import_previews',
       // The daily MRR rollup is the platform job's to write; the regular seed has no subscriptions.

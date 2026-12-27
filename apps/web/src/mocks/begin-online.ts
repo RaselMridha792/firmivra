@@ -39,6 +39,7 @@ import {
   MOCK_INTAKE_FILE_SIZE_MB,
   mockForm,
   type MockSlotFile,
+  MOCK_NO_AGREEMENT_WORD,
   mockSubmitBlock,
   slotCounts,
   storeStep,
@@ -90,7 +91,8 @@ import { mockBusiness } from './me';
  *     VALIDATION_FAILED, other Terms or Privacy versions 409 TERMS_OUTDATED; a required box not
  *     ticked 400 ACKNOWLEDGMENT_REQUIRED; a name with a no-break space 400 SIGNATURE_MISMATCH.
  *     "noagreement" in a text answer answers 409 NO_INTAKE_AGREEMENT (the start's email fills the
- *     form's email, so starting as `noagreement@lvp.test` works too). A submit deletes the files
+ *     form's email, so starting as `noagreement@lvp.test` works too, and the block says
+ *     `ready: false`). A submit deletes the files
  *     whose slot is not a shown upload field, keeps only the answers of shown fields, then locks
  *     the draft: it answers 409 DRAFT_SUBMITTED, and `start` begins a new one.
  */
@@ -359,6 +361,10 @@ export function createBeginOnlineMock(
       firm();
       const d = mine(key);
       const block = await publicAgreementsMock(firmSlug).block({ form: key });
+      // AT-07.3: the block of a firm with no agreement, as its submit then answers.
+      if (d.contact.email.toLowerCase().includes(MOCK_NO_AGREEMENT_WORD)) {
+        return { ...block, ready: false, agreements: [] };
+      }
       // Appointments Review 4 (R10): nothing to sign for a service whose agreement is off.
       return agreementOff(d) ? { ...block, signatureRequired: false } : block;
     },

@@ -69,7 +69,7 @@ test('Filters: a Next Payroll Date range narrows the list and stays in the addre
   await to.fill('2098-12-01');
   await expect(range.getByRole('alert')).toHaveText('End date is before start date');
   await expect(page).toHaveURL(/nextTo=2099-01-31/);
-  await page.getByRole('button', { name: 'Clear' }).click();
+  await page.getByRole('button', { name: 'Clear', exact: true }).click();
   await expect(page.getByTestId('client-table').getByTestId('client-link').first()).toBeVisible();
   await expect(page).not.toHaveURL(/nextFrom=/);
 });

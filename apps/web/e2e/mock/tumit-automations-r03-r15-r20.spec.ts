@@ -24,16 +24,13 @@ test('R03: "Provider event received" is offered with a connected app that report
   await expect(page.getByTestId('trigger-needs-connection')).toHaveCount(0);
   await expect(page.getByTestId('trigger-sentence')).toContainText('Runs as soon as it happens.');
 
-  // The event type is chosen from the connected app's own list, in plain words.
+  // The event type is chosen from the connected app's own list, in plain words, naming the app
+  // as Integrations does (#81, Dec 26: QuickBooks first, with "Invoice paid").
   await page.getByRole('button', { name: 'Add Condition' }).click();
   await page.getByLabel('Condition 1 field').selectOption({ label: 'Event type' });
   const type = page.getByLabel('Condition 1 value');
-  await expect(type.locator('option')).toHaveText([
-    'Choose…',
-    'Invoice paid in the accounting app',
-    'Estimate accepted',
-  ]);
-  await type.selectOption({ label: 'Invoice paid in the accounting app' });
+  await expect(type.locator('option')).toHaveText(['Choose…', 'Invoice paid (QuickBooks Online)']);
+  await type.selectOption({ label: 'Invoice paid (QuickBooks Online)' });
   await page.getByRole('button', { name: 'Add Condition' }).click();
   await page.getByLabel('Condition 2 field').selectOption({ label: 'Connection' });
   await page
