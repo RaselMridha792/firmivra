@@ -20,7 +20,7 @@ import { api } from '../../../../../../../lib/api';
 import { useApiQuery } from '../../../../../../../lib/query';
 import {
   EmptyLine,
-  firmCompanyLabel,
+  FIRM_COMPANY_LABEL,
   formatDate,
   hasClientCompanies,
   ranAt,
@@ -135,9 +135,7 @@ function History({
   // Integrations Review 3 (R06): an accounting provider's runs say whose books they update (the
   // firm's own company; client companies sync from their clients' Bookkeeping).
   const company =
-    detail && hasClientCompanies(detail.provider.provider)
-      ? firmCompanyLabel(detail.accountLabel)
-      : null;
+    detail && hasClientCompanies(detail.provider.provider) ? FIRM_COMPANY_LABEL : null;
   const reset = (apply: () => void) => {
     apply();
     setPage(1);

@@ -60,9 +60,11 @@ export const entityIcons: Record<string, Icon> = {
 export const hasClientCompanies = (provider: string) =>
   Object.hasOwn(BOOKKEEPING_PROVIDERS, provider);
 
-/** R06: whose books a sync of this connection updates (the firm's own company, by name). */
-export const firmCompanyLabel = (accountLabel: string | null) =>
-  accountLabel ? `Firm's own company (${accountLabel})` : "Firm's own company";
+/**
+ * R06: whose books a sync of this connection updates. Without the company's name: a past run may
+ * be of the company connected before a reconnect.
+ */
+export const FIRM_COMPANY_LABEL = "Firm's own company";
 
 /**
  * I-R2-06 (Integrations Review Two): why Sync Now is not offered, as the API refuses it
