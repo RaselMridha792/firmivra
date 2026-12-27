@@ -16,6 +16,7 @@ import {
   step,
   yearIn,
 } from './build.js';
+import { scheduleSection } from './schedule.js';
 
 // Annual Tax (the "Tax Preparation" card): docs/specs/NOTES-begin-online.md section 3, mockups
 // `Annual Intake Form 1.png` to `Annual Tax Intake Form 4.png`.
@@ -755,6 +756,7 @@ export const ANNUAL_TAX_FORM: IntakeFormDefinition = {
             R,
           ),
         ]),
+        scheduleSection,
       ],
       {
         review: true,
