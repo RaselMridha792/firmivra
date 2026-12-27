@@ -1898,7 +1898,7 @@ describe('automatic sync (Payroll Review 3 Flow-N7): the scheduler syncs what is
     ).toBe(2);
   });
 
-  it('ends a sync with the settings changed while it ran: turned on, turned off, paused', async () => {
+  it('ends a sync with the settings changed while it ran: turned on, turned off, paused, disconnected', async () => {
     const due = await inC((tx) =>
       tx.integrationConnection.findFirstOrThrow({
         where: { businessId: firmC, provider: 'quickbooks' },
@@ -1943,6 +1943,18 @@ describe('automatic sync (Payroll Review 3 Flow-N7): the scheduler syncs what is
     // Paused during a sync: it stays paused.
     const paused = await during({ syncEveryMinutes: 60 }, { status: 'PAUSED', nextSyncAt: null });
     expect(paused).toMatchObject({ status: 'PAUSED', nextSyncAt: null });
+    // Disconnected during a sync: it stays disconnected, and the end of the sync schedules nothing.
+    const gone = await during(
+      { syncEveryMinutes: 60 },
+      { status: 'DISCONNECTED', disconnectedAt: new Date(), nextSyncAt: null },
+    );
+    expect(gone).toMatchObject({ status: 'DISCONNECTED', nextSyncAt: null });
+    await inC((tx) =>
+      tx.integrationConnection.update({
+        where: { id: due.id },
+        data: { status: 'PAUSED', disconnectedAt: null },
+      }),
+    );
   });
 
   it('one API task at a time: a run that cannot take the lock skips', async () => {

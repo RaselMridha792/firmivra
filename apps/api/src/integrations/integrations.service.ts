@@ -705,8 +705,8 @@ export class IntegrationsService {
     const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
     const connection = this.adapterConnection(c);
     await this.inFirm(businessId, (tx) =>
-      tx.integrationConnection.update({
-        where: { id },
+      tx.integrationConnection.updateMany({
+        where: { id, businessId, status: { not: 'DISCONNECTED' } },
         data: { status: c.status === 'PAUSED' ? 'PAUSED' : 'SYNCING' },
       }),
     );
@@ -757,6 +757,8 @@ export class IntegrationsService {
       // next sync follows the connection as it is now, not as it was at the start.
       await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
       const saved = (await tx.integrationConnection.findFirst({ where: { businessId, id } })) ?? c;
+      // Disconnected while the sync ran: it stays disconnected, with nothing scheduled.
+      if (saved.status === 'DISCONNECTED') return;
       const now = new Date();
       const attention =
         failedWith &&
