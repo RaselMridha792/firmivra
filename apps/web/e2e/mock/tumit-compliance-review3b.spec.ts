@@ -12,6 +12,7 @@ test('D05: the original, adjusted, extended filing and payment dates are labelle
   await page.goto(`${base}/new`);
   await page.getByLabel('Deadline Name *').fill('D05 Partnership Return');
   await page.getByLabel('Client', { exact: true }).selectOption({ index: 1 });
+  await page.getByLabel('Government / Statutory').check();
   // 2031-03-15 is a Saturday.
   await page.locator('#df-due').fill('2031-03-15');
   await page.getByLabel('Payment Due Date').fill('2031-03-15');
@@ -232,13 +233,25 @@ test('P39: Recurring setup and Save as Template focus the first wrong field too'
   );
 });
 
+test('D05: a firm deadline on a weekend is due that day, not moved', async ({ page }) => {
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Deadline Name *').fill('D05 Internal Review');
+  await page.getByLabel('Client', { exact: true }).selectOption({ index: 1 });
+  await page.locator('#df-due').fill('2031-03-15');
+  await page.getByTestId('deadline-save').click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}$/);
+  await expect(page.getByTestId('headline-official')).toHaveText('Mar 15, 2031');
+  await expect(page.getByTestId('due-adjusted')).toContainText('never moved off a weekend');
+});
+
 test('Red-N1: the header leads with the official due date, the owner, status and next action', async ({
   page,
 }) => {
   await page.goto(`${base}/new`);
   await page.getByLabel('Deadline Name *').fill('N1 Partnership Return');
   await page.getByLabel('Client', { exact: true }).selectOption({ index: 1 });
-  // 2031-03-15 is a Saturday: officially due Monday the 17th; the firm works to the 15th.
+  await page.getByLabel('Government / Statutory').check();
+  // 2031-03-15 is a Saturday: officially due Monday the 17th.
   await page.locator('#df-due').fill('2031-03-15');
   await page.getByTestId('deadline-save').click();
   await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}$/);
@@ -246,7 +259,8 @@ test('Red-N1: the header leads with the official due date, the owner, status and
   const head = page.getByTestId('deadline-headline');
   await expect(head.getByTestId('headline-official')).toHaveText('Mar 17, 2031');
   await expect(head).toContainText('Moved off a weekend from Mar 15, 2031.');
-  await expect(head.getByTestId('headline-target')).toContainText('Mar 15, 2031');
+  // The 15th is only the date before the move, never a target the firm chose.
+  await expect(head.getByTestId('headline-target')).toContainText('Same as the official due date');
   await expect(head.getByTestId('headline-owner')).toContainText('Unassigned');
   await expect(head.getByTestId('headline-action')).toContainText('Assign an owner');
   // Added from the form with no reminders: none is still to come.
@@ -359,6 +373,7 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
   await page.goto(`${base}/new`);
   await page.getByLabel('Deadline Name *').fill('N4 Sales Tax Return');
   await page.getByLabel('Client', { exact: true }).selectOption({ index: 1 });
+  await page.getByLabel('Government / Statutory').check();
   await page.locator('#df-due').fill('2031-04-15');
   await page.getByTestId('deadline-save').click();
   await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}$/);
@@ -366,7 +381,7 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
 
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
   await page.locator('#df-due').fill('2031-04-22');
-  // The statutory date stays Apr 15, so moving the firm's date asks why.
+  // No statutory date is on file: the save keeps Apr 15 as it, so moving the date asks why.
   await page.getByLabel('Reason for changing the statutory date *').fill('Filed a week later');
   await page.getByTestId('deadline-save').click();
   const dialog = page.getByRole('dialog', { name: 'Review Changes' });
@@ -376,8 +391,8 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
   await expect(dates).toContainText('Apr 15, 2031 → Apr 22, 2031');
   await expect(dates.getByText('Changes', { exact: true })).toBeVisible();
   const statutory = dates.locator('li', { hasText: 'Statutory date' });
-  await expect(statutory).toContainText('Apr 15, 2031');
-  await expect(statutory.getByText('Stays', { exact: true })).toBeVisible();
+  await expect(statutory).toContainText('None → Apr 15, 2031');
+  await expect(statutory.getByText('Added', { exact: true })).toBeVisible();
   await expect(dialog).toContainText('No reminders before or after.');
   await expect(dialog).toContainText('No open tasks are linked.');
 
@@ -392,8 +407,10 @@ test('Red-N4: an edit of the dates shows what changes or stays before it is save
   await expect(page.getByTestId('due-original')).toContainText('Apr 15, 2031');
   await expect(page.getByTestId('headline-target')).toContainText('Apr 22, 2031');
 
-  // An edit that changes no date or reminder saves without a preview.
+  // An edit that changes no date or reminder saves without a preview. The saved reason shows but
+  // is not sent again (the API takes one only with a moved date).
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(page.getByTestId('saved-override-reason')).toContainText('Filed a week later');
   await page.getByLabel('Description').fill('N4 description only');
   await page.getByTestId('deadline-save').click();
   await expect(page).toHaveURL(detail);
@@ -448,4 +465,161 @@ test('Red-N4: a recurring schedule change shows the next dates now and after, be
   await page.getByRole('button', { name: 'Save Changes' }).click();
   await dialog.getByTestId('schedule-continue').click();
   await expect(page).toHaveURL(/tab=manage&saved=/);
+});
+
+test('Red-N4: a due date after the extended filing date is warned about and cannot be saved', async ({
+  page,
+}) => {
+  await page.goto(`${base}/0199c0f0-2d00-7000-8000-000000000001`);
+  await page.getByRole('button', { name: 'File Extension' }).click();
+  const extension = page.getByRole('dialog', { name: 'File an Extension' });
+  await extension.getByLabel('Extended filing due date').fill('2031-09-15');
+  await extension.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Extension filed.')).toBeVisible();
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await page.locator('#df-due').fill('2031-09-16');
+  await page.getByLabel('Reason for changing the statutory date *').fill('Fake: too late');
+  await page.getByTestId('deadline-save').click();
+  const dialog = page.getByRole('dialog', { name: 'Review Changes' });
+  await expect(dialog.getByTestId('preview-after-extended')).toContainText(
+    'after the extended filing date, Sep 15, 2031, so it cannot be saved',
+  );
+  await expect(dialog.getByTestId('preview-continue')).toBeDisabled();
+});
+
+test('Red-N4: a reminder or task change of a recurring deadline is reviewed too', async ({
+  page,
+}) => {
+  await page.goto(`${base}/recurring/new?edit=0199c0f0-3e00-7000-8000-000000000001`);
+  await expect(page.getByLabel('Deadline Name')).not.toHaveValue('');
+  const escalate = page.getByLabel('Escalate to manager if overdue');
+  const was = await escalate.isChecked();
+  await escalate.setChecked(!was);
+  await page.getByTestId('reminders').getByRole('spinbutton').first().fill('21');
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Review Schedule Change' });
+  const settings = dialog.getByTestId('schedule-settings');
+  await expect(settings.locator('li', { hasText: 'Reminders' })).toContainText('21 days before');
+  await expect(settings.locator('li', { hasText: 'Escalate if overdue' })).toContainText(
+    was ? 'On → Off' : 'Off → On',
+  );
+  // The schedule itself is the same before and after.
+  await expect(dialog.getByTestId('schedule-after')).toHaveText(
+    await dialog.getByTestId('schedule-before').innerText(),
+    { useInnerText: true },
+  );
+  await dialog.getByTestId('schedule-continue').click();
+  await expect(page).toHaveURL(/tab=manage&saved=/);
+});
+
+test('Red-N3 / R08: Why? explains a fiscal year-end date; saving the year-end and generating again corrects it', async ({
+  page,
+}) => {
+  const RULE = 'Partnership and multi-member LLC return';
+  const generate = () =>
+    page
+      .getByTestId('rules-tab')
+      .getByRole('button', { name: `Generate suggestions for ${RULE}` })
+      .click();
+  // A deadline of Acme's, whose page has its fiscal year (in-app steps keep the mock's store).
+  await page.goto(`${base}/new`);
+  await page.getByLabel('Deadline Name *').fill('R08 Annual Report');
+  await page
+    .getByLabel('Client', { exact: true })
+    .selectOption({ label: 'Acme Widgets LLC (fake)' });
+  await page.locator('#df-due').fill('2031-04-15');
+  await page.getByTestId('deadline-save').click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}$/);
+  await expect(page.getByTestId('detail-fiscal-year')).toContainText('a business goes to review');
+  const openRules = async () => {
+    await page.getByTestId('deadline-activity').click();
+    await page.getByRole('tab', { name: 'Applicability Rules' }).click();
+  };
+  await openRules();
+  await generate();
+  const unknown = page
+    .getByTestId('generate-results')
+    .locator('tr[data-basis="UNKNOWN"]', { hasText: 'Acme Widgets LLC (fake)' });
+  await expect(unknown).toContainText('Needs review');
+  const review = page
+    .getByRole('region', { name: 'Suggested deadlines' })
+    .getByRole('row')
+    .filter({ hasText: 'Acme Widgets LLC (fake)' })
+    .filter({ hasText: 'fiscal year-end unknown' });
+  await review.getByRole('button', { name: /^Why / }).click();
+  const dialog = page.getByRole('dialog', { name: 'Why this deadline was suggested' });
+  await expect(dialog.getByTestId('explain-missing')).toContainText(
+    'Fiscal year end is not recorded. Update it in',
+  );
+  await expect(
+    dialog
+      .getByTestId('explain-missing')
+      .getByRole('link', { name: 'Edit Client > Fiscal year end' }),
+  ).toHaveAttribute('href', /\/clients\/[0-9a-f-]{36}\?edit=1/);
+  await expect(dialog.getByTestId('explain-source')).toContainText(
+    'calculated from the calendar year until the client’s fiscal year-end is saved',
+  );
+  await expect(dialog.getByTestId('explain-body')).not.toContainText('no conditions');
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  // Generating again with nothing saved adds nothing.
+  await generate();
+  await expect(review).toHaveCount(1);
+
+  await page.getByTestId('back-to-origin').click();
+  const card = page.getByTestId('detail-fiscal-year');
+  await card.getByRole('button', { name: 'Edit Fiscal Year' }).click();
+  const year = page.getByRole('dialog', { name: 'Edit Fiscal Year' });
+  await year.getByLabel('Fiscal year ends in').selectOption('6');
+  await year.getByLabel('Day').fill('30');
+  await year.getByRole('button', { name: 'Save' }).click();
+  await expect(card).toContainText('June 30');
+
+  // The old date is refused, then replaced by the one from the saved year-end.
+  await openRules();
+  await review.getByRole('button', { name: /^Confirm / }).click();
+  await expect(page.getByText('Generate the rule’s suggestions again')).toBeVisible();
+  await generate();
+  await expect(review).toHaveCount(0);
+  await expect(
+    page.getByTestId('generate-results').getByRole('row', { name: /Acme Widgets/ }),
+  ).toContainText('Sep 15');
+});
+
+test('P08: Back from the Tax Calendar returns to its month and day, and survives Edit and Save', async ({
+  page,
+}) => {
+  await page.goto(base);
+  await page.getByRole('button', { name: 'Tax Calendar' }).click();
+  await expect(page).toHaveURL(/[?&]view=tax-calendar/);
+  const calendar = page.getByTestId('tax-calendar');
+  await calendar.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]cal=\d{4}-\d{2}/);
+  await calendar.getByRole('button', { name: 'Previous', exact: true }).click();
+  // A day is picked, then a deadline of the month opened.
+  await calendar
+    .getByRole('button', { name: /, \d{4}$/ })
+    .nth(10)
+    .click();
+  await expect(page).toHaveURL(/[?&]calDay=\d{4}-\d{2}-\d{2}/);
+  const from = page.url();
+  await calendar
+    .getByRole('button', { name: /\d:\d\d/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
+  const detail = page.url();
+
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(page).toHaveURL(/\/edit\?from=/);
+  await page.getByLabel('Description').fill('P08 edited from the calendar');
+  await page.getByTestId('deadline-save').click();
+  await expect(page).toHaveURL(detail);
+  await expect(page.getByTestId('deadline-detail')).toContainText('P08 edited from the calendar');
+  await page.getByTestId('back-to-origin').click();
+  await expect(page).toHaveURL(from);
+  await expect(calendar).toBeVisible();
+  // Another view closes it.
+  await page.getByRole('tab', { name: 'All Deadlines' }).click();
+  await expect(page).not.toHaveURL(/view=tax-calendar/);
+  await expect(calendar).toBeHidden();
 });

@@ -103,6 +103,29 @@ test('R07: a task left unchosen is listed as not selected, its date untouched', 
   await expect(page.getByTestId('task-results-retry')).toHaveCount(0);
 });
 
+test('R07: a task taken off in the same edit is not offered the new date', async ({ page }) => {
+  await page.goto(`${base}/compliance/${LICENSE}/edit`);
+  const due = page.locator('#df-due');
+  await expect(due).not.toHaveValue('');
+  await due.fill(minusDays(await due.inputValue(), 1));
+  await page.getByLabel('Reason for changing the statutory date *').fill('Fake: one day earlier');
+  await page.getByRole('button', { name: 'Remove File renewal with the city' }).click();
+  await page.getByTestId('deadline-save').click();
+  await page
+    .getByRole('dialog', { name: 'Review Changes' })
+    .getByTestId('preview-continue')
+    .click();
+  const prompt = page.getByTestId('linked-tasks-prompt-list');
+  await expect(prompt.getByRole('listitem')).toHaveCount(1);
+  await prompt.getByLabel('Update Collect renewal documents').check();
+  await page.getByTestId('task-prompt-update').click();
+  const results = page.getByTestId('task-results');
+  await expect(results.getByRole('listitem')).toHaveCount(1);
+  await expect(results.locator('[data-outcome="UPDATED"]')).toHaveCount(1);
+  await page.getByTestId('task-results-done').click();
+  await expect(page.getByTestId('detail-tasks')).not.toContainText('File renewal with the city');
+});
+
 test("R08: Generate on a formula entry shows each client's fiscal year-end and due date", async ({
   page,
 }) => {
