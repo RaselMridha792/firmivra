@@ -1454,6 +1454,54 @@ describe('scheduled reports', () => {
     ...over,
   });
 
+  it('Save on a scheduled report, under its own name, keeps its id and schedule; Save As makes another (Reports Review 3 Item 5)', async () => {
+    const saved = await saveReport({ visibility: 'COMPANY' });
+    const s = ReportScheduleDetail.parse(
+      ok(
+        await call(
+          'post',
+          '/reports/schedules',
+          people.ownerA,
+          base({ kind: 'SAVED', id: saved.id }),
+        ),
+        201,
+      ),
+    );
+    const changed = SavedReportDetail.parse(
+      ok(
+        await call('patch', `/reports/saved/${saved.id}`, people.ownerA, {
+          name: saved.name,
+          etag: saved.etag,
+          definition: def({ columns: ['name', 'status'], groupBy: 'status' }),
+        }),
+      ),
+    );
+    expect(changed).toMatchObject({
+      id: saved.id,
+      name: saved.name,
+      scheduleCount: 1,
+      visibility: 'COMPANY',
+    });
+    expect(changed.definition.groupBy).toBe('status');
+    const after = ReportScheduleDetail.parse(
+      ok(await call('get', `/reports/schedules/${s.id}`, people.ownerA)),
+    );
+    expect(after).toMatchObject({ target: { kind: 'SAVED', id: saved.id }, active: true });
+    expect(after.nextRunAt).toBe(s.nextRunAt);
+
+    const copy = await saveReport({ name: `${saved.name} (Copy)`, definition: changed.definition });
+    expect(copy.id).not.toBe(saved.id);
+    expect(copy.scheduleCount).toBe(0);
+    expectError(
+      await call('post', '/reports/saved', people.ownerA, {
+        name: saved.name,
+        definition: def(),
+      }),
+      409,
+      'DUPLICATE_NAME',
+    );
+  });
+
   it('creates, changes, pauses, resumes, duplicates and deletes; the next run is in the firm’s zone', async () => {
     const saved = await saveReport({
       definition: def({

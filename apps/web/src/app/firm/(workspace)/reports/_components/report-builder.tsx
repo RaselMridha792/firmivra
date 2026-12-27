@@ -1,6 +1,10 @@
 'use client';
 
-import { ApiRequestError, type ReportDefinitionView } from '@firmivra/types';
+import {
+  ApiRequestError,
+  type ReportDefinitionView,
+  type ReportFilterCondition,
+} from '@firmivra/types';
 import {
   Button,
   Checkbox,
@@ -30,7 +34,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
 import { UnsavedDialog, useUnsavedGuard } from '../../tasks/_components/unsaved-guard';
-import { type FilterDraft, conditionsOf } from './filter-rules';
+import { type FilterDraft, conditionsOf, toDraft } from './filter-rules';
 import { type BuilderDraft, draftFrom, pack } from './report-drafts';
 import { CustomRangeDialog } from './report-date-controls';
 import { SaveReportDialog, ScheduleReportDialog } from './report-dialogs';
@@ -226,16 +230,24 @@ export function ReportBuilder() {
   const guard = useUnsavedGuard(draft);
 
   const [syncedId, setSyncedId] = useState<string | null>(null);
-  if (editId && savedOne.data && syncedId !== editId) {
+  if (editId && savedOne.data && sources.data && syncedId !== editId) {
     const s = savedOne.data;
     const d = s.definition;
+    const known = sources.data.find((x) => x.key === d.dataSource)?.fields ?? [];
     setName(s.name);
     setCategory(s.category);
     setSourceKey(d.dataSource);
     setColumns(d.columns);
     setPreset(d.date.rule === 'ROLLING' ? d.date.preset : 'this_year');
     setFixed(d.date.rule === 'FIXED' ? { from: d.date.from, to: d.date.to } : undefined);
-    setConds((d.filters.conditions as FilterDraft[]) ?? []);
+    setConds(
+      d.filters.conditions.map((c) =>
+        toDraft(
+          known.find((f) => f.key === c.field),
+          c as ReportFilterCondition,
+        ),
+      ),
+    );
     setGroupBy(d.groupBy ?? '');
     setSortBy(d.sortBy ?? '');
     setDesc(d.sortDescending);
@@ -249,8 +261,16 @@ export function ReportBuilder() {
 
   const canEdit = !editId || (!!savedOne.data?.canEdit && !savedOne.data?.archived);
 
-  const saveDefinition = async () => {
-    if (!definition || !savedOne.data || !editId) return;
+  const [saving, setSaving] = useState(false);
+  /**
+   * Item 5 (Reports Review 3): saves on the same report, so its id, schedules and sharing stay,
+   * then goes to the report, or on to where the person was going when the leave warning asked.
+   */
+  const saveDefinition = async (to = `/reports/${editId}`) => {
+    if (!definition || !savedOne.data || !editId || saving) return;
+    if (!name.trim()) return notice('Enter a report name.', 'error');
+    if (unfit) return notice('Fix the filters that do not fit, then save.', 'error');
+    setSaving(true);
     try {
       await api.reports.updateSaved(editId, {
         name: name.trim(),
@@ -259,8 +279,9 @@ export function ReportBuilder() {
       });
       await qc.invalidateQueries({ queryKey: [...RP_KEY] });
       guard.allow();
-      router.push(`/reports/${editId}`);
+      router.push(to);
     } catch (e) {
+      setSaving(false);
       const detail = e instanceof ApiRequestError ? e.details?.[0]?.message : undefined;
       notice(detail ?? errorMessage(e, RP_ERRORS), 'error');
     }
@@ -287,27 +308,36 @@ export function ReportBuilder() {
   // RP-F02, F10: only the filters that fit go to the preview; the others say why, in place.
   const filtered = conditionsOf(filterFields, conds);
   const unfit = filtered.problems.filter(Boolean).length;
+  // What the builder has no control for stays as the saved report has it.
+  const kept =
+    editId && savedOne.data?.definition.dataSource === src?.key
+      ? savedOne.data?.definition
+      : undefined;
   const definition: ReportDefinitionView | undefined = src
     ? {
         category: src.category,
         dataSource: src.key,
         columns: cols,
         filters: {
-          logic: 'AND',
+          logic: kept?.filters.logic ?? 'AND',
           conditions: filtered.conditions as ReportDefinitionView['filters']['conditions'],
-          groups: [],
+          groups: kept?.filters.groups ?? [],
         },
         groupBy: groupBy || null,
         sortBy: sortBy || null,
         sortDescending: desc,
         showTotals: totals,
         showPercentage: pct,
-        compareTo: compare ? 'PREVIOUS_PERIOD' : 'NONE',
+        compareTo: !compare
+          ? 'NONE'
+          : kept && kept.compareTo !== 'NONE'
+            ? kept.compareTo
+            : 'PREVIOUS_PERIOD',
         date: fixed ? { rule: 'FIXED', ...fixed } : { rule: 'ROLLING', preset: preset as never },
         chartType: chart as ReportDefinitionView['chartType'],
-        showDataLabels: false,
-        showLegend: true,
-        includeTaxRevenue: false,
+        showDataLabels: kept?.showDataLabels ?? false,
+        showLegend: kept?.showLegend ?? true,
+        includeTaxRevenue: kept?.includeTaxRevenue ?? false,
       }
     : undefined;
   const preview = useApiQuery([...RP_KEY, 'preview', JSON.stringify(definition), tick], () =>
@@ -615,6 +645,14 @@ export function ReportBuilder() {
               />
             </div>
             <FilterRows fields={filterFields} rows={conds} onChange={setConds} />
+            {kept && (kept.filters.logic === 'OR' || kept.filters.groups.length) ? (
+              <p className="text-sm text-muted" data-testid="kept-filters">
+                {kept.filters.logic === 'OR' ? 'This report matches any of these filters. ' : ''}
+                {kept.filters.groups.length
+                  ? 'Its grouped filters are not shown here and stay as they are.'
+                  : ''}
+              </p>
+            ) : null}
             {unfit ? (
               <p className="text-sm text-warning" role="status">
                 {unfit === 1 ? 'One filter is' : `${unfit} filters are`} not in the preview until
@@ -817,7 +855,7 @@ export function ReportBuilder() {
                 <button
                   type="button"
                   className={primary}
-                  disabled={!definition || !canEdit}
+                  disabled={!definition || !canEdit || saving}
                   onClick={() => void saveDefinition()}
                 >
                   Save Changes
@@ -898,6 +936,7 @@ export function ReportBuilder() {
         <SaveReportDialog
           definition={definition}
           restricted={!!src?.restricted}
+          copy={!!editId}
           defaultName={name}
           onClose={() => setDialog(undefined)}
           onSaved={(id) => {
@@ -940,7 +979,16 @@ export function ReportBuilder() {
           </ul>
         </Modal>
       ) : null}
-      <UnsavedDialog guard={guard} onSave={() => setDialog('save')} saving={false} />
+      {/* Item 5: editing a saved report saves that report; only a new one asks for a name. */}
+      <UnsavedDialog
+        guard={guard}
+        onSave={() => {
+          if (editId && canEdit) void saveDefinition(guard.pending ?? undefined);
+          else setDialog('save');
+        }}
+        saving={saving}
+        {...(editId && canEdit ? { saveLabel: 'Save Changes' } : {})}
+      />
     </div>
   );
 }

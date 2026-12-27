@@ -1034,6 +1034,8 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
   };
   if (empty) persistSavedReports([]);
   const savedReports: SavedReportDetail[] = empty ? [] : loadSavedReports();
+  // Reports kept over a reload keep their ids: a new one never takes one of them.
+  for (const r of savedReports) next = Math.max(next, Number(r.id.slice(-12)) + 1 || 0);
   const schedules: ReportScheduleDetail[] = [];
   const recent: RecentReportRow[] = [];
   const runs = new Map<string, ReportRunStatusView>();

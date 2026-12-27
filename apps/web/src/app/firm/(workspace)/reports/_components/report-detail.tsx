@@ -1163,6 +1163,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
         <SaveReportDialog
           definition={screenDefinition() ?? r.definition}
           restricted={!!src?.restricted}
+          copy={target.kind === 'SAVED'}
           defaultName={title}
           onClose={() => setDialog(undefined)}
           onSaved={(id) => {

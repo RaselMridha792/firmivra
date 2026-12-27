@@ -18,6 +18,7 @@ export const bodyOf = (d: ReportDefinitionView): ReportDefinitionBody =>
 export function SaveReportDialog({
   definition,
   restricted = false,
+  copy = false,
   defaultName,
   onClose,
   onSaved,
@@ -25,11 +26,13 @@ export function SaveReportDialog({
   definition: ReportDefinitionView;
   /** Its data source is only for roles that may see money or team data. */
   restricted?: boolean;
+  /** Save As: a new report beside the saved one, so its name starts as a copy's. */
+  copy?: boolean;
   defaultName: string;
   onClose: () => void;
   onSaved: (id: string, name: string) => void;
 }) {
-  const [name, setName] = useState(defaultName);
+  const [name, setName] = useState(copy ? `${defaultName.slice(0, 113)} (Copy)` : defaultName);
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<'PRIVATE' | 'SELECTED' | 'COMPANY'>('PRIVATE');
   const [error, setError] = useState<string>();
@@ -37,8 +40,12 @@ export function SaveReportDialog({
   return (
     <Modal
       open
-      title="Save Report"
-      subtitle="A saved report keeps its settings, not its numbers."
+      title={copy ? 'Save As' : 'Save Report'}
+      subtitle={
+        copy
+          ? 'Makes a new report. The one you opened, its schedules and its sharing stay as they are.'
+          : 'A saved report keeps its settings, not its numbers.'
+      }
       onClose={onClose}
       footer={
         <>
@@ -63,7 +70,7 @@ export function SaveReportDialog({
               }
             }}
           >
-            Save Report
+            {copy ? 'Save Copy' : 'Save Report'}
           </Button>
         </>
       }
