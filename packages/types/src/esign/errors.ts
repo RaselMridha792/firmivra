@@ -76,6 +76,12 @@ export const EsignErrorCode = z.enum([
   'TEMPLATE_ROLES_UNFILLED',
   /** 409 (templates): another active template has that name. */
   'TEMPLATE_NAME_TAKEN',
+  /** 409 (FS-R35 folders): another folder of the same kind has that name. */
+  'FOLDER_NAME_TAKEN',
+  /** 409 (FS-R35): the folder holds another kind (a template, a draft or a signed file). */
+  'FOLDER_KIND_MISMATCH',
+  /** 409 (FS-R35): a folder with something in it is not deleted; move or remove that first. */
+  'FOLDER_NOT_EMPTY',
   /**
    * 409 (save-as-template, save-as-version): a file came from the client's documents; a template
    * never holds a client's files.
@@ -139,6 +145,10 @@ export const ESIGN_ERRORS = {
   TEMPLATE_ROLES_UNFILLED:
     'Choose who fills each role in this template, and set an access code where one is needed.',
   TEMPLATE_NAME_TAKEN: 'Another template already has this name.',
+  FOLDER_NAME_TAKEN: 'Another folder here already has this name.',
+  FOLDER_KIND_MISMATCH:
+    'That folder is for another kind: templates, drafts and signed files each have their own folders.',
+  FOLDER_NOT_EMPTY: 'Move everything out of this folder before deleting it.',
   TEMPLATE_HAS_CLIENT_FILES:
     "Files from the client's documents can't go into a template. Upload a blank copy instead.",
   IMAGE_INVALID: 'Use a PNG image of at most 200 KB and 1600 by 600 pixels.',

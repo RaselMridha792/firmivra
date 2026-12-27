@@ -65,6 +65,7 @@ function Requests({ status, role }: { status?: EsignRequestStatus; role: EsignAc
         detailed
         quickFilter={quick}
         initial={{ range: 'all', ...(status && { status }) }}
+        canManageFolders={role !== 'VIEWER'}
       />
     </div>
   );

@@ -13,3 +13,4 @@ export {
   type MySignaturesClient,
   type SigningClient,
 } from './client.js';
+export * from './folders.js';

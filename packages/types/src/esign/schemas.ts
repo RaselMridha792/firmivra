@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EsignFolderFilter } from './folders.js';
 import { Email } from '../auth/schemas.js';
 import { Phone } from '../client-auth/schemas.js';
 import { MemberRef } from '../clients/schemas.js';
@@ -164,6 +165,8 @@ export const EsignRequestRow = z.object({
   completedAt: DateTime.nullable(),
   /** For the row's Actions menu, without a `get()` per row. */
   allowedActions: z.array(EsignAction),
+  /** FS-R35: its DRAFT or SIGNED folder; null when in none. */
+  folderId: z.uuid().nullable().optional(),
 });
 export type EsignRequestRow = z.infer<typeof EsignRequestRow>;
 
@@ -181,6 +184,8 @@ export const ListEsignRequestsQuery = z
     from: z.iso.date().optional(),
     to: z.iso.date().optional(),
     q: SearchText.optional(),
+    /** FS-R35: one DRAFT or SIGNED folder's requests, or 'none' for those in no folder. */
+    folderId: EsignFolderFilter.optional(),
     cursor: z.string().max(200).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(25),
   })

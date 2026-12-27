@@ -5,6 +5,14 @@ import { FirmSlug, OkResponse } from '../schemas.js';
 import { DownloadLink, type UploadFileFacts, UploadTicket } from '../documents/schemas.js';
 import { ESIGN_ERRORS } from './errors.js';
 import {
+  CreateEsignFolderBody,
+  EsignFolder,
+  EsignFolderList,
+  ListEsignFoldersQuery,
+  MoveToEsignFolderBody,
+  RenameEsignFolderBody,
+} from './folders.js';
+import {
   ConfirmEsignUploadBody,
   EsignCorrectRecipientBody,
   CreateEsignRequestBody,
@@ -320,6 +328,35 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
       /** The caller's own job title (any member). */
       updateMyProfile: async (body: UpdateEsignProfileBody): Promise<EsignSettings> =>
         put(EsignSettings, `${BASE}/me/profile`, parseInput(UpdateEsignProfileBody, body)),
+    },
+
+    /**
+     * FS-R35: named folders for templates, drafts and signed files (one flat set per kind).
+     * 409 FOLDER_NAME_TAKEN, FOLDER_NOT_EMPTY, FOLDER_KIND_MISMATCH.
+     */
+    folders: {
+      list: async (query: ListEsignFoldersQuery): Promise<EsignFolderList> =>
+        request(
+          EsignFolderList,
+          `${BASE}/folders${toQuery(parseInput(ListEsignFoldersQuery, query))}`,
+        ),
+      create: async (body: CreateEsignFolderBody): Promise<EsignFolder> =>
+        post(EsignFolder, `${BASE}/folders`, parseInput(CreateEsignFolderBody, body)),
+      rename: async (folderId: string, body: RenameEsignFolderBody): Promise<EsignFolder> =>
+        request(EsignFolder, `${BASE}/folders/${parseInput(EsignRequestId, folderId)}`, {
+          method: 'PATCH',
+          body: parseInput(RenameEsignFolderBody, body),
+        }),
+      remove: async (folderId: string): Promise<OkResponse> =>
+        request(OkResponse, `${BASE}/folders/${parseInput(EsignRequestId, folderId)}`, {
+          method: 'DELETE',
+        }),
+      /** Puts a template in a TEMPLATE folder, or takes it out (null). */
+      moveTemplate: async (templateId: string, body: MoveToEsignFolderBody): Promise<OkResponse> =>
+        put(OkResponse, `${template(templateId)}/folder`, parseInput(MoveToEsignFolderBody, body)),
+      /** Puts a DRAFT in a DRAFT folder or a COMPLETED request in a SIGNED one, or out (null). */
+      moveRequest: async (id: string, body: MoveToEsignFolderBody): Promise<OkResponse> =>
+        put(OkResponse, `${one(id)}/folder`, parseInput(MoveToEsignFolderBody, body)),
     },
 
     /** Templates the caller may use: FIRM ones and their own PRIVATE ones. */

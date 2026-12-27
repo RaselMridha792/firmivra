@@ -81,6 +81,7 @@ export function toRequest(row: RequestRow): EsignRequestRecord {
       row.templateId && row.templateVersion !== null
         ? { id: row.templateId, version: row.templateVersion }
         : null,
+    folderId: row.folderId,
   };
 }
 

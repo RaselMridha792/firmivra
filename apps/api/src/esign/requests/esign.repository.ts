@@ -63,6 +63,8 @@ export interface EsignRequestRecord {
   expiryWarnedAt: Date | null;
   /** The template and version it was made from (source TEMPLATE); null otherwise. */
   template: { id: string; version: number } | null;
+  /** FS-R35: its DRAFT or SIGNED folder; null (or absent in older fakes) when in none. */
+  folderId?: string | null;
 }
 
 export type NewEsignRequest = Omit<
@@ -167,6 +169,8 @@ export interface EsignRequestFilter {
   completedFrom?: Date;
   /** Has this member as a STAFF APPROVER recipient who has not APPROVED. */
   pendingApprover?: string;
+  /** FS-R35: in this folder, or (null) in none. */
+  folderId?: string | null;
   /**
    * Case-insensitive substring of the title, the client's display name, the sender's name or a
    * SIGNER recipient's name (Prisma: ILIKE with %, _ and \ escaped).

@@ -128,6 +128,7 @@ export function requestWhere(f: EsignRequestFilter): Prisma.EsignRequestWhereInp
     AND: and,
     ...(f.statuses && { status: { in: [...f.statuses] } }),
     ...(f.clientId && { clientId: f.clientId }),
+    ...(f.folderId !== undefined && { folderId: f.folderId }),
     ...(f.senderUserId && { senderUserId: f.senderUserId }),
     ...(range(f.lastActivityFrom, f.lastActivityBefore) && {
       lastActivityAt: range(f.lastActivityFrom, f.lastActivityBefore),

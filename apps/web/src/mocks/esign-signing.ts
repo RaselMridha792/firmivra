@@ -45,6 +45,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { copy, DAY, ESIGN_OFF, fail, iso, LETTER, MINUTE, SAMPLE_PDF_URL } from './esign-common';
+import { templateFolderOf } from './esign-folders';
 import { clientFixtures } from './clients';
 import { mockBusiness } from './me';
 import { pushFirmNotification } from './notifications';
@@ -515,8 +516,8 @@ export type ExtrasKeys =
   | 'bulk'
   | 'report';
 export type TemplateExtrasKeys = 'versions' | 'restoreVersion' | 'duplicate' | 'bulkSend';
-/** The request calls of mocks/esign.ts, without settings, templates and the extras. */
-export type EsignBaseClient = Omit<EsignClient, AdminKeys | ExtrasKeys>;
+/** The request calls of mocks/esign.ts, without settings, templates, folders and the extras. */
+export type EsignBaseClient = Omit<EsignClient, AdminKeys | ExtrasKeys | 'folders'>;
 type AdminClient = Pick<EsignClient, 'saveAsTemplate' | 'settings'> & {
   templates: Omit<EsignClient['templates'], TemplateExtrasKeys>;
 };
@@ -724,7 +725,11 @@ export function esignAdminMock(ctx: EsignAdminContext): AdminClient {
   const rowOf = (t: EsignTemplateDetail) => {
     const { packetUrl: _p, pageSizes: _s, roles: _r, fields: _f, ...rest } = t;
     void [_p, _s, _r, _f];
-    return { ...copy(rest), canEdit: ctx.templateManager || t.owner.userId === ctx.me.userId };
+    return {
+      ...copy(rest),
+      canEdit: ctx.templateManager || t.owner.userId === ctx.me.userId,
+      folderId: templateFolderOf(t.id),
+    };
   };
 
   return {
@@ -835,7 +840,10 @@ export function esignAdminMock(ctx: EsignAdminContext): AdminClient {
 
     templates: {
       list: async (query = {}) => {
-        const { q, archived } = parseInput(ListEsignTemplatesQuery, query);
+        const { q, archived, folderId, sort, direction } = parseInput(
+          ListEsignTemplatesQuery,
+          query,
+        );
         await ctx.on();
         const needle = q?.toLowerCase();
         return {
@@ -843,6 +851,16 @@ export function esignAdminMock(ctx: EsignAdminContext): AdminClient {
             .filter(visibleTemplate)
             .filter((t) => (archived ? t.archivedAt !== null : t.archivedAt === null))
             .filter((t) => !needle || t.name.toLowerCase().includes(needle))
+            // FS-R35: one folder's templates, or those in none.
+            .filter((t) => !folderId || (templateFolderOf(t.id) ?? 'none') === folderId)
+            .sort((a, b) => {
+              // As the API: by name (A-Z unless desc), oldest change first on asc, else as is.
+              if (sort === 'name') {
+                const sign = direction === 'desc' ? -1 : 1;
+                return sign * a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+              }
+              return direction === 'asc' ? a.updatedAt.localeCompare(b.updatedAt) : 0;
+            })
             .map(rowOf),
         };
       },

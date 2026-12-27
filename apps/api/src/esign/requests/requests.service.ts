@@ -548,6 +548,7 @@ export class EsignRequestsService {
       expiresAt: iso(r.expiresAt),
       completedAt: iso(r.completedAt),
       allowedActions: allowedActions(r, recipients, actor, approverOnly),
+      folderId: r.folderId ?? null,
     };
   }
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
+import { EsignFolderFilter, EsignFolderSort, EsignSortDirection } from './folders.js';
 import {
   EsignChosenAuthMethod,
   EsignDelivery,
@@ -139,12 +140,20 @@ export const EsignTemplateRow = z.object({
   archivedAt: DateTime.nullable(),
   /** The caller may rename, change or archive it (its owner, Owner, Admin, or a Manager for FIRM). */
   canEdit: z.boolean(),
+  /** FS-R35: the TEMPLATE folder it is in, or null. */
+  folderId: z.uuid().nullable().optional(),
 });
 export type EsignTemplateRow = z.infer<typeof EsignTemplateRow>;
 
-/** GET /esign/templates?q=&archived=: newest first. */
+/**
+ * GET /esign/templates?q=&archived=&folderId=&sort=&direction=: newest first unless sorted by
+ * name (FS-R35: A–Z or Z–A) or by last change the other way.
+ */
 export const ListEsignTemplatesQuery = z.strictObject({
   q: SearchText.optional(),
+  folderId: EsignFolderFilter.optional(),
+  sort: EsignFolderSort.optional(),
+  direction: EsignSortDirection.optional(),
   archived: z
     .preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean())
     .optional()

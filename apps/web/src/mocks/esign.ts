@@ -60,7 +60,13 @@ import {
   SAMPLE_PNG_BASE64,
 } from './esign-common';
 import { esignExtrasMock, esignKioskOpen, esignMockMayApprove } from './esign-extras';
-import { esignAdminMock, type EsignBaseClient, esignDefaults } from './esign-signing';
+import { esignFoldersMock } from './esign-folders';
+import {
+  esignAdminMock,
+  type EsignBaseClient,
+  esignDefaults,
+  esignTemplateStore,
+} from './esign-signing';
 import { mockBusiness } from './me';
 import { serviceEngagement } from './service-engagements';
 import { mockUploadTicket } from './upload-ticket';
@@ -775,6 +781,7 @@ export function createEsignMock(
       expiresAt,
       completedAt,
       allowedActions: actions(r),
+      folderId: r.folderId ?? null,
     });
   };
   const quick: Record<string, (r: EsignRequestDetail) => boolean> = {
@@ -888,6 +895,7 @@ export function createEsignMock(
               (q.status === 'SENT' && r.status === 'DELIVERED')) &&
             (!q.quickFilter || quick[q.quickFilter]!(r)) &&
             (!q.clientId || r.client?.id === q.clientId) &&
+            (!q.folderId || (r.folderId ?? 'none') === q.folderId) &&
             (!q.senderId || r.sender.userId === q.senderId) &&
             (!q.from || r.lastActivityAt.slice(0, 10) >= q.from) &&
             (!q.to || r.lastActivityAt.slice(0, 10) <= q.to) &&
@@ -1432,11 +1440,37 @@ export function createEsignMock(
     visible: () => esignStore().details.filter(visible),
     members,
   });
+  // FS-R35: folders for templates, drafts and signed files.
+  const templateManager = firmWide || role === 'MANAGER';
+  const folders = esignFoldersMock({
+    on,
+    templates: () =>
+      esignTemplateStore(me).filter(
+        (t) => t.visibility === 'FIRM' || t.owner.userId === me.userId || firmWide,
+      ),
+    editableTemplate: (t) => {
+      if (!(templateManager || t.owner.userId === me.userId)) {
+        throw fail(403, 'FORBIDDEN', 'Only its owner or a template manager can move it');
+      }
+      if (t.archivedAt) throw fail(409, 'TEMPLATE_ARCHIVED', 'This template is archived');
+    },
+    requests: () => esignStore().details.filter(visible),
+    writableRequest: (requestId) => {
+      const r = find(requestId);
+      // Reached only as an approver: they may decide, never change it.
+      if (!(firmWide || r.sender.userId === me.userId || assigned(r.client?.id))) {
+        throw fail(403, 'FORBIDDEN', 'You can’t change this request');
+      }
+      return r;
+    },
+    persistRequests: persistEsignStore,
+  });
   const { versions, restoreVersion, duplicate, bulkSend, ...rest } = extras;
   const all: EsignClient = {
     ...client,
     ...admin,
     ...rest,
+    folders,
     templates: { ...admin.templates, versions, restoreVersion, duplicate, bulkSend },
   };
   return role === 'VIEWER' ? readOnly(all) : all;
@@ -1456,6 +1490,7 @@ const VIEWER_CALLS = [
   'settings.get',
   'settings.consentVersions',
   'settings.updateMyProfile',
+  'folders.list',
   'templates.list',
   'templates.get',
   'templates.packetUrl',

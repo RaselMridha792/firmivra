@@ -4,6 +4,7 @@ import {
   ESIGN_ERRORS,
   ESIGN_STATUS_LABELS,
   EsignRequestStatus,
+  type EsignFolderKind,
   type EsignQuickFilter,
   type EsignRequestRow,
   type ListEsignRequestsQuery,
@@ -18,6 +19,7 @@ import { api } from '../../lib/api';
 import { errorMessage } from '../../lib/errors';
 import { shouldRetry, useApiQuery } from '../../lib/query';
 import { shortDate } from './format';
+import { FolderBar, MoveToFolder } from './folders';
 import { StatusBadge } from './status-badge';
 
 /** The status filter's choices: all request statuses. */
@@ -52,7 +54,12 @@ export interface RequestsFilters {
   status: EsignRequestStatus | '';
   clientId: string;
   range: string;
+  /** FS-R35: '' every folder, 'none' in no folder, or a folder id (drafts and signed only). */
+  folder?: string;
 }
+
+/** FS-R35: the folder kind a status filter shows, if any. */
+const FOLDER_KIND = { DRAFT: 'DRAFT', COMPLETED: 'SIGNED' } as const;
 
 interface RequestsTableProps {
   /** Rows per page: 5 on the dashboard, more on All requests. */
@@ -68,6 +75,8 @@ interface RequestsTableProps {
   detailed?: boolean;
   /** Dashboard-only compact presentation; queries and controls are identical. */
   compact?: boolean;
+  /** FS-R35: may create, rename, delete folders and move rows (not a Viewer). */
+  canManageFolders?: boolean;
 }
 
 /**
@@ -82,6 +91,7 @@ export function RequestsTable({
   quickFilter,
   detailed = false,
   compact = false,
+  canManageFolders = false,
 }: RequestsTableProps) {
   // FS-D05: every date in this table uses the firm's saved zone, not the viewer's.
   const zone = useFirmTimeZone();
@@ -135,6 +145,12 @@ export function RequestsTable({
     }, 300);
     return () => clearTimeout(timer);
   }, [q]);
+  // FS-R35: All requests filtered to Draft or Completed shows that kind's folders.
+  const folderKind =
+    detailed && !quickFilter && (filters.status === 'DRAFT' || filters.status === 'COMPLETED')
+      ? FOLDER_KIND[filters.status]
+      : null;
+  const folder = folderKind ? (filters.folder ?? '') : '';
   const query: ListEsignRequestsQuery = {
     limit,
     ...(filters.q.trim() && { q: filters.q.trim() }),
@@ -142,6 +158,7 @@ export function RequestsTable({
     ...((clientId ?? filters.clientId) && { clientId: clientId ?? filters.clientId }),
     ...(filters.range !== 'all' && { from: firstOfLast(Number(filters.range)) }),
     ...(quickFilter && { quickFilter }),
+    ...(folder && { folderId: folder }),
     ...(cursor && { cursor }),
   };
   const list = useQuery({
@@ -206,6 +223,25 @@ export function RequestsTable({
     { id: 'sent', label: 'Sent Date', cell: (r) => cellDate(r.sentAt, zone) },
     // The list is sorted and filtered on this date, so every row shows it.
     { id: 'activity', label: 'Last Activity', cell: (r) => cellDate(r.lastActivityAt, zone) },
+    ...(folderKind
+      ? [
+          {
+            id: 'folder',
+            label: 'Folder',
+            cell: (r: EsignRequestRow) =>
+              canManageFolders ? (
+                <MoveToFolder
+                  kind={folderKind}
+                  itemName={r.title}
+                  folderId={r.folderId}
+                  move={(folderId) => api.esign.folders.moveRequest(r.id, { folderId })}
+                />
+              ) : (
+                <FolderName kind={folderKind} id={r.folderId} />
+              ),
+          },
+        ]
+      : []),
     ...(detailed
       ? [
           {
@@ -253,7 +289,9 @@ export function RequestsTable({
           label="Status"
           disabled={!!quickFilter}
           value={quickFilter ? '' : filters.status}
-          onChange={(e) => change({ status: e.target.value as RequestsFilters['status'] })}
+          onChange={(e) =>
+            change({ status: e.target.value as RequestsFilters['status'], folder: '' })
+          }
           options={[
             { value: '', label: 'All Statuses' },
             ...STATUSES.map((s) => ({ value: s, label: ESIGN_STATUS_LABELS[s] })),
@@ -269,6 +307,14 @@ export function RequestsTable({
           options={RANGES}
         />
       </div>
+      {folderKind && (
+        <FolderBar
+          kind={folderKind}
+          value={folder}
+          onChange={(next) => change({ folder: next })}
+          canManage={canManageFolders}
+        />
+      )}
       {list.isError && !list.data ? (
         <p role="alert" className="text-sm text-danger">
           {errorMessage(list.error, ESIGN_ERRORS)}
@@ -357,6 +403,15 @@ export function RequestsTable({
       )}
     </div>
   );
+}
+
+/** A row's folder name, for a Viewer. */
+function FolderName({ kind, id }: { kind: EsignFolderKind; id: string | null | undefined }) {
+  const folders = useApiQuery(['esign', 'folders', kind, {}], () =>
+    api.esign.folders.list({ kind }),
+  );
+  const name = id ? folders.data?.items.find((f) => f.id === id)?.name : undefined;
+  return <span className="text-muted">{name ?? '–'}</span>;
 }
 
 /**
