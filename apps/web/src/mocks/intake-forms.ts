@@ -10,6 +10,7 @@ import {
   type FormCategory,
   INTAKE_FILE_SIZE_CHOICES,
   INTAKE_FORMS,
+  intakeFields,
   type IntakeAnswers,
   type IntakeFormDetail,
   type IntakeFormKey,
@@ -61,6 +62,64 @@ const formTypeOf = (label: string) => {
   return form && form !== 'Tax' ? form : null;
 };
 
+/** The files of the submitted sample forms, each with the upload question it answers. */
+const ANNUAL_FILES: [string, string][] = [
+  ['W-2_2025.pdf', 'incomeDocuments'],
+  ['Driver_License.jpg', 'governmentId'],
+  ['Social_Security_Card.pdf', 'socialSecurityCard'],
+  ['Birth_Certificate.pdf', 'dependentDocuments'],
+];
+const BOOKKEEPING_FILES: [string, string][] = [['EIN_Letter.pdf', 'einDocument']];
+const questionOf = (slot: string) =>
+  [INTAKE_FORMS.ANNUAL_TAX!, INTAKE_FORMS.BOOKKEEPING!]
+    .flatMap(intakeFields)
+    .find((f) => f.key === slot)?.label ?? null;
+
+/** A submitted Bookkeeping form of a client who provides some documents later. */
+const bookkeepingAnswers = (r: AssignedFormRecord, base: IntakeAnswers): IntakeAnswers => ({
+  firstName: base['firstName'] ?? null,
+  lastName: base['lastName'] ?? null,
+  email: base['email'] ?? null,
+  phone: base['phone'] ?? null,
+  businessName: `${r.recipient.name.split(' ').at(-1) ?? 'Sample'} Pottery Studio (sample)`,
+  entityType: 'LLC',
+  commonExpenses: ['NONE'],
+  startMonth: '2026-10',
+  needsCatchUp: false,
+  needsCleanup: 'NOT_SURE',
+  documentsTiming: 'LATER',
+  lastYearReturn: { notAvailable: true, reason: 'The return is still being prepared.' },
+});
+
+/** A submitted Business Development form (BD-02.3), its answers as the client gave them. */
+const advisoryAnswers = (r: AssignedFormRecord, base: IntakeAnswers): IntakeAnswers => ({
+  fullName: r.recipient.name,
+  phone: base['phone'] ?? null,
+  email: base['email'] ?? null,
+  authorizedRequester: 'ME',
+  requesterRole: 'Founder',
+  services: ['FORMATION', 'EIN'],
+  currentStatus: 'STARTING',
+  businessType: 'LLC',
+  hasNameInMind: false,
+  businessTaxYear: 'CALENDAR',
+  accountingMethod: 'CASH',
+  usesSoftware: 'NOT_YET',
+  hasBookkeeper: 'NO',
+  productsOrServices: 'Mobile coffee cart (sample)',
+  targetMarket: 'Office parks',
+  unique: 'Locally roasted beans',
+  nearTermVision: 'Two carts',
+  primaryState: 'GA',
+  formationPlace: 'ANOTHER_STATE',
+  formationState: 'DE',
+  registeredAgentStates: ['AL', 'FL'],
+  mainGoals: 'Launch by spring',
+  timeframe: 'ASAP',
+  longTermVision: 'A storefront',
+  stage: 'IDEA',
+});
+
 /** The categories with a mock service, and the service kind (one of the built-in forms' six). */
 const KIND_OF_CATEGORY: Partial<Record<FormCategory, IntakeFormKey>> = {
   PERSONAL_TAX: 'ANNUAL_TAX',
@@ -85,6 +144,10 @@ const PORTAL = process.env.NEXT_PUBLIC_PORTAL_BASE_URL ?? 'http://portal.localho
  * and cannot change settings. `empty: true` (NEXT_PUBLIC_API_MOCK_EMPTY=intakeForms) starts with
  * no sent forms and only the starter templates.
  */
+
+/** A made-up drawn signature (PNG, base64). */
+const SAMPLE_DRAWING =
+  'iVBORw0KGgoAAAANSUhEUgAAASwAAABkAQMAAAAGz5+DAAAABlBMVEX///8LHEjH56hgAAAAAnRSTlMA/1uRIrUAAAJrSURBVHja7ZY9ctswEIWB2QIlLpAJruHCQ1xJJQuNyM6lj5CbZJgT5AjGEVCiwBDetyRhiqJkFelCeGYlUx/eYn+0kFLHOtax/svlh2coU8ZnMFfKM3JdKlFRSY8pXZRNypfyGKOk9KhKKYF33PduA/ul0ntI3g/GsYJ7S8pkSPZ3swbFD5YsVP5wMG4/mIukjlX8e+JgdNkPJiPaUfLHQYxGgrHbYHRaWAOV7ldWHpKbYHSEAUaT5KDMaMu2MhQWQnQtJIsfdYks+RWMwS4DjPJiPEvZ7Nb5mbAPGDmgSI6oYcdYrEXABvsO8xumspD0uWJSCcDO4Z3EkeYNVFPoxMC1xw7fwEDEwWG3xPsTpiH+t4Fkg20dKuMh6cKMYbd6BXY2jJ3BnvHwUk8pBMxZ864WbAKWIJkvS94r1gJLwCKfUkdmdfJLYwgxGcYiszoSMHZPwdUzLVjkvwkLjFEwMJJRV7GXCdNBMDY0MGsG0y/Z53WasBMT/EJDxfqpjGssXGGm14wpWmNxwlrFHwFTgnH/ThitMD1jJzytmP4OU7dY4ATz05crTFXMrLFhgy1no/4R1ku4wAZXsR/72IBSxE7tYpIQSS+KRXUCbEKoVaDI/nTJ11g7V0FqitLrUYZAXGGqYtwhXH/pzevx8FUswaTfsmesyzcYOkT6TSX0hRzchjV2WvqNm5w/yEiUv52tLfo3ActoiQ5jw6Z9rMX4ulh8p+/M/RZCZ/jz8OfyPvYKrDEBExBfzLCPNfDn4c8+uuE8iVA/T8C7t8dbmEfpw2X/DvPs/ebS7Z+5dKk8ddHrfPzYOdax/u36BCr5avdkyqOGAAAAAElFTkSuQmCC';
 
 type MockRole = 'OWNER' | 'ADMIN' | 'STAFF';
 interface Options {
@@ -278,7 +341,7 @@ function seed(empty: boolean): Store {
     ['Ravi Greenwood', 1, 'EXPIRED', 400, 330, 1],
     ['Kendra Gill', 2, 'COMPLETED', 150, 130, 0],
     ['Jonah Yates', 0, 'IN_PROGRESS', 40, 10, 1],
-    ['Clara Voss', 1, 'SUBMITTED', 30, 12, 2],
+    ['Clara Voss', 7, 'SUBMITTED', 30, 12, 2],
     ['Owen Hartley', 4, 'SENT', 20, null, 3],
     ['Grace Pruitt', 3, 'UNDER_REVIEW', 90, 30, 0],
   ];
@@ -366,27 +429,35 @@ function seed(empty: boolean): Store {
           progress: {
             percent: submitted ? 100 : status === 'IN_PROGRESS' ? 45 : 0,
             allQuestionsAnswered: submitted,
-            requiredDocumentsUploaded: submitted,
+            // BK-02.2: Kendra's Bookkeeping form was sent with two documents still to come.
+            requiredDocumentsUploaded: submitted && name !== 'Kendra Gill',
             submitted,
             readyForReview: status === 'SUBMITTED' || status === 'UNDER_REVIEW',
           },
           documents: submitted
-            ? ['W-2_2025.pdf', 'Driver_License.jpg', 'Prior_Year_Return.pdf', '1099-INT.pdf'].map(
-                (fileName, k) => ({
-                  id: uuid('0d00', i * 10 + k),
-                  fileName,
-                  contentType: fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
-                  questionLabel: 'Tax documents',
-                  uploadedAt: ago((last ?? 0) + 1),
-                  scanStatus: 'CLEAN' as const,
-                }),
-              )
+            ? (name === 'Kendra Gill'
+                ? BOOKKEEPING_FILES
+                : name === 'Clara Voss'
+                  ? []
+                  : ANNUAL_FILES
+              ).map(([fileName, slot], k) => ({
+                id: uuid('0d00', i * 10 + k),
+                fileName,
+                contentType: fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
+                questionLabel: questionOf(slot),
+                slot,
+                uploadedAt: ago((last ?? 0) + 1),
+                scanStatus: 'CLEAN' as const,
+              }))
             : [],
           notes: submitted
             ? [
                 {
                   id: uuid('0c00', i),
-                  text: 'Client provided all requested documents. Looks complete.',
+                  text:
+                    name === 'Kendra Gill'
+                      ? 'Client will send the remaining documents later.'
+                      : 'Client provided all requested documents. Looks complete.',
                   by: people[who] ?? null,
                   at: ago(last ?? 0),
                 },
@@ -579,8 +650,14 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
    */
   const payroll = (r: AssignedFormRecord) =>
     s.forms.find((f) => f.id === r.form.id)?.category === 'PAYROLL';
+  /** BK-02.2: one record holds a real Bookkeeping form, its documents to be provided later. */
+  const bookkeeping = (r: AssignedFormRecord) => r.recipient.name === 'Kendra Gill';
+  /** BD-02.3: one record holds a real Business Development form. */
+  const advisory = (r: AssignedFormRecord) => r.recipient.name === 'Clara Voss';
   const answersOf = (r: AssignedFormRecord): IntakeAnswers => {
     const answers = mockIntakeAnswers(r);
+    if (bookkeeping(r)) return bookkeepingAnswers(r, answers);
+    if (advisory(r)) return advisoryAnswers(r, answers);
     if (!payroll(r) || Object.keys(answers).length === 0) return answers;
     return {
       fullName: r.recipient.name,
@@ -590,6 +667,15 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       totalEmployees: 12,
       fullTimeEmployees: 9,
       partTimeEmployees: 3,
+      workStates: ['GA', 'AL'],
+      workLocations: [
+        { id: 'w1', state: 'GA', workTypes: ['ON_SITE', 'REMOTE'], localities: 'Atlanta' },
+        { id: 'w2', state: 'AL', workTypes: ['REMOTE'], localities: null },
+      ],
+      multiStateEmployees: 'NO',
+      startDate: '2026-10-01',
+      firstPayDate: '2026-10-16',
+      payrollApprover: 'PRIMARY_CONTACT',
     };
   };
   const toView = (r: AssignedFormRecord): IntakeView => ({
@@ -598,7 +684,13 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     service: {
       id: r.service?.id ?? uuid('0e10', 1),
       name: r.service?.name ?? 'Personal Tax',
-      kind: payroll(r) ? 'PAYROLL' : 'ANNUAL_TAX',
+      kind: bookkeeping(r)
+        ? 'BOOKKEEPING'
+        : advisory(r)
+          ? 'BUSINESS_DEVELOPMENT'
+          : payroll(r)
+            ? 'PAYROLL'
+            : 'ANNUAL_TAX',
     },
     engagement: {
       id: uuid('1e00', 1),
@@ -616,19 +708,37 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
     returnReceivedAt: returnLinks().get(r.id)?.receivedAt ?? null,
     createdAt: r.sentAt ?? new Date().toISOString(),
     updatedAt: r.lastActivityAt ?? new Date().toISOString(),
-    definition: payroll(r) ? INTAKE_FORMS.PAYROLL! : INTAKE_FORMS.ANNUAL_TAX!,
+    definition: bookkeeping(r)
+      ? INTAKE_FORMS.BOOKKEEPING!
+      : advisory(r)
+        ? INTAKE_FORMS.BUSINESS_DEVELOPMENT!
+        : payroll(r)
+          ? INTAKE_FORMS.PAYROLL!
+          : INTAKE_FORMS.ANNUAL_TAX!,
     answers: answersOf(r),
     savedSteps: [],
     locked: !['SENT', 'IN_PROGRESS', 'NEEDS_CORRECTION'].includes(r.status),
     uploads: r.documents.map((d) => ({
       documentId: d.id,
-      slot: 'documents',
+      slot: d.slot ?? '',
       fileName: d.fileName,
       contentType: d.contentType,
       sizeBytes: 120_000,
       scanStatus: d.scanStatus,
       createdAt: d.uploadedAt,
     })),
+    // Intake guide A SH-04.1: a payroll form is signed by drawing here, any other by typing.
+    signature: r.submittedAt
+      ? {
+          printedName: r.recipient.name,
+          typedSignature: r.recipient.name,
+          method: payroll(r) ? 'DRAWN' : 'TYPED',
+          title: null,
+          signedAt: r.submittedAt,
+          agreements: [{ title: 'Client Intake Agreement (sample)', version: 2 }],
+          imagePng: payroll(r) ? SAMPLE_DRAWING : null,
+        }
+      : null,
   });
   const setStatus = (r: AssignedFormRecord, status: IntakeStatus) => {
     r.status = status;
@@ -1180,6 +1290,7 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
           showProgressBar: input.settings?.showProgressBar ?? true,
           expiresAfterDays: input.settings?.expiresAfterDays ?? null,
           successMessage: input.settings?.successMessage ?? null,
+          colors: input.settings?.colors ?? null,
         },
         version: 1,
         publishedAt: null,
@@ -1193,6 +1304,10 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
       const input = parseInput(SaveIntakeFormRequest, body);
       const f = findForm(id);
       if (f.status === 'RETIRED') throw fail(409, 'INVALID_STATUS', 'This form is archived');
+      // Intake guide A SH-02.2, as the API: a form stays with its service and so its agreement.
+      if (input.category !== f.category || (input.serviceId && input.serviceId !== f.service?.id)) {
+        throw fail(400, 'VALIDATION_FAILED', "A form's service cannot change");
+      }
       // As the API: a published version stays as it is; the changes are the next draft version.
       if (f.status === 'PUBLISHED') {
         f.version += 1;
@@ -1200,7 +1315,6 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
         f.publishedAt = null;
       }
       f.name = input.name;
-      f.category = input.category;
       f.description = input.description ?? null;
       f.internalNotes = input.internalNotes ?? null;
       if (input.sections) {

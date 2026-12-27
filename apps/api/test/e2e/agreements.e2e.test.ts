@@ -592,6 +592,57 @@ describe('firm agreements', () => {
     expect([unmarked.status, codeOf(unmarked)]).toEqual([404, 'NOT_FOUND']);
   });
 
+  it("Payroll's agreement is on Payroll's form only, never in place of another's (Intake guide A SH-04.4)", async () => {
+    // Every kind has a Begin Online service by now or gets one; only Payroll's gets an agreement.
+    const owner = createPrismaClient(testDatabaseUrls('test_api').owner, TEST_CLIENT_OPTIONS);
+    const payrollId = await runInScope(
+      owner,
+      { kind: 'business', businessId: firms.a.id },
+      async (tx) => {
+        for (const kind of ['ANNUAL_TAX', 'QUARTERLY_TAX', 'BUSINESS_DEVELOPMENT'] as const) {
+          await tx.service.create({
+            data: { businessId: firms.a.id, kind, name: `Online ${kind}`, beginOnline: true },
+          });
+        }
+        const payroll = await tx.service.create({
+          data: {
+            businessId: firms.a.id,
+            kind: 'PAYROLL',
+            name: 'Online payroll',
+            beginOnline: true,
+          },
+        });
+        return payroll.id;
+      },
+    );
+    await owner.$disconnect();
+    const created = await asA('post', '', { scope: 'SERVICE', serviceId: payrollId });
+    const id = FirmAgreementSummary.parse(created.body).id;
+    const bodyMarkdown = '# Payroll terms\n\nSynthetic: hours are due every Tuesday.';
+    const published = await asA('post', `/${id}/versions`, {
+      ...version(null, firms.a.cleanFile, { title: 'Payroll terms', bodyMarkdown }),
+      acknowledgments: [],
+    });
+    expect(published.status).toBe(201);
+
+    const on = async (form: string) => {
+      const res = await block(firms.a.slug, form);
+      expect(res.status).toBe(200);
+      return IntakeAgreementBlock.parse(res.body);
+    };
+    const own = (await on('PAYROLL')).agreements;
+    expect(own.map((a) => a.agreementId)).toEqual([firmWide, id]);
+    expect(own[1]?.bodyMarkdown).toBe(bodyMarkdown);
+    for (const form of ['BOOKKEEPING', 'TAX_PLANNING']) {
+      const texts = (await on(form)).agreements.map((a) => a.bodyMarkdown);
+      expect(texts).not.toContain(bodyMarkdown);
+    }
+    // A service with no agreement of its own asks for the firm-wide one alone.
+    for (const form of ['ANNUAL_TAX', 'QUARTERLY_TAX', 'BUSINESS_DEVELOPMENT']) {
+      expect((await on(form)).agreements.map((a) => a.agreementId)).toEqual([firmWide]);
+    }
+  });
+
   it('works on a Pending Setup firm: one firm-wide create wins a race, publish without a PDF when off', async () => {
     const asP = (method: 'get' | 'post', path: string, body?: object) =>
       call(method, path, people.ownerB, firms.pending.id, body);

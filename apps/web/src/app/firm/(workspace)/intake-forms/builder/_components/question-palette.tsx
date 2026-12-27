@@ -1,8 +1,11 @@
 'use client';
 
-import { Input, Textarea, Toggle } from '@firmivra/ui';
+import { ColorField, Input, Textarea, Toggle } from '@firmivra/ui';
 import { CaretDown, CaretUp } from '@phosphor-icons/react';
 import { useState } from 'react';
+import { useFirm } from '../../../../../../components/firm-context';
+import { portalAuth } from '../../../../../../lib/auth';
+import { useApiQuery } from '../../../../../../lib/query';
 import type { DraftSettings } from './builder-draft';
 import { type BuilderState, BuilderCard } from './builder-parts';
 import { PALETTE, QUESTION_LOOKS, TILE_DRAG } from './question-types';
@@ -76,6 +79,57 @@ const SWITCHES: { key: Switch; label: string }[] = [
 ];
 
 /**
+ * Intake guide A SH-02.1: the form's own colours, off (the firm's colours) until turned on; they
+ * start from the firm's.
+ */
+function FormColorsField({
+  colors,
+  errors,
+  onChange,
+}: {
+  colors: DraftSettings['colors'];
+  errors: BuilderState['errors'];
+  onChange: (colors: DraftSettings['colors']) => void;
+}) {
+  const { firm } = useFirm();
+  const info = useApiQuery(['firm', firm.id, 'branding'], () => portalAuth(firm.slug).info());
+  const brand = info.data?.branding;
+  return (
+    <div className="flex flex-col gap-2" data-testid="form-colors">
+      <div className="flex min-h-7 items-center gap-3">
+        <Toggle
+          label="Use custom form colors"
+          checked={colors !== null}
+          disabled={!colors && !brand}
+          onChange={(on) =>
+            onChange(on && brand ? { main: brand.primaryColor, accent: brand.accentColor } : null)
+          }
+        />
+        <span className="text-sm text-heading">Use custom form colors</span>
+      </div>
+      {colors ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <ColorField
+            label="Headings and banner"
+            value={colors.main}
+            error={errors['colors.main']}
+            onChange={(main) => onChange({ ...colors, main })}
+          />
+          <ColorField
+            label="Buttons and accents"
+            value={colors.accent}
+            error={errors['colors.accent']}
+            onChange={(accent) => onChange({ ...colors, accent })}
+          />
+        </div>
+      ) : (
+        <p className="text-xs text-muted">This form uses your firm&apos;s brand colors.</p>
+      )}
+    </div>
+  );
+}
+
+/**
  * 4. Form Settings: folds away (guide Frame 1: collapsible); the firm's defaults (Frame 5) fill a
  * new form. Set expiration date asks for the number of days after sending.
  */
@@ -135,6 +189,11 @@ export function FormSettingsCard({
               onChange={(ev) => set('expiresAfterDays', Number(ev.target.value))}
             />
           ) : null}
+          <FormColorsField
+            colors={s.colors}
+            errors={e}
+            onChange={(colors) => set('colors', colors)}
+          />
           <div className="flex flex-col gap-1">
             <Textarea
               label="Custom Success Message"

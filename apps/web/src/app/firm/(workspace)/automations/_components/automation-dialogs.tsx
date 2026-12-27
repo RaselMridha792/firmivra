@@ -650,7 +650,12 @@ function SettingsForm({
         </>
       }
     >
-      <div className="flex flex-col gap-3" data-testid="settings-form">
+      <fieldset
+        disabled={!manage}
+        className="flex min-w-0 flex-col gap-3"
+        data-testid="settings-form"
+      >
+        <legend className="sr-only">Automation settings</legend>
         {!manage ? (
           <p
             className="rounded-lg bg-info-soft p-3 text-sm text-info"
@@ -782,7 +787,7 @@ function SettingsForm({
             {errorMessage(save.error, AUTOMATION_ERRORS)}
           </p>
         ) : null}
-      </div>
+      </fieldset>
     </Modal>
   );
 }

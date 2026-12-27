@@ -5,6 +5,7 @@ import {
   type IntakeFormDefinition,
   type IntakeStatus,
   shownIntakeKeys,
+  US_STATES,
 } from '@firmivra/types';
 
 // Export PDF of one assigned form: the header, then each shown question of each step with its
@@ -51,7 +52,7 @@ function optionLabel(f: IntakeField, code: unknown): string {
 }
 
 /** One answer as text lines ([] for no answer). */
-function answerLines(f: IntakeField, value: unknown, files: string[]): string[] {
+export function answerLines(f: IntakeField, value: unknown, files: string[]): string[] {
   if (f.type === 'upload') {
     const note =
       (value as { notAvailable?: boolean } | undefined)?.notAvailable === true
@@ -74,8 +75,16 @@ function answerLines(f: IntakeField, value: unknown, files: string[]): string[] 
     case 'radio':
     case 'select':
       return [optionLabel(f, value)];
-    case 'checkboxes':
+    // Intake guide B BD-02.3: as the client's review says them (Georgia, 06/2026).
+    case 'month':
+      return [String(value).replace(/^(\d{4})-(\d{2})$/, '$2/$1')];
     case 'state':
+      return [
+        (Array.isArray(value) ? value : [value])
+          .map((code) => US_STATES[String(code) as keyof typeof US_STATES] ?? String(code))
+          .join(', '),
+      ];
+    case 'checkboxes':
       return [(Array.isArray(value) ? value : [value]).map((v) => optionLabel(f, v)).join(', ')];
     case 'grid': {
       const out: string[] = [];
