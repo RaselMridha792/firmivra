@@ -2,7 +2,7 @@ import type { Prisma, TxClient } from '@firmivra/db';
 import type { ReportScheduleRow } from '@firmivra/types';
 import { memberNames } from '../workspaces/common.js';
 import { SYSTEM_REPORTS } from './reports.common.js';
-import { describeSchedule } from './schedule-math.js';
+import { describeSchedule, ruleFrequency } from './schedule-math.js';
 
 export const scheduleInclude = {
   definition: { select: { id: true, name: true, category: true, dataSource: true } },
@@ -32,7 +32,7 @@ export async function toScheduleRows(
       category: r.definition?.category ?? sys?.category ?? 'FINANCIAL',
       frequency: r.frequency,
       description: describeSchedule({
-        frequency: r.frequency,
+        frequency: ruleFrequency(r.frequency),
         weekday: r.weekday,
         dayOfMonth: r.dayOfMonth,
         monthOfYear: r.monthOfYear,

@@ -150,6 +150,11 @@ export const AutomationEvent = z.object({
    * has no client, so only an action that needs none (`needsClient` false) fits it.
    */
   hasClient: z.boolean(),
+  /**
+   * Automations Review 3 R03 (#81, Dec 26): other trigger categories that list it too, such as the
+   * firm's own custom triggers under Custom. A rule still keeps the event's own `module`.
+   */
+  alsoIn: z.array(AutomationModule).default([]),
 });
 export type AutomationEvent = z.infer<typeof AutomationEvent>;
 
@@ -835,8 +840,11 @@ export const AutomationTemplateRow = z.object({
   /** One of the firm's installed starter templates ("Popular Automation Templates"). */
   starter: z.boolean(),
   requiredIntegrations: z.array(z.string()),
-  /** A required integration is not connected. */
-  integrationsMissing: z.array(z.string()),
+  /**
+   * The required integrations that are not connected: the provider's code and its name as
+   * Integrations shows it ("QuickBooks Online"), which the screens name (#81, Dec 26).
+   */
+  integrationsMissing: z.array(z.object({ provider: z.string(), name: z.string() })),
   triggerSummary: z.string(),
   actionsSummary: z.string(),
   archived: z.boolean(),
@@ -1159,14 +1167,25 @@ export const AutomationEventConfirmation = z.object({
   reference: z.string().nullable(),
   note: z.string().nullable(),
   evidenceDocumentId: z.uuid().nullable(),
-  /** "Manually confirmed", never relabelled as provider evidence; this is added beside it. */
+  /**
+   * "Manually confirmed", never relabelled as provider evidence; this is added beside it. The
+   * provider's code, and its name as Integrations shows it ("QuickBooks Online", #81 Dec 26).
+   */
   providerEvidence: z
-    .object({ verifiedAt: DateTime, provider: z.string(), reference: z.string() })
+    .object({
+      verifiedAt: DateTime,
+      provider: z.string(),
+      providerName: z.string(),
+      reference: z.string(),
+    })
     .nullable(),
 });
 export type AutomationEventConfirmation = z.infer<typeof AutomationEventConfirmation>;
 
-/** GET /business/automations/confirmations?recordId=: newest first, at most 100. */
+/**
+ * GET /business/automations/confirmations?recordId=: newest first, at most 100 (the Automations
+ * screen's Confirmed Events, #81 Dec 26). The legacy Staff role sees only its assigned clients'.
+ */
 export const AutomationConfirmationsQuery = z.strictObject({ recordId: z.uuid().optional() });
 export type AutomationConfirmationsQuery = z.input<typeof AutomationConfirmationsQuery>;
 export const AutomationConfirmationList = z.object({ items: z.array(AutomationEventConfirmation) });

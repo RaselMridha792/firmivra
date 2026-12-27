@@ -19,7 +19,7 @@ import { ReportsExportService } from './reports-export.service.js';
 import { ReportsSavedService } from './reports-saved.service.js';
 import { ReportsService } from './reports.service.js';
 import { type ScheduleShape, scheduleInclude, toScheduleRows } from './schedule-rows.js';
-import { describeSchedule, nextRun } from './schedule-math.js';
+import { describeSchedule, nextRun, ruleFrequency } from './schedule-math.js';
 import { sourceOf } from './sources.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
@@ -286,7 +286,7 @@ export class ReportsSchedulesService {
     if (body.formats) this.formats(body.formats);
     await this.inFirm(businessId, async (tx) => {
       const cur = await this.load(tx, businessId, tenant, userId, id);
-      const frequency = body.frequency ?? cur.frequency;
+      const frequency = ruleFrequency(body.frequency ?? cur.frequency);
       const rule = {
         frequency,
         weekday: body.weekday !== undefined ? body.weekday : cur.weekday,
@@ -375,7 +375,7 @@ export class ReportsSchedulesService {
           nextRunAt: active
             ? nextRun(
                 {
-                  frequency: cur.frequency,
+                  frequency: ruleFrequency(cur.frequency),
                   weekday: cur.weekday,
                   dayOfMonth: cur.dayOfMonth,
                   monthOfYear: cur.monthOfYear,
@@ -625,7 +625,7 @@ export class ReportsSchedulesService {
   /** A schedule's one-line words. */
   describe(s: ScheduleShape): string {
     return describeSchedule({
-      frequency: s.frequency,
+      frequency: ruleFrequency(s.frequency),
       weekday: s.weekday,
       dayOfMonth: s.dayOfMonth,
       monthOfYear: s.monthOfYear,

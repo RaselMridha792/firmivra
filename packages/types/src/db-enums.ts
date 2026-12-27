@@ -1031,6 +1031,9 @@ export const EsignFieldType = z.enum([
   'RADIO',
   'DROPDOWN',
   'ATTACHMENT',
+  'TITLE',
+  'TIMESTAMP',
+  'PREPARER_IMAGE',
 ]);
 export type EsignFieldType = z.infer<typeof EsignFieldType>;
 
@@ -1332,6 +1335,13 @@ export const IntegrationSyncRunStatus = z.enum([
 ]);
 export type IntegrationSyncRunStatus = z.infer<typeof IntegrationSyncRunStatus>;
 
+/** What a sync did, or tried to do, with one record. */
+export const IntegrationSyncRecordAction = z.enum(['ADD', 'UPDATE', 'SKIP']);
+export type IntegrationSyncRecordAction = z.infer<typeof IntegrationSyncRecordAction>;
+
+export const IntegrationSyncRecordStatus = z.enum(['SUCCEEDED', 'FAILED']);
+export type IntegrationSyncRecordStatus = z.infer<typeof IntegrationSyncRecordStatus>;
+
 export const IntegrationRequestStatus = z.enum([
   'NEW',
   'REVIEWING',
@@ -1434,8 +1444,18 @@ export type ReportDateRule = z.infer<typeof ReportDateRule>;
 export const RevenueBasis = z.enum(['COLLECTED', 'INVOICED']);
 export type RevenueBasis = z.infer<typeof RevenueBasis>;
 
-export const ReportFrequency = z.enum(['DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'ANNUAL']);
+export const ReportFrequency = z.enum([
+  'DAILY',
+  'WEEKLY',
+  'MONTHLY',
+  'QUARTERLY',
+  'ANNUAL',
+  'CUSTOM',
+]);
 export type ReportFrequency = z.infer<typeof ReportFrequency>;
+
+export const ReportIntervalUnit = z.enum(['DAY', 'WEEK', 'MONTH']);
+export type ReportIntervalUnit = z.infer<typeof ReportIntervalUnit>;
 
 export const ReportFormat = z.enum(['PDF', 'XLSX', 'CSV']);
 export type ReportFormat = z.infer<typeof ReportFormat>;
@@ -1444,8 +1464,15 @@ export type ReportFormat = z.infer<typeof ReportFormat>;
 export const ReportRunKind = z.enum(['VIEW', 'EXPORT', 'SCHEDULED', 'SNAPSHOT']);
 export type ReportRunKind = z.infer<typeof ReportRunKind>;
 
-export const ReportRunStatus = z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED']);
+export const ReportRunStatus = z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELED']);
 export type ReportRunStatus = z.infer<typeof ReportRunStatus>;
+
+export const ReportDeliveryChannel = z.enum(['EMAIL', 'IN_APP']);
+export type ReportDeliveryChannel = z.infer<typeof ReportDeliveryChannel>;
+
+/** SENT: the provider accepted it. DELIVERED: a provider event confirmed it, never assumed. */
+export const ReportDeliveryStatus = z.enum(['QUEUED', 'SENT', 'DELIVERED', 'FAILED', 'CANCELED']);
+export type ReportDeliveryStatus = z.infer<typeof ReportDeliveryStatus>;
 
 /** Firmivra's own workflow status for a payroll client, not the provider's. */
 export const PayrollClientStatus = z.enum([
@@ -1588,12 +1615,16 @@ export const AdvisoryPlanStatus = z.enum([
   'IN_REVIEW',
   'FINALIZED',
   'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
   'SENT',
   'IN_PROGRESS',
   'COMPLETED',
   'ARCHIVED',
 ]);
 export type AdvisoryPlanStatus = z.infer<typeof AdvisoryPlanStatus>;
+
+export const AdvisoryPlanChangeRequestStatus = z.enum(['OPEN', 'RESOLVED']);
+export type AdvisoryPlanChangeRequestStatus = z.infer<typeof AdvisoryPlanChangeRequestStatus>;
 
 export const AdvisoryGoalStatus = z.enum([
   'NOT_STARTED',
@@ -2538,3 +2569,6 @@ export type TemplateWorkflowModule = z.infer<typeof TemplateWorkflowModule>;
 
 export const ServiceTemplateKind = z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']);
 export type ServiceTemplateKind = z.infer<typeof ServiceTemplateKind>;
+
+export const EsignFolderKind = z.enum(['TEMPLATE', 'DRAFT', 'SIGNED']);
+export type EsignFolderKind = z.infer<typeof EsignFolderKind>;

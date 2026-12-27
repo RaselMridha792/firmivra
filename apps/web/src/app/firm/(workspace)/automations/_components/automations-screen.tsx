@@ -41,6 +41,7 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { BackToWorkflow } from '../../settings/workflow/_components/back-to-workflow';
 import { ConfirmEventDialog } from './confirm-event-dialog';
+import { ConfirmedEvents } from './confirmed-events';
 import { ExplainDialog } from './explain-dialog';
 import {
   DuplicateDialog,
@@ -903,6 +904,7 @@ export function AutomationsScreen({
           </ul>
         )}
       </section>
+      <ConfirmedEvents />
       {dialog === 'settings' ? (
         <SettingsDialog
           onClose={() => setDialog(undefined)}

@@ -39,6 +39,7 @@ import {
 } from './payroll.mappers.js';
 import {
   checkLines,
+  connectionSelect,
   csvRow,
   day,
   dollars,
@@ -317,7 +318,7 @@ export class PayrollRunsService {
               providerKey: true,
               clientId: true,
               client: { select: clientRefSelect },
-              connection: { select: { status: true, provider: true } },
+              connection: { select: connectionSelect },
             },
           },
         },
