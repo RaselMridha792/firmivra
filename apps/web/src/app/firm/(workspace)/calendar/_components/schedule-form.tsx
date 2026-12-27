@@ -51,6 +51,7 @@ import { type ReactNode, createElement, useEffect, useRef, useState } from 'reac
 import { useFirm } from '../../../../../components/firm-context';
 import { OriginLink } from '../../../../../components/origin-link';
 import { useMe } from '../../../../../components/signed-in';
+import { type PickedTemplate, TemplatePicker } from '../../../../../components/template-picker';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
@@ -921,6 +922,7 @@ function FormBody({
   // Review 2 (TX-F06; F06 R56): Link to Tax Return, any of the client's returns, with or without
   // its service (the appointment names the exact return).
   const linkClientId = form.contact?.kind === 'CLIENT' ? form.contact.id : null;
+  const [confirmationTemplate, setConfirmationTemplate] = useState<PickedTemplate | null>(null);
   // A-X07 (Business Advisory Review Two, B21): a client whose texts are stopped gets no text
   // reminder; the SMS row says why. Texts need the firm's SMS too.
   const textsStopped = form.contact?.kind === 'CLIENT' ? (form.contact.textsStopped ?? null) : null;
@@ -2041,8 +2043,37 @@ function FormBody({
             rows={2}
             maxLength={2000}
             value={form.confirmationMessage}
-            onChange={(e) => set('confirmationMessage', e.target.value)}
+            onChange={(e) => {
+              set('confirmationMessage', e.target.value);
+              setConfirmationTemplate(null);
+            }}
           />
+          {/* R3-R01: the firm's Appointment templates, filled from this client and appointment. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <TemplatePicker
+              kind="APPOINTMENT"
+              target="Confirmation message"
+              context={{
+                ...(linkClientId ? { clientId: linkClientId } : {}),
+                ...(record?.id ? { appointmentId: record.id } : {}),
+              }}
+              onPick={(t) => {
+                set('confirmationMessage', t.text.slice(0, 2000));
+                setConfirmationTemplate(t);
+              }}
+            />
+            {confirmationTemplate && (
+              <span className="text-xs text-muted" data-testid="confirmation-template-note">
+                From “{confirmationTemplate.name}”. Edit it here; the template is not changed.
+              </span>
+            )}
+          </div>
+          {confirmationTemplate && confirmationTemplate.unresolved.length > 0 && (
+            <p className="text-xs text-warning" data-testid="confirmation-template-unresolved">
+              No value yet for: {confirmationTemplate.unresolved.join(', ')}. Fill these in, or they
+              show as blanks.
+            </p>
+          )}
         </Section>
 
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.1fr_1.3fr_0.75fr]">

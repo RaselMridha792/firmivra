@@ -31,6 +31,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
+import { type PickedTemplate, TemplatePicker } from '../../../../../components/template-picker';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
@@ -201,6 +202,7 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
   const offered = offeredPaymentTerms(prefs.data?.invoiceDefaults.customTermDays ?? []);
   const termOptions = terms === CUSTOM || offered.includes(terms) ? offered : [...offered, terms];
   const [notesToClient, setNotesToClient] = useState(editing?.notesToClient ?? '');
+  const [notesTemplate, setNotesTemplate] = useState<PickedTemplate | null>(null);
   const [internalNote, setInternalNote] = useState(editing?.internalNote ?? '');
   const [previewing, setPreviewing] = useState(false);
   // IP-F04: nothing on to start. The email is the invoice's own choice; the tip appears while
@@ -753,14 +755,46 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
               Notes
             </h2>
             <div className="grid gap-3 md:grid-cols-2">
-              <Textarea
-                label="Notes to Client"
-                rows={3}
-                maxLength={1000}
-                value={notesToClient}
-                error={errors['notesToClient']}
-                onChange={(e) => setNotesToClient(e.target.value)}
-              />
+              <div className="flex flex-col gap-2">
+                <Textarea
+                  label="Notes to Client"
+                  rows={3}
+                  maxLength={1000}
+                  value={notesToClient}
+                  error={errors['notesToClient']}
+                  onChange={(e) => {
+                    setNotesToClient(e.target.value);
+                    setNotesTemplate(null);
+                  }}
+                />
+                {/* R3-R01: the firm's Invoice & Payment templates, filled from this invoice. */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <TemplatePicker
+                    kind="INVOICE_PAYMENT"
+                    target="Notes to Client"
+                    context={{
+                      ...(clientId ? { clientId } : {}),
+                      ...(invoiceId ? { invoiceId } : {}),
+                    }}
+                    onPick={(t) => {
+                      setNotesToClient(t.text.slice(0, 1000));
+                      setNotesTemplate(t);
+                    }}
+                  />
+                  {notesTemplate && (
+                    <span className="text-xs text-muted" data-testid="notes-template-note">
+                      From “{notesTemplate.name}”. Edit it here; the template is not changed.
+                      {notesTemplate.text.length > 1000 && ' Cut to 1,000 characters.'}
+                    </span>
+                  )}
+                </div>
+                {notesTemplate && notesTemplate.unresolved.length > 0 && (
+                  <p className="text-xs text-warning" data-testid="notes-template-unresolved">
+                    No value yet for: {notesTemplate.unresolved.join(', ')}. Fill these in before
+                    you send.
+                  </p>
+                )}
+              </div>
               <div>
                 <Textarea
                   label="Internal Note"
