@@ -3,7 +3,6 @@
 import { CUSTOM_GOAL_MAX_LENGTH, MAX_CUSTOM_GOALS } from '@firmivra/types';
 import { Input } from '@firmivra/ui';
 import { Plus, Trash } from '@phosphor-icons/react';
-import { useState } from 'react';
 import { outlined } from './tp-shared';
 
 const key = (goal: string) => goal.trim().toLowerCase();
@@ -19,6 +18,13 @@ export function customGoalProblem(goals: readonly string[], index: number): stri
   return undefined;
 }
 
+/** Why the goal typed in the "add" box cannot be added; undefined when it can. */
+export function goalDraftProblem(goals: readonly string[], draft: string): string | undefined {
+  if (!draft.trim()) return 'Write the goal first';
+  if (goals.length >= MAX_CUSTOM_GOALS) return `This plan has ${MAX_CUSTOM_GOALS} custom goals`;
+  return customGoalProblem([...goals, draft], goals.length);
+}
+
 /** True when every custom goal can be saved. */
 export const customGoalsValid = (goals: readonly string[]) =>
   goals.length <= MAX_CUSTOM_GOALS && goals.every((_, i) => !customGoalProblem(goals, i));
@@ -26,39 +32,41 @@ export const customGoalsValid = (goals: readonly string[]) =>
 /**
  * Tax Planning Review 3 R13: the client's own goals, in their own words. Any number up to 20; each
  * one is edited in place or removed, and a new one is added from the box below the list. Nothing
- * is saved here: the step's own Save sends the whole list.
+ * is saved here: the step's own Save sends the whole list, with a goal typed but not yet added.
  */
 export function CustomGoals({
   value,
   onChange,
+  draft,
+  onDraft,
+  tried,
+  onTried,
   disabled,
   addId,
 }: {
   value: string[];
   onChange: (goals: string[]) => void;
+  /** The goal being typed in the "add" box; the step keeps it, so its save never loses it. */
+  draft: string;
+  onDraft: (draft: string) => void;
+  /** Says what the typed goal needs (once Add Goal or a save was tried). */
+  tried: boolean;
+  onTried: (tried: boolean) => void;
   disabled: boolean;
   /** The id of the "add" box, for the step's link to an unfinished field. */
   addId: string;
 }) {
-  const [draft, setDraft] = useState('');
-  const [tried, setTried] = useState(false);
   const full = value.length >= MAX_CUSTOM_GOALS;
-  const draftProblem = !draft.trim()
-    ? 'Write the goal first'
-    : draft.trim().length > CUSTOM_GOAL_MAX_LENGTH
-      ? `Use at most ${CUSTOM_GOAL_MAX_LENGTH} characters`
-      : value.some((g) => key(g) === key(draft))
-        ? 'This goal is already on the plan'
-        : undefined;
+  const draftProblem = goalDraftProblem(value, draft);
   const add = () => {
     if (full) return;
     if (draftProblem) {
-      setTried(true);
+      onTried(true);
       return;
     }
     onChange([...value, draft.trim()]);
-    setDraft('');
-    setTried(false);
+    onDraft('');
+    onTried(false);
   };
   return (
     <div className="flex flex-col gap-2" data-testid="custom-goals">
@@ -121,7 +129,7 @@ export function CustomGoals({
               : `Up to ${CUSTOM_GOAL_MAX_LENGTH} characters.`
           }
           error={tried ? draftProblem : undefined}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => onDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();

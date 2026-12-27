@@ -106,6 +106,30 @@ test('R13: custom goals are added, edited, removed and kept, and Other is no lon
   await expect(again.getByTestId('custom-goals-count')).toHaveText('2 of 20');
 });
 
+test('R13: a goal typed but not added is saved with the step, or the save says why not', async ({
+  page,
+}) => {
+  await openPlan(page, 'Mitchell', `${year} Tax Plan`);
+  await step(page, 'Client & Plan Details');
+  const goals = page.getByTestId('custom-goals');
+  await goals.getByLabel('Add a custom goal').fill('Buy a second home (sample)');
+  await page.getByRole('button', { name: 'Save as Draft' }).first().click();
+  await expect(page.getByTestId('save-state')).toHaveAttribute('data-state', 'SAVED');
+  await expect(goals.getByRole('textbox', { name: 'Custom goal 1', exact: true })).toHaveValue(
+    'Buy a second home (sample)',
+  );
+  await expect(goals.getByLabel('Add a custom goal')).toHaveValue('');
+
+  // One that cannot be added stops the save, and stays to be corrected.
+  await goals.getByLabel('Add a custom goal').fill('BUY A SECOND HOME (sample)');
+  await page.getByRole('button', { name: 'Save as Draft' }).first().click();
+  await expect(
+    page.getByText('The custom goal you typed is not added yet. This goal is already on the plan.'),
+  ).toBeVisible();
+  await expect(goals.getByLabel('Add a custom goal')).toHaveValue('BUY A SECOND HOME (sample)');
+  await expect(goals.getByTestId('custom-goal-row')).toHaveCount(1);
+});
+
 test('R13: a plan takes at most 20 custom goals', async ({ page }) => {
   await openPlan(page, 'Mitchell', `${year} Tax Plan`);
   await step(page, 'Client & Plan Details');
@@ -205,6 +229,66 @@ test('R04: staff share a plan file with the client, and the Client Plan shows ex
   await page.getByTestId('plan-doc-row').getByRole('checkbox').click();
   await expect(page.getByText('No longer shared with the client.')).toBeVisible();
   await expect(page.getByTestId('plan-doc-row')).toContainText('Internal only');
+});
+
+test('R04: the note for the client is kept while it is written, and another person’s is never overwritten unseen', async ({
+  page,
+}) => {
+  await openPlan(page, 'Mitchell', `${year} Tax Plan`);
+  await step(page, 'Review & Save');
+  const review = page.getByTestId('step-review');
+  const note = review.getByLabel('Note for the client');
+  await review.getByRole('tab', { name: 'Client Plan' }).click();
+  await note.fill('A note being written (sample).');
+  // The other side and back: still there.
+  await review.getByRole('tab', { name: 'Internal Work' }).click();
+  await review.getByRole('tab', { name: 'Client Plan' }).click();
+  await expect(note).toHaveValue('A note being written (sample).');
+  // Leaving asks first.
+  await page.getByTestId('plan-cancel').click();
+  await expect(page.getByTestId('leave-prompt')).toBeVisible();
+  await page.getByRole('button', { name: 'Keep Editing' }).click();
+  await page.getByTestId('open-document-view').click();
+  await expect(page.getByTestId('leave-guard')).toBeVisible();
+  await page.getByRole('button', { name: 'Stay on this page' }).click();
+  await expect(note).toHaveValue('A note being written (sample).');
+
+  // Someone else wrote the note meanwhile: both are shown, and staff choose.
+  await page.evaluate(() => sessionStorage.setItem('firmivra-mock:tax-plan-other-save', 'on'));
+  await review.getByTestId('client-note-save').click();
+  const clash = review.getByTestId('client-note-clash');
+  await expect(clash).toContainText('A note from Alex (sample).');
+  await expect(note).toHaveValue('A note being written (sample).');
+  await expect(review.getByTestId('client-note-save')).toBeDisabled();
+  await clash.getByRole('button', { name: 'Keep mine' }).click();
+  await review.getByTestId('client-note-save').click();
+  await expect(page.getByText('Note for the client saved.')).toBeVisible();
+  await expect(review.getByTestId('client-plan-note-text')).toHaveText(
+    'A note being written (sample).',
+  );
+});
+
+test('R04: Preview as Client shows the note and the shared files, read-only', async ({ page }) => {
+  await openPlan(page, 'Mitchell', `${year} Tax Plan`);
+  await step(page, 'Implementation');
+  await page.getByTestId('plan-doc-row').getByRole('checkbox').click();
+  await expect(page.getByText('Shared with the client.', { exact: true })).toBeVisible();
+  await step(page, 'Review & Save');
+  await page.getByTestId('step-review').getByRole('tab', { name: 'Client Plan' }).click();
+  await page.getByLabel('Note for the client').fill('Please read the summary first (sample).');
+  await page.getByTestId('client-note-save').click();
+  await expect(page.getByText('Note for the client saved.')).toBeVisible();
+  await page.getByTestId('preview-as-client').click();
+  const preview = page.getByTestId('client-preview');
+  await expect(preview.getByTestId('client-plan-note-text')).toHaveText(
+    'Please read the summary first (sample).',
+  );
+  await expect(preview.getByTestId('preview-file')).toHaveText('Client_Document.pdf');
+  await expect(preview.getByTestId('client-plan-strategies').getByRole('listitem')).not.toHaveCount(
+    0,
+  );
+  await expect(preview.getByRole('textbox')).toHaveCount(0);
+  await expect(preview).not.toContainText('Internal');
 });
 
 test('R04: a sent plan says which version the client has, and its files go with the version', async ({

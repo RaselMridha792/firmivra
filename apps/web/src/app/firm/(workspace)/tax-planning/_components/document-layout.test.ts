@@ -80,15 +80,14 @@ describe('pictures', () => {
 
 describe('text and comparing', () => {
   it('changes a text and puts the plan’s own back', () => {
-    const changed = withText(DEFAULT_PLAN_LAYOUT, 'title', 'Year-end plan');
-    expect(changed.texts).toEqual({ title: 'Year-end plan' });
-    expect(withText(changed, 'title', undefined).texts).toEqual({});
-    expect(withText(DEFAULT_PLAN_LAYOUT, 'notes', '').texts).toEqual({ notes: '' });
+    const changed = withText(DEFAULT_PLAN_LAYOUT, 'notesHeading', 'Before we meet');
+    expect(changed.texts).toEqual({ notesHeading: 'Before we meet' });
+    expect(withText(changed, 'notesHeading', undefined).texts).toEqual({});
   });
 
   it('sees two layouts as the same whatever the order of their texts', () => {
-    const a = withText(withText(DEFAULT_PLAN_LAYOUT, 'title', 'A'), 'notes', 'B');
-    const b = withText(withText(DEFAULT_PLAN_LAYOUT, 'notes', 'B'), 'title', 'A');
+    const a = withText(withText(DEFAULT_PLAN_LAYOUT, 'preparedFor', 'A'), 'notesHeading', 'B');
+    const b = withText(withText(DEFAULT_PLAN_LAYOUT, 'notesHeading', 'B'), 'preparedFor', 'A');
     expect(sameLayout(a, b)).toBe(true);
     expect(sameLayout(a, DEFAULT_PLAN_LAYOUT)).toBe(false);
   });

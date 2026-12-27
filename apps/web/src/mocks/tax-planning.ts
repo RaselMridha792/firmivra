@@ -13,6 +13,7 @@ import {
   planLayoutBytes,
   type PlanLayout,
   type PlanLayoutPictureType,
+  type PlanLayoutView,
   CreatePlanningStrategyRequest,
   CreateTaxOpportunityRequest,
   CreateTaxPlanRequest,
@@ -159,6 +160,21 @@ const saveOffline = (): void => {
     }
   };
   if (on()) throw fail(503, 'UNAVAILABLE', 'The plan could not be saved. Try again in a moment.');
+};
+/**
+ * Review 3 (R02): a spec's switch for another staff member's save in between (sessionStorage
+ * 'firmivra-mock:tax-plan-other-save' = 'on'), once: true just before the next save of a plan's
+ * document or details.
+ */
+const otherSave = (): boolean => {
+  try {
+    const key = 'firmivra-mock:tax-plan-other-save';
+    if (typeof window === 'undefined' || window.sessionStorage.getItem(key) !== 'on') return false;
+    window.sessionStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
 };
 const ALEX: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000011', name: 'Alex Rivera' };
 
@@ -529,6 +545,9 @@ export function createTaxPlanningMock({
     const saved = layouts.get(`${pid}:${v ?? 'now'}`) ?? null;
     return { saved, layout: saved?.layout ?? DEFAULT_PLAN_LAYOUT };
   };
+  /** As the API: the plan with frozen content is shown as its newest kept version. */
+  const shownVersion = (p: ReturnType<typeof findPlan>) =>
+    CONTENT_FROZEN.includes(p.status) ? p._versions[0]?.version : undefined;
   /** A kept version keeps the working copy's layout (a delivery: the approved version's). */
   const freezeLayout = (pid: string, version: number, from?: number) => {
     const source = layouts.get(`${pid}:${from ?? 'now'}`);
@@ -1263,21 +1282,56 @@ export function createTaxPlanningMock({
     if (p.status === 'CLOSED') throw fail(409, 'INVALID_STATUS', 'A closed plan cannot be changed');
   };
   /** C27 as the API: from Finalized on, the content changes only through Revise. */
-  const frozen = (p: TaxPlanDetail) => {
-    if (!CONTENT_FROZEN.includes(p.status)) return;
-    throw fail(
-      409,
-      'INVALID_STATUS',
-      p.status === 'READY_FOR_REVIEW'
+  const frozenReason = (p: TaxPlanDetail) =>
+    !CONTENT_FROZEN.includes(p.status)
+      ? null
+      : p.status === 'READY_FOR_REVIEW'
         ? 'Use Start Revision to change the plan'
-        : 'Use Revise to change a finalized plan',
-    );
+        : 'Use Revise to change a finalized plan';
+  const frozen = (p: TaxPlanDetail) => {
+    const reason = frozenReason(p);
+    if (reason) throw fail(409, 'INVALID_STATUS', reason);
+  };
+  /** Review 3 (R02) as the API: a saved layout, or why it cannot be changed. */
+  const layoutView = (p: ReturnType<typeof findPlan>, v?: number): PlanLayoutView => {
+    const kept = layoutOf(p.id, v ?? shownVersion(p));
+    const lockedReason =
+      v !== undefined
+        ? null
+        : p.archived
+          ? 'Restore the plan before changing it'
+          : p.status === 'CLOSED'
+            ? 'A closed plan cannot be changed'
+            : frozenReason(p);
+    return {
+      layout: kept.layout,
+      version: v ?? null,
+      saved: kept.saved !== null,
+      etag: v === undefined ? (kept.saved?.etag ?? null) : null,
+      updatedAt: kept.saved?.updatedAt ?? null,
+      updatedByName: kept.saved?.updatedByName ?? null,
+      canEdit: v === undefined && role !== 'STAFF' && lockedReason === null,
+      lockedReason,
+      plan: v === undefined ? { name: p.name, clientNotes: p.clientNotes, etag: p.etag } : null,
+    };
   };
   /** Review 2 workflow: work begins by itself, so a change moves Draft or Scheduled to In Progress. */
   const work = (p: TaxPlanDetail) => {
     if (p.status !== 'DRAFT' && p.status !== 'SCHEDULED') return;
     planEvent(p, 'STATUS', p.status, 'IN_PROGRESS', null);
     p.status = 'IN_PROGRESS';
+  };
+  /** Another staff member (Alex) saves the plan's document, with a new note, just before. */
+  const saveInBetween = (p: ReturnType<typeof findPlan>) => {
+    if (!otherSave()) return;
+    p.clientNotes = 'A note from Alex (sample).';
+    layouts.set(`${p.id}:now`, {
+      layout: { ...layoutOf(p.id).layout, margins: 'wide' },
+      etag: `l${next++}`,
+      updatedAt: nowIso(),
+      updatedByName: ALEX.name,
+    });
+    recompute(p);
   };
   const conflict = (p: { etag: string }, etag: string) => {
     if (etag !== p.etag)
@@ -1616,6 +1670,7 @@ export function createTaxPlanningMock({
           'etag',
         ];
         if (Object.keys(input).some((k) => !tracking.includes(k))) frozen(p);
+        saveInBetween(p);
         work(p);
         conflict(p, input.etag);
         const { etag: _e, ...fields } = input;
@@ -1813,8 +1868,8 @@ export function createTaxPlanningMock({
             'DOCUMENT_NOT_ALLOWED',
             'A firm-only (internal) document cannot be shared with the client. Change it in Documents first.',
           );
+        // As the API: who sees a file is not the plan's content, so its etag stays.
         d.sharedWithClient = input.sharedWithClient;
-        p.etag = `e${next++}`;
         return strip(p);
       }),
     // Review 3 R04: the Client Plan, exactly what the client is given.
@@ -1984,7 +2039,7 @@ export function createTaxPlanningMock({
           // R04: the files shared with the client when it is sent go with the version.
           sharedDocuments: sharedFiles(p),
         });
-        freezeLayout(p.id, p.version);
+        // Sent as finalized: the layout kept then (both are the plan's current version here).
         // C09: a plan sent for the client's review is Awaiting Client Review.
         const sentFrom = p.status;
         if (
@@ -2289,7 +2344,7 @@ export function createTaxPlanningMock({
     planDocx: (pid, v) =>
       run(() => {
         const d = documentOf(pid, v);
-        const { layout } = layoutOf(pid, v);
+        const { layout } = layoutOf(pid, v ?? shownVersion(findPlan(pid)));
         const texts = planDocumentTexts(d, layout.texts);
         const margins = { narrow: 720, normal: 1440, wide: 2160 }[layout.margins];
         const label = d.workingCopy
@@ -2336,28 +2391,21 @@ export function createTaxPlanningMock({
         const p = findPlan(pid);
         if (v !== undefined && !p._versions.some((r) => r.version === v))
           throw fail(404, 'NOT_FOUND', 'That version was not found.');
-        const kept = layoutOf(pid, v);
-        return {
-          layout: kept.layout,
-          version: v ?? null,
-          saved: kept.saved !== null,
-          etag: kept.saved?.etag ?? null,
-          updatedAt: kept.saved?.updatedAt ?? null,
-          updatedByName: kept.saved?.updatedByName ?? null,
-          canEdit: v === undefined && role !== 'STAFF' && !p.archived && p.status !== 'CLOSED',
-        };
+        return layoutView(p, v);
       }),
     savePlanLayout: (pid, body) =>
       run(() => {
         const input = parseInput(SavePlanLayoutRequest, body);
         const p = findPlan(pid);
         editable(p);
+        frozen(p);
         if (planLayoutBytes(input.layout) > PLAN_LAYOUT_LIMITS.maxBytes)
           throw fail(
             413,
             'LAYOUT_TOO_LARGE',
             'The document is too large to save (at most 256 KB). Shorten the text or remove some text boxes.',
           );
+        saveInBetween(p);
         const now = layouts.get(`${pid}:now`);
         if ((now?.etag ?? null) !== input.etag)
           throw fail(409, 'SAVE_CONFLICT', 'Someone saved this after you opened it.');
@@ -2367,24 +2415,27 @@ export function createTaxPlanningMock({
             'VALIDATION_FAILED',
             'A picture was not uploaded for this plan. Add it again.',
           );
-        const saved = {
+        // The title and the note are the plan's own, changed in the same save.
+        if (input.plan) {
+          conflict(p, input.plan.etag);
+          if (input.plan.name !== undefined) p.name = input.plan.name;
+          if (input.plan.clientNotes !== undefined) p.clientNotes = input.plan.clientNotes;
+        }
+        layouts.set(`${pid}:now`, {
           layout: input.layout,
           etag: `l${next++}`,
           updatedAt: nowIso(),
           updatedByName: mockMe.name,
-        };
-        layouts.set(`${pid}:now`, saved);
-        return {
-          ...saved,
-          version: null,
-          saved: true,
-          canEdit: true,
-        };
+        });
+        work(p);
+        recompute(p);
+        return layoutView(p);
       }),
     createPlanPictureUpload: (pid, body) =>
       run(() => {
         const input = parseInput(CreatePlanPictureUploadRequest, body);
         editable(findPlan(pid));
+        frozen(findPlan(pid));
         const pictureId = id('d970');
         return {
           uploadToken: `mock-plan-picture.${pictureId}.${input.contentType}`,

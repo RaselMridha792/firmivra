@@ -106,33 +106,26 @@ export function sameLayout(a: PlanLayout, b: PlanLayout): boolean {
   return norm(a) === norm(b);
 }
 
-/** The document's changeable text, as the text fields name it. */
-export const TEXT_FIELDS: { key: PlanLayoutTextKey; label: string; many: boolean; max: number }[] =
-  [
-    { key: 'title', label: 'Title', many: false, max: PLAN_LAYOUT_LIMITS.titleChars },
-    {
-      key: 'preparedFor',
-      label: '"Prepared for" line',
-      many: false,
-      max: PLAN_LAYOUT_LIMITS.titleChars,
-    },
-    {
-      key: 'notesHeading',
-      label: 'Notes heading',
-      many: false,
-      max: PLAN_LAYOUT_LIMITS.headingChars,
-    },
-    { key: 'notes', label: 'Notes for the client', many: true, max: PLAN_LAYOUT_LIMITS.notesChars },
-    {
-      key: 'strategiesHeading',
-      label: 'Strategies heading',
-      many: false,
-      max: PLAN_LAYOUT_LIMITS.headingChars,
-    },
-    {
-      key: 'importantHeading',
-      label: 'Disclaimer heading',
-      many: false,
-      max: PLAN_LAYOUT_LIMITS.headingChars,
-    },
-  ];
+/** The document's own changeable text (its title and note are the plan's), as the fields name it. */
+export const TEXT_FIELDS: { key: PlanLayoutTextKey; label: string; max: number }[] = [
+  {
+    key: 'preparedFor',
+    label: '"Prepared for" line',
+    max: PLAN_LAYOUT_LIMITS.titleChars,
+  },
+  {
+    key: 'notesHeading',
+    label: 'Notes heading',
+    max: PLAN_LAYOUT_LIMITS.headingChars,
+  },
+  {
+    key: 'strategiesHeading',
+    label: 'Strategies heading',
+    max: PLAN_LAYOUT_LIMITS.headingChars,
+  },
+  {
+    key: 'importantHeading',
+    label: 'Disclaimer heading',
+    max: PLAN_LAYOUT_LIMITS.headingChars,
+  },
+];

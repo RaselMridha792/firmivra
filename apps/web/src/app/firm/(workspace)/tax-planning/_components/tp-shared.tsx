@@ -191,6 +191,9 @@ export function planError(e: unknown): string {
   return errorMessage(e, TP_ERRORS);
 }
 
+/** The note for the client is at most this long, wherever it is written. */
+export const CLIENT_NOTE_MAX = 2000;
+
 /** C06 (Review 2): where a figure came from, kept with each one. */
 export const FIGURE_SOURCES = [
   'Tax return',

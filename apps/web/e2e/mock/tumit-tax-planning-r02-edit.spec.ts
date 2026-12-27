@@ -5,8 +5,9 @@ import { expect, test, type Page } from '@playwright/test';
 // Tax Planning Review 3 (R02), in mock mode as an Owner: editing the plan's document in the app.
 // Staff change the document's text, place text boxes and pictures on a page and save the layout
 // with the plan for every staff member; Download Word uses the saved layout, and waits while
-// there are unsaved changes. A kept version keeps its layout and cannot be edited. Nothing is
-// sent to the client. Synthetic data only.
+// there are unsaved changes. The title and the note are the plan's own. From Finalized on the
+// document is read-only until Revise; a kept version keeps its layout. Unsaved changes are never
+// lost without asking. Nothing is sent to the client. Synthetic data only.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/tax-planning`;
 const year = new Date().getFullYear();
@@ -73,8 +74,15 @@ test('R02: staff change the document text, and it is saved with the plan', async
   const title = editor(page).getByLabel('Title', { exact: true });
   await expect(title).toHaveValue(`${year} Tax Plan`);
   await expect(editor(page).getByText("The plan's own text.").first()).toBeVisible();
+  await expect(editor(page).getByText("The plan's name. It changes in the plan")).toBeVisible();
 
   await title.fill('Year-end plan for the Mitchells (fake)');
+  await editor(page)
+    .getByLabel('Notes for the client')
+    .fill('Please bring your year-end statement (fake).');
+  await expect(sheets(page).getByTestId('doc-note')).toHaveText(
+    'Please bring your year-end statement (fake).',
+  );
   await editor(page).getByLabel('Strategies heading', { exact: true }).fill('What we suggest');
   await expect(sheets(page).getByTestId('doc-title')).toHaveText(
     'Year-end plan for the Mitchells (fake)',
@@ -104,6 +112,19 @@ test('R02: staff change the document text, and it is saved with the plan', async
   const word = await wordFile(page);
   expect(word).toContain('Year-end plan for the Mitchells (fake)');
   expect(word).toContain('Recommended strategies');
+
+  // One source: the plan has the new name and the note, and the Client Plan shows them.
+  await docView(page).getByRole('link', { name: 'Edit in the plan builder' }).click();
+  await expect(page.getByTestId('plan-editor')).toContainText(
+    'Year-end plan for the Mitchells (fake)',
+  );
+  await page.getByTestId('step-review').getByRole('tab', { name: 'Client Plan' }).click();
+  await expect(page.getByLabel('Note for the client')).toHaveValue(
+    'Please bring your year-end statement (fake).',
+  );
+  await expect(page.getByTestId('client-plan-note-text')).toHaveText(
+    'Please bring your year-end statement (fake).',
+  );
 });
 
 test('R02: a text box is placed, moved and saved on the page', async ({ page }) => {
@@ -166,6 +187,18 @@ test('R02: a picture is added, resized and saved; Cancel leaves the saved layout
   const place = page.getByRole('group', { name: 'Selected picture' });
   await expect(place.getByLabel('Width (in)')).toHaveValue('2.5');
 
+  // Without a mouse: it is selected from the keyboard, and its place is set exactly.
+  await place.getByRole('button', { name: 'Done' }).click();
+  await expect(place).toHaveCount(0);
+  const select = picture.getByRole('button', { name: 'Select the picture' });
+  await expect(select).toHaveAttribute('aria-pressed', 'false');
+  await page.getByTestId('doc-save').focus();
+  for (let i = 0; i < 20 && !(await select.evaluate((e) => e === document.activeElement)); i += 1)
+    await page.keyboard.press('Tab');
+  await expect(select).toBeFocused();
+  await expect(place).toBeVisible();
+  await expect(select).toHaveAttribute('aria-pressed', 'true');
+
   // Resized by its corner: it keeps its shape.
   const corner = picture.getByLabel('Resize the picture');
   await corner.scrollIntoViewIfNeeded();
@@ -201,18 +234,25 @@ test('R02: a picture is added, resized and saved; Cancel leaves the saved layout
   await expect(page.getByTestId('doc-download-word')).toBeEnabled();
 });
 
-test('R02: a kept version keeps its layout and cannot be edited', async ({ page }) => {
-  await openDocument(page);
-  await button(page, 'Edit document').click();
-  await editor(page).getByLabel('Title', { exact: true }).fill('Kept title (fake)');
-  await save(page);
-
-  await docView(page).getByRole('link', { name: 'Edit in the plan builder' }).click();
+const finalize = async (page: Page) => {
   await page
     .getByTestId('workflow-actions')
     .getByRole('button', { name: 'Finalize Plan', exact: true })
     .click();
   await expect(page.getByText('Plan finalized.')).toBeVisible();
+};
+
+test('R02: a finalized document is read-only until Revise, and keeps its layout', async ({
+  page,
+}) => {
+  await openDocument(page);
+  await button(page, 'Edit document').click();
+  await editor(page).getByLabel('Title', { exact: true }).fill('Kept title (fake)');
+  await editor(page).getByLabel('Strategies heading', { exact: true }).fill('Kept heading (fake)');
+  await save(page);
+
+  await docView(page).getByRole('link', { name: 'Edit in the plan builder' }).click();
+  await finalize(page);
   const row = page.getByTestId('version-row').first();
   const version = /Version (\d+)/.exec((await row.textContent()) ?? '')![1]!;
   await row.getByRole('link', { name: `Document View of version ${version}` }).click();
@@ -223,14 +263,87 @@ test('R02: a kept version keeps its layout and cannot be edited', async ({ page 
   );
   await expect(button(page, 'Edit document')).toHaveCount(0);
 
-  // The working copy changes; the kept version does not.
+  // The plan as it is now is the finalized version: read-only, and it says why.
   await docView(page).getByLabel('Version', { exact: true }).selectOption('');
+  await expect(page.getByTestId('doc-locked')).toHaveText(
+    'This document is read-only. Use Revise to change a finalized plan.',
+  );
+  await expect(button(page, 'Edit document')).toHaveCount(0);
+  await expect(sheets(page).filter({ hasText: 'Kept heading (fake)' })).not.toHaveCount(0);
+
+  // Revised, the working copy changes; the kept version does not.
+  await docView(page).getByRole('link', { name: 'Edit in the plan builder' }).click();
+  await page
+    .getByTestId('workflow-actions')
+    .getByRole('button', { name: 'Revise Plan', exact: true })
+    .click();
+  await page.getByRole('dialog').getByLabel('Reason *').fill('A new heading (fake)');
+  await page.getByRole('dialog').getByRole('button', { name: 'Revise Plan' }).click();
+  await expect(page.getByTestId('plan-editor')).toContainText('In Progress');
+  await page.getByTestId('open-document-view').click();
+  await expect(page.getByTestId('doc-locked')).toHaveCount(0);
   await button(page, 'Edit document').click();
   await editor(page).getByLabel('Title', { exact: true }).fill('New title (fake)');
+  // Another version waits: switching now would drop what is being written.
+  await expect(docView(page).getByLabel('Version', { exact: true })).toBeDisabled();
+  await expect(
+    docView(page).getByText('Save or cancel your changes to see another version.'),
+  ).toBeVisible();
   await save(page);
   await docView(page).getByLabel('Version', { exact: true }).selectOption(version);
   await expect(sheets(page).getByTestId('doc-title')).toHaveText('Kept title (fake)');
   expect(await wordFile(page)).toContain('Kept title (fake)');
+});
+
+test('R02: leaving the document with unsaved changes asks first', async ({ page }) => {
+  await openDocument(page);
+  await button(page, 'Edit document').click();
+  await button(page, 'Add text box').click();
+  await docView(page).getByRole('link', { name: 'Edit in the plan builder' }).click();
+  await expect(page.getByTestId('leave-guard')).toBeVisible();
+  await page.getByRole('button', { name: 'Stay on this page' }).click();
+  await expect(sheets(page).getByTestId('doc-box')).toHaveCount(1);
+  await docView(page).getByRole('link', { name: 'Edit in the plan builder' }).click();
+  await page.getByRole('button', { name: 'Leave without saving' }).click();
+  await expect(page.getByTestId('step-review')).toBeVisible();
+  await page.getByTestId('open-document-view').click();
+  await expect(page.getByTestId('doc-page').first()).toBeVisible();
+  await expect(sheets(page).getByTestId('doc-box')).toHaveCount(0);
+});
+
+const otherSave = (page: Page) =>
+  page.evaluate(() => sessionStorage.setItem('firmivra-mock:tax-plan-other-save', 'on'));
+
+test('R02: a save someone else made in between is never lost, nor is the draft', async ({
+  page,
+}) => {
+  await openDocument(page);
+  await button(page, 'Edit document').click();
+  await editor(page).getByLabel('Title', { exact: true }).fill('My title (fake)');
+  await otherSave(page);
+  await page.getByTestId('doc-save').click();
+  const conflict = page.getByTestId('doc-conflict');
+  await expect(conflict).toContainText('someone else changed this plan while you were editing');
+  // What was written is still here, and nothing was saved over the other person's change.
+  await expect(editor(page).getByLabel('Title', { exact: true })).toHaveValue('My title (fake)');
+
+  // Their version: the draft goes, and the document reads as they saved it.
+  await conflict.getByRole('button', { name: 'Load their version' }).click();
+  await expect(editor(page)).toHaveCount(0);
+  await expect(page.getByTestId('doc-saved')).toContainText('Layout saved by Alex Rivera');
+  await expect(sheets(page).getByTestId('doc-note')).toHaveText('A note from Alex (sample).');
+  await expect(sheets(page).getByTestId('doc-title')).toHaveText(`${year} Tax Plan`);
+
+  // Or knowingly over it: only what was changed here changes in the plan (Alex's note stays).
+  await button(page, 'Edit document').click();
+  await editor(page).getByLabel('Title', { exact: true }).fill('My title (fake)');
+  await otherSave(page);
+  await page.getByTestId('doc-save').click();
+  await conflict.getByRole('button', { name: 'Save mine over it' }).click();
+  await expect(page.getByText('Saved. Every staff member sees this layout')).toBeVisible();
+  await expect(page.getByTestId('doc-saved')).toContainText('Layout saved by Mock User');
+  await expect(sheets(page).getByTestId('doc-title')).toHaveText('My title (fake)');
+  await expect(sheets(page).getByTestId('doc-note')).toHaveText('A note from Alex (sample).');
 });
 
 test('R02: the document editor fits a 390 px screen', async ({ page }) => {

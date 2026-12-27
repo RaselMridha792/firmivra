@@ -32,12 +32,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { LeaveGuard } from '../../../../../components/leave-guard';
 import { api } from '../../../../../lib/api';
 import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
-import { ClientPlan } from './client-plan';
-import { CustomGoals, customGoalsValid } from './custom-goals';
+import { ClientPlan, ClientPreview, type NoteDraft, noteOf } from './client-plan';
+import { CustomGoals, customGoalsValid, goalDraftProblem } from './custom-goals';
 import { PlanPdfButtons, usePlanPdf } from './plan-pdf';
 import { FIELD, IDLE, type StepNo, type StepSave, stepHref } from './plan-progress';
 import { PlanSteps, rememberPosition } from './plan-steps';
@@ -86,6 +87,9 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
   // Review 3 R04: which side of Review & Save is open. Kept here: the step is made again after
   // each save, and saving the note for the client must not close the Client Plan.
   const [reviewSide, setReviewSide] = useState<ReviewSide>('INTERNAL');
+  // The note for the client while it is being written (null: the plan's own), kept here for the
+  // same reason: another tab or another save must not lose it.
+  const [clientNote, setClientNote] = useState<NoteDraft | null>(null);
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const refresh = () => qc.invalidateQueries({ queryKey: [...TP_KEY] });
   // Review 3 R03: what the step on screen reports of its saving, and where the user is working.
@@ -250,6 +254,8 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
           plan={p}
           side={reviewSide}
           onSide={setReviewSide}
+          clientNote={clientNote}
+          onClientNote={setClientNote}
           onNotice={notice}
           onSave={setSave}
           onSaved={refresh}
@@ -262,55 +268,13 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
         <Modal
           open
           title="Preview as Client"
-          subtitle={`${p.name}, version ${p.version}`}
+          subtitle={p.name}
           onClose={() => setPreviewOpen(false)}
         >
-          <div data-testid="client-preview" className="flex flex-col gap-4">
-            <p className="text-sm text-muted" data-testid="read-only-note">
-              Read-only: version {p.version}, exactly as the client will see it. Staff notes are not
-              shown.
-            </p>
-            <h2
-              className="font-display text-2xl font-bold text-heading"
-              data-testid="preview-title"
-            >
-              {p.name}
-            </h2>
-            <h3 className="font-display text-lg font-bold text-heading">{p.client.name}</h3>
-            <p className="text-sm text-muted">
-              {p.planYear} · Version {p.version}
-            </p>
-            {p.strategies.filter((s) => s.selected).length === 0 ? (
-              <p className="text-sm text-muted">This version lists no strategies.</p>
-            ) : (
-              <ul className="flex flex-col" aria-label="Strategies" data-testid="plan-strategies">
-                {p.strategies
-                  .filter((s) => s.selected)
-                  .map((s) => (
-                    <li
-                      key={s.id}
-                      className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-divider py-2 first:border-t-0"
-                    >
-                      <span className="min-w-0 flex-1 font-semibold text-heading">{s.name}</span>
-                      {s.category ? <span className="text-sm text-muted">{s.category}</span> : null}
-                      <span className="text-sm text-text">
-                        {s.estimate.cents === null
-                          ? 'Not estimated'
-                          : `Estimated savings ${money(s.estimate.cents)}`}
-                      </span>
-                    </li>
-                  ))}
-              </ul>
-            )}
-            {p.projectedSavingsCents !== null ? (
-              <p className="mt-3 font-semibold text-heading" data-testid="projected-savings">
-                Projected savings: {money(p.projectedSavingsCents)}
-              </p>
-            ) : null}
-            <p className="text-xs text-muted">{p.disclaimer}</p>
-          </div>
+          <ClientPreview plan={p} />
         </Modal>
       ) : null}
+      <LeaveGuard />
     </div>
   );
 }
@@ -364,6 +328,10 @@ function StepOne({
   // the server, so it is not a box here.
   const [goals, setGoals] = useState<string[]>((plan?.goals ?? []).filter((g) => g !== 'OTHER'));
   const [custom, setCustom] = useState<string[]>(plan?.customGoals ?? []);
+  // A goal typed but not yet added with Add Goal: a save adds it, or says why it cannot.
+  const [goalDraft, setGoalDraft] = useState('');
+  const [goalTried, setGoalTried] = useState(false);
+  const goalPending = goalDraft.trim() !== '';
   const [notes, setNotes] = useState(plan?.notes ?? '');
   const [assigned, setAssigned] = useState(plan?.assignedTo?.userId ?? '');
   const [target, setTarget] = useState(plan?.targetCompletionOn ?? '');
@@ -416,14 +384,14 @@ function StepOne({
       target,
       discuss,
       picked,
-    ]) !== initial;
+    ]) !== initial || goalPending;
   const problems: Record<string, string> = {
     ...(clientId ? {} : { client: 'Choose the client' }),
     ...(planYear ? {} : { year: 'Choose the planning year' }),
     ...(filing ? {} : { filing: 'Choose the filing status' }),
     ...(entity.trim() ? {} : { entity: 'Choose or type the entity type' }),
     ...(name.trim() ? {} : { name: 'Enter the plan name' }),
-    ...(goals.length + custom.length
+    ...(goals.length + custom.length || goalPending
       ? {}
       : { goals: 'Choose at least one planning goal or add a custom goal' }),
     ...(customGoalsValid(custom) ? {} : { custom: 'Fix the custom goals marked below' }),
@@ -447,7 +415,13 @@ function StepOne({
       onNotice(`${problems.custom}.`, 'error');
       return false;
     }
-    const customGoals = custom.map((g) => g.trim());
+    const goalProblem = goalPending ? goalDraftProblem(custom, goalDraft) : undefined;
+    if (goalProblem) {
+      setGoalTried(true);
+      onNotice(`The custom goal you typed is not added yet. ${goalProblem}.`, 'error');
+      return false;
+    }
+    const customGoals = [...custom, ...(goalPending ? [goalDraft] : [])].map((g) => g.trim());
     setBusy(true);
     setFailure(null);
     try {
@@ -466,8 +440,9 @@ function StepOne({
           nextDiscussionOn: discuss || null,
           etag: plan.etag,
         });
-        onNotice('Plan saved.', 'success');
+        // Said once the plan is read again: from then on nothing here counts as unsaved.
         await onSaved(plan.id, next);
+        onNotice('Plan saved.', 'success');
       } else {
         const created = await api.taxPlanning.createPlan({
           clientId,
@@ -686,6 +661,10 @@ function StepOne({
               <CustomGoals
                 value={custom}
                 onChange={setCustom}
+                draft={goalDraft}
+                onDraft={setGoalDraft}
+                tried={goalTried}
+                onTried={setGoalTried}
                 disabled={!editable}
                 addId={FIELD.otherGoal}
               />
@@ -1062,8 +1041,8 @@ function StepFinancial({ plan, onNotice, onSave, onSaved, onNext, onBack }: Step
         return false;
       }
       await api.taxPlanning.saveInputs(plan.id, { inputs: inputs as never, etag: plan.etag });
-      onNotice('Figures saved.', 'success');
       await onSaved();
+      onNotice('Figures saved.', 'success');
       setBusy(false);
       if (go) onNext?.();
       return true;
@@ -1918,12 +1897,21 @@ function StepReview({
   plan,
   side,
   onSide,
+  clientNote,
+  onClientNote,
   onNotice,
   onSave,
   onSaved,
   onBack,
   onDone,
-}: StepProps & { onDone: () => void; side: ReviewSide; onSide: (side: ReviewSide) => void }) {
+}: StepProps & {
+  onDone: () => void;
+  side: ReviewSide;
+  onSide: (side: ReviewSide) => void;
+  /** The note for the client being written; null: the plan's own. */
+  clientNote: NoteDraft | null;
+  onClientNote: (note: NoteDraft | null) => void;
+}) {
   const when = useWhen();
   const versions = useApiQuery([...TP_KEY, 'versions', plan.id, plan.version, plan.etag], () =>
     api.taxPlanning.versions(plan.id),
@@ -1932,14 +1920,38 @@ function StepReview({
     try {
       await work();
       onSave(IDLE);
-      onNotice(done, 'success');
       await onSaved();
+      onNotice(done, 'success');
       return true;
     } catch (e) {
       onSave({ ...IDLE, failure: planError(e) });
       return false;
     }
   };
+  const noteChanged = clientNote !== null && noteOf(clientNote.text) !== noteOf(plan.clientNotes);
+  // Someone else wrote the note since: staff choose which one stays before this one is saved.
+  const noteClash = noteChanged && noteOf(clientNote.from) !== noteOf(plan.clientNotes);
+  const saveNote = async () => {
+    if (noteClash) {
+      onNotice('Someone else changed the note: choose which one stays in Client Plan.', 'error');
+      return false;
+    }
+    const saved = await run(
+      () =>
+        api.taxPlanning.updatePlan(plan.id, {
+          clientNotes: noteOf(clientNote?.text),
+          etag: plan.etag,
+        }),
+      'Note for the client saved.',
+    );
+    if (saved) onClientNote(null);
+    // The plan may have changed meanwhile: read it again. The note being written stays here.
+    else await onSaved();
+    return saved;
+  };
+  // Leaving with the note unsaved asks first, like the other steps (a locked one cannot be saved).
+  useUnsavedChanges(noteChanged);
+  const leave = useLeave(noteChanged && plan.canEdit, saveNote);
   const chosen = plan.strategies.filter((s) => s.selected);
   const sharedCount = plan.documents.filter((d) => d.sharedWithClient).length;
   const [viewing, setViewing] = useState<number>();
@@ -2006,7 +2018,18 @@ function StepReview({
           />
         </div>
         {side === 'CLIENT' ? (
-          <ClientPlan plan={plan} run={run} />
+          <ClientPlan
+            plan={plan}
+            note={clientNote?.text ?? plan.clientNotes ?? ''}
+            noteChanged={noteChanged}
+            noteClash={noteClash}
+            onNote={(text) =>
+              onClientNote({ text, from: clientNote ? clientNote.from : plan.clientNotes })
+            }
+            onKeepNote={() => onClientNote(clientNote && { ...clientNote, from: plan.clientNotes })}
+            onDropNote={() => onClientNote(null)}
+            saveNote={saveNote}
+          />
         ) : (
           <>
             <p className="text-sm text-muted" data-testid="internal-work-note">
@@ -2230,13 +2253,10 @@ function StepReview({
       </section>
       <footer className="flex flex-wrap justify-between gap-3">
         <span className="flex gap-2">
-          <button type="button" className={outlined} onClick={onBack}>
+          <button type="button" className={outlined} onClick={() => leave.go(onBack)}>
             <ArrowLeft aria-hidden weight="bold" className="size-4" /> Back
           </button>
-          {/* C07 (Review 2): Cancel on every step; this step saves each change as it is made. */}
-          <Link href="/tax-planning" className={outlined} data-testid="plan-cancel">
-            Cancel
-          </Link>
+          <CancelButton leave={leave} />
         </span>
         <span className="flex flex-wrap gap-2">
           <button
@@ -2255,7 +2275,7 @@ function StepReview({
           >
             {plan.archived ? 'Restore Plan' : 'Archive Plan'}
           </button>
-          <button type="button" className={primary} onClick={onDone}>
+          <button type="button" className={primary} onClick={() => leave.go(onDone)}>
             Save &amp; Close
           </button>
         </span>
@@ -2277,6 +2297,7 @@ function StepReview({
         />
       ) : null}
       {pdf.dialog}
+      {leave.prompt}
     </>
   );
 }

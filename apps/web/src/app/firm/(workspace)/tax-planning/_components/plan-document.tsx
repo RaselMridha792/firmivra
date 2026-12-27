@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ApiRequestError,
   DEFAULT_PLAN_LAYOUT,
   PLAN_LAYOUT_LIMITS,
   PLAN_LAYOUT_PICTURE_TYPES,
@@ -28,6 +29,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   type CSSProperties,
+  Fragment,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
@@ -37,9 +39,11 @@ import {
   useRef,
   useState,
 } from 'react';
+import { LeaveGuard } from '../../../../../components/leave-guard';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
+import { useUnsavedChanges } from '../../../../../lib/unsaved';
 import { saveBytes } from '../../../../../lib/save-file';
 import { uploadImage } from '../../../../../lib/upload';
 import {
@@ -64,9 +68,11 @@ import {
   toPx,
   withText,
 } from './document-layout';
+import { noteOf } from './client-plan';
 import { PlanPdfButtons, usePlanPdf } from './plan-pdf';
 import { stepHref } from './plan-progress';
 import {
+  CLIENT_NOTE_MAX,
   TP_KEY,
   card,
   money,
@@ -82,11 +88,12 @@ import {
  * Tax Planning Review 3 (R02): the plan's Word-style document view. The guided builder stays
  * where the plan is made; this view reads the plan's client-facing sections from it (the same
  * as the PDF, nothing typed again) and lays them out on Letter pages like Word. Staff edit the
- * document here (Edit document): its text (title, "Prepared for" line, headings, the note), text
- * boxes and pictures placed on a page, the logo's place and the margins. The layout is saved with
- * the plan for every staff member (the working copy), and a kept version keeps the layout it had
- * when it was kept. Download Word and the PDF use the saved layout. Nothing here is sent to the
- * client.
+ * document here (Edit document): its title and note (the plan's own name and note for the client,
+ * changed in the plan by the same save), its headings and "Prepared for" line, text boxes and
+ * pictures placed on a page, the logo's place and the margins. The layout is saved with the plan
+ * for every staff member (the working copy) until the plan is finalized: from then on it changes
+ * only through Revise, like the rest of the plan. A kept version keeps the layout it had. Download
+ * Word and the PDF use the saved layout. Nothing here is sent to the client.
  */
 
 /** The page's width on screen: the whole Letter page, or smaller to fit a phone. */
@@ -544,6 +551,15 @@ function PictureView({
       )}
       {editing ? (
         <>
+          {/* For the keyboard: selecting it opens its place and size, set there exactly. */}
+          <button
+            type="button"
+            aria-label="Select the picture"
+            aria-pressed={selected}
+            className="absolute inset-0"
+            onFocus={onSelect}
+            onClick={onSelect}
+          />
           <DragHandle
             scale={scale}
             label="Move the picture"
@@ -729,6 +745,20 @@ const PICTURE_ERRORS: Record<string, string> = {
   FILE_EMPTY: 'That file is empty. Choose another picture.',
 };
 
+/** What staff are changing, and what it was when they began (its etags go back with the save). */
+type Draft = { layout: PlanLayout; name: string; clientNotes: string; base: PlanLayoutView };
+
+/** The plan's own fields staff changed in the document. */
+const planChanges = (d: Draft) => {
+  const was = d.base.plan;
+  return {
+    ...(was && d.name.trim() !== was.name ? { name: d.name.trim() } : {}),
+    ...(was && noteOf(d.clientNotes) !== noteOf(was.clientNotes)
+      ? { clientNotes: noteOf(d.clientNotes) }
+      : {}),
+  };
+};
+
 /** The document of one plan version (or the plan as it is now), with its saved layout. */
 function DocumentWorkspace({
   planId,
@@ -737,7 +767,8 @@ function DocumentWorkspace({
 }: {
   planId: string;
   version: number | undefined;
-  versionSelect: ReactNode;
+  /** The choice of version; it waits while the document is being edited. */
+  versionSelect: (editing: boolean) => ReactNode;
 }) {
   const qc = useQueryClient();
   const when = useWhen();
@@ -747,7 +778,9 @@ function DocumentWorkspace({
   );
   const layoutKey = [...TP_KEY, 'layout', planId, version ?? 'now'];
   const view = useApiQuery(layoutKey, () => api.taxPlanning.planLayout(planId, version));
-  const [draft, setDraft] = useState<PlanLayout | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  // Someone else saved since the editing began: staff choose whose document stays.
+  const [conflict, setConflict] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [local, setLocal] = useState<Record<string, string>>({});
   const [pageCount, setPageCount] = useState(1);
@@ -758,12 +791,18 @@ function DocumentWorkspace({
   const pdf = usePlanPdf(planId, notice);
   const back = stepHref(planId, 5);
 
-  const saved = view.data?.layout ?? DEFAULT_PLAN_LAYOUT;
-  const layout = draft ?? saved;
+  const layout = draft?.layout ?? view.data?.layout ?? DEFAULT_PLAN_LAYOUT;
   const editing = draft !== null;
-  const dirty = draft !== null && !sameLayout(draft, saved);
-  const texts = doc.data ? planDocumentTexts(doc.data, layout.texts) : null;
-  const plainTexts = doc.data ? planDocumentTexts(doc.data) : null;
+  const dirty =
+    draft !== null &&
+    (!sameLayout(draft.layout, draft.base.layout) || Object.keys(planChanges(draft)).length > 0);
+  // The document as it will read: the title and the note being written, over the plan's.
+  const shown =
+    doc.data && draft
+      ? { ...doc.data, planName: draft.name, clientNotes: noteOf(draft.clientNotes) }
+      : doc.data;
+  const texts = shown ? planDocumentTexts(shown, layout.texts) : null;
+  const plainTexts = shown ? planDocumentTexts(shown) : null;
 
   // The object URLs of pictures chosen here go when the view does.
   const localRef = useRef(local);
@@ -771,15 +810,11 @@ function DocumentWorkspace({
     localRef.current = local;
   }, [local]);
   useEffect(() => () => Object.values(localRef.current).forEach((u) => URL.revokeObjectURL(u)), []);
-  // Unsaved changes: the browser asks before leaving.
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  // Leaving with unsaved changes asks first (LeaveGuard).
+  useUnsavedChanges(dirty);
 
-  const change = (next: (l: PlanLayout) => PlanLayout) => setDraft((d) => next(d ?? saved));
+  const change = (next: (l: PlanLayout) => PlanLayout) =>
+    setDraft((d) => d && { ...d, layout: next(d.layout) });
   const changeBox = (box: PlanLayoutBox) =>
     change((l) => ({ ...l, boxes: l.boxes.map((b) => (b.id === box.id ? box : b)) }));
   const changePicture = (picture: PlanLayoutPicture) =>
@@ -827,14 +862,29 @@ function DocumentWorkspace({
     }));
     setSelected(null);
   };
+  const edit = (from: PlanLayoutView) => {
+    if (!from.plan) return;
+    setDraft({
+      layout: from.layout,
+      name: from.plan.name,
+      clientNotes: from.plan.clientNotes ?? '',
+      base: from,
+    });
+  };
+  /** Ends the editing and shows what the plan keeps (Cancel, or the other person's version). */
   const cancel = () => {
     setDraft(null);
     setSelected(null);
-    void qc.invalidateQueries({ queryKey: layoutKey });
+    setConflict(false);
+    void qc.invalidateQueries({ queryKey: [...TP_KEY] });
   };
-  const save = async () => {
+  /** Saves over `over`: what the editing began from, or knowingly what someone saved since. */
+  const save = async (over?: PlanLayoutView) => {
     if (!draft || busy) return;
-    const checked = PlanLayout.safeParse(draft);
+    if (!draft.name.trim())
+      return notice('The document could not be saved. Title: Write the title.', 'error');
+    const base = over ?? draft.base;
+    const checked = PlanLayout.safeParse(draft.layout);
     if (!checked.success) {
       const issue = checked.error.issues[0]!;
       const field = TEXT_FIELDS.find((f) => issue.path[0] === 'texts' && issue.path[1] === f.key);
@@ -851,20 +901,35 @@ function DocumentWorkspace({
     setBusy('save');
     try {
       const next = await api.taxPlanning.savePlanLayout(planId, {
-        etag: view.data?.etag ?? null,
+        etag: base.etag,
         layout: checked.data,
+        ...(base.plan && Object.keys(planChanges(draft)).length > 0
+          ? { plan: { etag: base.plan.etag, ...planChanges(draft) } }
+          : {}),
       });
       qc.setQueryData<PlanLayoutView>(layoutKey, next);
       setDraft(null);
       setSelected(null);
+      setConflict(false);
+      // The plan changed with it: its name, its note and what every other view shows of it.
+      void qc.invalidateQueries({ queryKey: [...TP_KEY] });
       notice(
         'Saved. Every staff member sees this layout, and Download Word and the PDF use it. Nothing was sent to the client.',
         'success',
       );
     } catch (e) {
-      notice(`The document could not be saved. ${planError(e)}`, 'error');
+      // Nothing is lost: the changes stay here, and staff choose.
+      if (e instanceof ApiRequestError && e.code === 'SAVE_CONFLICT') setConflict(true);
+      else notice(`The document could not be saved. ${planError(e)}`, 'error');
     } finally {
       setBusy(null);
+    }
+  };
+  const overwrite = async () => {
+    try {
+      await save(await api.taxPlanning.planLayout(planId));
+    } catch (e) {
+      notice(`The document could not be saved. ${planError(e)}`, 'error');
     }
   };
   const downloadWord = async () => {
@@ -908,7 +973,7 @@ function DocumentWorkspace({
           Nothing is sent to the client.
         </p>
         <div className="grid gap-3 sm:grid-cols-3">
-          {versionSelect}
+          {versionSelect(editing)}
           <Select
             label="Logo"
             value={layout.logo}
@@ -936,6 +1001,11 @@ function DocumentWorkspace({
             {savedLine}
           </p>
         ) : null}
+        {v?.lockedReason ? (
+          <p className="rounded-lg bg-info-soft p-3 text-sm text-info" data-testid="doc-locked">
+            This document is read-only. {v.lockedReason}.
+          </p>
+        ) : null}
         {editing ? (
           <div className="flex flex-col gap-3" data-testid="doc-editor">
             <p className="text-sm text-muted">
@@ -943,34 +1013,49 @@ function DocumentWorkspace({
               page (or set their place exactly). Save to keep it for every staff member.
             </p>
             <div className="grid gap-3 lg:grid-cols-2">
+              <Input
+                label="Title"
+                value={draft.name}
+                maxLength={200}
+                hint="The plan's name. It changes in the plan, and the client sees it too."
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              />
               {TEXT_FIELDS.map((f) => {
-                const value = layout.texts[f.key] ?? plainTexts?.[f.key] ?? '';
                 const changed = layout.texts[f.key] !== undefined;
-                const props = {
-                  label: f.label,
-                  value,
-                  maxLength: f.max,
-                  hint: changed ? 'Changed for this document.' : "The plan's own text.",
-                  onChange: (e: { target: { value: string } }) =>
-                    change((l) => withText(l, f.key, e.target.value)),
-                };
                 return (
-                  <div
-                    key={f.key}
-                    className={`flex flex-col gap-1 ${f.many ? 'lg:col-span-2' : ''}`}
-                  >
-                    {f.many ? <Textarea rows={4} {...props} /> : <Input {...props} />}
-                    {changed ? (
-                      <button
-                        type="button"
-                        className="self-start text-sm font-medium text-link"
-                        aria-label={`Use the plan's text for ${f.label}`}
-                        onClick={() => change((l) => withText(l, f.key, undefined))}
-                      >
-                        Use the plan&apos;s text
-                      </button>
+                  <Fragment key={f.key}>
+                    <div className="flex flex-col gap-1">
+                      <Input
+                        label={f.label}
+                        value={layout.texts[f.key] ?? plainTexts?.[f.key] ?? ''}
+                        maxLength={f.max}
+                        hint={changed ? 'Changed for this document only.' : "The plan's own text."}
+                        onChange={(e) => change((l) => withText(l, f.key, e.target.value))}
+                      />
+                      {changed ? (
+                        <button
+                          type="button"
+                          className="self-start text-sm font-medium text-link"
+                          aria-label={`Use the plan's text for ${f.label}`}
+                          onClick={() => change((l) => withText(l, f.key, undefined))}
+                        >
+                          Use the plan&apos;s text
+                        </button>
+                      ) : null}
+                    </div>
+                    {f.key === 'notesHeading' ? (
+                      <div className="lg:col-span-2">
+                        <Textarea
+                          label="Notes for the client"
+                          rows={4}
+                          value={draft.clientNotes}
+                          maxLength={CLIENT_NOTE_MAX}
+                          hint="The plan's note for the client: the same one Client Plan and the client's portal show."
+                          onChange={(e) => setDraft({ ...draft, clientNotes: e.target.value })}
+                        />
+                      </div>
                     ) : null}
-                  </div>
+                  </Fragment>
                 );
               })}
             </div>
@@ -1027,6 +1112,36 @@ function DocumentWorkspace({
                 onDone={() => setSelected(null)}
               />
             ) : null}
+            {conflict ? (
+              <div
+                role="alert"
+                className="flex flex-col gap-3 rounded-lg bg-warning-soft p-3 text-sm text-warning"
+                data-testid="doc-conflict"
+              >
+                <p>
+                  Not saved: someone else changed this plan while you were editing. Your changes are
+                  still here. Load their version (your changes are dropped), or save yours over it.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className={subtle}
+                    onClick={cancel}
+                    disabled={busy !== null}
+                  >
+                    Load their version
+                  </button>
+                  <button
+                    type="button"
+                    className={subtle}
+                    onClick={() => void overwrite()}
+                    disabled={busy !== null}
+                  >
+                    Save mine over it
+                  </button>
+                </div>
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1059,7 +1174,7 @@ function DocumentWorkspace({
             <button
               type="button"
               className={primary}
-              onClick={() => setDraft(saved)}
+              onClick={() => edit(v)}
               disabled={!doc.data}
               data-testid="doc-edit"
             >
@@ -1090,9 +1205,9 @@ function DocumentWorkspace({
           This document is not available. The version may not exist, you may not have access to the
           plan, or we could not load it.
         </p>
-      ) : doc.data && texts ? (
+      ) : shown && texts ? (
         <Pages
-          doc={doc.data}
+          doc={shown}
           layout={layout}
           texts={texts}
           onPageCount={setPageCount}
@@ -1177,9 +1292,11 @@ export function PlanDocumentView({ planId }: { planId: string }) {
         key={version ?? 'now'}
         planId={planId}
         version={version}
-        versionSelect={
+        versionSelect={(editing) => (
           <Select
             label="Version"
+            disabled={editing}
+            hint={editing ? 'Save or cancel your changes to see another version.' : undefined}
             value={version === undefined ? '' : String(version)}
             onChange={(e) => choose(e.target.value)}
             options={[
@@ -1193,8 +1310,9 @@ export function PlanDocumentView({ planId }: { planId: string }) {
                 : []),
             ]}
           />
-        }
+        )}
       />
+      <LeaveGuard />
     </div>
   );
 }
