@@ -12,6 +12,7 @@ import {
   CreateIntakeUploadRequest,
   EmailResumeLinkRequest,
   FirmSlug,
+  type FormColors,
   INTAKE_FORMS,
   type IntakeAnswers,
   IntakeFormKey,
@@ -38,6 +39,7 @@ import {
   MOCK_INTAKE_FILE_SIZE_MB,
   mockForm,
   type MockSlotFile,
+  MOCK_NO_AGREEMENT_WORD,
   mockSubmitBlock,
   slotCounts,
   storeStep,
@@ -89,7 +91,8 @@ import { mockBusiness } from './me';
  *     VALIDATION_FAILED, other Terms or Privacy versions 409 TERMS_OUTDATED; a required box not
  *     ticked 400 ACKNOWLEDGMENT_REQUIRED; a name with a no-break space 400 SIGNATURE_MISMATCH.
  *     "noagreement" in a text answer answers 409 NO_INTAKE_AGREEMENT (the start's email fills the
- *     form's email, so starting as `noagreement@lvp.test` works too). A submit deletes the files
+ *     form's email, so starting as `noagreement@lvp.test` works too, and the block says
+ *     `ready: false`). A submit deletes the files
  *     whose slot is not a shown upload field, keeps only the answers of shown fields, then locks
  *     the draft: it answers 409 DRAFT_SUBMITTED, and `start` begins a new one.
  */
@@ -111,6 +114,9 @@ const rateLimited = () => fail(429, 'RATE_LIMITED', 'Too many requests');
  */
 const SHARED_FORM: IntakeFormKey = 'QUARTERLY_TAX';
 const isMockShare = (token: string) => /^[0-9a-f]{32}mockshare00$/.test(token);
+/** SH-02.1: a shared link whose token starts with "c0104" is a form with its own colours. */
+const sharedColors = (token: string): { colors?: FormColors } =>
+  token.startsWith('c0104') ? { colors: { main: '#14532d', accent: '#9d174d' } } : {};
 const linkInvalid = () =>
   fail(
     410,
@@ -139,6 +145,8 @@ export interface MockBeginDraft {
   expiresAt: string;
   updatedAt: string;
   submitted: boolean;
+  /** SH-02.1: the shared form's own colours. */
+  colors?: FormColors;
 }
 
 /**
@@ -294,7 +302,7 @@ export function createBeginOnlineMock(
     return usable(d);
   };
   const view = (d: MockBeginDraft): BeginDraft => {
-    const definition = mockForm(d.form);
+    const definition = { ...mockForm(d.form), ...(d.colors ? { colors: d.colors } : {}) };
     return structuredClone({
       form: d.form,
       version: definition.version,
@@ -353,6 +361,10 @@ export function createBeginOnlineMock(
       firm();
       const d = mine(key);
       const block = await publicAgreementsMock(firmSlug).block({ form: key });
+      // AT-07.3: the block of a firm with no agreement, as its submit then answers.
+      if (d.contact.email.toLowerCase().includes(MOCK_NO_AGREEMENT_WORD)) {
+        return { ...block, ready: false, agreements: [] };
+      }
       // Appointments Review 4 (R10): nothing to sign for a service whose agreement is off.
       return agreementOff(d) ? { ...block, signatureRequired: false } : block;
     },
@@ -360,7 +372,7 @@ export function createBeginOnlineMock(
       await mockDelay();
       firm();
       if (!isMockShare(parseInput(IntakeShareToken, token))) throw linkInvalid();
-      const definition = mockForm(SHARED_FORM);
+      const definition = { ...mockForm(SHARED_FORM), ...sharedColors(token) };
       return structuredClone({
         form: SHARED_FORM,
         version: definition.version,
@@ -377,7 +389,8 @@ export function createBeginOnlineMock(
         throw fail(400, 'VALIDATION_FAILED', 'Check the highlighted answers');
       // The link's campaign (Leads row 24) goes to the lead's source detail in the API.
       const { website: _honeypot, utm: _campaign, ...contact } = input;
-      return self.start(SHARED_FORM, contact);
+      await self.start(SHARED_FORM, contact);
+      return view(Object.assign(mine(SHARED_FORM), sharedColors(token)));
     },
     start: async (form, body) => {
       await mockDelay();

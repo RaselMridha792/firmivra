@@ -1918,7 +1918,7 @@ describe('templates', () => {
     expect(changed).toMatchObject({
       description: 'Better words',
       requiredIntegrations: ['quickbooks'],
-      integrationsMissing: ['quickbooks'],
+      integrationsMissing: [{ provider: 'quickbooks', name: 'QuickBooks Online' }],
     });
     expectError(
       await call('patch', `/templates/${saved.id}`, ownerA, {}),
@@ -4928,6 +4928,37 @@ describe('Automations Review 3 R14, R15, R18 triggers', () => {
       expect(await bodies()).toContain(`R15 later: $45.00 on ${number}`);
     } finally {
       await pause(followUp.id);
+    }
+
+    // Nothing is owed on a canceled invoice, whatever was left to pay.
+    const onCancel = await onEvent('INVOICES_PAYMENTS', 'invoice.canceled', [
+      note({ config: { body: 'R15 canceled: {{invoice.balanceDue}} on {{invoice.number}}' } }),
+    ]);
+    ok(await activate(onCancel.id));
+    try {
+      const gone = await invoice(5_000);
+      const { number } = await inFirm('a', (tx) =>
+        tx.invoice.update({
+          where: { id: gone },
+          data: { status: 'CANCELED', canceledAt: new Date() },
+          select: { number: true },
+        }),
+      );
+      await recorded('invoice.canceled', 'invoice', gone, {
+        clientId: clients.c1,
+        fromStatus: 'OPEN',
+        totalCents: 5_000,
+      });
+      expect(await engine.scanRule(firms.a, onCancel.id)).toMatchObject({ started: 1 });
+      const notes = await inFirm('a', (tx) =>
+        tx.note.findMany({
+          where: { businessId: firms.a, clientId: clients.c1, body: { contains: number } },
+          select: { body: true },
+        }),
+      );
+      expect(notes.map((n) => n.body)).toEqual([`R15 canceled: $0.00 on ${number}`]);
+    } finally {
+      await pause(onCancel.id);
     }
 
     // An invoice's values exist only on an invoice trigger.

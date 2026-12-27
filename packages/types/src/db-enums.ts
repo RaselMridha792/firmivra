@@ -1031,6 +1031,9 @@ export const EsignFieldType = z.enum([
   'RADIO',
   'DROPDOWN',
   'ATTACHMENT',
+  'TITLE',
+  'TIMESTAMP',
+  'PREPARER_IMAGE',
 ]);
 export type EsignFieldType = z.infer<typeof EsignFieldType>;
 
@@ -1332,6 +1335,13 @@ export const IntegrationSyncRunStatus = z.enum([
 ]);
 export type IntegrationSyncRunStatus = z.infer<typeof IntegrationSyncRunStatus>;
 
+/** What a sync did, or tried to do, with one record. */
+export const IntegrationSyncRecordAction = z.enum(['ADD', 'UPDATE', 'SKIP']);
+export type IntegrationSyncRecordAction = z.infer<typeof IntegrationSyncRecordAction>;
+
+export const IntegrationSyncRecordStatus = z.enum(['SUCCEEDED', 'FAILED']);
+export type IntegrationSyncRecordStatus = z.infer<typeof IntegrationSyncRecordStatus>;
+
 export const IntegrationRequestStatus = z.enum([
   'NEW',
   'REVIEWING',
@@ -1588,12 +1598,16 @@ export const AdvisoryPlanStatus = z.enum([
   'IN_REVIEW',
   'FINALIZED',
   'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
   'SENT',
   'IN_PROGRESS',
   'COMPLETED',
   'ARCHIVED',
 ]);
 export type AdvisoryPlanStatus = z.infer<typeof AdvisoryPlanStatus>;
+
+export const AdvisoryPlanChangeRequestStatus = z.enum(['OPEN', 'RESOLVED']);
+export type AdvisoryPlanChangeRequestStatus = z.infer<typeof AdvisoryPlanChangeRequestStatus>;
 
 export const AdvisoryGoalStatus = z.enum([
   'NOT_STARTED',
@@ -2538,3 +2552,6 @@ export type TemplateWorkflowModule = z.infer<typeof TemplateWorkflowModule>;
 
 export const ServiceTemplateKind = z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']);
 export type ServiceTemplateKind = z.infer<typeof ServiceTemplateKind>;
+
+export const EsignFolderKind = z.enum(['TEMPLATE', 'DRAFT', 'SIGNED']);
+export type EsignFolderKind = z.infer<typeof EsignFolderKind>;

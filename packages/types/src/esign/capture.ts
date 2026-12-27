@@ -23,7 +23,7 @@ export const isVisibleSignatureText = (value: string): boolean => ONE_LINE.test(
 /** A printed name or typed signature: trimmed, 1 to 200 characters, visible text on one line. */
 export const SignatureText = text(200, 'one', 'Enter your name.');
 
-/** Intake signing is typed for Oct 18; Firm Sign adds DRAWN and UPLOADED with its own fields. */
+/** The typed capture; a drawn one is DrawnCaptureInput, and Firm Sign adds UPLOADED. */
 export const CaptureMethod = SignatureMethod.extract(['TYPED']);
 export type CaptureMethod = z.infer<typeof CaptureMethod>;
 
@@ -39,3 +39,24 @@ export const SignatureCaptureInput = z
     message: 'Type your name exactly as printed.',
   });
 export type SignatureCaptureInput = z.infer<typeof SignatureCaptureInput>;
+
+/** A drawn or uploaded image: a PNG as base64, at most 200 KB and 1600x600 (the API checks). */
+export const ESIGN_SIGNATURE_PNG_MAX_BYTES = 200 * 1024;
+export const PngBase64 = z
+  .string()
+  .max(Math.ceil(ESIGN_SIGNATURE_PNG_MAX_BYTES / 3) * 4, 'The image is too large (200 KB at most)')
+  .regex(/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/, 'Use a PNG image');
+
+/** A drawn signature: the printed name and the drawing. */
+export const DrawnCaptureInput = z.strictObject({
+  printedName: SignatureText,
+  method: z.literal('DRAWN'),
+  imagePng: PngBase64,
+});
+
+/** Intake signing (Intake guide A SH-04.1): typed or drawn, never an uploaded picture. */
+export const IntakeCaptureInput = z.discriminatedUnion('method', [
+  DrawnCaptureInput,
+  SignatureCaptureInput,
+]);
+export type IntakeCaptureInput = z.infer<typeof IntakeCaptureInput>;

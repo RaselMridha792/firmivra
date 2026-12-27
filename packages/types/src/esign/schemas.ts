@@ -647,6 +647,12 @@ export const EsignPutField = z
     ) {
       issue('recipientId', 'Assign this field to a signer');
     }
+    if (f.type === 'PREPARER_IMAGE' && f.recipientId !== null) {
+      issue('recipientId', 'A preparer image is placed by staff, never by a signer');
+    }
+    if (f.type === 'TIMESTAMP' && (f.value !== undefined || f.mergeKey !== undefined)) {
+      issue('value', 'A timestamp is filled by the server when the signer signs');
+    }
     if (f.recipientId !== null && (f.mergeKey !== undefined || f.value !== undefined)) {
       issue('value', 'Only the sender’s fields take a value or a merge field');
     }

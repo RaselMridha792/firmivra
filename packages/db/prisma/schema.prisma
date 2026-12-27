@@ -1119,6 +1119,7 @@ model Business {
   workflowLinks             TemplateWorkflowLink[]
   serviceTemplateLinks      ServiceTemplateLink[]
   draftApprovals            BookkeepingDraftApproval[]
+  esignFolders              EsignFolder[]
 
   @@map("businesses")
 }
@@ -1144,6 +1145,9 @@ model User {
   platformLegalAcceptances PlatformLegalAcceptance[]
   /// B10: the advisory plans this client login approved in the portal.
   advisoryPlansApproved    AdvisoryPlan[]            @relation("AdvisoryPlanClientApprovedBy")
+  /// BA-13: the plan changes this client login asked for, and those this staff login resolved.
+  advisoryPlanChangesAsked    AdvisoryPlanChangeRequest[] @relation("AdvisoryPlanChangeRequestedBy")
+  advisoryPlanChangesResolved AdvisoryPlanChangeRequest[] @relation("AdvisoryPlanChangeResolvedBy")
 
   @@index([email])
   @@map("users")
@@ -1299,6 +1303,7 @@ model Membership {
   bookkeepingReconReviews      BookkeepingReconciliation[]   @relation("BookkeepingReconciliationReviewer")
   taxPlans                     TaxPlan[]                     @relation("TaxPlanAssignee")
   taxPlansReviewing            TaxPlan[]                     @relation("TaxPlanReviewer")
+  taxPlanLayoutsUpdated        TaxPlanLayout[]               @relation("TaxPlanLayoutUpdatedBy")
   taxPlanApprovalsRecorded     TaxPlanApproval[]             @relation("TaxPlanApprovalRecordedBy")
   taxPlanStaffApprovals        TaxPlanStaffApproval[]        @relation("TaxPlanStaffApprover")
   taxPlanRequestsMade          TaxPlanRequest[]              @relation("TaxPlanRequestRequestedBy")
@@ -4526,9 +4531,12 @@ model AppointmentType {
   createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  /// Clients reschedule or cancel until this many hours before the start (0 to 720; 0 = until
-  /// the start).
-  cancelCutoffHours Int @default(24) @map("cancel_cutoff_hours")
+  /// Client Portal Review 3 R17: clients reschedule until this many hours before the start (0 to
+  /// 720; 0 = until the start). Canceling has no cutoff: any time before the start.
+  rescheduleCutoffHours Int @default(0) @map("reschedule_cutoff_hours")
+  /// R17: a rescheduled appointment's new time starts at least this many hours from now (0 to 720;
+  /// 0 = nothing on top of `minNoticeMinutes`).
+  rescheduleNoticeHours Int @default(0) @map("reschedule_notice_hours")
 
   // R37: shown in Manage Appointment Types.
   /// Up to 500 characters.
@@ -5724,6 +5732,9 @@ enum EsignFieldType {
   RADIO
   DROPDOWN
   ATTACHMENT
+  TITLE
+  TIMESTAMP
+  PREPARER_IMAGE
 }
 
 enum EsignEventType {
@@ -5875,12 +5886,14 @@ model EsignTemplate {
   description String?
   visibility  EsignTemplateVisibility
   ownerUserId String                  @map("owner_user_id") @db.Uuid
+  folderId    String?                 @map("folder_id") @db.Uuid
   version     Int                     @default(1)
   createdAt   DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime                @default(now()) @map("updated_at") @db.Timestamptz(3)
   archivedAt  DateTime?               @map("archived_at") @db.Timestamptz(3)
 
   owner    Membership             @relation("EsignTemplateOwner", fields: [businessId, ownerUserId], references: [businessId, userId], onDelete: Restrict)
+  folder   EsignFolder?           @relation(fields: [businessId, folderId], references: [businessId, id], onDelete: Restrict)
   versions EsignTemplateVersion[]
   requests EsignRequest[]
   templateLinks EsignTemplateLink[]
@@ -5975,6 +5988,7 @@ model EsignRequest {
   /// The template and version it was made from (both or neither).
   templateId             String?            @map("template_id") @db.Uuid
   templateVersion        Int?               @map("template_version")
+  folderId               String?            @map("folder_id") @db.Uuid
 
   client              Client?                  @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
   engagement          Engagement?              @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
@@ -5987,6 +6001,7 @@ model EsignRequest {
   finalDocument       Document?                @relation("EsignFinalDocument", fields: [businessId, finalDocumentId], references: [businessId, id], onDelete: Restrict)
   certificateDocument Document?                @relation("EsignCertificateDocument", fields: [businessId, certificateDocumentId], references: [businessId, id], onDelete: Restrict)
   template            EsignTemplate?           @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+  folder              EsignFolder?             @relation(fields: [businessId, folderId], references: [businessId, id], onDelete: Restrict)
   templateVersionRow  EsignTemplateVersion?    @relation("EsignRequestTemplateVersion", fields: [businessId, templateId, templateVersion], references: [businessId, templateId, version], onDelete: Restrict)
   filedDocuments      Document[]               @relation("EsignFiledDocuments")
   documents           EsignDocument[]
@@ -7980,6 +7995,7 @@ model IntegrationConnection {
 
   mappings         IntegrationFieldMapping[]
   syncRuns         IntegrationSyncRun[]
+  syncRecords      IntegrationSyncRecord[]
   automationEvents AutomationIntegrationEvent[]
   communications   Communication[]
   payrollClients   PayrollClient[]
@@ -8030,11 +8046,59 @@ model IntegrationSyncRun {
   finishedAt        DateTime?                @map("finished_at") @db.Timestamptz(3)
   createdAt         DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  connection IntegrationConnection @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  connection IntegrationConnection   @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  records    IntegrationSyncRecord[]
 
+  @@unique([businessId, id])
   @@index([businessId, connectionId, createdAt])
   @@index([businessId, status])
   @@map("integration_sync_runs")
+}
+
+/// What a sync did, or tried to do, with one record.
+enum IntegrationSyncRecordAction {
+  ADD
+  UPDATE
+  SKIP
+}
+
+enum IntegrationSyncRecordStatus {
+  SUCCEEDED
+  FAILED
+}
+
+/// Integrations Review 3 R11: the result of one record in one sync run, so only the failed ones are
+/// tried again. Insert-only: a retry is a new run whose rows name the failed row they retried
+/// (`retryOfId`). Ids, codes and a short fixed message only, never record content or a token.
+model IntegrationSyncRecord {
+  id           String                      @id @default(uuid(7)) @db.Uuid
+  businessId   String                      @map("business_id") @db.Uuid
+  runId        String                      @map("run_id") @db.Uuid
+  connectionId String                      @map("connection_id") @db.Uuid
+  /// The provider object, as on the run ("invoices", "customers"...).
+  entity       String
+  /// The provider's id of the record; null for one that never reached the provider.
+  externalId   String?                     @map("external_id")
+  /// Our id of the record; null for one that was never saved here. One of the two is always set.
+  localId      String?                     @map("local_id") @db.Uuid
+  action       IntegrationSyncRecordAction
+  status       IntegrationSyncRecordStatus
+  /// Set exactly when the record failed.
+  errorCode    String?                     @map("error_code")
+  errorMessage String?                     @map("error_message")
+  retryOfId    String?                     @map("retry_of_id") @db.Uuid
+  createdAt    DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  run        IntegrationSyncRun      @relation(fields: [businessId, runId], references: [businessId, id], onDelete: Restrict)
+  connection IntegrationConnection   @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  retryOf    IntegrationSyncRecord?  @relation("IntegrationSyncRecordRetry", fields: [businessId, retryOfId], references: [businessId, id], onDelete: Restrict)
+  retries    IntegrationSyncRecord[] @relation("IntegrationSyncRecordRetry")
+
+  @@unique([businessId, id])
+  @@index([businessId, runId])
+  @@index([businessId, connectionId, status])
+  @@map("integration_sync_records")
 }
 
 enum IntegrationRequestStatus {
@@ -8066,6 +8130,37 @@ model IntegrationRequest {
   @@index([businessId, createdAt])
   @@index([status, createdAt])
   @@map("integration_requests")
+}
+
+/// A message a visitor sends from the public website (FIR-70): an FAQ question, a contact
+/// inquiry, a callback request or a custom-integration request. Platform data: no firm owns it.
+/// The website writes it in platform scope; Super Admin reads it and marks it handled.
+model WebsiteInquiry {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  /// FAQ_QUESTION, CONTACT, CALLBACK or INTEGRATION_REQUEST (CHECK in the migration).
+  kind            String
+  name            String
+  email           String?
+  phone           String?
+  firmName        String?   @map("firm_name")
+  /// The contact form's topic code; for a callback, the preferred time.
+  topic           String?
+  message         String?
+  /// Integration requests: the product asked for, its website and the visitor's Firmivra account email.
+  productName     String?   @map("product_name")
+  websiteUrl      String?   @map("website_url")
+  accountEmail    String?   @map("account_email")
+  /// NEW or HANDLED (CHECK in the migration).
+  status          String    @default("NEW")
+  /// Set by the database: the Super Admin who marked it handled, and when.
+  handledByUserId String?   @map("handled_by_user_id") @db.Uuid
+  handledAt       DateTime? @map("handled_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([kind, createdAt])
+  @@index([status, createdAt])
+  @@map("website_inquiries")
 }
 
 // ---------- Communications: segments, lists and consent ----------
@@ -9309,6 +9404,9 @@ enum AdvisoryPlanStatus {
   FINALIZED
   /// B10: sent to the client for approval in the portal; a Modify Plan revision asks again.
   AWAITING_CLIENT_APPROVAL
+  /// BA-13: the client asked for changes in the portal (advisory_plan_change_requests); a revision
+  /// sends it again.
+  CHANGES_REQUESTED
   SENT
   IN_PROGRESS
   COMPLETED
@@ -9339,6 +9437,10 @@ model AdvisoryPlan {
   profile                Json               @default("{}")
   assessment             Json               @default("{}")
   strategy               Json               @default("{}")
+  /// BP-05/08/12/13: the paginated plan document (sections in order, text boxes, tables, charts,
+  /// images, page breaks), its branding (logo placement, header, footer, page numbers) and the
+  /// Executive Summary. Files are referenced by document id, never embedded; no EIN or SSN.
+  document               Json               @default("{}")
   finalizedAt            DateTime?          @map("finalized_at") @db.Timestamptz(3)
   /// B10: the client approved this version in the portal (all three or none; a Modify Plan
   /// revision starts with them empty).
@@ -9356,6 +9458,7 @@ model AdvisoryPlan {
   advisoryClient   AdvisoryClient        @relation(fields: [businessId, advisoryClientId], references: [businessId, id], onDelete: Restrict)
   clientApprovedBy User?                 @relation("AdvisoryPlanClientApprovedBy", fields: [clientApprovedByUserId], references: [id], onDelete: Restrict)
   versions         AdvisoryPlanVersion[]
+  changeRequests   AdvisoryPlanChangeRequest[]
   goals            AdvisoryGoal[]
 
   recs    AdvisoryRecommendation[]
@@ -9391,6 +9494,35 @@ model AdvisoryPlanVersion {
 
   @@unique([planId, versionNo])
   @@map("advisory_plan_versions")
+}
+
+enum AdvisoryPlanChangeRequestStatus {
+  OPEN
+  RESOLVED
+}
+
+/// BA-13: a change the client asked for on one sent version of a plan, in the portal, with their
+/// comment. Staff see it on the plan and resolve it once (who and when). Never deleted; only the
+/// resolution is set, once.
+model AdvisoryPlanChangeRequest {
+  id                String                          @id @default(uuid(7)) @db.Uuid
+  businessId        String                          @map("business_id") @db.Uuid
+  planId            String                          @map("plan_id") @db.Uuid
+  /// The plan version the client commented on.
+  versionNo         Int                             @map("version_no")
+  requestedByUserId String                          @map("requested_by_user_id") @db.Uuid
+  comment           String
+  status            AdvisoryPlanChangeRequestStatus @default(OPEN)
+  resolvedByUserId  String?                         @map("resolved_by_user_id") @db.Uuid
+  resolvedAt        DateTime?                       @map("resolved_at") @db.Timestamptz(3)
+  createdAt         DateTime                        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  plan        AdvisoryPlan @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
+  requestedBy User         @relation("AdvisoryPlanChangeRequestedBy", fields: [requestedByUserId], references: [id], onDelete: Restrict)
+  resolvedBy  User?        @relation("AdvisoryPlanChangeResolvedBy", fields: [resolvedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, planId, status])
+  @@map("advisory_plan_change_requests")
 }
 
 // ---------- Business Advisory: goals and milestones ----------
@@ -11909,6 +12041,7 @@ model TaxPlan {
   strategies          TaxPlanStrategy[]
   taxPlanInputs       TaxPlanInput[]
   taxPlanVersions     TaxPlanVersion[]
+  taxPlanLayouts      TaxPlanLayout[]
   taxPlanDocuments    TaxPlanDocument[]
   taxSavingsScenarios TaxSavingsScenario[]
   taxOpportunities    TaxOpportunity[]
@@ -12014,9 +12147,37 @@ model TaxPlanVersion {
   plan           TaxPlan                @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
   approvals      TaxPlanApproval[]
   staffApprovals TaxPlanStaffApproval[]
+  layout         TaxPlanLayout?
 
   @@unique([businessId, planId, version])
   @@map("tax_plan_versions")
+}
+
+/// Tax Planning Review 3 R02 (Rasel's yes, Dec 26): the plan's document as staff laid it out in
+/// the app (changed text, text boxes placed on a page, pictures, the logo place and the margins),
+/// one layout per plan for every staff member. version null is the working copy; a number is the
+/// kept version (tax_plan_versions) it was frozen with, which is never changed afterwards (a
+/// restrictive policy lets the app update only the working copy). One working copy per plan: the
+/// unique index treats null versions as equal (NULLS NOT DISTINCT, in the migration). content is a
+/// JSON object of at most 512 KiB as text (database CHECK); pictures are not in it, only their
+/// ids: the files are under the firm's own S3 prefix.
+model TaxPlanLayout {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  planId          String   @map("plan_id") @db.Uuid
+  /// Null: the working copy. Else the kept version it belongs to.
+  version         Int?
+  content         Json
+  updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  plan        TaxPlan         @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
+  keptVersion TaxPlanVersion? @relation(fields: [businessId, planId, version], references: [businessId, planId, version], onDelete: Restrict)
+  updatedBy   Membership?     @relation("TaxPlanLayoutUpdatedBy", fields: [businessId, updatedByUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([businessId, planId, version])
+  @@map("tax_plan_layouts")
 }
 
 /// R1 (Nov 14, Review 2 C27, S1): a plan's history: each status change, reopen and revise (with
@@ -17426,4 +17587,28 @@ model BookkeepingDraftApproval {
   @@unique([businessId, reportId])
   @@index([businessId, approvedAt])
   @@map("bookkeeping_draft_approvals")
+}
+
+// Firm Sign (FS-R35, owner's Dec 20 approval): one flat folder set for templates, drafts and signed files.
+enum EsignFolderKind {
+  TEMPLATE
+  DRAFT
+  SIGNED
+}
+
+model EsignFolder {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  businessId String          @map("business_id") @db.Uuid
+  name       String
+  kind       EsignFolderKind
+  createdAt  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business  Business       @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  templates EsignTemplate[]
+  requests  EsignRequest[]
+
+  @@unique([businessId, id])
+  @@index([businessId, kind, name])
+  @@map("esign_folders")
 }

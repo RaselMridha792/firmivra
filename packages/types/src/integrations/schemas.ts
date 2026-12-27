@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { clearable, SearchText, text } from '../clients/text.js';
 import {
+  ConnectionStatus,
   IntegrationConnectionStatus,
   IntegrationEnvironment,
   IntegrationRequestStatus,
@@ -400,6 +401,46 @@ export const IntegrationProviderDetail = z.object({
 });
 export type IntegrationProviderDetail = z.infer<typeof IntegrationProviderDetail>;
 
+/**
+ * Integrations Review 3 (R06, P13): one client company an accounting provider is connected to:
+ * that client's own Bookkeeping connection, read-only here (it is connected, synced and
+ * disconnected from the client's Bookkeeping, which `bookkeepingClientId` opens).
+ */
+export const IntegrationClientCompany = z.object({
+  /** The client's Bookkeeping connection. */
+  id: z.uuid(),
+  client: z.object({ id: z.uuid(), name: z.string() }),
+  /** The client's Bookkeeping page; null when the client is not on Bookkeeping any more. */
+  bookkeepingClientId: z.uuid().nullable(),
+  companyName: z.string().nullable(),
+  /** The provider's company id, masked ("•••• 4821"), never the id. */
+  companyIdMasked: z.string().nullable(),
+  status: ConnectionStatus,
+  lastSyncAt: DateTime.nullable(),
+  lastSuccessfulSyncAt: DateTime.nullable(),
+});
+export type IntegrationClientCompany = z.infer<typeof IntegrationClientCompany>;
+
+/**
+ * GET /business/integrations/providers/{provider}/companies (R06, P13): every company an
+ * accounting provider (a `BOOKKEEPING_PROVIDERS` key; any other is 404) is connected to in this
+ * firm. `firm` is the firm's own company: its connection of the provider, one per environment.
+ * `clients` are the client companies, each its client's own connection, A to Z by client, first
+ * 100 (`clientTotal` counts them all); Staff see the clients assigned to them. They belong to
+ * Bookkeeping: a caller without its view gets none and `canViewClients` false. A sync of one
+ * never touches another: the firm's syncs are its connection's runs, a client's syncs its
+ * Bookkeeping connection's. Disconnected companies are left out.
+ */
+export const IntegrationCompanies = z.object({
+  provider: IntegrationProviderKey,
+  firm: z.array(IntegrationConnectionSummary).max(2),
+  /** Whether the caller may view Bookkeeping; false leaves `clients` empty and uncounted. */
+  canViewClients: z.boolean(),
+  clients: z.array(IntegrationClientCompany).max(100),
+  clientTotal: z.number().int(),
+});
+export type IntegrationCompanies = z.infer<typeof IntegrationCompanies>;
+
 const Credentials = z.record(z.string().max(60), z.string().min(1).max(4_000));
 
 /**
@@ -594,6 +635,39 @@ export const UpdateIntegrationSettingsRequest = z
   .strictObject(IntegrationSettingsFields)
   .refine((o) => Object.keys(o).length > 0, 'Change at least one field');
 export type UpdateIntegrationSettingsRequest = z.input<typeof UpdateIntegrationSettingsRequest>;
+
+/**
+ * Integrations Review 3 (R10, P07, I-UA06): one object's first-sync preview: the records the sync
+ * would add, update and skip, and the possible duplicates (a record matching more than one).
+ */
+const PreviewCounts = {
+  adds: z.number().int().min(0),
+  updates: z.number().int().min(0),
+  skips: z.number().int().min(0),
+  duplicates: z.number().int().min(0),
+};
+export const IntegrationSyncPreviewItem = z.object({
+  entity: z.string(),
+  entityLabel: z.string(),
+  ...PreviewCounts,
+});
+export type IntegrationSyncPreviewItem = z.infer<typeof IntegrationSyncPreviewItem>;
+
+/**
+ * GET .../connections/{id}/preview (the first sync's review): the provider's connector counts,
+ * per object switched on, what a sync would do. Nothing is written, no sync or job starts and
+ * nobody is notified; only the audit trail records who looked. Manage only (403). 409
+ * NOT_SUPPORTED (the provider's connector cannot preview), NOT_CONNECTED (reconnect first),
+ * INVALID_CONFIGURATION (no object switched on); 503 PROVIDER_UNAVAILABLE.
+ */
+export const IntegrationSyncPreview = z.object({
+  environment: IntegrationEnvironment,
+  direction: IntegrationSyncDirection,
+  items: z.array(IntegrationSyncPreviewItem).max(50),
+  totals: z.object(PreviewCounts),
+  previewedAt: DateTime,
+});
+export type IntegrationSyncPreview = z.infer<typeof IntegrationSyncPreview>;
 
 /** POST .../sync (Sync Now): all enabled objects, or the ones named. 409 SYNC_IN_PROGRESS. */
 export const SyncIntegrationRequest = z.strictObject({

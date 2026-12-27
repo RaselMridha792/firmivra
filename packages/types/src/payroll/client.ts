@@ -10,11 +10,14 @@ import {
   PayrollActivity,
   PayrollActivityList,
   PayrollAssignRequest,
+  PayrollAutoSync,
+  PayrollAutoSyncRequest,
   PayrollChangeList,
   PayrollClientId,
   PayrollClientPage,
   PayrollClientsQuery,
   PayrollClientWorkspace,
+  PayrollConnectionId,
   PayrollFilingList,
   PayrollFilingsQuery,
   PayrollFrequencyRequest,
@@ -163,6 +166,16 @@ export function createPayrollClient(request: ApiRequest, download?: ApiDownload)
       ),
     sync: async (id: string): Promise<PayrollSyncQueued> =>
       request(PayrollSyncQueued, `${client(id)}/sync`, post({})),
+    /** Flow-N7: "Auto-sync Completed Payrolls" for one payroll provider connection (Owner or Admin). */
+    setAutoSync: async (
+      connectionId: string,
+      body: PayrollAutoSyncRequest,
+    ): Promise<PayrollAutoSync> =>
+      request(
+        PayrollAutoSync,
+        `${BASE}/connections/${parseInput(PayrollConnectionId, connectionId)}/auto-sync`,
+        { method: 'PATCH', body: parseInput(PayrollAutoSyncRequest, body) },
+      ),
 
     // Activities
     activities: async (id: string, query: PayrollListQuery = {}): Promise<PayrollActivityList> =>

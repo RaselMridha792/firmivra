@@ -1,4 +1,5 @@
 import type { AssignedFormEvent, IntakeAnswers, IntakeField, IntakeStatus } from '@firmivra/types';
+import { US_STATES } from '@firmivra/types';
 import type { TileTone } from '@firmivra/ui';
 import {
   CheckCircle,
@@ -100,6 +101,13 @@ export function answerText(field: IntakeField, value: IntakeAnswers[string] | un
       return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
         ? plainDay(value)
         : String(value);
+    // Intake guide B BD-02.3: as the client's review says them (Georgia, 06/2026).
+    case 'month':
+      return String(value).replace(/^(\d{4})-(\d{2})$/, '$2/$1');
+    case 'state':
+      return (Array.isArray(value) ? value : [value])
+        .map((code) => US_STATES[String(code) as keyof typeof US_STATES] ?? String(code))
+        .join(', ');
     case 'currency':
       return typeof value === 'number' ? money(value) : '';
     case 'yesNo':

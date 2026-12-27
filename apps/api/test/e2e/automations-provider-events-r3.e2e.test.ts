@@ -37,7 +37,7 @@ const reports = new Map<string, AdapterClientEvent[]>();
 const quickbooks: ProviderAdapter = {
   provider: 'quickbooks',
   automationEvents: [
-    { type: 'invoice.paid', label: 'Invoice paid in the accounting app' },
+    { type: 'invoice.paid', label: 'Invoice paid' },
     { type: 'estimate.accepted', label: 'Estimate accepted' },
   ],
   test: () => Promise.resolve([{ key: 'AUTHENTICATION', ok: true }]),
@@ -233,10 +233,11 @@ describe('Automations Review 3 R03: supported integration events', () => {
       timings: ['IMMEDIATE', 'AFTER'],
     });
     const field = (key: string) => listed?.conditionFields.find((f) => f.field === key);
-    // Plain words from the adapter's fixed list, never a code a provider happened to send.
+    // Plain words from the adapter's fixed list, never a code a provider happened to send, each
+    // naming its provider as Integrations does (#81, Dec 26: QuickBooks first, "Invoice paid").
     expect(field('providerEventType')?.options).toEqual([
-      { value: 'invoice.paid', label: 'Invoice paid in the accounting app' },
-      { value: 'estimate.accepted', label: 'Estimate accepted' },
+      { value: 'invoice.paid', label: 'Invoice paid (QuickBooks Online)' },
+      { value: 'estimate.accepted', label: 'Estimate accepted (QuickBooks Online)' },
     ]);
     // This firm's connection only (firm B's is never offered here).
     expect(field('integrationConnectionId')?.options.map((o) => o.value)).toEqual([connections.a]);

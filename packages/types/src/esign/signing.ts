@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { SignatureMethod } from '../db-enums.js';
 import { fileNameFitsType, megabytes, UPLOAD_LIMITS } from '../documents/schemas.js';
 import { text } from '../clients/text.js';
-import { SignatureCaptureInput, SignatureText } from './capture.js';
+import { PngBase64, SignatureCaptureInput, SignatureText } from './capture.js';
 import {
   EsignFieldType,
   EsignRecipientKind,
@@ -188,13 +188,6 @@ export const SignerEnvelope = z.object({
   expiresAt: DateTime,
 });
 export type SignerEnvelope = z.infer<typeof SignerEnvelope>;
-
-/** A drawn or uploaded image: a PNG as base64, at most 200 KB and 1600x600 (the API checks). */
-export const ESIGN_SIGNATURE_PNG_MAX_BYTES = 200 * 1024;
-const PngBase64 = z
-  .string()
-  .max(Math.ceil(ESIGN_SIGNATURE_PNG_MAX_BYTES / 3) * 4, 'The image is too large (200 KB at most)')
-  .regex(/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/, 'Use a PNG image');
 
 /**
  * The signature a Firm Sign signer adopts: TYPED is the shared capture (esign/capture.ts: the
