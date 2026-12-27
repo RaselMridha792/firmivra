@@ -854,6 +854,8 @@ export const ReportScheduleDetail = ReportScheduleRow.extend({
     z.object({ kind: z.literal('SYSTEM'), key: ReportSystemKey }),
     z.object({ kind: z.literal('SAVED'), id: SavedReportId }),
   ]),
+  /** The report's data source: Edit Schedule lists who may receive it (Reports Review 3 row 04). */
+  dataSource: ReportSourceKey,
   weekday: z.number().int().nullable(),
   dayOfMonth: z.number().int().nullable(),
   monthOfYear: z.number().int().nullable(),

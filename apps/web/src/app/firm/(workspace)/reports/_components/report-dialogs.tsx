@@ -1,7 +1,12 @@
 'use client';
 
-import type { ReportDefinitionBody, ReportDefinitionView } from '@firmivra/types';
+import type {
+  ReportDefinitionBody,
+  ReportDefinitionView,
+  ReportScheduleDetail,
+} from '@firmivra/types';
 import { Button, Checkbox, Input, Modal, Select, Textarea } from '@firmivra/ui';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
@@ -9,7 +14,7 @@ import { useApiQuery } from '../../../../../lib/query';
 import { PRESETS, RP_ERRORS, RP_KEY } from './reports-shared';
 import { ReportHelp } from './report-help';
 import { schedulePreview } from './schedule-preview';
-import { ScheduleRecipients } from './schedule-recipients';
+import { ScheduleRecipients, useRecipients } from './schedule-recipients';
 
 export type Notice = (text: string, tone: 'success' | 'error') => void;
 export const bodyOf = (d: ReportDefinitionView): ReportDefinitionBody =>
@@ -125,15 +130,20 @@ function useMinute(): number {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/** Schedule Report: when it runs, what it covers, who gets it and how. */
+/**
+ * Schedule Report: when it runs, what it covers, who gets it and how. With `schedule` it is Edit
+ * Schedule (Reports Review 3 row 04): the same schedule changes, and its report stays.
+ */
 export function ScheduleReportDialog({
   target,
+  schedule,
   dataSource,
   defaultName,
   onClose,
   onNotice,
 }: {
   target: Target;
+  schedule?: ReportScheduleDetail;
   /** The report's data source: it decides who may receive the report (row 05). */
   dataSource: string;
   defaultName: string;
@@ -143,24 +153,31 @@ export function ScheduleReportDialog({
   const [name, setName] = useState(defaultName);
   const [frequency, setFrequency] = useState<
     'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'ANNUAL'
-  >('WEEKLY');
-  const [weekday, setWeekday] = useState('1');
-  const [dayOfMonth, setDayOfMonth] = useState('1');
-  const [month, setMonth] = useState('1');
-  const [time, setTime] = useState('08:00');
-  const [preset, setPreset] = useState('last_30_days');
-  const [formats, setFormats] = useState<string[]>(['PDF']);
-  const [users, setUsers] = useState<string[]>([]);
-  const [emails, setEmails] = useState('');
-  const [deliverEmail, setDeliverEmail] = useState(true);
-  const [deliverInApp, setDeliverInApp] = useState(false);
+  >(schedule?.frequency ?? 'WEEKLY');
+  const [weekday, setWeekday] = useState(String(schedule?.weekday ?? 1));
+  const [dayOfMonth, setDayOfMonth] = useState(String(schedule?.dayOfMonth ?? 1));
+  const [month, setMonth] = useState(String(schedule?.monthOfYear ?? 1));
+  const [time, setTime] = useState(schedule?.runTime ?? '08:00');
+  const [preset, setPreset] = useState<string>(schedule?.datePreset ?? 'last_30_days');
+  const [formats, setFormats] = useState<string[]>(schedule?.formats ?? ['PDF']);
+  const [users, setUsers] = useState<string[]>(schedule?.recipientUsers.map((u) => u.userId) ?? []);
+  const [emails, setEmails] = useState(schedule?.recipientEmails.join(', ') ?? '');
+  const [deliverEmail, setDeliverEmail] = useState(schedule?.deliverEmail ?? true);
+  const [deliverInApp, setDeliverInApp] = useState(schedule?.deliverInApp ?? false);
+  const qc = useQueryClient();
+  // A recipient who may no longer receive the report leaves the schedule on Save, and is named.
+  const allowed = useRecipients(dataSource);
+  const refused = new Set((allowed.data?.items ?? []).flatMap((m) => (m.reason ? [m.userId] : [])));
+  const sendTo = users.filter((u) => !refused.has(u));
+  const leaving = (schedule?.recipientUsers ?? []).filter((u) => refused.has(u.userId));
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const mails = emails.split(/[\s,;]+/).filter(Boolean);
   // RP-F19 (Octavia's Reports review, Oct 28): the next run, with the schedules' own rules, in the
   // firm's named time zone, recomputed as the frequency, day, month and time change.
   const settings = useApiQuery([...RP_KEY, 'settings'], () => api.reports.settings());
-  const zone = settings.data?.timezone ?? 'America/New_York';
+  // A schedule keeps the zone it was made in.
+  const zone = schedule?.timezone ?? settings.data?.timezone ?? 'America/New_York';
   const minute = useMinute();
   const preview = schedulePreview(
     {
@@ -178,8 +195,12 @@ export function ScheduleReportDialog({
   return (
     <Modal
       open
-      title="Schedule Report"
-      subtitle={`The report runs in your firm's time zone, ${zone}.`}
+      title={schedule ? 'Edit Schedule' : 'Schedule Report'}
+      subtitle={
+        schedule
+          ? `${schedule.reportName}. It runs in your firm's time zone, ${zone}.`
+          : `The report runs in your firm's time zone, ${zone}.`
+      }
       onClose={onClose}
       footer={
         <>
@@ -188,20 +209,17 @@ export function ScheduleReportDialog({
           </Button>
           <Button
             disabled={
-              busy || !name.trim() || formats.length === 0 || users.length + mails.length === 0
+              busy ||
+              !name.trim() ||
+              formats.length === 0 ||
+              sendTo.length + mails.length === 0 ||
+              // Edit needs the rule loaded, so it never sends someone who would be refused.
+              (!!schedule && !allowed.data)
             }
             onClick={async () => {
               setBusy(true);
               try {
-                const t =
-                  target.kind === 'NEW'
-                    ? {
-                        kind: 'NEW' as const,
-                        report: { name: target.name, definition: bodyOf(target.definition) },
-                      }
-                    : target;
-                await api.reports.createSchedule({
-                  target: t as never,
+                const rule = {
                   name: name.trim(),
                   frequency,
                   ...(frequency === 'WEEKLY' ? { weekday: Number(weekday) } : {}),
@@ -212,12 +230,24 @@ export function ScheduleReportDialog({
                   runTime: time,
                   datePreset: preset as never,
                   formats: formats as never,
-                  recipientUserIds: users,
+                  recipientUserIds: sendTo,
                   recipientEmails: mails,
                   deliverEmail,
                   deliverInApp,
-                });
-                onNotice('Report scheduled.', 'success');
+                };
+                if (schedule) await api.reports.updateSchedule(schedule.id, rule);
+                else {
+                  const t =
+                    target.kind === 'NEW'
+                      ? {
+                          kind: 'NEW' as const,
+                          report: { name: target.name, definition: bodyOf(target.definition) },
+                        }
+                      : target;
+                  await api.reports.createSchedule({ target: t as never, ...rule });
+                }
+                await qc.invalidateQueries({ queryKey: [...RP_KEY] });
+                onNotice(schedule ? 'Schedule updated.' : 'Report scheduled.', 'success');
                 onClose();
               } catch (e) {
                 setError(errorMessage(e, RP_ERRORS));
@@ -225,7 +255,7 @@ export function ScheduleReportDialog({
               }
             }}
           >
-            Schedule Report
+            {schedule ? 'Save Changes' : 'Schedule Report'}
           </Button>
         </>
       }
@@ -301,7 +331,10 @@ export function ScheduleReportDialog({
         >
           {'text' in preview ? (
             <>
-              <strong>Next run:</strong> {preview.text}
+              <strong>
+                {schedule && !schedule.active ? 'Paused. Once resumed:' : 'Next run:'}
+              </strong>{' '}
+              {preview.text}
             </>
           ) : (
             preview.problem
@@ -320,6 +353,16 @@ export function ScheduleReportDialog({
             />
           ))}
         </fieldset>
+        {leaving.length ? (
+          <p
+            role="status"
+            data-testid="leaving"
+            className="rounded-lg bg-warning-soft p-3 text-sm text-warning"
+          >
+            {leaving.map((u) => u.name).join(', ')} can no longer receive this report and will be
+            removed when you save.
+          </p>
+        ) : null}
         <ScheduleRecipients
           dataSource={dataSource}
           users={users}
@@ -345,6 +388,54 @@ export function ScheduleReportDialog({
           </p>
         ) : null}
       </div>
+    </Modal>
+  );
+}
+
+/** Edit Schedule from a list: loads the schedule, then opens the form with what it has. */
+export function EditScheduleDialog({
+  id,
+  onClose,
+  onNotice,
+}: {
+  id: string;
+  onClose: () => void;
+  onNotice: Notice;
+}) {
+  // Read again each time it opens, so the form never starts from an older copy.
+  const [opened] = useState(() => Date.now());
+  const s = useApiQuery([...RP_KEY, 'schedule', id, opened], () => api.reports.schedule(id));
+  if (s.data)
+    return (
+      <ScheduleReportDialog
+        target={s.data.target}
+        schedule={s.data}
+        dataSource={s.data.dataSource}
+        defaultName={s.data.name}
+        onClose={onClose}
+        onNotice={onNotice}
+      />
+    );
+  return (
+    <Modal
+      open
+      title="Edit Schedule"
+      onClose={onClose}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Cancel
+        </Button>
+      }
+    >
+      {s.isError ? (
+        <p role="alert" className="text-sm text-danger">
+          {errorMessage(s.error, RP_ERRORS)}
+        </p>
+      ) : (
+        <p role="status" className="text-sm text-muted">
+          Loading the schedule…
+        </p>
+      )}
     </Modal>
   );
 }

@@ -1772,6 +1772,74 @@ describe('scheduled reports', () => {
     expect([1, 4, 7, 10]).toContain(monthOfQuarter);
   });
 
+  it('an edited schedule stays the same schedule; timing, range and recipients change, and only its owner, an Owner or an Admin may (Reports Review 3 row 04)', async () => {
+    const saved = await saveReport({ visibility: 'COMPANY' });
+    const made = ReportScheduleDetail.parse(
+      ok(
+        await call(
+          'post',
+          '/reports/schedules',
+          people.adminA,
+          base({ kind: 'SAVED', id: saved.id }),
+        ),
+        201,
+      ),
+    );
+    expect(made.dataSource).toBe(saved.dataSource);
+    const edit = {
+      name: made.name,
+      frequency: 'WEEKLY',
+      weekday: 5,
+      runTime: '16:45',
+      datePreset: 'last_30_days',
+      formats: ['PDF'],
+      recipientUserIds: [people.staffA.id, people.ownerA.id],
+      recipientEmails: [],
+      deliverEmail: false,
+      deliverInApp: true,
+    };
+    const changed = ReportScheduleDetail.parse(
+      ok(await call('patch', `/reports/schedules/${made.id}`, people.ownerA, edit)),
+    );
+    expect(changed).toMatchObject({
+      id: made.id,
+      target: made.target,
+      owner: made.owner,
+      createdAt: made.createdAt,
+      active: true,
+      description: 'Every Friday at 4:45 PM',
+      dayOfMonth: null,
+      datePreset: 'last_30_days',
+      formats: ['PDF'],
+      deliverEmail: false,
+      deliverInApp: true,
+      recipientCount: 2,
+    });
+    expect(changed.recipientUsers.map((u) => u.userId).sort()).toEqual(
+      [people.staffA.id, people.ownerA.id].sort(),
+    );
+    expect(changed.nextRunAt).not.toBe(made.nextRunAt);
+    expect(
+      SavedReportDetail.parse(ok(await call('get', `/reports/saved/${saved.id}`, people.ownerA)))
+        .scheduleCount,
+    ).toBe(1);
+
+    // Editing a paused schedule leaves it paused.
+    ok(await call('post', `/reports/schedules/${made.id}/pause`, people.ownerA));
+    const paused = ReportScheduleDetail.parse(
+      ok(await call('patch', `/reports/schedules/${made.id}`, people.ownerA, { runTime: '07:00' })),
+    );
+    expect(paused).toMatchObject({ active: false, nextRunAt: null, runTime: '07:00' });
+
+    // The overview shows Staff only their own schedules, as the list does.
+    const seen = async (who: Who) =>
+      ReportsDashboard.parse(ok(await call('get', '/reports', who))).scheduled.map(
+        (x) => x.owner.userId,
+      );
+    expect((await seen(people.ownerA)).length).toBeGreaterThan(0);
+    expect(await seen(people.staffA)).toEqual([]);
+  });
+
   it('says who may receive a report and why not, by the rule saving applies; a typed address is a member or refused (Reports Review 3 row 05)', async () => {
     const list = async (dataSource: string) =>
       ReportRecipientList.parse(

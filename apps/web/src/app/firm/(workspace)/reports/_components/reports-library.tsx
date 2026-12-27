@@ -20,7 +20,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
-import { RenameReportDialog, ScheduleReportDialog } from './report-dialogs';
+import { EditScheduleDialog, RenameReportDialog, ScheduleReportDialog } from './report-dialogs';
 import {
   CATEGORY_META,
   CategoryTile,
@@ -106,6 +106,7 @@ export function ReportsLibrary() {
   const query = useDeferredValue(search);
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [schedule, setSchedule] = useState<SavedReportRow>();
+  const [editing, setEditing] = useState<string>();
   const [renaming, setRenaming] = useState<SavedReportRow>();
   // RP-Y16 (Octavia, Oct 28): Archive asks first, and the report just archived can come back
   // from the note it leaves (Undo), as well as from Show archived reports and Restore.
@@ -586,6 +587,7 @@ export function ReportsLibrary() {
                   sections={[
                     {
                       items: [
+                        { label: 'Edit Schedule', onSelect: () => setEditing(r.id) },
                         {
                           label: 'Run Now',
                           onSelect: () =>
@@ -629,6 +631,13 @@ export function ReportsLibrary() {
           dataSource={schedule.dataSource}
           defaultName={`${schedule.name} schedule`}
           onClose={() => setSchedule(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
+      {editing ? (
+        <EditScheduleDialog
+          id={editing}
+          onClose={() => setEditing(undefined)}
           onNotice={(text, tone) => setMessage({ text, tone })}
         />
       ) : null}

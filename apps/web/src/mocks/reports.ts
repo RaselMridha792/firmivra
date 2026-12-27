@@ -14,6 +14,7 @@ import {
   ReportSchedulesQuery,
   UpdateReportScheduleRequest,
   UpdateSavedReportRequest,
+  nextRun,
   parseInput,
   type RecentReportRow,
   type ReportCatalogItem,
@@ -1598,6 +1599,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
   const scheduleRow = (s: ReportScheduleDetail) => {
     const {
       target: _t,
+      dataSource: _ds,
       weekday: _w,
       dayOfMonth: _d,
       monthOfYear: _m,
@@ -1612,7 +1614,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       createdAt: _ca,
       ...row
     } = s;
-    void [_t, _w, _d, _m, _r, _z, _p, _u, _e, _de, _di, _c, _ca];
+    void [_t, _ds, _w, _d, _m, _r, _z, _p, _u, _e, _de, _di, _c, _ca];
     return row;
   };
   const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -1661,6 +1663,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         owner: person,
         active: n !== 3,
         target: { kind: 'SYSTEM', key },
+        dataSource: s.source,
         weekday: wd,
         dayOfMonth: dom,
         monthOfYear: null,
@@ -1773,6 +1776,24 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       return { userId, name: m.name };
     });
   };
+  /** The API's next run, in the firm's zone. */
+  const nextOf = (s: {
+    frequency: ReportScheduleDetail['frequency'];
+    weekday?: number | null;
+    dayOfMonth?: number | null;
+    monthOfYear?: number | null;
+    runTime: string;
+  }) =>
+    nextRun(
+      {
+        frequency: s.frequency,
+        weekday: s.weekday ?? null,
+        dayOfMonth: s.dayOfMonth ?? null,
+        monthOfYear: s.monthOfYear ?? null,
+        runTime: s.runTime,
+      },
+      'America/New_York',
+    ).toISOString();
   const findSchedule = (sid: string) => {
     const r = schedules.find((x) => x.id === sid);
     if (!r) throw fail(404, 'NOT_FOUND', 'That schedule was not found.');
@@ -2190,7 +2211,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           category,
           frequency: input.frequency,
           description: describe(input),
-          nextRunAt: new Date(Date.now() + DAY).toISOString(),
+          nextRunAt: input.active ? nextOf(input) : null,
           lastRunAt: null,
           lastStatus: null,
           recipientCount: recipientUsers.length,
@@ -2198,6 +2219,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           owner: person,
           active: input.active,
           target,
+          dataSource: sourceKey,
           weekday: input.weekday ?? null,
           dayOfMonth: input.dayOfMonth ?? null,
           monthOfYear: input.monthOfYear ?? null,
@@ -2220,11 +2242,22 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         manage();
         const input = parseInput(UpdateReportScheduleRequest, body);
         const s = findSchedule(sid);
+        const { recipientUserIds, recipientEmails, ...fields } = input;
+        if (recipientUserIds || recipientEmails) {
+          s.recipientUsers = recipientsOk(
+            s.dataSource,
+            recipientUserIds ?? s.recipientUsers.map((u) => u.userId),
+            recipientEmails ?? [],
+          );
+          s.recipientEmails = [];
+          s.recipientCount = s.recipientUsers.length;
+        }
         Object.assign(
           s,
-          Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),
+          Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
         );
         s.description = describe(s);
+        s.nextRunAt = s.active ? nextOf(s) : null;
         return s;
       }),
     pauseSchedule: (sid) =>

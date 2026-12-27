@@ -829,7 +829,12 @@ export class ReportsService {
         tx,
         businessId,
         await tx.reportSchedule.findMany({
-          where: { businessId, deletedAt: null },
+          // As the schedules list: others' schedules are for Owners and Admins, who may change them.
+          where: {
+            businessId,
+            deletedAt: null,
+            ...(isAdmin(tenant) ? {} : { ownerUserId: userId }),
+          },
           orderBy: [{ nextRunAt: 'asc' }, { id: 'asc' }],
           take: 5,
           include: scheduleInclude,

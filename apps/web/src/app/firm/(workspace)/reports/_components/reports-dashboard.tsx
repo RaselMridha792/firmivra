@@ -21,6 +21,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { withOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
+import { EditScheduleDialog } from './report-dialogs';
 import { CustomRangeDialog } from './report-date-controls';
 import { type DateState, datesFrom, withDates } from './report-dates';
 import {
@@ -71,6 +72,7 @@ export function ReportsDashboard() {
   /** A report opened from here: with the overview's dates, and Back to here. */
   const open = (href: string) => withOrigin(withDates(href, dates), here);
   const [custom, setCustom] = useState(false);
+  const [editing, setEditing] = useState<string>();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const q = useApiQuery([...RP_KEY, 'dashboard', JSON.stringify(dates)], () =>
     api.reports.dashboard({
@@ -427,6 +429,16 @@ export function ReportsDashboard() {
                   <span className="block truncate text-sm font-medium text-heading">{s.name}</span>
                   <span className="block text-xs text-muted">{s.description}</span>
                 </span>
+                {d?.canCreate ? (
+                  <button
+                    type="button"
+                    aria-label={`Edit ${s.name}`}
+                    className={linkBtn}
+                    onClick={() => setEditing(s.id)}
+                  >
+                    Edit
+                  </button>
+                ) : null}
                 <span className="flex items-center gap-2 text-xs font-medium text-success">
                   <Toggle
                     label={`${s.name} ${s.active ? 'on' : 'off'}`}
@@ -470,6 +482,13 @@ export function ReportsDashboard() {
           </ul>
         </section>
       </div>
+      {editing ? (
+        <EditScheduleDialog
+          id={editing}
+          onClose={() => setEditing(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
       {custom ? (
         <CustomRangeDialog
           initial={chosen.rule === 'FIXED' ? chosen : undefined}

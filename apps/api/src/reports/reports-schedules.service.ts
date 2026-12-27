@@ -152,6 +152,8 @@ export class ReportsSchedulesService {
       target: r.definitionId
         ? { kind: 'SAVED', id: r.definitionId }
         : { kind: 'SYSTEM', key: r.systemKey! },
+      dataSource:
+        r.definition?.dataSource ?? systemReport(r.systemKey ?? '')?.dataSource ?? 'clients',
       weekday: r.weekday,
       dayOfMonth: r.dayOfMonth,
       monthOfYear: r.monthOfYear,

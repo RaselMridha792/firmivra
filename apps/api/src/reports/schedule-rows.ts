@@ -5,7 +5,7 @@ import { SYSTEM_REPORTS } from './reports.common.js';
 import { describeSchedule } from './schedule-math.js';
 
 export const scheduleInclude = {
-  definition: { select: { id: true, name: true, category: true } },
+  definition: { select: { id: true, name: true, category: true, dataSource: true } },
   recipients: { select: { userId: true, email: true } },
 } satisfies Prisma.ReportScheduleInclude;
 export type ScheduleShape = Prisma.ReportScheduleGetPayload<{ include: typeof scheduleInclude }>;
