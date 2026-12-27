@@ -146,12 +146,13 @@ export function isSyncable(
   return !!connection && isLiveConnection(connection) && canSync(connection.provider);
 }
 
-/** What payroll reads of a client's Integrations connection (Flow-N7: its id and sync mode too). */
+/** What payroll reads of a client's Integrations connection (Flow-N7: its id and schedule too). */
 export const connectionSelect = {
   id: true,
   status: true,
   provider: true,
   syncMode: true,
+  nextSyncAt: true,
 } satisfies Prisma.IntegrationConnectionSelect;
 export type PayrollConnection = Prisma.IntegrationConnectionGetPayload<{
   select: typeof connectionSelect;
@@ -163,6 +164,12 @@ export type PayrollConnection = Prisma.IntegrationConnectionGetPayload<{
  */
 export const autoSyncOn = (connection: PayrollConnection | null | undefined): boolean =>
   !!connection && isLiveConnection(connection) && connection.syncMode === 'AUTO';
+
+/** Flow-N7: auto-sync has a next sync scheduled (Integrations sets it once a first sync has run). */
+export const autoSyncScheduled = (
+  connection: PayrollConnection | null | undefined,
+  canSync: CanSync,
+): boolean => !!connection?.nextSyncAt && autoSyncOn(connection) && isSyncable(connection, canSync);
 
 export function providerRef(
   key: string | null,
@@ -179,6 +186,7 @@ export function providerRef(
         syncable: isSyncable(connection, canSync),
         connectionId: live && connection ? connection.id : null,
         autoSync: autoSyncOn(connection),
+        autoSyncScheduled: autoSyncScheduled(connection, canSync),
       };
 }
 

@@ -506,8 +506,8 @@ describe('Flow-N7: Auto-sync Completed Payrolls per connection', () => {
     expect(
       exact(PayrollClientWorkspace, await call('get', `/payroll/clients/${pc.id}`, people.staffA))
         .provider,
-    ).toMatchObject({ autoSync: true });
-    expect(await panel()).toMatchObject({ autoSync: true });
+    ).toMatchObject({ autoSync: true, autoSyncScheduled: false });
+    expect(await panel()).toMatchObject({ autoSync: true, autoSyncScheduled: false });
 
     // After a first sync, on schedules the next one; off (manual) clears the schedule.
     await asOwner(ids.firmA, (tx) =>

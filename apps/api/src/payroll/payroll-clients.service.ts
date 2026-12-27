@@ -53,6 +53,7 @@ import {
 } from './payroll.mappers.js';
 import {
   autoSyncOn,
+  autoSyncScheduled,
   changePercent,
   connectionSelect,
   csvRow,
@@ -330,6 +331,7 @@ export class PayrollClientsService {
         syncable: boolean;
         connectionId: string | null;
         autoSync: boolean;
+        autoSyncScheduled: boolean;
         lastSyncedAt: Date | null;
       }
     >();
@@ -340,6 +342,7 @@ export class PayrollClientsService {
         syncable: false,
         connectionId: null,
         autoSync: false,
+        autoSyncScheduled: false,
         lastSyncedAt: null,
       };
       g.count += 1;
@@ -349,6 +352,7 @@ export class PayrollClientsService {
       if (!g.connectionId && c.connection && isLiveConnection(c.connection)) {
         g.connectionId = c.connection.id;
         g.autoSync = autoSyncOn(c.connection);
+        g.autoSyncScheduled = autoSyncScheduled(c.connection, this.canSync);
       }
       if (c.lastSyncedAt && (!g.lastSyncedAt || c.lastSyncedAt > g.lastSyncedAt))
         g.lastSyncedAt = c.lastSyncedAt;
@@ -404,6 +408,7 @@ export class PayrollClientsService {
           syncable: g.syncable,
           connectionId: g.connectionId,
           autoSync: g.autoSync,
+          autoSyncScheduled: g.autoSyncScheduled,
           lastSyncedAt: g.connected && g.lastSyncedAt ? g.lastSyncedAt.toISOString() : null,
         }))
         .sort((a, b) => b.clientCount - a.clientCount || a.label.localeCompare(b.label)),
@@ -1371,6 +1376,8 @@ export class PayrollClientsService {
     body: z.output<typeof PayrollAutoSyncRequest>,
   ): Promise<PayrollAutoSync> {
     return inFirm(this.database, businessId, async (tx) => {
+      // Locked, so a sync finishing now and this change each see the other's (its last sync, the mode).
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${connectionId}::uuid FOR UPDATE`;
       const c = await tx.integrationConnection.findFirst({
         where: { businessId, id: connectionId, payrollClients: { some: { businessId } } },
         select: {

@@ -322,6 +322,7 @@ export function ProvidersCard({
                     connectionId={r.connectionId}
                     provider={r.label}
                     on={r.autoSync}
+                    scheduled={r.autoSyncScheduled}
                     syncable={r.syncable}
                     onNotice={onNotice}
                   />

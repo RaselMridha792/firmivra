@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { TxClient } from '@firmivra/db';
 import {
   autoSyncOn,
+  autoSyncScheduled,
   changePercent,
   checkLines,
   csvCell,
@@ -288,11 +289,13 @@ describe('providers and sync status', () => {
     status: PayrollConnection['status'],
     provider: string,
     syncMode: PayrollConnection['syncMode'] = 'MANUAL',
+    nextSyncAt: Date | null = null,
   ): PayrollConnection => ({
     id: '00000000-0000-4000-8000-0000000000c1',
     status,
     provider,
     syncMode,
+    nextSyncAt,
   });
   it('names known providers and falls back to the key', () => {
     expect(providerLabel('gusto')).toBe('Gusto');
@@ -307,6 +310,7 @@ describe('providers and sync status', () => {
       syncable: false,
       connectionId: '00000000-0000-4000-8000-0000000000c1',
       autoSync: false,
+      autoSyncScheduled: false,
     });
     expect(providerRef('adp', conn('NEEDS_ATTENTION', 'adp'), none)?.connected).toBe(false);
   });
@@ -338,6 +342,22 @@ describe('providers and sync status', () => {
       connectionId: null,
     });
     expect(providerRef('gusto', null, none)).toMatchObject({ autoSync: false, connectionId: null });
+  });
+
+  it('is scheduled only when on, syncable and a next sync is set', () => {
+    const adp = (provider: string) => provider === 'adp';
+    const next = new Date('2027-01-05T10:00:00Z');
+    expect(autoSyncScheduled(conn('CONNECTED', 'adp', 'AUTO', next), adp)).toBe(true);
+    expect(providerRef('adp', conn('CONNECTED', 'adp', 'AUTO', next), adp)).toMatchObject({
+      autoSync: true,
+      autoSyncScheduled: true,
+    });
+    // Before the first sync there is no next one; no connector, off, paused or none: never.
+    expect(autoSyncScheduled(conn('CONNECTED', 'adp', 'AUTO'), adp)).toBe(false);
+    expect(autoSyncScheduled(conn('CONNECTED', 'gusto', 'AUTO', next), adp)).toBe(false);
+    expect(autoSyncScheduled(conn('CONNECTED', 'adp', 'MANUAL', next), adp)).toBe(false);
+    expect(autoSyncScheduled(conn('PAUSED', 'adp', 'AUTO', next), adp)).toBe(false);
+    expect(autoSyncScheduled(null, adp)).toBe(false);
   });
 
   it("is never synced without a connection, stale after the firm's hours", () => {

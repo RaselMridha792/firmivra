@@ -28,8 +28,9 @@ test('N7: each connection has its own Auto-sync Completed Payrolls; Gusto says n
     gusto.getByRole('switch', { name: 'Auto-sync Completed Payrolls for Gusto' }),
   ).toHaveAttribute('aria-checked', 'true');
   await expect(gusto.getByTestId('payroll-auto-sync')).toContainText(
-    "Firmivra can't sync Gusto yet (no connector), so nothing syncs until it has one.",
+    "On: Firmivra can't sync Gusto yet (no connector), so nothing syncs until it has one.",
   );
+  await expect(gusto.getByTestId('payroll-auto-sync')).not.toContainText('on a schedule');
 
   const panel = page.getByRole('region', { name: 'Connected Payroll Providers' });
   const adp = panel.getByTestId('provider-row').filter({ hasText: 'ADP' });
@@ -41,6 +42,10 @@ test('N7: each connection has its own Auto-sync Completed Payrolls; Gusto says n
   await adpSwitch.click();
   await expect(page.getByText('Auto-sync Completed Payrolls is on for ADP.')).toBeVisible();
   await expect(adpSwitch).toHaveAttribute('aria-checked', 'true');
+  // ADP has synced: the schedule is real.
+  await expect(adp.getByTestId('payroll-auto-sync')).toContainText(
+    'On: Firmivra pulls each completed payroll from ADP on a schedule.',
+  );
   // Gusto's connection is a different one: unchanged.
   await expect(
     gusto.getByRole('switch', { name: 'Auto-sync Completed Payrolls for Gusto' }),
@@ -71,14 +76,40 @@ test('N7: each connection has its own Auto-sync Completed Payrolls; Gusto says n
   await expect(page.getByTestId('sync-completed-payroll-header')).toBeEnabled();
 });
 
-test('N7: Staff see the setting but may not change it', async ({ page }) => {
+test('N7: on before the first sync, it waits for that sync and claims no schedule', async ({
+  page,
+}) => {
+  const books = await providerRow(page, 'QuickBooks Payroll');
+  const toggle = books.getByRole('switch', {
+    name: 'Auto-sync Completed Payrolls for QuickBooks Payroll',
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  const setting = books.getByTestId('payroll-auto-sync');
+  await expect(setting).toContainText(
+    'On: waiting for the first sync from QuickBooks Payroll. The schedule starts after it.',
+  );
+  await expect(setting).not.toContainText('on a schedule');
+});
+
+test('N7: Staff see the setting, disabled with the reason, on the panel and in Settings', async ({
+  page,
+}) => {
   await page.addInitScript(() => window.sessionStorage.setItem('fv-mock-role', 'STAFF'));
+  const reason = 'Only an Owner or Admin can change this.';
   const adp = await providerRow(page, 'ADP');
   const adpSwitch = adp.getByRole('switch', { name: 'Auto-sync Completed Payrolls for ADP' });
+  await expect(adpSwitch).toBeDisabled();
   await expect(adpSwitch).toHaveAttribute('aria-checked', 'false');
-  await adpSwitch.click();
-  await expect(page.getByText('Your role cannot do this.')).toBeVisible();
-  await expect(adpSwitch).toHaveAttribute('aria-checked', 'false');
+  await expect(adpSwitch).toHaveAccessibleDescription(reason);
+
+  await page.goto(`${app}/payroll/clients/${TURNER}?tab=settings`);
+  const settings = page.getByRole('region', { name: 'Completed Payroll Sync' });
+  const clientSwitch = settings.getByRole('switch', {
+    name: 'Auto-sync Completed Payrolls for ADP',
+  });
+  await expect(clientSwitch).toBeDisabled({ timeout: 60_000 });
+  await expect(clientSwitch).toHaveAccessibleDescription(reason);
 });
 
 test('N7: Payroll Runs show Draft, Sent to provider and Provider-confirmed apart', async ({

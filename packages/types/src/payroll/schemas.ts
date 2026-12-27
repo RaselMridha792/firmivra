@@ -95,6 +95,11 @@ export const PayrollProviderRef = z.object({
    * schedule). False: manual, staff use Sync Completed Payroll; also false with no connection.
    */
   autoSync: z.boolean(),
+  /**
+   * Flow-N7: a next sync is scheduled: auto-sync is on, the provider is syncable and a first sync
+   * has started the schedule. On without it: nothing runs yet.
+   */
+  autoSyncScheduled: z.boolean(),
 });
 export type PayrollProviderRef = z.infer<typeof PayrollProviderRef>;
 
@@ -200,6 +205,8 @@ export const PayrollOverview = z.object({
       connectionId: z.uuid().nullable(),
       /** Flow-N7: "Auto-sync Completed Payrolls" is on for that connection. */
       autoSync: z.boolean(),
+      /** Flow-N7: a next sync is scheduled on that connection (see PayrollProviderRef). */
+      autoSyncScheduled: z.boolean(),
       /** F01: the newest successful sync of the provider's clients; null when none yet. */
       lastSyncedAt: DateTime.nullable(),
     }),
@@ -484,12 +491,6 @@ export const PayrollPlanRequest = z
   );
 export type PayrollPlanRequest = z.input<typeof PayrollPlanRequest>;
 
-/**
- * POST /clients/{id}/sync (Payroll Review 3 Flow-N7): starts the connection's real sync of its
- * payroll runs through the provider's adapter (202; its result is the connection's sync history).
- * 409 PROVIDER_NOT_CONNECTED without a connection; the Integrations codes NOT_SUPPORTED (the
- * provider has no adapter that syncs yet), SYNC_IN_PROGRESS and NOT_CONNECTED otherwise.
- */
 /** Review 3 Flow-N7: a payroll provider connection, by its Integrations id. */
 export const PayrollConnectionId = z.uuid();
 
@@ -506,6 +507,12 @@ export const PayrollAutoSync = z.object({
 });
 export type PayrollAutoSync = z.infer<typeof PayrollAutoSync>;
 
+/**
+ * POST /clients/{id}/sync (Payroll Review 3 Flow-N7): starts the connection's real sync of its
+ * payroll runs through the provider's adapter (202; its result is the connection's sync history).
+ * 409 PROVIDER_NOT_CONNECTED without a connection; the Integrations codes NOT_SUPPORTED (the
+ * provider has no adapter that syncs yet), SYNC_IN_PROGRESS and NOT_CONNECTED otherwise.
+ */
 export const PayrollSyncQueued = z.object({
   queued: z.literal(true),
   requestedAt: DateTime,

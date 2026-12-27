@@ -1273,6 +1273,7 @@ export function SettingsTab({ w, notice }: { w: PayrollClientWorkspace; notice: 
             connectionId={w.provider.connectionId}
             provider={w.provider.label}
             on={w.provider.autoSync}
+            scheduled={w.provider.autoSyncScheduled}
             syncable={w.provider.syncable}
             onNotice={notice}
           />

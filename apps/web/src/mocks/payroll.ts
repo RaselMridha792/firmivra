@@ -213,6 +213,11 @@ export function createPayrollMock({
   const connectionOf = (key: string | null) =>
     key && authorized(key) ? connectionIdOf(key) : null;
   const autoSyncOf = (key: string | null) => authorized(key) && store.autoSync[key!] === true;
+  // Flow-N7, as the API: scheduled only when it can sync and a first sync has run.
+  const autoSyncScheduledOf = (key: string | null) =>
+    autoSyncOf(key) &&
+    syncable(key) &&
+    store.clients.some((c) => c.providerKey === key && c.lastSyncedAt !== null);
   const providerOf = (r: Rec) => {
     const ref = providerRef(r.providerKey);
     return (
@@ -222,6 +227,7 @@ export function createPayrollMock({
         syncable: syncable(r.providerKey),
         connectionId: connectionOf(r.providerKey),
         autoSync: autoSyncOf(r.providerKey),
+        autoSyncScheduled: autoSyncScheduledOf(r.providerKey),
       }
     );
   };
@@ -694,6 +700,7 @@ export function createPayrollMock({
             syncable: syncable(key),
             connectionId: connectionOf(key),
             autoSync: autoSyncOf(key),
+            autoSyncScheduled: autoSyncScheduledOf(key),
             // F01: the newest sync of the provider's clients.
             lastSyncedAt: authorized(key)
               ? (clients
