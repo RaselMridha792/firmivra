@@ -116,3 +116,28 @@ test('R10: a provider whose connector cannot preview says so, and the first sync
   await dialog.getByTestId('first-sync-start').click();
   await expect.poll(() => sent.writes).toHaveLength(1);
 });
+
+test('R10: at 390 px the preview fits the screen; only its table scrolls sideways', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await serve(page, 'counts');
+  await page.goto(base);
+  const run = page.getByRole('button', { name: 'Run First Sync' }).first();
+  await expect(run).toBeVisible({ timeout: 60_000 });
+  await run.click();
+  const dialog = page.getByRole('dialog', { name: 'Run First Sync' });
+  const preview = dialog.getByTestId('first-sync-preview');
+  const table = preview.getByRole('table', { name: 'What the first sync would do, per object' });
+  await expect(table).toBeVisible();
+  for (const box of [await dialog.boundingBox(), await preview.boundingBox()])
+    expect(box && box.x >= 0 && box.x + box.width <= 390).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // The last column is reached by scrolling the table, and Start below it by scrolling the review.
+  const last = table.getByRole('columnheader', { name: 'Possible duplicates' });
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
+  const start = dialog.getByTestId('first-sync-start');
+  await start.scrollIntoViewIfNeeded();
+  await expect(start).toBeInViewport();
+});

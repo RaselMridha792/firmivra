@@ -13,12 +13,14 @@ import { historyFixture, runFixture } from '../../src/mocks/integrations-manage-
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const base = `http://app.localhost:${port}/integrations/${MANAGE_INTEGRATION_ID}`;
 
-async function serve(page: Page, empty = false) {
+type Companies = ReturnType<typeof integrationCompaniesFixture>;
+
+async function serve(page: Page, companies: Partial<Companies> = {}, empty = false) {
   await page.route('**/api/v1/business/integrations/**', (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace('/api/v1/business/integrations', '');
     if (path === '/providers/quickbooks/companies')
-      return route.fulfill({ json: integrationCompaniesFixture(empty) });
+      return route.fulfill({ json: { ...integrationCompaniesFixture(empty), ...companies } });
     const tail = path.replace(/^\/connections\/[^/]+/, '');
     if (tail === '/history') return route.fulfill({ json: historyFixture(url.searchParams) });
     if (tail.startsWith('/history/'))
@@ -41,9 +43,7 @@ test('R06: the Overview shows the firm’s own company and each client company a
   await expect(firm).toHaveCount(1);
   await expect(firm).toContainText('LVP Accounting & Taxes LLC');
   await expect(firm).toContainText('Live (Production) · This connection');
-  await expect(panel).toContainText(
-    "Sync Now and Sync History on this page update the firm's own books only.",
-  );
+  await expect(panel).toContainText("Sync Now on this page updates the firm's own books only.");
 
   await expect(panel.getByRole('heading', { name: 'Client companies (2)' })).toBeVisible();
   const clients = panel.getByTestId('client-companies').getByRole('listitem');
@@ -66,7 +66,7 @@ test('R06: the Overview shows the firm’s own company and each client company a
 test('R06: with no client company yet, the panel says where a client connects one', async ({
   page,
 }) => {
-  await serve(page, true);
+  await serve(page, {}, true);
   await page.goto(base);
   const panel = page.getByTestId('provider-companies');
   await expect(panel.getByRole('heading', { name: 'Client companies (0)' })).toBeVisible({
@@ -86,9 +86,58 @@ test('R06: every Sync History run says it updates the firm’s own company', asy
     timeout: 60_000,
   });
   const rows = history.locator('tbody tr');
-  await expect(rows.first()).toContainText("Firm's own company (LVP Accounting & Taxes LLC)");
+  await expect(rows.first().getByRole('cell', { name: "Firm's own company" })).toBeVisible();
+  // Not by name: a past run may be of the company connected before a reconnect.
+  await expect(history).not.toContainText('LVP Accounting & Taxes LLC');
   await rows.first().getByRole('button', { name: /^View/ }).click();
   const detail = page.getByTestId('run-detail');
-  await expect(detail).toContainText('Company');
-  await expect(detail).toContainText("Firm's own company (LVP Accounting & Taxes LLC)");
+  await expect(detail).toContainText("CompanyFirm's own company");
+  await expect(detail).not.toContainText('LVP Accounting & Taxes LLC');
+});
+
+test('R06: with the firm’s own company not connected, the panel says so and claims no sync', async ({
+  page,
+}) => {
+  await serve(page, { firm: [] });
+  await page.goto(base);
+  const panel = page.getByTestId('provider-companies');
+  await expect(panel).toContainText(
+    "The firm's own company is not connected here, so its books do not sync. Connect QuickBooks Online again from the Integrations page.",
+    { timeout: 60_000 },
+  );
+  await expect(panel.getByTestId('firm-companies')).toHaveCount(0);
+  await expect(panel).not.toContainText('Sync Now');
+  await expect(panel.getByTestId('client-companies').getByRole('listitem')).toHaveCount(2);
+});
+
+test('R06: without the Bookkeeping view, the panel says why no client company shows', async ({
+  page,
+}) => {
+  await serve(page, { canViewClients: false, clients: [], clientTotal: 0 });
+  await page.goto(base);
+  const panel = page.getByTestId('provider-companies');
+  await expect(panel.getByRole('heading', { name: 'Client companies', exact: true })).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(panel).toContainText(
+    "Client companies are part of Bookkeeping, which you can't view. Ask an Owner or Admin for Bookkeeping access to see them.",
+  );
+  await expect(panel).not.toContainText('No client company is connected');
+  await expect(panel.getByTestId('firm-companies').getByRole('listitem')).toHaveCount(1);
+});
+
+test('R06: at 390 px the panel stacks its two lists inside the screen', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await serve(page);
+  await page.goto(base);
+  const panel = page.getByTestId('provider-companies');
+  const firm = panel.getByTestId('firm-companies');
+  const clients = panel.getByTestId('client-companies');
+  await expect(clients).toBeVisible({ timeout: 60_000 });
+  const above = await firm.boundingBox();
+  const below = await clients.boundingBox();
+  expect(above && below && above.y + above.height <= below.y).toBe(true);
+  for (const box of [await panel.boundingBox(), above, below])
+    expect(box && box.x >= 0 && box.x + box.width <= 390).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
