@@ -7,7 +7,7 @@ import type {
   PayrollWorker,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
-import { day, errors } from './payroll.shared.js';
+import { connectionSelect, day, errors } from './payroll.shared.js';
 
 export type PayrollActor = ClientsActor;
 
@@ -50,7 +50,7 @@ export async function findPayrollClient(
     where: { AND: [{ businessId, id }, reachWhere(actor)] },
     include: {
       client: { select: { id: true, displayName: true, assignedUserId: true } },
-      connection: { select: { status: true, provider: true } },
+      connection: { select: connectionSelect },
     },
   });
   if (!row) throw errors.notFound();

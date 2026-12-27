@@ -101,7 +101,8 @@ const ATTENTION_CODES: readonly AdapterError['code'][] = [
 /** Automations Review 3 R03: the most client events one sync may record (the rest are dropped). */
 const MAX_CLIENT_EVENTS_PER_SYNC = 2_000;
 
-const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
+/** The next scheduled sync: AUTO with a frequency only (Payroll's auto-sync uses it too). */
+export const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
   mode === 'AUTO' && minutes ? new Date(from.getTime() + minutes * 60_000) : null;
 
 /** The permission keys of a provider, for the enabled objects: what the screen asks the provider for. */
@@ -783,8 +784,8 @@ export class IntegrationsService {
     const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
     const connection = this.adapterConnection(c);
     await this.inFirm(businessId, (tx) =>
-      tx.integrationConnection.update({
-        where: { id },
+      tx.integrationConnection.updateMany({
+        where: { id, businessId, status: { not: 'DISCONNECTED' } },
         data: { status: c.status === 'PAUSED' ? 'PAUSED' : 'SYNCING' },
       }),
     );
@@ -831,6 +832,12 @@ export class IntegrationsService {
       }
     }
     await this.inFirm(businessId, async (tx) => {
+      // Payroll Review 3 Flow-N7: pause and the schedule may have changed while the sync ran, so the
+      // next sync follows the connection as it is now, not as it was at the start.
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const saved = (await tx.integrationConnection.findFirst({ where: { businessId, id } })) ?? c;
+      // Disconnected while the sync ran: it stays disconnected, with nothing scheduled.
+      if (saved.status === 'DISCONNECTED') return;
       const now = new Date();
       const attention = failedWith && ATTENTION_CODES.includes(failedWith.code);
       await tx.integrationConnection.update({
@@ -843,11 +850,13 @@ export class IntegrationsService {
               nextSyncAt: null,
             }
           : {
-              status: c.status === 'PAUSED' ? 'PAUSED' : 'CONNECTED',
+              status: saved.status === 'PAUSED' ? 'PAUSED' : 'CONNECTED',
               statusReason: null,
               lastSyncAt: anyFailed ? c.lastSyncAt : now,
               nextSyncAt:
-                c.status === 'PAUSED' ? null : nextSyncOf(c.syncMode, c.syncEveryMinutes, now),
+                saved.status === 'PAUSED'
+                  ? null
+                  : nextSyncOf(saved.syncMode, saved.syncEveryMinutes, now),
             },
       });
     });

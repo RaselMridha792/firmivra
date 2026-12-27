@@ -87,6 +87,36 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /** Flow-N7: client X's payroll is on the firm's Gusto connection (no connector syncs it). */
+  payrollConnection: {
+    async create({ tx, businessId, get }) {
+      // One Gusto connection per firm (its provider is unique there); worlds share the firm.
+      const data = {
+        status: 'CONNECTED' as const,
+        statusReason: null,
+        disconnectedAt: null,
+        syncMode: 'MANUAL' as const,
+        syncEveryMinutes: null,
+        nextSyncAt: null,
+      };
+      const existing = await tx.integrationConnection.findFirst({
+        where: { businessId, provider: 'gusto', environment: 'LIVE' },
+        select: { id: true },
+      });
+      const id = existing
+        ? (await tx.integrationConnection.update({ where: { id: existing.id }, data })).id
+        : (
+            await tx.integrationConnection.create({
+              data: { businessId, provider: 'gusto', ...data },
+            })
+          ).id;
+      await tx.payrollClient.update({
+        where: { id: await get('payrollClient') },
+        data: { connectionId: id },
+      });
+      return id;
+    },
+  },
   /** A client with no payroll yet, for adding. */
   payrollNewClient: {
     async create({ tx, businessId }) {
@@ -245,6 +275,10 @@ export const cases: CaseModule['cases'] = {
   [`GET ${BASE}/clients/:id/changes`]: { params: { id: 'payrollClient' } },
   // Not connected to a provider: found, then refused with a 409.
   [`POST ${BASE}/clients/:id/sync`]: { params: { id: 'payrollClient' }, expect: 409 },
+  [`PATCH ${BASE}/connections/:connectionId/auto-sync`]: {
+    params: { connectionId: 'payrollConnection' },
+    body: { autoSync: true },
+  },
   [`GET ${BASE}/clients/:id/activities`]: { params: { id: 'payrollClient' } },
   [`POST ${BASE}/clients/:id/activities`]: {
     params: { id: 'payrollClient' },
