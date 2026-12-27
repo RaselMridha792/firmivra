@@ -152,6 +152,9 @@ const agingBucketOf = (days: number) =>
 const AGING_BASIS =
   'All unpaid balances as of today, aged from each invoice’s due date. Not yet due, or with no due date, is Current.';
 
+const TASK_AGE_BASIS =
+  'Task Age is whole days from the day a task is created: to today while it is open, or to the day it is completed. A reopened task counts from its creation again; a canceled task has no age.';
+
 function buildRows(empty: boolean) {
   const rows: Record<string, Row[]> = {
     invoices_payments: [],
@@ -165,6 +168,7 @@ function buildRows(empty: boolean) {
     communications: [],
     team: [],
     team_members: [],
+    tasks: [],
     advisory: [],
     tax_plans: [],
   };
@@ -287,6 +291,25 @@ function buildRows(empty: boolean) {
       date: at(i * 10),
     }),
   );
+  // As the API's tasks source: open, completed and canceled ones, with their age.
+  for (let i = 0; i < 16; i += 1) {
+    const status = (['OPEN', 'DONE', 'OPEN', 'CANCELLED'] as const)[i % 4]!;
+    const created = i * 3;
+    const took = Math.min(created, 2 + (i % 5));
+    const dueIn = 10 - created;
+    rows.tasks!.push({
+      title: `${['Collect documents', 'Review return', 'Call client', 'Send reminder'][i % 4]} ${i + 1}`,
+      client: NAMES[i % NAMES.length]!,
+      status,
+      priority: ['HIGH', 'MEDIUM', 'LOW'][i % 3]!,
+      assignedTo: STAFF[i % STAFF.length]!,
+      createdOn: at(created),
+      dueOn: at(-dueIn),
+      completedOn: status === 'DONE' ? at(created - took) : null,
+      overdue: status === 'OPEN' && dueIn < 0,
+      taskAge: status === 'OPEN' ? created : status === 'DONE' ? took : null,
+    });
+  }
   for (let i = 0; i < 10; i += 1) {
     rows.advisory!.push({
       clientName: NAMES[i % NAMES.length]!,
@@ -756,6 +779,31 @@ function sources(): Record<string, SourceDef> {
       ],
       // A roster, not a period: no date to range by (as the API).
       { dateField: null, supportsComparison: false },
+    ),
+    // R-N02: as the API's tasks source.
+    tasks: def(
+      'tasks',
+      'TEAM_PRODUCTIVITY',
+      'Tasks',
+      'Task workload by person, status and priority.',
+      [
+        fld('title', 'Task', 'TEXT', { locked: true, groupable: false }),
+        fld('client', 'Client', 'TEXT'),
+        fld('status', 'Status', 'STATUS', { options: opts('OPEN', 'DONE', 'CANCELLED') }),
+        fld('priority', 'Priority', 'STATUS', { options: opts('LOW', 'MEDIUM', 'HIGH') }),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
+        fld('createdOn', 'Created', 'DATE', { groupable: false }),
+        fld('dueOn', 'Due Date', 'DATE', { groupable: false }),
+        fld('completedOn', 'Completed', 'DATE', { groupable: false }),
+        fld('overdue', 'Overdue', 'BOOLEAN', { groupable: true }),
+        fld('taskAge', 'Task Age (days)', 'NUMBER', { aggregatable: false }),
+      ],
+      ['title', 'client', 'status', 'priority', 'assignedTo', 'dueOn'],
+      'createdOn',
+      null,
+      'status',
+      '# of Tasks',
+      [m('count', 'Total Tasks', (r) => r.length, 'NUMBER')],
     ),
     tax_plans: def(
       'tax_plans',
@@ -1638,6 +1686,8 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         at: nowIso(),
       });
     const notices: string[] = d.dataSource === 'receivables' ? [AGING_BASIS] : [];
+    if (d.dataSource === 'tasks' && !d.groupBy && d.columns.includes('taskAge'))
+      notices.push(TASK_AGE_BASIS);
     if (['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(d.category)) {
       notices.push(
         d.category === 'BOOKKEEPING'

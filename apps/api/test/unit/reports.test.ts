@@ -33,6 +33,7 @@ import {
   agingBucketOf,
   daysPastDue,
   sourceOf,
+  taskAge,
 } from '../../src/reports/sources.js';
 
 const TZ = 'America/New_York';
@@ -705,6 +706,60 @@ describe('AR Aging (Reports Review 3 R04)', () => {
     expect(source.fields.find((f) => f.key === 'agingBucket')?.options.map((o) => o.value)).toEqual(
       [...AGING_BUCKETS],
     );
+  });
+});
+
+describe('Task Age (Reports Review 3 R-N02)', () => {
+  const today = '2026-12-27';
+  const age = (status: string, createdOn: string, completedOn: string | null = null) =>
+    taskAge({ status, createdOn, completedOn }, today);
+
+  it('starts the day the task is created and stops the day it is completed', () => {
+    expect(age('OPEN', '2026-12-27')).toBe(0);
+    expect(age('OPEN', '2026-12-17')).toBe(10);
+    // Completed: it stays what it was, however long ago.
+    expect(age('DONE', '2026-10-01', '2026-10-05')).toBe(4);
+    expect(age('DONE', '2026-10-01', '2026-10-01')).toBe(0);
+    // Across the end of daylight saving (Nov 1), still whole days.
+    expect(age('DONE', '2026-10-31', '2026-11-02')).toBe(2);
+    // Canceled: when is not recorded, so no age is made up.
+    expect(age('CANCELLED', '2026-10-01')).toBeNull();
+  });
+
+  it('is never summed, and its rule is said on a report that shows it', () => {
+    const source = sourceOf('tasks')!;
+    expect(source.fields.find((f) => f.key === 'taskAge')).toMatchObject({
+      label: 'Task Age (days)',
+      aggregatable: false,
+      sortable: true,
+      filterable: true,
+    });
+    const notices = (columns: string[], groupBy: string | null = null) =>
+      compute({
+        source,
+        def: {
+          ...SYSTEM_REPORTS.find((r) => r.key === 'overdue_tasks')!.definition,
+          category: 'TEAM_PRODUCTIVITY',
+          dataSource: 'tasks',
+          columns,
+          groupBy,
+          date: { rule: 'ROLLING', preset: 'this_year' },
+        },
+        rows: [],
+        compareRows: null,
+        range: rangeOf({ rule: 'ROLLING', preset: 'this_year' }, TZ),
+        comparisonRange: null,
+        filters: [],
+        search: undefined,
+        sort: undefined,
+        includeTax: false,
+        page: 1,
+        pageSize: 25,
+        preview: false,
+      } as never).notices.join(' ');
+    expect(notices(['title', 'taskAge'])).toMatch(/from the day a task is created/);
+    expect(notices(['title'])).toBe('');
+    expect(notices(['title', 'taskAge'], 'status')).toBe('');
   });
 });
 

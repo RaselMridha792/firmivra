@@ -68,6 +68,8 @@ export interface SourceDef {
   measure?: string;
   /** What the report's figures are, said under its title. */
   basis?: string;
+  /** What a field counts, said under the title of a report that shows it. */
+  fieldBasis?: Readonly<Record<string, string>>;
   /** Status fields whose options are in order (aging): sorted and drawn that way, not by letter. */
   ordered?: readonly string[];
   load(ctx: LoadContext): Promise<Row[]>;
@@ -760,6 +762,20 @@ const taxPlans: SourceDef = {
 
 // ---------- Tasks (team productivity) ----------
 
+/**
+ * Task Age (Reports Review 3 R-N02), in the firm's whole days: it starts the day the task is created
+ * (0 that day) and stops the day it is completed; an open one runs to today. When a task was
+ * canceled is not recorded, so a canceled one has none.
+ */
+export function taskAge(
+  t: { status: string; createdOn: string; completedOn: string | null },
+  today: string,
+): number | null {
+  const end = t.status === 'OPEN' ? today : t.status === 'DONE' ? t.completedOn : null;
+  if (!end) return null;
+  return Math.max(0, Math.round((Date.parse(end) - Date.parse(t.createdOn)) / 86_400_000));
+}
+
 const tasks: SourceDef = {
   key: 'tasks',
   category: 'TEAM_PRODUCTIVITY',
@@ -770,6 +786,10 @@ const tasks: SourceDef = {
   supportsComparison: true,
   supportsTaxToggle: false,
   restricted: true,
+  fieldBasis: {
+    taskAge:
+      'Task Age is whole days from the day a task is created: to today while it is open, or to the day it is completed. A reopened task counts from its creation again; a canceled task has no age.',
+  },
   fields: [
     field('title', 'Task', 'TEXT', { locked: true, groupable: false }),
     field('client', 'Client', 'TEXT'),
@@ -780,6 +800,7 @@ const tasks: SourceDef = {
     field('dueOn', 'Due Date', 'DATE', { groupable: false }),
     field('completedOn', 'Completed', 'DATE', { groupable: false }),
     field('overdue', 'Overdue', 'BOOLEAN'),
+    field('taskAge', 'Task Age (days)', 'NUMBER', { aggregatable: false }),
   ],
   async load(c) {
     const today = localDay(new Date(), c.timezone)!;
@@ -812,6 +833,8 @@ const tasks: SourceDef = {
     );
     return rows.map((r) => {
       const due = r.dueOn?.toISOString().slice(0, 10) ?? null;
+      const createdOn = localDay(r.createdAt, c.timezone)!;
+      const completedOn = localDay(r.completedAt, c.timezone);
       return {
         id: r.id,
         cells: {
@@ -820,10 +843,11 @@ const tasks: SourceDef = {
           status: r.status,
           priority: r.priority,
           assignedTo: r.assignedUserId ? (names.get(r.assignedUserId) ?? null) : null,
-          createdOn: localDay(r.createdAt, c.timezone),
+          createdOn,
           dueOn: due,
-          completedOn: localDay(r.completedAt, c.timezone),
+          completedOn,
           overdue: !!due && due < today && r.status !== 'DONE' && r.status !== 'CANCELLED',
+          taskAge: taskAge({ status: r.status, createdOn, completedOn }, today),
         },
         links: [link('TASK', r.id), link('CLIENT', liveClient(r.clientId))],
       };

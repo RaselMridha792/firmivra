@@ -656,6 +656,9 @@ export function compute(input: ComputeInput): Computed {
         )
       : null;
   const notices: string[] = source.basis ? [source.basis] : [];
+  // A grouped table shows sums, never the field itself.
+  if (!def.groupBy)
+    for (const k of def.columns) if (source.fieldBasis?.[k]) notices.push(source.fieldBasis[k]);
   if (source.supportsTaxToggle && !input.includeTax) notices.push('Amounts exclude tax.');
   if (def.compareTo !== 'NONE' && !previous)
     notices.push('Comparison is not available for this report.');

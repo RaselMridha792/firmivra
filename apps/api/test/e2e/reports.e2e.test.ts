@@ -2717,3 +2717,79 @@ describe('Outstanding Invoices (Reports Review 3 R-N02)', () => {
     expect(other.table.rows).toEqual([]);
   });
 });
+
+describe('Task Age in the Team builder (Reports Review 3 R-N02)', () => {
+  it('counts from creation to today or completion, sorts, filters and is saved and exported; only for those who may see team data', async () => {
+    const tag = mark('Age');
+    await inFirm('a', async (tx) => {
+      for (const [name, status, created, completed] of [
+        ['open', 'OPEN', 12, null],
+        ['done', 'DONE', 30, 25],
+        ['canceled', 'CANCELLED', 20, null],
+      ] as const)
+        await tx.task.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c1,
+            title: `${tag} ${name}`,
+            status,
+            assignedUserId: people.staffA.id,
+            createdAt: ago(created),
+            completedAt: completed === null ? null : ago(completed),
+          },
+        });
+    });
+    const definition = def({
+      category: 'TEAM_PRODUCTIVITY',
+      dataSource: 'tasks',
+      columns: ['title', 'status', 'taskAge'],
+      sortBy: 'taskAge',
+      sortDescending: true,
+    });
+    // A fixed range, so that January does not leave the older ones in last year.
+    const day = (n: number) =>
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(ago(n));
+    const date = { rule: 'FIXED', from: day(40), to: day(0) };
+    const target = { kind: 'DEFINITION', definition: { ...definition, date } };
+    const r = await result({ target, search: tag });
+    const ages = (x: typeof r) =>
+      Object.fromEntries(
+        x.table.rows.map(({ cells: c }) => [String(c.title).split(' ').at(-1), c.taskAge]),
+      );
+    expect(ages(r)).toEqual({ open: 12, done: 5, canceled: null });
+    expect(r.table.rows[0]!.cells.taskAge).toBe(12);
+    expect(r.notices.join(' ')).toMatch(/to today while it is open, or to the day it is completed/);
+    expect(
+      ages(
+        await result({
+          target,
+          search: tag,
+          extraFilters: { conditions: [{ field: 'taskAge', op: 'GREATER_THAN', value: 7 }] },
+        }),
+      ),
+    ).toEqual({ open: 12 });
+
+    // Saved (its name fits the database) and exported with the same ages.
+    const saved = await saveReport({ definition: { ...definition, date } });
+    expect(saved.definition.columns).toContain('taskAge');
+    const made = ReportRunStatusView.parse(
+      ok(
+        await call('post', '/reports/exports', people.ownerA, {
+          run: { target: { kind: 'SAVED', id: saved.id }, search: tag },
+          format: 'CSV',
+        }),
+      ),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: made.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Task","Status","Task Age (days)"');
+    expect(csv).toContain(`"${tag} open","OPEN","12"`);
+
+    for (const who of [people.staffA, people.managerA])
+      expectError(await runReport({ target }, who), 403, 'FIELD_NOT_ALLOWED');
+    const other = ReportResult.parse(ok(await runReport({ target }, people.ownerB, 'b')));
+    expect(other.table.rows).toEqual([]);
+  });
+});

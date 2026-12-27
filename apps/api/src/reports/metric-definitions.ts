@@ -15,6 +15,9 @@
 // - Outstanding Invoices (Reports Review 3 R-N02): the same open balances, invoice by invoice.
 //   Original total (tax included) less discount less paid is the balance due; the discount is
 //   already off the invoice's own total, so it is never taken off again.
+// - Task Age (Reports Review 3 R-N02): whole days from the day a task is created to today while it
+//   is open, or to the day it is completed; reopened, it counts from its creation again; canceled,
+//   it has none.
 // - A count is the number of rows the caller may see: Staff and the roles scoped like them count
 //   only their assigned clients' records.
 // - Every run reads live data: a result is never a cached aggregate, so it is never stale.

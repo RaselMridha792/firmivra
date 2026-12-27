@@ -78,11 +78,11 @@ const NOT_SUPPORTED_ACCRUAL =
   'Not supported — Firmivra reports on cash collected or invoices issued; accrual-basis recognized revenue schedules are not supported.';
 
 /**
- * Reports R08 (Review Two): what each Financial field means, by data source and field, as the API
+ * Reports R08 (Review Two): what a Financial field or Task Age means, by data source and field, as the API
  * computes it (apps/api/src/reports/sources.ts). The same key means different things in different
  * sources (Payments' `amount` is collected, never invoiced), so a definition is looked up by both.
  */
-export const FINANCIAL_FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> = {
+export const FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> = {
   invoices_payments: {
     subtotal: {
       definition:
@@ -121,6 +121,13 @@ export const FINANCIAL_FIELD_DEFINITIONS: Record<string, Record<string, FieldDef
     dueOn: { definition: 'The day payment is due. Aging counts from it, never the invoice date.' },
     daysOverdue: {
       definition: 'Days past the due date, in the firm’s days; empty before it is due.',
+    },
+  },
+  tasks: {
+    // Reports Review 3 R-N02: its start and stop, as the API counts them (sources.ts taskAge).
+    taskAge: {
+      definition:
+        'Starts: the day the task is created. Stops: the day it is completed; an open task counts to today. In whole days. A reopened task counts from its creation again; a canceled task has no age.',
     },
   },
   payments_received: {
@@ -524,7 +531,7 @@ export function ReportBuilder() {
                   {fields
                     .filter((f) => f.label.toLowerCase().includes(fieldSearch.toLowerCase()))
                     .map((f) => {
-                      const def = src ? FINANCIAL_FIELD_DEFINITIONS[src.key]?.[f.key] : undefined;
+                      const def = src ? FIELD_DEFINITIONS[src.key]?.[f.key] : undefined;
                       return (
                         <li key={f.key} className="flex items-center justify-between gap-2 py-1">
                           <Checkbox
