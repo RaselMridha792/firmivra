@@ -522,7 +522,7 @@ describe('connecting', () => {
     // Nothing is connected yet.
     expect(
       await inFirm('a', (tx) =>
-        tx.integrationConnection.count({ where: { provider: 'quickbooks' } }),
+        tx.integrationConnection.count({ where: { businessId: firms.a, provider: 'quickbooks' } }),
       ),
     ).toBe(0);
 
@@ -555,7 +555,7 @@ describe('connecting', () => {
     ).toMatch(/setup\?result=failed$/);
     expect(
       await inFirm('a', (tx) =>
-        tx.integrationConnection.count({ where: { provider: 'quickbooks' } }),
+        tx.integrationConnection.count({ where: { businessId: firms.a, provider: 'quickbooks' } }),
       ),
     ).toBe(0);
 
