@@ -11,6 +11,7 @@ import {
   matches,
   presetBounds,
   rangeOf,
+  statusMatches,
   type DateSpec,
   type Filters,
 } from '../../src/reports/engine.js';
@@ -520,6 +521,36 @@ describe('the computation', () => {
       }) as never,
     );
     expect(compared.kpis.find((k) => k.key === 'total')?.previous).toBe(7_000);
+  });
+
+  it('the search finds the statuses the report shows, by value or label, never a hidden one (Item 20)', () => {
+    const shown = { def: def({ columns: ['number', 'client', 'status', 'total'] }) };
+    const found = (search: string, over: object = shown) =>
+      compute(input({ ...over, search }) as never).all.map((r) => r.cells.number);
+    expect(found('OPEN')).toEqual(['1']);
+    expect(found('open')).toEqual(['1']);
+    expect(found('PAID')).toEqual(['2']);
+    // The cards and totals follow the same rows.
+    const paid = compute(input({ ...shown, search: 'Paid' }) as never);
+    expect(paid.kpis[0]).toMatchObject({ key: 'count', value: 1 });
+    expect(paid.totals).toEqual({ total: 20_000 });
+    // Without the Status column a match could not be seen, so there is none.
+    expect(found('OPEN', {})).toEqual([]);
+    // Grouped by it, the status is on the page.
+    const grouped = compute(
+      input({ def: def({ columns: ['total'], groupBy: 'status' }), search: 'open' }) as never,
+    );
+    expect(grouped.all.map((r) => r.cells.status)).toEqual(['OPEN']);
+  });
+
+  it('a status is found from the start of a word, with or without its underscore (Item 20)', () => {
+    const status = sourceOf('tax_plans')!.fields.find((f) => f.key === 'status')!;
+    expect(statusMatches(status, 'IN_PROGRESS', 'in progress')).toBe(true);
+    expect(statusMatches(status, 'IN_PROGRESS', 'in_prog')).toBe(true);
+    expect(statusMatches(status, 'IN_PROGRESS', 'progress')).toBe(true);
+    expect(statusMatches(status, 'IN_PROGRESS', 'ogress')).toBe(false);
+    expect(statusMatches({ ...status, options: [] }, 'UNPAID', 'paid')).toBe(false);
+    expect(statusMatches(status, null, 'draft')).toBe(false);
   });
 
   it('a money filter is in cents, alone or with a status (RP-F10, Octavia Oct 28)', () => {

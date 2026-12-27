@@ -749,6 +749,14 @@ describe('quick reports and the run path', () => {
       definition: expect.stringContaining('Invoiced: the invoices issued'),
     });
     expect(searched.kpis.map((k) => k.label)).not.toContain('Total Total');
+    // Item 20: the search finds the status the table shows, as it shows it or in any case. Both
+    // invoices are open here, so a search for paid has none.
+    for (const search of ['OPEN', 'open']) {
+      const open = await result(invoices([], { search }));
+      expect(numbers(open)).toEqual(numbers(await result(invoices([]))));
+      expect(open.kpis.find((k) => k.key === 'count')?.value).toBe(2);
+    }
+    expect((await result(invoices([], { search: 'PAID' }))).table.total).toBe(0);
   });
 
   it('refuses a definition the data source does not allow, and a restricted one', async () => {

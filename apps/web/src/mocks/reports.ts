@@ -1368,7 +1368,19 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     const needle = q.search?.toLowerCase();
     const searched = (rs: Row[]) =>
       needle
-        ? rs.filter((r) => Object.values(r).some((v) => String(v).toLowerCase().includes(needle)))
+        ? rs.filter((r) =>
+            // As the API (engine.ts): any text field, and the statuses the report shows, these
+            // from the start of a word ("paid" does not find "Unpaid").
+            src.meta.fields.some((f) => {
+              const v = String(r[f.key] ?? '').toLowerCase();
+              if (f.type === 'TEXT') return !f.sensitive && v.includes(needle);
+              return (
+                f.type === 'STATUS' &&
+                (d.columns.includes(f.key) || d.groupBy === f.key) &&
+                ` ${v.replace(/_/g, ' ')}`.includes(` ${needle.trim().replace(/_/g, ' ')}`)
+              );
+            }),
+          )
         : rs;
     const cur = searched(apply(src, d, range, q.extra));
     const prev = cmpRange ? searched(apply(src, d, cmpRange, q.extra)) : null;

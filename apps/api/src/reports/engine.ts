@@ -501,7 +501,7 @@ export interface ComputeInput {
   comparisonRange: ReportRange | null;
   /** All must match: the definition's, then the "More Filters" panel's and the quick filters'. */
   filters: Filters[];
-  /** The caller's search (name-ish text columns) and sort override. */
+  /** The caller's search (text fields and the statuses shown) and sort override. */
   search: string | undefined;
   sort: { field: string; descending: boolean } | undefined;
   /** The breakdown's Group By, this run only (checked by the caller). */
@@ -596,6 +596,17 @@ function buckets(range: ReportRange): {
   };
 }
 
+/**
+ * Item 20: whether a status answers a search, by what the page shows or by its label ("OPEN",
+ * "open", "in progress"). From the start of a word, so "paid" does not find "unpaid".
+ */
+export function statusMatches(f: ReportField, cell: Cell, needle: string): boolean {
+  if (isEmpty(cell)) return false;
+  const words = (v: string) => ` ${v.replace(/_/g, ' ').toLowerCase()}`;
+  const label = f.options.find((o) => o.value === cell)?.label ?? '';
+  return [String(cell), label].some((v) => words(v).includes(words(needle.trim())));
+}
+
 export function compute(input: ComputeInput): Computed {
   const { source, def } = input;
   const fields = new Map(source.fields.map((f) => [f.key, f]));
@@ -606,14 +617,20 @@ export function compute(input: ComputeInput): Computed {
   const searchable = source.fields
     .filter((f) => f.type === 'TEXT' && !f.sensitive)
     .map((f) => f.key);
+  // Item 20: and the statuses the report shows (a column or its grouping), never one it does not.
+  const statuses = source.fields.filter(
+    (f) =>
+      f.type === 'STATUS' && !f.sensitive && (def.columns.includes(f.key) || def.groupBy === f.key),
+  );
   const searchIn = (list: Row[]) =>
     needle
-      ? list.filter((r) =>
-          searchable.some((k) =>
-            String(r.cells[k] ?? '')
-              .toLowerCase()
-              .includes(needle),
-          ),
+      ? list.filter(
+          (r) =>
+            searchable.some((k) =>
+              String(r.cells[k] ?? '')
+                .toLowerCase()
+                .includes(needle),
+            ) || statuses.some((f) => statusMatches(f, r.cells[f.key] ?? null, needle)),
         )
       : list;
   const rows = searchIn(
