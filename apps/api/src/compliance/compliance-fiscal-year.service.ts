@@ -39,7 +39,7 @@ export class ComplianceFiscalYearService {
 
   get(businessId: string, actor: ComplianceActor, clientId: string): Promise<ClientFiscalYear> {
     return inFirm(this.database, businessId, async (tx) =>
-      this.view(tx, businessId, await this.reached(tx, businessId, actor, clientId)),
+      this.view(tx, businessId, await this.reached(tx, businessId, actor, clientId), 'STAFF'),
     );
   }
 
@@ -60,7 +60,7 @@ export class ComplianceFiscalYearService {
   /** The portal: the session's own client (a spouse login reads; an authorized login does not). */
   getMine(businessId: string, clientAccountId: string): Promise<ClientFiscalYear> {
     return inFirm(this.database, businessId, async (tx) =>
-      this.view(tx, businessId, await this.mine(tx, businessId, clientAccountId, false)),
+      this.view(tx, businessId, await this.mine(tx, businessId, clientAccountId, false), 'PORTAL'),
     );
   }
 
@@ -94,10 +94,16 @@ export class ComplianceFiscalYearService {
     return account.clientId;
   }
 
-  private async view(tx: TxClient, businessId: string, clientId: string) {
+  private async view(tx: TxClient, businessId: string, clientId: string, via: Changer['via']) {
     const row = await tx.clientComplianceFacts.findUnique({
       where: { businessId_clientId: { businessId, clientId } },
     });
+    await this.audit.logIn(
+      tx,
+      'client.compliance-facts.viewed',
+      { type: 'client', id: clientId },
+      { clientId, via },
+    );
     return toFiscalYear(clientId, row);
   }
 

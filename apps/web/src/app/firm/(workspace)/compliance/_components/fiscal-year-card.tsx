@@ -41,7 +41,10 @@ export function FiscalYearCard({ clientId, onSaved }: { clientId: string; onSave
             ]}
           />
           <p className={`${quiet} mt-2`}>
-            Formula due dates count from this year-end; liability rules check this tax year.
+            {f.fiscalYearEndMonth === null
+              ? 'With no year-end saved, an individual’s formula due dates count from the calendar year and a business goes to review.'
+              : 'Formula due dates count from this year-end.'}{' '}
+            Liability rules check this tax year.
           </p>
           {can('COMPLIANCE', 'EDIT') ? (
             <button type="button" className={`${subtle} mt-3`} onClick={() => setEditing(true)}>

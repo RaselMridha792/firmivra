@@ -16,13 +16,13 @@ const saved = {
 };
 
 describe("D02: the client's fiscal year in words", () => {
-  it('names the year-end, or says the calendar year applies', () => {
+  it('names the year-end, or says none is saved', () => {
     expect(fiscalYearEndText(saved)).toBe('June 30');
     expect(fiscalYearEndText({ fiscalYearEndMonth: 2, fiscalYearEndDay: null })).toBe(
       'February 29',
     );
     expect(fiscalYearEndText({ fiscalYearEndMonth: null, fiscalYearEndDay: null })).toBe(
-      'Not saved (the calendar year applies)',
+      'Not saved',
     );
   });
   it('names the liability year, or why there is none', () => {

@@ -34,11 +34,11 @@ export interface FiscalYearForm {
 }
 export type FiscalYearErrors = Partial<Record<keyof FiscalYearForm, string>>;
 
-/** "June 30", or what applies when none is saved. */
+/** "June 30", or that none is saved. */
 export function fiscalYearEndText(
   f: Pick<ClientFiscalYear, 'fiscalYearEndMonth' | 'fiscalYearEndDay'>,
 ) {
-  if (f.fiscalYearEndMonth === null) return 'Not saved (the calendar year applies)';
+  if (f.fiscalYearEndMonth === null) return 'Not saved';
   const day = f.fiscalYearEndDay ?? fiscalMonthDays(f.fiscalYearEndMonth);
   return `${MONTHS[f.fiscalYearEndMonth - 1] ?? ''} ${day}`;
 }
