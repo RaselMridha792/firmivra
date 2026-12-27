@@ -13,9 +13,10 @@ test('Dashboard: range, four KPIs, category cards, quick reports and the three l
   await expect(page.getByRole('heading', { name: 'Reports', level: 1 })).toBeVisible();
   await expect(page.getByTestId('reports-kpis').getByRole('listitem')).toHaveCount(4);
   await expect(page.getByTestId('category-cards').locator(':scope > li')).toHaveCount(9);
-  // 12, Tax Planning's two (C18: Projected Savings by Plan, Planning Plans by Status), and R04's
-  // four (Revenue by Service, AR Aging, Clients by Service, Client Lifecycle).
-  await expect(page.getByTestId('quick-reports').getByRole('link')).toHaveCount(18);
+  // 12, Tax Planning's two (C18: Projected Savings by Plan, Planning Plans by Status), R04's four
+  // (Revenue by Service, AR Aging, Clients by Service, Client Lifecycle), and R-N02's two
+  // (Compliance & Deadlines, Deadlines by Status).
+  await expect(page.getByTestId('quick-reports').getByRole('link')).toHaveCount(20);
   await expect(page.getByTestId('recent')).toContainText('Revenue Summary');
   await expect(page.getByTestId('scheduled')).toContainText('Weekly Revenue Report');
   await expect(page.getByTestId('insights')).toContainText('Insights');

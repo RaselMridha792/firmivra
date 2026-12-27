@@ -691,7 +691,7 @@ export function compute(input: ComputeInput): Computed {
   kpis.push(
     kpi(
       'count',
-      `Total ${source.label}`,
+      `Total ${source.rowsLabel ?? source.label}`,
       'NUMBER',
       rows.length,
       previous ? previous.length : null,

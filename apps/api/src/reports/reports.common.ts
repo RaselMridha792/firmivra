@@ -258,6 +258,47 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
     dataSource: 'tax_plans',
     definition: { ...base, columns: [], groupBy: 'status', showTotals: true, showPercentage: true },
   },
+  // Reports Review 3 R-N02: compliance reporting, in Tax Reports.
+  {
+    key: 'compliance_deadlines',
+    name: 'Compliance & Deadlines',
+    description: 'Open deadlines by effective due date, with their status and days left.',
+    category: 'TAX',
+    dataSource: 'compliance_deadlines',
+    definition: {
+      ...base,
+      columns: [
+        'deadline',
+        'client',
+        'type',
+        'status',
+        'effectiveDue',
+        'daysLeft',
+        'extendedDueOn',
+        'assignedTo',
+      ],
+      filters: {
+        logic: 'AND',
+        conditions: [
+          {
+            field: 'status',
+            op: 'IS_ANY_OF',
+            value: ['OVERDUE', 'DUE_SOON', 'UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'],
+          },
+        ],
+        groups: [],
+      },
+      sortBy: 'effectiveDue',
+    },
+  },
+  {
+    key: 'deadlines_by_status',
+    name: 'Deadlines by Status',
+    description: 'Every deadline by status: overdue, due soon, upcoming, completed and the rest.',
+    category: 'TAX',
+    dataSource: 'compliance_deadlines',
+    definition: { ...base, columns: [], groupBy: 'status', showTotals: true, showPercentage: true },
+  },
   {
     key: 'lead_sources',
     name: 'Lead Sources',

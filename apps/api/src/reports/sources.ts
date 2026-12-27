@@ -1,6 +1,8 @@
 import type { TxClient } from '@firmivra/db';
 import {
   ClientStatus,
+  ComplianceDisplayStatus,
+  DeadlineType,
   InvoiceStatus,
   LeadSource,
   LeadStatus,
@@ -16,6 +18,14 @@ import {
   TaxPlanStatus,
   TaxReturnStatus,
 } from '@firmivra/types';
+import { DEFAULT_SETTINGS } from '../compliance/compliance.mappers.js';
+import {
+  daysBetween,
+  displayStatusOf,
+  effectiveDue,
+  OPEN_STATUSES,
+  parseDay,
+} from '../compliance/compliance.shared.js';
 import { categoryOf, planInclude } from '../tax-planning/plan-read.service.js';
 import { planTotals } from '../tax-planning/tax-planning.common.js';
 import { LIVE_TASK, liveClient } from '../tasks/task-common.js';
@@ -68,6 +78,8 @@ export interface SourceDef {
   measure?: string;
   /** What the report's figures are, said under its title. */
   basis?: string;
+  /** What its rows are called on the count card, when the label is not that ("Deadlines"). */
+  rowsLabel?: string;
   /** What a field counts, said under the title of a report that shows it. */
   fieldBasis?: Readonly<Record<string, string>>;
   /** Status fields whose options are in order (aging): sorted and drawn that way, not by letter. */
@@ -946,6 +958,116 @@ const team: SourceDef = {
   },
 };
 
+// ---------- Compliance & Deadlines ----------
+
+/**
+ * Reports Review 3 R-N02: the firm's deadlines, with the status and the effective date the
+ * Compliance module shows. A list as of today, not ranged: the ranges end today, and most deadlines
+ * are still to come (the effective due date is a field to filter on). Archived ones, and those of
+ * archived clients, are left out, as Compliance leaves them out.
+ */
+const deadlines: SourceDef = {
+  key: 'compliance_deadlines',
+  category: 'TAX',
+  label: 'Compliance & Deadlines',
+  rowsLabel: 'Deadlines',
+  description: 'Every deadline with its status and effective due date.',
+  basis:
+    'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date.',
+  dateField: null,
+  defaultColumns: ['deadline', 'client', 'type', 'status', 'effectiveDue', 'assignedTo'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'status',
+  fields: [
+    field('deadline', 'Deadline', 'TEXT', { locked: true, groupable: false }),
+    field('client', 'Client', 'TEXT'),
+    field('type', 'Type', 'STATUS', { options: DeadlineType.options }),
+    field('status', 'Status', 'STATUS', { options: ComplianceDisplayStatus.options }),
+    field('effectiveDue', 'Effective Due Date', 'DATE', { groupable: false }),
+    field('daysLeft', 'Days Left', 'NUMBER', { aggregatable: false }),
+    field('dueOn', 'Due Date', 'DATE', { groupable: false }),
+    field('extendedDueOn', 'Extended Due Date', 'DATE', { groupable: false }),
+    field('extensionFiledOn', 'Extension Filed', 'DATE', { groupable: false }),
+    field('paymentDueOn', 'Payment Due Date', 'DATE', { groupable: false }),
+    field('completedOn', 'Completed', 'DATE', { groupable: false }),
+    field('agency', 'Agency', 'TEXT'),
+    field('relatedForm', 'Form', 'TEXT'),
+    field('taxYear', 'Tax Year', 'NUMBER', { aggregatable: false, groupable: true }),
+    field('priority', 'Priority', 'STATUS', { options: TaskPriority.options }),
+    field('assignedTo', 'Assigned To', 'TEXT'),
+  ],
+  async load(c) {
+    const today = parseDay(localDay(new Date(), c.timezone)!);
+    const settings = await c.tx.complianceSettings.findUnique({
+      where: { businessId: c.businessId },
+      select: { dueSoonDays: true },
+    });
+    const dueSoonDays = settings?.dueSoonDays ?? DEFAULT_SETTINGS.dueSoonDays;
+    const rows = await c.tx.complianceDeadline.findMany({
+      where: {
+        businessId: c.businessId,
+        archivedAt: null,
+        client: {
+          archivedAt: null,
+          ...(c.reachOnly ? { assignedUserId: c.actor.userId } : {}),
+        },
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        clientId: true,
+        name: true,
+        type: true,
+        status: true,
+        dueOn: true,
+        extendedDueOn: true,
+        extensionFiledOn: true,
+        paymentDueOn: true,
+        completedAt: true,
+        agency: true,
+        relatedForm: true,
+        taxYear: true,
+        priority: true,
+        assignedUserId: true,
+        client: { select: { displayName: true } },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.assignedUserId),
+    );
+    const day = (d: Date | null) => d?.toISOString().slice(0, 10) ?? null;
+    return rows.map((r) => ({
+      id: r.id,
+      cells: {
+        deadline: r.name,
+        client: r.client.displayName,
+        type: r.type,
+        status: displayStatusOf(r, today, dueSoonDays),
+        effectiveDue: day(effectiveDue(r)),
+        // Below zero is overdue; a closed deadline has no days left.
+        daysLeft: (OPEN_STATUSES as readonly string[]).includes(r.status)
+          ? daysBetween(today, effectiveDue(r))
+          : null,
+        dueOn: day(r.dueOn),
+        extendedDueOn: day(r.extendedDueOn),
+        extensionFiledOn: day(r.extensionFiledOn),
+        paymentDueOn: day(r.paymentDueOn),
+        completedOn: localDay(r.completedAt, c.timezone),
+        agency: r.agency,
+        relatedForm: r.relatedForm,
+        taxYear: r.taxYear,
+        priority: r.priority,
+        assignedTo: r.assignedUserId ? (names.get(r.assignedUserId) ?? null) : null,
+      },
+      links: [link('DEADLINE', r.id), link('CLIENT', r.clientId)],
+    }));
+  },
+};
+
 export const SOURCES: readonly SourceDef[] = [
   clients,
   invoices,
@@ -954,6 +1076,7 @@ export const SOURCES: readonly SourceDef[] = [
   leads,
   taxReturns,
   taxPlans,
+  deadlines,
   tasks,
   team,
 ];

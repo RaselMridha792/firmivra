@@ -15,6 +15,8 @@
 // - Outstanding Invoices (Reports Review 3 R-N02): the same open balances, invoice by invoice.
 //   Original total (tax included) less discount less paid is the balance due; the discount is
 //   already off the invoice's own total, so it is never taken off again.
+// - A deadline's status and days left (Reports Review 3 R-N02) are by its effective due date, the
+//   extended date when an extension was filed, as the Compliance module counts them.
 // - Task Age (Reports Review 3 R-N02): whole days from the day a task is created to today while it
 //   is open, or to the day it is completed; reopened, it counts from its creation again; canceled,
 //   it has none.

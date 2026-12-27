@@ -123,6 +123,20 @@ export const FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> 
       definition: 'Days past the due date, in the firm’s days; empty before it is due.',
     },
   },
+  compliance_deadlines: {
+    effectiveDue: {
+      definition:
+        'The date the deadline is judged by: the extended due date when an extension was filed, otherwise the due date.',
+    },
+    status: {
+      definition:
+        'As of today, by the effective due date: Overdue is open and past it; Due Soon is within the days set in Compliance settings.',
+    },
+    daysLeft: {
+      definition:
+        'Days from today to the effective due date. Below zero is overdue; a completed, canceled or not applicable deadline has none.',
+    },
+  },
   tasks: {
     // Reports Review 3 R-N02: its start and stop, as the API counts them (sources.ts taskAge).
     taskAge: {

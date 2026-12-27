@@ -435,7 +435,17 @@ export type ReportTableColumn = z.infer<typeof ReportTableColumn>;
 
 /** Where a row's menu goes: the source record, when the caller may open it. */
 export const ReportRowLink = z.object({
-  kind: z.enum(['CLIENT', 'INVOICE', 'PAYMENT', 'RETURN', 'LEAD', 'TASK', 'CAMPAIGN', 'SERVICE']),
+  kind: z.enum([
+    'CLIENT',
+    'INVOICE',
+    'PAYMENT',
+    'RETURN',
+    'LEAD',
+    'TASK',
+    'CAMPAIGN',
+    'SERVICE',
+    'DEADLINE',
+  ]),
   id: z.uuid(),
 });
 export type ReportRowLink = z.infer<typeof ReportRowLink>;

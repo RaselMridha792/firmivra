@@ -23,6 +23,8 @@ export function recordHref(link: ReportRowLink): string | null {
       return `/communications/${link.id}`;
     case 'SERVICE':
       return `/services-pricing/${link.id}`;
+    case 'DEADLINE':
+      return `/compliance/${link.id}`;
     default:
       return null;
   }
@@ -37,6 +39,7 @@ export const KIND_WORD: Record<ReportRowLink['kind'], string> = {
   TASK: 'task',
   CAMPAIGN: 'campaign',
   SERVICE: 'service',
+  DEADLINE: 'deadline',
 };
 
 /** The row's own record: the first link that has a page. */

@@ -456,6 +456,7 @@ describe('the dashboard', () => {
       'leads',
       'tax_returns',
       'tax_plans',
+      'compliance_deadlines',
     ]);
     // Sensitive fields (an email, a phone) are offered only to those who may see them.
     expect(
@@ -2791,5 +2792,117 @@ describe('Task Age in the Team builder (Reports Review 3 R-N02)', () => {
       expectError(await runReport({ target }, who), 403, 'FIELD_NOT_ALLOWED');
     const other = ReportResult.parse(ok(await runReport({ target }, people.ownerB, 'b')));
     expect(other.table.rows).toEqual([]);
+  });
+});
+
+describe('Compliance & Deadlines (Reports Review 3 R-N02)', () => {
+  it('shows each deadline by its effective date and status, opens it, and Staff see only their clients', async () => {
+    const tag = mark('Deadline');
+    // The firm's day (New York), n days from today, as a date column holds it.
+    const on = (n: number) => {
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format();
+      return new Date(Date.parse(`${today}T00:00:00Z`) + n * DAY);
+    };
+    const iso = (n: number) => on(n).toISOString().slice(0, 10);
+    const add = (firm: 'a' | 'b', clientId: string, name: string, dueOn: Date, over: object = {}) =>
+      inFirm(firm, (tx) =>
+        tx.complianceDeadline.create({
+          data: {
+            businessId: firms[firm],
+            clientId,
+            name: `${tag} ${name}`,
+            type: 'TAX_FILING',
+            dueOn,
+            internalNotes: 'Not for a report',
+            ...over,
+          },
+          select: { id: true },
+        }),
+      );
+    const late = await add('a', clients.c1, 'late', on(-3));
+    // Its due date is past, but an extension was filed: judged by the extended date.
+    await add('a', clients.c1, 'extended', on(-10), {
+      extensionFiledOn: on(-12),
+      extendedDueOn: on(60),
+    });
+    await add('a', clients.c2, 'soon', on(5));
+    await add('a', clients.c2, 'done', on(-1), { status: 'COMPLETED', completedAt: ago(2) });
+    await add('a', clients.c2, 'archived', on(2), { archivedAt: new Date() });
+    await add('b', clients.cB, 'other firm', on(2));
+
+    const rowsOf = (r: ReportResult) =>
+      r.table.rows.map(({ cells: c }) => [
+        String(c.deadline).slice(tag.length + 1),
+        c.status,
+        c.effectiveDue,
+        c.daysLeft,
+      ]);
+    // The quick report: the open ones, soonest first, those still to come among them.
+    const open = await quick('compliance_deadlines', { search: tag });
+    expect(open.title).toBe('Compliance & Deadlines');
+    expect(rowsOf(open)).toEqual([
+      ['late', 'OVERDUE', iso(-3), -3],
+      ['soon', 'DUE_SOON', iso(5), 5],
+      ['extended', 'UPCOMING', iso(60), 60],
+    ]);
+    expect(open.kpis.map((k) => [k.label, k.value])).toEqual([['Total Deadlines', 3]]);
+    expect(open.range.label).toMatch(/^As of /);
+    expect(open.notices.join(' ')).toMatch(/the extended date when an extension was filed/);
+    expect(open.table.rows[0]!.links).toEqual([
+      { kind: 'DEADLINE', id: late.id },
+      { kind: 'CLIENT', id: clients.c1 },
+    ]);
+    expect(JSON.stringify(open)).not.toContain('Not for a report');
+
+    // By status: every live one, the completed too, never the archived.
+    const byStatus = await quick('deadlines_by_status', { search: tag });
+    expect(
+      Object.fromEntries(byStatus.table.rows.map(({ cells: c }) => [c.status, c.count])),
+    ).toEqual({ OVERDUE: 1, DUE_SOON: 1, UPCOMING: 1, COMPLETED: 1 });
+
+    // A custom report filters on the effective due date, and it saves.
+    const definition = def({
+      category: 'TAX',
+      dataSource: 'compliance_deadlines',
+      columns: ['deadline', 'status', 'effectiveDue', 'daysLeft'],
+      filters: {
+        logic: 'AND',
+        conditions: [
+          { field: 'effectiveDue', op: 'BETWEEN', value: { from: iso(0), to: iso(30) } },
+        ],
+        groups: [],
+      },
+    });
+    const custom = await result({ target: { kind: 'DEFINITION', definition }, search: tag });
+    expect(rowsOf(custom)).toEqual([['soon', 'DUE_SOON', iso(5), 5]]);
+    const saved = await saveReport({ definition });
+    expect(rowsOf(await result({ target: { kind: 'SAVED', id: saved.id }, search: tag }))).toEqual(
+      rowsOf(custom),
+    );
+
+    // The firm's own Due Soon days, as Compliance uses them.
+    await inFirm('a', (tx) =>
+      tx.complianceSettings.create({ data: { businessId: firms.a, dueSoonDays: 3 } }),
+    );
+    try {
+      const narrow = await quick('compliance_deadlines', { search: tag });
+      expect(rowsOf(narrow)[1]).toEqual(['soon', 'UPCOMING', iso(5), 5]);
+    } finally {
+      await inFirm('a', (tx) => tx.complianceSettings.deleteMany({}));
+    }
+
+    // Staff: only their own clients' deadlines (c1). Firm B: only its own.
+    const staff = await quick('compliance_deadlines', { search: tag }, people.staffA);
+    expect(rowsOf(staff).map(([name]) => name)).toEqual(['late', 'extended']);
+    const other = ReportResult.parse(
+      ok(
+        await runReport(
+          { target: { kind: 'SYSTEM', key: 'compliance_deadlines' }, search: tag },
+          people.ownerB,
+          'b',
+        ),
+      ),
+    );
+    expect(rowsOf(other).map(([name]) => name)).toEqual(['other firm']);
   });
 });

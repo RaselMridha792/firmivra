@@ -1,6 +1,8 @@
 import {
   ApiRequestError,
+  ComplianceDisplayStatus,
   CreateReportScheduleRequest,
+  DeadlineType,
   DuplicateSavedReportRequest,
   ExportReportRequest,
   RecentReportsQuery,
@@ -36,6 +38,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { displayStatusOf, effectiveDue, seedDeadlines } from './compliance-base';
 import { teamFixtures } from './team';
 
 /**
@@ -155,6 +158,10 @@ const AGING_BASIS =
 const TASK_AGE_BASIS =
   'Task Age is whole days from the day a task is created: to today while it is open, or to the day it is completed. A reopened task counts from its creation again; a canceled task has no age.';
 
+const DEADLINE_BASIS =
+  'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date.';
+const OPEN_DEADLINES = ['OVERDUE', 'DUE_SOON', 'UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'];
+
 function buildRows(empty: boolean) {
   const rows: Record<string, Row[]> = {
     invoices_payments: [],
@@ -169,6 +176,7 @@ function buildRows(empty: boolean) {
     team: [],
     team_members: [],
     tasks: [],
+    compliance_deadlines: [],
     advisory: [],
     tax_plans: [],
   };
@@ -291,6 +299,28 @@ function buildRows(empty: boolean) {
       date: at(i * 10),
     }),
   );
+  // The Compliance mock's own deadlines, as the API's compliance_deadlines source.
+  for (const d of seedDeadlines().filter((x) => !x.archived)) {
+    const status = displayStatusOf(d, 14);
+    const due = effectiveDue(d);
+    rows.compliance_deadlines!.push({
+      id: d.id,
+      deadline: d.name,
+      client: d.client.displayName,
+      type: d.type,
+      status,
+      effectiveDue: due,
+      daysLeft: OPEN_DEADLINES.includes(status)
+        ? Math.round((Date.parse(due) - Date.parse(at(0))) / DAY)
+        : null,
+      dueOn: d.dueOn,
+      extendedDueOn: d.extendedDueOn,
+      completedOn: d.completedAt?.slice(0, 10) ?? null,
+      agency: d.agency,
+      priority: d.priority,
+      assignedTo: d.assignedTo?.name ?? null,
+    });
+  }
   // As the API's tasks source: open, completed and canceled ones, with their age.
   for (let i = 0; i < 16; i += 1) {
     const status = (['OPEN', 'DONE', 'OPEN', 'CANCELLED'] as const)[i % 4]!;
@@ -829,6 +859,34 @@ function sources(): Record<string, SourceDef> {
       [m('tp-savings', 'Projected Savings', (r) => sum(r, 'projectedSavings'), 'MONEY')],
       { supportsComparison: false },
     ),
+    // R-N02: as the API's compliance_deadlines source.
+    compliance_deadlines: def(
+      'compliance_deadlines',
+      'TAX',
+      'Compliance & Deadlines',
+      'Every deadline with its status and effective due date.',
+      [
+        fld('deadline', 'Deadline', 'TEXT', { locked: true, groupable: false }),
+        fld('client', 'Client', 'TEXT'),
+        fld('type', 'Type', 'STATUS', { options: opts(...DeadlineType.options) }),
+        fld('status', 'Status', 'STATUS', { options: opts(...ComplianceDisplayStatus.options) }),
+        fld('effectiveDue', 'Effective Due Date', 'DATE', { groupable: false }),
+        fld('daysLeft', 'Days Left', 'NUMBER', { aggregatable: false }),
+        fld('dueOn', 'Due Date', 'DATE', { groupable: false }),
+        fld('extendedDueOn', 'Extended Due Date', 'DATE', { groupable: false }),
+        fld('completedOn', 'Completed', 'DATE', { groupable: false }),
+        fld('agency', 'Agency', 'TEXT'),
+        fld('priority', 'Priority', 'STATUS', { options: opts('LOW', 'MEDIUM', 'HIGH') }),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
+      ],
+      ['deadline', 'client', 'type', 'status', 'effectiveDue', 'assignedTo'],
+      'effectiveDue',
+      null,
+      'status',
+      '# of Deadlines',
+      [m('count', 'Total Deadlines', (r) => r.length, 'NUMBER')],
+      { dateField: null, supportsComparison: false },
+    ),
     advisory: def(
       'advisory',
       'ADVISORY',
@@ -864,6 +922,8 @@ const SYSTEM: {
   columns?: string[];
   /** A totals row without a grouping (the API's showTotals). */
   showTotals?: boolean;
+  /** Only these statuses, by the effective due date (the API's own filter and sort). */
+  statuses?: string[];
 }[] = [
   {
     key: 'revenue-summary',
@@ -980,6 +1040,34 @@ const SYSTEM: {
     category: 'TAX',
     source: 'tax_plans',
     groupBy: 'status',
+  },
+  {
+    key: 'compliance_deadlines',
+    name: 'Compliance & Deadlines',
+    description: 'Open deadlines by effective due date, with their status and days left.',
+    category: 'TAX',
+    source: 'compliance_deadlines',
+    groupBy: null,
+    columns: [
+      'deadline',
+      'client',
+      'type',
+      'status',
+      'effectiveDue',
+      'daysLeft',
+      'extendedDueOn',
+      'assignedTo',
+    ],
+    statuses: OPEN_DEADLINES,
+  },
+  {
+    key: 'deadlines_by_status',
+    name: 'Deadlines by Status',
+    description: 'Every deadline by status: overdue, due soon, upcoming, completed and the rest.',
+    category: 'TAX',
+    source: 'compliance_deadlines',
+    groupBy: 'status',
+    columns: [],
   },
   {
     key: 'bookkeeping-status',
@@ -1181,12 +1269,20 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       columns: s.columns ?? src.meta.defaultColumns,
       filters: {
         logic: 'AND',
-        conditions: [],
+        conditions: s.statuses
+          ? [{ field: 'status', op: 'IS_ANY_OF' as const, value: s.statuses }]
+          : [],
         groups: [],
       },
       groupBy: s.groupBy,
       sortBy:
-        s.groupBy === 'agingBucket' ? s.groupBy : key === 'outstanding-invoices' ? 'dueOn' : null,
+        s.groupBy === 'agingBucket'
+          ? s.groupBy
+          : key === 'outstanding-invoices'
+            ? 'dueOn'
+            : s.statuses
+              ? 'effectiveDue'
+              : null,
       sortDescending: false,
       showTotals: !!s.groupBy || !!s.showTotals,
       showPercentage: !!s.groupBy && key !== 'ar-aging',
@@ -1552,6 +1648,8 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     let tableRows: { cells: Row; links: ReportRowLink[] }[];
     // RP-F17: a row with an invoice opens it (the mock's invoice ids follow its numbers).
     const linksOf = (r: Row): ReportRowLink[] => {
+      if (d.dataSource === 'compliance_deadlines')
+        return [{ kind: 'DEADLINE', id: String(r['id']) }];
       const n = /^INV-(\d+)$/.exec(
         String(r['invoice'] ?? r['invoiceNumber'] ?? r['number'] ?? ''),
       )?.[1];
@@ -1686,6 +1784,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         at: nowIso(),
       });
     const notices: string[] = d.dataSource === 'receivables' ? [AGING_BASIS] : [];
+    if (d.dataSource === 'compliance_deadlines') notices.push(DEADLINE_BASIS);
     if (d.dataSource === 'tasks' && !d.groupBy && d.columns.includes('taskAge'))
       notices.push(TASK_AGE_BASIS);
     if (['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(d.category)) {

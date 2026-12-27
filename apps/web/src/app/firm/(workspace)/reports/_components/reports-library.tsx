@@ -83,6 +83,7 @@ const PAGE = 10;
 const SERVICE_AREAS = [
   { value: 'TAX:tax_plans', label: 'Tax Planning' },
   { value: 'TAX:tax_returns', label: 'Tax Returns' },
+  { value: 'TAX:compliance_deadlines', label: 'Compliance & Deadlines' },
 ];
 
 export function ReportsLibrary() {
