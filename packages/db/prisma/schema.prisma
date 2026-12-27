@@ -7980,6 +7980,7 @@ model IntegrationConnection {
 
   mappings         IntegrationFieldMapping[]
   syncRuns         IntegrationSyncRun[]
+  syncRecords      IntegrationSyncRecord[]
   automationEvents AutomationIntegrationEvent[]
   communications   Communication[]
   payrollClients   PayrollClient[]
@@ -8030,11 +8031,59 @@ model IntegrationSyncRun {
   finishedAt        DateTime?                @map("finished_at") @db.Timestamptz(3)
   createdAt         DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  connection IntegrationConnection @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  connection IntegrationConnection   @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  records    IntegrationSyncRecord[]
 
+  @@unique([businessId, id])
   @@index([businessId, connectionId, createdAt])
   @@index([businessId, status])
   @@map("integration_sync_runs")
+}
+
+/// What a sync did, or tried to do, with one record.
+enum IntegrationSyncRecordAction {
+  ADD
+  UPDATE
+  SKIP
+}
+
+enum IntegrationSyncRecordStatus {
+  SUCCEEDED
+  FAILED
+}
+
+/// Integrations Review 3 R11: the result of one record in one sync run, so only the failed ones are
+/// tried again. Insert-only: a retry is a new run whose rows name the failed row they retried
+/// (`retryOfId`). Ids, codes and a short fixed message only, never record content or a token.
+model IntegrationSyncRecord {
+  id           String                      @id @default(uuid(7)) @db.Uuid
+  businessId   String                      @map("business_id") @db.Uuid
+  runId        String                      @map("run_id") @db.Uuid
+  connectionId String                      @map("connection_id") @db.Uuid
+  /// The provider object, as on the run ("invoices", "customers"...).
+  entity       String
+  /// The provider's id of the record; null for one that never reached the provider.
+  externalId   String?                     @map("external_id")
+  /// Our id of the record; null for one that was never saved here. One of the two is always set.
+  localId      String?                     @map("local_id") @db.Uuid
+  action       IntegrationSyncRecordAction
+  status       IntegrationSyncRecordStatus
+  /// Set exactly when the record failed.
+  errorCode    String?                     @map("error_code")
+  errorMessage String?                     @map("error_message")
+  retryOfId    String?                     @map("retry_of_id") @db.Uuid
+  createdAt    DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  run        IntegrationSyncRun      @relation(fields: [businessId, runId], references: [businessId, id], onDelete: Restrict)
+  connection IntegrationConnection   @relation(fields: [businessId, connectionId], references: [businessId, id], onDelete: Restrict)
+  retryOf    IntegrationSyncRecord?  @relation("IntegrationSyncRecordRetry", fields: [businessId, retryOfId], references: [businessId, id], onDelete: Restrict)
+  retries    IntegrationSyncRecord[] @relation("IntegrationSyncRecordRetry")
+
+  @@unique([businessId, id])
+  @@index([businessId, runId])
+  @@index([businessId, connectionId, status])
+  @@map("integration_sync_records")
 }
 
 enum IntegrationRequestStatus {
