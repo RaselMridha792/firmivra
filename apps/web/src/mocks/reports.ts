@@ -1,10 +1,14 @@
 import {
   ApiRequestError,
+  BookkeepingStatus,
+  BookkeepingSyncStatus,
+  CommunicationChannel,
   ComplianceDisplayStatus,
   CreateReportScheduleRequest,
   DeadlineType,
   DuplicateSavedReportRequest,
   ExportReportRequest,
+  PayrollRunStatus,
   RecentReportsQuery,
   ReportLookupQuery,
   ReportsDashboardQuery,
@@ -158,6 +162,28 @@ const AGING_BASIS =
 const TASK_AGE_BASIS =
   'Task Age is whole days from the day a task is created: to today while it is open, or to the day it is completed. A reopened task counts from its creation again; a canceled task has no age.';
 
+const PAYROLL_BASIS =
+  'Pay runs by pay date. Amounts are the confirmed figures of submitted runs only: a run not confirmed yet has none.';
+const CAMPAIGN_BASIS: Record<string, string> = {
+  delivered: 'Delivered counts only the deliveries the channel confirmed.',
+  opened: 'Opened is blank when the channel reported none.',
+  clicked: 'Clicked is blank when the channel reported none.',
+};
+/** R03: as the API's connections.ts, by the firm's own connections. */
+const CONNECTIONS: Partial<Record<Category, { connected: boolean; message: string }>> = {
+  BOOKKEEPING: {
+    connected: false,
+    message:
+      'No client’s accounting software is connected yet, so there is no sync to report. Statuses and report dates are the firm’s own. Connect it on the client’s Bookkeeping page.',
+  },
+  PAYROLL: {
+    connected: false,
+    message:
+      'No payroll provider is connected yet. Pay runs your firm prepares still show here. Connect a provider in Integrations.',
+  },
+  COMMUNICATIONS: { connected: true, message: 'An email or text channel is connected.' },
+};
+
 const DEADLINE_BASIS =
   'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date.';
 const OPEN_DEADLINES = ['OVERDUE', 'DUE_SOON', 'UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'];
@@ -169,10 +195,10 @@ function buildRows(empty: boolean) {
     payments_received: [],
     clients: [],
     returns: [],
-    bookkeeping: [],
-    payroll: [],
+    bookkeeping_clients: [],
+    payroll_runs: [],
     leads: [],
-    communications: [],
+    campaigns: [],
     team: [],
     team_members: [],
     tasks: [],
@@ -262,10 +288,29 @@ function buildRows(empty: boolean) {
       refund: ((i * 211) % 4000) * 100,
     });
   }
-  // R03: Bookkeeping, Payroll and Communications have no connected live provider yet (zero fake data).
-  rows.bookkeeping = [];
-  rows.payroll = [];
-  rows.communications = [];
+  // R03: no accounting software is connected, but the firm's own bookkeeping clients still show;
+  // no payroll provider and no runs; an email channel, whose campaigns show what it reported.
+  for (let i = 0; i < 4; i += 1)
+    rows.bookkeeping_clients!.push({
+      client: NAMES[i]!,
+      status: (['ON_TRACK', 'NEEDS_ATTENTION', 'MISSING_DOCUMENTS', 'ON_TRACK'] as const)[i]!,
+      software: 'Not connected',
+      syncStatus: 'NOT_CONNECTED',
+      lastSyncOn: null,
+      nextReportDueOn: at(-7 * (i + 1)),
+      assignedTo: STAFF[i]!,
+    });
+  for (let i = 0; i < 4; i += 1)
+    rows.campaigns!.push({
+      campaign: ['Year-end checklist', 'Office hours', 'Document reminder', 'Welcome'][i]!,
+      channel: i === 1 ? 'ANNOUNCEMENT' : 'EMAIL',
+      sentOn: at(i * 9),
+      sent: 40 - i * 6,
+      delivered: 38 - i * 6,
+      failed: 2,
+      opened: i === 1 ? 17 : null,
+      clicked: null,
+    });
   const SRC = ['Website', 'Referral', 'Social Media', 'Event', 'Google Ads'];
   for (let i = 0; i < 60; i += 1) {
     rows.leads!.push({
@@ -367,7 +412,6 @@ function buildRows(empty: boolean) {
 const sum = (rows: Row[], key: string) =>
   rows.reduce((n, r) => n + (typeof r[key] === 'number' ? (r[key] as number) : 0), 0);
 const distinct = (rows: Row[], key: string) => new Set(rows.map((r) => r[key])).size;
-const pctOf = (a: number, b: number) => (b ? Math.round((a / b) * 1000) / 10 : null);
 
 function sources(): Record<string, SourceDef> {
   const def = (
@@ -658,53 +702,52 @@ function sources(): Record<string, SourceDef> {
         ),
       ],
     ),
-    bookkeeping: def(
-      'bookkeeping',
+    // R03: as the API's bookkeeping_clients, payroll_runs and campaigns sources.
+    bookkeeping_clients: def(
+      'bookkeeping_clients',
       'BOOKKEEPING',
-      'Bookkeeping',
-      'Bookkeeping clients and their sync status.',
+      'Bookkeeping Clients',
+      'Bookkeeping clients with their status, accounting software, sync and next report.',
       [
-        fld('clientName', 'Client Name', 'TEXT', { locked: true }),
-        fld('software', 'Accounting Software', 'STATUS', {
-          options: opts('QuickBooks Online', 'Xero', 'FreshBooks'),
+        fld('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+        fld('status', 'Status', 'STATUS', { options: opts(...BookkeepingStatus.options) }),
+        fld('software', 'Accounting Software', 'TEXT'),
+        fld('syncStatus', 'Sync Status', 'STATUS', {
+          options: opts(...BookkeepingSyncStatus.options),
         }),
-        fld('status', 'Status', 'STATUS', {
-          options: opts('On Track', 'Needs Attention', 'Overdue'),
-        }),
-        fld('updatedAt', 'Last Synced', 'DATE'),
-        fld('transactions', 'Transactions', 'NUMBER'),
+        fld('lastSyncOn', 'Last Synced', 'DATE'),
+        fld('nextReportDueOn', 'Next Report Due', 'DATE'),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
       ],
-      ['clientName', 'software', 'status', 'updatedAt', 'transactions'],
-      'updatedAt',
-      'transactions',
+      ['client', 'status', 'software', 'syncStatus', 'lastSyncOn', 'nextReportDueOn'],
+      'nextReportDueOn',
+      null,
       'status',
       '# of Clients',
-      [
-        m('bk-clients', 'Active Clients', (r) => r.length, 'NUMBER'),
-        m('bk-transactions', 'Transactions', (r) => sum(r, 'transactions'), 'NUMBER'),
-      ],
+      [m('count', 'Total Bookkeeping Clients', (r) => r.length, 'NUMBER')],
+      { dateField: null, supportsComparison: false },
     ),
-    payroll: def(
-      'payroll',
+    payroll_runs: def(
+      'payroll_runs',
       'PAYROLL',
-      'Payroll',
-      'Payroll clients and their runs.',
+      'Payroll Runs',
+      'Pay runs by pay date, with their status and confirmed amounts.',
       [
-        fld('clientName', 'Client Name', 'TEXT', { locked: true }),
-        fld('employees', 'Employees', 'NUMBER'),
-        fld('payrollTotal', 'Payroll Total', 'MONEY'),
-        fld('status', 'Status', 'STATUS', { options: opts('On Track', 'Processing') }),
-        fld('runDate', 'Run Date', 'DATE'),
+        fld('client', 'Client', 'TEXT', { locked: true }),
+        fld('payDate', 'Pay Date', 'DATE'),
+        fld('status', 'Status', 'STATUS', { options: opts(...PayrollRunStatus.options) }),
+        fld('employees', 'Employees', 'NUMBER', { aggregatable: false }),
+        fld('grossPay', 'Gross Pay', 'MONEY'),
+        fld('netPay', 'Net Pay', 'MONEY'),
+        fld('totalCost', 'Total Cost', 'MONEY'),
       ],
-      ['clientName', 'employees', 'payrollTotal', 'status', 'runDate'],
-      'runDate',
-      'payrollTotal',
+      ['client', 'payDate', 'status', 'employees', 'grossPay', 'netPay', 'totalCost'],
+      'payDate',
+      'grossPay',
       'status',
       '# of Runs',
-      [
-        m('pay-total', 'Total Payroll', (r) => sum(r, 'payrollTotal'), 'MONEY'),
-        m('pay-clients', 'Payroll Clients', (r) => distinct(r, 'clientName'), 'NUMBER'),
-      ],
+      [m('count', 'Total Payroll Runs', (r) => r.length, 'NUMBER')],
+      { restricted: true },
     ),
     leads: def(
       'leads',
@@ -737,27 +780,31 @@ function sources(): Record<string, SourceDef> {
         ),
       ],
     ),
-    communications: def(
-      'communications',
+    campaigns: def(
+      'campaigns',
       'COMMUNICATIONS',
-      'Communications',
-      'Email and text campaigns.',
+      'Campaigns',
+      'Emails, texts and announcements sent, with their delivery results.',
       [
         fld('campaign', 'Campaign', 'TEXT', { locked: true, groupable: false }),
-        fld('channel', 'Channel', 'STATUS', { options: opts('Email', 'Text') }),
+        fld('channel', 'Channel', 'STATUS', { options: opts(...CommunicationChannel.options) }),
+        fld('sentOn', 'Sent On', 'DATE'),
         fld('sent', 'Sent', 'NUMBER'),
-        fld('opened', 'Opened', 'NUMBER'),
-        fld('clicked', 'Clicked', 'NUMBER'),
-        fld('sentAt', 'Sent On', 'DATE'),
+        fld('delivered', 'Delivered', 'NUMBER'),
+        fld('failed', 'Failed', 'NUMBER'),
+        fld('opened', 'Opened', 'NUMBER', { aggregatable: false }),
+        fld('clicked', 'Clicked', 'NUMBER', { aggregatable: false }),
       ],
-      ['campaign', 'channel', 'sent', 'opened', 'clicked', 'sentAt'],
-      'sentAt',
+      ['campaign', 'channel', 'sentOn', 'sent', 'delivered', 'failed', 'opened'],
+      'sentOn',
       'sent',
       'channel',
       '# of Campaigns',
       [
-        m('sent', 'Messages Sent', (r) => sum(r, 'sent'), 'NUMBER'),
-        m('open-rate', 'Open Rate', (r) => pctOf(sum(r, 'opened'), sum(r, 'sent')), 'PERCENT'),
+        m('count', 'Total Campaigns', (r) => r.length, 'NUMBER'),
+        m('sent', 'Total Sent', (r) => sum(r, 'sent'), 'NUMBER'),
+        m('delivered', 'Total Delivered', (r) => sum(r, 'delivered'), 'NUMBER'),
+        m('failed', 'Total Failed', (r) => sum(r, 'failed'), 'NUMBER'),
       ],
     ),
     team: def(
@@ -1072,20 +1119,21 @@ const SYSTEM: {
   {
     key: 'bookkeeping-status',
     name: 'Bookkeeping Status',
-    description: 'Bookkeeping clients by status.',
+    description: 'Each bookkeeping client with its status, accounting software and last sync.',
     category: 'BOOKKEEPING',
-    source: 'bookkeeping',
-    groupBy: 'status',
-    columns: ['status', 'transactions'],
+    source: 'bookkeeping_clients',
+    groupBy: null,
+    columns: ['client', 'status', 'software', 'syncStatus', 'lastSyncOn', 'nextReportDueOn'],
   },
   {
     key: 'payroll-summary',
     name: 'Payroll Summary',
-    description: 'Payroll totals by status.',
+    description: 'Pay runs in the period, with their status and confirmed amounts.',
     category: 'PAYROLL',
-    source: 'payroll',
-    groupBy: 'status',
-    columns: ['status', 'payrollTotal', 'employees'],
+    source: 'payroll_runs',
+    groupBy: null,
+    columns: ['client', 'payDate', 'status', 'employees', 'grossPay', 'netPay', 'totalCost'],
+    showTotals: true,
   },
   {
     key: 'top-lead-sources',
@@ -1099,11 +1147,12 @@ const SYSTEM: {
   {
     key: 'communication-performance',
     name: 'Communication Performance',
-    description: 'Sent, opened and clicked by channel.',
+    description: 'Campaigns sent in the period, with their delivery results.',
     category: 'COMMUNICATIONS',
-    source: 'communications',
-    groupBy: 'channel',
-    columns: ['channel', 'sent', 'opened', 'clicked'],
+    source: 'campaigns',
+    groupBy: null,
+    columns: ['campaign', 'channel', 'sentOn', 'sent', 'delivered', 'failed', 'opened', 'clicked'],
+    showTotals: true,
   },
   {
     key: 'staff-activity',
@@ -1787,15 +1836,11 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     if (d.dataSource === 'compliance_deadlines') notices.push(DEADLINE_BASIS);
     if (d.dataSource === 'tasks' && !d.groupBy && d.columns.includes('taskAge'))
       notices.push(TASK_AGE_BASIS);
-    if (['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(d.category)) {
-      notices.push(
-        d.category === 'BOOKKEEPING'
-          ? 'Not Connected: Accounting software is not connected yet. Connect QuickBooks Online or Xero in Integrations.'
-          : d.category === 'PAYROLL'
-            ? 'Not Connected: Payroll provider is not connected yet. Connect Gusto or ADP in Integrations.'
-            : 'Not Connected: Messaging provider is not connected yet. Connect Twilio or SendGrid in Integrations.',
-      );
-    }
+    if (d.dataSource === 'bookkeeping_clients')
+      notices.push('Bookkeeping clients as of today, as the Bookkeeping page lists them.');
+    if (d.dataSource === 'payroll_runs') notices.push(PAYROLL_BASIS);
+    if (d.dataSource === 'campaigns' && !d.groupBy)
+      for (const k of d.columns) if (CAMPAIGN_BASIS[k]) notices.push(CAMPAIGN_BASIS[k]);
     if (d.dataSource === 'clients' && d.groupBy === 'status') {
       const allClients = rows['clients'] ?? [];
       if (cur.length < allClients.length) {
@@ -1816,6 +1861,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       range,
       comparisonRange: cmpRange,
       notices,
+      connection: CONNECTIONS[d.category] ?? null,
       kpis,
       chart,
       breakdown: breakdownChart(src, cur, q.breakdownBy ?? d.groupBy ?? undefined),
@@ -2093,18 +2139,17 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         const categories = (Object.keys(CATEGORY_LABEL) as Category[]).map((category) => {
           const s = SYSTEM.find((x) => x.category === category)!;
           const src = srcs[s.source]!;
-          const isDisconnected = ['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(category);
-          const cur = isDisconnected ? [] : apply(src, defOf(s.key), range);
-          const hk = isDisconnected ? null : (kpisOf(src, cur, null)[0] ?? null);
+          const cur = apply(src, defOf(s.key), range);
+          const hk = kpisOf(src, cur, null)[0] ?? null;
           return {
             category,
             label: CATEGORY_LABEL[category],
             headline: hk,
-            chart: isDisconnected ? null : breakdownChart(src, cur),
+            chart: breakdownChart(src, cur),
             reportKey: s.key,
+            connection: CONNECTIONS[category] ?? null,
             allowed: !(
-              role === 'STAFF' &&
-              (category === 'TEAM_PRODUCTIVITY' || category === 'FINANCIAL')
+              role === 'STAFF' && ['TEAM_PRODUCTIVITY', 'FINANCIAL', 'PAYROLL'].includes(category)
             ),
           };
         });
@@ -2150,7 +2195,13 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           })),
         })),
       })),
-    sources: () => run(() => Object.values(srcs).map((s) => s.meta)),
+    sources: () =>
+      run(() =>
+        Object.values(srcs).map((s) => ({
+          ...s.meta,
+          connection: CONNECTIONS[s.meta.category] ?? null,
+        })),
+      ),
     lookups: (q) =>
       run(() => {
         const query = parseInput(ReportLookupQuery, q);

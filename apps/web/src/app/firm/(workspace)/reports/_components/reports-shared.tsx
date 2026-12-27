@@ -329,3 +329,10 @@ export function ringOf(chart: ReportChart): {
   const total = chart.labels.reduce((n, _, i) => n + (chart.series[0]?.values[i] ?? 0), 0);
   return { segments, center: chart.money ? moneyWhole(total) : total.toLocaleString('en-US') };
 }
+
+/** R03: where a category's outside service is connected. Accounting software is, client by client. */
+export const CONNECT: Record<string, { href: string; label: string }> = {
+  BOOKKEEPING: { href: '/bookkeeping', label: 'Go to Bookkeeping' },
+};
+export const connectOf = (category: string) =>
+  CONNECT[category] ?? { href: '/integrations', label: 'Connect in Integrations' };

@@ -196,6 +196,14 @@ export const ReportField = z.object({
 });
 export type ReportField = z.infer<typeof ReportField>;
 
+/**
+ * Reports Review 3 R03: whether the outside service a category's data comes from is connected for
+ * the firm (accounting software, a payroll provider, an email or text channel), and what that means
+ * for its reports. Absent or null: the category needs none.
+ */
+export const ReportConnection = z.object({ connected: z.boolean(), message: z.string() });
+export type ReportConnection = z.infer<typeof ReportConnection>;
+
 export const ReportDataSource = z.object({
   key: ReportSourceKey,
   category: ReportCategory,
@@ -214,6 +222,7 @@ export const ReportDataSource = z.object({
    * it, however it is shared (Reports Review 3 R05).
    */
   restricted: z.boolean().optional(),
+  connection: ReportConnection.nullable().optional(),
 });
 export type ReportDataSource = z.infer<typeof ReportDataSource>;
 export const ReportDataSourceList = z.object({ items: z.array(ReportDataSource) });
@@ -501,6 +510,7 @@ export const ReportResult = z.object({
   comparisonRange: ReportRange.nullable(),
   /** The report's own words for why a range or comparison was adapted or turned off. */
   notices: z.array(z.string()),
+  connection: ReportConnection.nullable().optional(),
   kpis: z.array(ReportKpi),
   chart: ReportChart.nullable(),
   breakdown: ReportChart.nullable(),
@@ -552,6 +562,7 @@ export const ReportsCategoryCard = z.object({
   reportKey: ReportSystemKey,
   /** The caller may open it (Team Productivity and money reports are permission-gated). */
   allowed: z.boolean(),
+  connection: ReportConnection.nullable().optional(),
 });
 export type ReportsCategoryCard = z.infer<typeof ReportsCategoryCard>;
 

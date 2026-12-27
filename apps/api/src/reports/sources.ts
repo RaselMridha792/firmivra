@@ -1,6 +1,9 @@
 import type { TxClient } from '@firmivra/db';
 import {
+  BookkeepingStatus,
+  BookkeepingSyncStatus,
   ClientStatus,
+  CommunicationChannel,
   ComplianceDisplayStatus,
   DeadlineType,
   InvoiceStatus,
@@ -9,6 +12,8 @@ import {
   MembershipRole,
   MembershipStatus,
   PaymentStatus,
+  PayrollRunStatus,
+  ReportCadence,
   type ReportCategory,
   type ReportDataSource,
   type ReportField,
@@ -18,6 +23,8 @@ import {
   TaxPlanStatus,
   TaxReturnStatus,
 } from '@firmivra/types';
+import { readSettings } from '../bookkeeping/bookkeeping-status.service.js';
+import { providerLabel, syncStatusOf } from '../bookkeeping/bookkeeping.shared.js';
 import { DEFAULT_SETTINGS } from '../compliance/compliance.mappers.js';
 import {
   daysBetween,
@@ -26,6 +33,7 @@ import {
   OPEN_STATUSES,
   parseDay,
 } from '../compliance/compliance.shared.js';
+import { providerLabel as payrollProviderLabel } from '../payroll/payroll.shared.js';
 import { categoryOf, planInclude } from '../tax-planning/plan-read.service.js';
 import { planTotals } from '../tax-planning/tax-planning.common.js';
 import { LIVE_TASK, liveClient } from '../tasks/task-common.js';
@@ -159,6 +167,10 @@ export const MONEY_BASIS: Readonly<Record<string, string>> = {
   'receivables.discount': 'Discounts given on the unpaid invoices, taken off once.',
   'receivables.total': 'The full amount of the unpaid invoices, after any discount, tax included.',
   'receivables.paid': 'Payments received so far on the unpaid invoices, online or recorded.',
+  'payroll_runs.grossPay': 'Confirmed gross pay of the submitted runs paid in the range.',
+  'payroll_runs.netPay': 'Confirmed net pay of the submitted runs paid in the range.',
+  'payroll_runs.totalCost':
+    'Confirmed gross pay plus employer taxes and benefits, of the submitted runs paid in the range.',
   'payments_received.amount':
     'Collected: payments received in the range, by paid date, including any tax they paid; tips are apart.',
   'payments_received.tip': 'Collected: tips paid with payments received in the range.',
@@ -1068,6 +1080,275 @@ const deadlines: SourceDef = {
   },
 };
 
+// ---------- Bookkeeping ----------
+
+/**
+ * Reports Review 3 R03: the firm's bookkeeping clients as the Bookkeeping module lists them, as of
+ * today. Software and sync are "Not connected" for a client with no connection, never made up.
+ */
+const bookkeeping: SourceDef = {
+  key: 'bookkeeping_clients',
+  category: 'BOOKKEEPING',
+  label: 'Bookkeeping Clients',
+  description: 'Bookkeeping clients with their status, accounting software, sync and next report.',
+  basis: 'Bookkeeping clients as of today, as the Bookkeeping page lists them.',
+  dateField: null,
+  defaultColumns: ['client', 'status', 'software', 'syncStatus', 'lastSyncOn', 'nextReportDueOn'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'status',
+  fields: [
+    field('client', 'Client', 'TEXT', { locked: true, groupable: false }),
+    field('status', 'Status', 'STATUS', { options: BookkeepingStatus.options }),
+    field('software', 'Accounting Software', 'TEXT'),
+    field('syncStatus', 'Sync Status', 'STATUS', { options: BookkeepingSyncStatus.options }),
+    field('lastSyncOn', 'Last Synced', 'DATE', { groupable: false }),
+    field('plan', 'Plan', 'TEXT'),
+    field('cadence', 'Report Cadence', 'STATUS', { options: ReportCadence.options }),
+    field('nextReportDueOn', 'Next Report Due', 'DATE', { groupable: false }),
+    field('paused', 'Paused', 'BOOLEAN'),
+    field('assignedTo', 'Assigned To', 'TEXT'),
+  ],
+  async load(c) {
+    const { staleSyncHours } = await readSettings(c.tx, c.businessId);
+    const rows = await c.tx.bookkeepingProfile.findMany({
+      where: {
+        businessId: c.businessId,
+        archivedAt: null,
+        ...(c.reachOnly ? { engagement: { client: { assignedUserId: c.actor.userId } } } : {}),
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        status: true,
+        cadence: true,
+        nextReportDueOn: true,
+        pausedAt: true,
+        engagement: {
+          select: {
+            clientId: true,
+            package: true,
+            assignedUserId: true,
+            client: { select: { displayName: true } },
+            bookkeepingConnections: {
+              where: { status: { not: 'DISCONNECTED' } },
+              orderBy: { connectedAt: 'desc' },
+              select: { provider: true, status: true, lastSuccessfulSyncAt: true },
+            },
+          },
+        },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.engagement.assignedUserId),
+    );
+    const now = new Date();
+    return rows.map((r) => {
+      const e = r.engagement;
+      // The connection the Bookkeeping list shows: a connected one first, else the newest.
+      const live = e.bookkeepingConnections;
+      const shown = live.find((x) => x.status === 'CONNECTED') ?? live[0] ?? null;
+      return {
+        id: r.id,
+        cells: {
+          client: e.client.displayName,
+          status: r.status,
+          software: providerLabel(shown?.provider ?? null),
+          syncStatus: syncStatusOf(shown, staleSyncHours, now),
+          lastSyncOn: localDay(shown?.lastSuccessfulSyncAt, c.timezone),
+          plan: e.package,
+          cadence: r.cadence,
+          nextReportDueOn: r.nextReportDueOn?.toISOString().slice(0, 10) ?? null,
+          paused: r.pausedAt !== null,
+          assignedTo: e.assignedUserId ? (names.get(e.assignedUserId) ?? null) : null,
+        },
+        links: [link('CLIENT', e.clientId)],
+      };
+    });
+  },
+};
+
+// ---------- Payroll ----------
+
+/** The runs whose figures count, as the Payroll overview counts them (payroll-clients.service.ts). */
+const PROCESSED_RUNS: readonly string[] = ['SUBMITTED', 'PROCESSING', 'COMPLETED'];
+
+/**
+ * Reports Review 3 R03: pay runs by pay date. Payroll amounts are money data, so only those who may
+ * see money open it. A run's amounts show only once confirmed and submitted; before that, blank.
+ */
+const payroll: SourceDef = {
+  key: 'payroll_runs',
+  category: 'PAYROLL',
+  label: 'Payroll Runs',
+  description: 'Pay runs by pay date, with their status and confirmed amounts.',
+  basis:
+    'Pay runs by pay date. Amounts are the confirmed figures of submitted runs only: a run not confirmed yet has none.',
+  dateField: 'payDate',
+  defaultColumns: ['client', 'payDate', 'status', 'employees', 'grossPay', 'netPay', 'totalCost'],
+  supportsComparison: true,
+  supportsTaxToggle: false,
+  restricted: true,
+  fields: [
+    field('client', 'Client', 'TEXT', { locked: true }),
+    field('payDate', 'Pay Date', 'DATE', { groupable: false }),
+    field('periodStart', 'Period Start', 'DATE', { groupable: false }),
+    field('periodEnd', 'Period End', 'DATE', { groupable: false }),
+    field('status', 'Status', 'STATUS', { options: PayrollRunStatus.options }),
+    field('provider', 'Payroll Provider', 'TEXT'),
+    field('employees', 'Employees', 'NUMBER', { aggregatable: false }),
+    field('grossPay', 'Gross Pay', 'MONEY'),
+    field('netPay', 'Net Pay', 'MONEY'),
+    field('totalCost', 'Total Cost', 'MONEY'),
+  ],
+  async load(c) {
+    const rows = await c.tx.payrollRun.findMany({
+      where: {
+        businessId: c.businessId,
+        payDate: windowOf(c.from, c.to),
+        payrollClient: {
+          status: { not: 'ARCHIVED' },
+          ...(c.reachOnly ? { client: { assignedUserId: c.actor.userId } } : {}),
+        },
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        payDate: true,
+        periodStart: true,
+        periodEnd: true,
+        status: true,
+        figuresConfirmed: true,
+        employeeCount: true,
+        grossCents: true,
+        netCents: true,
+        totalCostCents: true,
+        payrollClient: {
+          select: {
+            clientId: true,
+            providerKey: true,
+            client: { select: { displayName: true } },
+          },
+        },
+      },
+    });
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+    return rows.map((r) => {
+      const counts = r.figuresConfirmed && PROCESSED_RUNS.includes(r.status);
+      return {
+        id: r.id,
+        cells: {
+          client: r.payrollClient.client.displayName,
+          payDate: day(r.payDate),
+          periodStart: day(r.periodStart),
+          periodEnd: day(r.periodEnd),
+          status: r.status,
+          provider: r.payrollClient.providerKey
+            ? payrollProviderLabel(r.payrollClient.providerKey)
+            : null,
+          employees: counts ? r.employeeCount : null,
+          grossPay: counts ? r.grossCents : null,
+          netPay: counts ? r.netCents : null,
+          totalCost: counts ? r.totalCostCents : null,
+        },
+        links: [link('CLIENT', r.payrollClient.clientId)],
+      };
+    });
+  },
+};
+
+// ---------- Communications ----------
+
+/** Recipient states that prove a delivery (communications-results.service.ts). */
+const DELIVERED: readonly string[] = ['DELIVERED', 'OPENED', 'CLICKED', 'UNSUBSCRIBED'];
+
+/**
+ * Reports Review 3 R03: the campaigns that went out, counted from their recipients as a campaign's
+ * own Results page counts them. Staff see the campaigns they made and the announcements, as in
+ * Communications. Never a recipient's name or address, nor a message's text.
+ */
+const campaigns: SourceDef = {
+  key: 'campaigns',
+  category: 'COMMUNICATIONS',
+  label: 'Campaigns',
+  description: 'Emails, texts and announcements sent, with their delivery results.',
+  dateField: 'sentOn',
+  defaultColumns: ['campaign', 'channel', 'sentOn', 'sent', 'delivered', 'failed', 'opened'],
+  supportsComparison: true,
+  supportsTaxToggle: false,
+  restricted: false,
+  breakdownBy: 'channel',
+  fieldBasis: {
+    delivered: 'Delivered counts only the deliveries the channel confirmed.',
+    opened: 'Opened is blank when the channel reported none.',
+    clicked: 'Clicked is blank when the channel reported none.',
+  },
+  fields: [
+    field('campaign', 'Campaign', 'TEXT', { locked: true, groupable: false }),
+    field('channel', 'Channel', 'STATUS', { options: CommunicationChannel.options }),
+    field('sentOn', 'Sent On', 'DATE', { groupable: false }),
+    field('createdBy', 'Created By', 'TEXT'),
+    field('sent', 'Sent', 'NUMBER'),
+    field('delivered', 'Delivered', 'NUMBER'),
+    field('failed', 'Failed', 'NUMBER'),
+    field('opened', 'Opened', 'NUMBER', { aggregatable: false }),
+    field('clicked', 'Clicked', 'NUMBER', { aggregatable: false }),
+  ],
+  async load(c) {
+    const where = {
+      businessId: c.businessId,
+      archivedAt: null,
+      status: 'SENT' as const,
+      sentAt: windowOf(c.from, c.to),
+      ...(c.reachOnly
+        ? { OR: [{ createdByUserId: c.actor.userId }, { channel: 'ANNOUNCEMENT' as const }] }
+        : {}),
+    };
+    const rows = await c.tx.communication.findMany({
+      where,
+      take: MAX_ROWS + 1,
+      select: { id: true, name: true, channel: true, sentAt: true, createdByUserId: true },
+    });
+    // One row per campaign and state; an open or a click is counted once a recipient.
+    const groups = await c.tx.communicationRecipient.groupBy({
+      by: ['communicationId', 'status'],
+      where: { businessId: c.businessId, communication: where },
+      _count: { _all: true, firstOpenedAt: true, firstClickedAt: true },
+    });
+    const byCampaign = new Map<string, typeof groups>();
+    for (const g of groups)
+      byCampaign.set(g.communicationId, [...(byCampaign.get(g.communicationId) ?? []), g]);
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.createdByUserId),
+    );
+    return rows.map((r) => {
+      const mine = byCampaign.get(r.id) ?? [];
+      const count = (is: (status: string) => boolean) =>
+        mine.filter((g) => is(g.status)).reduce((n, g) => n + g._count._all, 0);
+      return {
+        id: r.id,
+        cells: {
+          campaign: r.name,
+          channel: r.channel,
+          sentOn: localDay(r.sentAt, c.timezone),
+          createdBy: names.get(r.createdByUserId) ?? null,
+          sent: count((s) => s !== 'QUEUED' && s !== 'NOT_SENT'),
+          delivered: count((s) => DELIVERED.includes(s)),
+          failed: count((s) => s === 'FAILED' || s === 'BOUNCED'),
+          opened: mine.reduce((n, g) => n + g._count.firstOpenedAt, 0) || null,
+          clicked: mine.reduce((n, g) => n + g._count.firstClickedAt, 0) || null,
+        },
+        links: [link('CAMPAIGN', r.id)],
+      };
+    });
+  },
+};
+
 export const SOURCES: readonly SourceDef[] = [
   clients,
   invoices,
@@ -1077,6 +1358,9 @@ export const SOURCES: readonly SourceDef[] = [
   taxReturns,
   taxPlans,
   deadlines,
+  bookkeeping,
+  payroll,
+  campaigns,
   tasks,
   team,
 ];

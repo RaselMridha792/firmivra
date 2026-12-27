@@ -52,6 +52,7 @@ import type {
   DashboardQuery,
 } from './reports-input.js';
 import { scheduleInclude, toScheduleRows } from './schedule-rows.js';
+import { connectionOf } from './connections.js';
 import { MAX_ROWS, type Row, SOURCES, type SourceDef, sourceOf, toCatalog } from './sources.js';
 import { INSIGHT_RULES } from './metric-definitions.js';
 import type { z } from 'zod';
@@ -164,9 +165,18 @@ export class ReportsService {
     return { categories: [...categories.values()] };
   }
 
-  sources(tenant: TenantContext): ReportDataSource[] {
+  sources(businessId: string, tenant: TenantContext): Promise<ReportDataSource[]> {
     const restricted = canSeeRestricted(tenant);
-    return SOURCES.filter((s) => !s.restricted || restricted).map((s) => toCatalog(s, restricted));
+    return this.inFirm(businessId, async (tx) => {
+      const items: ReportDataSource[] = [];
+      for (const s of SOURCES)
+        if (!s.restricted || restricted)
+          items.push({
+            ...toCatalog(s, restricted),
+            connection: await connectionOf(tx, businessId, s.category),
+          });
+      return items;
+    });
   }
 
   lookups(
@@ -678,7 +688,13 @@ export class ReportsService {
         });
         runId = row.id;
       }
-      return { title: resolved.title, target: resolved.target, ...out.result, runId };
+      return {
+        title: resolved.title,
+        target: resolved.target,
+        ...out.result,
+        connection: await connectionOf(tx, businessId, resolved.category),
+        runId,
+      };
     });
   }
 
@@ -713,7 +729,8 @@ export class ReportsService {
         const resolved = await this.resolve(ctx, { kind: 'SYSTEM', key });
         const out = await this.execute(ctx, resolved, {
           date,
-          compareTo,
+          // A list as it stands has no earlier period: no comparison, rather than a refusal.
+          compareTo: source.supportsComparison ? compareTo : 'NONE',
           ...(extraFilters ? { extraFilters } : {}),
           page: 1,
           pageSize: 1,
@@ -736,6 +753,9 @@ export class ReportsService {
       const filed = await summarize('returns_filed');
       const leads = await summarize('lead_pipeline');
       const tasks = await summarize('task_workload');
+      const books = await summarize('bookkeeping_status');
+      const payRuns = await summarize('payroll_summary');
+      const sent = await summarize('communication_performance');
       const totalClients = await tx.client.count({
         where: {
           businessId,
@@ -813,7 +833,8 @@ export class ReportsService {
               return k ? { ...k, label } : null;
             })()
           : null,
-        chart: s?.out.computed.chart ?? null,
+        // A list as of today has no chart over time: its breakdown instead.
+        chart: s?.out.computed.chart ?? s?.out.computed.breakdown ?? null,
         reportKey: key,
         allowed: s !== null,
       });
@@ -821,7 +842,19 @@ export class ReportsService {
         card('FINANCIAL', revenue, 'revenue_summary', 'amount', 'Revenue'),
         card('CLIENT', newClients, 'new_clients', 'count', 'New Clients'),
         card('TAX', filed, 'returns_filed', 'count', 'Returns Filed'),
+        {
+          ...card('BOOKKEEPING', books, 'bookkeeping_status', 'count', 'Bookkeeping Clients'),
+          connection: await connectionOf(tx, businessId, 'BOOKKEEPING'),
+        },
+        {
+          ...card('PAYROLL', payRuns, 'payroll_summary', 'count', 'Payroll Runs'),
+          connection: await connectionOf(tx, businessId, 'PAYROLL'),
+        },
         card('LEADS', leads, 'lead_pipeline', 'count', 'Leads'),
+        {
+          ...card('COMMUNICATIONS', sent, 'communication_performance', 'count', 'Campaigns Sent'),
+          connection: await connectionOf(tx, businessId, 'COMMUNICATIONS'),
+        },
         card('TEAM_PRODUCTIVITY', tasks, 'task_workload', 'count', 'Tasks'),
       ];
 

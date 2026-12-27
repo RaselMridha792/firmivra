@@ -100,8 +100,8 @@ export class ReportsController {
   }
 
   @Get('sources')
-  sources(@CurrentTenant() tenant: TenantContext): ReportDataSourceList {
-    return { items: this.reports.sources(tenant) };
+  async sources(@CurrentTenant() tenant: TenantContext): Promise<ReportDataSourceList> {
+    return { items: await this.reports.sources(tenant.businessId, tenant) };
   }
 
   @Get('lookups')

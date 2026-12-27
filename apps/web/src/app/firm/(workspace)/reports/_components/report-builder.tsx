@@ -45,6 +45,7 @@ import {
   CategoryTile,
   PRESETS,
   RP_KEY,
+  connectOf,
   card,
   formatCell,
   kpiMoney,
@@ -121,6 +122,37 @@ export const FIELD_DEFINITIONS: Record<string, Record<string, FieldDefinition>> 
     dueOn: { definition: 'The day payment is due. Aging counts from it, never the invoice date.' },
     daysOverdue: {
       definition: 'Days past the due date, in the firm’s days; empty before it is due.',
+    },
+  },
+  // Reports Review 3 R03: as the API counts them (sources.ts).
+  bookkeeping_clients: {
+    syncStatus: {
+      definition:
+        'The client’s accounting software sync, as the Bookkeeping page shows it. Not Connected when the client has none.',
+    },
+    lastSyncOn: { definition: 'The day of the last sync that worked; empty when there is none.' },
+  },
+  payroll_runs: {
+    employees: { definition: 'Employees in the run, once its figures are confirmed.' },
+    grossPay: {
+      definition: 'Confirmed gross pay of a submitted run; empty until it is confirmed.',
+    },
+    netPay: { definition: 'Confirmed net pay of a submitted run; empty until it is confirmed.' },
+    totalCost: {
+      definition: 'Gross pay plus employer taxes and benefits, once the run is confirmed.',
+    },
+  },
+  campaigns: {
+    sent: { definition: 'Recipients the campaign went out to. Sent does not mean delivered.' },
+    delivered: { definition: 'Recipients whose delivery the channel confirmed.' },
+    failed: { definition: 'Recipients the campaign bounced from or could not be sent to.' },
+    opened: {
+      definition:
+        'Recipients who opened it, each counted once; empty when the channel reported none.',
+    },
+    clicked: {
+      definition:
+        'Recipients who clicked in it, each counted once; empty when the channel reported none.',
     },
   },
   compliance_deadlines: {
@@ -670,6 +702,7 @@ export function ReportBuilder() {
             <div className="grid gap-3 sm:grid-cols-2">
               <Select
                 label="Date Range"
+                disabled={src?.dateField === null}
                 value={fixed ? 'custom' : preset}
                 onChange={(e) => {
                   if (e.target.value === 'custom') setPicking(true);
@@ -684,6 +717,12 @@ export function ReportBuilder() {
                 ]}
               />
             </div>
+            {src?.dateField === null ? (
+              <p className="text-xs text-muted" data-testid="no-range">
+                {src.label} is a list as of today: it has no date to range by. Use a filter on one
+                of its dates instead.
+              </p>
+            ) : null}
             <FilterRows fields={filterFields} rows={conds} onChange={setConds} />
             {kept && (kept.filters.logic === 'OR' || kept.filters.groups.length) ? (
               <p className="text-sm text-muted" data-testid="kept-filters">
@@ -800,22 +839,18 @@ export function ReportBuilder() {
                 The preview could not run: {previewError}
               </p>
             ) : null}
-            {['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(category) ? (
+            {src?.connection?.connected === false ? (
               <div
                 className="mb-3 flex flex-col items-center justify-center gap-2 rounded-xl border border-divider bg-canvas p-6 text-center"
                 data-testid="builder-not-connected"
               >
                 <p className="font-semibold text-heading">Provider Not Connected</p>
-                <p className="max-w-sm text-xs text-muted">
-                  {category === 'BOOKKEEPING'
-                    ? 'Connect QuickBooks Online or Xero in Integrations.'
-                    : category === 'PAYROLL'
-                      ? 'Connect Gusto or ADP in Integrations.'
-                      : 'Connect Twilio or SendGrid in Integrations.'}{' '}
-                  You can configure fields and filters; live data appears once connected.
-                </p>
-                <Link href="/integrations" className="text-xs font-semibold text-link underline">
-                  Connect in Integrations →
+                <p className="max-w-sm text-xs text-muted">{src.connection.message}</p>
+                <Link
+                  href={connectOf(src.category).href}
+                  className="text-xs font-semibold text-link underline"
+                >
+                  {connectOf(src.category).label} →
                 </Link>
               </div>
             ) : null}

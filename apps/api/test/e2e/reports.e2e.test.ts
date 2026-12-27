@@ -375,7 +375,10 @@ describe('the dashboard', () => {
       'FINANCIAL',
       'CLIENT',
       'TAX',
+      'BOOKKEEPING',
+      'PAYROLL',
       'LEADS',
+      'COMMUNICATIONS',
       'TEAM_PRODUCTIVITY',
     ]);
     expect(d.categories.every((c) => c.allowed)).toBe(true);
@@ -457,6 +460,8 @@ describe('the dashboard', () => {
       'tax_returns',
       'tax_plans',
       'compliance_deadlines',
+      'bookkeeping_clients',
+      'campaigns',
     ]);
     // Sensitive fields (an email, a phone) are offered only to those who may see them.
     expect(
@@ -2904,5 +2909,354 @@ describe('Compliance & Deadlines (Reports Review 3 R-N02)', () => {
       ),
     );
     expect(rowsOf(other).map(([name]) => name)).toEqual(['other firm']);
+  });
+});
+
+describe('Bookkeeping, Payroll and Communications in the builder (Reports Review 3 R03)', () => {
+  const sourcesFor = async (who: Who, firm: 'a' | 'b' = 'a') =>
+    ReportDataSourceList.parse(ok(await call('get', '/reports/sources', who, undefined, firm)))
+      .items;
+  const cardOf = async (category: string, who: Who = people.ownerA) =>
+    ReportsDashboard.parse(ok(await call('get', '/reports?preset=this_year', who))).categories.find(
+      (c) => c.category === category,
+    )!;
+  const cellsOf = (r: ReportResult) => r.table.rows.map((x) => x.cells);
+
+  it('offers the three categories, says nothing is connected and invents no number', async () => {
+    const items = await sourcesFor(people.ownerA);
+    for (const [key, category] of [
+      ['bookkeeping_clients', 'BOOKKEEPING'],
+      ['payroll_runs', 'PAYROLL'],
+      ['campaigns', 'COMMUNICATIONS'],
+    ]) {
+      const source = items.find((s) => s.key === key)!;
+      expect(source.category).toBe(category);
+      expect(source.connection).toMatchObject({ connected: false });
+      const card = await cardOf(category!);
+      expect(card.connection?.connected).toBe(false);
+      expect(card.headline?.value).toBe(0);
+      const report = await result({
+        target: { kind: 'SYSTEM', key: card.reportKey },
+      });
+      expect(report.table.rows).toEqual([]);
+      expect(report.connection).toEqual(source.connection);
+    }
+    // A category that needs no outside service has no connection to speak of.
+    expect(items.find((s) => s.key === 'clients')!.connection).toBeNull();
+    // Payroll amounts are money data; the other two are for Staff as well.
+    const staff = (await sourcesFor(people.staffA)).map((s) => s.key);
+    expect(staff).toEqual(expect.arrayContaining(['bookkeeping_clients', 'campaigns']));
+    expect(staff).not.toContain('payroll_runs');
+    expect(await cardOf('PAYROLL', people.staffA)).toMatchObject({
+      allowed: false,
+      headline: null,
+      chart: null,
+    });
+  });
+
+  it('Bookkeeping lists the clients with their real software and sync, and Staff see only theirs', async () => {
+    const synced = ago(0);
+    const add = (firm: 'a' | 'b', clientId: string, service: string, over: object = {}) =>
+      inFirm(firm, async (tx) => {
+        const engagement = await tx.engagement.create({
+          data: { businessId: firms[firm], clientId, serviceId: service, title: 'Books (fake)' },
+        });
+        await tx.bookkeepingProfile.create({
+          data: { businessId: firms[firm], engagementId: engagement.id, ...over },
+        });
+        return engagement.id;
+      });
+    const connected = await add('a', clients.c1, serviceId, { status: 'ON_TRACK' });
+    await add('a', clients.c2, serviceId, { status: 'OVERDUE' });
+    await add('a', clients.c3, serviceId, { archivedAt: new Date() });
+    const serviceB = await inFirm('b', (tx) =>
+      tx.service.create({ data: { businessId: firms.b, kind: 'BOOKKEEPING', name: 'Books B' } }),
+    );
+    await add('b', clients.cB, serviceB.id);
+
+    // Clients but no software: the rows show, each saying it is not connected.
+    const before = await result({ target: { kind: 'SYSTEM', key: 'bookkeeping_status' } });
+    expect(before.connection?.connected).toBe(false);
+    expect(cellsOf(before)).toHaveLength(2);
+    for (const c of cellsOf(before))
+      expect(c).toMatchObject({
+        software: 'Not connected',
+        syncStatus: 'NOT_CONNECTED',
+        lastSyncOn: null,
+        nextReportDueOn: null,
+      });
+
+    await inFirm('a', (tx) =>
+      tx.bookkeepingConnection.create({
+        data: {
+          businessId: firms.a,
+          engagementId: connected,
+          provider: 'quickbooks',
+          providerCompanyId: `fake-${run}`,
+          lastSyncAt: synced,
+          lastSuccessfulSyncAt: synced,
+        },
+      }),
+    );
+    const after = await result({ target: { kind: 'SYSTEM', key: 'bookkeeping_status' } });
+    expect(after.connection?.connected).toBe(true);
+    expect(
+      cellsOf(after)
+        .map((c) => [c.status, c.software, c.syncStatus])
+        .sort(),
+    ).toEqual([
+      ['ON_TRACK', 'QuickBooks Online', 'SYNCED'],
+      ['OVERDUE', 'Not connected', 'NOT_CONNECTED'],
+    ]);
+    // The dashboard counts the same clients, by status.
+    const card = await cardOf('BOOKKEEPING');
+    expect(card.headline?.value).toBe(2);
+    expect(card.chart?.labels).toHaveLength(2);
+
+    const staff = await result(
+      { target: { kind: 'SYSTEM', key: 'bookkeeping_status' } },
+      people.staffA,
+    );
+    expect(staff.table.rows.map((r) => r.links[0]!.id)).toEqual([clients.c1]);
+    const other = ReportResult.parse(
+      ok(
+        await runReport(
+          { target: { kind: 'SYSTEM', key: 'bookkeeping_status' } },
+          people.ownerB,
+          'b',
+        ),
+      ),
+    );
+    expect(other.table.rows.map((r) => r.links[0]!.id)).toEqual([clients.cB]);
+    expect(other.connection?.connected).toBe(false);
+  });
+
+  it('Payroll shows only the confirmed amounts of submitted runs, by pay date', async () => {
+    const date = (d: string) => new Date(`${d}T00:00:00.000Z`);
+    const stamp = date('2026-01-05');
+    const figures = {
+      figuresConfirmed: true,
+      employeeCount: 4,
+      grossCents: 100_000,
+      netCents: 75_000,
+      totalCostCents: 110_000,
+    };
+    const addRuns = (firm: 'a' | 'b', clientId: string) =>
+      inFirm(firm, async (tx) => {
+        const businessId = firms[firm];
+        const service = await tx.service.create({
+          data: { businessId, kind: 'PAYROLL', name: 'Payroll' },
+        });
+        const engagement = await tx.engagement.create({
+          data: { businessId, clientId, serviceId: service.id, title: 'Payroll (fake)' },
+        });
+        const client = await tx.payrollClient.create({
+          data: {
+            businessId,
+            clientId,
+            engagementId: engagement.id,
+            status: 'ON_TRACK',
+            frequency: 'MONTHLY',
+            providerKey: 'gusto',
+          },
+        });
+        const add = (month: string, over: object) =>
+          tx.payrollRun.create({
+            data: {
+              businessId,
+              payrollClientId: client.id,
+              periodStart: date(`2026-${month}-01`),
+              periodEnd: date(`2026-${month}-15`),
+              payDate: date(`2026-${month}-20`),
+              frequency: 'MONTHLY',
+              ...over,
+            },
+          });
+        await add('01', {
+          ...figures,
+          status: 'COMPLETED',
+          readyAt: stamp,
+          approvedAt: stamp,
+          approvedByUserId: firm === 'a' ? people.ownerA.id : people.ownerB.id,
+          submittedAt: stamp,
+          completedAt: stamp,
+        });
+        // Figures typed in, but the run is still being prepared: they do not count yet.
+        await add('02', { ...figures, figuresConfirmed: false, status: 'IN_PROGRESS' });
+      });
+    await addRuns('a', clients.c2);
+    await addRuns('b', clients.cB);
+
+    const run2026 = {
+      target: { kind: 'SYSTEM', key: 'payroll_summary' },
+      date: { rule: 'FIXED', from: '2026-01-01', to: '2026-02-28' },
+    };
+    const r = await result(run2026);
+    expect(r.connection?.connected).toBe(false);
+    expect(cellsOf(r)).toEqual([
+      expect.objectContaining({
+        payDate: '2026-02-20',
+        status: 'IN_PROGRESS',
+        employees: null,
+        grossPay: null,
+        netPay: null,
+        totalCost: null,
+      }),
+      expect.objectContaining({
+        payDate: '2026-01-20',
+        status: 'COMPLETED',
+        employees: 4,
+        grossPay: 100_000,
+        netPay: 75_000,
+        totalCost: 110_000,
+      }),
+    ]);
+    expect(r.table.totals).toMatchObject({ grossPay: 100_000, totalCost: 110_000 });
+    expect(r.notices.join(' ')).toMatch(/confirmed figures of submitted runs only/);
+
+    for (const who of [people.staffA, people.managerA])
+      expectError(await runReport(run2026, who), 403, 'FIELD_NOT_ALLOWED');
+    const other = ReportResult.parse(ok(await runReport(run2026, people.ownerB, 'b')));
+    expect(new Set(other.table.rows.map((x) => x.links[0]!.id))).toEqual(new Set([clients.cB]));
+
+    await inFirm('a', (tx) =>
+      tx.integrationConnection.create({
+        data: {
+          businessId: firms.a,
+          provider: 'gusto',
+          status: 'CONNECTED',
+          secretRef: `fake/${run}`,
+        },
+      }),
+    );
+    expect((await cardOf('PAYROLL')).connection?.connected).toBe(true);
+    // Another firm's connection is never this firm's.
+    expect(
+      (await sourcesFor(people.ownerB, 'b')).find((s) => s.key === 'payroll_runs')!.connection
+        ?.connected,
+    ).toBe(false);
+  });
+
+  it('Communications counts what the channel proved, and Staff see their campaigns and the announcements', async () => {
+    const tag = mark('Campaign');
+    const send = async (
+      firm: 'a' | 'b',
+      name: string,
+      channel: 'EMAIL' | 'ANNOUNCEMENT',
+      by: string,
+      recipients: { clientId: string; data: object }[],
+    ) =>
+      inFirm(firm, async (tx) => {
+        const businessId = firms[firm];
+        const n = recipients.length;
+        const c = await tx.communication.create({
+          data: {
+            businessId,
+            name: `${tag} ${name}`,
+            channel,
+            ...(channel === 'EMAIL' ? { subject: 'Not for a report' } : {}),
+            body: 'Not for a report',
+            status: 'SENDING',
+            startedAt: new Date(),
+            selectedCount: n,
+            autoExcludedCount: 0,
+            manualExcludedCount: 0,
+            finalCount: n,
+            createdByUserId: by,
+          },
+        });
+        for (const r of recipients)
+          await tx.communicationRecipient.create({
+            data: {
+              businessId,
+              communicationId: c.id,
+              clientId: r.clientId,
+              addressMask: 'j***@report.test',
+              ...r.data,
+            },
+          });
+        await tx.communication.update({
+          where: { id: c.id },
+          data: { status: 'SENT', sentAt: new Date() },
+        });
+        return c.id;
+      });
+    const now = new Date();
+    const mail = await send('a', 'mail', 'EMAIL', people.ownerA.id, [
+      { clientId: clients.c1, data: { status: 'SENT', sentAt: now } },
+      { clientId: clients.c2, data: { status: 'DELIVERED', sentAt: now, deliveredAt: now } },
+      { clientId: clients.c3, data: { status: 'BOUNCED', failureCode: 'bounced_hard' } },
+    ]);
+    await send('a', 'notice', 'ANNOUNCEMENT', people.ownerA.id, [
+      {
+        clientId: clients.c1,
+        data: { status: 'OPENED', deliveredAt: now, firstOpenedAt: now, openCount: 3 },
+      },
+      { clientId: clients.c2, data: { status: 'NOT_SENT', failureCode: 'no_consent' } },
+    ]);
+    await send('a', 'mine', 'EMAIL', people.staffA.id, [
+      { clientId: clients.c1, data: { status: 'SENT', sentAt: now } },
+    ]);
+    await send('b', 'other firm', 'EMAIL', people.ownerB.id, [
+      { clientId: clients.cB, data: { status: 'SENT', sentAt: now } },
+    ]);
+
+    const target = {
+      target: { kind: 'SYSTEM', key: 'communication_performance' },
+      // The last days, so a run on January 1 still has them.
+      date: { rule: 'ROLLING', preset: 'last_7_days' },
+      search: tag,
+    };
+    const r = await result(target);
+    const by = (name: string) => cellsOf(r).find((c) => c.campaign === `${tag} ${name}`);
+    // Sent is not delivered; an email channel that reported no open leaves it blank, not zero.
+    expect(by('mail')).toMatchObject({
+      channel: 'EMAIL',
+      sent: 3,
+      delivered: 1,
+      failed: 1,
+      opened: null,
+      clicked: null,
+    });
+    // One recipient who opened three times is one open; one never sent is not sent.
+    expect(by('notice')).toMatchObject({ sent: 1, delivered: 1, failed: 0, opened: 1 });
+    expect(r.table.totals).toMatchObject({ sent: 5, delivered: 2, failed: 1 });
+    expect(r.table.rows.find((x) => x.cells.campaign === `${tag} mail`)!.links).toEqual([
+      { kind: 'CAMPAIGN', id: mail },
+    ]);
+    expect(JSON.stringify(r)).not.toMatch(/Not for a report|report\.test/);
+
+    const names = (x: ReportResult) =>
+      cellsOf(x)
+        .map((c) => String(c.campaign).slice(tag.length + 1))
+        .sort();
+    expect(names(await result(target, people.staffA))).toEqual(['mine', 'notice']);
+    const other = ReportResult.parse(ok(await runReport(target, people.ownerB, 'b')));
+    expect(names(other)).toEqual(['other firm']);
+  });
+
+  it('a custom report of a new category filters, groups, saves and exports', async () => {
+    const definition = def({
+      category: 'BOOKKEEPING',
+      dataSource: 'bookkeeping_clients',
+      columns: ['client', 'status', 'software'],
+      filters: {
+        logic: 'AND',
+        conditions: [{ field: 'status', op: 'IS_ANY_OF', value: ['OVERDUE'] }],
+        groups: [],
+      },
+    });
+    const saved = await saveReport({ definition });
+    const target = { kind: 'SAVED', id: saved.id };
+    expect((await result({ target })).table.rows.map((r) => r.cells.status)).toEqual(['OVERDUE']);
+    const made = ReportRunStatusView.parse(
+      ok(await call('post', '/reports/exports', people.ownerA, { run: { target }, format: 'CSV' })),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: made.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Client","Status","Accounting Software"');
+    expect(csv).toContain('"OVERDUE","Not connected"');
   });
 });

@@ -55,6 +55,7 @@ import {
   PRESETS,
   RP_ERRORS,
   RP_KEY,
+  connectOf,
   ringOf,
   card,
   formatCell,
@@ -606,25 +607,22 @@ export function ReportDetail({ reportId }: { reportId: string }) {
           ← Back to {from && !from.startsWith('/reports') ? originLabel(from) : 'Reports'}
         </Link>
       </header>
-      {['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(r?.category ?? '') ? (
+      {r?.connection?.connected === false ? (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-divider bg-canvas p-4 text-sm"
           data-testid="category-not-connected-banner"
         >
-          <div className="flex items-center gap-2 text-heading">
-            <span className="size-2 rounded-full bg-border" />
+          <p className="flex min-w-0 items-center gap-2 text-heading">
+            <span aria-hidden className="size-2 shrink-0 rounded-full bg-border" />
             <span>
-              <strong>Not Connected:</strong>{' '}
-              {r?.category === 'BOOKKEEPING'
-                ? 'Bookkeeping reports require QuickBooks Online or Xero.'
-                : r?.category === 'PAYROLL'
-                  ? 'Payroll reports require Gusto or ADP.'
-                  : 'Communications reports require Twilio or SendGrid.'}{' '}
-              Connect in Integrations to load live provider data.
+              <strong>Not Connected:</strong> {r.connection.message}
             </span>
-          </div>
-          <Link href="/integrations" className="font-semibold text-link hover:underline">
-            Go to Integrations →
+          </p>
+          <Link
+            href={connectOf(r.category).href}
+            className="font-semibold text-link hover:underline"
+          >
+            {connectOf(r.category).label} →
           </Link>
         </div>
       ) : null}
@@ -932,18 +930,12 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                 pageSize={10}
                 loading={q.isPending}
                 emptyTitle={
-                  ['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(r?.category ?? '')
-                    ? 'Provider Not Connected'
-                    : 'No results'
+                  r?.connection?.connected === false ? 'Provider Not Connected' : 'No results'
                 }
                 emptyText={
-                  r?.category === 'BOOKKEEPING'
-                    ? 'Accounting software is not connected yet. Connect QuickBooks Online or Xero in Integrations.'
-                    : r?.category === 'PAYROLL'
-                      ? 'Payroll provider is not connected yet. Connect Gusto or ADP in Integrations.'
-                      : r?.category === 'COMMUNICATIONS'
-                        ? 'Messaging provider is not connected yet. Connect Twilio or SendGrid in Integrations.'
-                        : 'There is no data in this range. Try another range or filter.'
+                  r?.connection?.connected === false
+                    ? r.connection.message
+                    : 'There is no data in this range. Try another range or filter.'
                 }
                 server={{
                   page: r?.table.page ?? 1,

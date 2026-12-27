@@ -30,6 +30,7 @@ import {
   PRESETS,
   RP_ERRORS,
   RP_KEY,
+  connectOf,
   ringOf,
   card,
   dateTimeText,
@@ -225,9 +226,9 @@ export function ReportsDashboard() {
             data-testid="category-cards"
           >
             {(d?.categories ?? []).map((c) => {
-              const isDisconnected = ['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(
-                c.category,
-              );
+              // R03: no provider and nothing of the firm's own to show yet.
+              const isDisconnected =
+                c.allowed && c.connection?.connected === false && !c.headline?.value;
               return (
                 <li key={c.category}>
                   <section className={`${card} flex h-full flex-col gap-2`} aria-label={c.label}>
@@ -253,13 +254,7 @@ export function ReportsDashboard() {
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted">
                           <span className="size-2 rounded-full bg-border" /> Not Connected
                         </span>
-                        <p className="text-xs text-muted">
-                          {c.category === 'BOOKKEEPING'
-                            ? 'Accounting software is not connected yet. Connect QuickBooks Online or Xero in Integrations.'
-                            : c.category === 'PAYROLL'
-                              ? 'Payroll provider is not connected yet. Connect Gusto or ADP in Integrations.'
-                              : 'Messaging provider is not connected yet. Connect Twilio or SendGrid in Integrations.'}
-                        </p>
+                        <p className="text-xs text-muted">{c.connection?.message}</p>
                       </div>
                     ) : c.chart && c.allowed ? (
                       <DonutChart
@@ -278,10 +273,10 @@ export function ReportsDashboard() {
                     {isDisconnected ? (
                       <div className="mt-auto flex flex-col gap-2">
                         <Link
-                          href="/integrations"
+                          href={connectOf(c.category).href}
                           className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-border px-4 text-sm font-medium text-action hover:bg-canvas"
                         >
-                          Connect in Integrations{' '}
+                          {connectOf(c.category).label}{' '}
                           <ArrowRight aria-hidden weight="bold" className="size-4" />
                         </Link>
                         <Link
