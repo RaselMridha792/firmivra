@@ -70,6 +70,7 @@ import { AdminSalesModule } from './admin-sales/admin-sales.module.js';
 import { CrmModule } from './crm/crm.module.js';
 import { AdminWebsiteModule } from './admin-website/admin-website.module.js';
 import { PublicPlansModule } from './public-plans/public-plans.module.js';
+import { PublicDemoRequestsModule } from './public-demo-requests/public-demo-requests.module.js';
 import { TeamModule } from './team/team.controller.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { AutomationsModule } from './automations/automations.module.js';
@@ -189,6 +190,7 @@ export class AppModule {
         CrmModule,
         AdminWebsiteModule,
         PublicPlansModule,
+        PublicDemoRequestsModule,
         WorkspacesModule,
         TasksModule,
         DashboardModule,

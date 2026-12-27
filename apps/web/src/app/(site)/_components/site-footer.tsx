@@ -11,6 +11,7 @@ import { copyrightYear, type SiteAccountLinks } from '../../../lib/site-links';
 import logoWhite from '../../../components/app-shell/firmivra-logo-white.png';
 import about from './art/footer/about.svg';
 import contact from './art/footer/contact.svg';
+import demo from './art/footer/demo.svg';
 import faq from './art/footer/faq.svg';
 import features from './art/footer/features.svg';
 import home from './art/footer/home.svg';
@@ -21,9 +22,11 @@ import signup from './art/footer/signup.svg';
 import support from './art/footer/support.svg';
 import terms from './art/footer/terms.svg';
 import workflow from './art/footer/workflow.svg';
+import { ScheduleDemoButton } from './schedule-demo';
 
 interface FooterLink {
   label: string;
+  /** Empty for Schedule Demo, which opens the demo request dialog (FIR-70 H07). */
   href: string;
   icon: StaticImageData;
 }
@@ -56,6 +59,7 @@ export function SiteFooter({ links }: { links: SiteAccountLinks }) {
     {
       title: 'Your next step',
       items: [
+        { label: 'Schedule Demo', href: '', icon: demo },
         { label: 'Start a 14-day free trial', href: links.trial, icon: signup },
         { label: 'Log In', href: links.logIn, icon: login },
       ],
@@ -149,6 +153,9 @@ function FooterAnchor({ item }: { item: FooterLink }) {
   );
   const className =
     'flex items-center gap-4 font-bold hover:text-site-mint focus-visible:outline-white';
+  if (item.href === '') {
+    return <ScheduleDemoButton className={className}>{inner}</ScheduleDemoButton>;
+  }
   return item.href.startsWith('/') ? (
     <Link href={item.href} className={className}>
       {inner}

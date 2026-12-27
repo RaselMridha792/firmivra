@@ -1,15 +1,17 @@
 'use client';
 
-import { List, PencilSimple, X } from '@phosphor-icons/react';
+import { CalendarBlank, List, PencilSimple, X } from '@phosphor-icons/react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { isCurrentSitePage, SITE_NAV, type SiteAccountLinks } from '../../../lib/site-links';
 import logo from '../../../components/app-shell/firmivra-logo.png';
+import { ScheduleDemoButton } from './schedule-demo';
 
 /**
- * The website header (FIR-70 H01): logo, the seven page links and the account buttons. On small
+ * The website header (FIR-70 H01): logo, the seven page links and the account buttons
+ * (Schedule Demo opens the demo request dialog, H07). On small
  * screens the links fold into a menu button. Log In, Sign Up and the trial leave the website for
  * the firm workspace host (lib/site-links.ts).
  */
@@ -75,6 +77,10 @@ export function SiteHeader({ links }: { links: SiteAccountLinks }) {
             })}
           </ul>
           <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap min-[1150px]:ml-auto min-[1150px]:flex-nowrap min-[1150px]:items-center">
+            <ScheduleDemoButton className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-2 text-sm font-bold whitespace-nowrap text-heading hover:text-action 2xl:px-3">
+              <CalendarBlank size={18} weight="bold" aria-hidden />
+              Schedule Demo
+            </ScheduleDemoButton>
             <a
               href={links.logIn}
               className="inline-flex min-h-11 items-center justify-center rounded-xl bg-platform-teal px-3 text-sm font-bold 2xl:px-4 text-white shadow-sm hover:bg-site-teal"

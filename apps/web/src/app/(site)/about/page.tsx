@@ -5,6 +5,7 @@ import Link from 'next/link';
 import logo from '../../../components/app-shell/firmivra-logo.png';
 import { AboutPuzzle } from './_components/about-puzzle';
 import { CoreWheel } from './_components/core-wheel';
+import { ScheduleDemoButton } from '../_components/schedule-demo';
 
 export const metadata: Metadata = {
   title: 'About | Firmivra',
@@ -253,6 +254,9 @@ export default function AboutPage() {
           >
             View Plans &amp; Pricing <ArrowRight size={16} weight="bold" aria-hidden />
           </Link>
+          <ScheduleDemoButton className="inline-flex min-h-12 items-center gap-3 rounded-xl border border-white/60 px-6 text-sm font-bold text-white hover:bg-white/10 focus-visible:outline-white">
+            Schedule a Demo <ArrowRight size={16} weight="bold" aria-hidden />
+          </ScheduleDemoButton>
         </div>
         <Link
           href="/"

@@ -5,6 +5,7 @@ import {
   createAdminCrmClient,
   createAdminWebsiteClient,
   createPublicPlansClient,
+  createPublicDemoRequestsClient,
   createAdminSalesClient,
   createAdminSubscriptionsClient,
   createAdminTeamClient,
@@ -242,6 +243,7 @@ import { createPortalInvitationsMock, portalInvitationMock } from '../mocks/port
 import { createClientPortalMock } from '../mocks/client-portal';
 import { createAdminWebsiteMock } from '../mocks/admin-website';
 import { createPublicPlansMock } from '../mocks/public-plans';
+import { createPublicDemoRequestsMock } from '../mocks/public-demo-requests';
 import { createWorkspacesMock, myReportsMock } from '../mocks/workspaces';
 import { MOCK_ROLE, failable, mocked, mockedEmpty } from './mock';
 import { announcingFetch, announcingTasksMock } from './data-changes';
@@ -762,6 +764,11 @@ export const api = {
     dev && mocked('publicPlans')
       ? failable('publicPlans', createPublicPlansMock({ empty: mockedEmpty('publicPlans') }))
       : createPublicPlansClient(request),
+  /** The public website's Schedule Demo (FIR-70 H07): a request for available demo times. */
+  publicDemoRequests:
+    dev && mocked('publicDemoRequests')
+      ? failable('publicDemoRequests', createPublicDemoRequestsMock())
+      : createPublicDemoRequestsClient(request),
   /** Super Admin Sales (R60 on R0's B5 and D1): the Sales Center and the pipeline. Mock: mocks/admin-sales.ts until the screens switch. */
   adminSales: createAdminSalesClient(request),
   /** Super Admin Subscriptions (R60 on R0's stage A, B3 and the MRR rollup): the cards, the table and the detail panel. Mock: mocks/admin-subscriptions.ts until the screen switches. */

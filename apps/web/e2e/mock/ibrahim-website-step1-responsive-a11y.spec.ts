@@ -104,22 +104,24 @@ for (const { path, title, h1 } of PAGES) {
       await expect(
         page.getByRole('banner').getByRole('link', { name: 'Firmivra home' }),
       ).toBeFocused();
-      const order = [
-        'Home',
-        'Products',
-        'Packages & Pricing',
-        'About',
-        'FAQ',
-        'Contact Us',
-        'Help & Support',
-        'Log In',
-        'Sign Up',
+      // Schedule Demo (H07) is a button that opens the demo request dialog; the rest are links.
+      const order: ['link' | 'button', string][] = [
+        ['link', 'Home'],
+        ['link', 'Products'],
+        ['link', 'Packages & Pricing'],
+        ['link', 'About'],
+        ['link', 'FAQ'],
+        ['link', 'Contact Us'],
+        ['link', 'Help & Support'],
+        ['button', 'Schedule Demo'],
+        ['link', 'Log In'],
+        ['link', 'Sign Up'],
       ];
-      for (const name of order) {
+      for (const [role, name] of order) {
         await page.keyboard.press('Tab');
         const focused = page
           .getByRole('navigation', { name: 'Main navigation' })
-          .getByRole('link', { name, exact: true });
+          .getByRole(role, { name, exact: true });
         await expect(focused).toBeFocused();
       }
       const outline = await page.evaluate(
