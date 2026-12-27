@@ -246,8 +246,9 @@ const monthEnd = (ym: string) => {
   return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
 };
 /**
- * Invoices Review 3 R17: the money collected from `from` to `to` by firm month, as Payment Methods
- * and All Payments count it (part payments in the month they came in, refunds off on their day).
+ * Invoices Review 3 R17: the money collected from `from` to `to` by firm month, as All Payments
+ * counts it (part payments in the month they came in, refunds off on their day). Payment Methods
+ * shows less only when refunds leave a method at or below zero: its chart has no slice for that.
  */
 function useCollected(key: string, range: { from: string; to: string } | null) {
   return useApiQuery([...INV_KEY, 'payment-methods', key, range?.from, range?.to], () =>
@@ -288,7 +289,7 @@ function Kpis({
   const sum = (list: InvoiceListItem[], f: (i: InvoiceListItem) => number) =>
     list.reduce((n, i) => n + f(i), 0);
   // R17: Paid This Month is the money received this month, part payments included and refunds
-  // taken off, so it matches Payment Methods, All Payments and Invoice Activity.
+  // taken off, so it matches All Payments and Invoice Activity.
   const collected = useCollected('kpi', ready ? { from: `${lastMonth}-01`, to: today } : null);
   const paidIn = (ym: string) => inMonth(collected.data, ym);
   // IP-F06: the firm's due rules, as the API works them out on the firm's calendar.

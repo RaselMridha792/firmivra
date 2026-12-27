@@ -320,7 +320,9 @@ export class InvoicesService {
    * Stripe payments count once their webhook confirmed them, on the day paid; a confirmed refund
    * comes off on the day it is confirmed (Dashboard Review 2, as the dashboard and All Payments);
    * recorded payments count unless voided. `count` is the payments in the range; a method at or
-   * below zero is left out. Staff see only their clients' money.
+   * below zero is left out of `items` and `totalCents` (a chart has no slice for it). `months` is
+   * all of the money, as All Payments and the dashboard total it, so a refund counts there even
+   * when it leaves its method at or below zero. Staff see only their clients' money.
    */
   async paymentMethods(
     businessId: string,
@@ -362,7 +364,8 @@ export class InvoicesService {
         select: { amountCents: true, method: true, receivedOn: true },
       });
       const totals = new Map<PaymentMethodKey, { amountCents: number; count: number }>();
-      // R17: the same money by the firm's month (YYYY-MM), every method together.
+      // R17: the money by the firm's month (YYYY-MM), every method together, those left out of
+      // `items` included.
       const months = new Map<string, number>();
       // A payment adds its amount and one to the count; a refund only takes its amount off.
       const add = (method: PaymentMethodKey, cents: number, payments: number, onDay: string) => {

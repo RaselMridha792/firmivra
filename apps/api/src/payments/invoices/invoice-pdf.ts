@@ -129,12 +129,6 @@ export function pdfClientText(
   ].filter(([, body]) => body.length > 0);
 }
 
-/** The wrapped lines of one description, for the tests: nothing of it is dropped. */
-export async function pdfDescriptionLines(description: string, width = 276): Promise<string[]> {
-  const doc = await PDFDocument.create();
-  return wrap(description, await doc.embedFont(StandardFonts.Helvetica), 10, width);
-}
-
 /** The logo's box at the top left of the first page, in points. */
 const LOGO_BOX = { width: 160, height: 48 };
 

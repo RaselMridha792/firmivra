@@ -607,9 +607,11 @@ export const PaymentMethodsSummary = z.object({
   ),
   totalCents: z.number().int(),
   /**
-   * Invoices Review 3 R17: the same money by month of the firm's calendar (`2026-12`), payments in
-   * and refunds out on their own day, every method together; months with none are left out. The
-   * overview's Paid This Month and Invoice Activity read it, so they agree with this chart.
+   * Invoices Review 3 R17: all of the money by month of the firm's calendar (`2026-12`), payments
+   * in and refunds out on their own day, every method together, as All Payments totals it; months
+   * with none are left out. A method that refunds leave at or below zero is in no item and not in
+   * `totalCents`, but its money is counted here. The overview's Paid This Month and Invoice
+   * Activity read it.
    */
   months: z.array(
     z.object({ month: z.string().regex(/^\d{4}-\d{2}$/), amountCents: z.number().int() }),

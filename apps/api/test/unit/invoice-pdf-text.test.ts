@@ -6,11 +6,7 @@ import { inflateSync } from 'node:zlib';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import type { Invoice } from '@firmivra/types';
-import {
-  pdfClientText,
-  pdfDescriptionLines,
-  renderInvoicePdf,
-} from '../../src/payments/invoices/invoice-pdf.js';
+import { pdfClientText, renderInvoicePdf } from '../../src/payments/invoices/invoice-pdf.js';
 
 /** Every string the PDF draws, in order (the standard fonts write text as hex strings). */
 function pdfText(bytes: Uint8Array): string[] {
@@ -75,20 +71,6 @@ const invoice = (over: Partial<Invoice> = {}): Invoice =>
     ...over,
   }) as unknown as Invoice;
 
-describe('pdfDescriptionLines', () => {
-  it('wraps a long description over several lines and keeps every word', async () => {
-    const lines = await pdfDescriptionLines(LONG);
-    expect(lines.length).toBeGreaterThan(1);
-    expect(lines.join(' ')).toBe(LONG);
-    expect(lines.join(' ')).not.toContain('...');
-  });
-
-  it('breaks one very long word instead of dropping it', async () => {
-    const word = 'X'.repeat(120);
-    expect((await pdfDescriptionLines(word)).join('')).toBe(word);
-  });
-});
-
 describe('pdfClientText', () => {
   it('lists the terms, the note, the memo and the footer in that order, never the internal note', () => {
     const text = pdfClientText(invoice());
@@ -123,6 +105,23 @@ describe('renderInvoicePdf', () => {
     expect(drawn).toContain('Fake memo for every invoice');
     expect(drawn).toContain('Fake Firm LLC, licensed in NY');
     expect(drawn).toContain('$450.00');
+  });
+
+  it('wraps a long description over several lines', async () => {
+    const drawn = pdfText(await renderInvoicePdf(invoice(), 'Fake Firm'));
+    expect(drawn).not.toContain(LONG);
+    expect(drawn.filter((line) => LONG.includes(line) && line.length > 20).length).toBeGreaterThan(
+      1,
+    );
+  });
+
+  it('breaks one very long word instead of dropping it', async () => {
+    const word = 'X'.repeat(120);
+    const lines = [{ ...invoice().lines[0]!, description: word }];
+    const drawn = pdfText(await renderInvoicePdf(invoice({ lines }), 'Fake Firm'));
+    const parts = drawn.filter((line) => /^X+$/.test(line));
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.join('')).toBe(word);
   });
 
   it("never prints the firm's internal note", async () => {
