@@ -1,6 +1,7 @@
 // R0 stage B8 (Oct 18): deleting a firm (app_delete_business_data, as the migrate role runs on
 // RDS: no superuser, no BYPASSRLS) takes its catalog allow or deny rules; the catalog entry and
-// the integration log events that named the firm stay (the log outlives the firm).
+// the integration log events that named the firm stay (the log outlives the firm). Integrations
+// Review 3 R11: the firm's sync records go too, a retry with the failed record it names.
 //
 // Its own database (not the suite's shared `dbUrls`): app_delete_business_data takes ACCESS
 // EXCLUSIVE locks on every firm table while it runs.
@@ -50,6 +51,29 @@ describe('deleting a firm with integration rows', () => {
         });
         return { firm, entry, log };
       });
+      const businessId = made.firm.id;
+      await runInScope(owner, { kind: 'business', businessId }, async (tx) => {
+        const { id: connectionId } = await tx.integrationConnection.create({
+          data: { businessId, provider: 'quickbooks_online' },
+        });
+        const { id: runId } = await tx.integrationSyncRun.create({
+          data: { businessId, connectionId, entity: 'invoices' },
+        });
+        const record = {
+          businessId,
+          connectionId,
+          runId,
+          entity: 'invoices',
+          externalId: 'INV-1',
+          action: 'ADD' as const,
+        };
+        const failed = await tx.integrationSyncRecord.create({
+          data: { ...record, status: 'FAILED', errorCode: 'record_invalid' },
+        });
+        await tx.integrationSyncRecord.create({
+          data: { ...record, status: 'SUCCEEDED', retryOfId: failed.id },
+        });
+      });
 
       const role = `fv_b8del_${run}`;
       const [me] = await owner.$queryRaw<{ owner: string }[]>`SELECT current_user AS owner`;
@@ -75,6 +99,10 @@ describe('deleting a firm with integration rows', () => {
         log: await tx.platformIntegrationLog.findUnique({ where: { id: made.log.id } }),
       }));
       expect(left).toMatchObject({ rules: 0, entry: 1 });
+      const records = await runInScope(owner, { kind: 'business', businessId }, (tx) =>
+        tx.integrationSyncRecord.count({ where: { businessId } }),
+      );
+      expect(records).toBe(0);
       expect(left.log?.subjectBusinessId).toBe(made.firm.id);
     },
     SLOW,

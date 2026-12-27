@@ -144,6 +144,7 @@ describe('row-level security coverage', () => {
                    ('platform_default_sets', 'UPDATE'), ('platform_default_sets', 'DELETE'),
                    ('platform_default_set_applications', 'UPDATE'),
                    ('platform_default_set_applications', 'DELETE'),
+                   ('integration_sync_records', 'UPDATE'), ('integration_sync_records', 'DELETE'),
                    ('platform_integrations', 'DELETE'), ('platform_integration_runs', 'DELETE'),
                    ('platform_integration_logs', 'UPDATE'), ('platform_integration_logs', 'DELETE'),
                    ('platform_integration_catalog', 'DELETE'), ('platform_api_keys', 'DELETE'),
