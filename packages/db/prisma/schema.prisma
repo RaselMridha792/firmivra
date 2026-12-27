@@ -1119,6 +1119,7 @@ model Business {
   workflowLinks             TemplateWorkflowLink[]
   serviceTemplateLinks      ServiceTemplateLink[]
   draftApprovals            BookkeepingDraftApproval[]
+  esignFolders              EsignFolder[]
 
   @@map("businesses")
 }
@@ -4527,9 +4528,12 @@ model AppointmentType {
   createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  /// Clients reschedule or cancel until this many hours before the start (0 to 720; 0 = until
-  /// the start).
-  cancelCutoffHours Int @default(24) @map("cancel_cutoff_hours")
+  /// Client Portal Review 3 R17: clients reschedule until this many hours before the start (0 to
+  /// 720; 0 = until the start). Canceling has no cutoff: any time before the start.
+  rescheduleCutoffHours Int @default(0) @map("reschedule_cutoff_hours")
+  /// R17: a rescheduled appointment's new time starts at least this many hours from now (0 to 720;
+  /// 0 = nothing on top of `minNoticeMinutes`).
+  rescheduleNoticeHours Int @default(0) @map("reschedule_notice_hours")
 
   // R37: shown in Manage Appointment Types.
   /// Up to 500 characters.
@@ -5725,6 +5729,9 @@ enum EsignFieldType {
   RADIO
   DROPDOWN
   ATTACHMENT
+  TITLE
+  TIMESTAMP
+  PREPARER_IMAGE
 }
 
 enum EsignEventType {
@@ -5876,12 +5883,14 @@ model EsignTemplate {
   description String?
   visibility  EsignTemplateVisibility
   ownerUserId String                  @map("owner_user_id") @db.Uuid
+  folderId    String?                 @map("folder_id") @db.Uuid
   version     Int                     @default(1)
   createdAt   DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime                @default(now()) @map("updated_at") @db.Timestamptz(3)
   archivedAt  DateTime?               @map("archived_at") @db.Timestamptz(3)
 
   owner    Membership             @relation("EsignTemplateOwner", fields: [businessId, ownerUserId], references: [businessId, userId], onDelete: Restrict)
+  folder   EsignFolder?           @relation(fields: [businessId, folderId], references: [businessId, id], onDelete: Restrict)
   versions EsignTemplateVersion[]
   requests EsignRequest[]
   templateLinks EsignTemplateLink[]
@@ -5976,6 +5985,7 @@ model EsignRequest {
   /// The template and version it was made from (both or neither).
   templateId             String?            @map("template_id") @db.Uuid
   templateVersion        Int?               @map("template_version")
+  folderId               String?            @map("folder_id") @db.Uuid
 
   client              Client?                  @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
   engagement          Engagement?              @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
@@ -5988,6 +5998,7 @@ model EsignRequest {
   finalDocument       Document?                @relation("EsignFinalDocument", fields: [businessId, finalDocumentId], references: [businessId, id], onDelete: Restrict)
   certificateDocument Document?                @relation("EsignCertificateDocument", fields: [businessId, certificateDocumentId], references: [businessId, id], onDelete: Restrict)
   template            EsignTemplate?           @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+  folder              EsignFolder?             @relation(fields: [businessId, folderId], references: [businessId, id], onDelete: Restrict)
   templateVersionRow  EsignTemplateVersion?    @relation("EsignRequestTemplateVersion", fields: [businessId, templateId, templateVersion], references: [businessId, templateId, version], onDelete: Restrict)
   filedDocuments      Document[]               @relation("EsignFiledDocuments")
   documents           EsignDocument[]
@@ -17456,4 +17467,28 @@ model BookkeepingDraftApproval {
   @@unique([businessId, reportId])
   @@index([businessId, approvedAt])
   @@map("bookkeeping_draft_approvals")
+}
+
+// Firm Sign (FS-R35, owner's Dec 20 approval): one flat folder set for templates, drafts and signed files.
+enum EsignFolderKind {
+  TEMPLATE
+  DRAFT
+  SIGNED
+}
+
+model EsignFolder {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  businessId String          @map("business_id") @db.Uuid
+  name       String
+  kind       EsignFolderKind
+  createdAt  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business  Business       @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  templates EsignTemplate[]
+  requests  EsignRequest[]
+
+  @@unique([businessId, id])
+  @@index([businessId, kind, name])
+  @@map("esign_folders")
 }

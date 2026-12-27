@@ -46,6 +46,8 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { clientFixtures } from './clients';
+import { mockProviderName } from './integrations';
 import { teamFixtures } from './team';
 
 /**
@@ -99,7 +101,7 @@ const MODULES: [AutomationCatalog['modules'][number]['module'], string, string][
   ['COMPLIANCE_DEADLINES', 'Compliance & Deadlines', '/compliance'],
   ['STAFF_MANAGEMENT', 'Staff Management', '/team'],
   ['INTEGRATIONS', 'Integrations', '/integrations'],
-  ['CUSTOM', 'Custom Rules', '/automations'],
+  ['CUSTOM', 'Custom', '/automations'],
 ];
 
 const COND = (
@@ -206,6 +208,15 @@ const buildEvents = (): [
     'date',
     ['IMMEDIATE'],
     [],
+  ],
+  [
+    'client.custom_field_changed',
+    'CLIENTS',
+    'Custom field changed',
+    'When a firm-defined client field changes',
+    'client',
+    ['IMMEDIATE', 'AFTER'],
+    [COND('customFieldKey', 'Custom field', 'STATUS')],
   ],
   [
     'leads.lead_created',
@@ -381,9 +392,9 @@ const buildEvents = (): [
       COND('integrationConnectionId', 'Connection', 'STATUS', [
         ['0195b000-0000-7000-8000-0000000000c1', 'QuickBooks Online · Synthetic Books LLC'],
       ]),
+      // #81 (Dec 26): QuickBooks first, with "Invoice paid", named as Integrations names it.
       COND('providerEventType', 'Event type', 'STATUS', [
-        ['invoice.paid', 'Invoice paid in the accounting app'],
-        ['estimate.accepted', 'Estimate accepted'],
+        ['invoice.paid', 'Invoice paid (QuickBooks Online)'],
       ]),
     ],
   ],
@@ -656,6 +667,12 @@ const VARIABLES: AutomationCatalog['variables'] = [
   { key: 'invoice.dueDate', label: 'Invoice due date', recordKind: 'invoice' },
 ];
 
+/** As the API's catalog: the firm's own triggers, offered under Custom as well as Clients. */
+const ALSO_CUSTOM: readonly string[] = [
+  'client.on_date',
+  'client.custom_event',
+  'client.custom_field_changed',
+];
 const buildCatalog = (): AutomationCatalog => ({
   modules: MODULES.map(([module, label, destination]) => ({ module, label, destination })),
   events: events().map(([code, module, label, example, phrase, timings, extra]) => ({
@@ -683,6 +700,8 @@ const buildCatalog = (): AutomationCatalog => ({
     // The firm's own events (a team member, a connection) have no client.
     hasClient:
       code === PROVIDER_EVENT || (module !== 'STAFF_MANAGEMENT' && module !== 'INTEGRATIONS'),
+    // Automations Review 3 R03 (#81, Dec 26): the firm's custom triggers show under Custom too.
+    alsoIn: ALSO_CUSTOM.includes(code) ? ['CUSTOM'] : [],
   })),
   actions: ACTIONS.map((a) => ({ ...a, needsClient: a.type !== 'NOTIFY_STAFF' })),
   variables: VARIABLES,
@@ -2163,7 +2182,9 @@ export function createAutomationsMock({
             category: input.template.category,
             starter: false,
             requiredIntegrations: required,
-            integrationsMissing: required.filter((x) => !catalog().connectedProviders.includes(x)),
+            integrationsMissing: required
+              .filter((x) => !catalog().connectedProviders.includes(x))
+              .map((provider) => ({ provider, name: mockProviderName(provider) })),
             triggerSummary: triggerText(v.trigger),
             actionsSummary: actionsText(v),
             archived: false,
@@ -2319,6 +2340,10 @@ export function createAutomationsMock({
         if (!ev?.confirmation) throw fail(400, 'VALIDATION_FAILED', 'Not a confirmable outcome.');
         if (ev.recordKind === 'client' && !b.reference)
           throw fail(400, 'VALIDATION_FAILED', 'Enter the event’s name.');
+        const named =
+          ev.recordKind === 'client'
+            ? clientFixtures().find((c) => c.id === b.recordId)
+            : undefined;
         const row: AutomationEventConfirmation = {
           id: crypto.randomUUID(),
           event: b.event,
@@ -2326,12 +2351,12 @@ export function createAutomationsMock({
           recordKind: ev.recordKind,
           recordId: b.recordId,
           occurrence: b.occurrence,
-          client: null,
+          client: named ? { id: named.id, displayName: named.displayName } : null,
           confirmedBy: mockMe,
           confirmedAt: nowIso(),
           reference: b.reference ?? null,
           note: b.note ?? null,
-          evidenceDocumentId: null,
+          evidenceDocumentId: b.evidenceDocumentId ?? null,
           providerEvidence: null,
         };
         confirmations.unshift(row);

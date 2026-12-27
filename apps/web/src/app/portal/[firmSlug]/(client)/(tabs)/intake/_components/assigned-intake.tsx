@@ -64,6 +64,7 @@ import {
   withReviewStep,
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
+import { returnTypeLabel } from '../../../../(public)/begin/_blocks/return-type';
 import { usePortal } from '../../../../layout';
 import { AGREEMENT_NOT_LOADED, agreementMessage } from './agreement-message';
 
@@ -690,6 +691,7 @@ function IntakeFlow({
                     <StepSections {...sectionProps} step={confirm} look={look} />
                   )
                 }
+                returnType={returnTypeLabel(answers)}
               />
             )}
             {unsigned && agreements.data?.legal ? (

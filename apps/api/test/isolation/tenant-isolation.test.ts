@@ -135,7 +135,7 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
   {
     param: 'provider',
     value: 'quickbooks',
-    routes: /\/business\/integrations\/providers\/:provider(\/connect)?$/,
+    routes: /\/business\/integrations\/providers\/:provider(\/connect|\/companies)?$/,
   },
   // Each tax plan record has a version 1 (cases/tax-planning.ts).
   {
