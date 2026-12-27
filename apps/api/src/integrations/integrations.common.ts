@@ -23,6 +23,7 @@ export const integrationErrors = {
   notSupported: (message: string) => refusal('NOT_SUPPORTED', message),
   notConnected: () =>
     refusal('NOT_CONNECTED', 'This integration is not connected. Reconnect it first.'),
+  nothingToRetry: (message: string) => refusal('NOTHING_TO_RETRY', message),
   syncInProgress: () => refusal('SYNC_IN_PROGRESS', 'A sync is already running'),
   alreadyPaused: (paused: boolean) =>
     refusal('ALREADY_PAUSED', paused ? 'Auto sync is already paused' : 'Auto sync is not paused'),
@@ -347,6 +348,8 @@ export function guidanceFor(errorCode: string | null): string[] {
       return ['The provider is busy or down. The next sync will try again, or run Sync Now later.'];
     case 'credentials_rejected':
       return ['Update the connection with valid credentials.'];
+    case 'disconnected':
+      return ['Reconnect the integration, then run Sync Now.'];
     case null:
       return [];
     default:
