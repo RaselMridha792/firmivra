@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 // R55, Octavia's Invoices & Payments review of Oct 27, IP-F13: Settings > Payments shows Invoice
 // Defaults, Reminders & Automations and Taxes & Fees, every option off until the firm turns it
 // on; Save Changes validates, Cancel restores, Reset to Default asks first. Mock mode, as Owner.
+const SHOTS = process.env['INVOICE_SHOTS'];
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 
 test('the billing sections save, validate, cancel and reset with a confirmation', async ({
@@ -13,7 +14,7 @@ test('the billing sections save, validate, cancel and reset with a confirmation'
   for (const title of ['Invoice Defaults', 'Reminders & Automations', 'Taxes & Fees']) {
     await expect(page.getByRole('heading', { name: title })).toBeVisible();
   }
-  for (const name of ['Payment reminders', 'Automatic receipts', 'Late fee', 'Tipping']) {
+  for (const name of ['Payment reminders', 'Automatic receipts', 'Tipping']) {
     await expect(page.getByRole('switch', { name })).not.toBeChecked();
   }
   await expect(page.getByText('No taxes yet. Add the rates your firm charges.')).toBeVisible();
@@ -22,13 +23,10 @@ test('the billing sections save, validate, cancel and reset with a confirmation'
   const save = actions.getByRole('button', { name: 'Save Changes' });
   await expect(save).toBeDisabled();
 
-  // A late fee needs its value before it can be saved.
-  await page.getByRole('switch', { name: 'Late fee' }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'late fee' })).toHaveText(
-    'Enter the late fee percentage',
-  );
+  // A prefix the numbers can't use holds the save.
+  await page.getByLabel('Invoice number prefix').fill('LVP_');
+  await expect(actions.getByRole('alert')).toHaveText('Use up to 10 letters, digits or hyphens');
   await expect(save).toBeDisabled();
-  await page.getByLabel('Percent of the balance').fill('1.5');
   await page.getByRole('switch', { name: 'Automatic receipts' }).click();
   await page.getByLabel('Invoice number prefix').fill('LVP-');
   await save.click();
@@ -59,6 +57,34 @@ test('the billing sections save, validate, cancel and reset with a confirmation'
   await dialog.getByRole('button', { name: 'Reset' }).click();
   await expect(page.getByRole('switch', { name: 'Automatic receipts' })).not.toBeChecked();
   await expect(page.getByLabel('Invoice number prefix')).toHaveValue('INV-');
+});
+
+test('the late fee is not offered until it is built, on a computer and on a phone', async ({
+  page,
+}) => {
+  const lateFee = page.getByText(/late fee/i);
+  for (const [size, width] of [
+    ['desktop', 1440],
+    ['phone', 390],
+  ] as const) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto(`http://app.localhost:${port}/settings/payments`);
+    const card = page.getByRole('region', { name: 'Taxes & Fees' });
+    await expect(card.getByRole('switch')).toHaveCount(1, { timeout: 60_000 });
+    await expect(card.getByRole('switch', { name: 'Tipping' })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Add Tax' })).toBeVisible();
+    await expect(lateFee).toHaveCount(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    if (SHOTS) await card.screenshot({ path: `${SHOTS}/${size}-taxes-fees.png` });
+
+    await page.getByRole('button', { name: 'Reset to Default' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Reset billing settings to default?' });
+    await expect(dialog).toContainText('tipping go back to their defaults');
+    await expect(lateFee).toHaveCount(0);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/${size}-taxes-fees-reset.png` });
+  }
 });
 
 test('I-N04: reminders on several days before the due date, and a cap on overdue notices', async ({

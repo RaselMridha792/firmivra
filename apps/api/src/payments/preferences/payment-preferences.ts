@@ -201,7 +201,7 @@ export class PaymentPreferencesService {
     businessId: string,
     userId: string,
     expected: string | null,
-    next: Sections,
+    sections: Sections | ((before: Sections) => Sections),
     action: string,
   ): Promise<PaymentPreferences> {
     return this.inFirm(businessId, userId, async (tx) => {
@@ -210,6 +210,7 @@ export class PaymentPreferencesService {
       const row = await tx.paymentSettings.findUnique({ where: { businessId } });
       if ((row?.updatedAt.toISOString() ?? null) !== expected) throw conflict();
       const before = sectionsOf(row);
+      const next = typeof sections === 'function' ? sections(before) : sections;
       const data = { ...columnsOf(next), updatedByUserId: userId };
       const saved = await tx.paymentSettings.upsert({
         where: { businessId },
@@ -233,7 +234,18 @@ export class PaymentPreferencesService {
   }
 
   reset(businessId: string, userId: string, updatedAt: string | null) {
-    return this.save(businessId, userId, updatedAt, DEFAULTS, 'payment_preferences.reset');
+    // The screen does not show the late fee (not built yet), so a reset leaves a stored one alone.
+    const defaults = ({ taxesAndFees: t }: Sections): Sections => ({
+      ...DEFAULTS,
+      taxesAndFees: {
+        ...DEFAULTS.taxesAndFees,
+        lateFeeEnabled: t.lateFeeEnabled,
+        lateFeeType: t.lateFeeType,
+        lateFeePercent: t.lateFeePercent,
+        lateFeeCents: t.lateFeeCents,
+      },
+    });
+    return this.save(businessId, userId, updatedAt, defaults, 'payment_preferences.reset');
   }
 
   // ---------- Tax rates ----------

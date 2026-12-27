@@ -565,76 +565,8 @@ function PreferencesForm({
         </h2>
         <p className="text-sm text-text">Configured here only: invoices never use a fixed rate.</p>
         <TaxRates />
-        <Switch
-          label="Late fee"
-          hint="Added to an overdue balance."
-          checked={f.lateFeeEnabled}
-          onChange={(on) =>
-            set('taxesAndFees', {
-              lateFeeEnabled: on,
-              lateFeeType: on ? (f.lateFeeType ?? 'PERCENT') : f.lateFeeType,
-            })
-          }
-        />
-        {f.lateFeeEnabled ? (
-          <div className="flex flex-wrap items-end gap-4">
-            <Labelled label="Late fee type">
-              {(id) => (
-                <select
-                  id={id}
-                  value={f.lateFeeType ?? 'PERCENT'}
-                  onChange={(e) =>
-                    set('taxesAndFees', { lateFeeType: e.target.value as 'PERCENT' | 'FIXED' })
-                  }
-                  className={`${field} w-40`}
-                >
-                  <option value="PERCENT">Percentage</option>
-                  <option value="FIXED">Fixed amount</option>
-                </select>
-              )}
-            </Labelled>
-            {f.lateFeeType === 'FIXED' ? (
-              <Labelled label="Amount ($)">
-                {(id) => (
-                  <input
-                    id={id}
-                    type="number"
-                    min={0.01}
-                    step={0.01}
-                    value={f.lateFeeCents === null ? '' : f.lateFeeCents / 100}
-                    onChange={(e) =>
-                      set('taxesAndFees', {
-                        lateFeeCents: e.target.value
-                          ? Math.round(Number(e.target.value) * 100)
-                          : null,
-                      })
-                    }
-                    className={`${field} w-32`}
-                  />
-                )}
-              </Labelled>
-            ) : (
-              <Labelled label="Percent of the balance">
-                {(id) => (
-                  <input
-                    id={id}
-                    type="number"
-                    min={0.01}
-                    max={100}
-                    step={0.01}
-                    value={f.lateFeePercent ?? ''}
-                    onChange={(e) =>
-                      set('taxesAndFees', {
-                        lateFeePercent: e.target.value ? Number(e.target.value) : null,
-                      })
-                    }
-                    className={`${field} w-32`}
-                  />
-                )}
-              </Labelled>
-            )}
-          </div>
-        ) : null}
+        {/* The late fee is not built yet, so it is not offered (#89, Dec 27). A stored one stays in
+            the form and goes back unchanged with every save. */}
         <Switch
           label="Tipping"
           // Q22 (I-N05): on, an invoice that allows a tip offers one at the portal's Pay Now.
@@ -708,9 +640,8 @@ function PreferencesForm({
         }
       >
         <p className="text-sm text-text">
-          Invoice Defaults, Reminders & Automations and the late fee, tipping and early payment
-          options go back to their defaults, with every option off. Your tax rates and templates
-          stay.
+          Invoice Defaults, Reminders & Automations and tipping go back to their defaults, with
+          every option off. Your tax rates and templates stay.
         </p>
       </Modal>
     </div>
