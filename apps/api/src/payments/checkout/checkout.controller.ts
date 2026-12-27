@@ -31,5 +31,6 @@ export class CheckoutController {
   imports: [InvoicesModule, PortalTabsModule],
   controllers: [CheckoutController],
   providers: [CheckoutService],
+  exports: [CheckoutService],
 })
 export class CheckoutModule {}

@@ -779,6 +779,8 @@ function store() {
     offlineKeys: new Map<string, string>(),
     /** `{paymentId}:{idempotencyKey}` of the refunds made through this mock (keys are per payment). */
     refunds: new Set<string>(),
+    /** R10: the invoices whose emailed links were turned off. */
+    endedLinks: new Set<string>(),
     /** The API numbers invoices; the mock goes on from the fixtures' numbers. */
     add: (data: Omit<Row, 'id' | 'number'>): Row => {
       const n = next++;
@@ -1148,6 +1150,15 @@ export function createInvoicesMock(
       }
       link.keep();
       return toInvoice(r, today());
+    },
+    // R10: as the API, how many emailed links were turned off (one per invoice here, then none).
+    revokePayLinks: async (id) => {
+      await mockDelay();
+      manager();
+      const r = find(parseInput(InvoiceId, id));
+      const revoked = s.endedLinks.has(r.id) ? 0 : 1;
+      s.endedLinks.add(r.id);
+      return { revoked };
     },
     resend: async (id) => {
       await mockDelay();

@@ -13,6 +13,7 @@ import {
   BellRinging,
   FileMagnifyingGlass,
   Invoice as InvoiceIcon,
+  LinkBreak,
   LinkSimple,
   PaperPlaneTilt,
   PencilSimple,
@@ -90,6 +91,25 @@ export function InvoiceDetail({
   const refresh = () => qc.invalidateQueries({ queryKey: [...INV_KEY] });
   const [notice, setNotice] = useState('');
   const [reminding, setReminding] = useState(false);
+  // Client Portal Review 3 R10: turning off the View or Pay links in emails already sent.
+  const [endingLinks, setEndingLinks] = useState(false);
+  const endLinks = async () => {
+    setBusy(true);
+    setFailure('');
+    setNotice('');
+    try {
+      const { revoked } = await api.invoices.revokePayLinks(invoiceId);
+      setNotice(
+        revoked === 0
+          ? 'No emailed link was still working.'
+          : `${revoked} emailed ${revoked === 1 ? 'link' : 'links'} turned off. Resend emails a new one.`,
+      );
+    } catch (e) {
+      setFailure(errorMessage(e, INVOICE_ERRORS));
+    }
+    setEndingLinks(false);
+    setBusy(false);
+  };
   const act = async (call: () => Promise<unknown>, done: string) => {
     setBusy(true);
     setFailure('');
@@ -198,6 +218,12 @@ export function InvoiceDetail({
                     </button>
                   ) : null}
                 </>
+              ) : null}
+              {i.status !== 'DRAFT' && i.status !== 'SCHEDULED' ? (
+                <button type="button" className={outlined} onClick={() => setEndingLinks(true)}>
+                  <LinkBreak aria-hidden weight="bold" className="size-5 text-action" /> Turn Off
+                  Email Links
+                </button>
               ) : null}
             </RequireRole>
             {/* Q24: everyone who can open the invoice can preview it (Staff too). */}
@@ -562,6 +588,28 @@ export function InvoiceDetail({
       ) : null}
       {previewing && i ? (
         <InvoicePreviewDialog invoiceId={i.id} onClose={() => setPreviewing(false)} />
+      ) : null}
+      {endingLinks && i ? (
+        <Modal
+          open
+          title="Turn Off Email Links"
+          onClose={() => setEndingLinks(false)}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setEndingLinks(false)}>
+                Keep Links
+              </Button>
+              <Button disabled={busy} onClick={() => void endLinks()}>
+                Turn Off Links
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-text">
+            Every View or Pay link already emailed for {i.number} stops working now. The client can
+            still sign in to the portal, and Resend emails a new link.
+          </p>
+        </Modal>
       ) : null}
       {canceling && i ? (
         <InvoiceCancelForm invoice={i} onClose={() => setCanceling(false)} />

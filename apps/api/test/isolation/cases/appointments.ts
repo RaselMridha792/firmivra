@@ -302,8 +302,15 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { userId: 'staffUser' },
     body: { startsAt: later(6).toISOString(), endsAt: later(6.1).toISOString() },
   },
+  // Client Portal Review 3 R16: a type's assigned staff are this firm's own members.
+  'POST /api/v1/business/appointment-types': {
+    params: {},
+    bodyIds: { staffUserIds: 'staffUser' },
+    body: { name: 'Fake staffed type', durationMinutes: 30, methods: ['PHONE'] },
+  },
   'PATCH /api/v1/business/appointment-types/:id': {
     params: { id: 'appointmentType' },
+    bodyIds: { staffUserIds: 'staffUser' },
     body: { name: 'Fake renamed type', methods: ['IN_PERSON', 'VIDEO'] },
   },
   'POST /api/v1/business/appointment-types/:id/archive': { params: { id: 'appointmentType' } },

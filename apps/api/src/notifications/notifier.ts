@@ -30,6 +30,7 @@ import {
   prepareClientLink,
   storeClientLink,
 } from '../intake-link/client-link.js';
+import { issuePayLink } from '../payments/pay-link/pay-links.js';
 import { eventOfType, type Payload, type Side, storedType } from './notification-text.js';
 
 /**
@@ -1372,6 +1373,26 @@ export class Notifier {
   }
 
   /**
+   * Client Portal Review 3 R10: an invoice's email (sent, due soon, overdue) carries its own View
+   * or Pay link beside the portal's: that one invoice, no sign-in, 30 days (issuePayLink). In the
+   * email only: never in the outbox or a log.
+   */
+  private async payLink(
+    template: NotifyTemplate,
+    businessId: string,
+    recipient: Recipient,
+    target: { kind: NotificationTargetKind; id: string },
+  ): Promise<{ secureLink?: string; secureLinkExpiresAt?: Date }> {
+    const carries =
+      template === 'invoice.sent' ||
+      template === 'invoice.reminder' ||
+      template === 'invoice.overdue';
+    if (!carries || recipient.side !== 'client' || target.kind !== 'invoice') return {};
+    const made = await issuePayLink(this.database, businessId, target.id, this.env.PORTAL_BASE_URL);
+    return made ? { secureLink: made.link, secureLinkExpiresAt: made.expiresAt } : {};
+  }
+
+  /**
    * The email copy, to the client login's own address. Ids only in the log. Resolves null when
    * sent, or the error's name.
    */
@@ -1403,6 +1424,7 @@ export class Notifier {
       const v = target.values;
       const str = (key: string) => (typeof v[key] === 'string' ? v[key] : '');
       const secure = await this.pendingLink(template, businessId, recipient, target);
+      const payLink = await this.payLink(template, businessId, recipient, target);
       const data =
         template === 'task.reminder'
           ? {
@@ -1499,13 +1521,19 @@ export class Notifier {
                           : template === 'invoice.sent' ||
                               template === 'payment.received' ||
                               template === 'payment.failed'
-                            ? { name: recipient.name, invoiceNumber: str('number'), link }
+                            ? {
+                                name: recipient.name,
+                                invoiceNumber: str('number'),
+                                link,
+                                ...payLink,
+                              }
                             : template === 'invoice.reminder' || template === 'invoice.overdue'
                               ? {
                                   name: recipient.name,
                                   invoiceNumber: str('number'),
                                   dueOn: str('dueOn'),
                                   link,
+                                  ...payLink,
                                 }
                               : template === 'package-order.placed'
                                 ? // A new package order, for a member: the package and the invoice's number only.

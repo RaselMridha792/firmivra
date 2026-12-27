@@ -7,6 +7,7 @@ import {
   type RecurrenceRule,
   recurringPeriodOn,
   STANDARD_PAYMENT_TERMS,
+  type RevokedPayLinks,
 } from '@firmivra/types';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
@@ -52,6 +53,7 @@ import { requestedEngagement } from '../../engagements/requested-engagement.js';
 import { REPORT_FILES, type ReportFiles } from '../../reports/report-files.js';
 import { checkDraftExtras, writeAttachments } from './invoice-extras.js';
 import { InvoiceNotices } from './invoice-notices.js';
+import { revokePayLinks } from '../pay-link/pay-links.js';
 import {
   INVOICE_LOGO_READER,
   type InvoiceLogoReader,
@@ -1519,6 +1521,30 @@ export class InvoicesService {
     });
     await this.notices.send('invoice.sent', businessId, id, actor.userId);
     return invoice;
+  }
+
+  /**
+   * Client Portal Review 3 R10: every View or Pay link emailed for the invoice that still works
+   * stops now. A checkout already open at Stripe stays; Resend emails a new link.
+   */
+  async revokePayLinks(
+    businessId: string,
+    actor: ClientsActor,
+    id: string,
+  ): Promise<RevokedPayLinks> {
+    return this.inFirm(businessId, async (tx) => {
+      const row = await this.load(tx, businessId, actor, id);
+      const revoked = await revokePayLinks(tx, businessId, { invoiceId: id }, actor.userId);
+      if (revoked > 0) {
+        await this.audit.logIn(
+          tx,
+          'invoice.pay_links_revoked',
+          { type: 'invoice', id },
+          { clientId: row.clientId, number: row.number, revoked },
+        );
+      }
+      return { revoked };
+    });
   }
 
   /**

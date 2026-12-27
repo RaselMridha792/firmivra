@@ -34,6 +34,9 @@ import {
   toMyInvoiceDetail,
 } from './invoice-view.js';
 
+/** A portal login's id (from the session), or the client behind an invoice email's live link. */
+export type InvoiceViewer = string | { clientId: string };
+
 type ListQuery = z.output<typeof ListMyInvoicesQuery>;
 /** A client has few invoices; the list is filtered and sorted after reading them all. */
 const MAX_INVOICES = 2_000;
@@ -195,9 +198,13 @@ export class MyInvoicesService {
     return link;
   }
 
-  /** One of the client's own shown invoices (404 otherwise), as the client sees it. */
-  async mine(tx: TxClient, businessId: string, clientAccountId: string, id: string) {
-    const clientId = await this.clientOf(tx, businessId, clientAccountId);
+  /**
+   * One of the client's own shown invoices (404 otherwise), as the client sees it. `who`: the
+   * signed-in login's id, or the client of an invoice email's live link (R10, PayLinkService).
+   */
+  async mine(tx: TxClient, businessId: string, who: InvoiceViewer, id: string) {
+    const clientId =
+      typeof who === 'string' ? await this.clientOf(tx, businessId, who) : who.clientId;
     const row: InvoiceRow | null = await tx.invoice.findFirst({
       where: { businessId, clientId, id },
       select: invoiceSelect,

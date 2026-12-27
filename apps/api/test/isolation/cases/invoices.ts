@@ -204,6 +204,11 @@ export const cases: CaseModule['cases'] = {
   },
   // IP-F10: an open invoice with a balance goes to its client again.
   'POST /api/v1/business/invoices/:id/resend': { params: { id: 'openInvoice' }, body: {} },
+  // Client Portal Review 3 R10: turns off the invoice's emailed View or Pay links.
+  'POST /api/v1/business/invoices/:id/pay-links/revoke': {
+    params: { id: 'openInvoice' },
+    body: {},
+  },
   // IP-F10: archived, never deleted.
   'POST /api/v1/business/invoices/:id/archive': { params: { id: 'archivableInvoice' }, body: {} },
   'DELETE /api/v1/business/invoices/:id': { params: { id: 'archivableInvoice' } },

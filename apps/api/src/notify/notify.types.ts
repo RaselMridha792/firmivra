@@ -342,7 +342,12 @@ export interface NotifyTemplates {
   };
 
   // ----- Invoices (R7; no amounts in messages) -----
-  'invoice.sent': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
+  /** R10: `secureLink` is the email's own View or Pay link (one invoice, no sign-in). */
+  'invoice.sent': IgnoredFirmName & {
+    name: string;
+    invoiceNumber: string;
+    link: string;
+  } & ClientSecureLink;
   /** I-C02, I-N04: an open invoice is coming due; the portal link to see and pay it. */
   'invoice.reminder': IgnoredFirmName & {
     name: string;
@@ -350,7 +355,7 @@ export interface NotifyTemplates {
     /** YYYY-MM-DD. */
     dueOn: string;
     link: string;
-  };
+  } & ClientSecureLink;
   /** I-C02, I-N04: an unpaid invoice is overdue; the portal link to see and pay it. */
   'invoice.overdue': IgnoredFirmName & {
     name: string;
@@ -358,7 +363,7 @@ export interface NotifyTemplates {
     /** YYYY-MM-DD. */
     dueOn: string;
     link: string;
-  };
+  } & ClientSecureLink;
   'payment.received': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };
   /** Q23 (IP-041): a bank payment did not go through; the portal link to pay again. */
   'payment.failed': IgnoredFirmName & { name: string; invoiceNumber: string; link: string };

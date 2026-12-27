@@ -35,8 +35,11 @@ export const day = (date: string) =>
     year: 'numeric',
   });
 
+/** An invoice in the portal, or behind an email's link (R10), which leaves its service out. */
+export type ShownInvoice = Omit<MyInvoice, 'service'>;
+
 /** The client's status, or "Processing" while Stripe confirms a payment. */
-export function InvoiceStatus({ invoice }: { invoice: MyInvoice }) {
+export function InvoiceStatus({ invoice }: { invoice: ShownInvoice }) {
   if (invoice.paymentProcessing) return <Badge tone="info">Processing</Badge>;
   // Client Portal Review 3 R10: an invoice past its due date is Overdue here too, as My Services
   // says, not Due Soon.
@@ -63,8 +66,8 @@ export function usePay(slug: string) {
  * to Stripe. Returns the start function and the dialog to render.
  */
 function usePayStep(pay: ReturnType<typeof usePay>) {
-  const [asking, setAsking] = useState<MyInvoice | null>(null);
-  const start = (invoice: MyInvoice) =>
+  const [asking, setAsking] = useState<ShownInvoice | null>(null);
+  const start = (invoice: ShownInvoice) =>
     invoice.tipOffered ? setAsking(invoice) : pay.mutate({ id: invoice.id });
   const dialog = asking ? (
     <TipDialog
@@ -84,7 +87,7 @@ export function PayButton({
   invoice,
   pay,
 }: {
-  invoice: MyInvoice;
+  invoice: ShownInvoice;
   pay: ReturnType<typeof usePay>;
 }) {
   const step = usePayStep(pay);
