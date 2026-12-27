@@ -383,7 +383,7 @@ export const api = {
   /** Settings > Payments' Invoice Defaults, Reminders & Automations, Taxes & Fees (IP-F13). */
   paymentPreferences:
     dev && mocked('paymentPreferences')
-      ? createPaymentPreferencesMock({ role: MOCK_ROLE })
+      ? failable('paymentPreferences', createPaymentPreferencesMock({ role: MOCK_ROLE }))
       : createPaymentPreferencesClient(request),
   profileChanges:
     dev && mocked('profileChanges')
@@ -823,7 +823,7 @@ export const api = {
   /** Invoices (R7): the firm's invoices with lines; create, send, cancel (docs/api/invoices.yaml). */
   invoices:
     dev && mocked('invoices')
-      ? createInvoicesMock({ role: MOCK_ROLE })
+      ? failable('invoices', createInvoicesMock({ role: MOCK_ROLE }))
       : createInvoicesClient(request),
   /** Invoices (R7): the signed-in client's invoices and Pay Now (Stripe checkout), per firm (portal). */
   myInvoices: (firmSlug: string) =>

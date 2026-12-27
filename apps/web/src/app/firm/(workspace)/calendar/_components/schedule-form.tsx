@@ -958,6 +958,9 @@ function FormBody({
       : linkInvoice && record?.related.invoice?.id === linkInvoice
         ? { id: linkInvoice, number: record.related.invoice.name }
         : null;
+  // Its link goes with the booking only once it is looked up, so saving waits for that.
+  const invoiceLinkPending =
+    !!linkInvoice && !!linkClientId && !linkedInvoice && invoiceLink.isPending;
   // Review 2 (row 9): Send Intake Form Before Appointment, on a new appointment for a client. Its
   // form follows the Related Service (that service's default form), else the appointment type's
   // required form, until the member picks one; on while there is such a form, until changed.
@@ -1414,6 +1417,7 @@ function FormBody({
   const hardClash = clash !== null && !clash.canOverride && heldItems.length === 0;
 
   const submit = () => {
+    if (invoiceLinkPending) return;
     if (!check()) return;
     const c = contactInput();
     if (!c) return;
@@ -2139,6 +2143,10 @@ function FormBody({
                     Remove
                   </button>
                 </p>
+              ) : invoiceLinkPending ? (
+                <p role="status" className="col-span-2 text-xs text-muted">
+                  Loading the linked invoice…
+                </p>
               ) : linkInvoice && invoiceLink.isError ? (
                 <p role="alert" className="col-span-2 text-xs text-danger">
                   The invoice this follow-up was opened from can&apos;t be linked: it is not
@@ -2697,13 +2705,13 @@ function FormBody({
           </Link>
         )}
         {record || embedded ? null : (
-          <Button variant="secondary" disabled={busy} onClick={saveDraft}>
+          <Button variant="secondary" disabled={busy || invoiceLinkPending} onClick={saveDraft}>
             Save as Draft
           </Button>
         )}
         <Button
           type="submit"
-          disabled={busy || (conflict && !override.trim())}
+          disabled={busy || invoiceLinkPending || (conflict && !override.trim())}
           className="min-w-64 px-8"
         >
           {record ? 'Save Changes' : conflict ? 'Book Anyway' : 'Schedule Appointment'}
