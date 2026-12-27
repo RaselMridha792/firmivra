@@ -3,7 +3,7 @@
 import type { CreateComplianceRecurrenceRequest } from '@firmivra/types';
 import { ApiRequestError } from '@firmivra/types';
 import { Button, Input, Modal } from '@firmivra/ui';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
@@ -54,6 +54,9 @@ export function SaveTemplateDialog({
   onSaved: (name: string) => void;
 }) {
   const { dueOn, deadlineName, ...fields } = source;
+  // The form behind may have a wrong field of its own, so the first one is looked for here only.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const focusFirst = () => focusFirstError(dialogRef.current ?? undefined);
   const [name, setName] = useState(deadlineName.trim() ? `${deadlineName.trim()} template` : '');
   const [month, setMonth] = useState(dueOn ? String(Number(dueOn.slice(5, 7))) : '');
   const [day, setDay] = useState(dueOn ? String(Number(dueOn.slice(8, 10))) : '');
@@ -79,7 +82,7 @@ export function SaveTemplateDialog({
     setErrors(e);
     setFailure(undefined);
     if (Object.keys(e).length > 0) {
-      focusFirstError();
+      focusFirst();
       return;
     }
     save.mutate(undefined, {
@@ -97,7 +100,7 @@ export function SaveTemplateDialog({
             ? onName.message
             : 'A template with this name already exists. Choose another name.',
         });
-        focusFirstError();
+        focusFirst();
       },
     });
   };
@@ -124,7 +127,7 @@ export function SaveTemplateDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-3" data-testid="template-dialog">
+      <div ref={dialogRef} className="flex flex-col gap-3" data-testid="template-dialog">
         <Input
           id="tpl-name"
           label="Template name *"

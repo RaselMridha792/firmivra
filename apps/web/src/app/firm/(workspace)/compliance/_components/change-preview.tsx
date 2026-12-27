@@ -73,7 +73,11 @@ export function DeadlineChangePreviewDialog({
           <Button variant="secondary" onClick={onBack}>
             Back to Editing
           </Button>
-          <Button data-testid="preview-continue" disabled={!p} onClick={onContinue}>
+          <Button
+            data-testid="preview-continue"
+            disabled={!p || p.dueAfterExtended}
+            onClick={onContinue}
+          >
             {continueLabel}
           </Button>
         </>
@@ -103,6 +107,19 @@ export function DeadlineChangePreviewDialog({
                 </li>
               ))}
             </ul>
+            {p.dueAfterExtended ? (
+              <p
+                role="alert"
+                className="rounded-lg bg-danger-soft p-3 text-sm text-danger"
+                data-testid="preview-after-extended"
+              >
+                The new due date is after the extended filing date
+                {p.remindersCountFrom.field === 'EXTENDED'
+                  ? `, ${dayText(p.remindersCountFrom.on)}`
+                  : ''}
+                , so it cannot be saved. Go back and choose a date on or before it.
+              </p>
+            ) : null}
           </section>
           <section className="flex flex-col gap-2">
             <h3 className="text-sm font-bold text-heading">Reminders</h3>
@@ -164,24 +181,43 @@ export function DeadlineChangePreviewDialog({
   );
 }
 
+/** One setting of a recurring deadline before and after an edit. */
+export interface SettingChange {
+  label: string;
+  before: string;
+  after: string;
+}
+
 /**
- * Red-N4: before a recurring deadline's new schedule is saved, its next dates now and after the
- * change. The deadlines it already made keep their dates; only future occurrences follow.
+ * Red-N4: before an edit of a recurring deadline is saved, its next dates now and after the change
+ * and each reminder or task setting that changes. The deadlines it already made keep their dates,
+ * tasks and reminders; only future occurrences follow. Save waits for the dates to load.
  */
 export function RecurrenceChangePreviewDialog({
   before,
   after,
+  settings,
+  failure,
+  onRetry,
   onBack,
   onContinue,
 }: {
-  before: string[];
-  after: string[];
+  /** The next dates, or undefined while they load. */
+  before: string[] | undefined;
+  after: string[] | undefined;
+  settings: SettingChange[];
+  /** Why the dates could not be loaded. */
+  failure: string | undefined;
+  onRetry: () => void;
   onBack: () => void;
   onContinue: () => void;
 }) {
+  const ready = !failure && before !== undefined && after !== undefined;
   const list = (dates: string[], testId: string) =>
     dates.length === 0 ? (
-      <p className="text-sm text-muted">No dates.</p>
+      <p className="text-sm text-muted" data-testid={testId}>
+        No dates.
+      </p>
     ) : (
       <ol className="flex flex-col gap-1 text-sm text-heading" data-testid={testId}>
         {dates.map((d) => (
@@ -200,7 +236,7 @@ export function RecurrenceChangePreviewDialog({
           <Button variant="secondary" onClick={onBack}>
             Back to Editing
           </Button>
-          <Button data-testid="schedule-continue" onClick={onContinue}>
+          <Button data-testid="schedule-continue" disabled={!ready} onClick={onContinue}>
             Save Changes
           </Button>
         </>
@@ -211,16 +247,47 @@ export function RecurrenceChangePreviewDialog({
           Future occurrences only: the deadlines already made keep their dates, tasks and reminders.
           Change one of them on its own page.
         </p>
-        <div className="grid gap-4 sm:grid-cols-2">
+        {ready ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <section className="flex flex-col gap-2">
+              <h3 className="text-sm font-bold text-heading">Next dates now</h3>
+              {list(before, 'schedule-before')}
+            </section>
+            <section className="flex flex-col gap-2">
+              <h3 className="text-sm font-bold text-heading">Next dates after saving</h3>
+              {list(after, 'schedule-after')}
+            </section>
+          </div>
+        ) : failure ? (
+          <div className="flex flex-wrap items-center gap-3" data-testid="schedule-error">
+            <p role="alert" className="text-sm text-danger">
+              The next dates could not be loaded: {failure}
+            </p>
+            <Button variant="secondary" onClick={onRetry}>
+              Try Again
+            </Button>
+          </div>
+        ) : (
+          <p role="status" className="text-sm text-muted">
+            Loading the next dates…
+          </p>
+        )}
+        {settings.length > 0 ? (
           <section className="flex flex-col gap-2">
-            <h3 className="text-sm font-bold text-heading">Next dates now</h3>
-            {list(before, 'schedule-before')}
+            <h3 className="text-sm font-bold text-heading">Reminders and tasks</h3>
+            <ul className="flex flex-col gap-1.5 text-sm" data-testid="schedule-settings">
+              {settings.map((x) => (
+                <li key={x.label} className="flex flex-wrap items-center gap-2">
+                  <span className="w-36 text-text">{x.label}</span>
+                  <span className="min-w-0 text-heading">
+                    {x.before} → {x.after}
+                  </span>
+                  <Badge tone={CHANGE.CHANGES.tone}>{CHANGE.CHANGES.label}</Badge>
+                </li>
+              ))}
+            </ul>
           </section>
-          <section className="flex flex-col gap-2">
-            <h3 className="text-sm font-bold text-heading">Next dates after saving</h3>
-            {list(after, 'schedule-after')}
-          </section>
-        </div>
+        ) : null}
       </div>
     </Modal>
   );

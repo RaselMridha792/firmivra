@@ -194,7 +194,12 @@ export function ComplianceScreen() {
     ),
     ...('mine' in f ? { mine: f.mine ? '1' : null } : {}),
   });
-  const [taxCalendar, setTaxCalendar] = useState(false);
+  // P08: the Tax Calendar, its month and the day picked are in the address too, so Back from a
+  // deadline opened there returns to it.
+  const taxCalendar = params.get('view') === 'tax-calendar';
+  const calMonth = /^\d{4}-(0[1-9]|1[0-2])$/.exec(params.get('cal') ?? '')?.[0];
+  const calDay = dayOf(params.get('calDay')) || undefined;
+  const NO_CALENDAR = { view: null, cal: null, calDay: null };
   const [settings, setSettings] = useState(false);
   const [message, setMessage] = useState<string>();
   // What is typed shows at once; the address (and the list) follows it.
@@ -223,7 +228,6 @@ export function ComplianceScreen() {
 
   /** Another view: a history step of its own, so browser Back returns to the view before. */
   const choose = (next: Tab, change: Partial<Filters> = {}) => {
-    setTaxCalendar(false);
     // Each view starts on its own date range; a card's filters replace the search as well.
     setDates(NO_DATES);
     if ('search' in change) setTerm(change.search ?? '');
@@ -234,6 +238,7 @@ export function ComplianceScreen() {
         date: null,
         start: null,
         end: null,
+        ...NO_CALENDAR,
         ...filterParams(change),
       },
       true,
@@ -391,7 +396,7 @@ export function ComplianceScreen() {
           <button
             type="button"
             aria-pressed={taxCalendar}
-            onClick={() => setTaxCalendar(!taxCalendar)}
+            onClick={() => go(taxCalendar ? NO_CALENDAR : { view: 'tax-calendar' }, true)}
             className={outlined}
           >
             <CalendarCheck aria-hidden weight="fill" className="size-4" /> Tax Calendar
@@ -471,7 +476,14 @@ export function ComplianceScreen() {
         )}
       </ul>
 
-      {taxCalendar ? <TaxCalendarView /> : null}
+      {taxCalendar ? (
+        <TaxCalendarView
+          {...(calMonth ? { month: calMonth } : {})}
+          {...(calDay ? { day: calDay } : {})}
+          onMonth={(month) => go({ cal: month, calDay: null })}
+          onDay={(day) => go({ calDay: day })}
+        />
+      ) : null}
       {!taxCalendar && tab === 'client' ? <ByClientView /> : null}
       {!taxCalendar && tab === 'type' ? <ByTypeView /> : null}
       {!taxCalendar && tab === 'calendars' ? <CalendarsView /> : null}

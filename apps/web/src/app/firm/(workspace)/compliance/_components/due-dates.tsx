@@ -46,7 +46,9 @@ export function dueDateRows(dates: ComplianceDueDates): [string, ReactNode][] {
             ? `${dayText(original.date)} falls on a weekend: moved to the next business day.`
             : adjusted.movedFor === 'HOLIDAY'
               ? `${dayText(original.date)} is a federal holiday: moved to the next business day.`
-              : `${dayText(original.date)} is a business day, so it is not moved.`
+              : adjusted.applies
+                ? `${dayText(original.date)} is a business day, so it is not moved.`
+                : 'A firm date, or one its recurring schedule keeps as is, is never moved off a weekend or holiday.'
         }
       />,
     ],

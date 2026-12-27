@@ -149,6 +149,8 @@ export const COMPLIANCE_ERRORS: Record<string, string> = {
   RECURRENCE_STATE: 'This recurring deadline cannot be changed in its current state.',
   DUE_DATE_REQUIRED: 'Choose a due date.',
   SUGGESTION_STATE: 'This suggestion is already decided.',
+  SUGGESTION_OUTDATED:
+    'The client’s fiscal year-end was saved after this suggestion was made, so its date is out of date. Generate the rule’s suggestions again, then confirm the new date.',
   RULE_INACTIVE: 'Turn the rule on first.',
   FORBIDDEN: 'Your role cannot do this.',
 };

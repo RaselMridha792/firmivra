@@ -167,6 +167,18 @@ export interface Store {
 const isOpen = (status: string) =>
   status === 'UPCOMING' || status === 'IN_PROGRESS' || status === 'WAITING_ON_CLIENT';
 
+/**
+ * The statutory date once the due date is saved as `dueOn`, as the API: the one on file, or, for a
+ * government or imported deadline without one, the due date it moves from.
+ */
+export const statutoryAfter = (
+  d: Pick<ComplianceDeadline, 'statutoryDueOn' | 'dueOn'>,
+  source: ComplianceDeadline['source'],
+  dueOn: string,
+) =>
+  d.statutoryDueOn ??
+  ((source === 'GOVERNMENT' || source === 'IMPORTED') && dueOn !== d.dueOn ? d.dueOn : null);
+
 /** The date the deadline is judged by: the extended date when an extension was filed. */
 export const effectiveDue = (d: Pick<ComplianceDeadline, 'dueOn' | 'extendedDueOn'>) =>
   d.extendedDueOn ?? d.dueOn;

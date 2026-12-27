@@ -237,6 +237,10 @@ export function mockFiscalDue(
   return { dueOn, yearEnd, basis, reason };
 }
 
+/** Closed by a later run of its rule, not dismissed by a person. */
+const closedByRule = (s: Store['suggestions'][number]) =>
+  s.decision === 'DISMISSED' && !s.decidedBy;
+
 export function seedLibrary(empty: boolean): Library {
   if (empty) return { calendars: [], recurrences: [], rules: [], suggestions: [], logs: [] };
   const y = year();
@@ -1303,12 +1307,34 @@ export function createLibraryMock(ctx: Context) {
           let needsReview = 0;
           let decided = 0;
           for (const c of clientsFor(r)) {
-            if (store.suggestions.some((s) => s.client.id === c.id && s.rule.id === r.id)) {
+            const f = mockFiscalDue(formula.e.rule!, formula.year, c);
+            const review = f.basis === 'UNKNOWN';
+            // As the API: a review whose date was calculated is decided again from the client's
+            // record as it is now; any other record is left alone.
+            const earlier = store.suggestions.filter(
+              (s) => s.client.id === c.id && s.rule.id === r.id && !closedByRule(s),
+            );
+            const waiting = earlier.filter(
+              (s) => s.decision === 'NEEDS_REVIEW' && s.reason.includes('fiscal year-end unknown'),
+            );
+            if (earlier.length > waiting.length || (review && waiting.length > 0)) {
               decided += 1;
               continue;
             }
-            const f = mockFiscalDue(formula.e.rule!, formula.year, c);
-            const review = f.basis === 'UNKNOWN';
+            for (const s of waiting) {
+              s.decision = 'DISMISSED';
+              s.decidedAt = nowIso();
+              s.reason = `Replaced: the due date is now ${dayWords(f.dueOn)}`;
+            }
+            store.suggestions = store.suggestions.filter(
+              (s) =>
+                !(
+                  s.client.id === c.id &&
+                  s.rule.id === r.id &&
+                  s.dueOn === f.dueOn &&
+                  closedByRule(s)
+                ),
+            );
             store.suggestions.push({
               id: id('8b00'),
               client: c,
@@ -1403,6 +1429,21 @@ export function createLibraryMock(ctx: Context) {
         if (!s) throw fail(404, 'NOT_FOUND', 'That suggestion was not found.');
         if (s.decision !== 'SUGGESTED' && s.decision !== 'NEEDS_REVIEW') {
           throw fail(409, 'SUGGESTION_STATE', 'This suggestion is already decided.');
+        }
+        // As the API: the calendar-year date of a review is refused once the year-end is saved.
+        const target = store.rules.find((x) => x.id === s.rule.id)?.target;
+        const from = store.calendars
+          .flatMap((cal) => cal.entries.map((e) => ({ e, year: cal.effectiveYear })))
+          .find((x) => x.e.id === target?.id && x.e.rule);
+        if (from?.e.rule && s.reason.includes('fiscal year-end unknown')) {
+          const now = mockFiscalDue(from.e.rule, from.year, s.client);
+          if (now.basis === 'FISCAL_YEAR' && now.dueOn !== s.dueOn) {
+            throw fail(
+              409,
+              'SUGGESTION_OUTDATED',
+              'The fiscal year-end was saved after this suggestion was made.',
+            );
+          }
         }
         const d = blankDeadline(id('2d00'), s.client, {
           name: s.name,

@@ -9,6 +9,14 @@ import { errorMessage } from '../../../../../lib/errors';
 import { useApiQuery } from '../../../../../lib/query';
 import { COMPLIANCE_ERRORS, COMPLIANCE_KEY, dayText, stamp, subtle } from './compliance-shared';
 
+const BASIS = {
+  FISCAL_YEAR: '(calculated from the client’s saved fiscal year-end).',
+  CALENDAR_FALLBACK:
+    '(calculated from the calendar year, as this individual has no fiscal year-end saved).',
+  UNKNOWN:
+    '(calculated from the calendar year until the client’s fiscal year-end is saved, so check it).',
+} as const;
+
 function DateSource({ source }: { source: ComplianceSuggestionExplanation['dateSource'] }) {
   const cal = source.calendar;
   return (
@@ -19,7 +27,9 @@ function DateSource({ source }: { source: ComplianceSuggestionExplanation['dateS
           ? `from the library entry “${source.name}”${
               source.fixed
                 ? ' (its fixed date).'
-                : ' (the date given when the suggestions were made).'
+                : source.basis
+                  ? ` ${BASIS[source.basis]}`
+                  : ' (the date given or calculated when the suggestions were made).'
             }`
           : `from the recurring deadline “${source.name}” (the date given or calculated when the suggestions were made).`}
       </p>

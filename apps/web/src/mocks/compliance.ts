@@ -34,6 +34,7 @@ import {
   copy,
   DEFAULT_SETTINGS,
   effectiveDue,
+  statutoryAfter,
   fail,
   fiscalFactsOf,
   fresh,
@@ -252,7 +253,7 @@ export function createComplianceMock({
       agency: input.agency ?? null,
       jurisdiction: input.jurisdiction ?? null,
       state: input.state ?? null,
-      statutoryDueOn: input.statutoryDueOn ?? input.dueOn,
+      statutoryDueOn: input.statutoryDueOn ?? null,
       dueOverridden: overridden,
       dueOverrideReason: overridden ? (input.dueOverrideReason ?? null) : null,
       dueTime: input.dueTime ?? null,
@@ -497,21 +498,35 @@ export function createComplianceMock({
           throw fail(409, 'NOT_A_MEMBER', 'That person is not on your team.');
         }
         const dueOn = input.dueOn ?? d.dueOn;
-        const overridden = d.statutoryDueOn !== null && dueOn !== d.statutoryDueOn;
-        const reason =
-          input.dueOverrideReason === undefined ? d.dueOverrideReason : input.dueOverrideReason;
-        if (overridden && !reason) {
+        const dateMoved = dueOn !== d.dueOn;
+        const statutory = statutoryAfter(d, input.source ?? d.source, dueOn);
+        const overridden = dateMoved && statutory !== null && dueOn !== statutory;
+        const { assignedUserId, dueOverrideReason, ...rest } = input;
+        if (overridden && !dueOverrideReason) {
           throw fail(
             400,
             'OVERRIDE_REASON_REQUIRED',
             'Give a reason for changing the statutory date.',
           );
         }
-        const { assignedUserId, ...rest } = input;
-        Object.assign(d, rest, {
-          dueOverridden: overridden,
-          dueOverrideReason: overridden ? (reason ?? null) : null,
-        });
+        if (dueOverrideReason && !(dateMoved && statutory !== null)) {
+          throw fail(400, 'VALIDATION_FAILED', 'Only a moved government date has a reason');
+        }
+        if (dateMoved && d.extendedDueOn && dueOn > d.extendedDueOn) {
+          throw fail(
+            409,
+            'DEADLINE_STATE',
+            'The due date cannot be after the extended filing date',
+          );
+        }
+        Object.assign(d, rest);
+        if (dateMoved && statutory !== null) {
+          Object.assign(d, {
+            statutoryDueOn: statutory,
+            dueOverridden: overridden,
+            dueOverrideReason: overridden ? dueOverrideReason : null,
+          });
+        }
         if (assignedUserId !== undefined) d.assignedTo = memberOf(assignedUserId);
         if (overridden)
           log('OVERRIDE', 'SUCCESS', `Date changed on ${d.name}.`, {
@@ -721,11 +736,18 @@ export function createComplianceMock({
         const input = parseInput(UpdateLinkedTaskDatesRequest, body);
         const d = find(deadlineId);
         if (d.archived) throw fail(409, 'DEADLINE_STATE', 'This deadline is archived.');
-        if (!input.taskIds.every((t) => d.tasks.some((x) => x.id === t))) {
-          throw fail(409, 'NOT_THIS_CLIENTS', "The task does not belong to this deadline's client");
-        }
         const results = input.taskIds.map((taskId) => {
-          const t = d.tasks.find((x) => x.id === taskId)!;
+          const t = d.tasks.find((x) => x.id === taskId);
+          if (!t) {
+            return {
+              taskId,
+              title: null,
+              outcome: 'FAILED' as const,
+              previousDueOn: null,
+              dueOn: null,
+              reason: 'This task is not linked to this deadline.',
+            };
+          }
           const before = t.dueOn;
           const start = taskStarts.get(taskId);
           if (t.status !== 'OPEN') {

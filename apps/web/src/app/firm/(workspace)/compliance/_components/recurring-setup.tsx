@@ -40,7 +40,7 @@ import {
   today,
 } from './compliance-shared';
 import { focusFirstError } from './focus-first-error';
-import { RecurrenceChangePreviewDialog } from './change-preview';
+import { RecurrenceChangePreviewDialog, type SettingChange } from './change-preview';
 import {
   type ReminderDraft,
   RemindersEditor,
@@ -329,10 +329,55 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
     holidayRule: holidayOf(x),
   });
   const previewBody = { ...scheduleOf(s), count: more ? 12 : 5 };
-  // Compliance Review 3, Red-N4: an edit that changes the schedule shows the next dates now and
-  // after, before it is saved.
+  // Compliance Review 3, Red-N4: an edit that changes the schedule, the reminders or the task
+  // settings shows the next dates and those settings now and after, before it is saved.
   const scheduleChanged =
     Boolean(editId) && JSON.stringify(scheduleOf(initial)) !== JSON.stringify(scheduleOf(s));
+  const templateName = (id: string) =>
+    (taskTemplates.data ?? []).find((t) => t.id === id)?.name ?? 'Task template';
+  const settingsOf = (x: Setup): [string, string][] => {
+    const reminders = x.remindersOn ? draftsToReminders(x.reminders) : [];
+    return [
+      [
+        'Reminders',
+        reminders.length
+          ? reminders
+              .map((r) => {
+                const by = [
+                  ...(r.inApp ? ['In-App'] : []),
+                  ...(r.channels.includes('EMAIL') ? ['Email'] : []),
+                  ...(r.channels.includes('SMS') ? ['SMS'] : []),
+                ];
+                return `${r.daysBefore} ${r.daysBefore === 1 ? 'day' : 'days'} before (${by.join(' + ')})`;
+              })
+              .join(', ')
+          : 'None',
+      ],
+      ['Client reminders', x.remindClient ? 'On' : 'Off'],
+      ['Past due notice', x.sendPastDueNotice ? 'On' : 'Off'],
+      ['Escalate if overdue', x.escalateToManager ? 'On' : 'Off'],
+      [
+        'Create task',
+        !x.createTask
+          ? 'No'
+          : x.taskTemplateId
+            ? `Yes, from ${templateName(x.taskTemplateId)}`
+            : 'Yes',
+      ],
+      [
+        'Assign to',
+        x.assignOn && x.assignedUserId
+          ? (members.find((m) => m.userId === x.assignedUserId)?.name ?? 'Team member')
+          : 'No one',
+      ],
+    ];
+  };
+  const settingChanges: SettingChange[] = editId
+    ? settingsOf(initial).flatMap(([label, was], i) => {
+        const now = settingsOf(s)[i]?.[1] ?? was;
+        return was === now ? [] : [{ label, before: was, after: now }];
+      })
+    : [];
   const [reviewing, setReviewing] = useState(false);
   const before = useApiQuery(
     [...COMPLIANCE_KEY, 'preview', 'saved', editId ?? 'new', scheduleOf(initial)],
@@ -400,7 +445,12 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
     const { isTemplate: _kind, ...changes } = input;
     void _kind;
     const r = editId
-      ? await api.compliance.updateRecurrence(editId, changes)
+      ? await api.compliance.updateRecurrence(editId, {
+          ...changes,
+          // Turned off, a saved template or person is taken away, not left as it was.
+          taskTemplateId: input.taskTemplateId ?? null,
+          assignedUserId: input.assignedUserId ?? null,
+        })
       : await api.compliance.createRecurrence(input);
     if (hasRule && !editId && !asTemplate) {
       await api.compliance.createRule({
@@ -447,7 +497,7 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
       focusFirstError();
       return;
     }
-    if (scheduleChanged && !asTemplate && !reviewed) {
+    if ((scheduleChanged || settingChanges.length > 0) && !asTemplate && !reviewed) {
       setReviewing(true);
       return;
     }
@@ -1192,8 +1242,18 @@ function SetupForm({ editId, initial }: { editId: string | undefined; initial: S
       </footer>
       {reviewing ? (
         <RecurrenceChangePreviewDialog
-          before={(before.data?.dates ?? []).map((d) => d.dueOn)}
-          after={(preview.data?.dates ?? []).slice(0, 5).map((d) => d.dueOn)}
+          before={before.data?.dates.map((d) => d.dueOn)}
+          after={preview.data?.dates.slice(0, 5).map((d) => d.dueOn)}
+          settings={settingChanges}
+          failure={
+            before.isError || preview.isError
+              ? errorMessage(before.error ?? preview.error, COMPLIANCE_ERRORS)
+              : undefined
+          }
+          onRetry={() => {
+            if (before.isError) void before.refetch();
+            if (preview.isError) void preview.refetch();
+          }}
           onBack={() => setReviewing(false)}
           onContinue={() => {
             setReviewing(false);

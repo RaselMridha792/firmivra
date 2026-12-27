@@ -18,7 +18,17 @@ import {
   DeadlineChangePreviewRequest,
   parseInput,
 } from '@firmivra/types';
-import { effectiveDue, fail, nowIso, plus, toRow, today } from './compliance-base';
+import {
+  daysBetween,
+  effectiveDue,
+  fail,
+  fiscalFactsOf,
+  nowIso,
+  plus,
+  statutoryAfter,
+  toRow,
+  today,
+} from './compliance-base';
 
 /**
  * The calls Compliance Review 3 (firmivra-team #91, part 2) adds to `api.compliance`, as the API
@@ -46,16 +56,21 @@ interface Context {
 
 const weekday = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay();
 
-/** D05: the four due dates, as the API gives them. */
-export function mockDueDates(d: ComplianceDeadline): ComplianceDueDates {
+/** D05: the four due dates, as the API gives them (a firm date, or a schedule set so, never moves). */
+export function mockDueDates(
+  d: ComplianceDeadline,
+  recurrences: ComplianceRecurrence[],
+): ComplianceDueDates {
   const original = d.statutoryDueOn ?? d.dueOn;
+  const schedule = d.recurrence && recurrences.find((r) => r.id === d.recurrence?.id);
+  const applies = schedule ? schedule.holidayRule !== 'NONE' : d.source !== 'FIRM';
   const day = weekday(original);
-  const shift = day === 6 ? 2 : day === 0 ? 1 : 0;
+  const shift = !applies ? 0 : day === 6 ? 2 : day === 0 ? 1 : 0;
   return {
     original: { date: original, basis: d.statutoryDueOn ? 'STATUTORY' : 'ENTERED' },
     adjusted: shift
-      ? { date: plus(original, shift), movedFor: 'WEEKEND' }
-      : { date: null, movedFor: null },
+      ? { date: plus(original, shift), movedFor: 'WEEKEND', applies }
+      : { date: null, movedFor: null, applies },
     extendedFiling: { date: d.extendedDueOn, filedOn: d.extensionFiledOn },
     payment: {
       date: d.paymentDueOn,
@@ -70,20 +85,34 @@ const OPEN: readonly ComplianceDeadline['status'][] = [
   'WAITING_ON_CLIENT',
 ];
 
+/** Whether the due date is only the original date, before it moved off a weekend. */
+const isUnadjusted = (d: ComplianceDeadline, dates: ComplianceDueDates) =>
+  dates.adjusted.date !== null && d.dueOn === dates.original.date;
+
+/** The day the deadline is past due after, as the API judges it. */
+function judgedDueOn(d: ComplianceDeadline, dates: ComplianceDueDates): string {
+  if (d.extendedDueOn) return d.extendedDueOn;
+  return isUnadjusted(d, dates) && dates.adjusted.date ? dates.adjusted.date : d.dueOn;
+}
+
 /** N1 / N2: the one next step, most urgent first, as the API judges it. */
 export function mockNextAction(
-  d: Pick<ComplianceDeadline, 'status' | 'assignedTo' | 'dueOn' | 'extendedDueOn'>,
+  d: Pick<ComplianceDeadline, 'status' | 'assignedTo'>,
+  judgedOn: string,
 ): ComplianceNextAction {
   if (!OPEN.includes(d.status)) return 'NONE';
-  if (effectiveDue(d) < today()) return 'FILE_OR_EXTEND';
+  if (judgedOn < today()) return 'FILE_OR_EXTEND';
   if (d.status === 'WAITING_ON_CLIENT') return 'FOLLOW_UP_CLIENT';
   if (!d.assignedTo) return 'ASSIGN_OWNER';
   return d.status === 'IN_PROGRESS' ? 'FINISH_WORK' : 'START_WORK';
 }
 
 /** Red-N1: the deadline header and its four due dates, as the API gives them. */
-export function mockOverview(d: ComplianceDeadline): ComplianceDeadlineOverview {
-  const dueDates = mockDueDates(d);
+export function mockOverview(
+  d: ComplianceDeadline,
+  recurrences: ComplianceRecurrence[],
+): ComplianceDeadlineOverview {
+  const dueDates = mockDueDates(d, recurrences);
   const officialDueOn =
     dueDates.extendedFiling.date ?? dueDates.adjusted.date ?? dueDates.original.date;
   const due = effectiveDue(d);
@@ -96,31 +125,51 @@ export function mockOverview(d: ComplianceDeadline): ComplianceDeadlineOverview 
   return {
     id: d.id,
     officialDueOn,
-    internalTargetOn: d.extendedDueOn === null && d.dueOn !== officialDueOn ? d.dueOn : null,
-    nextAction: mockNextAction(d),
+    internalTargetOn:
+      d.extendedDueOn === null && d.dueOn !== officialDueOn && !isUnadjusted(d, dueDates)
+        ? d.dueOn
+        : null,
+    nextAction: mockNextAction(d, judgedDueOn(d, dueDates)),
     nextReminder: upcoming[0] ?? null,
     dueDates,
   };
 }
 
 /** Red-N2: why a deadline is at risk, as the API judges it (empty when it is not). */
-export function mockRiskReasons(d: ComplianceDeadline, atRiskDays: number): ComplianceRiskReason[] {
-  if (!OPEN.includes(d.status) || d.archived || d.daysUntilDue > atRiskDays) return [];
+export function mockRiskReasons(
+  d: ComplianceDeadline,
+  judgedOn: string,
+  atRiskDays: number,
+): ComplianceRiskReason[] {
+  const days = daysBetween(today(), judgedOn);
+  if (!OPEN.includes(d.status) || d.archived || days > atRiskDays) return [];
   return [
-    ...(d.daysUntilDue < 0 ? (['OVERDUE'] as const) : []),
+    ...(days < 0 ? (['OVERDUE'] as const) : []),
     ...(d.status === 'WAITING_ON_CLIENT' ? (['BLOCKED'] as const) : []),
     ...(d.assignedTo ? [] : (['UNASSIGNED'] as const)),
     ...(d.priority === 'HIGH' ? (['HIGH_PRIORITY'] as const) : []),
   ];
 }
 
+/** R08: what a calculated date was counted from, read from the recorded reason as the API does. */
+const basisOf = (s: ComplianceSuggestion) =>
+  s.reason.includes('fiscal year-end unknown')
+    ? ('UNKNOWN' as const)
+    : s.reason.includes('calendar-year fallback')
+      ? ('CALENDAR_FALLBACK' as const)
+      : s.reason.includes('(saved on the client), due')
+        ? ('FISCAL_YEAR' as const)
+        : null;
+
 /**
- * Red-N3: the client inputs of a suggestion. The mock keeps no client profile, so a client that
- * needs review has its first field missing and any other client has the value the rule asks for.
+ * Red-N3: the client inputs of a suggestion. The mock keeps no client profile but the fiscal year,
+ * so a client that needs review for anything else has its first field missing and any other client
+ * has the value the rule asks for.
  */
 function mockInputs(
   r: ComplianceApplicabilityRule,
   s: ComplianceSuggestion,
+  formula: { monthsAfterYearEnd: number; day: number } | null,
 ): ComplianceRuleInput[] {
   const edit = (field: string) => ({
     label: `Edit Client > ${field}`,
@@ -154,6 +203,33 @@ function mockInputs(
         ]
       : []),
   ];
+  const basis = basisOf(s);
+  if (basis && formula) {
+    const saved = fiscalFactsOf(s.client.id);
+    const month = saved.fiscalYearEndMonth;
+    inputs.push({
+      field: 'FISCAL_YEAR_END',
+      label: 'Fiscal year end',
+      ruleAsks: `The year-end the due date counts from (day ${formula.day}, ${formula.monthsAfterYearEnd} ${
+        formula.monthsAfterYearEnd === 1 ? 'month' : 'months'
+      } after)`,
+      clientValue:
+        month !== null
+          ? new Date(Date.UTC(2024, month - 1, saved.fiscalYearEndDay ?? 1)).toLocaleDateString(
+              'en-US',
+              {
+                timeZone: 'UTC',
+                month: 'long',
+                ...(saved.fiscalYearEndDay ? { day: 'numeric' as const } : {}),
+              },
+            )
+          : s.client.accountType === 'INDIVIDUAL'
+            ? 'None saved: the calendar year is used'
+            : null,
+      updateAt: edit('Fiscal year end'),
+    });
+    return inputs;
+  }
   return s.decision === 'NEEDS_REVIEW'
     ? inputs.map((x, i) => (i === 0 ? { ...x, clientValue: null } : x))
     : inputs;
@@ -178,7 +254,7 @@ export function createReview3bMock({
   library,
 }: Context): Methods {
   return {
-    deadlineOverview: (deadlineId) => run(() => mockOverview(find(deadlineId))),
+    deadlineOverview: (deadlineId) => run(() => mockOverview(find(deadlineId), recurrences)),
     restoreRecurrence: (recurrenceId) =>
       run(() => {
         staffBlocked();
@@ -201,11 +277,14 @@ export function createReview3bMock({
         const q = parseInput(ComplianceWorkQueueQuery, query);
         const { atRiskDays } = settings();
         const all: ComplianceWorkQueueItem[] = live()
-          .map((d) => ({
-            deadline: toRow(d),
-            reasons: mockRiskReasons(d, atRiskDays),
-            nextAction: mockNextAction(d),
-          }))
+          .map((d) => {
+            const judgedOn = judgedDueOn(d, mockDueDates(d, recurrences));
+            return {
+              deadline: toRow(d),
+              reasons: mockRiskReasons(d, judgedOn, atRiskDays),
+              nextAction: mockNextAction(d, judgedOn),
+            };
+          })
           .filter((x) => x.reasons.length > 0)
           .sort(
             (a, b) =>
@@ -245,7 +324,7 @@ export function createReview3bMock({
           decision: s.decision,
           reason: s.reason,
           rule: { id: r.id, name: r.name, version: s.rule.version, currentVersion: r.version },
-          inputs: mockInputs(r, s),
+          inputs: mockInputs(r, s, entry?.rule ?? null),
           manualChecks: Object.keys(r.criteria).filter(
             (k) => !['fiscalYearEndMonth', 'fiscalYear', 'liabilityTaxYear'].includes(k),
           ),
@@ -254,6 +333,7 @@ export function createReview3bMock({
             name: r.target.name,
             dueOn: s.dueOn,
             fixed: entry?.dueOn === s.dueOn,
+            basis: basisOf(s),
             calendar: cal
               ? {
                   name: cal.name,
@@ -291,9 +371,15 @@ export function createReview3bMock({
         return {
           dates: [
             date('DUE', d.dueOn, next.dueOn),
-            date('STATUTORY', d.statutoryDueOn, next.statutoryDueOn),
+            date(
+              'STATUTORY',
+              d.statutoryDueOn,
+              statutoryAfter(d, next.source ?? d.source, next.dueOn),
+            ),
             date('PAYMENT', d.paymentDueOn, next.paymentDueOn),
           ],
+          dueAfterExtended:
+            next.dueOn !== d.dueOn && d.extendedDueOn !== null && next.dueOn > d.extendedDueOn,
           remindersCountFrom: { field: d.extendedDueOn ? 'EXTENDED' : 'DUE', on: judgedAfter },
           reminders: [...new Set([...oldDays, ...newDays])]
             .sort((a, b) => b - a)

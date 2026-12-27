@@ -273,15 +273,24 @@ export function CalendarsView() {
 }
 
 /** Tax Calendar: the month as a grid, and the deadlines of the picked day below it. */
-export function TaxCalendarView() {
+export function TaxCalendarView({
+  month: shown,
+  day,
+  onMonth,
+  onDay,
+}: {
+  /** `YYYY-MM`; this month when left out. */
+  month?: string;
+  /** The day picked, `YYYY-MM-DD`. */
+  day?: string;
+  onMonth: (month: string) => void;
+  onDay: (day: string) => void;
+}) {
   const navigate = useOriginNavigate();
-  const [month, setMonth] = useState(() => {
-    const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), 1);
-  });
-  const [day, setDay] = useState<string>();
   const [now] = useState(() => new Date());
-  const key = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`;
+  const keyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const key = shown ?? keyOf(now);
+  const month = new Date(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, 1);
   const cal = useApiQuery([...COMPLIANCE_KEY, 'tax-calendar', key], () =>
     api.compliance.month({ month: key }),
   );
@@ -307,9 +316,9 @@ export function TaxCalendarView() {
         events={events}
         today={now}
         {...(day ? { selected: new Date(y ?? 2000, (m ?? 1) - 1, d ?? 1) } : {})}
-        onPrev={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}
-        onNext={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
-        onDateClick={(x) => setDay(isoDay(x))}
+        onPrev={() => onMonth(keyOf(new Date(month.getFullYear(), month.getMonth() - 1, 1)))}
+        onNext={() => onMonth(keyOf(new Date(month.getFullYear(), month.getMonth() + 1, 1)))}
+        onDateClick={(x) => onDay(isoDay(x))}
         onEventClick={(e) => navigate(`/compliance/${e.id}`)}
       />
       {day ? (

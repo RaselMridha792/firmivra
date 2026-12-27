@@ -28,7 +28,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useState, type ReactNode } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
-import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
+import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { RequireRole } from '../../../../../components/require-role';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useClients, useMembers, useSettings } from './compliance-data';
@@ -209,7 +209,8 @@ const fromDeadline = (d: ComplianceDeadline): Form => ({
   dueOn: d.dueOn,
   dueTime: d.dueTime ?? '',
   statutoryDueOn: d.statutoryDueOn ?? '',
-  overrideReason: d.dueOverrideReason ?? '',
+  // D05: a reason belongs to one move of the date, so an edit starts without one.
+  overrideReason: '',
   paymentDueOn: d.paymentDueOn ?? '',
   priority: d.priority,
   status: (STATUSES as readonly string[]).includes(d.status)
@@ -429,6 +430,19 @@ function DeadlineForm({
   );
   const set = (change: Partial<Form>) => setF((cur) => ({ ...cur, ...change }));
 
+  // The statutory date a save leaves, as the API works it out: on an edit it is the one on file,
+  // or, for a government or imported deadline without one, the due date it is moved from.
+  const dateMoved = !initial || f.dueOn !== initial.dueOn;
+  const statutoryOn = !initial
+    ? f.statutoryDueOn
+    : (initial.statutoryDueOn ??
+      (dateMoved && (f.source === 'GOVERNMENT' || f.source === 'IMPORTED') ? initial.dueOn : ''));
+  // The API takes a reason only with a move away from the statutory date.
+  const overrideNeeded =
+    dateMoved && statutoryOn !== '' && f.dueOn !== '' && f.dueOn !== statutoryOn;
+  // R07: a task removed from the deadline in this same edit is not offered the new date.
+  const linkedTasks = (initial?.tasks ?? []).filter((t) => f.tasks.some((x) => x.id === t.id));
+
   const taken = (list: Pick[]) => new Set(list.map((x) => x.id));
   const taskChoices = (clientTasks.data?.items ?? [])
     .filter((t) => !taken(f.tasks).has(t.id))
@@ -462,7 +476,7 @@ function DeadlineForm({
         state: f.state || null,
         dueOn: f.dueOn,
         dueTime: f.dueTime || null,
-        dueOverrideReason: blankToNull(f.overrideReason),
+        ...(overrideNeeded ? { dueOverrideReason: f.overrideReason.trim() } : {}),
         paymentDueOn: f.paymentDueOn || null,
         priority: f.priority,
         status: f.status,
@@ -492,7 +506,7 @@ function DeadlineForm({
         ...(f.statutoryDueOn ? { statutoryDueOn: f.statutoryDueOn } : {}),
         dueOn: f.dueOn,
         ...(f.dueTime ? { dueTime: f.dueTime } : {}),
-        ...(f.overrideReason.trim() ? { dueOverrideReason: f.overrideReason.trim() } : {}),
+        ...(overrideNeeded ? { dueOverrideReason: f.overrideReason.trim() } : {}),
         ...(f.paymentDueOn ? { paymentDueOn: f.paymentDueOn } : {}),
         priority: f.priority,
         status: f.status,
@@ -527,7 +541,7 @@ function DeadlineForm({
     if (!f.name.trim()) e.name = 'Enter the deadline name';
     if (!f.clientId) e.clientId = 'Choose a client';
     if (!f.dueOn) e.dueOn = 'Choose the due date';
-    if (f.statutoryDueOn && f.dueOn && f.statutoryDueOn !== f.dueOn && !f.overrideReason.trim()) {
+    if (overrideNeeded && !f.overrideReason.trim()) {
       e.overrideReason = 'Give a reason for changing the statutory date';
     }
     setErrors(e);
@@ -538,8 +552,8 @@ function DeadlineForm({
   const executeSave = (after: 'open' | 'again' | 'recurring', tasksToUpdate?: Set<string>) => {
     save.mutate(undefined, {
       onSuccess: async (d) => {
-        if (tasksToUpdate && tasksToUpdate.size > 0 && initial?.tasks) {
-          const kept = initial.tasks
+        if (tasksToUpdate && tasksToUpdate.size > 0) {
+          const kept = linkedTasks
             .filter((t) => !tasksToUpdate.has(t.id))
             .map((t) => unmovedRow(t, 'KEPT'));
           try {
@@ -560,7 +574,7 @@ function DeadlineForm({
               after,
               dueOn: f.dueOn,
               rows: [
-                ...initial.tasks
+                ...linkedTasks
                   .filter((t) => tasksToUpdate.has(t.id))
                   .map((t) => unmovedRow(t, 'FAILED', errorMessage(error, COMPLIANCE_ERRORS))),
                 ...kept,
@@ -611,19 +625,22 @@ function DeadlineForm({
     } else if (after === 'recurring') {
       router.push(`/compliance/recurring/new?deadline=${d.id}`);
     } else {
-      router.push(`/compliance/${d.id}`);
+      // P08: opened from the deadline, back to that page as it was, its own way back included.
+      // Opened from a list, the deadline keeps the way back to it.
+      const page = `/compliance/${d.id}`;
+      const fromPage = origin !== null && origin.split('?')[0] === page;
+      router.push(fromPage ? origin : origin ? withOrigin(page, origin) : page);
     }
   };
 
   // Compliance Review 3, Red-N4: the dates and reminders an edit would save, for its preview.
   const previewBody = () => ({
     dueOn: f.dueOn,
-    statutoryDueOn: initial?.statutoryDueOn ?? null,
+    source: f.source,
     paymentDueOn: f.paymentDueOn || null,
     reminders: f.remindersOn ? draftsToReminders(f.reminders) : [],
   });
-  const needsTaskChoice = () =>
-    Boolean(id && initial && f.dueOn !== initial.dueOn && (initial.tasks?.length ?? 0) > 0);
+  const needsTaskChoice = () => Boolean(id && initial && dateMoved && linkedTasks.length > 0);
   const run = (after: 'open' | 'again' | 'recurring') => {
     if (!check()) {
       focusFirstError();
@@ -682,7 +699,6 @@ function DeadlineForm({
     ['Recurring', f.recurring ? 'Yes' : initial?.recurring ? 'Yes' : 'No'],
     ['Client Visible', f.clientVisible ? 'Yes' : 'No'],
   ];
-  const overrideNeeded = f.statutoryDueOn !== '' && f.dueOn !== '' && f.statutoryDueOn !== f.dueOn;
   const defaults = settings.data?.defaultReminders ?? [];
 
   return (
@@ -976,13 +992,21 @@ function DeadlineForm({
                   />
                 </Label>
               </div>
-              {f.source === 'GOVERNMENT' || f.statutoryDueOn ? (
+              {f.source === 'GOVERNMENT' || statutoryOn ? (
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   <Input
                     label="Statutory due date"
                     type="date"
-                    value={f.statutoryDueOn}
+                    value={statutoryOn}
+                    disabled={Boolean(initial)}
                     onChange={(e) => set({ statutoryDueOn: e.target.value })}
+                    {...(initial
+                      ? {
+                          hint: initial.statutoryDueOn
+                            ? 'Kept as it is on file. It never changes.'
+                            : 'None on file. Moving the due date keeps the date it had as the statutory one.',
+                        }
+                      : {})}
                   />
                   {overrideNeeded ? (
                     <Textarea
@@ -993,6 +1017,10 @@ function DeadlineForm({
                       onChange={(e) => set({ overrideReason: e.target.value })}
                       {...(errors.overrideReason ? { error: errors.overrideReason } : {})}
                     />
+                  ) : !dateMoved && initial?.dueOverrideReason ? (
+                    <p className="self-end text-sm text-muted" data-testid="saved-override-reason">
+                      Moved to {dayText(initial.dueOn)} because: {initial.dueOverrideReason}
+                    </p>
                   ) : null}
                 </div>
               ) : null}
@@ -1324,7 +1352,7 @@ function DeadlineForm({
               Select the tasks whose due dates should be moved to {dayText(f.dueOn)}:
             </p>
             <ul className="flex flex-col gap-2">
-              {initial.tasks.map((t) => {
+              {linkedTasks.map((t) => {
                 const checked = taskPrompt.selectedTaskIds.has(t.id);
                 return (
                   <li

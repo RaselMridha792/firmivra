@@ -28,7 +28,7 @@ import { dueDateRows } from './due-dates';
 import { DeadlineHeadline } from './deadline-headline';
 import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
-import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
+import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import {
@@ -91,6 +91,10 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
   const btn = subtle;
   // Opened from another page (Logs, a client, Tasks), SH1's bar above says where Back goes.
   const origin = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
+  // P08: Edit comes back here with that same way back, saved or cancelled.
+  const editHref = origin
+    ? withOrigin(`/compliance/${id}/edit`, withOrigin(`/compliance/${id}`, origin))
+    : `/compliance/${id}/edit`;
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="deadline-detail">
@@ -181,7 +185,7 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                 <ArrowCounterClockwise aria-hidden weight="bold" className="size-4" /> Reopen
               </button>
             )}
-            <Link href={`/compliance/${id}/edit`} className={btn}>
+            <Link href={editHref} className={btn}>
               <PencilSimple aria-hidden weight="fill" className="size-4" /> Edit
             </Link>
             <button
@@ -473,7 +477,7 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
             )}
             {d ? (
               <p className="mt-3 text-sm">
-                <Link href={`/compliance/${id}/edit`} className="text-link underline">
+                <Link href={editHref} className="text-link underline">
                   Change related items
                 </Link>
               </p>
