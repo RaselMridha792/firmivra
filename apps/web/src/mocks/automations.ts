@@ -101,7 +101,7 @@ const MODULES: [AutomationCatalog['modules'][number]['module'], string, string][
   ['COMPLIANCE_DEADLINES', 'Compliance & Deadlines', '/compliance'],
   ['STAFF_MANAGEMENT', 'Staff Management', '/team'],
   ['INTEGRATIONS', 'Integrations', '/integrations'],
-  ['CUSTOM', 'Custom Rules', '/automations'],
+  ['CUSTOM', 'Custom', '/automations'],
 ];
 
 const COND = (
@@ -208,6 +208,15 @@ const buildEvents = (): [
     'date',
     ['IMMEDIATE'],
     [],
+  ],
+  [
+    'client.custom_field_changed',
+    'CLIENTS',
+    'Custom field changed',
+    'When a firm-defined client field changes',
+    'client',
+    ['IMMEDIATE', 'AFTER'],
+    [COND('customFieldKey', 'Custom field', 'STATUS')],
   ],
   [
     'leads.lead_created',
@@ -659,7 +668,11 @@ const VARIABLES: AutomationCatalog['variables'] = [
 ];
 
 /** As the API's catalog: the firm's own triggers, offered under Custom as well as Clients. */
-const ALSO_CUSTOM: readonly string[] = ['client.on_date', 'client.custom_event'];
+const ALSO_CUSTOM: readonly string[] = [
+  'client.on_date',
+  'client.custom_event',
+  'client.custom_field_changed',
+];
 const buildCatalog = (): AutomationCatalog => ({
   modules: MODULES.map(([module, label, destination]) => ({ module, label, destination })),
   events: events().map(([code, module, label, example, phrase, timings, extra]) => ({
