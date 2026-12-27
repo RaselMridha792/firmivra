@@ -83,6 +83,19 @@ describe('Send Now on a Scheduled invoice (Q24, I-N03)', () => {
     expect([again.status, codeOf(again)]).toEqual([409, 'NOT_DRAFT']);
   });
 
+  it('refuses one with nothing to pay, and it stays scheduled', async () => {
+    const invoice = await scheduled();
+    await t.inScope(t.ids.firmA, (tx) =>
+      tx.invoice.update({ where: { id: invoice.id }, data: { discountCents: 18_000 } }),
+    );
+    const refused = await sendNow(invoice.id);
+    expect([refused.status, codeOf(refused)]).toEqual([409, 'ZERO_TOTAL']);
+    const after = Invoice.parse(
+      expectOk(await t.firm('get', `/${invoice.id}`, t.people.ownerA)).body,
+    );
+    expect(after).toMatchObject({ status: 'SCHEDULED', scheduledFor: nyDay(5), totalCents: 0 });
+  });
+
   it('refuses a canceled invoice', async () => {
     const invoice = await scheduled();
     expectOk(

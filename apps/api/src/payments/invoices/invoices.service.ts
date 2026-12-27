@@ -135,6 +135,7 @@ type DraftBody = z.output<typeof UpdateInvoiceRequest>;
 export const archived = () => conflict('CLIENT_ARCHIVED', 'Restore the client first');
 /** IP-F10: an archived invoice changes only once restored. */
 const invoiceArchived = () => conflict('INVOICE_ARCHIVED', 'Restore this invoice first');
+const zeroTotal = () => conflict('ZERO_TOTAL', 'There is nothing to pay on this invoice');
 export const notDraft = () => conflict('NOT_DRAFT', 'Only a draft can be changed');
 
 /** `YYYY-MM-DD` as MM/DD/YYYY, the way the firm screens write dates. */
@@ -957,8 +958,8 @@ export class InvoicesService {
    * with nothing paid, on the same number. A scheduled or sent one needs a reason, kept in the
    * audit with the changed amounts and ids and in its history. A sent one: its open Pay Now
    * checkouts are ended at Stripe first (so the client pays the new amount; a completed one is 409
-   * PAYMENT_IN_PROGRESS), it must leave something to pay, and its update goes to the client unless
-   * `sendUpdate` is false. One at a time per invoice, as Pay Now and cancel are.
+   * PAYMENT_IN_PROGRESS), and its update goes to the client unless `sendUpdate` is false. Both must
+   * leave something to pay. One at a time per invoice, as Pay Now and cancel are.
    */
   async update(
     businessId: string,
@@ -1059,12 +1060,17 @@ export class InvoicesService {
     if (!sent) await this.writeRecurrence(tx, businessId, actor, id, draft);
     const row = await this.load(tx, businessId, actor, id);
     // I-N06: a correction leaves something to pay (lines pass through zero while they change, so
-    // this is checked here, not by the database).
-    if (sent && row.totalCents <= 0) {
+    // this is checked here, not by the database). A scheduled one too: it could never open.
+    if (current.status !== 'DRAFT' && row.totalCents <= 0) {
       throw new BadRequestException({
         code: 'VALIDATION_FAILED',
         message: 'The request is not valid',
-        details: [{ path: 'lines', message: 'A sent invoice must leave something to pay' }],
+        details: [
+          {
+            path: 'lines',
+            message: `A ${sent ? 'sent' : 'scheduled'} invoice must leave something to pay`,
+          },
+        ],
       });
     }
     await this.audit.logIn(
@@ -1536,9 +1542,7 @@ export class InvoicesService {
       }
       const current = await this.loadDraft(tx, businessId, actor, id);
       if (await this.checkClient(tx, businessId, current.clientId, null)) throw archived();
-      if (current.totalCents === 0) {
-        throw conflict('ZERO_TOTAL', 'There is nothing to pay on this invoice');
-      }
+      if (current.totalCents <= 0) throw zeroTotal();
       const { today } = await firmToday(tx, businessId);
       const scheduledFor = day(current.scheduledFor);
       const later = scheduledFor !== null && scheduledFor > today;
@@ -1603,6 +1607,7 @@ export class InvoicesService {
       return { invoice: await invoiceOf(tx, businessId, current, today), opened: false };
     }
     if (await this.checkClient(tx, businessId, current.clientId, null)) throw archived();
+    if (current.totalCents <= 0) throw zeroTotal();
     const dueOn = day(current.dueOn);
     if (dueOn !== null && dueOn < today) {
       throw conflict('DUE_DATE_PASSED', 'The due date has passed; change it first');

@@ -83,6 +83,26 @@ describe('Edit a scheduled invoice (I-N06)', () => {
   });
 });
 
+describe('Edit a scheduled invoice down to $0', () => {
+  it('is refused and changes nothing, so its day never finds an invoice that cannot open', async () => {
+    const s = await send((await create({ scheduledFor: nyDay(5), dueOn: nyDay(20) })).id);
+    const res = await refused(
+      edit(s.id, {
+        lines: lines(5_000),
+        discountCents: 5_000,
+        dueOn: nyDay(20),
+        scheduledFor: nyDay(5),
+        reason: 'Fake: waived',
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect(JSON.stringify(res.body)).toContain('A scheduled invoice must leave something to pay');
+    const kept = Invoice.parse(expectOk(await t.firm('get', `/${s.id}`, t.people.ownerA)).body);
+    expect(kept).toMatchObject({ status: 'SCHEDULED', totalCents: 12_345, discountCents: 0 });
+  });
+});
+
 describe('Edit a sent invoice with nothing paid (I-N06)', () => {
   it("keeps the issued invoice's legal issuer when its service changes entity before correction", async () => {
     const entities = await t.inScope(t.ids.firmA, async (tx) => {

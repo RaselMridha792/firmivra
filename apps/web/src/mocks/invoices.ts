@@ -1431,7 +1431,7 @@ export function createInvoicesMock(
       };
       Object.assign(r, change);
       const after = figures(r).totalCents;
-      if (sent && after <= 0) {
+      if (r.status !== 'DRAFT' && after <= 0) {
         Object.assign(r, was);
         throw new ApiRequestError(
           400,
@@ -1439,7 +1439,12 @@ export function createInvoicesMock(
           'The request is not valid',
           undefined,
           undefined,
-          [{ path: 'lines', message: 'A sent invoice must leave something to pay' }],
+          [
+            {
+              path: 'lines',
+              message: `A ${sent ? 'sent' : 'scheduled'} invoice must leave something to pay`,
+            },
+          ],
         );
       }
       if (r.status !== 'DRAFT') {
@@ -1493,6 +1498,9 @@ export function createInvoicesMock(
       // Q24 (I-N03, Send Now): a scheduled invoice opens now; its schedule keeps its days.
       if (r.status === 'SCHEDULED') {
         if (isArchived(r)) throw archived();
+        if (figures(r).totalCents <= 0) {
+          throw fail(409, 'ZERO_TOTAL', 'There is nothing to pay on this invoice');
+        }
         const day = today();
         if (r.dueOn !== null && r.dueOn < day) {
           throw fail(409, 'DUE_DATE_PASSED', 'The due date has passed; change it first');

@@ -564,7 +564,14 @@ function EditorForm({
       );
       return;
     }
-    if (totalCents <= 0 && !action && !correcting && !zeroConfirmed) {
+    // A scheduled or sent invoice can't be brought down to $0.00: it could never go out or be paid.
+    if (totalCents <= 0 && correcting) {
+      setFailure(
+        `A ${sentOne ? 'sent' : 'scheduled'} invoice must leave something to pay. Add an amount, or cancel the invoice instead.`,
+      );
+      return;
+    }
+    if (totalCents <= 0 && !action && !zeroConfirmed) {
       setZeroAsk(true);
       return;
     }
