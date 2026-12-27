@@ -1119,6 +1119,7 @@ model Business {
   workflowLinks             TemplateWorkflowLink[]
   serviceTemplateLinks      ServiceTemplateLink[]
   draftApprovals            BookkeepingDraftApproval[]
+  esignFolders              EsignFolder[]
 
   @@map("businesses")
 }
@@ -1299,6 +1300,7 @@ model Membership {
   bookkeepingReconReviews      BookkeepingReconciliation[]   @relation("BookkeepingReconciliationReviewer")
   taxPlans                     TaxPlan[]                     @relation("TaxPlanAssignee")
   taxPlansReviewing            TaxPlan[]                     @relation("TaxPlanReviewer")
+  taxPlanLayoutsUpdated        TaxPlanLayout[]               @relation("TaxPlanLayoutUpdatedBy")
   taxPlanApprovalsRecorded     TaxPlanApproval[]             @relation("TaxPlanApprovalRecordedBy")
   taxPlanStaffApprovals        TaxPlanStaffApproval[]        @relation("TaxPlanStaffApprover")
   taxPlanRequestsMade          TaxPlanRequest[]              @relation("TaxPlanRequestRequestedBy")
@@ -5727,6 +5729,9 @@ enum EsignFieldType {
   RADIO
   DROPDOWN
   ATTACHMENT
+  TITLE
+  TIMESTAMP
+  PREPARER_IMAGE
 }
 
 enum EsignEventType {
@@ -5878,12 +5883,14 @@ model EsignTemplate {
   description String?
   visibility  EsignTemplateVisibility
   ownerUserId String                  @map("owner_user_id") @db.Uuid
+  folderId    String?                 @map("folder_id") @db.Uuid
   version     Int                     @default(1)
   createdAt   DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime                @default(now()) @map("updated_at") @db.Timestamptz(3)
   archivedAt  DateTime?               @map("archived_at") @db.Timestamptz(3)
 
   owner    Membership             @relation("EsignTemplateOwner", fields: [businessId, ownerUserId], references: [businessId, userId], onDelete: Restrict)
+  folder   EsignFolder?           @relation(fields: [businessId, folderId], references: [businessId, id], onDelete: Restrict)
   versions EsignTemplateVersion[]
   requests EsignRequest[]
   templateLinks EsignTemplateLink[]
@@ -5978,6 +5985,7 @@ model EsignRequest {
   /// The template and version it was made from (both or neither).
   templateId             String?            @map("template_id") @db.Uuid
   templateVersion        Int?               @map("template_version")
+  folderId               String?            @map("folder_id") @db.Uuid
 
   client              Client?                  @relation(fields: [businessId, clientId], references: [businessId, id], onDelete: Restrict)
   engagement          Engagement?              @relation(fields: [businessId, clientId, engagementId], references: [businessId, clientId, id], onDelete: Restrict)
@@ -5990,6 +5998,7 @@ model EsignRequest {
   finalDocument       Document?                @relation("EsignFinalDocument", fields: [businessId, finalDocumentId], references: [businessId, id], onDelete: Restrict)
   certificateDocument Document?                @relation("EsignCertificateDocument", fields: [businessId, certificateDocumentId], references: [businessId, id], onDelete: Restrict)
   template            EsignTemplate?           @relation(fields: [businessId, templateId], references: [businessId, id], onDelete: Restrict)
+  folder              EsignFolder?             @relation(fields: [businessId, folderId], references: [businessId, id], onDelete: Restrict)
   templateVersionRow  EsignTemplateVersion?    @relation("EsignRequestTemplateVersion", fields: [businessId, templateId, templateVersion], references: [businessId, templateId, version], onDelete: Restrict)
   filedDocuments      Document[]               @relation("EsignFiledDocuments")
   documents           EsignDocument[]
@@ -11912,6 +11921,7 @@ model TaxPlan {
   strategies          TaxPlanStrategy[]
   taxPlanInputs       TaxPlanInput[]
   taxPlanVersions     TaxPlanVersion[]
+  taxPlanLayouts      TaxPlanLayout[]
   taxPlanDocuments    TaxPlanDocument[]
   taxSavingsScenarios TaxSavingsScenario[]
   taxOpportunities    TaxOpportunity[]
@@ -12017,9 +12027,37 @@ model TaxPlanVersion {
   plan           TaxPlan                @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
   approvals      TaxPlanApproval[]
   staffApprovals TaxPlanStaffApproval[]
+  layout         TaxPlanLayout?
 
   @@unique([businessId, planId, version])
   @@map("tax_plan_versions")
+}
+
+/// Tax Planning Review 3 R02 (Rasel's yes, Dec 26): the plan's document as staff laid it out in
+/// the app (changed text, text boxes placed on a page, pictures, the logo place and the margins),
+/// one layout per plan for every staff member. version null is the working copy; a number is the
+/// kept version (tax_plan_versions) it was frozen with, which is never changed afterwards (a
+/// restrictive policy lets the app update only the working copy). One working copy per plan: the
+/// unique index treats null versions as equal (NULLS NOT DISTINCT, in the migration). content is a
+/// JSON object of at most 512 KiB as text (database CHECK); pictures are not in it, only their
+/// ids: the files are under the firm's own S3 prefix.
+model TaxPlanLayout {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  businessId      String   @map("business_id") @db.Uuid
+  planId          String   @map("plan_id") @db.Uuid
+  /// Null: the working copy. Else the kept version it belongs to.
+  version         Int?
+  content         Json
+  updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  plan        TaxPlan         @relation(fields: [businessId, planId], references: [businessId, id], onDelete: Restrict)
+  keptVersion TaxPlanVersion? @relation(fields: [businessId, planId, version], references: [businessId, planId, version], onDelete: Restrict)
+  updatedBy   Membership?     @relation("TaxPlanLayoutUpdatedBy", fields: [businessId, updatedByUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([businessId, planId, version])
+  @@map("tax_plan_layouts")
 }
 
 /// R1 (Nov 14, Review 2 C27, S1): a plan's history: each status change, reopen and revise (with
@@ -17429,4 +17467,28 @@ model BookkeepingDraftApproval {
   @@unique([businessId, reportId])
   @@index([businessId, approvedAt])
   @@map("bookkeeping_draft_approvals")
+}
+
+// Firm Sign (FS-R35, owner's Dec 20 approval): one flat folder set for templates, drafts and signed files.
+enum EsignFolderKind {
+  TEMPLATE
+  DRAFT
+  SIGNED
+}
+
+model EsignFolder {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  businessId String          @map("business_id") @db.Uuid
+  name       String
+  kind       EsignFolderKind
+  createdAt  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business  Business       @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  templates EsignTemplate[]
+  requests  EsignRequest[]
+
+  @@unique([businessId, id])
+  @@index([businessId, kind, name])
+  @@map("esign_folders")
 }

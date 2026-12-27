@@ -18,6 +18,7 @@ import {
   type CustomIntegrationEventList,
   type CustomIntegrationTestResult,
   type IntegrationActivityPage,
+  type IntegrationCompanies,
   type IntegrationConnectionDetail,
   type IntegrationConnectionHealth,
   IntegrationConnectionId,
@@ -31,6 +32,7 @@ import {
   type IntegrationRequestList,
   type IntegrationRequestRow,
   type IntegrationsOverview,
+  type IntegrationSyncPreview,
   type IntegrationSyncRun,
   type IntegrationSyncRunDetail,
   IntegrationSyncRunId,
@@ -39,6 +41,7 @@ import {
 import { Access, CurrentAuth, CurrentTenant, FIRM_STAFF, Roles } from '../auth/decorators.js';
 import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { actorOf } from '../workspaces/common.js';
 import { CustomIntegrationService } from './custom-integration.service.js';
 import { IntegrationsReadService } from './integrations-read.service.js';
 import {
@@ -131,6 +134,16 @@ export class IntegrationsController {
     return this.reader.providerDetail(tenant.businessId, tenant, provider, auth.userId);
   }
 
+  /** R06: the firm's own company, and the client companies for those who may view Bookkeeping. */
+  @Get('providers/:provider/companies')
+  companies(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('provider', providerPipe) provider: string,
+  ): Promise<IntegrationCompanies> {
+    return this.reader.companies(tenant.businessId, tenant, actorOf(auth, tenant), provider);
+  }
+
   @Post('providers/:provider/connect')
   @HttpCode(200)
   async connect(
@@ -193,6 +206,17 @@ export class IntegrationsController {
   ): Promise<IntegrationSyncRun> {
     const { userId } = staff(auth, tenant);
     return this.integrations.syncNow(tenant.businessId, tenant, userId, id, body);
+  }
+
+  /** Integrations Review 3 (R10): the first sync's preview; reads only, writes nothing. */
+  @Get('connections/:id/preview')
+  preview(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+  ): Promise<IntegrationSyncPreview> {
+    const { userId } = staff(auth, tenant);
+    return this.integrations.preview(tenant.businessId, tenant, userId, id);
   }
 
   @Post('connections/:id/pause')

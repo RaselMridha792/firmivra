@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  INTAKE_SIGNING_ERRORS,
   IntakeSignatureInput,
   type IntakeAgreement,
   type IntakeAgreementBlock,
@@ -8,7 +9,7 @@ import {
   type LegalAcceptanceInput,
   type LegalKind,
 } from '@firmivra/types';
-import { Button, Checkbox, Input, Modal, Tabs } from '@firmivra/ui';
+import { Badge, Button, Checkbox, Input, Modal, Tabs } from '@firmivra/ui';
 import { Download, FileSignature, FileText, ShieldCheck } from 'lucide-react';
 import { type ReactNode, useRef, useState } from 'react';
 import { DrawPanel } from '../../../../../../components/esign/signature-pad';
@@ -62,7 +63,7 @@ export function agreementSignature(
   // Intake Forms Review 3 (R3/Appt-R10): nothing published to sign is never sent as an empty
   // signature (the API refused it with "Sign the agreement first").
   if (!block.ready || block.agreements.length === 0)
-    return { error: "This form can't be signed right now. Please contact the firm." };
+    return { error: INTAKE_SIGNING_ERRORS.NO_INTAKE_AGREEMENT };
   const missing = block.agreements.some((g) =>
     g.acknowledgments.some((k) => k.required && !a.ticked.includes(tickKey(g, k.key))),
   );
@@ -209,6 +210,16 @@ function AgreementCard({
   );
 }
 
+/** AT-07.3: "Tax return: Both", so the client sees which return the agreement is signed for. */
+function ReturnType({ value }: { value: string }) {
+  return (
+    <p className="flex flex-wrap items-center gap-2 text-sm" data-testid="agreement-return-type">
+      <span className="font-semibold text-heading">Tax return:</span>
+      <Badge tone="info">{value}</Badge>
+    </p>
+  );
+}
+
 /** One agreement's boxes, under its title when several agreements are signed at once. */
 function AcknowledgmentBoxes({
   agreement,
@@ -318,6 +329,7 @@ export function AgreementPanel({
   onChange,
   error,
   title = 'Service Agreement',
+  returnType = null,
   stacked = false,
   viewFull = false,
   confirm,
@@ -332,6 +344,8 @@ export function AgreementPanel({
   error: string;
   /** The panel's title, as the form's mockup words it. */
   title?: string | undefined;
+  /** AT-07.3: the return the client asked for (`returnTypeLabel`), shown beside the agreement. */
+  returnType?: string | null;
   /** The signature fields one under another (the agreement in a narrow column). */
   stacked?: boolean;
   /** A button that opens each agreement's whole text in a window (TP-03.1). */
@@ -367,9 +381,10 @@ export function AgreementPanel({
     return (
       <SectionPanel title={title} className="mt-3">
         <p role="alert" className="text-sm text-danger" data-testid="agreement-not-ready">
-          This form can&apos;t be signed yet: the firm hasn&apos;t published its agreement. Your
-          answers are saved; please contact the firm.
+          This form can&apos;t be submitted yet: the firm hasn&apos;t published an agreement for
+          this service. Your answers are saved; please contact the firm.
         </p>
+        {returnType && <ReturnType value={returnType} />}
       </SectionPanel>
     );
   }
@@ -384,6 +399,7 @@ export function AgreementPanel({
         className="mt-3"
       >
         <div className="space-y-4">
+          {returnType && <ReturnType value={returnType} />}
           {block.agreements.map((a) => (
             <AgreementCard
               key={a.agreementId}

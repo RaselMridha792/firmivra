@@ -1031,6 +1031,9 @@ export const EsignFieldType = z.enum([
   'RADIO',
   'DROPDOWN',
   'ATTACHMENT',
+  'TITLE',
+  'TIMESTAMP',
+  'PREPARER_IMAGE',
 ]);
 export type EsignFieldType = z.infer<typeof EsignFieldType>;
 
@@ -2538,3 +2541,6 @@ export type TemplateWorkflowModule = z.infer<typeof TemplateWorkflowModule>;
 
 export const ServiceTemplateKind = z.enum(['INTAKE', 'AGREEMENT', 'WORKFLOW']);
 export type ServiceTemplateKind = z.infer<typeof ServiceTemplateKind>;
+
+export const EsignFolderKind = z.enum(['TEMPLATE', 'DRAFT', 'SIGNED']);
+export type EsignFolderKind = z.infer<typeof EsignFolderKind>;
