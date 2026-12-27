@@ -125,6 +125,25 @@ describe('R16: the Default memo', () => {
     expect((await create({ notesToClient: null })).notesToClient).toBeNull();
   });
 
+  it("gives way to the chosen template's own memo; a template without one keeps it", async () => {
+    const template = (name: string, memo: string | null) =>
+      t.inScope(t.ids.firmA, (tx) =>
+        tx.invoiceTemplate.create({
+          data: { businessId: t.ids.firmA, name: `${name} ${t.run}`, memo },
+          select: { id: true },
+        }),
+      );
+    const own = await create({
+      templateId: (await template('Fake own memo', 'Template memo (fake).')).id,
+    });
+    expect([own.memo, own.notesToClient]).toEqual(['Template memo (fake).', null]);
+    const blank = await create({ templateId: (await template('Fake no memo', null)).id });
+    expect([blank.memo, blank.notesToClient]).toEqual([
+      null,
+      'Thank you for choosing us (fake memo).',
+    ]);
+  });
+
   it('leaves invoices already made as they were when the memo changes or goes', async () => {
     const made = await create();
     await saveDefaults({ defaultMemo: null });

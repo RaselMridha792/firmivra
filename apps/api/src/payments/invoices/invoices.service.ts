@@ -736,13 +736,14 @@ export class InvoicesService {
           throw archived();
         }
         // I-N01: a catalog service the client isn't enrolled in becomes a Requested engagement.
-        // R16: left out, the note to the client is the firm's Default memo (printed on it).
+        // R16: left out, the note to the client is the firm's Default memo (printed on it), unless
+        // the chosen template prints a memo of its own.
         const draft = {
           ...body,
           engagementId: await this.engagementOf(tx, businessId, actor, body.clientId, body),
           notesToClient:
             body.notesToClient === undefined
-              ? await defaultMemo(tx, businessId)
+              ? await defaultMemo(tx, businessId, body.templateId)
               : body.notesToClient,
         };
         const { id } = await tx.invoice.create({

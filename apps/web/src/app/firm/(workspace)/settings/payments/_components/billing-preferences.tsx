@@ -443,7 +443,7 @@ function PreferencesForm({
           />
           <Labelled
             label="Default memo"
-            hint="New invoices start with it as their Notes to Client, printed on the invoice; up to 500 characters."
+            hint="New invoices start with it as their Notes to Client, printed on the invoice, unless their template has its own memo; up to 500 characters."
           >
             {(id) => (
               <textarea

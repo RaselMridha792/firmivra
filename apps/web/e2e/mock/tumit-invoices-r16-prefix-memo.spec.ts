@@ -25,7 +25,7 @@ test('a saved prefix numbers the next invoice; the Default memo is its printed n
   await page.getByLabel('Default memo').fill('Thank you for your business (fake memo).');
   await expect(
     page.getByText(
-      'New invoices start with it as their Notes to Client, printed on the invoice; up to 500 characters.',
+      'New invoices start with it as their Notes to Client, printed on the invoice, unless their template has its own memo; up to 500 characters.',
     ),
   ).toBeVisible();
   const actions = page.getByTestId('billing-actions');

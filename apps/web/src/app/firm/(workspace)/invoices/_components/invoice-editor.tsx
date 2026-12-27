@@ -58,6 +58,7 @@ import { flashSaved } from './invoice-flash';
 import { type SendAction, SendInvoiceDialog, type SendTarget } from './invoice-send-dialog';
 import { attachedText, InvoiceDocument, issuerOf } from './invoice-preview';
 import { InvoiceServicePlan, type PlanLine } from './invoice-service-plan';
+import { startingNote } from './starting-note';
 import { RecurringCard, recurringBody, recurringDraftOf, upcomingDays } from './recurring-card';
 
 /** Where a problem shows: the form's own key for a request field (`lines.0.quantity`: `qty0`). */
@@ -285,11 +286,20 @@ function EditorForm({
   const offered = offeredPaymentTerms(prefs.data?.invoiceDefaults.customTermDays ?? []);
   const termOptions = terms === CUSTOM || offered.includes(terms) ? offered : [...offered, terms];
   // R16: a new invoice (a copy too) starts with the firm's Default memo as its note to the client,
-  // printed on the invoice; null until typed here, as the terms above.
+  // printed on the invoice, unless its template has its own memo (startingNote); null until typed
+  // here, as the terms above.
   const [notesToClient, setNotesToClient] = useState<string | null>(
     editing ? (editing.notesToClient ?? '') : null,
   );
-  const notes = notesToClient ?? prefs.data?.invoiceDefaults.defaultMemo ?? '';
+  const [savedNotes, setSavedNotes] = useState<string>();
+  const note =
+    notesToClient ??
+    startingNote({
+      templateMemo: chosenTemplate?.memo,
+      defaultMemo: prefs.data?.invoiceDefaults.defaultMemo,
+      saved: savedNotes,
+    });
+  const notes = note ?? '';
   const [internalNote, setInternalNote] = useState(editing?.internalNote ?? '');
   const [previewing, setPreviewing] = useState(false);
   // IP-F04: the tip appears while Settings > Payments has it on (a draft keeps its own). Invoices
@@ -534,7 +544,7 @@ function EditorForm({
       dueOn: shownDue,
       scheduledFor: scheduledFor || null,
       paymentTerms: terms === CUSTOM ? null : terms,
-      notesToClient: notes || null,
+      ...(note === undefined ? {} : { notesToClient: note || null }),
       internalNote: internalNote || null,
       recurring: recurringBody(recurring),
       taxRateId: rateId || null,
@@ -582,6 +592,7 @@ function EditorForm({
         ? await api.invoices.update(savedId, body)
         : await api.invoices.create({ clientId, ...body });
       setSavedId(saved.id);
+      setSavedNotes(saved.notesToClient ?? '');
       setSavedSnapshot(snapshot);
       await qc.invalidateQueries({ queryKey: [...INV_KEY] });
       // I-N01: a catalog service may have added a Requested engagement to the client.

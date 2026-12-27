@@ -41,9 +41,21 @@ export const dateIn = (timeZone: string, at: Date) =>
 
 /**
  * Invoices Review 3 R16: Invoice Defaults' Default memo (Settings > Payments), which a new invoice
- * starts with as its Notes to Client, so it is printed on it; null when the firm has none.
+ * starts with as its Notes to Client, so it is printed on it; null when the firm has none, or when
+ * the invoice's template has its own memo, which is printed instead.
  */
-export async function defaultMemo(tx: TxClient, businessId: string): Promise<string | null> {
+export async function defaultMemo(
+  tx: TxClient,
+  businessId: string,
+  templateId?: string | null,
+): Promise<string | null> {
+  if (templateId) {
+    const template = await tx.invoiceTemplate.findFirst({
+      where: { businessId, id: templateId },
+      select: { memo: true },
+    });
+    if (template?.memo?.trim()) return null;
+  }
   const settings = await tx.paymentSettings.findUnique({
     where: { businessId },
     select: { defaultMemo: true },

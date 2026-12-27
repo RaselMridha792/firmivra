@@ -1352,11 +1352,14 @@ export function createInvoicesMock(
         requested: link.requested,
         status: 'DRAFT',
         ...s.draft(b),
-        // R16, as the API: left out, the note to the client is the firm's Default memo.
+        // R16, as the API: left out, the note to the client is the firm's Default memo, unless the
+        // chosen template has its own.
         notesToClient:
-          b.notesToClient === undefined
-            ? mockLivePreferences().invoiceDefaults.defaultMemo?.trim() || null
-            : b.notesToClient,
+          b.notesToClient !== undefined
+            ? b.notesToClient
+            : b.templateId && mockLiveTemplate(b.templateId)?.memo?.trim()
+              ? null
+              : mockLivePreferences().invoiceDefaults.defaultMemo?.trim() || null,
         ...extras(client.id, null, b),
         recurring: waitingSchedule(null, b.recurring, b.scheduledFor ?? null),
         issuedAt: null,
