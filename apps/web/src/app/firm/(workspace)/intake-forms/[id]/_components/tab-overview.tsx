@@ -6,15 +6,18 @@ import {
   type IntakeField,
   type IntakeFormDefinition,
   type IntakeSection,
+  type IntakeView,
 } from '@firmivra/types';
 import type { TileTone } from '@firmivra/ui';
 import {
   Bank,
+  FileDashed,
   CheckCircle,
   Flag,
   ClipboardText,
   CurrencyDollar,
   FileText,
+  Signature,
   UserCircle,
   UsersThree,
   type Icon,
@@ -22,7 +25,8 @@ import {
 import Link from 'next/link';
 import { GridTable, GroupTable, InfoCard, SectionRows } from './detail-cards';
 import { useDetail } from './detail-frame';
-import { Quiet, answerText, isPlain } from './detail-shared';
+import { Quiet, answerText, isPlain, stamp } from './detail-shared';
+import { OutstandingList, useOutstanding } from './outstanding-list';
 import { Rail } from './detail-rail';
 
 /** How many answers a section's Overview card shows; Responses has every one. */
@@ -114,6 +118,7 @@ function SectionCard({
  */
 export function OverviewTab() {
   const { id, record, responses } = useDetail();
+  const outstanding = useOutstanding();
   const answers: IntakeAnswers = responses?.answers ?? {};
   const sections: IntakeSection[] = (responses?.definition.steps ?? [])
     .flatMap((s) => s.sections)
@@ -130,8 +135,28 @@ export function OverviewTab() {
             <Quiet>The answers are not available right now.</Quiet>
           </InfoCard>
         ) : null}
+        {responses?.signature ? <SignatureCard signature={responses.signature} /> : null}
         {responses ? (
           <FlagsCard id={id} definition={responses.definition} answers={answers} />
+        ) : null}
+        {outstanding.length > 0 ? (
+          <div className="@6xl:col-span-2">
+            <InfoCard
+              icon={FileDashed}
+              tone="amber"
+              title="Outstanding Items"
+              edit={false}
+              testId="card-outstanding"
+            >
+              <OutstandingList items={outstanding} />
+              <Link
+                href={`/intake-forms/${id}/documents`}
+                className="mt-2 inline-block text-sm text-link"
+              >
+                See the uploaded documents on the Documents tab
+              </Link>
+            </InfoCard>
+          </div>
         ) : null}
         {withAnswers.map((section, i) => (
           <SectionCard key={section.key} section={section} answers={answers} index={i} />
@@ -164,11 +189,17 @@ export function OverviewTab() {
           />
           <div className="flex flex-col gap-1">
             <p className="text-base font-bold text-heading">
-              {ready ? 'Form is complete and ready for review' : 'Waiting for the client'}
+              {!ready
+                ? 'Waiting for the client'
+                : outstanding.length > 0
+                  ? 'Form is ready for review, with outstanding documents'
+                  : 'Form is complete and ready for review'}
             </p>
             <p className="text-sm text-text">
               {ready
-                ? 'All required information has been submitted by the client.'
+                ? outstanding.length > 0
+                  ? 'The client submitted the form. The documents under Outstanding Items are still missing.'
+                  : 'All required information has been submitted by the client.'
                 : record
                   ? 'The form is not submitted yet. It can be reviewed once the client sends it.'
                   : 'The status of this form is not available right now.'}
@@ -183,6 +214,40 @@ export function OverviewTab() {
       </div>
       <Rail />
     </div>
+  );
+}
+
+/** Intake guide A SH-04.1: who signed, how and when, what they agreed to, and the drawing. */
+function SignatureCard({ signature }: { signature: NonNullable<IntakeView['signature']> }) {
+  const drawn = signature.method === 'DRAWN' && signature.imagePng;
+  return (
+    <InfoCard icon={Signature} title="Signature" edit={false} testId="card-signature">
+      <div className="flex flex-col gap-2 text-sm text-text">
+        {drawn ? (
+          // A data URL drawn by the client: next/image adds nothing here.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={`data:image/png;base64,${signature.imagePng}`}
+            alt={`Signature drawn by ${signature.printedName}`}
+            className="aspect-3/1 w-full max-w-sm rounded-card border border-border bg-surface object-contain"
+          />
+        ) : (
+          <p className="font-display text-2xl text-heading italic">{signature.typedSignature}</p>
+        )}
+        <p>
+          {drawn ? 'Drawn' : 'Typed'} by{' '}
+          <span className="font-semibold text-heading">{signature.printedName}</span>
+          {signature.title ? `, ${signature.title}` : ''} on {stamp(signature.signedAt)}
+        </p>
+        <ul aria-label="Agreements signed" className="list-disc pl-5">
+          {signature.agreements.map((a) => (
+            <li key={`${a.title}:${a.version}`}>
+              {a.title} (version {a.version})
+            </li>
+          ))}
+        </ul>
+      </div>
+    </InfoCard>
   );
 }
 

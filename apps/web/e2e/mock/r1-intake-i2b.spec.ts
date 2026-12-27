@@ -24,7 +24,9 @@ test('18d: the Overview shows the sections of the form version it was sent with'
   // The Payroll form's own sections, answered or waiting; none of the tax form's cards.
   await expect(page.getByTestId('card-business')).toContainText('Pruitt Garden Supply (sample)');
   await expect(page.getByTestId('card-employees')).toContainText('12');
-  await expect(page.getByTestId('card-unanswered')).toContainText('Payroll Schedule & Timing');
+  // The start and first pay dates are answered (Intake guide B PS-02.3); the current setup is not.
+  await expect(page.getByTestId('card-schedule')).toContainText('Payroll Schedule & Timing');
+  await expect(page.getByTestId('card-unanswered')).toContainText('Current Payroll Setup');
   for (const tax of ['card-personal', 'card-dependents', 'card-income', 'card-deductions']) {
     await expect(page.getByTestId(tax)).toHaveCount(0);
   }
