@@ -69,11 +69,6 @@ const OFFSET_MS = -4 * 60 * 60_000;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
-/** Client Portal Review 3 R17, as the API: clients cancel until the start, so only 0 is taken. */
-function noCancelCutoff(hours: number | undefined): void {
-  if (hours !== undefined && hours !== 0) throw errors.cutoffNotSupported();
-}
-
 /** The signed-in member in mock mode (mocks/me.ts) and Sam Staff (mocks/clients.ts). */
 export const mockMe: MemberRef = {
   userId: '00000000-0000-4000-8000-000000000101',
@@ -122,8 +117,6 @@ const errors = {
   clientArchived: () => fail(409, 'CLIENT_ARCHIVED', 'Restore the client first'),
   blockLimit: () =>
     fail(409, 'BLOCK_LIMIT', 'This calendar has too many blocks. Delete some first.'),
-  cutoffNotSupported: () =>
-    fail(409, 'CUTOFF_NOT_SUPPORTED', 'Clients can cancel any appointment until it starts'),
   blocks: () => fail(409, 'BLOCKS_APPOINTMENT', 'An appointment is scheduled in this time'),
   nothingFree: () =>
     fail(409, 'NOTHING_FREE', 'Every part of this time is booked, so nothing was blocked.'),
@@ -175,7 +168,6 @@ function seed(): Store {
       locationKind: 'VIDEO',
       clientBookable: true,
       serviceInactive: false,
-      cancelCutoffHours: 0,
       rescheduleCutoffHours: 0,
       rescheduleNoticeHours: 0,
       sortOrder: n - 1,
@@ -476,7 +468,6 @@ export function createAppointmentTypesMock(
       await mockDelay();
       const input = parseInput(CreateAppointmentTypeRequest, body);
       manager();
-      noCancelCutoff(input.cancelCutoffHours);
       const s = db();
       if (s.types.some((t) => t.name.toLowerCase() === input.name.toLowerCase()))
         throw errors.duplicate();
@@ -494,7 +485,6 @@ export function createAppointmentTypesMock(
       await mockDelay();
       const input = parseInput(UpdateAppointmentTypeRequest, body);
       manager();
-      noCancelCutoff(input.cancelCutoffHours);
       const t = find(typeId);
       if (
         input.name &&
@@ -1091,7 +1081,14 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
         db()
           .types.filter(openToClients)
           .map(
-            ({ id: typeId, name, durationMinutes, locationKind, methods, cancelCutoffHours }) => ({
+            ({
+              id: typeId,
+              name,
+              durationMinutes,
+              locationKind,
+              methods,
+              rescheduleCutoffHours,
+            }) => ({
               id: typeId,
               name,
               // R16: the mock's Tax consultation is for a service the firm shows to clients.
@@ -1099,7 +1096,7 @@ export function createMyAppointmentsMock(): MyAppointmentsClient {
               durationMinutes,
               locationKind,
               methods,
-              cancelCutoffHours,
+              rescheduleCutoffHours,
             }),
           ),
       );

@@ -300,6 +300,7 @@ export class MyAppointmentsService {
         durationMinutes: true,
         locationKind: true,
         meetingMethods: true,
+        rescheduleCutoffHours: true,
         service: { select: { name: true, clientVisible: true } },
       },
     });
@@ -310,7 +311,7 @@ export class MyAppointmentsService {
       durationMinutes: r.durationMinutes,
       locationKind: legacyKind(r.locationKind),
       methods: legacyMethods(typeMethods(r)),
-      cancelCutoffHours: CANCEL_CUTOFF_HOURS,
+      rescheduleCutoffHours: r.rescheduleCutoffHours,
     }));
   }
 

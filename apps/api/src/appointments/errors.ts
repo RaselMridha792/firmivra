@@ -18,12 +18,7 @@ import {
 } from '@firmivra/types';
 
 const conflict = (
-  code:
-    | AppointmentErrorCode
-    | SchedulingErrorCode
-    | 'CLIENT_ARCHIVED'
-    | 'CUTOFF_NOT_SUPPORTED'
-    | 'LEAD_APPOINTMENT',
+  code: AppointmentErrorCode | SchedulingErrorCode | 'CLIENT_ARCHIVED' | 'LEAD_APPOINTMENT',
   message: string,
   details?: unknown,
 ) => new ConflictException({ code, message, ...(details === undefined ? {} : { details }) });
@@ -134,14 +129,6 @@ export const errors = {
   /** The same in the portal, worded for the client. */
   clientArchivedPortal: () =>
     conflict('CLIENT_ARCHIVED', 'Please contact the firm to book an appointment.'),
-  /**
-   * Client Portal Review 3 R17: clients cancel until the start, so a type has no cancel cutoff.
-   */
-  cutoffNotSupported: () =>
-    conflict(
-      'CUTOFF_NOT_SUPPORTED',
-      'Clients can cancel any appointment until it starts: send 0 or leave it out.',
-    ),
   /**
    * A calendar lock stayed busy (another change of the same calendar held it for 2 s): answered
    * like the rate limit (429 RATE_LIMITED) with a message of its own. A database with no

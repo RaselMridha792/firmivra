@@ -364,7 +364,7 @@ describe('appointment types', () => {
       durationMinutes: 30,
       locationKind: 'VIDEO',
       clientBookable: false,
-      cancelCutoffHours: 0,
+      rescheduleCutoffHours: 0,
       archivedAt: null,
     });
     const byAdmin = await createType(
@@ -424,7 +424,6 @@ describe('appointment types', () => {
       rescheduleCutoffHours: 24,
     });
     expect(t).toMatchObject({
-      cancelCutoffHours: 0,
       rescheduleCutoffHours: 24,
       rescheduleNoticeHours: 0,
     });
@@ -458,14 +457,13 @@ describe('appointment types', () => {
     expect(listed).toEqual(updated);
   });
 
-  it('updates only what is sent; a cancel cutoff other than the start is refused (R17); bad input is 400', async () => {
+  it('updates only what is sent; a type has no cancel cutoff (R17); bad input is 400', async () => {
     const t = await createType({ name: `Editable ${run}`, durationMinutes: 30 });
     const updated = exact(
       AppointmentType,
       await call('patch', `/appointment-types/${t.id}`, people.adminA, {
         durationMinutes: 90,
         clientBookable: true,
-        cancelCutoffHours: 0,
       }),
     );
     expect(updated).toMatchObject({ name: t.name, durationMinutes: 90, clientBookable: true });
@@ -478,23 +476,19 @@ describe('appointment types', () => {
         }),
       ).name,
     ).toBe(t.name.toUpperCase());
-    // Client Portal Review 3 R17: clients cancel until the start, for every type.
+    // R17: the old cancelCutoffHours is gone (clients cancel until the start): 400, even 0.
     for (const [method, path, body] of [
       [
         'post',
         '/appointment-types',
-        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 48 },
+        { name: `Cutoff ${run}`, durationMinutes: 30, rescheduleCutoffHours: 721 },
       ],
-      ['patch', `/appointment-types/${t.id}`, { cancelCutoffHours: 24 }],
-    ] as const) {
-      expectError(await call(method, path, people.ownerA, body), 409, 'CUTOFF_NOT_SUPPORTED');
-    }
-    for (const [method, path, body] of [
       [
         'post',
         '/appointment-types',
-        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 721 },
+        { name: `Cutoff ${run}`, durationMinutes: 30, cancelCutoffHours: 0 },
       ],
+      ['patch', `/appointment-types/${t.id}`, { cancelCutoffHours: 0 }],
       ['patch', `/appointment-types/${t.id}`, {}],
       ['patch', `/appointment-types/${t.id}`, { durationMinutes: 20 }],
       ['patch', `/appointment-types/${t.id}`, { businessId: ids.firmB }],
@@ -550,7 +544,7 @@ describe('appointment type audit (#102 review)', () => {
       AppointmentType,
       await call('patch', `/appointment-types/${t.id}`, people.ownerA, {
         durationMinutes: 30,
-        cancelCutoffHours: 0,
+        rescheduleCutoffHours: 0,
       }),
     );
     exact(

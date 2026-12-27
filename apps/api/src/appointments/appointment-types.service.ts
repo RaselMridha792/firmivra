@@ -16,7 +16,6 @@ import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
-import { CANCEL_CUTOFF_HOURS } from './calendar.js';
 import { openToClients, serviceInactive, TYPE_SERVICE_SELECT } from './calendar-data.js';
 import { retryWhenBusy, tryLock, typeNamesLockKey } from './calendar-locks.js';
 import { errors, isUniqueViolation } from './errors.js';
@@ -53,8 +52,6 @@ export function toAppointmentType(stored: TypeRow): AppointmentType {
     serviceInactive: serviceInactive(service),
     methods: legacyMethods(typeMethods(stored)),
     locationKind: legacyKind(row.locationKind),
-    // R17: clients cancel until the start; only rescheduling has a cutoff.
-    cancelCutoffHours: CANCEL_CUTOFF_HOURS,
     archivedAt: row.archivedAt?.toISOString() ?? null,
   };
 }
@@ -157,7 +154,6 @@ export class AppointmentTypesService {
 
   /** `sent`: the fields the request named (not the contract's defaults), for the audit row. */
   async create(businessId: string, body: CreateBody, sent: string[]): Promise<AppointmentType> {
-    if (body.cancelCutoffHours !== CANCEL_CUTOFF_HOURS) throw errors.cutoffNotSupported();
     const row = await this.write(businessId, async (tx) => {
       await this.uniqueName(tx, businessId, body.name);
       const last = await tx.appointmentType.aggregate({
@@ -190,10 +186,7 @@ export class AppointmentTypesService {
   }
 
   async update(businessId: string, id: string, body: UpdateBody): Promise<AppointmentType> {
-    if (body.cancelCutoffHours !== undefined && body.cancelCutoffHours !== CANCEL_CUTOFF_HOURS) {
-      throw errors.cutoffNotSupported();
-    }
-    const { cancelCutoffHours: _cutoff, methods, ...changes } = body;
+    const { methods, ...changes } = body;
     const data = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
     const { row, changed } = await this.write(businessId, async (tx) => {
       const current = await this.find(tx, businessId, id, true);

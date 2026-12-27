@@ -171,8 +171,6 @@ export const AppointmentType = z.object({
    * inactive or archived), so clients can't book it online until the service is active again.
    */
   serviceInactive: z.boolean(),
-  /** Always 0: clients cancel until the start (R17). */
-  cancelCutoffHours: z.number().int(),
   /**
    * Client Portal Review 3 R17: clients reschedule until this many hours before the start
    * (0 = until the start). Canceling has no cutoff: any time before the start.
@@ -224,7 +222,6 @@ export const CreateAppointmentTypeRequest = z
     locationKind: LocationKind.optional(),
     methods: TypeMeetingMethods.optional(),
     clientBookable: z.boolean().default(false),
-    cancelCutoffHours: CutoffHours.default(0),
     rescheduleCutoffHours: CutoffHours.default(0),
     rescheduleNoticeHours: CutoffHours.default(0),
     sortOrder: SortOrder.optional(),
@@ -248,7 +245,6 @@ export const UpdateAppointmentTypeRequest = z
     locationKind: LocationKind.optional(),
     methods: TypeMeetingMethods.optional(),
     clientBookable: z.boolean().optional(),
-    cancelCutoffHours: CutoffHours.optional(),
     rescheduleCutoffHours: CutoffHours.optional(),
     rescheduleNoticeHours: CutoffHours.optional(),
     sortOrder: SortOrder.optional(),
@@ -769,7 +765,8 @@ export const BookableType = z.object({
   locationKind: LocationKind,
   /** The meeting methods the client chooses from, in the firm's order (A1). */
   methods: z.array(LocationKind),
-  cancelCutoffHours: z.number().int(),
+  /** R17: the client can move the appointment online until this many hours before its start. */
+  rescheduleCutoffHours: z.number().int(),
 });
 export type BookableType = z.infer<typeof BookableType>;
 
@@ -887,11 +884,6 @@ export const AppointmentErrorCode = z.enum([
    * the client first; on the portal, the client contacts the firm.
    */
   'CLIENT_ARCHIVED',
-  /**
-   * 409: a type's cancelCutoffHours can only be 0: clients cancel until the start (Client Portal
-   * Review 3 R17). A cutoff for rescheduling is rescheduleCutoffHours.
-   */
-  'CUTOFF_NOT_SUPPORTED',
   /**
    * 503, for now: members' meeting links cannot be saved until R0 adds memberships.meeting_url
    * (every member reads as having none until then). Then this code goes away.

@@ -398,12 +398,7 @@ describe('database errors', () => {
 });
 
 describe('errors', () => {
-  it('answers a cutoff other than the start with 409 CUTOFF_NOT_SUPPORTED, and busy like the rate limit (429)', () => {
-    const cutoff = errors.cutoffNotSupported();
-    expect([cutoff.getStatus(), (cutoff.getResponse() as { code: string }).code]).toEqual([
-      409,
-      'CUTOFF_NOT_SUPPORTED',
-    ]);
+  it('answers busy like the rate limit (429)', () => {
     const busy = errors.busy();
     expect([busy.getStatus(), (busy.getResponse() as { code: string }).code]).toEqual([
       429,

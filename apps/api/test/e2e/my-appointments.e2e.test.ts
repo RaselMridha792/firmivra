@@ -374,7 +374,7 @@ describe('bookable types', () => {
         durationMinutes: 30,
         locationKind: 'VIDEO',
         methods: ['VIDEO'],
-        cancelCutoffHours: 0,
+        rescheduleCutoffHours: 0,
       },
       {
         id: long.id,
@@ -383,7 +383,7 @@ describe('bookable types', () => {
         durationMinutes: 60,
         locationKind: 'PHONE',
         methods: ['PHONE'],
-        cancelCutoffHours: 0,
+        rescheduleCutoffHours: 0,
       },
     ]);
     const theirs = exact(
@@ -1233,7 +1233,7 @@ describe('meeting methods (A1), on the portal', () => {
       durationMinutes: 30,
       locationKind: 'PHONE',
       methods: ['PHONE', 'IN_PERSON', 'VIDEO'],
-      cancelCutoffHours: 0,
+      rescheduleCutoffHours: 0,
     });
     await setMethods(['VIDEO', 'PHONE']);
     expect(await bookable()).toMatchObject({ locationKind: 'VIDEO', methods: ['VIDEO', 'PHONE'] });
