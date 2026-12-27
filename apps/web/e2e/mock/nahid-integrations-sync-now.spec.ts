@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { integrationOverviewFixture } from '../../src/mocks/integrations';
 import {
+  integrationCompaniesFixture,
   integrationManageFixture,
   MANAGE_INTEGRATION_ID,
 } from '../../src/mocks/integrations-manage';
@@ -38,6 +39,8 @@ async function serveManage(page: Page, sync: Sync) {
       return answerSync(route, sync);
     }
     if (tail === '/history') return route.fulfill({ json: historyFixture(url.searchParams) });
+    // Its Companies card (R06) reads its own list, not the connection.
+    if (tail.endsWith('/companies')) return route.fulfill({ json: integrationCompaniesFixture() });
     return route.fulfill({ json: manageTabsConnection() });
   });
   return calls;
