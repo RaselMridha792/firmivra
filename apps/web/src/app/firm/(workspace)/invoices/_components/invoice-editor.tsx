@@ -292,10 +292,11 @@ function EditorForm({
   const notes = notesToClient ?? prefs.data?.invoiceDefaults.defaultMemo ?? '';
   const [internalNote, setInternalNote] = useState(editing?.internalNote ?? '');
   const [previewing, setPreviewing] = useState(false);
-  // IP-F04: nothing on to start. The email is the invoice's own choice; the tip appears while
-  // Settings > Payments has it on (a draft keeps its own). Invoices Review 2 I-D01: no invoice
-  // asks for payment before its due date (withdrawn).
-  const [emailClient, setEmailClient] = useState(editing?.emailClient ?? false);
+  // IP-F04: the tip appears while Settings > Payments has it on (a draft keeps its own). Invoices
+  // Review 2 I-D01: no invoice asks for payment before its due date (withdrawn). R08: the email is
+  // set here only when correcting an invoice; a draft's channel is chosen by the button that sends
+  // it, so its save never names one, and Schedule Send starts from email until one was chosen.
+  const [emailClient, setEmailClient] = useState(editing?.emailClient ?? true);
   const [allowTip, setAllowTip] = useState(editing?.allowTip ?? false);
   const tipOffered = !!prefs.data?.taxesAndFees.tippingEnabled || !!editing?.allowTip;
   // IP-F05: off keeps a one-time invoice; on, the schedule starts the day the invoice opens.
@@ -540,7 +541,7 @@ function EditorForm({
       assignedUserId: assignedUserId || null,
       templateId: template || null,
       documentIds,
-      emailClient,
+      ...(correcting ? { emailClient } : {}),
       allowTip: tipOffered && allowTip,
       ...(correcting ? { reason: reason.trim(), ...(sentOne ? { sendUpdate: notify } : {}) } : {}),
     };

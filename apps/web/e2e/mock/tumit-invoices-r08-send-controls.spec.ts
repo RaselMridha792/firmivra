@@ -54,12 +54,17 @@ test('four separate actions, and Schedule Send needs a later Send On day', async
   await expect(page.getByRole('button', { name: 'Send to Client' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Publish to Portal' })).toBeDisabled();
   await expect(page.getByTestId('send-preview-schedule')).toContainText(
-    `To ${client} on 10/01/2099: a notice in their client portal only.`,
+    `To ${client} on 10/01/2099: an email and a notice in their client portal.`,
   );
   await expect(page.getByTestId('send-preview-send')).toContainText('use Schedule Send');
 
   await page.getByRole('button', { name: 'Schedule Send' }).click();
   const dialog = page.getByRole('dialog');
+  // No channel was chosen yet: it starts from the email, as a bulk send does.
+  const portalOnly = dialog.getByRole('radio', { name: /^Publish to Portal/ });
+  await expect(dialog.getByRole('radio', { name: /^Send to Client/ })).toBeChecked();
+  await expect(portalOnly).not.toBeChecked();
+  await portalOnly.check();
   await expect(dialog.getByTestId('send-timing')).toContainText('On 10/01/2099');
   await expect(dialog.getByTestId('send-timing')).toContainText(
     'Nothing goes to the client before that day.',
@@ -72,6 +77,10 @@ test('four separate actions, and Schedule Send needs a later Send On day', async
   await expect(page.getByTestId('invoice-detail-status')).toContainText('Scheduled');
   // Nothing went out yet.
   await expect(page.getByTestId('invoice-timeline').getByTestId('timeline-item')).toHaveCount(0);
+  // The channel chosen then is kept: Send Now starts from it.
+  await expect(page.getByTestId('invoice-detail')).toContainText('Email to ClientOff: portal only');
+  await page.getByRole('button', { name: 'Send Now' }).click();
+  await expect(portalOnly).toBeChecked();
 });
 
 test('Send to Client shows destination, channel and timing; Cancel keeps one draft', async ({

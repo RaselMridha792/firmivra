@@ -22,7 +22,11 @@ afterAll(async () => {
 
 const EVERY_3_WEEKS = { frequency: 'CUSTOM', intervalCount: 3, intervalUnit: 'WEEK' } as const;
 /** A started schedule (its first invoice sent today), then moved so its next period is `on`. */
-const startedDueOn = async (on: string) => {
+const startedDueOn = async (
+  on: string,
+  /** The draft's own email setting, and the channel its send names (left out: neither). */
+  channel: { draft?: object; send?: object } = {},
+) => {
   const draft = Invoice.parse(
     expectOk(
       await t.firm('post', '', t.people.ownerA, {
@@ -30,11 +34,12 @@ const startedDueOn = async (on: string) => {
         lines: [{ description: 'Monthly bookkeeping (fake)', unitAmountCents: 40_000 }],
         dueOn: nyDay(14),
         recurring: { ...EVERY_3_WEEKS, maxOccurrences: 6 },
+        ...channel.draft,
       }),
     ).body,
   );
   const first = Invoice.parse(
-    expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, {})).body,
+    expectOk(await t.firm('post', `/${draft.id}/send`, t.people.ownerA, channel.send ?? {})).body,
   );
   const id = first.recurring!.id;
   const startOn = new Date(Date.parse(`${on}T00:00:00Z`) - 21 * 86_400_000);
@@ -55,7 +60,14 @@ const made = (id: string) =>
     tx.invoice.findMany({
       where: { businessId: t.ids.firmA, recurringInvoiceId: id },
       orderBy: { recurringPeriodOn: 'asc' },
-      select: { id: true, number: true, status: true, recurringPeriodOn: true, issuedAt: true },
+      select: {
+        id: true,
+        number: true,
+        status: true,
+        recurringPeriodOn: true,
+        issuedAt: true,
+        emailClient: true,
+      },
     }),
   );
 const scheduleOf = (id: string) =>
@@ -134,6 +146,27 @@ describe('recurring generation on a controlled clock (Invoices Review 3 R13)', (
     );
     expect(autoSendOn).toBe(0);
     expect((await scheduleOf(id)).autoSend).toBe(false);
+  });
+
+  it.each([
+    ['Send to Client on a draft saved without email', false, true],
+    ['Publish to Portal on a draft saved with email', true, false],
+  ])('%s: the later invoices go the way it was sent', async (_name, saved, sent) => {
+    const { id, first } = await startedDueOn(nyDay(0), {
+      draft: { emailClient: saved },
+      send: { emailClient: sent },
+    });
+    expect(first.emailClient).toBe(sent);
+    await runAt();
+    const invoices = await made(id);
+    expect(invoices).toHaveLength(2);
+    expect(invoices[1]!.emailClient).toBe(sent);
+  });
+
+  it('a send that names no channel keeps the draft’s for the later invoices', async () => {
+    const { id } = await startedDueOn(nyDay(0), { draft: { emailClient: false } });
+    await runAt();
+    expect((await made(id)).map((i) => i.emailClient)).toEqual([false, false]);
   });
 
   it('never makes a period twice: overlapping runs, a rerun and a retry after a crash', async () => {

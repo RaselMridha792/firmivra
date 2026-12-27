@@ -1562,6 +1562,7 @@ export class InvoicesService {
         businessId,
         current,
         scheduledFor !== null && later ? scheduledFor : today,
+        body.emailClient,
       );
       const row = await this.load(tx, businessId, actor, id);
       await this.audit.logIn(

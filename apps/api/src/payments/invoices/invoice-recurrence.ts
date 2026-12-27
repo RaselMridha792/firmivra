@@ -36,6 +36,10 @@ const ruleOf = (r: {
   intervalUnit: r.intervalUnit,
 });
 
+/** IP-F04: how a schedule's invoices reach the client, from an invoice's own email choice. */
+const deliveryOf = (emailClient: boolean) =>
+  emailClient ? ('EMAIL_AND_PORTAL' as const) : ('PORTAL' as const);
+
 /** The second invoice's day from `startOn`; 409 when the end date comes before it. */
 function nextAfter(startOn: string, rule: RecurrenceRule, endOn: string | null): string {
   const next = recurringPeriodOn(startOn, rule, 1);
@@ -97,7 +101,7 @@ export async function syncDraftRecurrence(
     assignedUserId: row.assignedTo?.userId ?? null,
     templateId: row.template?.id ?? null,
     // IP-F04: the later invoices reach the client the same way.
-    delivery: row.emailClient ? ('EMAIL_AND_PORTAL' as const) : ('PORTAL' as const),
+    delivery: deliveryOf(row.emailClient),
   };
   let id: string;
   if (current) {
@@ -158,7 +162,8 @@ export async function syncDraftRecurrence(
 /**
  * Sending the draft starts its waiting schedule: ACTIVE from `openOn` (the day the invoice opens),
  * which is its first period, so the next invoice is the one after. 409 RECURRING_END_TOO_SOON when
- * the end date now comes before that.
+ * the end date now comes before that. `emailClient` is the channel the send named: the schedule's
+ * later invoices go the same way (left out: the schedule keeps the draft's).
  */
 export async function startRecurrence(
   tx: TxClient,
@@ -166,6 +171,7 @@ export async function startRecurrence(
   businessId: string,
   row: InvoiceRow,
   openOn: string,
+  emailClient?: boolean,
 ): Promise<void> {
   const r = row.recurring;
   if (!waiting(r)) return;
@@ -178,6 +184,7 @@ export async function startRecurrence(
       startOn: toDate(openOn),
       nextSendOn: toDate(nextSendOn),
       occurrences: 1,
+      ...(emailClient === undefined ? {} : { delivery: deliveryOf(emailClient) }),
     },
   });
   await tx.invoice.update({
