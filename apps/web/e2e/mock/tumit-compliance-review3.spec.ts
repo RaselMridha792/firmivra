@@ -41,6 +41,10 @@ test('R07: one linked task moves, one is kept with its reason, and Retry Failed 
   await due.fill(minusDays(was, 10));
   await page.getByLabel('Reason for changing the statutory date *').fill('Fake: city moved it');
   await page.getByTestId('deadline-save').click();
+  // Red-N4 (#91): the moved date is reviewed first; both linked tasks are listed there.
+  const review = page.getByRole('dialog', { name: 'Review Changes' });
+  await expect(review.getByTestId('preview-tasks').getByRole('listitem')).toHaveCount(2);
+  await review.getByTestId('preview-continue').click();
   const prompt = page.getByTestId('linked-tasks-prompt-list');
   await expect(prompt).toContainText('Collect renewal documents');
   await prompt.getByLabel('Update Collect renewal documents').check();
@@ -79,6 +83,11 @@ test('R07: a task left unchosen is listed as not selected, its date untouched', 
   await due.fill(minusDays(await due.inputValue(), 1));
   await page.getByLabel('Reason for changing the statutory date *').fill('Fake: one day earlier');
   await page.getByTestId('deadline-save').click();
+  // Red-N4 (#91): continue past the date review to the linked-task choice.
+  await page
+    .getByRole('dialog', { name: 'Review Changes' })
+    .getByTestId('preview-continue')
+    .click();
   await page
     .getByTestId('linked-tasks-prompt-list')
     .getByLabel('Update Collect renewal documents')
