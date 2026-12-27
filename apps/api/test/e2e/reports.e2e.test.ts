@@ -2194,6 +2194,16 @@ describe('payments recorded by hand (IP-F22, Octavia Oct 27)', () => {
       // Lines that came from no catalog service are custom items.
       const byService = await quick('revenue_summary', { breakdownBy: 'service' });
       expect(byService.breakdown?.labels).toEqual(['Custom items']);
+      // Reports Review 3 Item 9: the Service Type choice is a filter on the service's name.
+      const ofService = (value: string) =>
+        quick('revenue_summary', {
+          extraFilters: { conditions: [{ field: 'service', op: 'EQUALS', value }] },
+        });
+      const custom = await ofService('Custom items');
+      expect(custom.table.total).toBe(2);
+      expect(custom.kpis.find((k) => k.key === 'amount')?.value).toBe(7_500);
+      expect(custom.chips.map((c) => c.label)).toContain('Service');
+      expect((await ofService('Bookkeeping')).table.total).toBe(0);
       expectError(
         await runReport({
           target: { kind: 'SYSTEM', key: 'revenue_summary' },

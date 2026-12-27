@@ -413,12 +413,12 @@ test('Filters that do not fit say why; chart values show on focus, keys and a ta
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${base}/revenue-summary`);
   const filters = page.getByTestId('report-filters');
-  // RP-Y03: payments have no client status, and no report filters by service yet.
+  // RP-Y03: payments have no client status; they do have a service (Reports Review 3 Item 9).
   await expect(filters.getByLabel('Client Type')).toBeDisabled();
-  await expect(filters.getByLabel('Service Type')).toBeDisabled();
+  await expect(filters.getByLabel('Service Type')).toBeEnabled();
   await expect(filters.getByLabel('Date Range')).toBeEnabled();
   await expect(page.getByTestId('filters-off')).toContainText(
-    'Client Type: Payments has no client status. Service Type: no report can filter by service yet.',
+    'Client Type: Payments has no client status.',
   );
 
   // RP-Y16: Tab reaches the chart's first period; arrows move; Escape hides; a tap shows.

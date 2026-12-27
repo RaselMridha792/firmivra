@@ -40,7 +40,7 @@ import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { ORIGIN_PARAM, originLabel, safeOrigin } from '../../../../../lib/origin';
 import { useApiQuery } from '../../../../../lib/query';
-import { type FilterDraft, type FilterField, conditionsOf } from './filter-rules';
+import { type FilterDraft, type FilterField, conditionsOf, newDraft } from './filter-rules';
 import { CustomRangeDialog } from './report-date-controls';
 import { datesFrom } from './report-dates';
 import { unpack } from './report-drafts';
@@ -130,7 +130,6 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     linked?.compare ?? (target.kind === 'SYSTEM' ? 'SAME_PERIOD_LAST_YEAR' : undefined),
   );
   const [clientType, setClientType] = useState('ALL');
-  const [service, setService] = useState('');
   const [chartType, setChartType] = useState<string>();
   const [legend, setLegend] = useState<boolean>();
   // IP-F22 (Octavia's D2): the breakdown's Group By, this run only.
@@ -172,14 +171,6 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     ...(date ? { date: date as never } : {}),
     ...(compare && comparable ? { compareTo: compare as never } : {}),
     ...(clientType !== 'ALL' ? { quick: { clientType: clientType as never } } : {}),
-    ...(service
-      ? {
-          quick: {
-            ...(clientType !== 'ALL' ? { clientType: clientType as never } : {}),
-            serviceCategoryId: service,
-          },
-        }
-      : {}),
     ...(extra.conditions.length ? { extraFilters: { conditions: extra.conditions } } : {}),
     ...(term ? { search: term } : {}),
     ...(sort ? { sort: { field: sort.id, descending: sort.descending } } : {}),
@@ -217,7 +208,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     enabled: known,
   });
   const services = useApiQuery([...RP_KEY, 'services'], () =>
-    api.reports.lookups({ kind: 'SERVICE_CATEGORY' }),
+    api.reports.lookups({ kind: 'SERVICE', limit: 200 }),
   );
   // RP-F13: a saved report's owner (or an Owner or Admin) may save changes on it.
   const savedOne = useApiQuery([...RP_KEY, 'saved-one', reportId], () =>
@@ -389,18 +380,41 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     src?.fields.find((f) => f.key === 'status')?.options.map((o) => o.value) ?? [],
   );
   const clientTypes = CLIENT_TYPES.filter((t) => t.value === 'ALL' || statuses.has(t.value));
+  // Item 9 (Reports Review 3): Service Type is More Filters > Service in the main row: it adds that
+  // same filter, so the chips, the export, Save and Back all keep it.
+  const serviceField = src?.fields.find((f) => f.key === 'service' && f.filterable);
+  const isService = (d: FilterDraft) => d.field === 'service' && d.op === 'EQUALS';
+  const service = extra.rows.find(isService)?.value ?? '';
+  const setService = (value: string) => {
+    if (!serviceField) return;
+    const rows = [
+      ...extra.rows.filter((d) => !isService(d)),
+      ...(value ? [{ ...newDraft(serviceField), op: 'EQUALS', value }] : []),
+    ];
+    setExtra({ rows, conditions: conditionsOf(src?.fields ?? [], rows).conditions });
+    setPage(1);
+  };
+  const serviceNames = [
+    ...new Set([
+      ...(services.data ?? []).map((s) => s.label),
+      'Multiple services',
+      'Custom items',
+      ...(service ? [service] : []),
+    ]),
+  ];
   const off = {
     date: !!src && src.dateField === null,
     compare: !!src && (!src.supportsComparison || src.dateField === null),
     clientType: !!src && clientTypes.length === 1,
-    service: !!src,
+    // Off until the report has loaded too: a choice made before then would be lost.
+    service: !serviceField,
   };
   const notHere = src
     ? [
         ...(off.date ? [`Date Range: ${src.label} has no date to range by.`] : []),
         ...(off.compare ? [`Compare To: ${src.label} has no earlier period to compare.`] : []),
         ...(off.clientType ? [`Client Type: ${src.label} has no client status.`] : []),
-        'Service Type: no report can filter by service yet.',
+        ...(off.service ? [`Service Type: ${src.label} cannot be filtered by service.`] : []),
       ]
     : [];
   // Octavia's D2: a Financial report's breakdown groups by Service, Client or Payment Method.
@@ -699,15 +713,12 @@ export function ReportDetail({ reportId }: { reportId: string }) {
             <Select
               label="Service Type"
               disabled={off.service}
-              aria-describedby={off.service ? 'filters-off' : undefined}
+              aria-describedby={src && off.service ? 'filters-off' : undefined}
               value={off.service ? '' : service}
-              onChange={(e) => {
-                setService(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setService(e.target.value)}
               options={[
                 { value: '', label: 'All Services' },
-                ...(services.data ?? []).map((s) => ({ value: s.id, label: s.label })),
+                ...serviceNames.map((s) => ({ value: s, label: s })),
               ]}
             />
             <button
@@ -721,6 +732,13 @@ export function ReportDetail({ reportId }: { reportId: string }) {
             <span className="self-center">
               <ReportHelp area="filters" />
             </span>
+            {serviceField ? (
+              <p className="col-span-full text-xs text-muted" data-testid="service-help">
+                Service Type shows one service. An invoice with more than one is under Multiple
+                services, and one with none from your list is under Custom items. More Filters &gt;
+                Service finds part of a name.
+              </p>
+            ) : null}
             {notHere.length ? (
               <p
                 id="filters-off"

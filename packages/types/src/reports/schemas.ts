@@ -250,7 +250,7 @@ export type ReportLookupKind = z.infer<typeof ReportLookupKind>;
 export const ReportLookupQuery = z.strictObject({
   kind: ReportLookupKind,
   search: SearchText.optional(),
-  limit: z.coerce.number().int().min(1).max(50).optional().default(20),
+  limit: z.coerce.number().int().min(1).max(200).optional().default(20),
 });
 export type ReportLookupQuery = z.input<typeof ReportLookupQuery>;
 export const ReportLookupList = z.object({
