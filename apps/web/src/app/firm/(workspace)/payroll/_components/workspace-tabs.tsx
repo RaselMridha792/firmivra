@@ -41,6 +41,7 @@ import {
   taskPeriod,
 } from './payroll-shared';
 import { AutoSyncToggle } from './auto-sync';
+import { useFirmDay, useFirmDayText } from './firm-day';
 import { WorkerDialog } from './worker-dialog';
 import { RosterImport } from './roster-import';
 import { compareRuns, pickRuns } from './run-compare';
@@ -72,6 +73,7 @@ export function EmployeesTab({
   onAdd: (t: 'FULL_TIME' | 'CONTRACTOR') => void;
   notice: Notice;
 }) {
+  const dayOf = useFirmDayText();
   const [tab, setTab] = useState<PayrollWorkerTab>('ALL');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -137,7 +139,7 @@ export function EmployeesTab({
       label: 'Last Change',
       cell: (w) =>
         w.lastChangeAt
-          ? `${dayText(w.lastChangeAt.slice(0, 10))}${w.lastChangeNote ? ` · ${w.lastChangeNote}` : ''}`
+          ? `${dayOf(w.lastChangeAt)}${w.lastChangeNote ? ` · ${w.lastChangeNote}` : ''}`
           : '—',
     },
   ];
@@ -357,6 +359,7 @@ const FILING_TONE = {
 
 /** Tax Filings: federal, state and local filing and payment records from the provider. Never implies Firmivra filed. */
 export function FilingsTab({ id }: { id: string }) {
+  const dayOf = useFirmDayText();
   const list = useApiQuery([...PAYROLL_KEY, 'filings', id], () => api.payroll.filings(id));
   const columns: Column<PayrollFiling>[] = [
     {
@@ -387,7 +390,7 @@ export function FilingsTab({ id }: { id: string }) {
       label: 'Source',
       cell: (f) =>
         f.source
-          ? `${f.source === 'provider' ? 'Provider' : 'Import'}${f.sourceSyncedAt ? `, ${dayText(f.sourceSyncedAt.slice(0, 10))}` : ''}`
+          ? `${f.source === 'provider' ? 'Provider' : 'Import'}${f.sourceSyncedAt ? `, ${dayOf(f.sourceSyncedAt)}` : ''}`
           : '—',
     },
   ];
@@ -711,8 +714,19 @@ function PublishReportDialog({
   );
 }
 
+/** Year-End of the firm's current year (F06: its own calendar's, never the computer's). */
 function YearEnd({ id }: { id: string }) {
-  const year = new Date().getFullYear();
+  const { today, failed } = useFirmDay();
+  if (today) return <YearEndOf id={id} year={Number(today.slice(0, 4))} />;
+  return (
+    <section className={card} aria-label="Year-End" data-testid="year-end">
+      <h2 className="mb-1 font-display text-lg font-bold text-heading">Year-End</h2>
+      <p className={quiet}>{failed ? 'Year-end is not available right now.' : 'Loading…'}</p>
+    </section>
+  );
+}
+
+function YearEndOf({ id, year }: { id: string; year: number }) {
   const ye = useApiQuery([...PAYROLL_KEY, 'year-end', id, year], () =>
     api.payroll.yearEnd(id, { taxYear: year }),
   );
@@ -850,6 +864,7 @@ export function DocumentsTab({
 }) {
   // SH3: Request and Upload open here, for this client's payroll service.
   const { open } = useServiceDocuments();
+  const dayOf = useFirmDayText();
   const scope = engagementId ? { serviceId: engagementId } : {};
   const docs = useApiQuery(
     [...PAYROLL_KEY, 'documents', clientId ?? '', engagementId ?? ''],
@@ -905,7 +920,7 @@ export function DocumentsTab({
               <div className="min-w-0">
                 <p className="truncate font-medium text-heading">{d.fileName}</p>
                 <p className="text-xs text-muted">
-                  {d.service.title} · {sourceOf(d)} · {dayText(d.createdAt.slice(0, 10))}
+                  {d.service.title} · {sourceOf(d)} · {dayOf(d.createdAt)}
                 </p>
                 {d.requestId ? (
                   <p className="text-xs text-text">

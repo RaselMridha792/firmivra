@@ -11,6 +11,10 @@ describe("F06: the firm's day", () => {
     expect(firmToday('America/Los_Angeles', new Date('2027-01-01T08:00:00Z'))).toBe('2027-01-01');
   });
 
+  it("is not known before the firm's time zone is: never the device's day", () => {
+    expect(firmToday(undefined, new Date('2027-02-01T04:59:00Z'))).toBeUndefined();
+  });
+
   it('counts whole days to a date: 0 on the day, negative after it', () => {
     expect(daysUntil('2027-01-31', '2027-01-31')).toBe(0);
     expect(daysUntil('2027-02-01', '2027-01-31')).toBe(1);

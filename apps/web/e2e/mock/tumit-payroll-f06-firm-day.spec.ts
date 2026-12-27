@@ -36,6 +36,19 @@ test.describe('in a browser already on the next day', () => {
   });
 });
 
+test.describe('in a browser already in the next year', () => {
+  test.use({ timezoneId: 'Asia/Tokyo' });
+
+  // 11:30 PM on Dec 31, 2026 in New York (the firm) is Jan 1, 2027 in Tokyo and in UTC.
+  test("F06: Year-End is the firm's year, not the computer's", async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2027-01-01T04:30:00Z'));
+    await page.goto(`${app}/payroll/clients/${GREEN}?tab=reports`);
+    const yearEnd = page.getByTestId('year-end');
+    await expect(yearEnd.getByRole('heading')).toHaveText('Year-End 2026', { timeout: 60_000 });
+    await expect(yearEnd.getByRole('combobox').first()).toBeVisible();
+  });
+});
+
 test.describe('on a 390 px phone', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

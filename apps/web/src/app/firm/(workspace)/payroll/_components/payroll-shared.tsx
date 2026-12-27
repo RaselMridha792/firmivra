@@ -23,17 +23,13 @@ import {
   WarningCircle,
 } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
+import { FREQUENCY_LABEL } from './schedule';
 import { PROVIDER_STATE_LABEL, providerStateOf } from './provider-state';
 
 /** Every query of the Payroll module starts here: a change in one view refreshes the others. */
 export const PAYROLL_KEY = ['payroll'] as const;
 
-export const FREQUENCY_LABEL: Record<PayrollFrequency, string> = {
-  WEEKLY: 'Weekly',
-  BIWEEKLY: 'Biweekly',
-  SEMI_MONTHLY: 'Semi-Monthly',
-  MONTHLY: 'Monthly',
-};
+export { FREQUENCY_LABEL };
 export const FREQUENCY_OPTIONS = (Object.keys(FREQUENCY_LABEL) as PayrollFrequency[]).map((v) => ({
   value: v,
   label: FREQUENCY_LABEL[v],

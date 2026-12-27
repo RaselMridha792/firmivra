@@ -42,7 +42,6 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useEffect, useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
-import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { ClientActionMenu } from './client-actions';
 import {
@@ -73,7 +72,7 @@ import {
 import { OriginLink } from '../../../../../components/origin-link';
 import { pageOf, readListQuery, writeListQuery } from '../../../../../lib/list-query';
 import { PAYROLL_VIEW, type PayrollView } from './list-view';
-import { daysUntil, firmToday } from './firm-day';
+import { daysUntil, useFirmDay } from './firm-day';
 import { ServiceDocumentsProvider } from '../../../../../components/service-documents';
 
 const TABS: { id: PayrollClientTab; label: string }[] = [
@@ -225,7 +224,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const team = useApiQuery([...PAYROLL_KEY, 'members'], () => api.team.list());
   const members = (team.data ?? []).filter((m) => m.status === 'ACTIVE');
   // F06: "due within 3 days" counts from the firm's day, in its time zone.
-  const today = firmToday(useFirmZone());
+  const { today } = useFirmDay();
   const k = overview.data?.kpis;
   const rows = list.data?.items ?? [];
   const set = (change: Partial<typeof BLANK>) => {
@@ -347,7 +346,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
       cell: (r) =>
         r.nextPayrollOn ? (
           <span
-            className={`whitespace-nowrap ${daysUntil(r.nextPayrollOn, today) <= 3 ? 'font-semibold text-danger' : ''}`}
+            className={`whitespace-nowrap ${today && daysUntil(r.nextPayrollOn, today) <= 3 ? 'font-semibold text-danger' : ''}`}
           >
             {dayText(r.nextPayrollOn)}
           </span>
