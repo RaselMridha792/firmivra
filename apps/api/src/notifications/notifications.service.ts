@@ -421,6 +421,27 @@ export class NotificationsService {
     };
   }
 
+  /**
+   * Compliance Review 3: a client's reminders of deadlines the firm has since hidden from them (or
+   * archived): the item stays, without the deadline's name or date.
+   */
+  private async hiddenDeadlines(tx: TxClient, me: Me, rows: Row[]): Promise<Set<string>> {
+    const about =
+      me.side === 'staff' ? [] : rows.filter((r) => r.entityType === 'compliance_deadline');
+    if (about.length === 0) return new Set();
+    const shown = await tx.complianceDeadline.findMany({
+      where: {
+        businessId: me.businessId,
+        id: { in: about.map((r) => r.entityId) },
+        clientVisible: true,
+        archivedAt: null,
+      },
+      select: { id: true },
+    });
+    const visible = new Set(shown.map((d) => d.id));
+    return new Set(about.filter((r) => !visible.has(r.entityId)).map((r) => r.id));
+  }
+
   /** Rows as items: text made per event and side; the firm site's clientId from the record. */
   private async items(tx: TxClient, me: Me, rows: Row[]): Promise<NotificationItem[]> {
     const clients = new Map<string, string>();
@@ -435,6 +456,7 @@ export class NotificationsService {
         for (const [id, clientId] of found ?? []) clients.set(`${kind}:${id}`, clientId);
       }
     }
+    const hidden = await this.hiddenDeadlines(tx, me, rows);
     return rows.flatMap((row) => {
       const kind = TargetKind.safeParse(row.entityType);
       if (!kind.success) return [];
@@ -442,7 +464,12 @@ export class NotificationsService {
         {
           id: row.id,
           category: row.category,
-          ...notificationText(row.type, row.category, row.payload, me.side),
+          ...notificationText(
+            row.type,
+            row.category,
+            hidden.has(row.id) ? {} : row.payload,
+            me.side,
+          ),
           target: {
             kind: kind.data,
             id: row.entityId,

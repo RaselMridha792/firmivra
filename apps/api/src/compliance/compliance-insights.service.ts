@@ -15,6 +15,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { TenantPrisma } from '../database/database.module.js';
 import {
   clientReach,
+  effectiveReminders,
   firmToday,
   type ComplianceActor,
   loadSettings,
@@ -83,6 +84,8 @@ export class ComplianceInsightsService {
         paymentDueOn: true,
         status: true,
         assignedUserId: true,
+        archivedAt: true,
+        remindersInherited: true,
         reminders: { select: { daysBefore: true, inApp: true, channels: true } },
       },
     });
@@ -92,7 +95,9 @@ export class ComplianceInsightsService {
       { type: 'compliance_deadline', id },
       { clientId: d.clientId },
     );
-    return { id: d.id, ...headerOf(d, await this.firmDay(businessId)) };
+    const settings = await loadSettings(txOf(this.tenantPrisma.db), businessId);
+    const reminders = effectiveReminders(d, settings);
+    return { id: d.id, ...headerOf({ ...d, reminders }, await this.firmDay(businessId)) };
   }
 
   /**
@@ -317,7 +322,10 @@ export class ComplianceInsightsService {
         extendedDueOn: true,
         statutoryDueOn: true,
         paymentDueOn: true,
-        reminders: { select: { daysBefore: true } },
+        status: true,
+        archivedAt: true,
+        remindersInherited: true,
+        reminders: { select: { daysBefore: true, inApp: true, channels: true } },
         tasks: {
           where: { ...LIVE_TASK, status: 'OPEN' },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -333,6 +341,7 @@ export class ComplianceInsightsService {
       { type: 'compliance_deadline', id },
       { clientId: d.clientId },
     );
-    return changePreviewOf(d, body);
+    const settings = await loadSettings(txOf(this.tenantPrisma.db), businessId);
+    return changePreviewOf({ ...d, reminders: effectiveReminders(d, settings) }, body);
   }
 }

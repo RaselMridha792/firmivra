@@ -10,6 +10,15 @@ import { ComplianceSettingsService } from './compliance-settings.service.js';
 import { ClientComplianceController, ComplianceController } from './compliance.controller.js';
 import { ComplianceFiscalYearService } from './compliance-fiscal-year.service.js';
 import { MyFiscalYearController } from './compliance-portal.controller.js';
+import { ComplianceReminderNowService } from './compliance-reminder-now.service.js';
+import {
+  ClientSchedulesController,
+  DeadlineSchedulesController,
+  FirmSchedulesController,
+  MySchedulesController,
+} from './compliance-schedules.controller.js';
+import { ComplianceSchedulesService } from './compliance-schedules.service.js';
+import { NotificationsModule } from '../notifications/notifications.controller.js';
 
 /** The firm's Compliance & Deadlines (contract in packages/types/src/compliance). */
 @Module({
@@ -18,6 +27,10 @@ import { MyFiscalYearController } from './compliance-portal.controller.js';
     ClientComplianceController,
     ComplianceLibraryController,
     MyFiscalYearController,
+    DeadlineSchedulesController,
+    FirmSchedulesController,
+    ClientSchedulesController,
+    MySchedulesController,
   ],
   providers: [
     ComplianceDeadlinesService,
@@ -27,10 +40,13 @@ import { MyFiscalYearController } from './compliance-portal.controller.js';
     ComplianceRulesService,
     ComplianceSettingsService,
     ComplianceFiscalYearService,
+    ComplianceSchedulesService,
+    ComplianceReminderNowService,
   ],
   // Automations' Create deadline (R55, the lead's one-off exception): Compliance's own create.
   exports: [ComplianceDeadlineActionsService],
   // Compliance Review 3, part 2: due dates, the header, the At Risk queue and change previews.
-  imports: [ComplianceInsightsModule],
+  // NotificationsModule: the Notifier, for Send Reminder Now.
+  imports: [ComplianceInsightsModule, NotificationsModule],
 })
 export class ComplianceModule {}

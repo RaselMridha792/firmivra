@@ -7,6 +7,7 @@ import type {
   DeadlineFrequency,
   HolidayRule,
   RecurrenceEnd,
+  ReminderBlock,
 } from '@firmivra/types';
 import { notFound } from '../workspaces/common.js';
 
@@ -14,6 +15,13 @@ export { day, notFound, toDay } from '../workspaces/common.js';
 
 const conflict = (code: ComplianceErrorCode, message: string) =>
   new ConflictException({ code, message });
+
+const REMINDER_BLOCK_TEXT: Record<ReminderBlock, string> = {
+  CLOSED: 'This deadline is closed, so no reminder is needed',
+  ARCHIVED: 'This deadline is archived',
+  NO_ASSIGNEE: 'Nobody is assigned to this deadline. Assign someone first',
+  ASSIGNEE_UNAVAILABLE: 'The assigned person cannot be reached. Assign someone else first',
+};
 
 /** The errors of the compliance routes (codes in packages/types/src/compliance). */
 export const errors = {
@@ -51,6 +59,16 @@ export const errors = {
       'SUGGESTION_OUTDATED',
       "The client's fiscal year-end was saved after this suggestion. Generate the rule again, then confirm the new date",
     ),
+  // Compliance Review 3, Send Reminder Now
+  reminderBlocked: (reason: ReminderBlock) =>
+    conflict('REMINDER_BLOCKED', REMINDER_BLOCK_TEXT[reason]),
+  recipientChanged: () =>
+    conflict(
+      'RECIPIENT_CHANGED',
+      'Who gets this reminder changed since it was shown. Check the recipients and send again',
+    ),
+  reminderJustSent: () =>
+    conflict('REMINDER_JUST_SENT', 'A reminder of this deadline was sent less than a minute ago'),
   ruleInactive: () => conflict('RULE_INACTIVE', 'This rule is switched off'),
   /** A request that passed the contract but cannot be stored. */
   invalid: (path: string, message: string) =>
