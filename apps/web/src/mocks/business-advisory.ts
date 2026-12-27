@@ -127,10 +127,8 @@ const notFound = () => fail(404, 'NOT_FOUND', 'Not found');
 const forbidden = () => fail(403, 'FORBIDDEN', 'This action is not permitted');
 const copy = <T>(v: T): T => structuredClone(v);
 /** A stored figures row without the mock's own bookkeeping field. */
-const strip = ({
-  superseded: _s,
-  ...f
-}: AdvisoryFinancialRow & { superseded: boolean }): AdvisoryFinancialRow => f;
+/** A financial row as the API sends it (BA-03: with whether later figures replaced it). */
+const strip = (f: AdvisoryFinancialRow): AdvisoryFinancialRow => ({ ...f });
 const nowIso = () => new Date().toISOString();
 const DAY = 86_400_000;
 /** A calendar date `offset` days from today. */
@@ -1214,6 +1212,18 @@ export function createAdvisoryMock({
     return { engagementId, created: true };
   };
   const ENGAGED = ADVISORY_ENGAGED_STATUSES;
+  /** BA-03, as the API's rollupGoalProgress: the goal's progress from its milestones. */
+  const rollupGoal = (g: GoalState) => {
+    if (g.status === 'COMPLETED' || g.status === 'CANCELLED') return;
+    const counted = milestones.filter((m) => m.goalId === g.id && m.status !== 'CANCELLED');
+    if (!counted.length) return;
+    const pct = Math.round(
+      counted.reduce((n, m) => n + (m.status === 'COMPLETED' ? 100 : m.progressPercent), 0) /
+        counted.length,
+    );
+    if (g.status === 'NOT_STARTED' && pct > 0) g.status = 'IN_PROGRESS';
+    g.progressPercent = g.status === 'NOT_STARTED' ? 0 : pct;
+  };
   const isStale = (asOf: string) => asOf < day(-settings.staleFinancialsDays);
   const liveFinancials = (advisoryClientId: string) =>
     financials
@@ -2399,6 +2409,13 @@ export function createAdvisoryMock({
           if (!corrected) throw fail(404, 'NOT_FOUND', 'Not found');
           if (corrected.periodStart !== req.periodStart || corrected.periodEnd !== req.periodEnd)
             throw fail(400, 'VALIDATION_FAILED', 'A correction keeps the period it corrects');
+          // BA-03, as the API: only the current figures of a period are corrected.
+          if (corrected.superseded)
+            throw fail(
+              400,
+              'VALIDATION_FAILED',
+              'These figures were already replaced. Correct the current figures for this period.',
+            );
         }
         if (earlier && earlier.source !== 'MANUAL' && !req.override && !req.corrects)
           throw fail(
@@ -2579,6 +2596,7 @@ export function createAdvisoryMock({
           completedAt: req.status === 'COMPLETED' ? nowIso() : null,
         };
         milestones.push(m);
+        rollupGoal(g);
         g.version++;
         return m;
       }),
@@ -2596,7 +2614,9 @@ export function createAdvisoryMock({
           m.status = req.status;
           m.completedAt = req.status === 'COMPLETED' ? nowIso() : null;
           if (req.status === 'COMPLETED') m.progressPercent = 100;
+          if (req.status === 'NOT_STARTED') m.progressPercent = 0;
         }
+        rollupGoal(g);
         g.version++;
         return m;
       }),

@@ -21,6 +21,7 @@ import {
   clientRefSelect,
   iso,
   OPEN_GOAL_STATUSES,
+  rollupGoalProgress,
   settleProgress,
   slug,
 } from './advisory.common.js';
@@ -371,6 +372,40 @@ export class AdvisoryGoalsService {
     });
   }
 
+  /**
+   * BA-03: roll the goal's progress up from its milestones (one of two complete is 50%), after a
+   * milestone is added or changed. Audited as a goal update from its milestones.
+   */
+  private async rollup(ctx: AdvisoryCtx, goalId: string): Promise<void> {
+    const { tx, businessId } = ctx;
+    const g = await tx.advisoryGoal.findFirstOrThrow({
+      where: { businessId, id: goalId },
+      select: {
+        advisoryClientId: true,
+        status: true,
+        progressPercent: true,
+        milestones: { select: { status: true, progressPercent: true } },
+      },
+    });
+    const next = rollupGoalProgress(g, g.milestones);
+    if (!next) return;
+    await tx.advisoryGoal.update({
+      where: { businessId_id: { businessId, id: goalId } },
+      data: next,
+    });
+    await this.audit.logIn(
+      tx,
+      'advisory_goal.updated',
+      { type: 'advisory_goal', id: goalId },
+      {
+        advisoryClientId: g.advisoryClientId,
+        fields: next.status === g.status ? ['progressPercent'] : ['status', 'progressPercent'],
+        from: 'milestones',
+      },
+    );
+    await this.read.recomputeHealth(ctx, g.advisoryClientId);
+  }
+
   private async clientIdOf(ctx: AdvisoryCtx, advisoryClientId: string): Promise<string> {
     const c = await ctx.tx.advisoryClient.findFirstOrThrow({
       where: { businessId: ctx.businessId, id: advisoryClientId },
@@ -455,6 +490,7 @@ export class AdvisoryGoalsService {
         { type: 'advisory_goal', id: goalId },
         { advisoryClientId: g.advisoryClientId, milestoneId: m.id },
       );
+      await this.rollup(ctx, goalId);
       const names = await memberNames(tx, businessId, [m.ownerUserId]);
       return this.read.milestone(ctx, m, names);
     });
@@ -523,6 +559,7 @@ export class AdvisoryGoalsService {
           ]),
         },
       );
+      await this.rollup(ctx, m.goalId);
       const names = await memberNames(tx, businessId, [updated.ownerUserId]);
       return this.read.milestone(ctx, updated, names);
     });

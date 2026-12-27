@@ -453,6 +453,14 @@ function GoalForm({
     goal.status === 'OVERDUE' ? 'IN_PROGRESS' : goal.status,
   );
   const [progress, setProgress] = useState(String(goal.progressPercent));
+  // BA-03: a milestone change rolls the goal's progress (and a Not Started goal's status) up on
+  // the server; show the new values here, so saving the goal does not put the old ones back.
+  const [seen, setSeen] = useState({ progress: goal.progressPercent, status: goal.status });
+  if (seen.progress !== goal.progressPercent || seen.status !== goal.status) {
+    setSeen({ progress: goal.progressPercent, status: goal.status });
+    setProgress(String(goal.progressPercent));
+    setStatus(goal.status === 'OVERDUE' ? 'IN_PROGRESS' : goal.status);
+  }
   const [owner, setOwner] = useState(goal.owner?.userId ?? '');
   const [description, setDescription] = useState(goal.description ?? '');
   const [error, setError] = useState<string>();

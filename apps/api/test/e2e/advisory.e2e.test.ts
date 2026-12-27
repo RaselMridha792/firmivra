@@ -1393,6 +1393,45 @@ describe('goals and milestones', () => {
     expectError(await call('post', `/goals/${id}/archive`, preparerA), 403, 'FORBIDDEN');
   });
 
+  it('BA-03: a goal’s progress rolls up from its milestones (one of two complete is 50%), audited', async () => {
+    const g = await createGoal(shared.a1, {
+      milestones: [{ title: 'Hire estimator' }, { title: 'Open second office' }],
+    });
+    expect(g).toMatchObject({ status: 'NOT_STARTED', progressPercent: 0 });
+    const [m1, m2] = g.milestones;
+    ok(await call('patch', `/milestones/${m1!.id}`, staffA, { status: 'COMPLETED' }));
+    expect(await goal(g.id)).toMatchObject({
+      status: 'IN_PROGRESS',
+      progressPercent: 50,
+      milestonesDone: 1,
+      milestoneCount: 2,
+    });
+    // Partial progress counts; a canceled milestone does not.
+    ok(
+      await call('patch', `/milestones/${m2!.id}`, staffA, {
+        status: 'IN_PROGRESS',
+        progressPercent: 50,
+      }),
+    );
+    expect((await goal(g.id)).progressPercent).toBe(75);
+    ok(await call('patch', `/milestones/${m2!.id}`, staffA, { status: 'CANCELLED' }));
+    expect((await goal(g.id)).progressPercent).toBe(100);
+    // Never completes the goal by itself; a new milestone pulls the average down again.
+    expect((await goal(g.id)).status).toBe('IN_PROGRESS');
+    ok(await call('post', `/goals/${g.id}/milestones`, staffA, { title: 'Sign lease' }), 201);
+    expect((await goal(g.id)).progressPercent).toBe(50);
+    const rolled = (await auditFor(shared.a1)).filter(
+      (r) =>
+        r.action === 'advisory_goal.updated' &&
+        (r.metadata as { from?: string }).from === 'milestones',
+    );
+    expect(rolled.length).toBeGreaterThanOrEqual(4);
+    // A completed goal keeps its 100% whatever its milestones say.
+    ok(await patchGoal(g.id, { status: 'COMPLETED' }));
+    ok(await call('patch', `/milestones/${m1!.id}`, staffA, { status: 'IN_PROGRESS' }));
+    expect(await goal(g.id)).toMatchObject({ status: 'COMPLETED', progressPercent: 100 });
+  });
+
   it('B25: Active, Archived and All goal views; B26: plans are found by the business name', async () => {
     const g = await createGoal(shared.a1, { title: mark('View goal'), targetDate: day(60) });
     ok(await call('post', `/goals/${g.id}/archive`, ownerA));
@@ -2125,6 +2164,22 @@ describe('financial analysis and the Business Health Score', () => {
       ).items.map((r) => r.id);
     expect(await ids('')).toEqual([fixed.id]);
     expect((await ids('&includeSuperseded=true')).sort()).toEqual([fixed.id, wrong.id].sort());
+    // BA-03: the replaced row says so, and only the current figures can be corrected.
+    const all = AdvisoryFinancialPage.parse(
+      ok(await call('get', `/financials?advisoryClientId=${id}&includeSuperseded=true`, ownerA)),
+    ).items;
+    expect(Object.fromEntries(all.map((r) => [r.id, r.superseded]))).toEqual({
+      [fixed.id]: false,
+      [wrong.id]: true,
+    });
+    expectError(
+      await financial(id, {
+        revenueCents: 1_200_000,
+        corrects: { snapshotId: wrong.id, reason: 'Fake: correcting the old row' },
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
     // Another period, another client's row, an unknown row or no reason is refused.
     expectError(
       await financial(id, {

@@ -212,6 +212,7 @@ export class AdvisoryReadService {
     ctx: AdvisoryCtx,
     f: Prisma.AdvisoryFinancialSnapshotGetPayload<object>,
     names: Map<string, string>,
+    superseded = false,
   ): AdvisoryFinancialRow {
     const margin =
       f.revenueCents !== null && f.revenueCents > 0 && f.netProfitCents !== null
@@ -239,6 +240,7 @@ export class AdvisoryReadService {
       overrideReason: f.overrideReason,
       overriddenBy: memberRef(names, f.overriddenByUserId),
       stale: ageDays > ctx.settings.staleFinancialsDays,
+      superseded,
       createdAt: f.createdAt.toISOString(),
     };
   }

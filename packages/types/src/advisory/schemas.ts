@@ -745,6 +745,11 @@ export const AdvisoryFinancialRow = z.object({
   overriddenBy: MemberRef.nullable(),
   /** Older than the firm's freshness setting: prompt to review. */
   stale: z.boolean(),
+  /**
+   * Business Advisory Review 3 BA-03: later figures for the same client and period replaced these
+   * (shown with "Show corrections"). Only current figures can be corrected.
+   */
+  superseded: z.boolean(),
   createdAt: DateTime,
 });
 export type AdvisoryFinancialRow = z.infer<typeof AdvisoryFinancialRow>;

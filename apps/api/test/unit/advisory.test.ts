@@ -5,6 +5,7 @@ import {
   mergeDocument,
   money,
   permsOf,
+  rollupGoalProgress,
   settleProgress,
   slug,
   todayIn,
@@ -227,6 +228,53 @@ describe('the Business Health Score', () => {
     expect(a).toMatch(/^[0-9a-f]{8}$/);
     expect(formulaVersion([{ factor: 'x', weight: 2 }])).not.toBe(a);
     expect(formulaVersion([{ factor: 'x', weight: 1 }])).toBe(a);
+  });
+});
+
+describe('BA-03: goal progress from milestones', () => {
+  const m = (status: 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED', p = 0) => ({
+    status,
+    progressPercent: p,
+  });
+  const open = { status: 'NOT_STARTED' as const, progressPercent: 0 };
+
+  it('averages the milestones: one of two complete is 50%, and the goal is In Progress', () => {
+    expect(rollupGoalProgress(open, [m('COMPLETED', 100), m('NOT_STARTED')])).toEqual({
+      status: 'IN_PROGRESS',
+      progressPercent: 50,
+    });
+    expect(
+      rollupGoalProgress({ status: 'ON_TRACK', progressPercent: 10 }, [
+        m('COMPLETED', 100),
+        m('IN_PROGRESS', 50),
+        m('NOT_STARTED'),
+      ]),
+    ).toEqual({ status: 'ON_TRACK', progressPercent: 50 });
+  });
+
+  it('leaves out canceled milestones, and changes nothing when nothing counts or nothing moved', () => {
+    expect(rollupGoalProgress(open, [m('COMPLETED', 100), m('CANCELLED')])).toEqual({
+      status: 'IN_PROGRESS',
+      progressPercent: 100,
+    });
+    expect(rollupGoalProgress(open, [])).toBeNull();
+    expect(rollupGoalProgress(open, [m('CANCELLED')])).toBeNull();
+    expect(rollupGoalProgress(open, [m('NOT_STARTED')])).toBeNull();
+    expect(
+      rollupGoalProgress({ status: 'IN_PROGRESS', progressPercent: 50 }, [
+        m('COMPLETED', 100),
+        m('NOT_STARTED'),
+      ]),
+    ).toBeNull();
+  });
+
+  it('never changes a goal a person completed or canceled', () => {
+    expect(
+      rollupGoalProgress({ status: 'COMPLETED', progressPercent: 100 }, [m('NOT_STARTED')]),
+    ).toBeNull();
+    expect(
+      rollupGoalProgress({ status: 'CANCELLED', progressPercent: 30 }, [m('COMPLETED', 100)]),
+    ).toBeNull();
   });
 });
 
