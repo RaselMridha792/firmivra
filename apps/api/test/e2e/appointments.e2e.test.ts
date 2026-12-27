@@ -417,7 +417,48 @@ describe('appointment types', () => {
     expect(other.name).toBe(consult.name);
   });
 
-  it('updates only what is sent; a cutoff other than the start is refused for now (R17); bad input is 400', async () => {
+  it('R17: Owner and Admin set the reschedule cutoff and notice (0 to 720 hours); Staff cannot', async () => {
+    const t = await createType({
+      name: `Reschedule rule ${run}`,
+      durationMinutes: 30,
+      rescheduleCutoffHours: 24,
+    });
+    expect(t).toMatchObject({
+      cancelCutoffHours: 0,
+      rescheduleCutoffHours: 24,
+      rescheduleNoticeHours: 0,
+    });
+    const path = `/appointment-types/${t.id}`;
+    const updated = exact(
+      AppointmentType,
+      await call('patch', path, people.adminA, { rescheduleNoticeHours: 720 }),
+    );
+    expect(updated).toMatchObject({ rescheduleCutoffHours: 24, rescheduleNoticeHours: 720 });
+    expectError(
+      await call('patch', path, people.staffA, { rescheduleCutoffHours: 0 }),
+      403,
+      'FORBIDDEN',
+    );
+    // Another firm's Owner never reaches it.
+    expectError(
+      await call('patch', path, people.ownerB, { rescheduleCutoffHours: 0 }, ids.firmB),
+      404,
+      'NOT_FOUND',
+    );
+    for (const bad of [-1, 721, 1.5]) {
+      for (const key of ['rescheduleCutoffHours', 'rescheduleNoticeHours']) {
+        const res = await call('patch', path, people.ownerA, { [key]: bad });
+        expectError(res, 400, 'VALIDATION_FAILED');
+      }
+    }
+    const listed = exact(
+      AppointmentTypeList,
+      await call('get', '/appointment-types', people.staffA),
+    ).items.find((x) => x.id === t.id);
+    expect(listed).toEqual(updated);
+  });
+
+  it('updates only what is sent; a cancel cutoff other than the start is refused (R17); bad input is 400', async () => {
     const t = await createType({ name: `Editable ${run}`, durationMinutes: 30 });
     const updated = exact(
       AppointmentType,
@@ -437,8 +478,7 @@ describe('appointment types', () => {
         }),
       ).name,
     ).toBe(t.name.toUpperCase());
-    // Until R0 adds appointment_types.cancel_cutoff_hours, every type changes until the start
-    // (Client Portal Review 3 R17), on the firm's side as on the portal.
+    // Client Portal Review 3 R17: clients cancel until the start, for every type.
     for (const [method, path, body] of [
       [
         'post',

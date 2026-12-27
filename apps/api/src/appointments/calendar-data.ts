@@ -134,7 +134,8 @@ export const appointmentSelect = {
   leadId: true,
   lead: { select: { id: true, firstName: true, lastName: true, assignedUserId: true } },
   staff: { select: memberSelect },
-  type: { select: { id: true, name: true } },
+  // R17: `rescheduleCutoffHours` is the client's last moment to move it.
+  type: { select: { id: true, name: true, rescheduleCutoffHours: true } },
   // A1: the other clients who attend (ids only: a new time must suit them too).
   attendees: { select: { clientId: true } },
 } satisfies Prisma.AppointmentSelect;

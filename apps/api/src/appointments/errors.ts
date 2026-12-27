@@ -10,6 +10,7 @@ import { databaseErrorCode } from '@firmivra/db';
 import {
   type AppointmentErrorCode,
   type ConflictResult,
+  RESCHEDULE_CLOSED_MESSAGE,
   SAME_DAY_RESCHEDULE_MESSAGE,
   type SchedulingErrorCode,
   TEXTS_STOPPED_LABELS,
@@ -52,6 +53,8 @@ export const errors = {
       'CHANGE_WINDOW_CLOSED',
       'It is too late to change this online. Please contact the firm.',
     ),
+  /** R17: past the type's reschedule cutoff, before the start: cancel is still open. */
+  rescheduleClosed: () => conflict('CHANGE_WINDOW_CLOSED', RESCHEDULE_CLOSED_MESSAGE),
   closed: () => conflict('APPOINTMENT_CLOSED', 'This appointment can no longer change'),
   /** Appointments Review 4 R13: the firm blocks a client's move to another time that same day. */
   sameDayBlocked: () => conflict('SAME_DAY_RESCHEDULE_BLOCKED', SAME_DAY_RESCHEDULE_MESSAGE),
@@ -132,13 +135,12 @@ export const errors = {
   clientArchivedPortal: () =>
     conflict('CLIENT_ARCHIVED', 'Please contact the firm to book an appointment.'),
   /**
-   * appointment_types.cancel_cutoff_hours is not in the schema yet (asked of R0): until it is,
-   * every type has the 24-hour window and any other value is refused.
+   * Client Portal Review 3 R17: clients cancel until the start, so a type has no cancel cutoff.
    */
   cutoffNotSupported: () =>
     conflict(
       'CUTOFF_NOT_SUPPORTED',
-      'For now clients can change or cancel any appointment until it starts: send 0 or leave it out.',
+      'Clients can cancel any appointment until it starts: send 0 or leave it out.',
     ),
   /**
    * A calendar lock stayed busy (another change of the same calendar held it for 2 s): answered

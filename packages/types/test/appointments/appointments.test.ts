@@ -343,6 +343,8 @@ describe('meeting methods of an appointment type (A1)', () => {
         ...read,
         clientBookable: true,
         serviceInactive: false,
+        rescheduleCutoffHours: 0,
+        rescheduleNoticeHours: 0,
         sortOrder: 0,
         archivedAt: null,
       }).methods,

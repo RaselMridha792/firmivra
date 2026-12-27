@@ -266,9 +266,13 @@ export function TypesScreen({
               },
               {
                 id: 'cutoff',
-                label: 'Changes Until',
+                label: 'Reschedule Until',
+                // R17: the cutoff, and the new time's notice when the type has one.
                 cell: (t) =>
-                  t.cancelCutoffHours ? `${t.cancelCutoffHours} h before` : 'The start',
+                  [
+                    t.rescheduleCutoffHours ? `${t.rescheduleCutoffHours} h before` : 'The start',
+                    ...(t.rescheduleNoticeHours ? [`${t.rescheduleNoticeHours} h notice`] : []),
+                  ].join(', '),
               },
               {
                 id: 'status',
@@ -484,7 +488,10 @@ function EmbedDialog({ type, onClose }: { type: AppointmentType; onClose: () => 
   );
 }
 
-/** Add or edit a type's basics (R12): name, length, location, self-booking and change cutoff. */
+/** R17: whole hours the API takes for a reschedule rule (0 to 720). */
+const isHours = (value: string) => /^\d{1,3}$/.test(value.trim()) && Number(value) <= 720;
+
+/** Add or edit a type's basics (R12): name, length, location, self-booking and the reschedule rule. */
 function TypeModal({
   type,
   onClose,
@@ -498,9 +505,9 @@ function TypeModal({
   const [minutes, setMinutes] = useState(String(type?.durationMinutes ?? 30));
   const [location, setLocation] = useState<LocationKind>(type?.locationKind ?? 'VIDEO');
   const [bookable, setBookable] = useState(type?.clientBookable ?? false);
-  // Client Portal Review 3 R17: clients change or cancel until the start; a per-type cutoff waits
-  // for R0 (appointment_types.cancel_cutoff_hours), so the form doesn't offer one it can't keep.
-  const cutoff = String(type?.cancelCutoffHours ?? 0);
+  // Client Portal Review 3 R17: rescheduling has its own cutoff and notice; canceling has none.
+  const [cutoff, setCutoff] = useState(String(type?.rescheduleCutoffHours ?? 0));
+  const [notice, setNotice] = useState(String(type?.rescheduleNoticeHours ?? 0));
   const [error, setError] = useState('');
   const save = useApiMutation(
     () => {
@@ -509,14 +516,15 @@ function TypeModal({
         durationMinutes: Number(minutes),
         locationKind: location,
         clientBookable: bookable,
-        cancelCutoffHours: Number(cutoff),
+        rescheduleCutoffHours: Number(cutoff),
+        rescheduleNoticeHours: Number(notice),
       };
       return type ? api.appointmentTypes.update(type.id, body) : api.appointmentTypes.create(body);
     },
     { invalidate: TYPES_KEY },
   );
   // Settings C (G-WF-4): Cancel, the close button or Escape with edits asks before discarding.
-  const entries = JSON.stringify([name, minutes, location, bookable, cutoff]);
+  const entries = JSON.stringify([name, minutes, location, bookable, cutoff, notice]);
   const [loaded] = useState(entries);
   const dirty = entries !== loaded && !save.isSuccess;
   useUnsavedChanges(dirty);
@@ -553,12 +561,17 @@ function TypeModal({
         className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
+          if (![cutoff, notice].every(isHours)) {
+            setError('Enter the reschedule hours as whole numbers from 0 to 720.');
+            return;
+          }
           const check = CreateAppointmentTypeRequest.safeParse({
             name: name.trim(),
             durationMinutes: Number(minutes),
             locationKind: location,
             clientBookable: bookable,
-            cancelCutoffHours: Number(cutoff),
+            rescheduleCutoffHours: Number(cutoff),
+            rescheduleNoticeHours: Number(notice),
           });
           if (!check.success) {
             setError(
@@ -603,9 +616,35 @@ function TypeModal({
           onChange={(e) => setBookable(e.target.checked)}
           className="text-sm"
         />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Input
+            label="Reschedule until (hours before the start)"
+            type="number"
+            min={0}
+            max={720}
+            value={cutoff}
+            onChange={(e) => {
+              setCutoff(e.target.value);
+              setError('');
+            }}
+          />
+          <Input
+            label="Reschedule notice (hours from now)"
+            type="number"
+            min={0}
+            max={720}
+            value={notice}
+            onChange={(e) => {
+              setNotice(e.target.value);
+              setError('');
+            }}
+          />
+        </div>
         <p className="text-sm text-text" data-testid="type-change-window">
-          Clients can change or cancel until the appointment starts. A new time still follows this
-          type&apos;s minimum notice.
+          Clients can reschedule until the first number of hours before the start; 0 is until the
+          appointment starts. The new time must be at least the second number of hours away, or this
+          type&apos;s minimum notice if that is longer. Clients can always cancel until the
+          appointment starts.
         </p>
         {error || save.error ? (
           <p role="alert" className="text-sm text-danger">

@@ -22,6 +22,7 @@ import {
   MyAppointment,
   MyAppointmentList,
   MySlotList,
+  RESCHEDULE_CLOSED_MESSAGE,
 } from '@firmivra/types';
 import { AppModule } from '../../src/app.module.js';
 import { AuditService } from '../../src/audit/audit.service.js';
@@ -521,7 +522,8 @@ describe('booking', () => {
       status: 'SCHEDULED',
       locationKind: 'VIDEO',
       locationDetails: null,
-      changeableUntil: untilStart(at(3, '09:00')),
+      cancellableUntil: untilStart(at(3, '09:00')),
+      reschedulableUntil: untilStart(at(3, '09:00')),
       // Review 2 (B9): the type gives no client instructions.
       instructions: null,
       // A1: the client's own, not one they attend.
@@ -786,13 +788,13 @@ describe('the client’s list', () => {
     expect(upcoming.map((i) => i.startsAt)).toEqual(upcoming.map((i) => i.startsAt).sort());
     expect(upcoming.every((i) => i.status === 'SCHEDULED')).toBe(true);
     expect(upcomingIds).not.toContain(dropped.id);
-    expect(upcoming.find((i) => i.id === soon.id)?.changeableUntil).toBe(
+    expect(upcoming.find((i) => i.id === soon.id)?.cancellableUntil).toBe(
       untilStart(at(8, '09:00')),
     );
 
     const past = exact(MyAppointmentList, await portal('get', '?when=past', people.clientB)).items;
     expect(past.map((i) => i.id)).toEqual([dropped.id, before.id]);
-    expect(past.map((i) => [i.status, i.changeableUntil])).toEqual([
+    expect(past.map((i) => [i.status, i.cancellableUntil])).toEqual([
       ['CANCELLED', null],
       ['SCHEDULED', null],
     ]);
@@ -820,7 +822,8 @@ describe('reschedule and cancel', () => {
       staffName: names.staffP1,
       startsAt: at(10, '10:00'),
       endsAt: at(10, '10:30'),
-      changeableUntil: untilStart(at(10, '10:00')),
+      cancellableUntil: untilStart(at(10, '10:00')),
+      reschedulableUntil: untilStart(at(10, '10:00')),
     });
     expect(outbox.map((m) => [m.template, m.to])).toEqual([
       ['appointment.changed', people.clientA.email],
@@ -895,7 +898,7 @@ describe('reschedule and cancel', () => {
       reason: 'Need to travel that week',
     });
     const cancelled = exact(MyAppointment, res);
-    expect([cancelled.status, cancelled.changeableUntil]).toEqual(['CANCELLED', null]);
+    expect([cancelled.status, cancelled.cancellableUntil]).toEqual(['CANCELLED', null]);
     expect(JSON.stringify(res.body)).not.toContain('travel');
     expect(outbox).toEqual([]);
     const seen = await firmDetail(mine.id);
@@ -916,6 +919,22 @@ describe('reschedule and cancel', () => {
     }
   });
 
+  /** A client-bookable type with a reschedule rule, set by the firm. */
+  const ruled = async (name: string, rule: object) => {
+    const type = exact(
+      AppointmentType,
+      await firm('post', '/appointment-types', {
+        name: `${name} ${run}`,
+        durationMinutes: 30,
+        clientBookable: true,
+        ...rule,
+      }),
+      201,
+    );
+    expect(type).toMatchObject({ rescheduleCutoffHours: 0, rescheduleNoticeHours: 0, ...rule });
+    return type;
+  };
+
   it('R17: the client may cancel the same day, until the start', async () => {
     // Three hours from now, on the minute: the firm may book any free time.
     const startsAt = new Date(Math.ceil((Date.now() + 3 * HOUR) / 60_000) * 60_000).toISOString();
@@ -926,13 +945,82 @@ describe('reschedule and cancel', () => {
       startsAt,
     });
     const listed = exact(MyAppointmentList, await portal('get', '', people.clientA)).items;
-    expect(listed.find((i) => i.id === soon.id)?.changeableUntil).toBe(startsAt);
+    expect(listed.find((i) => i.id === soon.id)?.cancellableUntil).toBe(startsAt);
     const cancelled = exact(
       MyAppointment,
       await portal('post', `/${soon.id}/cancel`, people.clientA, {}),
     );
     expect(cancelled.status).toBe('CANCELLED');
     expect((await firmDetail(soon.id)).status).toBe('CANCELLED');
+  });
+
+  it('R17: a type’s reschedule cutoff closes Reschedule only; Cancel stays until the start', async () => {
+    const type = await ruled('Cutoff 48h', { rescheduleCutoffHours: 48 });
+    const near = new Date(Math.ceil((Date.now() + 30 * HOUR) / 60_000) * 60_000).toISOString();
+    const soon = await firmBook({
+      clientId: ids.cA,
+      staffUserId: people.ownerP.id,
+      typeId: type.id,
+      startsAt: near,
+    });
+    const far = await book(people.clientA, type.id, at(50, '09:00'));
+    const listed = exact(MyAppointmentList, await portal('get', '', people.clientA)).items;
+    const row = (id: string) => listed.find((i) => i.id === id)!;
+    expect([row(soon.id).cancellableUntil, row(soon.id).reschedulableUntil]).toEqual([near, null]);
+    expect(row(far.id)).toMatchObject({
+      cancellableUntil: far.startsAt,
+      reschedulableUntil: new Date(Date.parse(far.startsAt) - 48 * HOUR).toISOString(),
+    });
+
+    const refused = await portal('post', `/${soon.id}/reschedule`, people.clientA, {
+      startsAt: at(51, '09:00'),
+    });
+    expectError(refused, 409, 'CHANGE_WINDOW_CLOSED');
+    expect((refused.body as { error: { message: string } }).error.message).toBe(
+      RESCHEDULE_CLOSED_MESSAGE,
+    );
+    // The original is as it was, with no change in its history.
+    const kept = await firmDetail(soon.id);
+    expect([kept.status, kept.startsAt, kept.history.length]).toEqual(['SCHEDULED', near, 1]);
+    // Before its cutoff the other one moves; the first can still be cancelled.
+    const moved = exact(
+      MyAppointment,
+      await portal('post', `/${far.id}/reschedule`, people.clientA, { startsAt: at(51, '09:00') }),
+    );
+    expect(moved.startsAt).toBe(at(51, '09:00'));
+    const cancelled = exact(
+      MyAppointment,
+      await portal('post', `/${soon.id}/cancel`, people.clientA, {}),
+    );
+    expect(cancelled.status).toBe('CANCELLED');
+  });
+
+  it('R17: a new time inside the type’s reschedule notice is not offered, and is 409 if sent', async () => {
+    const type = await ruled('Notice 720h', { rescheduleNoticeHours: 720 });
+    const mine = await book(people.clientA, type.id, at(52, '09:00'));
+    const slots = async (days: number, moving: boolean) => {
+      const day = at(days, '09:00').slice(0, 10);
+      const own = moving ? `&excludeAppointmentId=${mine.id}` : '';
+      return exact(
+        MySlotList,
+        await portal('get', `/slots?typeId=${type.id}&from=${day}&to=${day}${own}`, people.clientA),
+      ).slots.map((s) => s.startsAt);
+    };
+    // Booking anew keeps only the Minimum Notice; moving keeps the reschedule notice too.
+    expect((await slots(20, false)).length).toBeGreaterThan(0);
+    expect(await slots(20, true)).toEqual([]);
+    expect((await slots(53, true)).length).toBeGreaterThan(0);
+    expectError(
+      await portal('post', `/${mine.id}/reschedule`, people.clientA, { startsAt: at(20, '09:00') }),
+      409,
+      'SLOT_UNAVAILABLE',
+    );
+    const kept = await firmDetail(mine.id);
+    expect([kept.startsAt, kept.history.length]).toEqual([at(52, '09:00'), 1]);
+    exact(
+      MyAppointment,
+      await portal('post', `/${mine.id}/reschedule`, people.clientA, { startsAt: at(53, '09:00') }),
+    );
   });
 
   it('R17: once it has started, the client can no longer change or cancel it (409 CHANGE_WINDOW_CLOSED)', async () => {
@@ -952,7 +1040,7 @@ describe('reschedule and cancel', () => {
       }),
     );
     const listed = exact(MyAppointmentList, await portal('get', '', people.clientA)).items;
-    expect(listed.find((i) => i.id === started.id)?.changeableUntil ?? null).toBeNull();
+    expect(listed.find((i) => i.id === started.id)?.cancellableUntil ?? null).toBeNull();
     for (const [path, body] of [
       ['cancel', {}],
       ['reschedule', { startsAt: at(12, '14:00') }],

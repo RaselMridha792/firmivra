@@ -118,7 +118,7 @@ export function AppointmentsScreen({
     const target = targetOf(upcoming.data, kind);
     if (!target) {
       setNotice({
-        text: 'You have no appointment that can be changed online. Please contact us.',
+        text: `You have no appointment that can be ${kind === 'cancel' ? 'cancelled' : 'rescheduled'} online. Please contact us.`,
         failed: true,
       });
       return;

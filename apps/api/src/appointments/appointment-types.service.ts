@@ -16,7 +16,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
-import { DEFAULT_CUTOFF_HOURS } from './calendar.js';
+import { CANCEL_CUTOFF_HOURS } from './calendar.js';
 import { openToClients, serviceInactive, TYPE_SERVICE_SELECT } from './calendar-data.js';
 import { retryWhenBusy, tryLock, typeNamesLockKey } from './calendar-locks.js';
 import { errors, isUniqueViolation } from './errors.js';
@@ -33,6 +33,8 @@ const typeSelect = {
   locationKind: true,
   meetingMethods: true,
   clientBookable: true,
+  rescheduleCutoffHours: true,
+  rescheduleNoticeHours: true,
   sortOrder: true,
   archivedAt: true,
   service: TYPE_SERVICE_SELECT,
@@ -51,8 +53,8 @@ export function toAppointmentType(stored: TypeRow): AppointmentType {
     serviceInactive: serviceInactive(service),
     methods: legacyMethods(typeMethods(stored)),
     locationKind: legacyKind(row.locationKind),
-    // appointment_types.cancel_cutoff_hours is requested from R0; until then, the start (R17).
-    cancelCutoffHours: DEFAULT_CUTOFF_HOURS,
+    // R17: clients cancel until the start; only rescheduling has a cutoff.
+    cancelCutoffHours: CANCEL_CUTOFF_HOURS,
     archivedAt: row.archivedAt?.toISOString() ?? null,
   };
 }
@@ -155,7 +157,7 @@ export class AppointmentTypesService {
 
   /** `sent`: the fields the request named (not the contract's defaults), for the audit row. */
   async create(businessId: string, body: CreateBody, sent: string[]): Promise<AppointmentType> {
-    if (body.cancelCutoffHours !== DEFAULT_CUTOFF_HOURS) throw errors.cutoffNotSupported();
+    if (body.cancelCutoffHours !== CANCEL_CUTOFF_HOURS) throw errors.cutoffNotSupported();
     const row = await this.write(businessId, async (tx) => {
       await this.uniqueName(tx, businessId, body.name);
       const last = await tx.appointmentType.aggregate({
@@ -172,6 +174,8 @@ export class AppointmentTypesService {
           locationKind: body.locationKind,
           meetingMethods: body.methods,
           clientBookable: body.clientBookable,
+          rescheduleCutoffHours: body.rescheduleCutoffHours,
+          rescheduleNoticeHours: body.rescheduleNoticeHours,
           sortOrder: body.sortOrder ?? next,
         },
         select: typeSelect,
@@ -186,7 +190,7 @@ export class AppointmentTypesService {
   }
 
   async update(businessId: string, id: string, body: UpdateBody): Promise<AppointmentType> {
-    if (body.cancelCutoffHours !== undefined && body.cancelCutoffHours !== DEFAULT_CUTOFF_HOURS) {
+    if (body.cancelCutoffHours !== undefined && body.cancelCutoffHours !== CANCEL_CUTOFF_HOURS) {
       throw errors.cutoffNotSupported();
     }
     const { cancelCutoffHours: _cutoff, methods, ...changes } = body;
