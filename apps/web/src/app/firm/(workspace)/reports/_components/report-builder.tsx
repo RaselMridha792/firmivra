@@ -948,6 +948,7 @@ export function ReportBuilder() {
       {dialog === 'schedule' && definition ? (
         <ScheduleReportDialog
           target={{ kind: 'NEW', definition, name }}
+          dataSource={definition.dataSource}
           defaultName={`${name} schedule`}
           onClose={() => setDialog(undefined)}
           onNotice={(t, tone) => {

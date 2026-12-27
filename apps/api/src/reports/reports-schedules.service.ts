@@ -2,6 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   OkResponse,
+  ReportRecipient,
+  ReportRecipientList,
   ReportRunStatusView,
   ReportScheduleDetail,
   ReportSchedulePage,
@@ -15,7 +17,7 @@ import { isAdmin, reportErrors, requireWrite, systemReport } from './reports.com
 import type { CreateScheduleBody, SchedulesQuery, UpdateScheduleBody } from './reports-input.js';
 import { ReportsExportService } from './reports-export.service.js';
 import { ReportsSavedService } from './reports-saved.service.js';
-import { type Ctx, ReportsService } from './reports.service.js';
+import { ReportsService } from './reports.service.js';
 import { type ScheduleShape, scheduleInclude, toScheduleRows } from './schedule-rows.js';
 import { describeSchedule, nextRun } from './schedule-math.js';
 import { sourceOf } from './sources.js';
@@ -28,6 +30,17 @@ type Update = z.output<typeof UpdateScheduleBody>;
 const ENTITY = 'report_schedule';
 const asTime = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
 const hhmm = (d: Date) => d.toISOString().slice(11, 16);
+
+/** Why a member may not receive a report; null when they may. One rule for the picker and saving. */
+const recipientProblem = (
+  m: { role: string; status: string },
+  restricted: boolean,
+): ReportRecipient['reason'] =>
+  m.status !== 'ACTIVE'
+    ? 'NOT_ACTIVE'
+    : restricted && m.role !== 'OWNER' && m.role !== 'ADMIN'
+      ? 'DATA_NOT_ALLOWED'
+      : null;
 
 /**
  * Scheduled reports: a saved or built-in report, its frequency and run time in the firm's time
@@ -170,18 +183,16 @@ export class ReportsSchedulesService {
     let target: { definitionId: string | null; systemKey: string | null };
     let dataSource: string;
     if (body.target.kind === 'NEW') {
-      const preflight = await this.inFirm(businessId, async (tx) => {
-        const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
-        return this.recipientsOk(
+      const preflight = await this.inFirm(businessId, (tx) =>
+        this.recipientsOk(
           tx,
           businessId,
-          ctx,
           sourceOf(body.target.kind === 'NEW' ? body.target.report.definition.dataSource : '')
             ?.restricted ?? false,
           body.recipientUserIds,
           body.recipientEmails,
-        );
-      });
+        ),
+      );
       void preflight;
       const saved = await this.saved.save(businessId, tenant, userId, body.target.report);
       target = { definitionId: saved.id, systemKey: null };
@@ -209,10 +220,9 @@ export class ReportsSchedulesService {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const source = sourceOf(dataSource);
       if (source?.restricted && !ctx.restricted) throw reportErrors.fieldNotAllowed([source.key]);
-      await this.recipientsOk(
+      const recipientIds = await this.recipientsOk(
         tx,
         businessId,
-        ctx,
         source?.restricted ?? false,
         body.recipientUserIds,
         body.recipientEmails,
@@ -250,7 +260,7 @@ export class ReportsSchedulesService {
         },
         select: { id: true },
       });
-      await this.setRecipients(tx, businessId, row.id, body.recipientUserIds, body.recipientEmails);
+      await this.setRecipients(tx, businessId, row.id, recipientIds, []);
       await this.audit.logIn(
         tx,
         'report_schedule.created',
@@ -273,7 +283,6 @@ export class ReportsSchedulesService {
     requireWrite(tenant);
     if (body.formats) this.formats(body.formats);
     await this.inFirm(businessId, async (tx) => {
-      const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const cur = await this.load(tx, businessId, tenant, userId, id);
       const frequency = body.frequency ?? cur.frequency;
       const rule = {
@@ -307,9 +316,15 @@ export class ReportsSchedulesService {
         if (userIds.length + emails.length === 0)
           throw reportErrors.invalid('recipientUserIds', 'Add a recipient');
         const source = await this.sourceOfSchedule(tx, businessId, cur);
-        await this.recipientsOk(tx, businessId, ctx, source?.restricted ?? false, userIds, emails);
+        const recipientIds = await this.recipientsOk(
+          tx,
+          businessId,
+          source?.restricted ?? false,
+          userIds,
+          emails,
+        );
         await tx.reportScheduleRecipient.deleteMany({ where: { businessId, scheduleId: id } });
-        await this.setRecipients(tx, businessId, id, userIds, emails);
+        await this.setRecipients(tx, businessId, id, recipientIds, []);
       }
       const data = {
         ...(body.name ? { name: body.name.replace(/<[^>]*>/g, '').trim() } : {}),
@@ -506,31 +521,84 @@ export class ReportsSchedulesService {
   }
 
   /**
-   * Recipients must be members of the firm and allowed to see the report's data: a restricted
-   * source (money, team data) goes only to Owner, Admin or a role with Manage on Reports. Outside
-   * addresses are refused: there is no approved-recipient list, so a schedule cannot disclose
-   * client data outside the firm.
+   * Who may receive a report on this source, by the rule `recipientsOk` applies on save (Reports
+   * Review 3 row 05): the picker disables the others with the reason. Members who joined only, so
+   * an open invite's person is never named.
+   */
+  async recipients(
+    businessId: string,
+    tenant: TenantContext,
+    dataSource: string,
+  ): Promise<ReportRecipientList> {
+    requireWrite(tenant);
+    const source = sourceOf(dataSource);
+    if (!source) throw notFound();
+    const restricted = source.restricted ?? false;
+    const members = await this.inFirm(businessId, (tx) =>
+      tx.membership.findMany({
+        where: { businessId, joinedAt: { not: null } },
+        select: { userId: true, role: true, status: true, user: { select: { name: true } } },
+      }),
+    );
+    return {
+      restricted,
+      items: members
+        .map((m) => ({
+          userId: m.userId,
+          name: m.user.name,
+          reason: recipientProblem(m, restricted),
+        }))
+        .sort(
+          (a, b) =>
+            Number(a.reason !== null) - Number(b.reason !== null) || a.name.localeCompare(b.name),
+        ),
+    };
+  }
+
+  /**
+   * Recipients must be active members of the firm and allowed to see the report's data: a
+   * restricted source (money, team data) goes only to an Owner or Admin. A typed address counts
+   * only as the member who signs in with it, under the same rule; any other is refused: there is
+   * no approved-recipient list, so a schedule cannot disclose client data outside the firm.
+   * Answers the members' ids.
    */
   private async recipientsOk(
     tx: TxClient,
     businessId: string,
-    ctx: Ctx,
     restricted: boolean,
     userIds: string[],
     emails: string[],
-  ) {
-    if (emails.length > 0)
-      throw reportErrors.recipientNotAllowed('Reports go only to people in your firm.');
-    if (userIds.length === 0) return;
-    const members = await tx.membership.findMany({
-      where: { businessId, userId: { in: [...new Set(userIds)] }, joinedAt: { not: null } },
-      select: { userId: true, role: true },
-    });
-    if (members.length !== new Set(userIds).size) throw reportErrors.notAMember();
-    if (restricted && members.some((m) => m.role !== 'OWNER' && m.role !== 'ADMIN')) {
-      throw reportErrors.recipientNotAllowed('That person may not see this report’s data.');
+  ): Promise<string[]> {
+    const ids = new Set(userIds);
+    const typed = new Set(emails.map((e) => e.toLowerCase()));
+    if (typed.size > 0) {
+      const found = await tx.membership.findMany({
+        where: {
+          businessId,
+          joinedAt: { not: null },
+          user: { email: { in: [...typed], mode: 'insensitive' } },
+        },
+        select: { userId: true, user: { select: { email: true } } },
+      });
+      for (const m of found) {
+        ids.add(m.userId);
+        typed.delete(m.user.email.toLowerCase());
+      }
+      if (typed.size > 0)
+        throw reportErrors.recipientNotAllowed('Reports go only to people in your firm.');
     }
-    void ctx;
+    if (ids.size === 0) return [];
+    const members = await tx.membership.findMany({
+      where: { businessId, userId: { in: [...ids] }, joinedAt: { not: null } },
+      select: { userId: true, role: true, status: true },
+    });
+    if (members.length !== ids.size) throw reportErrors.notAMember();
+    const problems = members.map((m) => recipientProblem(m, restricted));
+    if (problems.includes('NOT_ACTIVE'))
+      throw reportErrors.recipientNotAllowed('That person’s account is not active.');
+    if (problems.includes('DATA_NOT_ALLOWED'))
+      throw reportErrors.recipientNotAllowed('That person may not see this report’s data.');
+    return [...ids];
   }
 
   private async setRecipients(

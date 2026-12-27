@@ -4,6 +4,7 @@ import {
   ExportReportRequest as ExportContract,
   RecentReportsQuery as RecentContract,
   ReportLookupQuery as LookupContract,
+  ReportRecipientsQuery as RecipientsContract,
   ReportSchedulesQuery as SchedulesContract,
   ReportsDashboardQuery as DashboardContract,
   RunReportRequest as RunContract,
@@ -40,6 +41,7 @@ export const SaveBody = clean(SaveContract);
 export const UpdateSavedBody = clean(UpdateSavedContract);
 export const DuplicateBody = clean(DuplicateContract);
 export const ExportBody = clean(ExportContract);
+export const RecipientsQuery = clean(RecipientsContract);
 export const SchedulesQuery = clean(SchedulesContract);
 export const CreateScheduleBody = clean(CreateScheduleContract);
 export const UpdateScheduleBody = clean(UpdateScheduleContract);

@@ -11,6 +11,8 @@ import {
   ReportDataSourceList,
   ReportLookupList,
   ReportLookupQuery,
+  ReportRecipientList,
+  ReportRecipientsQuery,
   ReportResult,
   ReportRunId,
   ReportRunStatusView,
@@ -115,6 +117,12 @@ export function createReportsClient(request: ApiRequest) {
       request(DownloadLink, `${runPath(runId)}/download`),
 
     // ----- Schedules -----
+    /** Who a schedule of a report on this source may go to, and why not. */
+    recipients: async (query: ReportRecipientsQuery): Promise<ReportRecipientList> =>
+      request(
+        ReportRecipientList,
+        `${BASE}/recipients${toQuery(parseInput(ReportRecipientsQuery, query))}`,
+      ),
     schedules: async (query: ReportSchedulesQuery = {}): Promise<ReportSchedulePage> =>
       request(
         ReportSchedulePage,

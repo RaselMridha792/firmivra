@@ -77,7 +77,7 @@ test('Detail: More Filters, export, save and schedule', async ({ page }) => {
   await page
     .getByTestId('schedule-dialog')
     .getByLabel('Other email addresses (separated by commas)')
-    .fill('cfo@example.test');
+    .fill('adam@lvp.test');
   await page.getByRole('dialog').getByRole('button', { name: 'Schedule Report' }).click();
   await expect(page.getByText('Report scheduled.')).toBeVisible();
   await page.getByRole('button', { name: 'Save Report' }).click();

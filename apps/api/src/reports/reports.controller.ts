@@ -21,6 +21,7 @@ import {
   type ReportResult,
   ReportRunId,
   type ReportRunStatusView,
+  type ReportRecipientList,
   type ReportScheduleDetail,
   ReportScheduleId,
   type ReportSchedulePage,
@@ -44,6 +45,7 @@ import {
   RunBody,
   SaveBody,
   SavedQuery,
+  RecipientsQuery,
   SchedulesQuery,
   SettingsBody,
   UpdateSavedBody,
@@ -287,6 +289,16 @@ export class ReportsController {
   }
 
   // ----- Schedules -----
+
+  @Get('recipients')
+  recipients(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Query(new ZodValidationPipe(RecipientsQuery)) q: Out<typeof RecipientsQuery>,
+  ): Promise<ReportRecipientList> {
+    who(auth, tenant);
+    return this.schedules.recipients(tenant.businessId, tenant, q.dataSource);
+  }
 
   @Get('schedules')
   scheduleList(

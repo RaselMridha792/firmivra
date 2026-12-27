@@ -9,6 +9,7 @@ import { useApiQuery } from '../../../../../lib/query';
 import { PRESETS, RP_ERRORS, RP_KEY } from './reports-shared';
 import { ReportHelp } from './report-help';
 import { schedulePreview } from './schedule-preview';
+import { ScheduleRecipients } from './schedule-recipients';
 
 export type Notice = (text: string, tone: 'success' | 'error') => void;
 export const bodyOf = (d: ReportDefinitionView): ReportDefinitionBody =>
@@ -127,16 +128,18 @@ function useMinute(): number {
 /** Schedule Report: when it runs, what it covers, who gets it and how. */
 export function ScheduleReportDialog({
   target,
+  dataSource,
   defaultName,
   onClose,
   onNotice,
 }: {
   target: Target;
+  /** The report's data source: it decides who may receive the report (row 05). */
+  dataSource: string;
   defaultName: string;
   onClose: () => void;
   onNotice: Notice;
 }) {
-  const team = useApiQuery([...RP_KEY, 'team'], () => api.team.list());
   const [name, setName] = useState(defaultName);
   const [frequency, setFrequency] = useState<
     'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'ANNUAL'
@@ -317,26 +320,13 @@ export function ScheduleReportDialog({
             />
           ))}
         </fieldset>
-        <fieldset className="flex flex-col gap-1">
-          <legend className="mb-1 text-sm font-semibold text-heading">Send to</legend>
-          {(team.data ?? []).slice(0, 8).map((m) => (
-            <Checkbox
-              key={m.user.id}
-              label={m.user.name}
-              checked={users.includes(m.user.id)}
-              onChange={(e) =>
-                setUsers(
-                  e.target.checked ? [...users, m.user.id] : users.filter((x) => x !== m.user.id),
-                )
-              }
-            />
-          ))}
-          <Input
-            label="Other email addresses (separated by commas)"
-            value={emails}
-            onChange={(e) => setEmails(e.target.value)}
-          />
-        </fieldset>
+        <ScheduleRecipients
+          dataSource={dataSource}
+          users={users}
+          onUsers={setUsers}
+          emails={emails}
+          onEmails={setEmails}
+        />
         <div className="flex flex-wrap gap-4">
           <Checkbox
             label="Email"

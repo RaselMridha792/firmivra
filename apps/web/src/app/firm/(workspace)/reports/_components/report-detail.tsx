@@ -1193,6 +1193,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
       {dialog === 'schedule' && r && target.kind !== 'DEFINITION' ? (
         <ScheduleReportDialog
           target={target}
+          dataSource={r.definition.dataSource}
           defaultName={`${r.title} schedule`}
           onClose={() => setDialog(undefined)}
           onNotice={notice}

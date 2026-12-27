@@ -212,7 +212,7 @@ export function BarChart({
               onMouseLeave={() => setTip((t) => (t === i ? null : t))}
               onClick={() => setTip(i)}
               onKeyDown={(e) => keys(e, i)}
-              className={`relative flex h-full flex-1 cursor-default items-end justify-center gap-0.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-focus ${tip === i ? 'bg-canvas/60' : ''}`}
+              className={`relative flex h-full min-w-0 flex-1 cursor-default items-end justify-center gap-0.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-focus ${tip === i ? 'bg-canvas/60' : ''}`}
               data-testid="chart-point"
             >
               {kind === 'BAR'
@@ -290,7 +290,8 @@ export const RP_ERRORS: Record<string, string> = {
   EXPORT_NOT_ALLOWED: 'Your role cannot export reports.',
   NOT_THE_OWNER: 'Only the owner can change this report.',
   REPORT_ARCHIVED: 'Restore the report before changing it.',
-  RECIPIENT_NOT_ALLOWED: 'A recipient may not receive this report.',
+  RECIPIENT_NOT_ALLOWED:
+    'Someone in Send to cannot receive this report. Check that each address is an active member of your firm who can see its data.',
   NOT_A_MEMBER: 'That person is not on your team.',
   RUN_NOT_READY: 'The file is not ready yet.',
   FORBIDDEN: 'Your role cannot do this.',

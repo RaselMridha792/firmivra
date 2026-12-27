@@ -626,6 +626,7 @@ export function ReportsLibrary() {
       {schedule ? (
         <ScheduleReportDialog
           target={{ kind: 'SAVED', id: schedule.id }}
+          dataSource={schedule.dataSource}
           defaultName={`${schedule.name} schedule`}
           onClose={() => setSchedule(undefined)}
           onNotice={(text, tone) => setMessage({ text, tone })}

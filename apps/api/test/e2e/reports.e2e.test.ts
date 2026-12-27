@@ -23,6 +23,7 @@ import {
   ReportLookupList,
   ReportResult,
   ReportRunStatusView,
+  ReportRecipientList,
   ReportScheduleDetail,
   ReportSchedulePage,
   ReportSettingsView,
@@ -1771,6 +1772,96 @@ describe('scheduled reports', () => {
     expect([1, 4, 7, 10]).toContain(monthOfQuarter);
   });
 
+  it('says who may receive a report and why not, by the rule saving applies; a typed address is a member or refused (Reports Review 3 row 05)', async () => {
+    const list = async (dataSource: string) =>
+      ReportRecipientList.parse(
+        ok(await call('get', `/reports/recipients?dataSource=${dataSource}`, people.ownerA)),
+      );
+    const reasonOf = (l: ReportRecipientList, who: Who) =>
+      l.items.find((m) => m.userId === who.id)?.reason;
+    const open = await list('leads');
+    expect(open.restricted).toBe(false);
+    expect([people.adminA, people.staffA].map((p) => reasonOf(open, p))).toEqual([null, null]);
+    const money = await list('invoices_payments');
+    expect(money.restricted).toBe(true);
+    expect(
+      [people.ownerA, people.adminA, people.staffA, people.managerA].map((p) => reasonOf(money, p)),
+    ).toEqual([null, null, 'DATA_NOT_ALLOWED', 'DATA_NOT_ALLOWED']);
+    // Firm A's members only, and who may receive it first.
+    expect(JSON.stringify(money)).not.toContain(people.ownerB.id);
+    expect(money.items.findIndex((m) => m.reason)).toBe(
+      money.items.filter((m) => !m.reason).length,
+    );
+    expectError(
+      await call('get', '/reports/recipients?dataSource=leads', people.staffA),
+      403,
+      'FORBIDDEN',
+    );
+    expectError(
+      await call('get', '/reports/recipients?dataSource=planets', people.ownerA),
+      404,
+      'NOT_FOUND',
+    );
+
+    const emailOf = (who: Who) =>
+      inFirm('a', (tx) =>
+        tx.user.findFirstOrThrow({ where: { id: who.id }, select: { email: true } }),
+      ).then((u) => u.email);
+    const target = { kind: 'SYSTEM', key: 'revenue_summary' };
+    const send = (over: object) =>
+      call('post', '/reports/schedules', people.ownerA, base(target, over));
+    // An eligible member's own address is that member, once.
+    const made = ReportScheduleDetail.parse(
+      ok(
+        await send({
+          recipientUserIds: [people.adminA.id],
+          recipientEmails: [(await emailOf(people.adminA)).toUpperCase()],
+        }),
+        201,
+      ),
+    );
+    expect(made.recipientUsers.map((u) => u.userId)).toEqual([people.adminA.id]);
+    expect([made.recipientEmails, made.recipientCount]).toEqual([[], 1]);
+    // Typing an address is no way around the rule, here or on a change.
+    const staffEmail = await emailOf(people.staffA);
+    expectError(
+      await send({ recipientUserIds: [], recipientEmails: [staffEmail] }),
+      409,
+      'RECIPIENT_NOT_ALLOWED',
+    );
+    for (const email of [staffEmail, 'cfo@example.com']) {
+      expectError(
+        await call('patch', `/reports/schedules/${made.id}`, people.ownerA, {
+          recipientEmails: [email],
+        }),
+        409,
+        'RECIPIENT_NOT_ALLOWED',
+      );
+    }
+
+    // Someone deactivated can no longer be chosen.
+    const set = (status: 'ACTIVE' | 'DEACTIVATED') =>
+      inFirm('a', (tx) =>
+        tx.membership.updateMany({ where: { userId: people.readerA.id }, data: { status } }),
+      );
+    await set('DEACTIVATED');
+    try {
+      expect(reasonOf(await list('leads'), people.readerA)).toBe('NOT_ACTIVE');
+      expectError(
+        await call(
+          'post',
+          '/reports/schedules',
+          people.ownerA,
+          base({ kind: 'SYSTEM', key: 'new_clients' }, { recipientUserIds: [people.readerA.id] }),
+        ),
+        409,
+        'RECIPIENT_NOT_ALLOWED',
+      );
+    } finally {
+      await set('ACTIVE');
+    }
+  });
+
   it('Run Now makes a snapshot of the current data under the schedule', async () => {
     const sys = ReportScheduleDetail.parse(
       ok(
@@ -1956,6 +2047,12 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
       { method: 'get', path: '/reports/catalog', staff: 'ok', manager: 'ok' },
       { method: 'get', path: '/reports/sources', staff: 'ok', manager: 'ok' },
       { method: 'get', path: '/reports/lookups?kind=CLIENT', staff: 'ok', manager: 'ok' },
+      {
+        method: 'get',
+        path: '/reports/recipients?dataSource=clients',
+        staff: 'FORBIDDEN',
+        manager: 'FORBIDDEN',
+      },
       { method: 'post', path: '/reports/run', staff: 'ok', manager: 'ok', body: system },
       { method: 'get', path: '/reports/recent', staff: 'ok', manager: 'ok' },
       { method: 'get', path: '/reports/settings', staff: 'ok', manager: 'ok' },
@@ -2055,6 +2152,7 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
       '/reports/schedules',
       '/reports/lookups?kind=CLIENT&limit=50',
       '/reports/lookups?kind=TEAM_MEMBER&limit=50',
+      '/reports/recipients?dataSource=clients',
     ]) {
       const res = await call('get', path, people.ownerB, undefined, 'b');
       expect(res.status, path).toBe(200);

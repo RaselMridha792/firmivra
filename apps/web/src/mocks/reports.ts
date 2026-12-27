@@ -10,6 +10,7 @@ import {
   SaveReportRequest,
   SaveReportSettingsRequest,
   SavedReportsQuery,
+  ReportRecipientsQuery,
   ReportSchedulesQuery,
   UpdateReportScheduleRequest,
   UpdateSavedReportRequest,
@@ -23,6 +24,7 @@ import {
   type ReportInsight,
   type ReportKpi,
   type ReportRange,
+  type ReportRecipient,
   type ReportResult,
   type ReportRowLink,
   type ReportRunStatusView,
@@ -33,6 +35,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { teamFixtures } from './team';
 
 /**
  * Mock data for `api.reports` (R55 contract, Reports). Synthetic firms only, dated around today.
@@ -1732,6 +1735,44 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     if (!r) throw fail(404, 'NOT_FOUND', 'That report was not found.');
     return r;
   };
+  /** Row 05: the API's rule: active members, and money or team data to Owners and Admins only. */
+  const recipientsOf = (sourceKey: string) => {
+    const restricted = srcs[sourceKey]?.meta.restricted ?? false;
+    const items: ReportRecipient[] = teamFixtures()
+      .filter((m) => m.status !== 'INVITED')
+      .map((m) => ({
+        userId: m.role === 'OWNER' ? person.userId : m.user.id,
+        name: m.role === 'OWNER' ? person.name : m.user.name,
+        reason:
+          m.status !== 'ACTIVE'
+            ? 'NOT_ACTIVE'
+            : restricted && m.role === 'STAFF'
+              ? 'DATA_NOT_ALLOWED'
+              : null,
+      }));
+    return {
+      restricted,
+      items: items.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)),
+    };
+  };
+  /** The chosen members, by id or sign-in email; anyone else is refused, as on the server. */
+  const recipientsOk = (sourceKey: string, userIds: string[], emails: string[]) => {
+    const { items } = recipientsOf(sourceKey);
+    const ids = new Set(userIds);
+    for (const e of emails) {
+      const m = teamFixtures().find(
+        (x) => x.status !== 'INVITED' && x.user.email === e.toLowerCase(),
+      );
+      if (!m) throw fail(409, 'RECIPIENT_NOT_ALLOWED', 'Reports go only to people in your firm.');
+      ids.add(m.role === 'OWNER' ? person.userId : m.user.id);
+    }
+    return [...ids].map((userId) => {
+      const m = items.find((x) => x.userId === userId);
+      if (!m) throw fail(409, 'NOT_A_MEMBER', 'That person is not a member of the firm');
+      if (m.reason) throw fail(409, 'RECIPIENT_NOT_ALLOWED', 'That person may not receive it.');
+      return { userId, name: m.name };
+    });
+  };
   const findSchedule = (sid: string) => {
     const r = schedules.find((x) => x.id === sid);
     if (!r) throw fail(404, 'NOT_FOUND', 'That schedule was not found.');
@@ -2083,6 +2124,11 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         };
       }),
 
+    recipients: (q) =>
+      run(() => {
+        manage();
+        return recipientsOf(parseInput(ReportRecipientsQuery, q).dataSource);
+      }),
     schedules: (q = {}) =>
       run(() => {
         const query = parseInput(ReportSchedulesQuery, q);
@@ -2103,6 +2149,18 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       run(() => {
         manage();
         const input = parseInput(CreateReportScheduleRequest, body);
+        const t = input.target;
+        const sourceKey =
+          t.kind === 'NEW'
+            ? t.report.definition.dataSource
+            : t.kind === 'SAVED'
+              ? findSaved(t.id).dataSource
+              : (SYSTEM.find((x) => x.key === t.key)?.source ?? '');
+        const recipientUsers = recipientsOk(
+          sourceKey,
+          input.recipientUserIds,
+          input.recipientEmails,
+        );
         let target: ReportScheduleDetail['target'];
         let reportName: string;
         let category: Category;
@@ -2135,7 +2193,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           nextRunAt: new Date(Date.now() + DAY).toISOString(),
           lastRunAt: null,
           lastStatus: null,
-          recipientCount: input.recipientUserIds.length + input.recipientEmails.length,
+          recipientCount: recipientUsers.length,
           formats: input.formats,
           owner: person,
           active: input.active,
@@ -2146,8 +2204,8 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           runTime: input.runTime,
           timezone: 'America/New_York',
           datePreset: input.datePreset,
-          recipientUsers: input.recipientUserIds.length ? [person] : [],
-          recipientEmails: input.recipientEmails,
+          recipientUsers,
+          recipientEmails: [],
           deliverEmail: input.deliverEmail,
           deliverInApp: input.deliverInApp,
           consecutiveFailures: 0,

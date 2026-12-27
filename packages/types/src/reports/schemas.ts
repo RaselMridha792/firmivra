@@ -258,6 +258,27 @@ export const ReportLookupList = z.object({
 });
 export type ReportLookupList = z.infer<typeof ReportLookupList>;
 
+/**
+ * GET /business/reports/recipients?dataSource= (Reports Review 3 row 05): the firm's members and
+ * whether a schedule of a report on that source may go to them, by the rule that saving applies.
+ * For who may schedule (403 otherwise). Someone who was invited but never joined is not listed.
+ */
+export const ReportRecipientsQuery = z.strictObject({ dataSource: ReportSourceKey });
+export type ReportRecipientsQuery = z.input<typeof ReportRecipientsQuery>;
+export const ReportRecipient = z.object({
+  userId: z.uuid(),
+  name: z.string(),
+  /** Why not; null: they may receive it. */
+  reason: z.enum(['NOT_ACTIVE', 'DATA_NOT_ALLOWED']).nullable(),
+});
+export type ReportRecipient = z.infer<typeof ReportRecipient>;
+export const ReportRecipientList = z.object({
+  /** The source has money or team data: Owners and Admins only. */
+  restricted: z.boolean(),
+  items: z.array(ReportRecipient),
+});
+export type ReportRecipientList = z.infer<typeof ReportRecipientList>;
+
 // ---------- A report definition (the builder's output) ----------
 
 /**
@@ -752,7 +773,10 @@ const ScheduleFields = {
   /** The range each run covers: a rolling preset (a recurring report is never fixed). */
   datePreset: ReportDatePreset,
   formats: z.array(ReportFormat).min(1).max(3),
-  /** Members of the firm and approved outside addresses; each must be allowed to see the data (409 RECIPIENT_NOT_ALLOWED). */
+  /**
+   * Active members of the firm, by id or by their sign-in email; each must be allowed to see the
+   * data (409 RECIPIENT_NOT_ALLOWED). An address outside the firm is refused the same way.
+   */
   recipientUserIds: z.array(z.uuid()).max(50).optional().default([]),
   recipientEmails: z.array(z.email().max(254)).max(20).optional().default([]),
   deliverEmail: z.boolean().optional().default(true),
