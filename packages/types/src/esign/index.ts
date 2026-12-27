@@ -14,3 +14,4 @@ export {
   type SigningClient,
 } from './client.js';
 export * from './folders.js';
+export * from './delivery.js';

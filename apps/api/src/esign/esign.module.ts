@@ -62,6 +62,8 @@ import {
 } from './templates/templates.controller.js';
 import { EsignFoldersController } from './folders/folders.controller.js';
 import { EsignFoldersService } from './folders/folders.service.js';
+import { EsignDeliveryController } from './delivery/delivery.controller.js';
+import { EsignDeliveryService } from './delivery/delivery.service.js';
 import { TEMPLATE_REPOSITORY } from './templates/templates.repository.js';
 import { PrismaTemplateRepository } from './templates/prisma-templates.repository.js';
 import { EsignTemplatesService } from './templates/templates.service.js';
@@ -105,6 +107,7 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignBulkController,
     EsignExtrasController,
     EsignFoldersController,
+    EsignDeliveryController,
   ],
   providers: [
     EsignRequestsService,
@@ -115,6 +118,7 @@ import { EsignSignerService } from './signer/signer.service.js';
     EsignSendService,
     EsignTemplatesService,
     EsignFoldersService,
+    EsignDeliveryService,
     EsignTemplateCopyService,
     EsignTemplateUseService,
     EsignTemplateVersionsService,

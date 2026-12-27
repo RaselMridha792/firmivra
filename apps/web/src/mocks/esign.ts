@@ -47,6 +47,7 @@ import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { documentFixtures } from './documents';
+import { esignDeliveryReport } from './esign-delivery';
 import { engagementFixtures } from './engagements';
 import {
   copy,
@@ -1420,6 +1421,14 @@ export function createEsignMock(
       const r = find(requestId);
       return { items: copy(esignStore().events.get(r.id) ?? []) };
     },
+    // FS-014: each recipient's delivery. Reached only as its approver, or as a Viewer: look, never act.
+    delivery: async (requestId) => {
+      await on();
+      const r = find(requestId);
+      const mayAct =
+        role !== 'VIEWER' && (firmWide || r.sender.userId === me.userId || assigned(r.client?.id));
+      return esignDeliveryReport(r, esignStore().events.get(r.id) ?? [], mayAct);
+    },
   };
   const shared = {
     client,
@@ -1488,6 +1497,7 @@ const VIEWER_CALLS = [
   'documentContentUrl',
   'download',
   'events',
+  'delivery',
   'settings.get',
   'settings.consentVersions',
   'settings.updateMyProfile',

@@ -22,6 +22,7 @@ import { errorMessage } from '../../../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../../../lib/query';
 import { RecipientActions } from './recipient-actions';
 import { RequestActions } from './request-actions';
+import { Delivery } from './delivery';
 import { Recipients } from './recipients';
 import { SaveAsTemplate } from './save-as-template';
 import { Timeline, useEvents } from './timeline';
@@ -65,6 +66,8 @@ function Detail({ id, role }: { id: string; role: EsignAccessRole | null }) {
               />
               <div className="flex flex-col gap-6 xl:col-start-2 xl:row-span-2 xl:row-start-1">
                 <Facts r={r} role={role} />
+                {/* FS-014: once it went out, how each recipient's emails went. */}
+                {r.sentAt && <Delivery id={id} />}
                 {r.allowedActions.includes('DOWNLOAD') && <Downloads r={r} />}
                 {r.internalNote && (
                   <Card>

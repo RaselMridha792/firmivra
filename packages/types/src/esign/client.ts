@@ -12,6 +12,7 @@ import {
   MoveToEsignFolderBody,
   RenameEsignFolderBody,
 } from './folders.js';
+import { EsignDeliveryReport } from './delivery.js';
 import {
   ConfirmEsignUploadBody,
   EsignCorrectRecipientBody,
@@ -238,6 +239,9 @@ export function createEsignClient(request: ApiRequest, baseUrl = '/api/v1') {
     /** The timeline, oldest first. */
     events: async (id: string): Promise<EsignEventList> =>
       request(EsignEventList, `${one(id)}/events`),
+    /** FS-014: each recipient's delivery, from the email outbox and the request's events (staff). */
+    delivery: async (id: string): Promise<EsignDeliveryReport> =>
+      request(EsignDeliveryReport, `${one(id)}/delivery`),
 
     /** A new template, PRIVATE unless asked (see SaveEsignTemplateBody). 409 TEMPLATE_HAS_CLIENT_FILES. */
     saveAsTemplate: async (id: string, body: SaveEsignTemplateBody): Promise<EsignTemplateDetail> =>
