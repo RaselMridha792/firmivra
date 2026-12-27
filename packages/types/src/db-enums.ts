@@ -1598,12 +1598,16 @@ export const AdvisoryPlanStatus = z.enum([
   'IN_REVIEW',
   'FINALIZED',
   'AWAITING_CLIENT_APPROVAL',
+  'CHANGES_REQUESTED',
   'SENT',
   'IN_PROGRESS',
   'COMPLETED',
   'ARCHIVED',
 ]);
 export type AdvisoryPlanStatus = z.infer<typeof AdvisoryPlanStatus>;
+
+export const AdvisoryPlanChangeRequestStatus = z.enum(['OPEN', 'RESOLVED']);
+export type AdvisoryPlanChangeRequestStatus = z.infer<typeof AdvisoryPlanChangeRequestStatus>;
 
 export const AdvisoryGoalStatus = z.enum([
   'NOT_STARTED',
