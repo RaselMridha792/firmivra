@@ -358,7 +358,9 @@ export function checkMockSignature(
     a.acknowledgments.some((k) => k.required && !ticked.has(`${a.agreementId}:${k.key}`)),
   );
   if (missing) throw signingFail(400, 'ACKNOWLEDGMENT_REQUIRED');
-  const { printedName, typedSignature } = signature.signer;
+  const { signer } = signature;
+  const { printedName } = signer;
+  const typedSignature = signer.method === 'TYPED' ? signer.typedSignature : printedName;
   if (postgresNameKey(printedName) !== postgresNameKey(typedSignature)) {
     throw signingFail(400, 'SIGNATURE_MISMATCH');
   }
@@ -653,6 +655,7 @@ export function intakeFixtures(): readonly Row[] {
         startMonth: '2026-08',
         needsCatchUp: true,
         catchUpFrom: '2026-01',
+        needsCleanup: 'NO',
         hadBookkeeperBefore: false,
         checkingAccounts: 1,
         creditCards: 1,
@@ -683,6 +686,7 @@ export function intakeFixtures(): readonly Row[] {
         accountingMethod: 'CASH',
         reportingRequirements: 'None beyond the annual tax return.',
         businessGoals: 'Monthly statements and a clean year end.',
+        documentsTiming: 'NOW',
         lastYearReturn: { notAvailable: true, reason: 'My previous accountant is sending it.' },
         confirmAccurate: true,
         confirmDocuments: true,
