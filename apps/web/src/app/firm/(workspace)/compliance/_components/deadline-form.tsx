@@ -49,6 +49,7 @@ import {
   timeText,
 } from './compliance-shared';
 import {
+  MODE_LABEL,
   type ReminderDraft,
   RemindersEditor,
   draftsToReminders,
@@ -142,6 +143,8 @@ interface Form {
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   status: (typeof STATUSES)[number];
   remindersOn: boolean;
+  /** D04: the firm's default reminders, which the deadline then follows. */
+  defaultReminders: boolean;
   reminders: ReminderDraft[];
   createTask: boolean;
   taskTemplateId: string;
@@ -178,6 +181,7 @@ const blank = (): Form => ({
   priority: 'MEDIUM',
   status: 'UPCOMING',
   remindersOn: true,
+  defaultReminders: true,
   reminders: [],
   createTask: false,
   taskTemplateId: '',
@@ -216,7 +220,8 @@ const fromDeadline = (d: ComplianceDeadline): Form => ({
   status: (STATUSES as readonly string[]).includes(d.status)
     ? (d.status as Form['status'])
     : 'UPCOMING',
-  remindersOn: d.reminders.length > 0,
+  remindersOn: d.remindersInherited || d.reminders.length > 0,
+  defaultReminders: d.remindersInherited,
   reminders: remindersToDrafts(d.reminders),
   createTask: d.createTask,
   taskTemplateId: d.taskTemplateId ?? '',
@@ -430,6 +435,18 @@ function DeadlineForm({
   );
   const set = (change: Partial<Form>) => setF((cur) => ({ ...cur, ...change }));
 
+  // D04: the reminders the deadline will have, the firm's default while it follows it.
+  const defaults = settings.data?.defaultReminders ?? [];
+  const followsDefault = f.remindersOn && f.defaultReminders;
+  const remindersNow = () =>
+    !followsDefault
+      ? f.remindersOn
+        ? draftsToReminders(f.reminders)
+        : []
+      : initial?.remindersInherited
+        ? initial.reminders
+        : defaults;
+
   // The statutory date a save leaves, as the API works it out: on an edit it is the one on file,
   // or, for a government or imported deadline without one, the due date it is moved from.
   const dateMoved = !initial || f.dueOn !== initial.dueOn;
@@ -456,7 +473,7 @@ function DeadlineForm({
 
   const options = { invalidate: [...COMPLIANCE_KEY] };
   const save = useApiMutation(async () => {
-    const reminders = f.remindersOn ? draftsToReminders(f.reminders) : [];
+    const reminders = remindersNow();
     const blankToNull = (v: string) => (v.trim() === '' ? null : v.trim());
     let d: ComplianceDeadline;
     if (id) {
@@ -484,7 +501,9 @@ function DeadlineForm({
         clientVisible: f.clientVisible,
         engagementId: f.engagementId || null,
       });
-      await api.compliance.saveReminders(id, { reminders });
+      // D04: its own reminders replace the firm's default; without them it follows it again.
+      if (!followsDefault) await api.compliance.saveReminders(id, { reminders });
+      else if (!initial?.remindersInherited) await api.compliance.useDefaultReminders(id);
     } else {
       d = await api.compliance.createDeadline({
         clientId: f.clientId,
@@ -513,7 +532,7 @@ function DeadlineForm({
         ...(f.assignOn && f.assignedUserId ? { assignedUserId: f.assignedUserId } : {}),
         clientVisible: f.clientVisible,
         ...(f.engagementId ? { engagementId: f.engagementId } : {}),
-        reminders,
+        ...(followsDefault ? {} : { reminders }),
         createTask: f.createTask,
         ...(f.createTask && f.taskTemplateId ? { taskTemplateId: f.taskTemplateId } : {}),
       });
@@ -638,7 +657,7 @@ function DeadlineForm({
     dueOn: f.dueOn,
     source: f.source,
     paymentDueOn: f.paymentDueOn || null,
-    reminders: f.remindersOn ? draftsToReminders(f.reminders) : [],
+    reminders: remindersNow(),
   });
   const needsTaskChoice = () => Boolean(id && initial && dateMoved && linkedTasks.length > 0);
   const run = (after: 'open' | 'again' | 'recurring') => {
@@ -679,7 +698,7 @@ function DeadlineForm({
     ...(f.createTask && f.taskTemplateId ? { taskTemplateId: f.taskTemplateId } : {}),
     ...(f.assignOn && f.assignedUserId ? { assignedUserId: f.assignedUserId } : {}),
     clientVisible: f.clientVisible,
-    reminders: f.remindersOn ? draftsToReminders(f.reminders) : [],
+    reminders: remindersNow(),
   });
 
   const clientName =
@@ -699,8 +718,6 @@ function DeadlineForm({
     ['Recurring', f.recurring ? 'Yes' : initial?.recurring ? 'Yes' : 'No'],
     ['Client Visible', f.clientVisible ? 'Yes' : 'No'],
   ];
-  const defaults = settings.data?.defaultReminders ?? [];
-
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="deadline-form" key={round}>
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm">
@@ -1042,14 +1059,55 @@ function DeadlineForm({
                   onChange={(on) =>
                     set({
                       remindersOn: on,
-                      reminders:
-                        on && f.reminders.length === 0 ? remindersToDrafts(defaults) : f.reminders,
+                      ...(on && f.reminders.length === 0 ? { defaultReminders: true } : {}),
                     })
                   }
                 />
                 <span className="text-sm text-text">Enable Reminders</span>
               </div>
               {f.remindersOn ? (
+                <div className="mt-3">
+                  <Checkbox
+                    label="Use the firm default reminders"
+                    checked={f.defaultReminders}
+                    onChange={(e) =>
+                      set({
+                        defaultReminders: e.target.checked,
+                        // Own reminders start from the default they replace.
+                        ...(e.target.checked || f.reminders.length > 0
+                          ? {}
+                          : { reminders: remindersToDrafts(defaults) }),
+                      })
+                    }
+                  />
+                </div>
+              ) : null}
+              {followsDefault ? (
+                <div className="mt-3 text-sm text-text" data-testid="default-reminders">
+                  {defaults.length > 0 ? (
+                    <ul className="list-disc pl-5">
+                      {remindersToDrafts(defaults).map((r) => (
+                        <li key={r.key}>
+                          {r.days} {r.days === '1' ? 'day' : 'days'} before ({MODE_LABEL[r.mode]})
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>
+                      {settings.data
+                        ? 'The firm default has no reminders.'
+                        : settings.isError
+                          ? 'The firm default is not available right now.'
+                          : 'Loading…'}
+                    </p>
+                  )}
+                  <p className="mt-2 text-xs text-muted">
+                    This deadline follows the firm default when it changes, until it has reminders
+                    of its own.
+                  </p>
+                </div>
+              ) : null}
+              {f.remindersOn && !f.defaultReminders ? (
                 <div className="mt-3">
                   <RemindersEditor
                     value={f.reminders}

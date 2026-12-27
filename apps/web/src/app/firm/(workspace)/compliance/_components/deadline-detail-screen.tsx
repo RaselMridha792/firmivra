@@ -6,7 +6,6 @@ import {
   ArrowCounterClockwise,
   ArrowLeft,
   Archive,
-  Bell,
   CalendarPlus,
   CheckCircle,
   ClockCounterClockwise,
@@ -46,9 +45,11 @@ import {
   subtle,
   timeText,
 } from './compliance-shared';
-import { DeadlineDialog, MODE_LABEL, remindersToDrafts, type SingleKind } from './deadline-dialogs';
+import { DeadlineDialog, type SingleKind } from './deadline-dialogs';
 import { DetailCard, Facts } from './detail-card';
 import { FiscalYearCard } from './fiscal-year-card';
+import { RemindersCard } from './reminders-card';
+import { TargetDateCard } from './target-date-card';
 
 /** /compliance/[id]: one deadline: facts, the calendar rule behind it, reminders, tasks, documents. */
 export function DeadlineDetailScreen({ id }: { id: string }) {
@@ -390,25 +391,16 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
             </p>
           )}
         </DetailCard>
-        <DetailCard title="Reminders" testId="detail-reminders">
-          {d && d.reminders.length > 0 ? (
-            <ul className="flex flex-col gap-2 text-sm text-heading">
-              {remindersToDrafts(d.reminders).map((r) => (
-                <li key={r.key} className="flex items-center gap-2">
-                  <Bell aria-hidden weight="fill" className="size-4 text-action" />
-                  {r.days} {r.days === '1' ? 'day' : 'days'} before ({MODE_LABEL[r.mode]})
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className={quiet}>{d ? 'No reminders are set.' : note}</p>
-          )}
-          {d && open ? (
-            <button type="button" className={`${btn} mt-3`} onClick={() => setDialog('reminders')}>
-              Edit Reminders
-            </button>
-          ) : null}
-        </DetailCard>
+        <RemindersCard
+          deadline={d}
+          open={open}
+          note={note}
+          onEdit={() => setDialog('reminders')}
+          onDone={(text) => setMessage({ text, tone: 'success' })}
+          onError={fail}
+        />
+        {/* Compliance Review 3, D01: the firm's target date and the schedule behind it. */}
+        {d ? <TargetDateCard deadlineId={d.id} clientId={d.client.id} /> : null}
         {d ? <FiscalYearCard clientId={d.client.id} onSaved={done('Fiscal year saved.')} /> : null}
         <div id="related" className="grid min-w-0 gap-4 lg:col-span-2 lg:grid-cols-3">
           <DetailCard title="Tasks" testId="detail-tasks">

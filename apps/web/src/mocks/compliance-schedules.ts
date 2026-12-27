@@ -1,0 +1,247 @@
+import {
+  type ClientServiceSchedules,
+  type ComplianceClient,
+  type ComplianceDeadline,
+  type ComplianceDeadlineOverview,
+  type ComplianceSettings,
+  effectiveSchedule,
+  type FirmServiceScheduleList,
+  parseInput,
+  type ReminderNowPreview,
+  type ReminderSend,
+  type ScheduleService,
+  SendReminderNowRequest,
+  type SendReminderNowResult,
+  ServiceSchedule,
+  serviceTargetOn,
+} from '@firmivra/types';
+import { mockMe } from './appointments';
+import { CLIENTS, fail, nowIso, uuid } from './compliance-base';
+
+/**
+ * The calls Compliance Review 3 adds for D01 (schedules), D04 (reminders from the firm default)
+ * and Send Reminder Now, as the API answers them, over the same store as mocks/compliance.ts.
+ */
+interface Context {
+  run: <T>(work: () => T) => Promise<T>;
+  find: (deadlineId: string) => ComplianceDeadline;
+  touch: (d: ComplianceDeadline) => ComplianceDeadline;
+  settings: () => ComplianceSettings;
+  /** 403 FORBIDDEN for Staff. */
+  staffBlocked: () => void;
+  overview: (d: ComplianceDeadline) => ComplianceDeadlineOverview;
+}
+
+const SERVICES: ScheduleService[] = [
+  { id: uuid('5c00', 1), name: 'Annual Tax Preparation' },
+  { id: uuid('5c00', 2), name: 'Bookkeeping' },
+  { id: uuid('5c00', 3), name: 'Payroll' },
+];
+const [TAX, BOOKS, PAYROLL] = SERVICES as [ScheduleService, ScheduleService, ScheduleService];
+const SERVICE_OF_TYPE: Partial<Record<ComplianceDeadline['type'], ScheduleService>> = {
+  TAX_FILING: TAX,
+  BOOKKEEPING: BOOKS,
+  PAYROLL,
+};
+const servicesOf = (clientId: string) => {
+  const client = CLIENTS.find((c) => c.id === clientId);
+  if (!client) throw fail(404, 'NOT_FOUND', 'That client was not found.');
+  return client.accountType === 'BUSINESS' ? SERVICES : [TAX];
+};
+
+type Source = 'portal' | 'client' | 'intake';
+const OPEN: readonly string[] = ['UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'];
+
+/** D04: the reminders a deadline has, as the API: the firm default while it follows it and is open. */
+export const followDefault = (deadlines: ComplianceDeadline[], settings: ComplianceSettings) => {
+  for (const d of deadlines) {
+    if (d.remindersInherited && !d.archived && OPEN.includes(d.status)) {
+      d.reminders = structuredClone(settings.defaultReminders);
+    }
+  }
+};
+
+export function createSchedulesMock({
+  run,
+  find,
+  touch,
+  settings,
+  staffBlocked,
+  overview,
+}: Context) {
+  const firm = new Map<string, ServiceSchedule>([
+    [BOOKS.id, { cadence: 'MONTHLY', dayOfMonth: 15 }],
+  ]);
+  const clients = new Map<string, ServiceSchedule>();
+  const key = (clientId: string, serviceId: string, source: Source) =>
+    `${clientId}:${serviceId}:${source}`;
+  // The first business chose its bookkeeping day in the portal; the second answered its intake.
+  clients.set(key(CLIENTS[2]!.id, BOOKS.id, 'portal'), { cadence: 'MONTHLY', dayOfMonth: 10 });
+  clients.set(key(CLIENTS[3]!.id, BOOKS.id, 'intake'), { cadence: 'QUARTERLY', dayOfMonth: 31 });
+
+  const itemOf = (clientId: string, service: ScheduleService) => {
+    const from = (source: Source) => clients.get(key(clientId, service.id, source)) ?? null;
+    const all = {
+      portal: from('portal'),
+      client: from('client'),
+      intake: from('intake'),
+      firmDefault: firm.get(service.id) ?? null,
+    };
+    return { service, ...all, ...effectiveSchedule(all) };
+  };
+  const clientList = (clientId: string): ClientServiceSchedules => ({
+    clientId,
+    items: servicesOf(clientId).map((s) => itemOf(clientId, s)),
+  });
+  const firmList = (): FirmServiceScheduleList => ({
+    items: SERVICES.map((service) => ({
+      service,
+      schedule: firm.get(service.id) ?? null,
+      updatedAt: null,
+    })),
+  });
+  const known = (list: ScheduleService[], serviceId: string) => {
+    if (!list.some((s) => s.id === serviceId)) {
+      throw fail(404, 'NOT_FOUND', 'That service was not found.');
+    }
+  };
+
+  // ---------- Send Reminder Now ----------
+  const history = new Map<string, ReminderSend[]>();
+  const requests = new Map<string, SendReminderNowResult>();
+  const email = (name: string) => `${name.toLowerCase().replace(/[^a-z]+/g, '.')}@firm.test`;
+  let sent = 0;
+  const preview = (d: ComplianceDeadline): ReminderNowPreview => ({
+    deadlineId: d.id,
+    blocked: d.archived
+      ? 'ARCHIVED'
+      : !OPEN.includes(d.status)
+        ? 'CLOSED'
+        : d.assignedTo
+          ? null
+          : 'NO_ASSIGNEE',
+    staff: d.assignedTo && {
+      id: d.assignedTo.userId,
+      name: d.assignedTo.name,
+      email: email(d.assignedTo.name),
+      channels: ['IN_APP', 'EMAIL'],
+    },
+    client: d.clientVisible
+      ? {
+          id: d.client.id,
+          name: d.client.displayName,
+          email: 'main.login@client.test',
+          channels: ['IN_APP', 'EMAIL'],
+        }
+      : null,
+    clientBlocked: d.clientVisible ? null : 'NOT_VISIBLE',
+    history: history.get(d.id) ?? [],
+  });
+
+  return {
+    firmSchedules: () => run(firmList),
+    saveFirmSchedule: (serviceId, body) =>
+      run(() => {
+        staffBlocked();
+        known(SERVICES, serviceId);
+        firm.set(serviceId, parseInput(ServiceSchedule, body));
+        return firmList();
+      }),
+    removeFirmSchedule: (serviceId) =>
+      run(() => {
+        staffBlocked();
+        known(SERVICES, serviceId);
+        firm.delete(serviceId);
+        return firmList();
+      }),
+    clientSchedules: (clientId) => run(() => clientList(clientId)),
+    saveClientSchedule: (clientId, serviceId, body) =>
+      run(() => {
+        staffBlocked();
+        known(servicesOf(clientId), serviceId);
+        clients.set(key(clientId, serviceId, 'client'), parseInput(ServiceSchedule, body));
+        return clientList(clientId);
+      }),
+    removeClientSchedule: (clientId, serviceId) =>
+      run(() => {
+        staffBlocked();
+        known(servicesOf(clientId), serviceId);
+        clients.delete(key(clientId, serviceId, 'client'));
+        return clientList(clientId);
+      }),
+    deadlineTarget: (deadlineId) =>
+      run(() => {
+        const d = find(deadlineId);
+        const { officialDueOn } = overview(d);
+        const wanted = SERVICE_OF_TYPE[d.type];
+        const service = wanted && servicesOf(d.client.id).includes(wanted) ? wanted : null;
+        const item = service
+          ? itemOf(d.client.id, service)
+          : { source: 'AUTHORITY' as const, schedule: null };
+        return {
+          deadlineId: d.id,
+          service,
+          source: item.source,
+          schedule: item.schedule,
+          targetOn: item.schedule ? serviceTargetOn(item.schedule, officialDueOn) : officialDueOn,
+          officialDueOn,
+        };
+      }),
+    useDefaultReminders: (deadlineId) =>
+      run(() => {
+        const d = find(deadlineId);
+        d.remindersInherited = true;
+        d.reminders = structuredClone(settings().defaultReminders);
+        return touch(d);
+      }),
+    reminderNowPreview: (deadlineId) => run(() => preview(find(deadlineId))),
+    sendReminderNow: (deadlineId, body) =>
+      run(() => {
+        staffBlocked();
+        const input = parseInput(SendReminderNowRequest, body);
+        const p = preview(find(deadlineId));
+        const before = requests.get(input.requestId);
+        if (before) return before;
+        if (p.blocked || !p.staff) {
+          throw fail(409, 'REMINDER_BLOCKED', 'This reminder cannot be sent.');
+        }
+        if (
+          p.staff.id !== input.staffUserId ||
+          (input.clientAccountId !== null && p.client?.id !== input.clientAccountId)
+        ) {
+          throw fail(409, 'RECIPIENT_CHANGED', 'Who gets this reminder changed.');
+        }
+        const to = [
+          { to: 'STAFF' as const, who: p.staff },
+          ...(input.clientAccountId && p.client ? [{ to: 'CLIENT' as const, who: p.client }] : []),
+        ];
+        const result: SendReminderNowResult = {
+          requestId: input.requestId,
+          results: to.flatMap(({ to: side, who }) =>
+            who.channels.map((channel) => ({
+              to: side,
+              recipient: who.name,
+              channel,
+              status: 'SENT' as const,
+            })),
+          ),
+          failed: 0,
+        };
+        requests.set(input.requestId, result);
+        history.set(deadlineId, [
+          ...result.results.map((r) => ({
+            id: uuid('5d00', (sent += 1)),
+            sentAt: nowIso(),
+            sentBy: mockMe.name,
+            to: r.to,
+            recipient: r.recipient,
+            channel: r.channel,
+            status: r.status,
+            deliveredLaterAt: null,
+          })),
+          ...p.history,
+        ]);
+        return result;
+      }),
+  } satisfies Partial<ComplianceClient>;
+}

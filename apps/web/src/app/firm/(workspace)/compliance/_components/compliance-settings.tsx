@@ -6,6 +6,7 @@ import { Button, Checkbox, Modal } from '@firmivra/ui';
 import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiMutation } from '../../../../../lib/query';
 import { useSettings } from './compliance-data';
 import { COMPLIANCE_ERRORS, COMPLIANCE_KEY, Label, field, quiet } from './compliance-shared';
@@ -16,6 +17,7 @@ import {
   remindersToDrafts,
 } from './deadline-dialogs';
 import { ComplianceHelp } from './compliance-help';
+import { FirmSchedulesDialog } from './target-date-card';
 
 interface Draft {
   dueSoonDays: string;
@@ -77,6 +79,9 @@ function SettingsForm({
   onDone: (text: string) => void;
 }) {
   const [form, setForm] = useState<Draft>(initial);
+  // Compliance Review 3, D01: opened over the settings, so an edit in progress here is kept.
+  const [schedules, setSchedules] = useState(false);
+  const can = useMyGrants();
   const save = useApiMutation(
     () =>
       api.compliance.updateSettings({
@@ -169,6 +174,10 @@ function SettingsForm({
             value={form.reminders}
             onChange={(reminders) => setForm({ ...form, reminders })}
           />
+          <p className="mt-2 text-xs text-muted" data-testid="default-reminders-hint">
+            Open deadlines that use the firm default follow this change. Closed deadlines, and those
+            with reminders of their own, do not.
+          </p>
         </div>
         {/* CD-Y03 (Octavia, Oct 28): the defaults these settings do not hold, and where they are. */}
         <div data-testid="settings-elsewhere">
@@ -188,6 +197,16 @@ function SettingsForm({
               </Link>
             </li>
             <li>
+              When your team does the work on each service (target dates):{' '}
+              <button
+                type="button"
+                className="text-link underline"
+                onClick={() => setSchedules(true)}
+              >
+                Firm Default Schedules
+              </button>
+            </li>
+            <li>
               Which clients a deadline applies to:{' '}
               <Link href="/compliance/recurring/new?tab=rules" className="text-link underline">
                 Applicability Rules
@@ -205,6 +224,12 @@ function SettingsForm({
           <p role="alert" className="text-sm text-danger">
             {errorMessage(save.error, COMPLIANCE_ERRORS)}
           </p>
+        ) : null}
+        {schedules ? (
+          <FirmSchedulesDialog
+            edit={can('COMPLIANCE', 'EDIT')}
+            onClose={() => setSchedules(false)}
+          />
         ) : null}
       </div>
     </Modal>

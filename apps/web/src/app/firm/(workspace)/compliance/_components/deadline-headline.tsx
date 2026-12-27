@@ -7,6 +7,7 @@ import type {
   ComplianceNextReminder,
 } from '@firmivra/types';
 import { dayText, StatusPill } from './compliance-shared';
+import { TARGET_SOURCE, useTarget } from './target-date-card';
 
 /** N1 / N2: the next step on a deadline, in plain words. */
 export const NEXT_ACTION_TEXT: Record<ComplianceNextAction, string> = {
@@ -61,6 +62,7 @@ export function DeadlineHeadline({
   overview: ComplianceDeadlineOverview | undefined;
   failed: boolean;
 }) {
+  const target = useTarget(d.id).data;
   return (
     <section
       aria-label="Deadline summary"
@@ -104,9 +106,12 @@ export function DeadlineHeadline({
               {NEXT_ACTION_TEXT[overview.nextAction]}
             </Fact>
             <Fact label="Firm's internal target" testId="headline-target">
-              {overview.internalTargetOn
-                ? dayText(overview.internalTargetOn)
-                : 'Same as the official due date'}
+              {/* D01: the service's schedule sets the target; the firm's own due date otherwise. */}
+              {target?.schedule
+                ? `${dayText(target.targetOn)} (${TARGET_SOURCE[target.source]})`
+                : overview.internalTargetOn
+                  ? dayText(overview.internalTargetOn)
+                  : 'Same as the official due date'}
             </Fact>
             <Fact label="Next reminder" testId="headline-reminder">
               {overview.nextReminder

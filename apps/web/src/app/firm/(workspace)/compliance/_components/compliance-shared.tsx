@@ -152,6 +152,11 @@ export const COMPLIANCE_ERRORS: Record<string, string> = {
   SUGGESTION_OUTDATED:
     'The client’s fiscal year-end was saved after this suggestion was made, so its date is out of date. Generate the rule’s suggestions again, then confirm the new date.',
   RULE_INACTIVE: 'Turn the rule on first.',
+  REMINDER_BLOCKED: 'This reminder cannot be sent now. Close this and open it again to see why.',
+  RECIPIENT_CHANGED:
+    'Who gets this reminder changed since it was shown. Close this, open it again and check the recipients.',
+  REMINDER_JUST_SENT:
+    'A reminder of this deadline was sent less than a minute ago. Wait a moment before sending another.',
   FORBIDDEN: 'Your role cannot do this.',
 };
 

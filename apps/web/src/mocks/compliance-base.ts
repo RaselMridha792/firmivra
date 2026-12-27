@@ -313,6 +313,7 @@ export function blankDeadline(
     recurrence: null,
     createdBy: mockMe,
     reminders: [],
+    remindersInherited: false,
     documents: [],
     tasks: [],
     relatedDeadlines: [],

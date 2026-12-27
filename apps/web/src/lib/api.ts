@@ -66,6 +66,7 @@ import {
   createMyNotesClient,
   createMyPayrollConfirmationsClient,
   createMyFiscalYearClient,
+  createMySchedulesClient,
   createMyAnnouncementsClient,
   createMyNotificationsClient,
   createMyProfileClient,
@@ -198,6 +199,7 @@ import {
 import { createNotificationsMock, myNotificationsMock } from '../mocks/notifications';
 import { myPayrollConfirmationsMock } from '../mocks/payroll-confirmations';
 import { myFiscalYearMock } from '../mocks/my-fiscal-year';
+import { mySchedulesMock } from '../mocks/my-schedules';
 import { createStaffPhoneMock } from '../mocks/staff-phone';
 import { createStaffProfileMock } from '../mocks/staff-profile';
 import { createPaymentsSetupMock, MOCK_PAYMENTS_STAGE } from '../mocks/payments-setup';
@@ -919,4 +921,12 @@ export const api = {
     dev && mocked('myFiscalYear')
       ? myFiscalYearMock(firmSlug)
       : createMyFiscalYearClient(request, firmSlug),
+  /**
+   * Compliance Review 3, D01: the signed-in client's preferred schedule for each service, per firm
+   * (portal My Profile). Mock: NEXT_PUBLIC_API_MOCK=mySchedules.
+   */
+  mySchedules: (firmSlug: string) =>
+    dev && mocked('mySchedules')
+      ? mySchedulesMock(firmSlug)
+      : createMySchedulesClient(request, firmSlug),
 };
