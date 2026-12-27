@@ -1146,6 +1146,93 @@ describe('Clients Review 3 R16: Activity and Last Activity agree; what is activi
   });
 });
 
+describe('Clients Review 3 R22: intake forms in Activity, as Last Activity counts them', () => {
+  const feed = async (id: string) =>
+    ClientTimelinePage.parse((await call('get', `/${id}/timeline?limit=50`, people.ownerA)).body)
+      .items;
+  const lastActivity = async (id: string) =>
+    (await list('?limit=100')).items.find((r) => r.id === id)?.lastActivityAt;
+  const newClient = (name: string) =>
+    inFirm('a', (tx) =>
+      tx.client.create({
+        data: { businessId: firms.a.id, displayName: `${name} (fake)`, status: 'NEW' },
+      }),
+    );
+
+  it('sent, submitted and completed are rows with the form title only, opening the form record', async () => {
+    const c = await newClient('R22 intake');
+    const other = await newClient('R22 other');
+    const businessId = firms.a.id;
+    const owner = people.ownerA.id;
+    const hour = 3_600_000;
+    // A service of its own with the client agreement off: the submit needs no signature.
+    const { intake, title, draft } = await inFirm('a', async (tx) => {
+      const service = await tx.service.create({
+        data: { businessId, kind: 'ANNUAL_TAX', name: 'Fake R22 Tax', agreementOff: true },
+      });
+      const engagement = await tx.engagement.create({
+        data: { businessId, clientId: c.id, serviceId: service.id, title: 'Fake R22 return' },
+      });
+      const form = await tx.intakeForm.create({
+        data: {
+          businessId,
+          serviceId: service.id,
+          version: 1,
+          title: 'Fake R22 intake',
+          status: 'PUBLISHED',
+          publishedAt: new Date(),
+        },
+      });
+      const intake = await tx.intake.create({
+        data: {
+          businessId,
+          formId: form.id,
+          engagementId: engagement.id,
+          createdByUserId: owner,
+          sentAt: new Date(Date.now() - 2 * hour),
+        },
+      });
+      const draft = await tx.intakeSubmission.create({
+        data: {
+          businessId,
+          intakeId: intake.id,
+          version: 1,
+          answers: { income: 'Fake answer R22-secret' },
+        },
+      });
+      return { intake, title: form.title, draft };
+    });
+    // Submitted, then completed, each in its own transaction (each at its own now()).
+    await inFirm('a', (tx) =>
+      tx.intakeSubmission.update({ where: { id: draft.id }, data: { submittedAt: new Date() } }),
+    );
+    await inFirm('a', (tx) =>
+      tx.intake.update({
+        where: { id: intake.id },
+        data: { status: 'COMPLETED', completedByUserId: owner },
+      }),
+    );
+
+    const rows = (await feed(c.id)).filter((r) => r.summary?.startsWith('Intake form'));
+    expect(rows.map((r) => r.summary)).toEqual([
+      'Intake form completed',
+      'Intake form submitted',
+      'Intake form sent',
+    ]);
+    for (const r of rows) {
+      expect(r).toMatchObject({ kind: 'OTHER', title, href: `/intake-forms/${intake.id}` });
+    }
+    expect(rows.map((r) => r.createdBy?.userId ?? null)).toEqual([owner, null, owner]);
+    // The answers never show; the directory's Last Activity is the newest row.
+    expect(JSON.stringify(rows)).not.toContain('R22-secret');
+    const all = await feed(c.id);
+    expect(await lastActivity(c.id)).toBe(all[0]?.occurredAt);
+    expect(all[0]?.summary).toBe('Intake form completed');
+    // Another client's Activity has none of them.
+    expect((await feed(other.id)).filter((r) => r.summary?.startsWith('Intake form'))).toEqual([]);
+  });
+});
+
 describe('Clients Review 3 R17: one client through New, Active, Inactive, Archive and Restore', () => {
   /** Any route of the API (the helper above is /business/clients only). */
   const at = async (

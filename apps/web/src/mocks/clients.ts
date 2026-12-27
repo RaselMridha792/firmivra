@@ -1058,6 +1058,8 @@ export function createClientsMock(
       await pause();
       const row = find(parseInput(ClientId, id));
       const { limit } = parseInput(ClientTimelineQuery, query);
+      // Loaded here: the intake forms mock reaches this module through the tax returns mock.
+      const { mockClientIntakeActivity } = await import('./intake-forms');
       // N8-05: as the API, the client's own recorded changes too (here: when it was added).
       const all = [
         ...timelineOf(row.id),
@@ -1073,6 +1075,30 @@ export function createClientsMock(
           href: `/clients/${row.id}/services`,
           createdBy: null,
         })),
+        // R22: as the API, the client's intake forms sent, submitted and completed, by title.
+        ...mockClientIntakeActivity(row.id).flatMap((f, i) =>
+          (
+            [
+              ['Intake form sent', f.sentAt],
+              ['Intake form submitted', f.submittedAt],
+              ['Intake form completed', f.completedAt],
+            ] as const
+          ).flatMap(([summary, at], k) =>
+            at
+              ? [
+                  {
+                    id: row.id.replace(/^.{8}/, `1f${String(i * 3 + k).padStart(6, '0')}`),
+                    kind: 'OTHER' as const,
+                    title: f.title,
+                    summary,
+                    occurredAt: at,
+                    href: `/intake-forms/${f.id}`,
+                    createdBy: null,
+                  },
+                ]
+              : [],
+          ),
+        ),
         {
           id: row.id.replace(/^.{8}/, 'ad0000ad'),
           kind: 'OTHER' as const,

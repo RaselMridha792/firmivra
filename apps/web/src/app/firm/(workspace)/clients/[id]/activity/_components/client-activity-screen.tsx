@@ -66,7 +66,7 @@ export function ClientActivityScreen() {
     <div className="flex flex-col gap-4">
       <ClientTabHeader
         title="Activity"
-        description="Everything recorded about this client, newest first: their portal replies, documents and requests, tasks, appointments, invoices, signatures, notes, profile changes and changes to their services. A message from the firm appears when it is sent with Add to Client Timeline. Views and exports are in the audit log only."
+        description="Everything recorded about this client, newest first: their portal replies, documents and requests, intake forms sent, submitted and completed, tasks, appointments, invoices, signatures, notes, profile changes and changes to their services. A message from the firm appears when it is sent with Add to Client Timeline. Views and exports are in the audit log only."
       />
       <Card>
         <section

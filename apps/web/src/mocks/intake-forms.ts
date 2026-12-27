@@ -1541,6 +1541,41 @@ export function createIntakeFormsMock(options: Options = {}): IntakeFormsClient 
  */
 export const mockFormBranding = (): boolean => storeFor({}).settings.branding.useFirmBranding;
 
+/**
+ * Clients Review 3 R22: the client's intake forms as the client's Activity lists them (sent,
+ * submitted, completed), the same forms its Intake Forms tab lists (`createIntakesMock`).
+ */
+export function mockClientIntakeActivity(clientId: string): readonly {
+  id: string;
+  title: string;
+  sentAt: string | null;
+  submittedAt: string | null;
+  completedAt: string | null;
+}[] {
+  const s = storeFor({});
+  const linked = s.assigned
+    .filter((r) => returnLinks().get(r.id)?.clientId === clientId)
+    .map((r) => ({
+      id: r.id,
+      title: r.form.name,
+      sentAt: r.sentAt,
+      submittedAt: r.submittedAt,
+      completedAt: r.status === 'COMPLETED' ? (r.lastActivityAt ?? r.sentAt) : null,
+    }));
+  const fixed = [3, 6].map((n) => {
+    const record = s.assigned.find((r) => r.id === uuid('0a00', n));
+    const status = record?.status ?? (n === 6 ? 'COMPLETED' : 'SUBMITTED');
+    return {
+      id: uuid('0a00', n),
+      title: record?.form.name ?? 'Intake form',
+      sentAt: ago(120),
+      submittedAt: ago(60),
+      completedAt: status === 'COMPLETED' ? ago(40) : null,
+    };
+  });
+  return [...linked, ...fixed];
+}
+
 export function createIntakesMock(): IntakesClient {
   const season = new Date().getFullYear() - 1;
   // The same store as `api.intakeForms` in mock mode, so a correction requested there shows here.

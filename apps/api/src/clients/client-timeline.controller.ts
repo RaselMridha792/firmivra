@@ -77,6 +77,8 @@ function hrefOf(r: EventRow, clientId: string): string | null {
       return r.ref ? `/bookkeeping/clients/${r.ref}` : null;
     case 'service':
       return `/clients/${clientId}/services`;
+    case 'intake':
+      return r.ref ? `/intake-forms/${r.ref}` : null;
     default:
       return null;
   }
@@ -147,8 +149,9 @@ export class ClientTimelineService {
       // N8-05: every recorded client event: the timeline's entries (messages the firm added to
       // it), the client's own portal replies, documents, requests, completed tasks, held
       // appointments, invoices issued and paid, signed e-sign requests, notes and the client's
-      // own recorded changes (never a view, list or export), and (Clients Review 3 R16) each
-      // change to one of the client's services. Last Activity counts these and also
+      // own recorded changes (never a view, list or export), (Clients Review 3 R16) each
+      // change to one of the client's services, and (R22) the client's intake forms sent,
+      // submitted and completed. Last Activity counts these and also
       // every firm message (the owner's rule); the feed shows a firm message only when it was
       // added to the timeline (her N8-05 opt-in). Newest first, paged by time and id.
       const b = businessId;
@@ -240,6 +243,32 @@ export class ClientTimelineService {
               AND l.entity_id IN (SELECT x.id::text FROM engagements x
                 WHERE x.business_id = ${b}::uuid AND x.client_id = ${c}::uuid)
               AND l.action = ANY(${Object.keys(SERVICE_ACTIVITY)}::text[])
+          -- R22: the client's intake forms: sent, each version the client submitted, and
+          -- completed, with the form's title only (never an answer); each opens the form record.
+          UNION ALL SELECT i.id, i.sent_at, 'OTHER', f.title, 'Intake form sent',
+                 'intake', NULL, i.id::text, i.created_by_user_id::text
+            FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE i.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND i.sent_at IS NOT NULL
+          UNION ALL SELECT s.id, s.submitted_at, 'OTHER', f.title, 'Intake form submitted',
+                 'intake', NULL, i.id::text, NULL
+            FROM intake_submissions s
+            JOIN intakes i ON i.business_id = s.business_id AND i.id = s.intake_id
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE s.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND s.submitted_at IS NOT NULL
+          UNION ALL SELECT overlay(overlay(md5('intake-done:' || i.id::text) placing '5' from 13
+                             for 1) placing '8' from 17 for 1)::uuid, i.completed_at, 'OTHER',
+                 f.title, 'Intake form completed', 'intake', NULL, i.id::text,
+                 i.completed_by_user_id::text
+            FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            JOIN intake_forms f ON f.business_id = i.business_id AND f.id = i.form_id
+            WHERE i.business_id = ${b}::uuid AND en.client_id = ${c}::uuid
+              AND i.completed_at IS NOT NULL
         ) e
         ${page}
         ORDER BY e.at DESC, e.id DESC

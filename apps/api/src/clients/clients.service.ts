@@ -976,6 +976,16 @@ export class ClientsService {
             JOIN engagements en ON en.business_id = a.business_id AND en.id::text = a.entity_id
             WHERE a.business_id = ${b}::uuid AND a.entity_type = 'engagement'
               AND a.action = ANY(${Object.keys(SERVICE_ACTIVITY)}::text[])
+          UNION ALL SELECT en.client_id, i.sent_at FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            WHERE i.business_id = ${b}::uuid AND i.sent_at IS NOT NULL
+          UNION ALL SELECT en.client_id, s.submitted_at FROM intake_submissions s
+            JOIN intakes i ON i.business_id = s.business_id AND i.id = s.intake_id
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            WHERE s.business_id = ${b}::uuid AND s.submitted_at IS NOT NULL
+          UNION ALL SELECT en.client_id, i.completed_at FROM intakes i
+            JOIN engagements en ON en.business_id = i.business_id AND en.id = i.engagement_id
+            WHERE i.business_id = ${b}::uuid AND i.completed_at IS NOT NULL
         ) e
         ${only}
         GROUP BY e.client_id
