@@ -105,9 +105,13 @@ export const FINANCIAL_FIELD_DEFINITIONS: Record<string, Record<string, FieldDef
     ...mockInvoiceDefinitions(),
   },
   receivables: {
+    originalTotal: {
+      definition: 'The invoice as billed, before any discount, tax included.',
+    },
+    discount: { definition: 'The discount given on the invoice. It is taken off once.' },
     balanceDue: {
       definition:
-        'Still owed today: Invoice Total less Amount Paid. Only open invoices with a balance are listed.',
+        'Still owed today: Original Invoice Total less Discount less Amount Paid. Only open invoices with a balance are listed.',
     },
     total: { definition: 'The full invoice, after any discount, tax included.' },
     paid: {

@@ -514,11 +514,16 @@ describe('quick reports and the run path', () => {
 
   it('days overdue and outstanding amounts', async () => {
     const r = await quick('outstanding_invoices');
-    expect(r.table.total).toBe(2);
-    expect(r.table.rows[0]!.cells).toMatchObject({ number: `INV-A-${run}-1` });
+    // INV-A-2 is paid in full: nothing is outstanding on it.
+    expect(r.table.total).toBe(1);
     const overdue = r.table.rows.find((x) => x.cells.number === `INV-A-${run}-1`)!;
     expect(overdue.cells.daysOverdue).toBeGreaterThanOrEqual(9);
-    expect(r.table.totals).toEqual({ total: 15_000 });
+    expect(r.table.totals).toEqual({
+      originalTotal: 10_000,
+      discount: 0,
+      paid: 0,
+      balanceDue: 10_000,
+    });
   });
 
   it('Staff see only their clients’ rows; money and team data are refused', async () => {
@@ -2022,6 +2027,9 @@ describe('settings and lookups', () => {
     );
     const invoiced = ReportsDashboard.parse(ok(await call('get', '/reports', people.ownerA)));
     expect(invoiced.kpis.find((k) => k.key === 'total_revenue')?.value).toBeNull();
+    // Its Financial card still draws what was invoiced in the range, paid or not.
+    const drawn = invoiced.categories.find((c) => c.category === 'FINANCIAL')?.chart;
+    expect(drawn?.series[0]?.values.reduce<number>((a, b) => a + (b ?? 0), 0)).toBe(15_000);
     ok(await call('put', '/reports/settings', people.ownerA, { revenueBasis: 'COLLECTED' }));
     expect((await auditActions(firms.a)).map((a) => a.action)).toContain('report_settings.updated');
     // Firm B's settings are its own.
@@ -2594,5 +2602,118 @@ describe('AR Aging (Reports Review 3 R04)', () => {
       ),
     );
     expect((await quick('ar_aging')).table.totals).toMatchObject({ balanceDue: 61_000, paid: 0 });
+  });
+});
+
+describe('Outstanding Invoices (Reports Review 3 R-N02)', () => {
+  it('shows the original total, the discount once and the balance; table, totals and file reconcile', async () => {
+    const ids: Record<string, string> = {};
+    await inFirm('a', async (tx) => {
+      const rate = await tx.invoiceTaxRate.create({
+        data: { businessId: firms.a, name: mark('Fake tax'), rateBps: 1_000 },
+        select: { id: true },
+      });
+      for (const [n, discountCents, taxed] of [
+        // The client's example: $500 invoiced, $200 paid, no adjustments.
+        ['1', 0, false],
+        ['2', 5_000, false],
+        // 10% tax on what is left after the discount: $45.
+        ['3', 5_000, true],
+      ] as const) {
+        const inv = await tx.invoice.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c2,
+            number: `INV-RN02-${n}-${run}`,
+            dueOn: new Date(Date.now() + 10 * DAY),
+            ...(taxed ? { taxRateId: rate.id } : {}),
+          },
+          select: { id: true },
+        });
+        ids[n] = inv.id;
+        await tx.invoiceLine.create({
+          data: {
+            businessId: firms.a,
+            invoiceId: inv.id,
+            description: 'Fake',
+            unitAmountCents: 50_000,
+            taxable: taxed,
+          },
+        });
+        if (discountCents)
+          await tx.invoice.update({ where: { id: inv.id }, data: { discountCents } });
+        await tx.invoice.update({
+          where: { id: inv.id },
+          data: { status: 'OPEN', issuedAt: new Date() },
+        });
+      }
+    });
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(
+      new Date(),
+    );
+    for (const id of Object.values(ids))
+      ok(
+        await call('post', `/invoices/${id}/offline-payments`, people.ownerA, {
+          method: 'CHECK',
+          amountCents: 20_000,
+          reference: 'CHK-2001',
+          receivedOn: today,
+          idempotencyKey: randomUUID(),
+        }),
+      );
+
+    const mine = { search: 'INV-RN02', sort: { field: 'number', descending: false } };
+    const r = await quick('outstanding_invoices', mine);
+    expect(
+      r.table.rows.map(({ cells: c }) => [c.originalTotal, c.discount, c.paid, c.balanceDue]),
+    ).toEqual([
+      [50_000, 0, 20_000, 30_000],
+      [50_000, 5_000, 20_000, 25_000],
+      [54_500, 5_000, 20_000, 29_500],
+    ]);
+    expect(r.table.totals).toEqual({
+      originalTotal: 154_500,
+      discount: 10_000,
+      paid: 60_000,
+      balanceDue: 84_500,
+    });
+    // The balance is the first money card.
+    expect(r.kpis[1]).toMatchObject({ key: 'balanceDue', value: 84_500 });
+    // The invoice's own page owes the same.
+    const invoice = ok(await call('get', `/invoices/${ids['3']}`, people.ownerA)) as {
+      balanceDueCents: number;
+    };
+    expect(invoice.balanceDueCents).toBe(29_500);
+    // Every balance here is in AR Aging too.
+    expect((await quick('ar_aging')).table.totals?.balanceDue).toBe(
+      (await quick('outstanding_invoices')).table.totals?.balanceDue,
+    );
+
+    const made = ReportRunStatusView.parse(
+      ok(
+        await call('post', '/reports/exports', people.ownerA, {
+          run: { target: { kind: 'SYSTEM', key: 'outstanding_invoices' }, ...mine },
+          format: 'CSV',
+        }),
+      ),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: made.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Original Invoice Total","Discount","Amount Paid","Balance Due"');
+    expect(csv).toContain('"500.00","0.00","200.00","300.00"');
+    expect(csv.trim().split('\r\n').at(-1)).toContain('"1545.00","100.00","600.00","845.00"');
+    // Another firm has none of these.
+    const other = ReportResult.parse(
+      ok(
+        await runReport(
+          { target: { kind: 'SYSTEM', key: 'outstanding_invoices' } },
+          people.ownerB,
+          'b',
+        ),
+      ),
+    );
+    expect(other.table.rows).toEqual([]);
   });
 });

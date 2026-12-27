@@ -706,7 +706,7 @@ export class ReportsService {
           ? ({ rule: 'ROLLING', preset: spec.preset } as const)
           : ({ rule: 'FIXED', from: spec.from, to: spec.to } as const);
 
-      const summarize = async (key: string) => {
+      const summarize = async (key: string, extraFilters?: Run['extraFilters']) => {
         const sys = systemReport(key)!;
         const source = sourceOf(sys.dataSource)!;
         if (source.restricted && !ctx.restricted) return null;
@@ -714,6 +714,7 @@ export class ReportsService {
         const out = await this.execute(ctx, resolved, {
           date,
           compareTo,
+          ...(extraFilters ? { extraFilters } : {}),
           page: 1,
           pageSize: 1,
           preview: false,
@@ -723,9 +724,14 @@ export class ReportsService {
 
       const kpiOf = (s: Awaited<ReturnType<typeof summarize>>, key: string) =>
         s?.out.computed.kpis.find((k) => k.key === key) ?? null;
-      const revenue = await summarize(
-        ctx.settings.revenueBasis === 'COLLECTED' ? 'revenue_summary' : 'outstanding_invoices',
-      );
+      // Invoiced: what was billed in the range, paid or not, never a canceled invoice.
+      const revenue = await (ctx.settings.revenueBasis === 'COLLECTED'
+        ? summarize('revenue_summary')
+        : summarize('invoices_by_status', {
+            logic: 'AND',
+            conditions: [{ field: 'status', op: 'IS_ANY_OF', value: ['OPEN', 'PAID'] }],
+            groups: [],
+          }));
       const newClients = await summarize('new_clients');
       const filed = await summarize('returns_filed');
       const leads = await summarize('lead_pipeline');
@@ -777,7 +783,7 @@ export class ReportsService {
                 value: null,
                 previous: null,
                 deltaPercent: null,
-                definition: 'Invoiced revenue: see Outstanding Invoices.',
+                definition: 'Invoiced revenue: see Invoices by Status.',
                 reportKey: 'revenue_summary',
               },
         );

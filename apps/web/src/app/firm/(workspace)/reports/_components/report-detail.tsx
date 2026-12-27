@@ -425,7 +425,8 @@ export function ReportDetail({ reportId }: { reportId: string }) {
       : r?.category === 'FINANCIAL'
         ? (src?.fields ?? []).filter(
             (f) =>
-              (['service', 'client', 'method'].includes(f.key) || f.key === persistedGroup) &&
+              (['service', 'client', 'method', 'agingBucket'].includes(f.key) ||
+                f.key === persistedGroup) &&
               f.groupable,
           )
         : (src?.fields ?? []).filter((f) => f.groupable && f.key === persistedGroup);

@@ -12,6 +12,9 @@
 // - AR Aging (Reports Review 3 R04): what is still owed on open invoices today, the total less the
 //   payments received, aged from the due date, never the invoice date. Not yet due, due today or
 //   with no due date is Current; then 1-30, 31-60, 61-90 and 91 or more days past due.
+// - Outstanding Invoices (Reports Review 3 R-N02): the same open balances, invoice by invoice.
+//   Original total (tax included) less discount less paid is the balance due; the discount is
+//   already off the invoice's own total, so it is never taken off again.
 // - A count is the number of rows the caller may see: Staff and the roles scoped like them count
 //   only their assigned clients' records.
 // - Every run reads live data: a result is never a cached aggregate, so it is never stale.

@@ -132,17 +132,23 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
   {
     key: 'outstanding_invoices',
     name: 'Outstanding Invoices',
-    description: 'Open invoices and how overdue they are.',
+    // Reports Review 3 R-N02: original less discount less paid is the balance due.
+    description:
+      'What is left to pay on each open invoice: the original total, discount, payments and balance due.',
     category: 'FINANCIAL',
-    dataSource: 'invoices_payments',
+    dataSource: 'receivables',
     definition: {
       ...base,
-      columns: ['number', 'client', 'total', 'dueOn', 'daysOverdue'],
-      filters: {
-        logic: 'AND',
-        conditions: [{ field: 'status', op: 'IS', value: 'OPEN' }],
-        groups: [],
-      },
+      columns: [
+        'number',
+        'client',
+        'originalTotal',
+        'discount',
+        'paid',
+        'balanceDue',
+        'dueOn',
+        'daysOverdue',
+      ],
       sortBy: 'dueOn',
       showTotals: true,
     },

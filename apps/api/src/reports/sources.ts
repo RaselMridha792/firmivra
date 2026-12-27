@@ -64,6 +64,8 @@ export interface SourceDef {
   restricted: boolean;
   /** The breakdown chart's field when the report has no grouping (else the first status field). */
   breakdownBy?: string;
+  /** The money field a report leads with when it shows it: its first card, chart and breakdown. */
+  measure?: string;
   /** What the report's figures are, said under its title. */
   basis?: string;
   /** Status fields whose options are in order (aging): sorted and drawn that way, not by letter. */
@@ -138,6 +140,9 @@ export const MONEY_BASIS: Readonly<Record<string, string>> = {
     'Invoiced: the invoices issued in the range, by invoice date, paid or not, tax included.',
   'receivables.balanceDue':
     'Still owed today: the invoice total, tax included, less the payments received on it.',
+  'receivables.originalTotal':
+    'The unpaid invoices as billed, before any discount, tax included. Less discount and paid, it is the balance due.',
+  'receivables.discount': 'Discounts given on the unpaid invoices, taken off once.',
   'receivables.total': 'The full amount of the unpaid invoices, after any discount, tax included.',
   'receivables.paid': 'Payments received so far on the unpaid invoices, online or recorded.',
   'payments_received.amount':
@@ -336,6 +341,7 @@ const receivables: SourceDef = {
   supportsTaxToggle: false,
   restricted: true,
   breakdownBy: 'agingBucket',
+  measure: 'balanceDue',
   ordered: ['agingBucket'],
   basis:
     'All unpaid balances as of today, aged from each invoice’s due date. Not yet due, or with no due date, is Current.',
@@ -343,6 +349,9 @@ const receivables: SourceDef = {
     field('number', 'Invoice Number', 'TEXT', { locked: true, groupable: false }),
     field('client', 'Client', 'TEXT'),
     field('agingBucket', 'Aging Bucket', 'STATUS', { options: AGING_BUCKETS }),
+    // R-N02: original less discount less paid is the balance; `total` already has the discount off.
+    field('originalTotal', 'Original Invoice Total', 'MONEY'),
+    field('discount', 'Discount', 'MONEY'),
     field('balanceDue', 'Balance Due', 'MONEY'),
     field('total', 'Invoice Total', 'MONEY'),
     field('paid', 'Amount Paid', 'MONEY'),
@@ -363,6 +372,7 @@ const receivables: SourceDef = {
       select: {
         id: true,
         number: true,
+        discountCents: true,
         totalCents: true,
         issuedAt: true,
         dueOn: true,
@@ -393,6 +403,8 @@ const receivables: SourceDef = {
             number: r.number,
             client: r.client.displayName,
             agingBucket: agingBucketOf(dueOn, today),
+            originalTotal: r.totalCents + r.discountCents,
+            discount: r.discountCents,
             balanceDue,
             total: r.totalCents,
             paid,

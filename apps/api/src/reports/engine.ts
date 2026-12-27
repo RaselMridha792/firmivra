@@ -660,8 +660,9 @@ export function compute(input: ComputeInput): Computed {
   if (def.compareTo !== 'NONE' && !previous)
     notices.push('Comparison is not available for this report.');
 
-  // The measure: the first number or money column chosen (or the source's first), else the count.
-  const measureField = [...def.columns, ...source.defaultColumns]
+  // The measure: the source's own when shown, else the first number or money column chosen (or the source's first), else the count.
+  const lead = source.measure && def.columns.includes(source.measure) ? [source.measure] : [];
+  const measureField = [...lead, ...def.columns, ...source.defaultColumns]
     .map((k) => fields.get(k))
     .find((f) => f?.aggregatable);
   const measure = (list: Row[]) => (measureField ? sum(list, measureField.key) : list.length);
@@ -694,7 +695,7 @@ export function compute(input: ComputeInput): Computed {
       `Rows of ${source.label} in the range that match the filters.`,
     ),
   );
-  for (const f of def.columns
+  for (const f of [...new Set([...lead, ...def.columns])]
     .map((k) => fields.get(k))
     .filter((x): x is ReportField => !!x && x.aggregatable)
     .slice(0, 3)) {

@@ -191,10 +191,14 @@ function buildRows(empty: boolean) {
     });
     if (paid < amount) {
       const days = daysPastDue(dueDate, iso(new Date(today)));
+      const discount = i % 5 === 0 ? 5_000 : 0;
       rows.receivables!.push({
         number: `INV-${1001 + i}`,
         client: NAMES[i % NAMES.length]!,
         agingBucket: agingBucketOf(days),
+        // As billed, before the discount; `total` already has it off, so it counts once.
+        originalTotal: amount + discount,
+        discount,
         balanceDue: amount - paid,
         total: amount,
         paid,
@@ -411,6 +415,8 @@ function sources(): Record<string, SourceDef> {
         fld('number', 'Invoice Number', 'TEXT', { locked: true, groupable: false }),
         fld('client', 'Client', 'TEXT'),
         fld('agingBucket', 'Aging Bucket', 'STATUS', { options: opts(...AGING_BUCKETS) }),
+        fld('originalTotal', 'Original Invoice Total', 'MONEY'),
+        fld('discount', 'Discount', 'MONEY'),
         fld('balanceDue', 'Balance Due', 'MONEY'),
         fld('total', 'Invoice Total', 'MONEY'),
         fld('paid', 'Amount Paid', 'MONEY'),
@@ -433,6 +439,8 @@ function sources(): Record<string, SourceDef> {
           'MONEY',
           'Still owed today: the invoice total, tax included, less the payments received on it.',
         ),
+        m('originalTotal', 'Original Invoice Total', (r) => sum(r, 'originalTotal'), 'MONEY'),
+        m('discount', 'Total Discount', (r) => sum(r, 'discount'), 'MONEY'),
         m('total', 'Invoice Total', (r) => sum(r, 'total'), 'MONEY'),
         m('paid', 'Total Amount Paid', (r) => sum(r, 'paid'), 'MONEY'),
       ],
@@ -820,12 +828,24 @@ const SYSTEM: {
     showTotals: true,
   },
   {
-    key: 'unpaid-invoices',
-    name: 'Unpaid Invoices',
-    description: 'Invoices with a balance due.',
+    key: 'outstanding-invoices',
+    name: 'Outstanding Invoices',
+    description:
+      'What is left to pay on each open invoice: the original total, discount, payments and balance due.',
     category: 'FINANCIAL',
-    source: 'invoices_payments',
+    source: 'receivables',
     groupBy: null,
+    columns: [
+      'number',
+      'client',
+      'originalTotal',
+      'discount',
+      'paid',
+      'balanceDue',
+      'dueOn',
+      'daysOverdue',
+    ],
+    showTotals: true,
   },
   {
     key: 'revenue-by-service',
@@ -1113,12 +1133,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
       columns: s.columns ?? src.meta.defaultColumns,
       filters: {
         logic: 'AND',
-        conditions:
-          key === 'unpaid-invoices' ? [{ field: 'balanceDue', op: 'GREATER_THAN', value: 0 }] : [],
+        conditions: [],
         groups: [],
       },
       groupBy: s.groupBy,
-      sortBy: s.groupBy === 'agingBucket' ? s.groupBy : null,
+      sortBy:
+        s.groupBy === 'agingBucket' ? s.groupBy : key === 'outstanding-invoices' ? 'dueOn' : null,
       sortDescending: false,
       showTotals: !!s.groupBy || !!s.showTotals,
       showPercentage: !!s.groupBy && key !== 'ar-aging',
@@ -1471,7 +1491,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
             ],
             money,
           };
-    const kpis = kpisOf(src, cur, prev);
+    // As the API: the cards are the count and the first three money columns the report shows.
+    const kpis = kpisOf(src, cur, prev)
+      .filter(
+        (k) => d.dataSource !== 'receivables' || k.key === 'count' || d.columns.includes(k.key),
+      )
+      .slice(0, d.dataSource === 'receivables' ? 4 : undefined);
     let list = cur;
     const fieldsOf = (keys: string[]) =>
       keys.map((k) => src.meta.fields.find((f) => f.key === k)!).filter(Boolean);
