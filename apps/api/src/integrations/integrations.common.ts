@@ -87,6 +87,23 @@ export async function canManageIntegrationsAs(
   return grants.canTenant(tenant, 'INTEGRATIONS', 'MANAGE');
 }
 
+/**
+ * Integrations Review 3 (R06): whether the caller may view Bookkeeping, which the client companies
+ * belong to: an Owner always; anyone else by their own change in Staff Management first, else
+ * their custom role's or role's grid with the firm's changes.
+ */
+export async function canViewBookkeepingAs(
+  grants: PermissionGrantsService | undefined,
+  tenant: TenantContext,
+  userId: string,
+): Promise<boolean> {
+  if (tenant.kind !== 'staff') return false;
+  if (tenant.role === 'OWNER') return true;
+  if (!grants) return false;
+  const own = await grants.memberCell(tenant.businessId, userId, 'BOOKKEEPING', 'VIEW');
+  return own ?? grants.canTenant(tenant, 'BOOKKEEPING', 'VIEW');
+}
+
 /** R08: 403 unless the caller may manage integrations (their role, or the firm's grant). */
 export async function requireManageAs(
   grants: PermissionGrantsService | undefined,

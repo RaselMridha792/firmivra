@@ -87,7 +87,7 @@ export function TemplatesScreen() {
                   className="block text-xs text-warning"
                   data-testid="template-needs-connection"
                 >
-                  Needs a connection first: {t.integrationsMissing.join(', ')}
+                  Needs a connection first: {t.integrationsMissing.map((m) => m.name).join(', ')}
                 </span>
               ) : null}
             </span>

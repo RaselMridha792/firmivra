@@ -1918,7 +1918,7 @@ describe('templates', () => {
     expect(changed).toMatchObject({
       description: 'Better words',
       requiredIntegrations: ['quickbooks'],
-      integrationsMissing: ['quickbooks'],
+      integrationsMissing: [{ provider: 'quickbooks', name: 'QuickBooks Online' }],
     });
     expectError(
       await call('patch', `/templates/${saved.id}`, ownerA, {}),

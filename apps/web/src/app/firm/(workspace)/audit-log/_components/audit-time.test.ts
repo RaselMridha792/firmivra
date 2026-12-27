@@ -64,7 +64,6 @@ describe('date shortcuts and day edges', () => {
   });
 
   it('Year on Nov 6, 2028 in Chicago (leap year and the fall-back hour) stays within 366 days', () => {
-    // Nov 7, 2027 to Nov 6, 2028 would be 366 days and an hour: the API refuses it.
     const year = presetDays('year', '2028-11-06');
     expect(year).toEqual({ from: '2027-11-08', to: '2028-11-06' });
     for (const zone of ['America/Chicago', 'America/New_York', 'America/Los_Angeles']) {
