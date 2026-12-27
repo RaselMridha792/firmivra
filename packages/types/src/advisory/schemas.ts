@@ -1550,7 +1550,14 @@ export type SaveAdvisoryIndustriesRequest = z.input<typeof SaveAdvisoryIndustrie
  * figures for the last three full calendar years, by period end (null without it). Archived clients and their records are left
  * out. A read: not audited. Saved and scheduled reports stay in the Reports module.
  */
-export const AdvisoryReportsQuery = z.strictObject({ advisorUserId: z.uuid().optional() });
+export const AdvisoryReportsQuery = z.strictObject({
+  advisorUserId: z.uuid().optional(),
+  /**
+   * Business Advisory Review 3 BA-02: the counts for one advisory client (the client a report was
+   * opened from, or the one chosen in the Client filter).
+   */
+  advisoryClientId: z.uuid().optional(),
+});
 export type AdvisoryReportsQuery = z.input<typeof AdvisoryReportsQuery>;
 const Tally = z.number().int().min(0);
 const byStatus = <S extends z.ZodType>(status: S) =>

@@ -47,6 +47,8 @@ import {
   BASE,
   BA_KEY,
   PlanStatusPill,
+  PlanVersionText,
+  VersionApprovalBadge,
   SectionHead,
   card,
   dayText,
@@ -114,7 +116,8 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
     {
       id: 'version',
       label: 'Version',
-      cell: (r) => (r.currentVersion ? `v${r.currentVersion}` : '—'),
+      // BA-02: with the client's approval, as the plan list shows it.
+      cell: (r) => <PlanVersionText plan={r} />,
     },
     {
       id: 'updated',
@@ -128,7 +131,12 @@ export function ClientPlanTab({ advisoryClientId }: { advisoryClientId: string }
       id: 'n',
       label: 'Version',
       className: 'whitespace-nowrap',
-      cell: (v) => <span className="font-semibold text-heading">Version {v.versionNo}</span>,
+      cell: (v) => (
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-heading">Version {v.versionNo}</span>
+          {p ? <VersionApprovalBadge plan={p} versionNo={v.versionNo} /> : null}
+        </span>
+      ),
     },
     {
       id: 'made',

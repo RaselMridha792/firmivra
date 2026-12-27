@@ -43,6 +43,8 @@ import {
   PLAN_STATUS,
   PLAN_TYPES,
   PlanStatusPill,
+  PlanVersionText,
+  VersionApprovalBadge,
   card,
   dayText,
   primary,
@@ -255,15 +257,19 @@ export function BusinessPlans() {
       label: 'Version',
       cell: (r) =>
         r.currentVersion ? (
-          <button
-            type="button"
-            className="text-link hover:underline"
-            onClick={() => setDialog({ kind: 'versions', plan: r })}
-          >
-            v{r.currentVersion}
-          </button>
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="text-link hover:underline"
+              onClick={() => setDialog({ kind: 'versions', plan: r })}
+            >
+              v{r.currentVersion}
+            </button>
+            {/* BA-02: approved by the client, or with them for approval. */}
+            <VersionApprovalBadge plan={r} versionNo={r.currentVersion} />
+          </span>
         ) : (
-          <span className="text-muted">Not finalized</span>
+          <PlanVersionText plan={r} />
         ),
     },
     {
@@ -503,6 +509,7 @@ export function VersionsDialog({ plan, onClose }: { plan: AdvisoryPlanRow; onClo
             {(q.data ?? []).map((v) => (
               <li key={v.versionNo} className="flex flex-wrap items-center gap-3 py-2 text-sm">
                 <span className="font-semibold text-heading">Version {v.versionNo}</span>
+                <VersionApprovalBadge plan={plan} versionNo={v.versionNo} />
                 <span className="text-muted">
                   Finalized {dayText(v.createdAt)}
                   {v.createdBy ? ` by ${v.createdBy.name}` : ''}

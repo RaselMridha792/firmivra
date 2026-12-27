@@ -1170,6 +1170,8 @@ export function createAdvisoryMock({
     snap.deliveredChannel = 'portal';
     snap.deliveredBy = mockMe;
     sent.versions.push(snap);
+    // BA-02: the client approved this version in the portal before it was sent.
+    sent.clientApproval = { version: 1, approvedAt: at(-21), approvedBy: C(1).client.name };
     const prior = plans.find((p) => p.status === 'COMPLETED')!;
     const priorSnap = snapshot(prior, 1, mockMe, at(-300));
     priorSnap.deliveredAt = at(-298);
@@ -2868,7 +2870,11 @@ export function createAdvisoryMock({
       run((): AdvisoryReports => {
         const query = parseInput(AdvisoryReportsQuery, q);
         const scope = visibleClients().filter(
-          (c) => !c.archived && (!query.advisorUserId || c.advisor?.userId === query.advisorUserId),
+          (c) =>
+            !c.archived &&
+            (!query.advisorUserId || c.advisor?.userId === query.advisorUserId) &&
+            // BA-02, as the API: one client's counts.
+            (!query.advisoryClientId || c.id === query.advisoryClientId),
         );
         const ids = new Set(scope.map((c) => c.id));
         const now = Date.now();

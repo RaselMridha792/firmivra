@@ -266,13 +266,28 @@ function buildRows(empty: boolean) {
       date: at(i * 10),
     }),
   );
-  for (let i = 0; i < 10; i += 1) {
+  // Business Advisory Review 3 BA-02: the firm's business plans, as the API's advisory source,
+  // with the client approval apart from finalizing.
+  for (let i = 0; i < 12; i += 1) {
+    const status = ['SENT', 'AWAITING_CLIENT_APPROVAL', 'DRAFT', 'IN_PROGRESS'][i % 4]!;
+    const version = status === 'DRAFT' ? null : 1 + (i % 2);
+    const approved = status === 'SENT' || status === 'IN_PROGRESS';
     rows.advisory!.push({
-      clientName: NAMES[i % NAMES.length]!,
-      plan: ['Growth Plan', 'Exit Plan', 'Cash Flow'][i % 3]!,
-      goalsOpen: 2 + (i % 4),
-      status: ['Active', 'Draft'][i % 2]!,
-      startedAt: at(i * 20),
+      client: NAMES[i % NAMES.length]!,
+      plan: ['Growth Plan', 'Exit Plan', 'Cash Flow Plan'][i % 3]!,
+      planType: ['REGULAR', 'COMPREHENSIVE'][i % 2]!,
+      targetYear: new Date().getUTCFullYear(),
+      status,
+      version,
+      clientApproval: approved
+        ? 'APPROVED'
+        : status === 'AWAITING_CLIENT_APPROVAL'
+          ? 'PENDING_APPROVAL'
+          : 'NOT_REQUESTED',
+      approvedVersion: approved ? version : null,
+      advisor: STAFF[i % STAFF.length]!,
+      openGoals: 2 + (i % 4),
+      updatedOn: at(i * 9),
     });
   }
   // C18 (Tax Planning Review 2): the Tax Planning service area's plans, as the API's tax_plans.
@@ -720,27 +735,39 @@ function sources(): Record<string, SourceDef> {
       [m('tp-savings', 'Projected Savings', (r) => sum(r, 'projectedSavings'), 'MONEY')],
       { supportsComparison: false },
     ),
+    // BA-02: as the API's advisory source (a list of plans, no date to range by).
     advisory: def(
       'advisory',
       'ADVISORY',
-      'Advisory',
-      'Advisory clients and plans.',
+      'Advisory plans',
+      'Business plans by client, status and advisor, with the current version and the client approval.',
       [
-        fld('clientName', 'Client Name', 'TEXT', { locked: true }),
-        fld('plan', 'Plan', 'STATUS', { options: opts('Growth Plan', 'Exit Plan', 'Cash Flow') }),
-        fld('goalsOpen', 'Open Goals', 'NUMBER'),
-        fld('status', 'Status', 'STATUS', { options: opts('Active', 'Draft') }),
-        fld('startedAt', 'Started', 'DATE'),
+        fld('client', 'Client', 'TEXT', { locked: true }),
+        fld('plan', 'Plan', 'TEXT'),
+        fld('planType', 'Plan Type', 'TEXT'),
+        fld('targetYear', 'Target Year', 'NUMBER', { aggregatable: false, groupable: true }),
+        fld('status', 'Status', 'STATUS', {
+          options: opts('DRAFT', 'AWAITING_CLIENT_APPROVAL', 'SENT', 'IN_PROGRESS'),
+        }),
+        fld('version', 'Current Version', 'NUMBER', { aggregatable: false }),
+        fld('clientApproval', 'Client Approval', 'STATUS', {
+          options: opts('APPROVED', 'PENDING_APPROVAL', 'NOT_REQUESTED'),
+        }),
+        fld('approvedVersion', 'Approved Version', 'NUMBER', { aggregatable: false }),
+        fld('advisor', 'Advisor', 'TEXT'),
+        fld('openGoals', 'Open Goals', 'NUMBER'),
+        fld('updatedOn', 'Last Changed', 'DATE'),
       ],
-      ['clientName', 'plan', 'goalsOpen', 'status', 'startedAt'],
-      'startedAt',
-      'goalsOpen',
-      'plan',
+      ['client', 'plan', 'status', 'version', 'clientApproval', 'advisor', 'openGoals'],
+      'updatedOn',
+      'openGoals',
+      'clientApproval',
       '# of Plans',
       [
-        m('adv-clients', 'Advisory Clients', (r) => distinct(r, 'clientName'), 'NUMBER'),
-        m('goals', 'Open Goals', (r) => sum(r, 'goalsOpen'), 'NUMBER'),
+        m('adv-clients', 'Advisory Clients', (r) => distinct(r, 'client'), 'NUMBER'),
+        m('goals', 'Open Goals', (r) => sum(r, 'openGoals'), 'NUMBER'),
       ],
+      { dateField: null, supportsComparison: false },
     ),
   };
 }
@@ -915,14 +942,33 @@ const SYSTEM: {
     groupBy: null,
     columns: ['name', 'role', 'jobTitle', 'status', 'clients', 'openTasks', 'overdueTasks'],
   },
+  // BA-02: as the API's Advisory quick reports.
   {
-    key: 'advisory-plans',
-    name: 'Advisory Plans',
-    description: 'Plans and open goals.',
+    key: 'advisory_plans',
+    name: 'Advisory Plans and Approvals',
+    description:
+      'Each business plan with its status, current version and whether the client approved it.',
     category: 'ADVISORY',
     source: 'advisory',
-    groupBy: 'plan',
-    columns: ['plan', 'goalsOpen'],
+    groupBy: null,
+    columns: [
+      'client',
+      'plan',
+      'status',
+      'version',
+      'clientApproval',
+      'approvedVersion',
+      'advisor',
+    ],
+  },
+  {
+    key: 'advisory_plans_by_approval',
+    name: 'Plans by Client Approval',
+    description: 'Business plans approved by the client, pending approval, or not yet sent for it.',
+    category: 'ADVISORY',
+    source: 'advisory',
+    groupBy: 'clientApproval',
+    showTotals: true,
   },
 ];
 

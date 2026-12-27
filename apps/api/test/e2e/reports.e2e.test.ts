@@ -455,6 +455,8 @@ describe('the dashboard', () => {
       'leads',
       'tax_returns',
       'tax_plans',
+      // Business Advisory Review 3 BA-02: the Advisory category's plans (their own clients' only).
+      'advisory',
     ]);
     // Sensitive fields (an email, a phone) are offered only to those who may see them.
     expect(

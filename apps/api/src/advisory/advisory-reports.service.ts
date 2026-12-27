@@ -83,6 +83,8 @@ export class AdvisoryReportsService {
         ...this.read.reach(ctx),
         archivedAt: null,
         ...(q.advisorUserId ? { advisorUserId: q.advisorUserId } : {}),
+        // BA-02: one client's counts.
+        ...(q.advisoryClientId ? { id: q.advisoryClientId } : {}),
       };
       const inScope = { businessId, advisoryClient: scope };
       const meetingClient: Prisma.ClientWhereInput = {
@@ -90,6 +92,7 @@ export class AdvisoryReportsService {
           some: {
             archivedAt: null,
             ...(q.advisorUserId ? { advisorUserId: q.advisorUserId } : {}),
+            ...(q.advisoryClientId ? { id: q.advisoryClientId } : {}),
           },
         },
         ...(ctx.reachOnly ? { assignedUserId: ctx.actor.userId } : {}),

@@ -1,4 +1,4 @@
-import { ApiRequestError } from '@firmivra/types';
+import { ApiRequestError, type AdvisoryPlanRow } from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import {
   ArrowRight,
@@ -16,6 +16,7 @@ import {
   type Icon,
 } from '@phosphor-icons/react';
 import Link from 'next/link';
+import { versionApproval } from './version-approval';
 import type { ReactNode } from 'react';
 import { useFirmZone, zonedDay, zonedTime } from '../../../../../lib/firm-zone';
 import { errorCode, errorMessage } from '../../../../../lib/errors';
@@ -104,6 +105,41 @@ export const PlanStatusPill = pill(PLAN_STATUS, {
   COMPLETED: 'success',
   ARCHIVED: 'neutral',
 });
+
+export { versionApproval };
+
+/** BA-02: "Approved by client" or "Pending client approval" for a version, else nothing. */
+export function VersionApprovalBadge({
+  plan,
+  versionNo,
+}: {
+  plan: Pick<AdvisoryPlanRow, 'status' | 'currentVersion' | 'clientApproval'>;
+  versionNo: number;
+}) {
+  const a = versionApproval(plan, versionNo);
+  if (!a) return null;
+  return (
+    <span data-testid="version-approval" data-approval={a}>
+      {a === 'APPROVED' ? (
+        <Badge tone="success">Approved by client</Badge>
+      ) : (
+        <Badge tone="warning">Pending client approval</Badge>
+      )}
+    </span>
+  );
+}
+
+/** BA-02: the plan's current version with its client approval, as the plan lists show it. */
+export function PlanVersionText({ plan }: { plan: AdvisoryPlanRow }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <span className={plan.currentVersion ? '' : 'text-muted'}>
+        {plan.currentVersion ? `v${plan.currentVersion}` : 'Not finalized'}
+      </span>
+      <VersionApprovalBadge plan={plan} versionNo={plan.currentVersion} />
+    </span>
+  );
+}
 
 export const GOAL_STATUS: Record<string, string> = {
   NOT_STARTED: 'Not Started',
