@@ -15,6 +15,7 @@ import {
   ComplianceApplicabilityRule,
   ComplianceCalendar,
   ComplianceDeadline,
+  ComplianceSuggestionExplanation,
   ComplianceSuggestionPage,
   GenerateSuggestionsResult,
   LinkedTaskDatesResult,
@@ -32,10 +33,14 @@ const people = {
   /** Staff: reaches only client 1 (assigned to them). */
   staffA: person('staff-a'),
   clientA: person('client-a'),
+  /** Client 1's other portal logins. */
+  spouseA: person('spouse-a'),
+  authorizedA: person('authorized-a'),
   /** Tax Preparer: Compliance view only by default (D02's edit right is given per member). */
   preparerA: person('preparer-a'),
   ownerB: person('owner-b'),
 };
+const CLIENT_LOGINS = ['clientA', 'spouseA', 'authorizedA'];
 type Who = { email: string };
 const ids = { firmA: '', firmB: '' };
 const slugs = { firmA: '', firmB: '' };
@@ -109,7 +114,11 @@ const auditMetadata = (entityId: string, action: string, businessId = ids.firmA)
   );
 
 const DAY = 86_400_000;
-const today = () => new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+// The firm's own day (New York unless it set another zone): what the API judges dates by.
+const today = () =>
+  new Date(
+    `${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())}T00:00:00.000Z`,
+  );
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const plus = (n: number) => iso(new Date(today().getTime() + n * DAY));
 
@@ -139,7 +148,7 @@ beforeAll(async () => {
         data: {
           id: p.id,
           cognitoSub: p.id,
-          pool: key === 'clientA' ? 'CLIENT' : 'STAFF',
+          pool: CLIENT_LOGINS.includes(key) ? 'CLIENT' : 'STAFF',
           email: p.email,
           name: `Fake review3 ${key}`,
         },
@@ -187,16 +196,22 @@ beforeAll(async () => {
       });
     s.c1 = (await mk(`Fake Client One ${run}`, people.staffA.id)).id;
     s.c2 = (await mk(`Fake Client Two ${run}`)).id;
-    await tx.clientAccount.create({
-      data: {
-        businessId: ids.firmA,
-        clientId: s.c1,
-        userId: people.clientA.id,
-        email: people.clientA.email,
-        status: 'ACTIVE',
-        portalRole: 'PRIMARY',
-      },
-    });
+    for (const [login, portalRole] of [
+      [people.clientA, 'PRIMARY'],
+      [people.spouseA, 'SPOUSE'],
+      [people.authorizedA, 'AUTHORIZED'],
+    ] as const) {
+      await tx.clientAccount.create({
+        data: {
+          businessId: ids.firmA,
+          clientId: s.c1,
+          userId: login.id,
+          email: login.email,
+          status: 'ACTIVE',
+          portalRole,
+        },
+      });
+    }
   });
   await runInScope(owner, { kind: 'business', businessId: ids.firmB }, async (tx) => {
     s.b1 = (
@@ -227,8 +242,8 @@ afterAll(async () => {
   await app?.close();
 });
 
-describe('R06: reopen keeps the filing record and its entry shows the filed-on day', () => {
-  it('writes the kept filed-on day, never the confirmation number; the deadline still shows both', async () => {
+describe('R06: reopen keeps the filing record and its entry shows the values', () => {
+  it('writes the kept filed-on day and confirmation number; the deadline still shows them', async () => {
     const d = await mkDeadline();
     exact(
       ComplianceDeadline,
@@ -246,9 +261,8 @@ describe('R06: reopen keeps the filing record and its entry shows the filed-on d
       to: 'UPCOMING',
       kept: ['filedOn', 'confirmationNumber'],
       retainedFiledOn: plus(-2),
+      retainedConfirmationNumber: 'FAKE-R06-77',
     });
-    // The audit log names the kept confirmation number but never holds its value.
-    expect(JSON.stringify(row)).not.toContain('FAKE-R06-77');
     // Firm B never reaches it.
     expectError(await act(d.id, 'reopen', undefined, people.ownerB), 404, 'NOT_FOUND');
   });
@@ -333,7 +347,7 @@ describe('R07: linked task date update results', () => {
     expect(taskAudit[0]).toMatchObject({ changes: { dueOn: { from: plus(55), to: plus(20) } } });
   });
 
-  it('refuses a task that is not this deadline’s, and firm B never reaches the deadline', async () => {
+  it('answers for a task no longer linked, moves the others, and firm B never reaches it', async () => {
     const d = await mkDeadline();
     const stranger = await asOwner(
       ids.firmA,
@@ -345,12 +359,39 @@ describe('R07: linked task date update results', () => {
           })
         ).id,
     );
-    const path = `/compliance/deadlines/${d.id}/tasks/due-dates`;
-    expectError(
-      await call('post', path, people.ownerA, { dueOn: plus(5), taskIds: [stranger] }),
-      409,
-      'NOT_THIS_CLIENTS',
+    const linked = await asOwner(
+      ids.firmA,
+      async (tx) =>
+        (
+          await tx.task.create({
+            data: { businessId: ids.firmA, clientId: s.c1, title: 'Fake linked', deadlineId: d.id },
+            select: { id: true },
+          })
+        ).id,
     );
+    const path = `/compliance/deadlines/${d.id}/tasks/due-dates`;
+    const res = exact(
+      LinkedTaskDatesResult,
+      await call('post', path, people.ownerA, { dueOn: plus(5), taskIds: [stranger, linked] }),
+    );
+    expect(res).toMatchObject({ updated: 1, failed: 1 });
+    const of = (taskId: string) => res.results.find((r) => r.taskId === taskId);
+    expect(of(linked)).toMatchObject({ outcome: 'UPDATED', dueOn: plus(5) });
+    // Nothing about the other task is given away but that it is not linked here.
+    expect(of(stranger)).toEqual({
+      taskId: stranger,
+      title: null,
+      outcome: 'FAILED',
+      previousDueOn: null,
+      dueOn: null,
+      reason: 'This task is not linked to this deadline.',
+    });
+    expect(
+      await asOwner(
+        ids.firmA,
+        async (tx) => (await tx.task.findUniqueOrThrow({ where: { id: stranger } })).dueOn,
+      ),
+    ).toBeNull();
     expectError(
       await call('post', path, people.ownerB, { dueOn: plus(5), taskIds: [stranger] }),
       404,
@@ -475,6 +516,155 @@ describe('R08 and R09: fiscal-year due dates and the liability year a rule needs
     expect(given.items.every((i) => i.dueOn === '2031-04-15' && i.basis === null)).toBe(true);
   });
 
+  const listOf = async (ruleId: string, clientId: string) =>
+    exact(
+      ComplianceSuggestionPage,
+      await call('get', `/compliance/suggestions?ruleId=${ruleId}&pageSize=100`, people.ownerA),
+    ).items.filter((i) => i.client.id === clientId);
+  const confirm = (id: string) =>
+    call('post', `/compliance/suggestions/${id}/confirm`, people.ownerA, {});
+  const saveYearEnd = async (clientId: string, month: number, day: number) =>
+    exact(
+      ClientFiscalYear,
+      await call('put', `/clients/${clientId}/compliance/fiscal-year`, people.ownerA, {
+        fiscalYearEndMonth: month,
+        fiscalYearEndDay: day,
+        priorYearTaxYear: null,
+      }),
+    );
+  const mkFormulaRule = async (body: object = {}) => {
+    const calendar = await mkCalendar([
+      {
+        ruleKind: 'FORMULA',
+        name: 'Fake fiscal return',
+        type: 'TAX_FILING',
+        rule: { monthsAfterYearEnd: 3, day: 15 },
+      },
+    ]);
+    return mkRule(calendar.entries[0]!.id, body);
+  };
+
+  it('R08: a review is decided again once the year-end is saved, and its old date is never confirmed', async () => {
+    const moved = await mkClient('BUSINESS', null);
+    const same = await mkClient('BUSINESS', null);
+    const dismissed = await mkClient('BUSINESS', null);
+    const rule = await mkFormulaRule();
+    exact(GenerateSuggestionsResult, await generate(rule.id));
+    const [old] = await listOf(rule.id, moved);
+    const [kept] = await listOf(rule.id, same);
+    const [no] = await listOf(rule.id, dismissed);
+    expect([old, kept, no].map((x) => [x?.dueOn, x?.decision])).toEqual(
+      Array.from({ length: 3 }, () => ['2031-03-15', 'NEEDS_REVIEW']),
+    );
+    expect(
+      (
+        await call('post', `/compliance/suggestions/${no!.id}/dismiss`, people.ownerA, {
+          reason: 'Fake: files elsewhere',
+        })
+      ).status,
+    ).toBe(200);
+    // Nothing saved yet: running it again leaves the review as it is.
+    exact(GenerateSuggestionsResult, await generate(rule.id));
+    expect(await listOf(rule.id, moved)).toEqual([old]);
+
+    await saveYearEnd(moved, 6, 30);
+    await saveYearEnd(same, 12, 31);
+    await saveYearEnd(dismissed, 6, 30);
+    // The calendar-year date is no longer the client's: Confirm makes no deadline on it.
+    expectError(await confirm(old!.id), 409, 'SUGGESTION_OUTDATED');
+
+    const res = exact(GenerateSuggestionsResult, await generate(rule.id));
+    const of = (clientId: string) => res.items.find((i) => i.client.id === clientId);
+    expect(of(moved)).toMatchObject({
+      dueOn: '2031-09-15',
+      basis: 'FISCAL_YEAR',
+      decision: 'SUGGESTED',
+    });
+    expect(of(same)).toMatchObject({ dueOn: '2031-03-15', decision: 'SUGGESTED' });
+    expect(of(dismissed)).toBeUndefined();
+    const after = await listOf(rule.id, moved);
+    expect(after).toHaveLength(2);
+    expect(after.find((x) => x.id === old!.id)).toMatchObject({
+      dueOn: '2031-03-15',
+      decision: 'DISMISSED',
+      decidedBy: null,
+      reason: 'Replaced: the due date is now Sep 15, 2031',
+    });
+    // The date did not move: the same record is decided in place.
+    expect(await listOf(rule.id, same)).toEqual([
+      expect.objectContaining({ id: kept!.id, dueOn: '2031-03-15', decision: 'SUGGESTED' }),
+    ]);
+    expect((await listOf(rule.id, dismissed)).map((x) => x.decision)).toEqual(['DISMISSED']);
+
+    const now = after.find((x) => x.decision === 'SUGGESTED')!;
+    const made = exact(ComplianceDeadline, await confirm(now.id));
+    expect(made).toMatchObject({ dueOn: '2031-09-15', statutoryDueOn: '2031-09-15' });
+    // Confirmed stays confirmed, and another run adds nothing.
+    const again = exact(GenerateSuggestionsResult, await generate(rule.id));
+    expect(again.items.filter((i) => [moved, same, dismissed].includes(i.client.id))).toEqual([]);
+    expect(await listOf(rule.id, moved)).toHaveLength(2);
+  });
+
+  it('R09: a review for another liability year is decided again once the right year is saved', async () => {
+    const client = await mkClient('BUSINESS', {
+      priorYearTaxLiabilityCents: 900_000,
+      priorYearTaxYear: 2029,
+      fiscalYearEndMonth: 6,
+      fiscalYearEndDay: 30,
+    });
+    const rule = await mkFormulaRule({
+      priorYearLiabilityOverCents: 100_000,
+      criteria: { liabilityTaxYear: 2030 },
+    });
+    exact(GenerateSuggestionsResult, await generate(rule.id));
+    const [review] = await listOf(rule.id, client);
+    expect(review).toMatchObject({ decision: 'NEEDS_REVIEW', dueOn: '2031-09-15' });
+    exact(
+      ClientFiscalYear,
+      await call('put', `/clients/${client}/compliance/fiscal-year`, people.ownerA, {
+        fiscalYearEndMonth: 6,
+        fiscalYearEndDay: 30,
+        priorYearTaxYear: 2030,
+      }),
+    );
+    exact(GenerateSuggestionsResult, await generate(rule.id));
+    const [now, ...more] = await listOf(rule.id, client);
+    expect(more).toEqual([]);
+    expect(now).toMatchObject({ id: review!.id, decision: 'SUGGESTED', dueOn: '2031-09-15' });
+    expect(now?.reason).toContain('(2030 liability)');
+  });
+
+  it('N3 with R08: Why? names the fiscal year-end the date counts from, and where it is missing', async () => {
+    const unknown = await mkClient('BUSINESS', null);
+    const june = await mkClient('BUSINESS', { fiscalYearEndMonth: 6, fiscalYearEndDay: 30 });
+    const rule = await mkFormulaRule();
+    exact(GenerateSuggestionsResult, await generate(rule.id));
+    const explain = async (clientId: string) =>
+      exact(
+        ComplianceSuggestionExplanation,
+        await call(
+          'get',
+          `/compliance/suggestions/${(await listOf(rule.id, clientId))[0]!.id}/explanation`,
+          people.ownerA,
+        ),
+      );
+    const missing = await explain(unknown);
+    expect(missing.dateSource).toMatchObject({ fixed: false, basis: 'UNKNOWN' });
+    expect(missing.inputs).toEqual([
+      expect.objectContaining({
+        field: 'FISCAL_YEAR_END',
+        clientValue: null,
+        updateAt: {
+          label: 'Edit Client > Fiscal year end',
+          href: `/clients/${unknown}?edit=1`,
+        },
+      }),
+    ]);
+    const saved = await explain(june);
+    expect(saved.dateSource.basis).toBe('FISCAL_YEAR');
+    expect(saved.inputs[0]?.clientValue).toBe('June 30');
+  });
+
   it('R09: a liability for another year needs review; a past date keeps its day and the deadline shows overdue', async () => {
     const lastYear = await mkClient('BUSINESS', {
       priorYearTaxLiabilityCents: 900_000,
@@ -538,10 +728,10 @@ describe('R08 and R09: fiscal-year due dates and the liability year a rule needs
 describe('D02: the client fiscal year-end and liability tax year, by staff and by the client', () => {
   const path = (clientId: string) => `/clients/${clientId}/compliance/fiscal-year`;
   /** The signed-in client's own route: `/api/v1/portal/{slug}/me/compliance/fiscal-year`. */
-  const portal = async (method: 'get' | 'put', body?: object) => {
+  const portal = async (method: 'get' | 'put', body?: object, who: Who = people.clientA) => {
     const req = request(app.getHttpServer())
       [method](`/api/v1/portal/${slugs.firmA}/me/compliance/fiscal-year`)
-      .set('authorization', `Bearer ${await tokenFor(people.clientA.email)}`)
+      .set('authorization', `Bearer ${await tokenFor(who.email)}`)
       .set('x-forwarded-for', viewer());
     return body === undefined ? req : req.send(body);
   };
@@ -656,6 +846,22 @@ describe('D02: the client fiscal year-end and liability tax year, by staff and b
       'NOT_FOUND',
     );
     expect(await changes(s.c2)).toEqual([]);
+  });
+
+  it('a spouse login reads the values and never changes them; an authorized login does neither', async () => {
+    const mine = exact(ClientFiscalYear, await portal('get'));
+    const views = () =>
+      auditMetadata(s.c1, 'client.compliance-facts.viewed').then((rows) => rows.length);
+    const before = await views();
+    expect(exact(ClientFiscalYear, await portal('get', undefined, people.spouseA))).toEqual(mine);
+    expect(await views()).toBe(before + 1);
+    const body = { fiscalYearEndMonth: 3, fiscalYearEndDay: 31, priorYearTaxYear: 2031 };
+    expectError(await portal('put', body, people.spouseA), 403, 'FORBIDDEN');
+    expectError(await portal('get', undefined, people.authorizedA), 403, 'FORBIDDEN');
+    expectError(await portal('put', body, people.authorizedA), 403, 'FORBIDDEN');
+    // Nothing changed, and only the read that was allowed is in the audit log.
+    expect(await views()).toBe(before + 1);
+    expect(exact(ClientFiscalYear, await portal('get'))).toEqual(mine);
   });
 
   it("Owners and Admins choose who may change them: a view-only role can't until given the right", async () => {

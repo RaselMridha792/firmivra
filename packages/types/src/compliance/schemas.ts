@@ -54,6 +54,7 @@ export const ComplianceErrorCode = z.enum([
   'RECURRENCE_STATE',
   'DUE_DATE_REQUIRED',
   'SUGGESTION_STATE',
+  'SUGGESTION_OUTDATED',
   'RULE_INACTIVE',
 ]);
 export type ComplianceErrorCode = z.infer<typeof ComplianceErrorCode>;

@@ -11,7 +11,7 @@ export const cases: CaseModule['cases'] = {
   // Red-N4
   [`POST ${BASE}/deadlines/:id/change-preview`]: {
     params: deadline,
-    body: { dueOn: '2031-04-15', statutoryDueOn: null, paymentDueOn: null, reminders: [] },
+    body: { dueOn: '2031-04-15', paymentDueOn: null, reminders: [] },
   },
   // Red-N3
   [`GET ${BASE}/suggestions/:id/explanation`]: { params: { id: 'complianceSuggestion' } },

@@ -8,12 +8,15 @@ export interface RuleConditions {
   services: string[];
   priorYearLiabilityOverCents: number | null;
   criteria: Record<string, unknown>;
+  /** The formula the date was counted with (R08), when it came from the client's year-end. */
+  countsFrom: { monthsAfterYearEnd: number; day: number } | null;
 }
 
 /** The client's recorded values the rule reads. */
 export interface ClientInputs {
   id: string;
   status: string;
+  accountType: string;
   entityType: string | null;
   state: string | null;
   services: string[];
@@ -52,6 +55,10 @@ const entityText = (text: string) => {
   const c = classificationOf(text);
   return c && c !== 'LLC' ? CLASSIFICATION_LABEL[c] : text.slice(0, 60);
 };
+const countsFromText = (r: { monthsAfterYearEnd: number; day: number }) =>
+  `The year-end the due date counts from (day ${r.day}, ${r.monthsAfterYearEnd} ${
+    r.monthsAfterYearEnd === 1 ? 'month' : 'months'
+  } after)`;
 const dollars = (cents: number) => `$${(cents / 100).toLocaleString('en-US')}`;
 
 /**
@@ -125,15 +132,22 @@ export function ruleInputsOf(rule: RuleConditions, client: ClientInputs): Compli
     });
   }
   const fiscalMonth = rule.criteria['fiscalYearEndMonth'] ?? rule.criteria['fiscalYear'];
-  if (fiscalMonth !== undefined) {
+  if (fiscalMonth !== undefined || rule.countsFrom) {
     const month = Number(fiscalMonth);
+    const asks = [
+      ...(fiscalMonth === undefined ? [] : [MONTHS[month - 1] ?? String(fiscalMonth)]),
+      ...(rule.countsFrom ? [countsFromText(rule.countsFrom)] : []),
+    ];
     inputs.push({
       field: 'FISCAL_YEAR_END',
       label: 'Fiscal year end',
-      ruleAsks: MONTHS[month - 1] ?? String(fiscalMonth),
+      ruleAsks: asks.join('; '),
       clientValue:
         client.fiscalYearEndMonth === null
-          ? null
+          ? // An individual files by the calendar year, so a date counted from it misses nothing.
+            fiscalMonth === undefined && client.accountType === 'INDIVIDUAL'
+            ? 'None saved: the calendar year is used'
+            : null
           : `${MONTHS[client.fiscalYearEndMonth - 1] ?? client.fiscalYearEndMonth}${
               client.fiscalYearEndDay ? ` ${client.fiscalYearEndDay}` : ''
             }`,

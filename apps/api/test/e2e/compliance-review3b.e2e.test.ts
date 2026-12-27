@@ -104,7 +104,11 @@ const auditActions = (entityId: string, businessId = ids.firmA) =>
   );
 
 const DAY = 86_400_000;
-const today = () => new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+// The firm's own day (New York unless it set another zone): what the API judges dates by.
+const today = () =>
+  new Date(
+    `${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())}T00:00:00.000Z`,
+  );
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const plus = (n: number) => iso(new Date(today().getTime() + n * DAY));
 
@@ -210,7 +214,7 @@ describe('D05: four separate due dates', () => {
     const before = await overview(d.id);
     expect(before.dueDates).toEqual({
       original: { date: '2031-03-15', basis: 'STATUTORY' },
-      adjusted: { date: '2031-03-17', movedFor: 'WEEKEND' },
+      adjusted: { date: '2031-03-17', movedFor: 'WEEKEND', applies: true },
       extendedFiling: { date: null, filedOn: null },
       payment: { date: '2031-03-15', filingExtensionDoesNotApply: false },
     });
@@ -229,14 +233,25 @@ describe('D05: four separate due dates', () => {
 
   it('moves a federal holiday and leaves a business day alone', async () => {
     // 2031-07-04 is a Friday (Independence Day); 2031-07-08 is a Tuesday.
-    const holiday = await mkDeadline({ dueOn: '2031-07-04' });
+    const holiday = await mkDeadline({ source: 'GOVERNMENT', dueOn: '2031-07-04' });
     expect((await overview(holiday.id)).dueDates).toMatchObject({
       original: { date: '2031-07-04', basis: 'ENTERED' },
-      adjusted: { date: '2031-07-07', movedFor: 'HOLIDAY' },
+      adjusted: { date: '2031-07-07', movedFor: 'HOLIDAY', applies: true },
       payment: { date: null, filingExtensionDoesNotApply: false },
     });
-    const plain = await mkDeadline({ dueOn: '2031-07-08' });
-    expect((await overview(plain.id)).dueDates.adjusted).toEqual({ date: null, movedFor: null });
+    const plain = await mkDeadline({ source: 'GOVERNMENT', dueOn: '2031-07-08' });
+    expect((await overview(plain.id)).dueDates.adjusted).toEqual({
+      date: null,
+      movedFor: null,
+      applies: true,
+    });
+    // The firm's own deadline on the holiday is due that day.
+    const firm = await mkDeadline({ dueOn: '2031-07-04' });
+    expect(await overview(firm.id)).toMatchObject({
+      officialDueOn: '2031-07-04',
+      internalTargetOn: null,
+      dueDates: { adjusted: { date: null, movedFor: null, applies: false } },
+    });
   });
 
   it('has the deadline reach: Staff see their clients only, firm B never', async () => {
@@ -293,6 +308,19 @@ describe('Red-N1: the deadline header', () => {
       nextReminder: { on: '2031-02-24', daysBefore: 14, inApp: true, channels: [] },
     });
     expect(h.dueDates.original).toEqual({ date: '2031-03-15', basis: 'STATUTORY' });
+  });
+
+  it('shows no internal target when the due date is only the weekend original', async () => {
+    const d = await mkDeadline({
+      source: 'GOVERNMENT',
+      statutoryDueOn: '2031-03-15',
+      dueOn: '2031-03-15',
+    });
+    expect(await overview(d.id)).toMatchObject({
+      officialDueOn: '2031-03-17',
+      internalTargetOn: null,
+      nextAction: 'ASSIGN_OWNER',
+    });
   });
 
   it('asks for an owner, then a follow-up, then filing once past due, and nothing when closed', async () => {
@@ -554,7 +582,6 @@ describe('Red-N4: preview a deadline edit before saving', () => {
       DeadlineChangePreview,
       await preview(d.id, {
         dueOn: '2031-04-20',
-        statutoryDueOn: null,
         paymentDueOn: '2031-04-15',
         reminders: [
           { daysBefore: 7, inApp: true },
@@ -584,6 +611,47 @@ describe('Red-N4: preview a deadline edit before saving', () => {
     expect(await auditActions(d.id)).toContain('compliance.deadline.change-previewed');
   });
 
+  it('shows the statutory date the save will keep, and the save keeps it', async () => {
+    // A government deadline with no statutory date on file.
+    const d = await mkDeadline({ source: 'GOVERNMENT', dueOn: '2031-04-15', reminders: [] });
+    expect(d.statutoryDueOn).toBeNull();
+    const body = { dueOn: '2031-04-10', paymentDueOn: null, reminders: [] };
+    const statutory = async (over: object = {}) =>
+      exact(DeadlineChangePreview, await preview(d.id, { ...body, ...over })).dates[1];
+    const added = { field: 'STATUTORY', before: null, after: '2031-04-15', change: 'ADDED' };
+    expect(await statutory()).toEqual(added);
+    // Saved as the firm's own in the same edit, it has none.
+    expect(await statutory({ source: 'FIRM' })).toMatchObject({ after: null, change: 'STAYS' });
+    const saved = exact(
+      ComplianceDeadline,
+      await call('patch', `/compliance/deadlines/${d.id}`, people.ownerA, {
+        dueOn: '2031-04-10',
+        dueOverrideReason: 'Fake: filed early',
+      }),
+    );
+    expect(saved).toMatchObject({ dueOn: '2031-04-10', statutoryDueOn: '2031-04-15' });
+  });
+
+  it('warns of a due date after the extended filing date, which the save refuses', async () => {
+    const d = await mkDeadline({ dueOn: '2031-04-15', reminders: [] });
+    expect(
+      (await act(d.id, 'extension', { filedOn: plus(0), extendedDueOn: '2031-10-15' })).status,
+    ).toBe(200);
+    const body = { paymentDueOn: null, reminders: [] };
+    const late = exact(
+      DeadlineChangePreview,
+      await preview(d.id, { ...body, dueOn: '2031-10-16' }),
+    );
+    expect(late.dueAfterExtended).toBe(true);
+    const ok = exact(DeadlineChangePreview, await preview(d.id, { ...body, dueOn: '2031-10-14' }));
+    expect(ok.dueAfterExtended).toBe(false);
+    expectError(
+      await call('patch', `/compliance/deadlines/${d.id}`, people.ownerA, { dueOn: '2031-10-16' }),
+      409,
+      'DEADLINE_STATE',
+    );
+  });
+
   it('keeps reminders on the extended date when the due date moves', async () => {
     const d = await mkDeadline({
       dueOn: '2031-04-15',
@@ -596,7 +664,6 @@ describe('Red-N4: preview a deadline edit before saving', () => {
       DeadlineChangePreview,
       await preview(d.id, {
         dueOn: '2031-04-10',
-        statutoryDueOn: null,
         paymentDueOn: null,
         reminders: [{ daysBefore: 5, inApp: true }],
       }),
@@ -610,7 +677,7 @@ describe('Red-N4: preview a deadline edit before saving', () => {
   it('has the deadline reach and refuses a bad body', async () => {
     const mine = await mkDeadline();
     const other = await mkDeadline({ clientId: s.c2 });
-    const body = { dueOn: '2031-05-01', statutoryDueOn: null, paymentDueOn: null, reminders: [] };
+    const body = { dueOn: '2031-05-01', paymentDueOn: null, reminders: [] };
     exact(DeadlineChangePreview, await preview(mine.id, body, people.staffA));
     expectError(await preview(other.id, body, people.staffA), 404, 'NOT_FOUND');
     expectError(await preview(mine.id, body, people.ownerB, ids.firmB), 404, 'NOT_FOUND');

@@ -5,6 +5,7 @@ import {
   statusChange,
 } from '../../src/compliance/compliance-deadline-actions.service.js';
 import {
+  fiscalBasisOf,
   fiscalDueDate,
   fiscalReason,
   liabilityYearIssue,
@@ -19,7 +20,7 @@ describe('R06: the reopen entry shows the values it kept', () => {
     filedOn: new Date('2026-04-10T00:00:00.000Z'),
   };
 
-  it('writes the kept filed-on day; the confirmation number is named, never its value', () => {
+  it('writes the kept filed-on day and confirmation number with their values', () => {
     const meta = statusChange(completed, {
       status: 'UPCOMING',
       completedAt: null,
@@ -30,9 +31,8 @@ describe('R06: the reopen entry shows the values it kept', () => {
       to: 'UPCOMING',
       kept: ['filedOn', 'confirmationNumber'],
       retainedFiledOn: '2026-04-10',
+      retainedConfirmationNumber: 'FAKE-CONF-1001',
     });
-    expect(meta).not.toHaveProperty('retainedConfirmationNumber');
-    expect(JSON.stringify(meta)).not.toContain('FAKE-CONF-1001');
   });
 
   it('names only what was there to keep', () => {
@@ -131,6 +131,21 @@ describe("R08: a formula date counts from the client's saved fiscal year-end", (
     expect(fiscalReason(fiscalDueDate(rule, 2026, facts(6, 30), 'BUSINESS'))).toBe(
       'fiscal year-end Jun 30, 2026 (saved on the client), due Sep 15, 2026',
     );
+  });
+});
+
+describe('R08: how a recorded date was found, read from its reason', () => {
+  const facts = (month: number | null) => ({ fiscalYearEndMonth: month, fiscalYearEndDay: null });
+  const reasonOf = (month: number | null, accountType: string) =>
+    `Rule "Fake" v1 applies; ${fiscalReason(
+      fiscalDueDate({ monthsAfterYearEnd: 3, day: 15 }, 2031, facts(month), accountType),
+    )}`;
+  it('reads back what the generation wrote, and nothing for a given date', () => {
+    expect(fiscalBasisOf(reasonOf(6, 'BUSINESS'))).toBe('FISCAL_YEAR');
+    expect(fiscalBasisOf(reasonOf(null, 'INDIVIDUAL'))).toBe('CALENDAR_FALLBACK');
+    expect(fiscalBasisOf(reasonOf(null, 'BUSINESS'))).toBe('UNKNOWN');
+    expect(fiscalBasisOf('Rule "Fake" v1 applies')).toBeNull();
+    expect(fiscalBasisOf('Rule "fiscal year-end unknown" v1 applies')).toBeNull();
   });
 });
 

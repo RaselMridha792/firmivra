@@ -8,14 +8,14 @@ import type {
   DeadlineChangePreview,
   DeadlineChangePreviewRequest,
 } from '@firmivra/types';
+import { ComplianceFormulaRule } from '@firmivra/types';
 import type { z } from 'zod';
-import { firmTimeZone } from '../appointments/calendar-data.js';
 import { LIVE_TASK } from '../tasks/task-common.js';
-import { zonedDate } from '../appointments/calendar.js';
 import { AuditService } from '../audit/audit.service.js';
 import { TenantPrisma } from '../database/database.module.js';
 import {
   clientReach,
+  firmToday,
   type ComplianceActor,
   loadSettings,
   reachWhere,
@@ -23,9 +23,24 @@ import {
   toRow,
   txOf,
 } from './compliance.mappers.js';
+import { fiscalBasisOf } from './compliance-fiscal.js';
 import { manualChecksOf, ruleInputsOf } from './compliance-explain.js';
-import { changePreviewOf, headerOf, nextActionOf, riskReasonsOf } from './compliance-overview.js';
-import { addDays, day, errors, isoDay, OPEN_STATUSES, parseDay } from './compliance.shared.js';
+import {
+  changePreviewOf,
+  headerOf,
+  judgedDueOn,
+  nextActionOf,
+  riskReasonsOf,
+} from './compliance-overview.js';
+import {
+  addDays,
+  day,
+  daysBetween,
+  errors,
+  isoDay,
+  OPEN_STATUSES,
+  parseDay,
+} from './compliance.shared.js';
 
 /**
  * Compliance Review 3 (firmivra-team #91, part 2): what Compliance works out beyond the stored
@@ -41,8 +56,7 @@ export class ComplianceInsightsService {
 
   /** The firm's calendar day now, in its time zone (business settings). */
   private async firmDay(businessId: string): Promise<string> {
-    const timeZone = await firmTimeZone(txOf(this.tenantPrisma.db), businessId);
-    return zonedDate(timeZone, Date.now());
+    return isoDay(await firmToday(txOf(this.tenantPrisma.db), businessId));
   }
 
   /**
@@ -60,6 +74,8 @@ export class ComplianceInsightsService {
       select: {
         id: true,
         clientId: true,
+        source: true,
+        recurrence: { select: { holidayRule: true } },
         statutoryDueOn: true,
         dueOn: true,
         extensionFiledOn: true,
@@ -104,25 +120,38 @@ export class ComplianceInsightsService {
           reachWhere(actor),
         ],
       },
-      select: rowSelect,
+      select: {
+        ...rowSelect,
+        statutoryDueOn: true,
+        extensionFiledOn: true,
+        paymentDueOn: true,
+        recurrence: { select: { holidayRule: true } },
+      },
       orderBy: [{ dueOn: 'asc' }, { id: 'asc' }],
       take: 1000,
     });
     const at = parseDay(today);
     const all: ComplianceWorkQueueItem[] = rows
-      .map((r) => toRow(r, at, settings.dueSoonDays))
-      .map((deadline) => ({
-        deadline,
-        reasons: riskReasonsOf(deadline, settings.atRiskDays),
-        nextAction: nextActionOf(
-          {
-            status: deadline.status,
-            assignedUserId: deadline.assignedTo?.userId ?? null,
-            effectiveDue: deadline.extendedDueOn ?? deadline.dueOn,
-          },
-          today,
-        ),
-      }))
+      .map((r) => {
+        const deadline = toRow(r, at, settings.dueSoonDays);
+        // As the header judges it: a weekend original is not past due before its official date.
+        const effectiveDue = judgedDueOn(r);
+        return {
+          deadline,
+          reasons: riskReasonsOf(
+            { ...deadline, daysUntilDue: daysBetween(at, parseDay(effectiveDue)) },
+            settings.atRiskDays,
+          ),
+          nextAction: nextActionOf(
+            {
+              status: deadline.status,
+              assignedUserId: deadline.assignedTo?.userId ?? null,
+              effectiveDue,
+            },
+            today,
+          ),
+        };
+      })
       .filter((x) => x.reasons.length > 0)
       .sort(
         (a, b) =>
@@ -175,6 +204,7 @@ export class ComplianceInsightsService {
           select: {
             id: true,
             status: true,
+            accountType: true,
             profile: { select: { entityType: true, state: true } },
             complianceFacts: {
               select: {
@@ -204,6 +234,9 @@ export class ComplianceInsightsService {
     const facts = client.complianceFacts;
     const entry = rule.calendarEntry;
     const dueOn = isoDay(r.dueOn);
+    // Dismissing replaces the reason, and with it how the date was found.
+    const basis = fiscalBasisOf(r.reason);
+    const formula = basis ? ComplianceFormulaRule.safeParse(entry?.rule).data : undefined;
     await this.audit.log(
       'compliance.suggestion.explained',
       { type: 'compliance_applicability_record', id },
@@ -222,10 +255,12 @@ export class ComplianceInsightsService {
           services: rule.services,
           priorYearLiabilityOverCents: rule.priorYearLiabilityOverCents,
           criteria,
+          countsFrom: formula ?? null,
         },
         {
           id: client.id,
           status: client.status,
+          accountType: client.accountType,
           entityType: client.profile?.entityType ?? null,
           state: client.profile?.state ?? null,
           services: [...new Set(client.engagements.map((e) => e.service.kind))],
@@ -242,6 +277,7 @@ export class ComplianceInsightsService {
             name: entry.name,
             dueOn,
             fixed: day(entry.dueOn) === dueOn,
+            basis,
             calendar: {
               name: entry.calendar.name,
               authority: entry.calendar.authority,
@@ -256,6 +292,7 @@ export class ComplianceInsightsService {
             name: rule.recurrence?.name ?? rule.name,
             dueOn,
             fixed: false,
+            basis: null,
             calendar: null,
           },
     };
@@ -275,6 +312,7 @@ export class ComplianceInsightsService {
       where: { AND: [{ businessId, id }, reachWhere(actor)] },
       select: {
         clientId: true,
+        source: true,
         dueOn: true,
         extendedDueOn: true,
         statutoryDueOn: true,

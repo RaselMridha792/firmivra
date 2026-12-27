@@ -27,6 +27,7 @@ import {
   reachWhere,
   rowSelect,
   toClientRef,
+  firmToday,
   toDetail,
   toRow,
   txOf,
@@ -48,7 +49,6 @@ import {
   overdueWhere,
   parseDay,
   percent,
-  todayOf,
 } from './compliance.shared.js';
 
 type ListQuery = z.output<typeof ComplianceDeadlinesQuery>;
@@ -203,7 +203,7 @@ export class ComplianceDeadlinesService {
     q: ListQuery,
   ): Promise<ComplianceDeadlinePage> {
     const db = this.tenantPrisma.db;
-    const today = todayOf();
+    const today = await firmToday(txOf(db), businessId);
     const settings = await loadSettings(txOf(db), businessId);
     const where = this.whereOf(businessId, actor, q, today, settings.dueSoonDays);
     const [rows, total] = await Promise.all([
@@ -232,7 +232,7 @@ export class ComplianceDeadlinesService {
   /** The list's filters as a CSV (the permission grid's EXPORT). No notes, only what the list shows. */
   async exportCsv(businessId: string, actor: ComplianceActor, q: ListQuery): Promise<string> {
     const db = this.tenantPrisma.db;
-    const today = todayOf();
+    const today = await firmToday(txOf(db), businessId);
     const settings = await loadSettings(txOf(db), businessId);
     const rows = await db.complianceDeadline.findMany({
       where: this.whereOf(businessId, actor, q, today, settings.dueSoonDays),
@@ -305,7 +305,7 @@ export class ComplianceDeadlinesService {
 
   async summary(businessId: string, actor: ComplianceActor): Promise<ComplianceSummary> {
     const db = this.tenantPrisma.db;
-    const today = todayOf();
+    const today = await firmToday(txOf(db), businessId);
     const settings = await loadSettings(txOf(db), businessId);
     const monthStart = utc(today.getUTCFullYear(), today.getUTCMonth(), 1);
     const prevMonthStart = utc(today.getUTCFullYear(), today.getUTCMonth() - 1, 1);
@@ -391,9 +391,11 @@ export class ComplianceDeadlinesService {
   }
 
   async atRisk(businessId: string, actor: ComplianceActor): Promise<ComplianceAtRiskList> {
-    const settings = await loadSettings(txOf(this.tenantPrisma.db), businessId);
+    const db = txOf(this.tenantPrisma.db);
+    const settings = await loadSettings(db, businessId);
+    const today = await firmToday(db, businessId);
     const open = await this.openRows(businessId, actor);
-    const items = atRiskClients(open, todayOf(), settings.atRiskDays).slice(0, 200);
+    const items = atRiskClients(open, today, settings.atRiskDays).slice(0, 200);
     await this.audit.log(
       'compliance.at-risk.viewed',
       { type: 'compliance' },
@@ -408,7 +410,7 @@ export class ComplianceDeadlinesService {
     q: z.output<typeof ComplianceByClientQuery>,
   ): Promise<ComplianceByClientPage> {
     const db = this.tenantPrisma.db;
-    const today = todayOf();
+    const today = await firmToday(txOf(db), businessId);
     const settings = await loadSettings(txOf(db), businessId);
     const rows = await db.complianceDeadline.findMany({
       where: {
@@ -487,7 +489,7 @@ export class ComplianceDeadlinesService {
     q: z.output<typeof ComplianceCalendarMonthQuery>,
   ): Promise<ComplianceCalendarMonth> {
     const db = this.tenantPrisma.db;
-    const today = todayOf();
+    const today = await firmToday(txOf(db), businessId);
     const settings = await loadSettings(txOf(db), businessId);
     const month = q.month ?? isoDay(today).slice(0, 7);
     const [y, m] = month.split('-').map(Number) as [number, number];
@@ -553,7 +555,7 @@ export class ComplianceDeadlinesService {
       select: { id: true, displayName: true, clientNumber: true, accountType: true },
     });
     if (!client) throw errors.notFound();
-    const today = todayOf();
+    const today = await firmToday(txOf(db), businessId);
     const settings = await loadSettings(txOf(db), businessId);
     const [rows, suggestions] = await Promise.all([
       db.complianceDeadline.findMany({
@@ -599,7 +601,8 @@ export class ComplianceDeadlinesService {
     const db = this.tenantPrisma.db;
     const row = await findDeadline(txOf(db), businessId, actor, id);
     const settings = await loadSettings(txOf(db), businessId);
-    const detail = await toDetail(txOf(db), businessId, row, settings);
+    const today = await firmToday(txOf(db), businessId);
+    const detail = await toDetail(txOf(db), businessId, row, settings, today);
     await this.audit.log(
       'compliance.deadline.viewed',
       { type: 'compliance_deadline', id },

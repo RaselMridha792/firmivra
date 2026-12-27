@@ -39,6 +39,7 @@ import {
   isManager,
   loadSettings,
   reachWhere,
+  firmToday,
   toDetail,
   toTime,
 } from './compliance.mappers.js';
@@ -51,6 +52,7 @@ import {
   mapComplianceDbError,
   OPEN_STATUSES,
   toDay,
+  statutoryAfter,
 } from './compliance.shared.js';
 import { auditChanges } from '../audit/audit-changes.js';
 
@@ -60,8 +62,6 @@ type Reminders = z.output<typeof SaveRemindersRequest>['reminders'];
 
 const OPEN: readonly string[] = OPEN_STATUSES;
 const CLOSED: readonly string[] = CLOSED_STATUSES;
-/** Library and imported dates are statutory: moving one needs a reason and the Owner or an Admin. */
-const STATUTORY_SOURCES: readonly string[] = ['GOVERNMENT', 'IMPORTED'];
 
 /**
  * CD-F16 (Octavia, Oct 28): an edit's audit keeps each changed field before and after, for the
@@ -126,11 +126,18 @@ export function statusChange(
       ? ['confirmationNumber']
       : []),
   ];
-  // Compliance Review 3, R06: the reopen entry also writes the filed-on day it kept. The kept
-  // confirmation number is only named in `kept`; its value never goes into the audit log.
+  // Compliance Review 3, R06: the reopen entry also writes the filed-on day and the confirmation
+  // number it kept.
   const retained =
-    status === 'UPCOMING' && kept.includes('filedOn') && current.filedOn
-      ? { retainedFiledOn: current.filedOn.toISOString().slice(0, 10) }
+    status === 'UPCOMING'
+      ? {
+          ...(kept.includes('filedOn') && current.filedOn
+            ? { retainedFiledOn: isoDay(current.filedOn) }
+            : {}),
+          ...(kept.includes('confirmationNumber') && current.confirmationNumber
+            ? { retainedConfirmationNumber: current.confirmationNumber }
+            : {}),
+        }
       : {};
   return {
     from: current.status,
@@ -188,7 +195,9 @@ export class ComplianceDeadlineActionsService {
     id: string,
   ): Promise<ComplianceDeadline> {
     const row = await findDeadline(tx, businessId, actor, id);
-    return toDetail(tx, businessId, row, await loadSettings(tx, businessId));
+    const settings = await loadSettings(tx, businessId);
+    const today = await firmToday(tx, businessId);
+    return toDetail(tx, businessId, row, settings, today);
   }
 
   /** The client the caller reaches (404 otherwise), locked until the change commits. */
@@ -336,11 +345,7 @@ export class ComplianceDeadlineActionsService {
         const dueOn = body.dueOn ?? isoDay(current.dueOn);
         const dateMoved = dueOn !== isoDay(current.dueOn);
         const source = body.source ?? current.source;
-        const statutory = current.statutoryDueOn
-          ? isoDay(current.statutoryDueOn)
-          : STATUTORY_SOURCES.includes(source) && dateMoved
-            ? isoDay(current.dueOn)
-            : null;
+        const statutory = statutoryAfter(current.statutoryDueOn, source, current.dueOn, dueOn);
         const reason = body.dueOverrideReason ?? null;
         let override: Prisma.ComplianceDeadlineUncheckedUpdateInput = {};
         let moved = false;
@@ -851,7 +856,8 @@ export class ComplianceDeadlineActionsService {
    * Compliance Review 3, R07: moves the chosen linked tasks to a new due date, each in its own
    * transaction, so a task that cannot move never stops the others or undoes the ones that moved.
    * Every task answers with its outcome and, when it failed, why; a task not chosen is not
-   * touched. A retry sends only the failed tasks: a task is changed in place, never made again.
+   * touched, and one that is not linked to this deadline (any more) fails on its own. A retry
+   * sends only the failed tasks: a task is changed in place, never made again.
    */
   async updateLinkedTaskDates(
     businessId: string,
@@ -866,11 +872,6 @@ export class ComplianceDeadlineActionsService {
       });
       if (!row) throw errors.notFound();
       if (row.archivedAt) throw errors.deadlineState('This deadline is archived');
-      // Only this deadline's own tasks: any other id is refused before anything moves.
-      const linked = await tx.task.count({
-        where: { businessId, id: { in: body.taskIds }, deadlineId: row.id, ...LIVE_TASK },
-      });
-      if (linked !== body.taskIds.length) throw errors.notThisClients('task');
       return row;
     });
     const results: LinkedTaskDateResult[] = [];
@@ -960,7 +961,7 @@ export class ComplianceDeadlineActionsService {
       };
     }
     const { count } = await tx.task.updateMany({
-      where: { businessId, id: task.id, deadlineId: deadline.id, archivedAt: null },
+      where: { businessId, id: task.id, deadlineId: deadline.id, status: 'OPEN', archivedAt: null },
       data: { dueOn: toDay(dueOn), updatedAt: new Date() },
     });
     if (count === 0) return failed('The task changed meanwhile. Try again.');

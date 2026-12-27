@@ -149,7 +149,11 @@ const auditMetadata = (entityId: string, action: string, businessId = ids.firmA)
   );
 
 const DAY = 86_400_000;
-const today = () => new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+// The firm's own day (New York unless it set another zone): what the API judges dates by.
+const today = () =>
+  new Date(
+    `${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())}T00:00:00.000Z`,
+  );
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 /** The calendar day `n` days from today. */
 const plus = (n: number) => iso(new Date(today().getTime() + n * DAY));

@@ -46,6 +46,11 @@ export const errors = {
   dueDateRequired: () =>
     conflict('DUE_DATE_REQUIRED', 'This entry has no fixed date: give the due date'),
   suggestionState: (message: string) => conflict('SUGGESTION_STATE', message),
+  suggestionOutdated: () =>
+    conflict(
+      'SUGGESTION_OUTDATED',
+      "The client's fiscal year-end was saved after this suggestion. Generate the rule again, then confirm the new date",
+    ),
   ruleInactive: () => conflict('RULE_INACTIVE', 'This rule is switched off'),
   /** A request that passed the contract but cannot be stored. */
   invalid: (path: string, message: string) =>
@@ -172,6 +177,25 @@ export function adjustForHoliday(date: Date, rule: HolidayRule): Date {
   }
   return d;
 }
+
+/** Library and imported dates are statutory: moving one needs a reason and the Owner or an Admin. */
+const STATUTORY_SOURCES: readonly string[] = ['GOVERNMENT', 'IMPORTED'];
+
+/**
+ * The statutory date (`YYYY-MM-DD`) a deadline has once its due date is saved as `dueOn`: the one
+ * on file, or, for a government or imported deadline without one, the due date it moves from.
+ */
+export const statutoryAfter = (
+  statutoryDueOn: Date | null,
+  source: string,
+  currentDueOn: Date,
+  dueOn: string,
+): string | null =>
+  statutoryDueOn
+    ? isoDay(statutoryDueOn)
+    : STATUTORY_SOURCES.includes(source) && dueOn !== isoDay(currentDueOn)
+      ? isoDay(currentDueOn)
+      : null;
 
 export interface RepeatDefinition {
   frequency: DeadlineFrequency;

@@ -7,10 +7,19 @@ import type {
   ComplianceNextReminder,
   ComplianceRiskReason,
   DeadlineChangePreview,
+  DeadlineSource,
   DeadlineStatus,
   DeliveryChannel,
+  HolidayRule,
 } from '@firmivra/types';
-import { addDays, adjustForHoliday, day, isoDay, parseDay } from './compliance.shared.js';
+import {
+  addDays,
+  adjustForHoliday,
+  day,
+  isoDay,
+  parseDay,
+  statutoryAfter,
+} from './compliance.shared.js';
 
 /** The stored dates the four due dates come from. */
 export interface DueDateFields {
@@ -19,18 +28,28 @@ export interface DueDateFields {
   extensionFiledOn: Date | null;
   extendedDueOn: Date | null;
   paymentDueOn: Date | null;
+  source: DeadlineSource;
+  recurrence: { holidayRule: HolidayRule } | null;
 }
+
+/**
+ * Whether a weekend or holiday moves the deadline's official date: never when its recurring
+ * definition says not to, nor for the firm's own internal date.
+ */
+const movesOffWeekends = (d: Pick<DueDateFields, 'source' | 'recurrence'>) =>
+  d.recurrence ? d.recurrence.holidayRule !== 'NONE' : d.source !== 'FIRM';
 
 /**
  * D05 (Compliance Review 3): the original, weekend/holiday-adjusted, extended filing and payment
  * due dates, each on its own. The original is the statutory date when one is on file (otherwise
  * the due date as entered) and is never moved; the adjusted date is the next business day when
- * the original falls on a weekend or a US federal holiday; a filing extension never moves the
- * payment date.
+ * the original falls on a weekend or a US federal holiday (see movesOffWeekends); a filing
+ * extension never moves the payment date.
  */
 export function dueDatesOf(d: DueDateFields): ComplianceDueDates {
   const original = d.statutoryDueOn ?? d.dueOn;
-  const moved = adjustForHoliday(original, 'NEXT_BUSINESS_DAY');
+  const moves = movesOffWeekends(d);
+  const moved = adjustForHoliday(original, moves ? 'NEXT_BUSINESS_DAY' : 'NONE');
   const weekday = original.getUTCDay();
   // Moved off a weekday only for a federal holiday (adjustForHoliday moves nothing else).
   const movedFor =
@@ -44,7 +63,7 @@ export function dueDatesOf(d: DueDateFields): ComplianceDueDates {
       date: isoDay(original),
       basis: d.statutoryDueOn ? 'STATUTORY' : 'ENTERED',
     },
-    adjusted: { date: movedFor ? isoDay(moved) : null, movedFor },
+    adjusted: { date: movedFor ? isoDay(moved) : null, movedFor, applies: moves },
     extendedFiling: { date: day(d.extendedDueOn), filedOn: day(d.extensionFiledOn) },
     payment: {
       date: day(d.paymentDueOn),
@@ -56,7 +75,7 @@ export function dueDatesOf(d: DueDateFields): ComplianceDueDates {
 /** The open statuses: anything else (Completed, Not Applicable, Cancelled) needs nothing more. */
 const OPEN: readonly DeadlineStatus[] = ['UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'];
 
-/** What the next action is judged by. `effectiveDue` is the extended date, else the due date. */
+/** What the next action is judged by. `effectiveDue` is the date from judgedDueOn. */
 export interface ActionFields {
   status: DeadlineStatus;
   assignedUserId: string | null;
@@ -82,10 +101,25 @@ export interface HeaderFields extends DueDateFields {
   reminders: { daysBefore: number; inApp: boolean; channels: DeliveryChannel[] }[];
 }
 
+/** Whether the due date is only the original date, before the move off a weekend or holiday. */
+const isUnadjusted = (d: DueDateFields, dates: ComplianceDueDates) =>
+  dates.adjusted.date !== null && isoDay(d.dueOn) === dates.original.date;
+
+/**
+ * The day a deadline is past due after: the extended date when there is one, else the firm's due
+ * date, or the adjusted date when the due date is only the weekend or holiday original.
+ */
+export function judgedDueOn(d: DueDateFields): string {
+  const dates = dueDatesOf(d);
+  if (dates.extendedFiling.date) return dates.extendedFiling.date;
+  return isUnadjusted(d, dates) && dates.adjusted.date ? dates.adjusted.date : isoDay(d.dueOn);
+}
+
 /**
  * Red-N1: the deadline header. The official due date is the extended filing date when an
  * extension was filed, else the weekend/holiday-adjusted date, else the original; the firm's
- * internal target is its own due date only when that is another day. The next reminder is the
+ * internal target is its own due date only when that is another day the firm chose (never just
+ * the original date before it moved off a weekend or holiday). The next reminder is the
  * earliest one still to come (on or after `today`, the firm's day) on an open deadline.
  */
 export function headerOf(d: HeaderFields, today: string): Omit<ComplianceDeadlineOverview, 'id'> {
@@ -108,9 +142,12 @@ export function headerOf(d: HeaderFields, today: string): Omit<ComplianceDeadlin
     : [];
   return {
     officialDueOn,
-    internalTargetOn: d.extendedDueOn === null && working !== officialDueOn ? working : null,
+    internalTargetOn:
+      d.extendedDueOn === null && working !== officialDueOn && !isUnadjusted(d, dueDates)
+        ? working
+        : null,
     nextAction: nextActionOf(
-      { status: d.status, assignedUserId: d.assignedUserId, effectiveDue },
+      { status: d.status, assignedUserId: d.assignedUserId, effectiveDue: judgedDueOn(d) },
       today,
     ),
     nextReminder: upcoming[0] ?? null,
@@ -143,6 +180,7 @@ const minus = (date: string, days: number) => isoDay(addDays(parseDay(date), -da
 
 /** The stored deadline a change preview compares with. */
 export interface PreviewCurrent {
+  source: DeadlineSource;
   dueOn: Date;
   extendedDueOn: Date | null;
   statutoryDueOn: Date | null;
@@ -156,13 +194,15 @@ export interface PreviewCurrent {
  * Red-N4: what saving the edited dates and reminders would change on the deadline: each date and
  * each reminder before and after (a reminder falls `daysBefore` the date the deadline is judged
  * by, the extended date when one was filed, which an edit of the due date does not move), and
- * the open linked tasks, which keep their dates unless chosen in the linked-task step.
+ * the open linked tasks, which keep their dates unless chosen in the linked-task step. The
+ * statutory date is what the save will leave: moving a government or imported deadline that has
+ * none on file keeps its due date until now as the statutory one.
  */
 export function changePreviewOf(
   current: PreviewCurrent,
   next: {
     dueOn: string;
-    statutoryDueOn: string | null;
+    source?: DeadlineSource | undefined;
     paymentDueOn: string | null;
     reminders: { daysBefore: number }[];
   },
@@ -170,6 +210,12 @@ export function changePreviewOf(
   const dueBefore = isoDay(current.dueOn);
   const judgedBefore = day(current.extendedDueOn) ?? dueBefore;
   const judgedAfter = day(current.extendedDueOn) ?? next.dueOn;
+  const statutory = statutoryAfter(
+    current.statutoryDueOn,
+    next.source ?? current.source,
+    current.dueOn,
+    next.dueOn,
+  );
   const oldDays = new Set(current.reminders.map((r) => r.daysBefore));
   const newDays = new Set(next.reminders.map((r) => r.daysBefore));
   const reminders = [...new Set([...oldDays, ...newDays])]
@@ -192,9 +238,14 @@ export function changePreviewOf(
   return {
     dates: [
       date('DUE', dueBefore, next.dueOn),
-      date('STATUTORY', day(current.statutoryDueOn), next.statutoryDueOn),
+      date('STATUTORY', day(current.statutoryDueOn), statutory),
       date('PAYMENT', day(current.paymentDueOn), next.paymentDueOn),
     ],
+    // The save refuses a due date moved past the extended filing date.
+    dueAfterExtended:
+      next.dueOn !== dueBefore &&
+      current.extendedDueOn !== null &&
+      next.dueOn > isoDay(current.extendedDueOn),
     remindersCountFrom: { field: current.extendedDueOn ? 'EXTENDED' : 'DUE', on: judgedAfter },
     reminders,
     tasks: current.tasks.map((t) => ({

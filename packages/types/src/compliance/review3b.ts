@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ApplicabilityDecision, DeliveryChannel } from '../db-enums.js';
+import { ApplicabilityDecision, DeadlineSource, DeliveryChannel } from '../db-enums.js';
 import {
   ComplianceDay,
   ComplianceDeadlineRow,
@@ -32,6 +32,8 @@ export type ComplianceOriginalDueDate = z.infer<typeof ComplianceOriginalDueDate
 export const ComplianceAdjustedDueDate = z.object({
   date: ComplianceDay.nullable(),
   movedFor: z.enum(['WEEKEND', 'HOLIDAY']).nullable(),
+  /** False when this deadline is never moved: a firm-internal date, or a schedule set not to move. */
+  applies: z.boolean(),
 });
 export type ComplianceAdjustedDueDate = z.infer<typeof ComplianceAdjustedDueDate>;
 
@@ -100,7 +102,8 @@ export const ComplianceDeadlineOverview = z.object({
   officialDueOn: ComplianceDay,
   /**
    * N1: the firm's own working date (the deadline's due date) when it is not the official due
-   * date; null when they are the same day.
+   * date; null when they are the same day, or when the due date is only the original date before
+   * it moved off a weekend or holiday.
    */
   internalTargetOn: ComplianceDay.nullable(),
   nextAction: ComplianceNextAction,
@@ -185,13 +188,17 @@ export type ComplianceRuleInput = z.infer<typeof ComplianceRuleInput>;
 /**
  * Where the suggested date came from: a library calendar entry (its calendar, version and official
  * source) or a recurring definition. `fixed` is true when the date is the library entry's own
- * fixed date, false when it was given or calculated when the suggestions were made.
+ * fixed date, false when it was given or calculated when the suggestions were made. `basis` says
+ * what a formula date was counted from (R08): the client's saved fiscal year-end, the calendar year
+ * for an individual without one, or the calendar year until the client's year-end is known. It is
+ * null for any other date, and once a suggestion is dismissed.
  */
 export const ComplianceSuggestionDateSource = z.object({
   kind: z.enum(['LIBRARY_ENTRY', 'RECURRENCE']),
   name: z.string(),
   dueOn: ComplianceDay,
   fixed: z.boolean(),
+  basis: z.enum(['FISCAL_YEAR', 'CALENDAR_FALLBACK', 'UNKNOWN']).nullable(),
   calendar: z
     .object({
       name: z.string(),
@@ -234,7 +241,8 @@ export type ComplianceSuggestionExplanation = z.infer<typeof ComplianceSuggestio
  */
 export const DeadlineChangePreviewRequest = z.strictObject({
   dueOn: ComplianceDay,
-  statutoryDueOn: ComplianceDay.nullable(),
+  /** The source the edit saves; left out, the deadline keeps its own. */
+  source: DeadlineSource.optional(),
   paymentDueOn: ComplianceDay.nullable(),
   reminders: ComplianceReminders,
 });
@@ -244,7 +252,10 @@ export const ComplianceChangeKind = z.enum(['CHANGES', 'STAYS', 'ADDED', 'REMOVE
 export type ComplianceChangeKind = z.infer<typeof ComplianceChangeKind>;
 
 export const DeadlineChangePreview = z.object({
-  /** The due date, the statutory date and the payment date, each before and after. */
+  /**
+   * The due date, the statutory date and the payment date, each before and after. Moving a
+   * government or imported deadline with no statutory date keeps its old due date as one.
+   */
   dates: z
     .array(
       z.object({
@@ -255,6 +266,8 @@ export const DeadlineChangePreview = z.object({
       }),
     )
     .length(3),
+  /** True when the new due date is after the extended filing date, which the save refuses. */
+  dueAfterExtended: z.boolean(),
   /**
    * The date the reminders count back from after saving: the due date, or the extended filing
    * date once an extension is filed (an edit of the due date does not move it then).

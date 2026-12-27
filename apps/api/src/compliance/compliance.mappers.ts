@@ -8,6 +8,8 @@ import type {
   MemberRef,
 } from '@firmivra/types';
 import type { ClientsActor } from '../clients/clients.service.js';
+import { firmTimeZone } from '../appointments/calendar-data.js';
+import { zonedDate } from '../appointments/calendar.js';
 import { LIVE_TASK } from '../tasks/task-common.js';
 import { memberNames } from '../workspaces/common.js';
 import {
@@ -17,8 +19,8 @@ import {
   displayStatusOf,
   effectiveDue,
   errors,
-  isoDay,
   OPEN_STATUSES,
+  parseDay,
 } from './compliance.shared.js';
 
 export type ComplianceActor = ClientsActor;
@@ -26,6 +28,13 @@ export type Db = TxClient;
 
 /** The firm's request-scoped client, typed as the transaction client the helpers take. */
 export const txOf = (db: ScopedClient): TxClient => db as unknown as TxClient;
+
+/**
+ * The firm's calendar day now, in its time zone (business settings): the day every deadline's
+ * status, days left and next action are counted from.
+ */
+export const firmToday = async (db: Db, businessId: string): Promise<Date> =>
+  parseDay(zonedDate(await firmTimeZone(db, businessId), Date.now()));
 
 /** Owner and Admin; Staff and the five newer roles are scoped to their assigned clients. */
 export const isManager = (actor: ComplianceActor): boolean => actor.role !== 'STAFF';
@@ -185,9 +194,8 @@ export async function toDetail(
   businessId: string,
   d: DeadlineDetailData,
   settings: ComplianceSettings,
-  now = new Date(),
+  today: Date,
 ): Promise<ComplianceDeadline> {
-  const today = new Date(`${isoDay(now)}T00:00:00.000Z`);
   const names = await memberNames(db as TxClient, businessId, [
     d.createdByUserId,
     d.completedByUserId,

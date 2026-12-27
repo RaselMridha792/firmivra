@@ -65,6 +65,19 @@ export function fiscalReason(due: FiscalDue): string {
   }
 }
 
+/**
+ * How the date of a recorded suggestion was found, read from the words fiscalReason kept in its
+ * reason; null when the date was given, or was not a formula's.
+ */
+export function fiscalBasisOf(reason: string): FiscalBasis | null {
+  if (/; fiscal year-end unknown: /.test(reason)) return 'UNKNOWN';
+  if (/; calendar-year fallback: /.test(reason)) return 'CALENDAR_FALLBACK';
+  if (/; fiscal year-end \w{3} \d{1,2}, \d{4} \(saved on the client\), due /.test(reason)) {
+    return 'FISCAL_YEAR';
+  }
+  return null;
+}
+
 /** The criteria key that names the liability year a rule needs (R09). */
 export const LIABILITY_YEAR_KEY = 'liabilityTaxYear';
 
