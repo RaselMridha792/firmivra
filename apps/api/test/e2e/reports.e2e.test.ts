@@ -2463,3 +2463,136 @@ describe('Tax Planning in central Reports (Tax Planning Review 2 C18)', () => {
     expect(planNames(other)).not.toContain(names.mine);
   });
 });
+
+// Last: its open invoices would change the invoice reports above.
+describe('AR Aging (Reports Review 3 R04)', () => {
+  it('ages what is left to pay from the due date, on the page and in the file, for this firm and those who may see money', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(
+      new Date(),
+    );
+    const due = (daysLate: number) => new Date(Date.parse(today) - daysLate * DAY);
+    // INV-A-1 of the fixtures is $100.00, 10 days late; INV-A-2 is paid in full, so it is not here.
+    let partly = '';
+    await inFirm('a', async (tx) => {
+      for (const [n, cents, late, issuedAt] of [
+        ['A1', 8_000, 0, ago(30)],
+        // Invoiced long ago, not due yet: the invoice date does not age it.
+        ['A2', 4_000, -5, ago(400)],
+        ['A3', 7_000, null, ago(200)],
+        ['A4', 1_000, 30, ago(60)],
+        ['A5', 2_000, 31, ago(60)],
+        ['A6', 3_000, 60, ago(90)],
+        ['A7', 6_000, 61, ago(90)],
+        ['A8', 9_000, 90, ago(120)],
+        // Invoiced today, due long ago: aged by its due date.
+        ['A9', 11_000, 91, new Date()],
+      ] as const) {
+        const inv = await tx.invoice.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c1,
+            number: `INV-${n}-${run}`,
+            ...(late === null ? {} : { dueOn: due(late) }),
+          },
+          select: { id: true },
+        });
+        if (n === 'A1') partly = inv.id;
+        await tx.invoiceLine.create({
+          data: {
+            businessId: firms.a,
+            invoiceId: inv.id,
+            description: 'Fake',
+            unitAmountCents: cents,
+          },
+        });
+        await tx.invoice.update({ where: { id: inv.id }, data: { status: 'OPEN', issuedAt } });
+      }
+    });
+    const recorded = ok(
+      await call('post', `/invoices/${partly}/offline-payments`, people.ownerA, {
+        method: 'CHECK',
+        amountCents: 3_000,
+        reference: 'CHK-1002',
+        receivedOn: today,
+        idempotencyKey: randomUUID(),
+      }),
+    ) as { offlinePayments: { id: string }[] };
+
+    const r = await quick('ar_aging');
+    const lines = (x: typeof r) =>
+      x.table.rows.map(({ cells: c }) => [c.agingBucket, c.count, c.balanceDue, c.total, c.paid]);
+    expect(lines(r)).toEqual([
+      ['Current', 3, 16_000, 19_000, 3_000],
+      ['1-30 days', 2, 11_000, 11_000, 0],
+      ['31-60 days', 2, 5_000, 5_000, 0],
+      ['61-90 days', 2, 15_000, 15_000, 0],
+      ['91+ days', 1, 11_000, 11_000, 0],
+    ]);
+    expect(r.table.totals).toEqual({ count: 10, balanceDue: 58_000, total: 61_000, paid: 3_000 });
+    expect(r.kpis.find((k) => k.key === 'balanceDue')?.value).toBe(58_000);
+    expect(r.range).toMatchObject({ from: today, to: today });
+    expect(r.notices.join(' ')).toMatch(/due date/);
+    expect(r.chart).toBeNull();
+    // What is owed does not depend on the range asked for.
+    const old = await quick('ar_aging', {
+      date: { rule: 'FIXED', from: '2020-01-01', to: '2020-01-31' },
+    });
+    expect(lines(old)).toEqual(lines(r));
+
+    // The invoices behind it: a report of its own on the same source.
+    const detail = await result({
+      target: {
+        kind: 'DEFINITION',
+        definition: def({
+          category: 'FINANCIAL',
+          dataSource: 'receivables',
+          columns: ['number', 'agingBucket', 'balanceDue'],
+          filters: { conditions: [{ field: 'agingBucket', op: 'IS', value: '91+ days' }] },
+        }),
+      },
+    });
+    expect(detail.table.rows.map((x) => x.cells)).toEqual([
+      { number: `INV-A9-${run}`, agingBucket: '91+ days', balanceDue: 11_000 },
+    ]);
+
+    // The file has the same rows and totals.
+    const made = ReportRunStatusView.parse(
+      ok(
+        await call('post', '/reports/exports', people.ownerA, {
+          run: { target: { kind: 'SYSTEM', key: 'ar_aging' } },
+          format: 'CSV',
+        }),
+      ),
+    );
+    const stored = await inFirm('a', (tx) =>
+      tx.reportRun.findFirstOrThrow({ where: { id: made.runId } }),
+    );
+    const csv = files.objects.get(stored.s3Key!)!.toString('utf8');
+    expect(csv).toContain('"Aging Bucket","Count","Balance Due","Invoice Total","Amount Paid"');
+    expect(csv).toContain('"Current","3","160.00","190.00","30.00"');
+    expect(csv.trim().split('\r\n').at(-1)).toBe('"Total","10","580.00","610.00","30.00"');
+
+    // Money: Staff and a Manager without Manage on Reports are refused; firm B has none of it.
+    for (const who of [people.staffA, people.managerA])
+      expectError(
+        await runReport({ target: { kind: 'SYSTEM', key: 'ar_aging' } }, who),
+        403,
+        'FIELD_NOT_ALLOWED',
+      );
+    const other = ReportResult.parse(
+      ok(await runReport({ target: { kind: 'SYSTEM', key: 'ar_aging' } }, people.ownerB, 'b')),
+    );
+    expect(other.table.rows).toEqual([]);
+
+    // A voided payment is owed again.
+    ok(
+      await call(
+        'post',
+        `/invoices/${partly}/offline-payments/${recorded.offlinePayments[0]!.id}/void`,
+        people.ownerA,
+        { reason: 'Fake: the test is over' },
+      ),
+    );
+    expect((await quick('ar_aging')).table.totals).toMatchObject({ balanceDue: 61_000, paid: 0 });
+  });
+});

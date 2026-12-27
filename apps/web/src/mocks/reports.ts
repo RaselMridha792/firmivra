@@ -143,9 +143,19 @@ const NAMES = [
 ];
 const STAFF = ['Alex Rivera', 'Sam Staff', 'Mock User', 'Dana Cole'];
 
+/** As the API's receivables source (sources.ts): aged from the due date, never the invoice date. */
+const AGING_BUCKETS = ['Current', '1-30 days', '31-60 days', '61-90 days', '91+ days'];
+const daysPastDue = (dueOn: string, today: string) =>
+  dueOn < today ? Math.round((Date.parse(today) - Date.parse(dueOn)) / DAY) : 0;
+const agingBucketOf = (days: number) =>
+  AGING_BUCKETS[days === 0 ? 0 : days <= 30 ? 1 : days <= 60 ? 2 : days <= 90 ? 3 : 4]!;
+const AGING_BASIS =
+  'All unpaid balances as of today, aged from each invoice’s due date. Not yet due, or with no due date, is Current.';
+
 function buildRows(empty: boolean) {
   const rows: Record<string, Row[]> = {
     invoices_payments: [],
+    receivables: [],
     payments_received: [],
     clients: [],
     returns: [],
@@ -165,32 +175,35 @@ function buildRows(empty: boolean) {
     const amount = (300 + ((i * 137) % 1800)) * 100;
     const state = i % 7;
     const paid = state === 5 ? Math.round(amount / 2) : state === 6 || state === 4 ? 0 : amount;
-    const overdueDays = Math.max(0, Math.round(i * 1.5) - 10);
-    const agingBucket =
-      paid >= amount
-        ? 'Current'
-        : overdueDays <= 0
-          ? 'Current'
-          : overdueDays <= 30
-            ? '1–30 Days'
-            : overdueDays <= 60
-              ? '31–60 Days'
-              : overdueDays <= 90
-                ? '61–90 Days'
-                : '90+ Days';
+    // Net 14 and Net 30 in turn, so some unpaid invoices are not due yet.
+    const dueDate = at(Math.round(i * 4.1) - (i % 2 ? 14 : 30));
     rows.invoices_payments!.push({
       invoiceNumber: `INV-${1001 + i}`,
       clientName: NAMES[i % NAMES.length]!,
       serviceCategory: SERVICES[i % SERVICES.length]!,
       invoiceDate: at(Math.round(i * 4.1)),
-      dueDate: at(Math.round(i * 4.1) - 14),
+      dueDate,
       amount,
       amountPaid: paid,
       balanceDue: amount - paid,
       paymentStatus:
         paid === amount ? 'Paid' : paid === 0 ? (state === 6 ? 'Unpaid' : 'Overdue') : 'Partial',
-      agingBucket,
     });
+    if (paid < amount) {
+      const days = daysPastDue(dueDate, iso(new Date(today)));
+      rows.receivables!.push({
+        number: `INV-${1001 + i}`,
+        client: NAMES[i % NAMES.length]!,
+        agingBucket: agingBucketOf(days),
+        balanceDue: amount - paid,
+        total: amount,
+        paid,
+        dueOn: dueDate,
+        daysOverdue: days || null,
+        issuedOn: at(Math.round(i * 4.1)),
+        assignedTo: STAFF[i % STAFF.length]!,
+      });
+    }
     // IP-F22: the payment of that invoice, Stripe's (card, ACH) or recorded by hand (cash, check).
     if (paid > 0) {
       const method = (['Card', 'ACH', 'Cash', 'Check'] as const)[i % 4]!;
@@ -388,6 +401,43 @@ function sources(): Record<string, SourceDef> {
         ),
       ],
     ),
+    // R04: as the API's receivables source, the unpaid balances as of today.
+    receivables: def(
+      'receivables',
+      'FINANCIAL',
+      'Unpaid Invoices',
+      'Open invoices with a balance due today, aged from their due date.',
+      [
+        fld('number', 'Invoice Number', 'TEXT', { locked: true, groupable: false }),
+        fld('client', 'Client', 'TEXT'),
+        fld('agingBucket', 'Aging Bucket', 'STATUS', { options: opts(...AGING_BUCKETS) }),
+        fld('balanceDue', 'Balance Due', 'MONEY'),
+        fld('total', 'Invoice Total', 'MONEY'),
+        fld('paid', 'Amount Paid', 'MONEY'),
+        fld('dueOn', 'Due Date', 'DATE', { groupable: false }),
+        fld('daysOverdue', 'Days Overdue', 'NUMBER', { aggregatable: false }),
+        fld('issuedOn', 'Invoice Date', 'DATE', { groupable: false }),
+        fld('assignedTo', 'Assigned To', 'TEXT'),
+      ],
+      ['number', 'client', 'dueOn', 'agingBucket', 'total', 'paid', 'balanceDue'],
+      'issuedOn',
+      'balanceDue',
+      'agingBucket',
+      '# of Invoices',
+      [
+        m('count', 'Total Unpaid Invoices', (r) => r.length, 'NUMBER'),
+        m(
+          'balanceDue',
+          'Total Balance Due',
+          (r) => sum(r, 'balanceDue'),
+          'MONEY',
+          'Still owed today: the invoice total, tax included, less the payments received on it.',
+        ),
+        m('total', 'Invoice Total', (r) => sum(r, 'total'), 'MONEY'),
+        m('paid', 'Total Amount Paid', (r) => sum(r, 'paid'), 'MONEY'),
+      ],
+      { dateField: null, supportsComparison: false },
+    ),
     invoices_payments: def(
       'invoices_payments',
       'FINANCIAL',
@@ -404,9 +454,6 @@ function sources(): Record<string, SourceDef> {
         fld('balanceDue', 'Balance Due', 'MONEY'),
         fld('paymentStatus', 'Payment Status', 'STATUS', {
           options: opts('Paid', 'Partial', 'Unpaid', 'Overdue'),
-        }),
-        fld('agingBucket', 'Aging Bucket', 'STATUS', {
-          options: opts('Current', '1–30 Days', '31–60 Days', '61–90 Days', '90+ Days'),
         }),
         fld('refunds', 'Refunds', 'MONEY'),
         fld('fees', 'Processing Fees', 'MONEY'),
@@ -794,11 +841,11 @@ const SYSTEM: {
     key: 'ar-aging',
     name: 'AR Aging',
     description:
-      'Unpaid invoices bucketed by days overdue (Current, 1–30, 31–60, 61–90, 90+ days).',
+      'What clients still owe, by days past the due date: Current, 1-30, 31-60, 61-90 and 91+ days.',
     category: 'FINANCIAL',
-    source: 'invoices_payments',
+    source: 'receivables',
     groupBy: 'agingBucket',
-    columns: ['agingBucket', 'balanceDue', 'amount'],
+    columns: ['balanceDue', 'total', 'paid'],
     showTotals: true,
   },
   {
@@ -1071,10 +1118,10 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         groups: [],
       },
       groupBy: s.groupBy,
-      sortBy: null,
+      sortBy: s.groupBy === 'agingBucket' ? s.groupBy : null,
       sortDescending: false,
       showTotals: !!s.groupBy || !!s.showTotals,
-      showPercentage: !!s.groupBy,
+      showPercentage: !!s.groupBy && key !== 'ar-aging',
       compareTo: 'NONE',
       date: { rule: 'ROLLING', preset: settings.defaultDatePreset },
       chartType: 'AUTO',
@@ -1277,6 +1324,13 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         String(r[key]),
         (groups.get(String(r[key])) ?? 0) + (src.metric ? Number(r[src.metric] ?? 0) : 1),
       );
+    if (key === 'agingBucket') {
+      const inOrder = [...groups].sort(
+        ([a], [b]) => AGING_BUCKETS.indexOf(a) - AGING_BUCKETS.indexOf(b),
+      );
+      groups.clear();
+      for (const [k, v] of inOrder) groups.set(k, v);
+    }
     return {
       type: 'DONUT',
       labels: [...groups.keys()],
@@ -1351,7 +1405,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     const src = srcs[d.dataSource]!;
     checkConditions(src, [...d.filters.conditions, ...(q.extra?.conditions ?? [])]);
     const dateSpec = q.date ?? d.date;
-    const range = resolveRange(dateSpec as never);
+    // As the API: a list with no date to range by is as of today.
+    const ranged = resolveRange(dateSpec as never);
+    const now = iso(new Date());
+    const range = src.meta.dateField
+      ? ranged
+      : { ...ranged, from: now, to: now, label: `As of ${now}` };
     const compare = q.compareTo ?? d.compareTo;
     // C18: as the API (engine.ts), a source that cannot be compared refuses a comparison.
     if (compare !== 'NONE' && !src.meta.supportsComparison)
@@ -1387,7 +1446,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     const labels = monthLabels(range);
     const money = src.meta.fields.find((f) => f.key === src.metric)?.type === 'MONEY';
     const chart: ReportChart | null =
-      cur.length === 0
+      cur.length === 0 || !src.meta.dateField
         ? null
         : {
             type: d.chartType === 'AUTO' ? 'BAR' : d.chartType,
@@ -1420,7 +1479,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     let tableRows: { cells: Row; links: ReportRowLink[] }[];
     // RP-F17: a row with an invoice opens it (the mock's invoice ids follow its numbers).
     const linksOf = (r: Row): ReportRowLink[] => {
-      const n = /^INV-(\d+)$/.exec(String(r['invoice'] ?? r['invoiceNumber'] ?? ''))?.[1];
+      const n = /^INV-(\d+)$/.exec(
+        String(r['invoice'] ?? r['invoiceNumber'] ?? r['number'] ?? ''),
+      )?.[1];
       return n ? [{ kind: 'INVOICE', id: `0199c3a0-0000-7000-8000-${n.padStart(12, '0')}` }] : [];
     };
     let totals: Record<string, number> | null = null;
@@ -1499,9 +1560,14 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     if (sortKey)
       tableRows.sort(
         (a, b) =>
-          String(a.cells[sortKey] ?? '').localeCompare(String(b.cells[sortKey] ?? ''), undefined, {
-            numeric: true,
-          }) * (desc ? -1 : 1),
+          (sortKey === 'agingBucket'
+            ? AGING_BUCKETS.indexOf(String(a.cells[sortKey])) -
+              AGING_BUCKETS.indexOf(String(b.cells[sortKey]))
+            : String(a.cells[sortKey] ?? '').localeCompare(
+                String(b.cells[sortKey] ?? ''),
+                undefined,
+                { numeric: true },
+              )) * (desc ? -1 : 1),
       );
     list = [];
     const total = tableRows.length;
@@ -1546,7 +1612,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         owner: person,
         at: nowIso(),
       });
-    const notices: string[] = [];
+    const notices: string[] = d.dataSource === 'receivables' ? [AGING_BASIS] : [];
     if (['BOOKKEEPING', 'PAYROLL', 'COMMUNICATIONS'].includes(d.category)) {
       notices.push(
         d.category === 'BOOKKEEPING'

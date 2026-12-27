@@ -115,6 +115,12 @@ export function rangeOf(spec: DateSpec, timezone: string, now = new Date()): Rep
   return { from: spec.from, to: spec.to, timezone, label: `${fmt(spec.from)} – ${fmt(spec.to)}` };
 }
 
+/** The range of a list with no date to range by (the team, unpaid invoices): it is as of today. */
+export function asOfToday(timezone: string, now = new Date()): ReportRange {
+  const today = todayIn(timezone, now);
+  return { from: today, to: today, timezone, label: `As of ${fmt(today)}` };
+}
+
 /** The comparison range, or null when none applies (NONE, or an unbounded or unsuitable range). */
 export function comparisonOf(
   range: ReportRange,
@@ -649,7 +655,7 @@ export function compute(input: ComputeInput): Computed {
           ),
         )
       : null;
-  const notices: string[] = [];
+  const notices: string[] = source.basis ? [source.basis] : [];
   if (source.supportsTaxToggle && !input.includeTax) notices.push('Amounts exclude tax.');
   if (def.compareTo !== 'NONE' && !previous)
     notices.push('Comparison is not available for this report.');
@@ -747,12 +753,15 @@ export function compute(input: ComputeInput): Computed {
       values: [...comp.values, ...Array<number>(length - comp.values.length).fill(0)],
     });
   }
-  const chart: ReportChart = {
+  // A list as it stands has no periods to draw: no chart, rather than one of zeros.
+  const timeChart: ReportChart = {
     type: def.chartType === 'AUTO' ? 'LINE' : def.chartType,
     labels: b.keys.map(b.label),
     series: chartSeries.map((s) => ({ ...s, values: s.values })),
     money: measureField?.type === 'MONEY',
   };
+
+  const chart = source.dateField === null ? null : timeChart;
 
   // The breakdown: by the run's Group By, the grouping, the source's own, else the first status.
   const breakdownKey = input.breakdownBy ?? def.groupBy ?? source.breakdownBy ?? null;
@@ -777,7 +786,10 @@ export function compute(input: ComputeInput): Computed {
             : 1),
       );
     }
-    const entries = [...counts.entries()].sort((a, c) => c[1] - a[1]).slice(0, 12);
+    const order = orderOf(source, breakdownField.key);
+    const entries = [...counts.entries()]
+      .sort((a, c) => (order ? order(a[0]) - order(c[0]) : c[1] - a[1]))
+      .slice(0, 12);
     breakdown = {
       type: 'DONUT',
       labels: entries.map(([k]) => k),
@@ -863,7 +875,7 @@ export function compute(input: ComputeInput): Computed {
     const dir = sortField && columns.some((c) => c.key === sortField) ? descending : true;
     all.sort(
       (a, c) =>
-        cmp(a.cells[sortKey] ?? null, c.cells[sortKey] ?? null, dir) ||
+        compareIn(source, sortKey)(a.cells[sortKey] ?? null, c.cells[sortKey] ?? null, dir) ||
         cmp(a.cells[def.groupBy!] ?? null, c.cells[def.groupBy!] ?? null, false),
     );
     if (def.showTotals) totals = grand;
@@ -876,7 +888,11 @@ export function compute(input: ComputeInput): Computed {
     const sorted = [...searched];
     if (sortField && fields.get(sortField)?.sortable)
       sorted.sort((a, c) =>
-        cmp(a.cells[sortField] ?? null, c.cells[sortField] ?? null, descending),
+        compareIn(source, sortField)(
+          a.cells[sortField] ?? null,
+          c.cells[sortField] ?? null,
+          descending,
+        ),
       );
     all = sorted.map((r) => ({
       cells: Object.fromEntries(shown.map((k) => [k, r.cells[k] ?? null])),
@@ -934,6 +950,21 @@ export function compute(input: ComputeInput): Computed {
     notices,
     all,
   };
+}
+
+/** An ordered status field's place for a value (its options' order), or null for any other field. */
+function orderOf(source: SourceDef, key: string): ((v: Cell) => number) | null {
+  if (!source.ordered?.includes(key)) return null;
+  const at = new Map(
+    source.fields.find((f) => f.key === key)?.options.map((o, i) => [o.value, i] as const),
+  );
+  return (v) => at.get(String(v)) ?? at.size;
+}
+
+/** The comparison for a field: its own order when it has one, else by number or letter. */
+function compareIn(source: SourceDef, key: string): typeof cmp {
+  const order = orderOf(source, key);
+  return order ? (a, b, descending) => cmp(order(a), order(b), descending) : cmp;
 }
 
 function cmp(a: Cell, b: Cell, descending: boolean): number {

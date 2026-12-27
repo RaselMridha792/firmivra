@@ -325,6 +325,7 @@ export function ringOf(chart: ReportChart): {
     value: Math.round((chart.series[0]?.values[i] ?? 0) / div),
     tone: TONES[i % TONES.length]!,
   }));
-  const total = segments.reduce((n, x) => n + x.value, 0);
-  return { segments, center: `${chart.money ? '$' : ''}${total.toLocaleString('en-US')}` };
+  // The exact total, rounded once, so the middle agrees with the card beside it.
+  const total = chart.labels.reduce((n, _, i) => n + (chart.series[0]?.values[i] ?? 0), 0);
+  return { segments, center: chart.money ? moneyWhole(total) : total.toLocaleString('en-US') };
 }

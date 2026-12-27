@@ -28,6 +28,7 @@ import {
   chipsOf,
   compute,
   comparisonOf,
+  asOfToday,
   rangeOf,
   todayIn,
 } from './engine.js';
@@ -557,7 +558,9 @@ export class ReportsService {
     });
     await this.checkQuickIds(ctx, o.quick);
     const spec = specOf(def.date);
-    const range = rangeOf(spec, ctx.timezone);
+    // A list with no date to range by is as of today, on the page and in its files alike.
+    const range =
+      r.source.dateField === null ? asOfToday(ctx.timezone) : rangeOf(spec, ctx.timezone);
     const notices: string[] = [];
     const cmpRange = def.compareTo === 'NONE' ? null : comparisonOf(range, spec, def.compareTo);
     const quick = this.quick(r.source, o.quick, notices);

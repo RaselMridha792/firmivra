@@ -148,6 +148,22 @@ export const SYSTEM_REPORTS: readonly SystemDef[] = [
     },
   },
   {
+    // Reports Review 3 R04: one row per bucket, in aging order.
+    key: 'ar_aging',
+    name: 'AR Aging',
+    description:
+      'What clients still owe, by days past the due date: Current, 1-30, 31-60, 61-90 and 91+ days.',
+    category: 'FINANCIAL',
+    dataSource: 'receivables',
+    definition: {
+      ...base,
+      columns: ['balanceDue', 'total', 'paid'],
+      groupBy: 'agingBucket',
+      sortBy: 'agingBucket',
+      showTotals: true,
+    },
+  },
+  {
     key: 'invoices_by_status',
     name: 'Invoices by Status',
     description: 'Invoice counts and totals by status.',

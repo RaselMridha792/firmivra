@@ -104,6 +104,21 @@ export const FINANCIAL_FIELD_DEFINITIONS: Record<string, Record<string, FieldDef
     // The mock's Invoices & Payments fields (apps/web/src/mocks/reports.ts).
     ...mockInvoiceDefinitions(),
   },
+  receivables: {
+    balanceDue: {
+      definition:
+        'Still owed today: Invoice Total less Amount Paid. Only open invoices with a balance are listed.',
+    },
+    total: { definition: 'The full invoice, after any discount, tax included.' },
+    paid: {
+      definition:
+        'Payments received on the invoice so far, online or recorded. A refund does not make money owed again.',
+    },
+    dueOn: { definition: 'The day payment is due. Aging counts from it, never the invoice date.' },
+    daysOverdue: {
+      definition: 'Days past the due date, in the firm’s days; empty before it is due.',
+    },
+  },
   payments_received: {
     amount: {
       definition:
@@ -806,7 +821,11 @@ export function ReportBuilder() {
                 <BarChart chart={r.chart} kind={drawingOf(chart, facts)} />
               ) : previewError ? null : (
                 <p className={quiet}>
-                  {preview.isPending ? 'Loading…' : 'No rows match these fields and filters.'}
+                  {preview.isPending
+                    ? 'Loading…'
+                    : r?.table.total
+                      ? 'This list is as of today, so there is no chart over time.'
+                      : 'No rows match these fields and filters.'}
                 </p>
               )}
             </div>

@@ -64,6 +64,10 @@ export interface SourceDef {
   restricted: boolean;
   /** The breakdown chart's field when the report has no grouping (else the first status field). */
   breakdownBy?: string;
+  /** What the report's figures are, said under its title. */
+  basis?: string;
+  /** Status fields whose options are in order (aging): sorted and drawn that way, not by letter. */
+  ordered?: readonly string[];
   load(ctx: LoadContext): Promise<Row[]>;
 }
 
@@ -132,6 +136,10 @@ export const MONEY_BASIS: Readonly<Record<string, string>> = {
   'invoices_payments.tax': 'Invoiced: the tax on the invoices issued in the range.',
   'invoices_payments.total':
     'Invoiced: the invoices issued in the range, by invoice date, paid or not, tax included.',
+  'receivables.balanceDue':
+    'Still owed today: the invoice total, tax included, less the payments received on it.',
+  'receivables.total': 'The full amount of the unpaid invoices, after any discount, tax included.',
+  'receivables.paid': 'Payments received so far on the unpaid invoices, online or recorded.',
   'payments_received.amount':
     'Collected: payments received in the range, by paid date, including any tax they paid; tips are apart.',
   'payments_received.tip': 'Collected: tips paid with payments received in the range.',
@@ -283,6 +291,119 @@ const invoices: SourceDef = {
         },
         links: [link('INVOICE', r.id), link('CLIENT', r.clientId)],
       };
+    });
+  },
+};
+
+// ---------- Receivables (AR Aging, Reports Review 3 R04) ----------
+
+/** The aging buckets, in order. The words are the values, so a filter, a cell and a file agree. */
+export const AGING_BUCKETS = [
+  'Current',
+  '1-30 days',
+  '31-60 days',
+  '61-90 days',
+  '91+ days',
+] as const;
+
+/** Whole days past the due date; 0 on the day itself, before it, or with no due date. */
+export const daysPastDue = (dueOn: string | null, today: string): number =>
+  dueOn && dueOn < today ? Math.round((Date.parse(today) - Date.parse(dueOn)) / 86_400_000) : 0;
+
+/** An invoice's bucket by its due date, never its invoice date: not yet due is Current. */
+export function agingBucketOf(dueOn: string | null, today: string): (typeof AGING_BUCKETS)[number] {
+  const days = daysPastDue(dueOn, today);
+  if (days === 0) return 'Current';
+  if (days <= 30) return '1-30 days';
+  if (days <= 60) return '31-60 days';
+  if (days <= 90) return '61-90 days';
+  return '91+ days';
+}
+
+/**
+ * The open invoices with money still owed, as they stand today: what is owed does not depend on
+ * when it was invoiced, so there is no date to range by. Paid is the invoice's own formula
+ * (app_invoice_paid_cents): succeeded and later refunded payments, and recorded ones not voided.
+ */
+const receivables: SourceDef = {
+  key: 'receivables',
+  category: 'FINANCIAL',
+  label: 'Unpaid Invoices',
+  description: 'Open invoices with a balance due today, aged from their due date.',
+  dateField: null,
+  defaultColumns: ['number', 'client', 'dueOn', 'agingBucket', 'total', 'paid', 'balanceDue'],
+  supportsComparison: false,
+  supportsTaxToggle: false,
+  restricted: true,
+  breakdownBy: 'agingBucket',
+  ordered: ['agingBucket'],
+  basis:
+    'All unpaid balances as of today, aged from each invoice’s due date. Not yet due, or with no due date, is Current.',
+  fields: [
+    field('number', 'Invoice Number', 'TEXT', { locked: true, groupable: false }),
+    field('client', 'Client', 'TEXT'),
+    field('agingBucket', 'Aging Bucket', 'STATUS', { options: AGING_BUCKETS }),
+    field('balanceDue', 'Balance Due', 'MONEY'),
+    field('total', 'Invoice Total', 'MONEY'),
+    field('paid', 'Amount Paid', 'MONEY'),
+    field('dueOn', 'Due Date', 'DATE', { groupable: false }),
+    field('daysOverdue', 'Days Overdue', 'NUMBER', { aggregatable: false }),
+    field('issuedOn', 'Invoice Date', 'DATE', { groupable: false }),
+    field('assignedTo', 'Assigned To', 'TEXT'),
+  ],
+  async load(c) {
+    const today = localDay(new Date(), c.timezone)!;
+    const rows = await c.tx.invoice.findMany({
+      where: {
+        businessId: c.businessId,
+        status: 'OPEN',
+        ...(c.reachOnly ? { client: { assignedUserId: c.actor.userId } } : {}),
+      },
+      take: MAX_ROWS + 1,
+      select: {
+        id: true,
+        number: true,
+        totalCents: true,
+        issuedAt: true,
+        dueOn: true,
+        assignedUserId: true,
+        clientId: true,
+        client: { select: { displayName: true } },
+        payments: {
+          where: { status: { in: ['SUCCEEDED', 'REFUNDED'] } },
+          select: { amountCents: true },
+        },
+        offlinePayments: { where: { voidedAt: null }, select: { amountCents: true } },
+      },
+    });
+    const names = await memberNames(
+      c.tx,
+      c.businessId,
+      rows.map((r) => r.assignedUserId),
+    );
+    return rows.flatMap((r) => {
+      const paid = [...r.payments, ...r.offlinePayments].reduce((n, p) => n + p.amountCents, 0);
+      const balanceDue = r.totalCents - paid;
+      if (balanceDue <= 0) return [];
+      const dueOn = r.dueOn?.toISOString().slice(0, 10) ?? null;
+      return [
+        {
+          id: r.id,
+          cells: {
+            number: r.number,
+            client: r.client.displayName,
+            agingBucket: agingBucketOf(dueOn, today),
+            balanceDue,
+            total: r.totalCents,
+            paid,
+            dueOn,
+            daysOverdue: daysPastDue(dueOn, today) || null,
+            issuedOn: localDay(r.issuedAt, c.timezone),
+            assignedTo: r.assignedUserId ? (names.get(r.assignedUserId) ?? null) : null,
+          },
+          links: [link('INVOICE', r.id), link('CLIENT', r.clientId)],
+        },
+      ];
     });
   },
 };
@@ -792,6 +913,7 @@ const team: SourceDef = {
 export const SOURCES: readonly SourceDef[] = [
   clients,
   invoices,
+  receivables,
   payments,
   leads,
   taxReturns,

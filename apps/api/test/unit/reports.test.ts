@@ -3,6 +3,7 @@
 // cards, chart and table, the CSV, and when a schedule next runs.
 import { describe, expect, it } from 'vitest';
 import {
+  asOfToday,
   checkDefinition,
   chipsOf,
   comparisonOf,
@@ -25,7 +26,14 @@ import {
 } from '../../src/reports/reports.common.js';
 import { toCsv } from '../../src/reports/reports-export.service.js';
 import { describeSchedule, nextRun, zonedInstant } from '../../src/reports/schedule-math.js';
-import { SOURCES, type Row, sourceOf } from '../../src/reports/sources.js';
+import {
+  AGING_BUCKETS,
+  SOURCES,
+  type Row,
+  agingBucketOf,
+  daysPastDue,
+  sourceOf,
+} from '../../src/reports/sources.js';
 
 const TZ = 'America/New_York';
 
@@ -583,6 +591,120 @@ describe('the computation', () => {
     expect(page.rows).toHaveLength(10);
     const preview = compute(input({ rows: many, pageSize: 25, preview: true }) as never);
     expect(preview.rows).toHaveLength(10);
+  });
+});
+
+describe('AR Aging (Reports Review 3 R04)', () => {
+  const source = sourceOf('receivables')!;
+  const today = '2026-12-27';
+  const daysAgo = (n: number) =>
+    new Date(Date.parse(today) - n * 86_400_000).toISOString().slice(0, 10);
+  const report = SYSTEM_REPORTS.find((r) => r.key === 'ar_aging')!;
+  const row = (id: string, late: number | null, total: number, paid = 0): Row => {
+    const dueOn = late === null ? null : daysAgo(late);
+    return {
+      id,
+      cells: {
+        number: id,
+        client: 'A',
+        agingBucket: agingBucketOf(dueOn, today),
+        balanceDue: total - paid,
+        total,
+        paid,
+        dueOn,
+        daysOverdue: daysPastDue(dueOn, today) || null,
+        issuedOn: '2026-01-01',
+        assignedTo: null,
+      },
+      links: [],
+    };
+  };
+  const run = (rows: Row[], over: object = {}) =>
+    compute({
+      source,
+      def: {
+        ...report.definition,
+        category: 'FINANCIAL',
+        dataSource: 'receivables',
+        date: { rule: 'ROLLING', preset: 'this_year' },
+      },
+      rows,
+      compareRows: null,
+      range: asOfToday(TZ, new Date('2026-12-27T17:00:00Z')),
+      comparisonRange: null,
+      filters: [report.definition.filters],
+      search: undefined,
+      sort: undefined,
+      includeTax: false,
+      page: 1,
+      pageSize: 25,
+      preview: false,
+      ...over,
+    } as never);
+
+  it('buckets by days past the due date, at each edge; not due, due today or no due date is Current', () => {
+    const edges: [number | null, string][] = [
+      [null, 'Current'],
+      [-20, 'Current'],
+      [0, 'Current'],
+      [1, '1-30 days'],
+      [30, '1-30 days'],
+      [31, '31-60 days'],
+      [60, '31-60 days'],
+      [61, '61-90 days'],
+      [90, '61-90 days'],
+      [91, '91+ days'],
+      [400, '91+ days'],
+    ];
+    for (const [late, bucket] of edges)
+      expect(agingBucketOf(late === null ? null : daysAgo(late), today), String(late)).toBe(bucket);
+  });
+
+  it('adds up what is left to pay per bucket, in aging order, and reconciles', () => {
+    const c = run([
+      row('late', 120, 9_000),
+      row('new', -5, 5_000, 2_000),
+      row('mid', 45, 1_000),
+      row('late2', 95, 500),
+      row('first', 3, 20_000, 1_000),
+    ]);
+    expect(c.all.map((r) => [r.cells.agingBucket, r.cells.count, r.cells.balanceDue])).toEqual([
+      ['Current', 1, 3_000],
+      ['1-30 days', 1, 19_000],
+      ['31-60 days', 1, 1_000],
+      ['91+ days', 2, 9_500],
+    ]);
+    // Total less paid is the balance, and the cards, the breakdown and the totals agree.
+    expect(c.totals).toEqual({ count: 5, balanceDue: 32_500, total: 35_500, paid: 3_000 });
+    expect(c.kpis.find((k) => k.key === 'balanceDue')?.value).toBe(32_500);
+    expect(c.breakdown?.labels).toEqual(['Current', '1-30 days', '31-60 days', '91+ days']);
+    expect(c.breakdown?.series[0]?.values).toEqual([3_000, 19_000, 1_000, 9_500]);
+    // Oldest first when the heading is clicked: the aging order, reversed.
+    const oldest = run([row('a', 0, 1), row('b', 100, 1), row('c', 5, 1)], {
+      sort: { field: 'agingBucket', descending: true },
+    });
+    expect(oldest.all.map((r) => r.cells.agingBucket)).toEqual([
+      '91+ days',
+      '1-30 days',
+      'Current',
+    ]);
+  });
+
+  it('is as of today: every row whatever its dates, no chart over time, and its basis said', () => {
+    const c = run([row('old', 700, 1_000)]);
+    expect(c.total).toBe(1);
+    expect(c.chart).toBeNull();
+    expect(c.notices.join(' ')).toMatch(/as of today, aged from each invoice’s due date/);
+    // 01:30 UTC on Dec 28 is still Dec 27 for a firm in New York.
+    expect(asOfToday(TZ, new Date('2026-12-28T01:30:00Z'))).toEqual({
+      from: today,
+      to: today,
+      timezone: TZ,
+      label: 'As of Dec 27, 2026',
+    });
+    expect(source.fields.find((f) => f.key === 'agingBucket')?.options.map((o) => o.value)).toEqual(
+      [...AGING_BUCKETS],
+    );
   });
 });
 

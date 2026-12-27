@@ -807,25 +807,28 @@ export function ReportDetail({ reportId }: { reportId: string }) {
           <div
             hidden={!parts.chart}
             style={!parts.chart ? { display: 'none' } : undefined}
-            className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"
+            className={`grid min-w-0 gap-4 ${off.date ? '' : 'lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]'}`}
           >
-            <section className={card} aria-label="Chart" data-testid="report-chart">
-              <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-heading">
-                {title} Over Time <ReportHelp area="charts" />
-              </h2>
-              {r?.chart ? (
-                <BarChart
-                  chart={r.chart}
-                  dataLabels={labels}
-                  kind={drawingOf(display, facts)}
-                  legend={shownLegend}
-                />
-              ) : (
-                <p className={quiet}>
-                  {q.isPending ? 'Loading…' : 'There is no data in this range.'}
-                </p>
-              )}
-            </section>
+            {/* A list as of today (the team, unpaid invoices) has nothing to draw over time. */}
+            {off.date ? null : (
+              <section className={card} aria-label="Chart" data-testid="report-chart">
+                <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-heading">
+                  {title} Over Time <ReportHelp area="charts" />
+                </h2>
+                {r?.chart ? (
+                  <BarChart
+                    chart={r.chart}
+                    dataLabels={labels}
+                    kind={drawingOf(display, facts)}
+                    legend={shownLegend}
+                  />
+                ) : (
+                  <p className={quiet}>
+                    {q.isPending ? 'Loading…' : 'There is no data in this range.'}
+                  </p>
+                )}
+              </section>
+            )}
             <section className={card} aria-label="Breakdown" data-testid="report-breakdown">
               {groupOptions.length > 0 ? (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1054,37 +1057,39 @@ export function ReportDetail({ reportId }: { reportId: string }) {
               )}
             </div>
           </section>
-          <section className={card} aria-label="Quick date range" data-testid="quick-range">
-            <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
-              Quick Date Range <ReportHelp area="dates" />
-            </h2>
-            <div className="grid grid-cols-3 gap-2">
-              {QUICK.map((p) => (
+          {off.date ? null : (
+            <section className={card} aria-label="Quick date range" data-testid="quick-range">
+              <h2 className="mb-2 flex items-center gap-2 font-display text-lg font-bold text-heading">
+                Quick Date Range <ReportHelp area="dates" />
+              </h2>
+              <div className="grid grid-cols-3 gap-2">
+                {QUICK.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-pressed={!fixed && presetValue === p}
+                    onClick={() => {
+                      setFixed(undefined);
+                      setPreset(p);
+                      setPage(1);
+                    }}
+                    className={`min-h-9 rounded-control border px-2 text-xs font-medium ${!fixed && presetValue === p ? 'border-action bg-action text-on-action' : 'border-border text-heading hover:bg-canvas'}`}
+                  >
+                    {PRESETS.find((x) => x.value === p)!.label}
+                  </button>
+                ))}
                 <button
-                  key={p}
                   type="button"
-                  aria-pressed={!fixed && presetValue === p}
-                  onClick={() => {
-                    setFixed(undefined);
-                    setPreset(p);
-                    setPage(1);
-                  }}
-                  className={`min-h-9 rounded-control border px-2 text-xs font-medium ${!fixed && presetValue === p ? 'border-action bg-action text-on-action' : 'border-border text-heading hover:bg-canvas'}`}
+                  aria-pressed={!!shownFixed}
+                  onClick={() => setDialog('custom')}
+                  className={`min-h-9 rounded-control border px-2 text-xs font-medium ${shownFixed ? 'border-action bg-action text-on-action' : 'border-border text-heading hover:bg-canvas'}`}
                 >
-                  {PRESETS.find((x) => x.value === p)!.label}
+                  Custom Range
                 </button>
-              ))}
-              <button
-                type="button"
-                aria-pressed={!!shownFixed}
-                onClick={() => setDialog('custom')}
-                className={`min-h-9 rounded-control border px-2 text-xs font-medium ${shownFixed ? 'border-action bg-action text-on-action' : 'border-border text-heading hover:bg-canvas'}`}
-              >
-                Custom Range
-              </button>
-            </div>
-            {r ? <p className="mt-2 text-xs text-muted">{rangeText(r.range)}</p> : null}
-          </section>
+              </div>
+              {r ? <p className="mt-2 text-xs text-muted">{rangeText(r.range)}</p> : null}
+            </section>
+          )}
           <section
             className={`${card} flex flex-col gap-3`}
             aria-label="Report settings"
@@ -1106,17 +1111,19 @@ export function ReportDetail({ reportId }: { reportId: string }) {
                 <Toggle label="Show legend" checked={shownLegend} onChange={setLegend} />
               </label>
             ) : null}
-            <label className="flex items-center justify-between gap-3 text-sm text-heading">
-              Show Comparison Period
-              <Toggle
-                label="Show comparison period"
-                checked={compareValue !== 'NONE'}
-                onChange={(on) => {
-                  setCompare(on ? 'PREVIOUS_PERIOD' : 'NONE');
-                  setPage(1);
-                }}
-              />
-            </label>
+            {off.compare ? null : (
+              <label className="flex items-center justify-between gap-3 text-sm text-heading">
+                Show Comparison Period
+                <Toggle
+                  label="Show comparison period"
+                  checked={compareValue !== 'NONE'}
+                  onChange={(on) => {
+                    setCompare(on ? 'PREVIOUS_PERIOD' : 'NONE');
+                    setPage(1);
+                  }}
+                />
+              </label>
+            )}
             {parts.chart ? (
               <label className="flex items-center justify-between gap-3 text-sm text-heading">
                 Show Data Labels

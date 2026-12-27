@@ -823,7 +823,7 @@ test('R04: Missing named reports for Financial (Revenue by Service, AR Aging) an
   const arTable = page.getByTestId('report-table');
   await expect(arTable.locator('th').first()).toContainText('Aging Bucket');
   await expect(arTable).toContainText('Current');
-  await expect(arTable).toContainText('1–30 Days');
+  await expect(arTable).toContainText('1-30 days');
 
   // 3. Client category: Client Retention
   await page.goto(`${base}/client-retention`);
