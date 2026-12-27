@@ -22,7 +22,7 @@ import {
 } from './plan-pdf.js';
 import { TaxPlanReadService } from './plan-read.service.js';
 import { TaxPlansService } from './plans.service.js';
-import { CONTENT_FROZEN, todayIn } from './tax-planning.common.js';
+import { shownVersion, todayIn } from './tax-planning.common.js';
 
 export interface PlanPdfFile {
   bytes: Uint8Array;
@@ -51,7 +51,7 @@ export class TaxPlanPdfService {
     @Inject(INVOICE_LOGO_READER) private readonly readLogo: InvoiceLogoReader,
   ) {}
 
-  /** `version` null: the plan as it is now, with the working copy of its layout. */
+  /** `version` null: the plan as it is now (its newest kept version while frozen). */
   async pdf(
     businessId: string,
     tenant: TenantContext,
@@ -203,7 +203,7 @@ export class TaxPlanPdfService {
       const ctx = await this.read.ctx(tx, businessId, tenant, userId);
       const plan = await this.read.load(ctx, id);
       const newest = plan.taxPlanVersions[0]?.version;
-      const wanted = version ?? (CONTENT_FROZEN.includes(plan.status) && newest ? newest : null);
+      const wanted = version ?? shownVersion(plan);
       const kept =
         wanted === null
           ? null
@@ -236,8 +236,8 @@ export class TaxPlanPdfService {
         : (await this.plans.snapshotOf(ctx, plan)).snapshot;
       return {
         clientId: plan.clientId,
-        // R02: the working copy for the plan as it is now; a kept version's own.
-        layout: await layoutFor(tx, businessId, id, version),
+        // R02: the layout of what is drawn: a kept version's own, else the working copy.
+        layout: await layoutFor(tx, businessId, id, wanted),
         brandColor: settings?.brandColor ?? null,
         logoKeys,
         content: planPdfContent(snapshot, {

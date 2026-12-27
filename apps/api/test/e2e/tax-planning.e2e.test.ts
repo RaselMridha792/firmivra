@@ -3653,6 +3653,13 @@ describe("the client's plans in the portal (P4-8)", () => {
       'staff-approvals',
       await withEtag(p.id, { version: finalized.workflow.finalizedVersion }),
     );
+    // Sharing a file is not a change of the plan's content: it stays finalized after its last
+    // change, and the etag others work from stays good.
+    const signedOff = await plan(p.id);
+    ok(await share(worksheet, true));
+    const unshared = TaxPlanDetail.parse(ok(await share(worksheet, false)));
+    expect(unshared.etag).toBe(signedOff.etag);
+    expect(unshared.workflow.readiness.find((r) => r.key === 'finalized')?.done).toBe(true);
     const sent = await step(p.id, 'send', { channel: 'PORTAL_MESSAGE' });
     const version = sent.workflow.sentVersion ?? 0;
     const kept = PlanVersionDetail.parse(

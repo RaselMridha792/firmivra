@@ -34,8 +34,15 @@ import {
   picturesInLayouts,
   storedLayout,
 } from './plan-layout.js';
-import { type TaxCtx, TaxPlanReadService } from './plan-read.service.js';
-import { tpErrors } from './tax-planning.common.js';
+import { type PlanShape, type TaxCtx, TaxPlanReadService } from './plan-read.service.js';
+import { TaxPlansService } from './plans.service.js';
+import {
+  ARCHIVED_REASON,
+  CLOSED_REASON,
+  frozenReason,
+  shownVersion,
+  tpErrors,
+} from './tax-planning.common.js';
 import type {
   ConfirmPictureBody,
   PictureUploadBody,
@@ -44,10 +51,11 @@ import type {
 
 // Tax Planning Review 3 (R02): the document's layout in Document View, saved with the plan for
 // every staff member (tax_plan_layouts). Reading it takes access to the plan (Staff: their
-// assigned clients' only, any other is 404); changing it takes Create/Edit plans, on a plan that
-// is neither archived nor closed, and only the working copy changes: a kept version's layout was
-// frozen with it. A save names the save it started from (etag), so two staff members never
-// overwrite each other unseen. Pictures go up in the usual three steps under the plan's own
+// assigned clients' only, any other is 404); changing it takes Create/Edit plans, on a plan whose
+// content may change (not archived, closed, or finalized until it is revised), and only the working
+// copy changes: a kept version's layout was frozen with it. The document's title and note are the
+// plan's own name and note for the client, changed in the plan by the same save. A save names the
+// save it started from (etag), so two staff members never overwrite each other unseen. Pictures go up in the usual three steps under the plan's own
 // folder in the firm's prefix (ticket, PUT, confirm: size, SHA-256 and real type checked) and are
 // placed by id; a picture no layout holds any longer is deleted. Audit: ids, counts and names of
 // the changed texts, never the text.
@@ -81,6 +89,7 @@ export class TaxPlanLayoutService {
 
   constructor(
     private readonly read: TaxPlanReadService,
+    private readonly plans: TaxPlansService,
     @Inject(DOCUMENT_STORAGE) private readonly storage: DocumentStorage,
     private readonly tokens: PlanPictureTokens,
     private readonly audit: AuditService,
@@ -104,7 +113,7 @@ export class TaxPlanLayoutService {
         });
         if (!kept) throw notFound();
       }
-      return this.viewOf(ctx, id, version, this.mayChange(ctx, plan));
+      return this.viewOf(ctx, plan, version);
     });
   }
 
@@ -126,6 +135,7 @@ export class TaxPlanLayoutService {
         select: { id: true, content: true, updatedAt: true },
       });
       if ((current?.updatedAt.toISOString() ?? null) !== body.etag) throw tpErrors.saveConflict();
+      if (body.plan) await this.plans.changeTitleAndNote(ctx, plan, body.plan);
       const before = current ? layoutOf(current.content) : DEFAULT_PLAN_LAYOUT;
       // A picture is placed only once it was uploaded for this plan, as this type.
       const known = new Set(before.pictures.map((p) => p.id));
@@ -163,11 +173,13 @@ export class TaxPlanLayoutService {
           picturesAdded: added.map((p) => p.id),
         },
       );
+      // The document is the plan's content: the plan changed, and work on it has begun.
+      await this.plans.touch(ctx, id);
       // A picture taken out of the working copy that no kept version holds is no longer used.
       const kept = await picturesInLayouts(tx, businessId, id);
       const unused = before.pictures.filter((p) => !kept.has(p.id));
       return {
-        view: await this.viewOf(ctx, id, null, true),
+        view: await this.viewOf(ctx, await this.read.load(ctx, id), null),
         unused: unused.map((p) => pictureKey(businessId, id, p.id, p.type)),
       };
     });
@@ -321,7 +333,7 @@ export class TaxPlanLayoutService {
     return files;
   }
 
-  /** Changing the layout: allowed to edit plans, on a plan neither archived nor closed, locked. */
+  /** Changing the layout: allowed to edit plans, on a plan whose content may change, locked. */
   private async changeable(ctx: TaxCtx, id: string) {
     if (!ctx.perms.edit) throw tpErrors.forbidden();
     await this.read.load(ctx, id);
@@ -330,21 +342,27 @@ export class TaxPlanLayoutService {
       FOR UPDATE`;
     const plan = await this.read.load(ctx, id);
     if (plan.archivedAt) throw tpErrors.planArchived();
-    if (plan.status === 'CLOSED') throw tpErrors.invalidStatus('A closed plan cannot be changed');
+    if (plan.status === 'CLOSED') throw tpErrors.invalidStatus(CLOSED_REASON);
+    const frozen = frozenReason(plan.status);
+    if (frozen) throw tpErrors.invalidStatus(frozen);
     return plan;
-  }
-
-  private mayChange(ctx: TaxCtx, plan: { archivedAt: Date | null; status: string }): boolean {
-    return ctx.perms.edit && plan.archivedAt === null && plan.status !== 'CLOSED';
   }
 
   private async viewOf(
     ctx: TaxCtx,
-    id: string,
+    plan: PlanShape,
     version: number | null,
-    mayChange: boolean,
   ): Promise<PlanLayoutView> {
-    const row = await this.row(ctx.tx, ctx.businessId, id, version);
+    // While the content is frozen the plan is shown as its newest kept version, layout and all.
+    const row = await this.row(ctx.tx, ctx.businessId, plan.id, version ?? shownVersion(plan));
+    const lockedReason =
+      version !== null
+        ? null
+        : plan.archivedAt
+          ? ARCHIVED_REASON
+          : plan.status === 'CLOSED'
+            ? CLOSED_REASON
+            : frozenReason(plan.status);
     return {
       layout: row ? layoutOf(row.content) : DEFAULT_PLAN_LAYOUT,
       version,
@@ -352,7 +370,12 @@ export class TaxPlanLayoutService {
       etag: version === null && row ? row.updatedAt.toISOString() : null,
       updatedAt: row ? row.updatedAt.toISOString() : null,
       updatedByName: row?.updatedBy?.user.name ?? null,
-      canEdit: version === null && mayChange,
+      canEdit: version === null && ctx.perms.edit && lockedReason === null,
+      lockedReason,
+      plan:
+        version === null
+          ? { name: plan.name, clientNotes: plan.clientNotes, etag: plan.updatedAt.toISOString() }
+          : null,
     };
   }
 

@@ -12,20 +12,34 @@ import {
   type TaxPlanningErrorCode,
 } from '@firmivra/types';
 import type { TenantContext } from '../common/request-context.js';
+import type { PlanFigure } from './tax-tables.js';
 import { approvableVersion } from './workflow.js';
 
 /**
  * C27 (Review 2): the statuses in which a plan's content is frozen (what the client sees and
  * approves): it changes only through Revise, or Start Revision for Needs Review.
  */
-export const CONTENT_FROZEN: readonly string[] = [
-  'FINALIZED',
-  'AWAITING_CLIENT',
-  'READY_FOR_REVIEW',
-  'CLIENT_APPROVED',
-  'IMPLEMENTED',
-];
-import type { PlanFigure } from './tax-tables.js';
+const FROZEN: Partial<Record<string, string>> = {
+  FINALIZED: 'Use Revise to change a finalized plan',
+  AWAITING_CLIENT: 'Use Revise to change a finalized plan',
+  CLIENT_APPROVED: 'Use Revise to change a finalized plan',
+  IMPLEMENTED: 'Use Revise to change a finalized plan',
+  READY_FOR_REVIEW: 'Use Start Revision to change the plan',
+};
+export const CONTENT_FROZEN: readonly string[] = Object.keys(FROZEN);
+/** Why the plan's content cannot be changed in this status; null when it can. */
+export const frozenReason = (status: string): string | null => FROZEN[status] ?? null;
+/**
+ * The kept version a plan is shown as when none is asked for: the newest while its content is
+ * frozen; null (the plan as it stands) while it is worked on. `taxPlanVersions` is newest first.
+ */
+export const shownVersion = (plan: {
+  status: string;
+  taxPlanVersions: { version: number }[];
+}): number | null =>
+  frozenReason(plan.status) === null ? null : (plan.taxPlanVersions[0]?.version ?? null);
+export const CLOSED_REASON = 'A closed plan cannot be changed';
+export const ARCHIVED_REASON = 'Restore the plan before changing it';
 
 export const DISCLAIMER = TAX_PLANNING_DISCLAIMER;
 
@@ -50,7 +64,7 @@ export const tpErrors = {
       'The plan is not ready yet',
       missing.map((m) => ({ path: 'plan', message: m })),
     ),
-  planArchived: () => refusal('PLAN_ARCHIVED', 'Restore the plan before changing it'),
+  planArchived: () => refusal('PLAN_ARCHIVED', ARCHIVED_REASON),
   documentNotAllowed: () =>
     refusal('DOCUMENT_NOT_ALLOWED', 'Only the plan client’s own documents can be linked'),
   /** Review 3 R04: a firm-only document is never shown to a client. */

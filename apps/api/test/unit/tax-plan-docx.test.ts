@@ -9,6 +9,7 @@ import {
   boxHeight,
   docxAccent,
   logoExtent,
+  planDocxBody,
   planDocxFileName,
   renderPlanDocx,
   xmlText,
@@ -223,18 +224,38 @@ describe('plan .docx', () => {
   });
 
   it('uses the document text staff changed, and the plan’s own for the rest', async () => {
-    const content = withLayoutTexts(planPdfContent(kept, { ...about, version: 1 }), {
+    const layout = {
       ...DEFAULT_PLAN_LAYOUT,
-      texts: { title: 'Fake year-end plan', notesHeading: 'Before we meet', notes: '' },
-    });
-    const text = await textOf(renderPlanDocx(content));
-    expect(text).toContain('Fake year-end plan');
-    expect(text).not.toContain('Fake 2026 Tax Plan & Co <draft>');
-    expect(text).toContain('Prepared for Jamie Sample (fake)');
-    // An empty note leaves the notes section out.
-    expect(text).not.toContain('Before we meet');
-    expect(text).not.toContain('Fake note for the client.');
+      texts: { preparedFor: 'For the Samples (fake)', notesHeading: 'Before we meet' },
+    };
+    const content = planPdfContent(kept, { ...about, version: 1 });
+    const text = await textOf(renderPlanDocx(withLayoutTexts(content, layout)));
+    expect(text).toContain('For the Samples (fake)');
+    expect(text).not.toContain('Prepared for Jamie Sample (fake)');
+    expect(text).toContain('Before we meet');
     expect(text).toContain('Recommended strategies');
+    // The title and the note are always the plan's own.
+    expect(text).toContain('Fake 2026 Tax Plan & Co <draft>');
+    expect(text).toContain('Fake note for the client.');
+    // A plan with no note has no notes section.
+    const noNote = withLayoutTexts({ ...content, clientNotes: null }, layout);
+    expect(await textOf(renderPlanDocx(noNote))).not.toContain('Before we meet');
+  });
+
+  it('writes each cell’s properties in the order Word’s schema asks for', () => {
+    const xml = planDocxBody(planPdfContent(kept, { ...about, version: 1 }), {
+      accent: '0A5C8F',
+      layout: DEFAULT_PDF_LAYOUT,
+      logo: null,
+    });
+    const order = ['w:tcW', 'w:gridSpan', 'w:tcBorders', 'w:shd'];
+    const cells = [...xml.matchAll(/<w:tcPr>(.*?)<\/w:tcPr>/g)].map((m) => m[1]!);
+    expect(cells.some((c) => c.includes('w:gridSpan'))).toBe(true);
+    for (const c of cells) {
+      const at = order.map((tag) => c.indexOf(`<${tag}`)).filter((i) => i >= 0);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+      expect(c.startsWith('<w:tcW')).toBe(true);
+    }
   });
 
   it('places text boxes and pictures on the page where staff put them', async () => {

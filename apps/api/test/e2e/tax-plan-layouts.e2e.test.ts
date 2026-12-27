@@ -97,7 +97,7 @@ const WORKING = {
   v: 1,
   logo: 'center',
   margins: 'wide',
-  texts: { title: 'Our plan for you (fake)' },
+  texts: { preparedFor: 'For you (fake)' },
   boxes: [],
   pictures: [],
 };

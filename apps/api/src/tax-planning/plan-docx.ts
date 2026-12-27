@@ -118,16 +118,25 @@ const lines = (text: string, style: RunStyle = {}, p: ParagraphStyle = {}) =>
     .map((line) => paragraph(line ? run(line, style) : '', p))
     .join('');
 
+/** A cell; its properties in the schema's order (width, span, borders, shade), as Word reads them. */
 const cell = (
   content: string,
-  o: { width: number; shade?: string; align?: 'left' | 'right'; header?: boolean },
+  o: {
+    width: number;
+    span?: number;
+    shade?: string;
+    align?: 'left' | 'right';
+    header?: boolean;
+  },
 ) =>
   `<w:tc><w:tcPr><w:tcW w:w="${o.width}" w:type="dxa"/>${
-    o.shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${o.shade}"/>` : ''
+    o.span ? `<w:gridSpan w:val="${o.span}"/>` : ''
   }${
     o.header
       ? `<w:tcBorders><w:bottom w:val="single" w:sz="8" w:color="${NAVY}"/></w:tcBorders>`
       : ''
+  }${
+    o.shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${o.shade}"/>` : ''
   }</w:tcPr>${paragraph(content, { align: o.align ?? 'left', after: 0 })}</w:tc>`;
 
 const row = (cells: string, o: { header?: boolean } = {}) =>
@@ -410,7 +419,8 @@ export function planDocxBody(
           [
             cell(run('Projected savings (estimated)', { bold: true, size: 22 }), {
               width: widths[0]! + widths[1]!,
-            }).replace('<w:tcPr>', '<w:tcPr><w:gridSpan w:val="2"/>'),
+              span: 2,
+            }),
             cell(run(money(content.projectedSavingsCents), { bold: true, size: 22 }), {
               width: widths[2]!,
               align: 'right',

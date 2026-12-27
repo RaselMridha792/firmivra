@@ -1057,7 +1057,6 @@ export const PLAN_LAYOUT_LIMITS = {
   maxBytes: 262_144,
   titleChars: 300,
   headingChars: 120,
-  notesChars: 10_000,
   boxes: 40,
   boxChars: 2_000,
   pictures: 12,
@@ -1093,28 +1092,22 @@ const LayoutPage = z
 const EDGE = 0.5;
 
 /**
- * The text staff changed in the document. A key left out is the plan's own text (see
- * `planDocumentTexts`); `notes` may be empty, which leaves the notes section out.
+ * The headings and the "Prepared for" line staff changed in the document. A key left out is the
+ * document's own text (see `planDocumentTexts`). The title and the notes are not here: they are the
+ * plan's own name and note for the client, one source for the document, the Client Plan and the
+ * client's portal (a save changes them in the plan: `SavePlanLayoutRequest.plan`).
  */
 export const PlanLayoutTexts = z.strictObject({
-  title: text(PLAN_LAYOUT_LIMITS.titleChars, 'one', 'Write the title').optional(),
   preparedFor: text(PLAN_LAYOUT_LIMITS.titleChars, 'one', 'Write who the plan is for').optional(),
   notesHeading: text(PLAN_LAYOUT_LIMITS.headingChars, 'one', 'Write the heading').optional(),
-  notes: z
-    .string()
-    .trim()
-    .pipe(z.union([z.literal(''), text(PLAN_LAYOUT_LIMITS.notesChars, 'many')]))
-    .optional(),
   strategiesHeading: text(PLAN_LAYOUT_LIMITS.headingChars, 'one', 'Write the heading').optional(),
   importantHeading: text(PLAN_LAYOUT_LIMITS.headingChars, 'one', 'Write the heading').optional(),
 });
 export type PlanLayoutTexts = z.infer<typeof PlanLayoutTexts>;
 export type PlanLayoutTextKey = keyof PlanLayoutTexts;
 export const PLAN_LAYOUT_TEXT_KEYS = [
-  'title',
   'preparedFor',
   'notesHeading',
-  'notes',
   'strategiesHeading',
   'importantHeading',
 ] as const satisfies readonly PlanLayoutTextKey[];
@@ -1208,17 +1201,17 @@ export const PLAN_DOCUMENT_HEADINGS = {
   importantHeading: 'Important',
 } as const;
 
-/** Every changeable text of the document: staff's change, or the plan's own. */
-export type PlanDocumentTexts = Record<PlanLayoutTextKey, string>;
+/** Every changeable text of the document: the plan's own, and staff's changed headings. */
+export type PlanDocumentTexts = Record<PlanLayoutTextKey | 'title' | 'notes', string>;
 export function planDocumentTexts(
   doc: { planName: string; clientName: string; clientNotes: string | null },
   texts: PlanLayoutTexts = {},
 ): PlanDocumentTexts {
   return {
-    title: texts.title ?? doc.planName,
+    title: doc.planName,
     preparedFor: texts.preparedFor ?? `Prepared for ${doc.clientName}`,
     notesHeading: texts.notesHeading ?? PLAN_DOCUMENT_HEADINGS.notesHeading,
-    notes: texts.notes ?? doc.clientNotes ?? '',
+    notes: doc.clientNotes ?? '',
     strategiesHeading: texts.strategiesHeading ?? PLAN_DOCUMENT_HEADINGS.strategiesHeading,
     importantHeading: texts.importantHeading ?? PLAN_DOCUMENT_HEADINGS.importantHeading,
   };
@@ -1240,21 +1233,36 @@ export const PlanLayoutView = z.object({
   /** Who saved it last, by name; null when nobody has (or the member left the firm). */
   updatedByName: z.string().nullable(),
   /**
-   * The viewer may change it now: the working copy of a plan that is not archived or closed, for
-   * staff who may edit plans. A kept version's layout never changes.
+   * The viewer may change it now: the working copy of a plan whose content can be changed (not
+   * archived, closed or finalized), for staff who may edit plans. A kept version's never changes.
    */
   canEdit: z.boolean(),
+  /** Why the plan's document cannot be changed now, in words; null when it can (or for a version). */
+  lockedReason: z.string().nullable(),
+  /** The title and the note, as the plan has them now; null for a kept version. */
+  plan: z
+    .object({ name: z.string(), clientNotes: z.string().nullable(), etag: z.string() })
+    .nullable(),
 });
 export type PlanLayoutView = z.infer<typeof PlanLayoutView>;
 
 /**
  * PUT .../plans/{id}/layout: saves the working copy for every staff member. `etag` is the one read
  * (null when it was never saved). 413 LAYOUT_TOO_LARGE above `PLAN_LAYOUT_LIMITS.maxBytes`; a
- * picture that was not uploaded for this plan is 400.
+ * picture that was not uploaded for this plan is 400. `plan` changes the plan's own name (the
+ * document's title) or note for the client in the same save, with the plan's etag as it was read.
+ * From Finalized on it is 409 like any other change of the plan's content.
  */
 export const SavePlanLayoutRequest = z.strictObject({
   etag: z.string().max(64).nullable(),
   layout: PlanLayout,
+  plan: z
+    .strictObject({
+      etag: z.string().min(1).max(100),
+      name: text(200).optional(),
+      clientNotes: clearable(text(5_000, 'many')),
+    })
+    .optional(),
 });
 export type SavePlanLayoutRequest = z.input<typeof SavePlanLayoutRequest>;
 

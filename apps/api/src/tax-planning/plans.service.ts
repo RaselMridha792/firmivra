@@ -35,7 +35,7 @@ import {
 } from '../workspaces/common.js';
 import { LIVE_DOCUMENT } from '../storage/document-records.js';
 import { inputDef } from './catalog.js';
-import { freezeLayout } from './plan-layout.js';
+import { freezeLayout, layoutFor } from './plan-layout.js';
 import {
   type PlanShape,
   type TaxCtx,
@@ -66,9 +66,11 @@ import type {
   UpdateStrategyBody,
 } from './tax-planning-input.js';
 import {
+  CLOSED_REASON,
   DISCLAIMER,
   estimateView,
   figuresOf,
+  frozenReason,
   planTotals,
   todayIn,
   tpErrors,
@@ -107,15 +109,8 @@ const FINALIZE_MOVES: readonly string[] = [
  * edited in place: Revise takes it back to work as a new version. Implementation tracking (a
  * strategy's status and date, documents, discussions, tasks, internal notes, the assignee and the
  * dates) goes on. Needs Review is the client's request: Start Revision opens it to change.
+ * The rule and its words are in `frozenReason`. These are the plan fields that are its content.
  */
-const FROZEN: Partial<Record<TaxPlanStatus, string>> = {
-  FINALIZED: 'Use Revise to change a finalized plan',
-  AWAITING_CLIENT: 'Use Revise to change a finalized plan',
-  CLIENT_APPROVED: 'Use Revise to change a finalized plan',
-  IMPLEMENTED: 'Use Revise to change a finalized plan',
-  READY_FOR_REVIEW: 'Use Start Revision to change the plan',
-};
-/** The plan fields that are its content; the rest are tracking. */
 const CONTENT_FIELDS = [
   'name',
   'planYear',
@@ -175,6 +170,11 @@ function planContent(snapshot: Snapshot): string {
     ]),
   });
 }
+
+/** The note for the client changed since a version was kept (one kept before R01 has none). */
+const noteChanged = (kept: Snapshot, now: Snapshot): boolean =>
+  kept.clientNotes !== undefined &&
+  (kept.clientNotes?.trim() || null) !== (now.clientNotes?.trim() || null);
 
 /** C27 (Review 2): what Revise takes back to In Progress, to be finalized again. */
 const REVISABLE: readonly string[] = [
@@ -304,7 +304,7 @@ export class TaxPlansService {
 
   /** C27: 409 when the plan's content is frozen in its status (Revise or Start Revision first). */
   private frozen(plan: PlanShape): void {
-    const message = FROZEN[plan.status];
+    const message = frozenReason(plan.status);
     if (message) throw tpErrors.invalidStatus(message);
   }
 
@@ -316,7 +316,7 @@ export class TaxPlansService {
       FOR UPDATE`;
     const plan = await this.read.load(ctx, id);
     if (plan.archivedAt) throw tpErrors.planArchived();
-    if (plan.status === 'CLOSED') throw tpErrors.invalidStatus('A closed plan cannot be changed');
+    if (plan.status === 'CLOSED') throw tpErrors.invalidStatus(CLOSED_REASON);
     if (etag !== undefined && etag !== plan.updatedAt.toISOString()) throw tpErrors.saveConflict();
     return plan;
   }
@@ -325,7 +325,7 @@ export class TaxPlansService {
    * A change of the plan's content. Review 2 workflow: work begins by itself, so a Draft or
    * Scheduled plan is In Progress from its first change (in its history too).
    */
-  private async touch(ctx: TaxCtx, id: string) {
+  async touch(ctx: TaxCtx, id: string) {
     const now = await ctx.tx.taxPlan.findFirst({
       where: { businessId: ctx.businessId, id },
       select: { status: true },
@@ -505,20 +505,8 @@ export class TaxPlansService {
       }
       const name = body.name ?? plan.name;
       const planYear = body.planYear ?? plan.planYear;
-      if (body.name !== undefined || body.planYear !== undefined) {
-        const twin = await tx.taxPlan.findFirst({
-          where: {
-            businessId,
-            clientId: plan.clientId,
-            planYear,
-            name: { equals: name, mode: 'insensitive' },
-            archivedAt: null,
-            id: { not: id },
-          },
-          select: { id: true },
-        });
-        if (twin) throw tpErrors.duplicatePlan();
-      }
+      if (body.name !== undefined || body.planYear !== undefined)
+        await this.nameIsFree(ctx, plan, name, planYear);
       await tx.taxPlan.update({
         where: { businessId_id: { businessId, id } },
         data: {
@@ -568,6 +556,51 @@ export class TaxPlansService {
       );
       return this.read.detailById(ctx, id);
     });
+  }
+
+  /** 409 when the client has another plan of this name for the year. */
+  private async nameIsFree(ctx: TaxCtx, plan: PlanShape, name: string, planYear: number) {
+    const twin = await ctx.tx.taxPlan.findFirst({
+      where: {
+        businessId: ctx.businessId,
+        clientId: plan.clientId,
+        planYear,
+        name: { equals: name, mode: 'insensitive' },
+        archivedAt: null,
+        id: { not: plan.id },
+      },
+      select: { id: true },
+    });
+    if (twin) throw tpErrors.duplicatePlan();
+  }
+
+  /**
+   * Review 3 (R02): the plan's own name and note for the client, changed from its document, in the
+   * document's save (the caller has locked the plan and checked that its content may change). The
+   * same rules and audit as `update`.
+   */
+  async changeTitleAndNote(
+    ctx: TaxCtx,
+    plan: PlanShape,
+    change: { etag: string; name?: string | undefined; clientNotes?: string | null | undefined },
+  ): Promise<void> {
+    if (change.etag !== plan.updatedAt.toISOString()) throw tpErrors.saveConflict();
+    const fields = sentFields(change, ['name', 'clientNotes']);
+    if (fields.length === 0) return;
+    if (change.name !== undefined) await this.nameIsFree(ctx, plan, change.name, plan.planYear);
+    await ctx.tx.taxPlan.update({
+      where: { businessId_id: { businessId: ctx.businessId, id: plan.id } },
+      data: {
+        ...(change.name !== undefined ? { name: change.name } : {}),
+        ...(change.clientNotes !== undefined ? { clientNotes: change.clientNotes } : {}),
+      },
+    });
+    await this.audit.logIn(
+      ctx.tx,
+      'tax_plan.updated',
+      { type: 'tax_plan', id: plan.id },
+      { clientId: plan.clientId, fields },
+    );
   }
 
   saveInputs(
@@ -1003,7 +1036,8 @@ export class TaxPlansService {
         where: { businessId_planId_documentId: { businessId, planId: id, documentId } },
         data: { sharedWithClient: body.sharedWithClient },
       });
-      await this.touch(ctx, id);
+      // Who sees a file is not the plan's content: a finalized plan stays finalized after its
+      // last change, and the etag others work from stays good.
       await this.audit.logIn(
         tx,
         body.sharedWithClient ? 'tax_plan.document_shared' : 'tax_plan.document_unshared',
@@ -1309,9 +1343,18 @@ export class TaxPlansService {
     }));
   }
 
+  /** Review 3 (R02): the working copy of the layout is no longer the one kept with `version`. */
+  private async layoutChanged(ctx: TaxCtx, id: string, version: number): Promise<boolean> {
+    const kept = await layoutFor(ctx.tx, ctx.businessId, id, version);
+    const now = await layoutFor(ctx.tx, ctx.businessId, id, null);
+    // Both are read through the contract, so their keys are in the same order.
+    return JSON.stringify(kept) !== JSON.stringify(now);
+  }
+
   /**
    * Keeps a version of the plan. Review 3 (R02): the document's layout is frozen with it: the
-   * working copy's, or for a delivery the approved version's own (`layoutFrom`).
+   * working copy's when it is finalized, and the finalized or approved version's own when it is
+   * sent or delivered (`layoutFrom`).
    */
   private async keepVersion(
     ctx: TaxCtx,
@@ -1463,7 +1506,9 @@ export class TaxPlansService {
         if (!finalized)
           missing.push('The plan is not finalized: use Finalize Plan in Review & Save first.');
         else if (
-          planContent(finalized.snapshot as unknown as Snapshot) !== planContent(kept.snapshot)
+          planContent(finalized.snapshot as unknown as Snapshot) !== planContent(kept.snapshot) ||
+          noteChanged(finalized.snapshot as unknown as Snapshot, kept.snapshot) ||
+          (await this.layoutChanged(ctx, id, finalized.version))
         )
           missing.push(
             'The plan changed after it was finalized: use Finalize Plan in Review & Save again.',
@@ -1488,6 +1533,8 @@ export class TaxPlansService {
           throw tpErrors.planNotReady([
             'Staff sign-off is required for the current finalized version: finalize the plan, then use Staff Sign-off.',
           ]);
+        // R02: sent as finalized and signed off, the document laid out as it was then.
+        if (finalized) kept.layoutFrom = finalized.version;
       }
       const lines = kept.snapshot.strategies.map((s) => {
         const c = s.estimate.cents;

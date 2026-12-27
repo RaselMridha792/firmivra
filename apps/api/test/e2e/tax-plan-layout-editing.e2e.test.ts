@@ -1,8 +1,9 @@
 // End-to-end: Tax Planning Review 3 (R02), editing the plan's document in the app. Staff change
 // the document's text, place text boxes and pictures on a page, and choose the logo's place and
 // the margins; the layout is saved with the plan for every staff member (the working copy) and a
-// kept version keeps the layout it had when it was kept. Download Word and the PDF use it. A
-// save someone else made in between is 409, a layout too large to keep is 413, and pictures are
+// kept version keeps the layout it had when it was kept. Download Word and the PDF use it. The
+// document's title and note are the plan's own. A finalized plan's document is frozen until Revise,
+// and is sent as it was finalized. A save someone else made in between is 409, and pictures are
 // uploaded in three steps under the firm's own prefix. Every save and upload is audited. Another
 // firm's staff get 404. Synthetic data only.
 import { createHash, randomUUID } from 'node:crypto';
@@ -18,6 +19,8 @@ import {
   type PlanLayoutInput,
   PlanLayoutView,
   PlanPictureFile,
+  type SavePlanLayoutRequest,
+  TaxPlanClientView,
   TaxPlanDetail,
   UploadPutTicket,
 } from '@firmivra/types';
@@ -194,8 +197,13 @@ const layoutOf = async (path: string, who: Who = ownerA) => {
   expect(res.headers['cache-control']).toBe('no-store');
   return PlanLayoutView.parse(ok(res));
 };
-const save = (id: string, etag: string | null, layout: PlanLayoutInput, who: Who = ownerA) =>
-  call('put', `/plans/${id}/layout`, who, { etag, layout });
+const save = (
+  id: string,
+  etag: string | null,
+  layout: PlanLayoutInput,
+  who: Who = ownerA,
+  plan?: SavePlanLayoutRequest['plan'],
+) => call('put', `/plans/${id}/layout`, who, { etag, layout, ...(plan ? { plan } : {}) });
 const planEtag = async (id: string) =>
   TaxPlanDetail.parse(ok(await call('get', `/plans/${id}`, ownerA))).etag;
 const audits = (id: string, prefix: string) =>
@@ -206,23 +214,22 @@ const audits = (id: string, prefix: string) =>
       orderBy: { createdAt: 'asc' },
     }),
   );
+const addPictureTicket = (id: string, who: Who = ownerA) =>
+  call('post', `/plans/${id}/layout/pictures/upload`, who, {
+    contentType: 'image/png',
+    sizeBytes: PICTURE.length,
+    sha256: sha(PICTURE),
+  });
 /** The three steps of adding a picture; `stored` is what reaches storage. */
 async function addPicture(id: string, stored: Buffer = PICTURE, who: Who = ownerA) {
-  const ticket = UploadPutTicket.parse(
-    ok(
-      await call('post', `/plans/${id}/layout/pictures/upload`, who, {
-        contentType: 'image/png',
-        sizeBytes: PICTURE.length,
-        sha256: sha(PICTURE),
-      }),
-    ),
-  );
+  const ticket = UploadPutTicket.parse(ok(await addPictureTicket(id, who)));
   storage.put(ticket, stored);
   return call('post', `/plans/${id}/layout/pictures`, who, { uploadToken: ticket.uploadToken });
 }
 
 const PLAN_NAME = `Fake Layout Plan ${run}`;
 const TITLE = `Fake year-end plan ${run}`;
+const NOTE = `Fakenote${run} bring your statement`;
 const BOX_TEXT = `Fakebox${run} call us before December 31`;
 const BLANK: PlanLayoutInput = {
   logo: 'left',
@@ -337,6 +344,8 @@ describe('the document layout of a plan', () => {
       updatedAt: null,
       updatedByName: null,
       canEdit: true,
+      lockedReason: null,
+      plan: { name: PLAN_NAME, clientNotes: null, etag: await planEtag(id) },
     });
     expect(await layoutOf(`/plans/${id}/layout`, adminA)).toEqual(first);
   });
@@ -378,15 +387,7 @@ describe('the document layout of a plan', () => {
       ),
     ).toEqual([400, 'VALIDATION_FAILED']);
     // A ticket is for its own plan and person: 410 elsewhere.
-    const ticket = UploadPutTicket.parse(
-      ok(
-        await call('post', `/plans/${id}/layout/pictures/upload`, ownerA, {
-          contentType: 'image/png',
-          sizeBytes: PICTURE.length,
-          sha256: sha(PICTURE),
-        }),
-      ),
-    );
+    const ticket = UploadPutTicket.parse(ok(await addPictureTicket(id)));
     storage.put(ticket, PICTURE);
     expect(
       refused(
@@ -402,13 +403,22 @@ describe('the document layout of a plan', () => {
     const layout: PlanLayoutInput = {
       logo: 'right',
       margins: 'wide',
-      texts: { title: TITLE, notesHeading: 'Before we meet' },
+      texts: { notesHeading: 'Before we meet', preparedFor: `For Jamie ${run} (fake)` },
       boxes: [{ id: randomUUID(), page: 1, x: 72, y: 300, width: 216, text: BOX_TEXT }],
       pictures: [
         { id: made.pictureId, type: 'image/png', page: 1, x: 300, y: 420, width: 120, height: 60 },
       ],
     };
-    const saved = PlanLayoutView.parse(ok(await save(id, null, layout)));
+    // The title and the note staff change in the document are the plan's own, saved with it.
+    const saved = PlanLayoutView.parse(
+      ok(
+        await save(id, null, layout, ownerA, {
+          etag: await planEtag(id),
+          name: TITLE,
+          clientNotes: NOTE,
+        }),
+      ),
+    );
     expect(saved).toMatchObject({
       layout,
       version: null,
@@ -420,6 +430,21 @@ describe('the document layout of a plan', () => {
     made.etag = saved.etag!;
     // Another staff member sees the same layout.
     expect(await layoutOf(`/plans/${id}/layout`, adminA)).toEqual(saved);
+    // One source: the plan, its document and the client's view have the same title and note.
+    const plan = TaxPlanDetail.parse(ok(await call('get', `/plans/${id}`, ownerA)));
+    expect(plan).toMatchObject({ name: TITLE, clientNotes: NOTE, status: 'IN_PROGRESS' });
+    expect(saved.plan).toEqual({ name: TITLE, clientNotes: NOTE, etag: plan.etag });
+    const client = TaxPlanClientView.parse(
+      ok(await call('get', `/plans/${id}/client-view`, ownerA)),
+    );
+    expect(client).toMatchObject({ planName: TITLE, clientNotes: NOTE });
+    expect(await audits(id, 'tax_plan.updated')).toEqual([
+      {
+        action: 'tax_plan.updated',
+        actorUserId: ownerA.id,
+        metadata: { clientId, fields: ['clientNotes', 'name'] },
+      },
+    ]);
     expect(await audits(id, 'tax_plan.layout_saved')).toEqual([
       {
         action: 'tax_plan.layout_saved',
@@ -428,7 +453,7 @@ describe('the document layout of a plan', () => {
           clientId,
           logo: 'right',
           margins: 'wide',
-          changedTexts: ['notesHeading', 'title'],
+          changedTexts: ['notesHeading', 'preparedFor'],
           boxes: 1,
           pictures: 1,
           picturesAdded: [made.pictureId],
@@ -442,27 +467,40 @@ describe('the document layout of a plan', () => {
     expect(shown.bytes.equals(PICTURE)).toBe(true);
   });
 
-  it('refuses a save over someone else’s, a layout too large to keep, and an unknown picture', async () => {
+  it('refuses a save over someone else’s, a taken name and an unknown picture', async () => {
     const id = made.planId;
     expect(refused(await save(id, null, BLANK, adminA))).toEqual([409, 'SAVE_CONFLICT']);
-    // 40 boxes of 2,000 three-byte characters: within each field's limit, too large together.
-    const big: PlanLayoutInput = {
-      ...BLANK,
-      boxes: Array.from({ length: 40 }, (_, i) => ({
-        id: randomUUID(),
-        page: 1,
-        x: 72,
-        y: 72 + i,
-        width: 216,
-        text: '€'.repeat(2000),
-      })),
-      texts: { notes: '€'.repeat(10_000) },
-    };
-    const tooLarge = await save(id, made.etag, big);
-    expect(refused(tooLarge)).toEqual([413, 'LAYOUT_TOO_LARGE']);
-    expect((tooLarge.body as { error: { message: string } }).error.message).toBe(
-      'The document is too large to save (at most 256 KB). Shorten the text or remove some text boxes.',
+    // The plan was changed elsewhere meanwhile, or the name is another plan's: the whole save is
+    // refused, the layout with the plan.
+    const before = await layoutOf(`/plans/${id}/layout`);
+    const other = { ...BLANK, margins: 'narrow' as const };
+    expect(
+      refused(
+        await save(id, made.etag, other, ownerA, {
+          etag: '2000-01-01T00:00:00.000Z',
+          clientNotes: 'Lost note (fake)',
+        }),
+      ),
+    ).toEqual([409, 'SAVE_CONFLICT']);
+    const taken = `Fake taken name ${run}`;
+    ok(
+      await call('post', '/plans', ownerA, {
+        clientId,
+        planYear: 2026,
+        name: taken,
+        filingStatus: 'SINGLE',
+      }),
+      201,
     );
+    expect(
+      refused(
+        await save(id, made.etag, other, ownerA, {
+          etag: before.plan!.etag,
+          name: taken.toUpperCase(),
+        }),
+      ),
+    ).toEqual([409, 'DUPLICATE_PLAN']);
+    expect(await layoutOf(`/plans/${id}/layout`)).toEqual(before);
     const unknown = {
       ...BLANK,
       pictures: [
@@ -482,7 +520,10 @@ describe('the document layout of a plan', () => {
     for (const layout of [
       { ...BLANK, boxes: [{ id: randomUUID(), page: 1, x: 600, y: 10, width: 216, text: 'x' }] },
       { ...BLANK, colour: 'red' },
-      { ...BLANK, texts: { title: '' } },
+      { ...BLANK, texts: { notesHeading: '' } },
+      // The title and the note are the plan's, never kept in the layout.
+      { ...BLANK, texts: { title: 'Fake title' } },
+      { ...BLANK, texts: { notes: 'Fake note' } },
     ])
       expect(refused(await save(id, made.etag, layout as PlanLayoutInput))).toEqual([
         400,
@@ -497,6 +538,8 @@ describe('the document layout of a plan', () => {
     const file = unzip((await raw(`/plans/${id}/docx`)).bytes);
     const xml = file.get('word/document.xml')!.toString('utf8');
     expect(xml).toContain(TITLE);
+    expect(xml).toContain(NOTE);
+    expect(xml).toContain(`For Jamie ${run} (fake)`);
     expect(xml).not.toContain(PLAN_NAME);
     expect(xml).toContain(BOX_TEXT);
     expect(xml).toContain('w:left="2160"');
@@ -507,19 +550,73 @@ describe('the document layout of a plan', () => {
     expect(pdf[0]).toContain(BOX_TEXT);
   });
 
-  it('keeps the layout with each kept version, unchanged when the working copy changes', async () => {
+  it('freezes the document with the finalized plan, and sends it as it was finalized', async () => {
     const id = made.planId;
     ok(await call('post', `/plans/${id}/finalize`, ownerA, { etag: await planEtag(id) }));
-    const kept = await layoutOf(`/plans/${id}/versions/1/layout`);
     const working = await layoutOf(`/plans/${id}/layout`);
-    expect(kept).toMatchObject({ layout: working.layout, version: 1, saved: true, canEdit: false });
+    const kept = await layoutOf(`/plans/${id}/versions/1/layout`);
+    expect(kept).toMatchObject({
+      layout: working.layout,
+      version: 1,
+      saved: true,
+      canEdit: false,
+      plan: null,
+    });
 
-    // The working copy still changes (a finalized plan's document can be laid out again).
+    // Finalized: the document is read-only with the reason, and nothing changes it, the picture
+    // upload and the plan's title included.
+    const REASON = 'Use Revise to change a finalized plan';
+    expect(working).toMatchObject({ canEdit: false, lockedReason: REASON });
+    const changed = { ...working.layout, margins: 'narrow' as const, boxes: [] };
+    for (const res of [
+      await save(id, working.etag, changed),
+      await save(id, working.etag, changed, ownerA, {
+        etag: working.plan!.etag,
+        name: `${TITLE} again`,
+      }),
+      await addPictureTicket(id),
+    ]) {
+      expect(refused(res)).toEqual([409, 'INVALID_STATUS']);
+      expect(JSON.stringify(res.body)).toContain(REASON);
+    }
+    expect(await layoutOf(`/plans/${id}/layout`)).toEqual(working);
+    // Without a version asked for, the Word file is the finalized one.
+    expect(await documentXml(`/plans/${id}/docx`)).toBe(
+      await documentXml(`/plans/${id}/versions/1/docx`),
+    );
+
+    // Signed off and sent: what the client is sent has the finalized layout.
+    ok(
+      await call('post', `/plans/${id}/staff-approvals`, ownerA, {
+        etag: await planEtag(id),
+        version: 1,
+      }),
+    );
+    const sent = TaxPlanDetail.parse(
+      ok(await call('post', `/plans/${id}/send`, ownerA, { channel: 'PORTAL_MESSAGE' })),
+    );
+    expect(sent.workflow.sentVersion).toBe(2);
+    const second = await layoutOf(`/plans/${id}/versions/2/layout`);
+    expect(second.layout).toEqual(kept.layout);
+    expect(refused(await save(id, working.etag, changed))).toEqual([409, 'INVALID_STATUS']);
+  });
+
+  it('opens the document again with Revise; the kept versions stay as they were', async () => {
+    const id = made.planId;
+    const kept = await layoutOf(`/plans/${id}/versions/1/layout`);
+    ok(
+      await call('post', `/plans/${id}/revise`, ownerA, {
+        etag: await planEtag(id),
+        reason: 'The client asked for a change (fake)',
+      }),
+    );
+    const working = await layoutOf(`/plans/${id}/layout`);
+    expect(working).toMatchObject({ canEdit: true, lockedReason: null, layout: kept.layout });
     const next = PlanLayoutView.parse(
-      ok(await save(id, made.etag, { ...working.layout, texts: {}, boxes: [], pictures: [] })),
+      ok(await save(id, working.etag, { ...working.layout, texts: {}, boxes: [], pictures: [] })),
     );
     expect(next.layout.texts).toEqual({});
-    // Version 1 keeps what it had, and its Word file and PDF too; its picture is still there.
+    // Version 1 keeps what it had, and its Word file too; its picture is still there.
     expect(await layoutOf(`/plans/${id}/versions/1/layout`)).toEqual(kept);
     expect(await documentXml(`/plans/${id}/versions/1/docx`)).toContain(BOX_TEXT);
     expect(await documentXml(`/plans/${id}/docx`)).not.toContain(BOX_TEXT);
@@ -529,7 +626,7 @@ describe('the document layout of a plan', () => {
     expect(
       (await raw(`/plans/${id}/layout/pictures/${made.pictureId}`)).bytes.equals(PICTURE),
     ).toBe(true);
-    // A version that does not exist has no layout; a kept layout is never saved over.
+    // A version that does not exist has no layout.
     expect(refused(await call('get', `/plans/${id}/versions/9/layout`, ownerA))).toEqual([
       404,
       'NOT_FOUND',
@@ -537,8 +634,53 @@ describe('the document layout of a plan', () => {
     const frozen = await inFirm('a', (tx) =>
       tx.taxPlanLayout.findMany({ where: { planId: id }, select: { version: true } }),
     );
-    expect(frozen.map((r) => r.version).sort()).toEqual([1, null]);
+    expect(frozen.map((r) => r.version).sort()).toEqual([1, 2, null]);
     made.etag = next.etag!;
+  });
+
+  it('never sends a document or a note changed after it was finalized', async () => {
+    const id = made.planId;
+    const finalizeAgain = async () => {
+      const done = TaxPlanDetail.parse(
+        ok(await call('post', `/plans/${id}/finalize`, ownerA, { etag: await planEtag(id) })),
+      );
+      ok(
+        await call('post', `/plans/${id}/staff-approvals`, ownerA, {
+          etag: await planEtag(id),
+          version: done.workflow.finalizedVersion,
+        }),
+      );
+      ok(
+        await call('post', `/plans/${id}/review`, ownerA, {
+          etag: await planEtag(id),
+          reviewerUserId: adminA.id,
+        }),
+      );
+    };
+    const send = () => call('post', `/plans/${id}/send`, ownerA, { channel: 'PORTAL_MESSAGE' });
+    const STALE = 'The plan changed after it was finalized';
+
+    // Sent for internal review, the document may change; it is then finalized again before a send.
+    await finalizeAgain();
+    let now = await layoutOf(`/plans/${id}/layout`);
+    expect(now.canEdit).toBe(true);
+    ok(await save(id, now.etag, { ...now.layout, margins: 'narrow' }));
+    const laidOut = await send();
+    expect(refused(laidOut)).toEqual([409, 'PLAN_NOT_READY']);
+    expect(JSON.stringify(laidOut.body)).toContain(STALE);
+
+    await finalizeAgain();
+    now = await layoutOf(`/plans/${id}/layout`);
+    ok(
+      await save(id, now.etag, now.layout, ownerA, {
+        etag: now.plan!.etag,
+        clientNotes: `Another fake note ${run}`,
+      }),
+    );
+    const noted = await send();
+    expect(refused(noted)).toEqual([409, 'PLAN_NOT_READY']);
+    expect(JSON.stringify(noted.body)).toContain(STALE);
+    made.etag = (await layoutOf(`/plans/${id}/layout`)).etag!;
   });
 
   it('takes no change on an archived plan, and is 404 for another firm', async () => {
@@ -546,15 +688,7 @@ describe('the document layout of a plan', () => {
     ok(await call('post', `/plans/${id}/archive`, ownerA));
     expect((await layoutOf(`/plans/${id}/layout`)).canEdit).toBe(false);
     expect(refused(await save(id, made.etag, BLANK))).toEqual([409, 'PLAN_ARCHIVED']);
-    expect(
-      refused(
-        await call('post', `/plans/${id}/layout/pictures/upload`, ownerA, {
-          contentType: 'image/png',
-          sizeBytes: PICTURE.length,
-          sha256: sha(PICTURE),
-        }),
-      ),
-    ).toEqual([409, 'PLAN_ARCHIVED']);
+    expect(refused(await addPictureTicket(id))).toEqual([409, 'PLAN_ARCHIVED']);
     ok(await call('post', `/plans/${id}/restore`, ownerA));
 
     for (const res of [

@@ -328,13 +328,13 @@ describe('renderPlanPdf with a saved layout (R02)', () => {
     ),
   );
 
-  it('uses the text staff changed and leaves out a note they emptied', async () => {
+  it('uses the headings staff changed, with the plan’s own title and note', async () => {
     const content = withLayoutTexts(planPdfContent(kept, about), {
       ...DEFAULT_PLAN_LAYOUT,
-      texts: { title: 'Fake year-end plan', strategiesHeading: 'What we suggest', notes: '' },
+      texts: { strategiesHeading: 'What we suggest' },
     });
     const [text] = await pdfPages(await renderPlanPdf(content));
-    expect(text).toContain('Fake year-end plan');
+    expect(text).toContain(content.planName);
     expect(text).toContain('What we suggest');
     expect(text).not.toContain('Recommended strategies');
     expect(text).toContain('Prepared for Jamie Sample (fake)');

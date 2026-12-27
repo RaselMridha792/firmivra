@@ -363,6 +363,7 @@ describe('a plan’s document view and Word file', () => {
 
     // Before anyone lays the document out, the Word file has the default margins.
     const defaults = await docx(`/plans/${id}/docx`, staffA);
+    expect(await footprint(id)).toEqual(before);
     expect(defaults.files.get('word/document.xml')).toContain('w:left="1440"');
 
     // The Word file: the same sections, with the layout saved with the plan, marked Draft.
@@ -371,6 +372,7 @@ describe('a plan’s document view and Word file', () => {
       layout: { logo: 'center', margins: 'wide', texts: {}, boxes: [], pictures: [] },
     });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const laidOut = await footprint(id);
     const file = await docx(`/plans/${id}/docx`);
     expect(file.disposition).toBe(`attachment; filename="Fake-Plan-${run}-2026-draft.docx"`);
     for (const part of [
@@ -392,7 +394,7 @@ describe('a plan’s document view and Word file', () => {
     expect(file.files.get('word/document.xml')).toContain('w:left="2160"');
     expect(file.files.get('word/styles.xml')).toContain('w:color="0A7F5A"');
     // Nothing was kept, changed or sent; each download is audited, the view is a read.
-    expect(await footprint(id)).toEqual(before);
+    expect(await footprint(id)).toEqual(laidOut);
     expect(
       PlanVersionList.parse(ok(await call('get', `/plans/${id}/versions`, ownerA))).items,
     ).toEqual([]);
