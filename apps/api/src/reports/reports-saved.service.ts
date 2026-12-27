@@ -67,6 +67,9 @@ export class ReportsSavedService {
     return this.inFirm(businessId, async (tx) => {
       const ctx = await this.reports.ctx(tx, businessId, tenant, userId);
       const and: Prisma.ReportDefinitionWhereInput[] = [{ businessId }, this.reports.visible(ctx)];
+      // Reports Review 3 R05: a shared report the caller may not open is not offered.
+      const unopenable = await this.reports.unopenable(ctx);
+      if (unopenable.length) and.push({ id: { notIn: unopenable } });
       if (!q.includeArchived) and.push({ archivedAt: null });
       if (q.category) and.push({ category: q.category });
       if (q.dataSource) and.push({ dataSource: q.dataSource });

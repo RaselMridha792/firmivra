@@ -348,6 +348,39 @@ export class ReportsService {
     };
   }
 
+  /**
+   * Reports Review 3 R05: the shared reports the caller would be refused on opening, left out of
+   * the lists so none is a dead entry: one with money, team or contact details their role may not
+   * see, or one whose source or fields no longer exist (kept for whoever can repair it). Sharing
+   * never widens what a role may see. Owner and Admin have none.
+   */
+  async unopenable(ctx: Ctx, ids?: string[]): Promise<string[]> {
+    if (isAdmin(ctx.tenant)) return [];
+    const rows = await ctx.tx.reportDefinition.findMany({
+      where: {
+        AND: [
+          { businessId: ctx.businessId, ...(ids ? { id: { in: ids } } : {}) },
+          this.visible(ctx),
+        ],
+      },
+    });
+    return rows
+      .filter((row) => {
+        const source = sourceOf(row.dataSource);
+        const mine = row.ownerUserId === ctx.actor.userId;
+        if (!source) return !mine;
+        if (source.restricted && !ctx.restricted) return true;
+        const def = toView(row);
+        const { problems, forbidden } = checkDefinition(
+          { ...def, filters: def.filters as Filters },
+          source,
+          ctx.restricted,
+        );
+        return forbidden.length > 0 || (problems.length > 0 && !mine);
+      })
+      .map((row) => row.id);
+  }
+
   /** Throws the contract's errors for a definition the source does not allow. */
   validate(ctx: Ctx, r: Resolved): void {
     const { problems, forbidden } = checkDefinition(
@@ -786,7 +819,7 @@ export class ReportsService {
       const today = todayIn(ctx.timezone);
       const insights = await this.dashboardInsights(ctx, range, today);
 
-      const recent = await this.recentRows(tx, businessId, userId, {
+      const recent = await this.recentRows(ctx, userId, {
         page: 1,
         pageSize: 5,
         sort: 'at',
@@ -882,22 +915,23 @@ export class ReportsService {
     userId: string,
     q: Recent,
   ): Promise<RecentReportPage> {
-    void tenant;
-    return this.inFirm(businessId, (tx) => this.recentRows(tx, businessId, userId, q));
+    return this.inFirm(businessId, async (tx) =>
+      this.recentRows(await this.ctx(tx, businessId, tenant, userId), userId, q),
+    );
   }
 
   async recentRows(
-    tx: TxClient,
-    businessId: string,
+    ctx: Ctx,
     userId: string,
     q: Pick<Recent, 'page' | 'pageSize' | 'sort' | 'direction'> & Partial<Recent>,
   ): Promise<RecentReportPage> {
+    const { tx, businessId } = ctx;
     const where = {
       businessId,
       requestedByUserId: userId,
       kind: q.kind ?? ('VIEW' as const),
     };
-    const rows = await tx.reportRun.findMany({
+    const found = await tx.reportRun.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       take: 500,
@@ -906,6 +940,22 @@ export class ReportsService {
           select: { id: true, name: true, category: true, ownerUserId: true, dataSource: true },
         },
       },
+    });
+    // R05: a report no longer shared with the caller, or no longer theirs to see, is not listed.
+    const savedIds = [...new Set(found.flatMap((r) => (r.definitionId ? [r.definitionId] : [])))];
+    const open = new Set(
+      (
+        await tx.reportDefinition.findMany({
+          where: { AND: [{ businessId, id: { in: savedIds } }, this.visible(ctx)] },
+          select: { id: true },
+        })
+      ).map((d) => d.id),
+    );
+    for (const id of await this.unopenable(ctx, savedIds)) open.delete(id);
+    const rows = found.filter((r) => {
+      if (r.definitionId) return open.has(r.definitionId);
+      const source = sourceOf(systemReport(r.systemKey ?? '')?.dataSource ?? '');
+      return !!source && (!source.restricted || ctx.restricted);
     });
     const names = await memberNames(
       tx,

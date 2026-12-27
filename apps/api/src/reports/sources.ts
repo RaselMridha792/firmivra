@@ -815,4 +815,5 @@ export const toCatalog = (s: SourceDef, includeSensitive: boolean): ReportDataSo
   dateField: s.dateField,
   supportsComparison: s.supportsComparison,
   supportsTaxToggle: s.supportsTaxToggle,
+  restricted: s.restricted,
 });

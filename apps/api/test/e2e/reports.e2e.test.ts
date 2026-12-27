@@ -1060,6 +1060,45 @@ describe('saved reports', () => {
       403,
       'FIELD_NOT_ALLOWED',
     );
+    // Reports Review 3 R05: so it is not offered to them, while those who may see money open it.
+    const contacts = await saveReport({
+      visibility: 'COMPANY',
+      definition: def({ columns: ['name', 'email'] }),
+    });
+    for (const id of [money.id, contacts.id]) {
+      for (const who of [people.staffA, people.managerA])
+        expect(await list('tab=all', who)).not.toContain(id);
+      expectError(
+        await runReport({ target: { kind: 'SAVED', id } }, people.staffA),
+        403,
+        'FIELD_NOT_ALLOWED',
+      );
+      expect(await list('tab=all', people.adminA)).toContain(id);
+      expect((await runReport({ target: { kind: 'SAVED', id } }, people.adminA)).status).toBe(200);
+    }
+    // Every shared report a Manager is offered opens for them.
+    const offered = await list('tab=all', people.managerA);
+    expect(offered).toContain(company.id);
+    for (const id of offered)
+      expect((await runReport({ target: { kind: 'SAVED', id } }, people.managerA)).status).toBe(
+        200,
+      );
+    // Recent Reports drops one that stopped being shared.
+    const recentIds = async () =>
+      RecentReportPage.parse(
+        ok(await call('get', '/reports/recent?pageSize=100', people.staffA)),
+      ).items.map((i) => i.savedReportId);
+    expect(await recentIds()).toContain(company.id);
+    const now = SavedReportDetail.parse(
+      ok(await call('get', `/reports/saved/${company.id}`, people.ownerA)),
+    );
+    ok(
+      await call('patch', `/reports/saved/${company.id}`, people.ownerA, {
+        etag: now.etag,
+        visibility: 'PRIVATE',
+      }),
+    );
+    expect(await recentIds()).not.toContain(company.id);
     // Firm B sees none of it.
     expectError(
       await call('get', `/reports/saved/${company.id}`, people.ownerB, undefined, 'b'),

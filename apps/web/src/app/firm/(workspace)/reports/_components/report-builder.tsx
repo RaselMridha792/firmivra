@@ -897,6 +897,7 @@ export function ReportBuilder() {
       {dialog === 'save' && definition ? (
         <SaveReportDialog
           definition={definition}
+          restricted={!!src?.restricted}
           defaultName={name}
           onClose={() => setDialog(undefined)}
           onSaved={(id) => {

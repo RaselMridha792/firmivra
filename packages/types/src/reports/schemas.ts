@@ -209,6 +209,11 @@ export const ReportDataSource = z.object({
   /** Comparison and the tax toggle make sense only for some sources. */
   supportsComparison: z.boolean(),
   supportsTaxToggle: z.boolean(),
+  /**
+   * Money or team data: only an Owner, an Admin or a role with Manage on Reports opens a report of
+   * it, however it is shared (Reports Review 3 R05).
+   */
+  restricted: z.boolean().optional(),
 });
 export type ReportDataSource = z.infer<typeof ReportDataSource>;
 export const ReportDataSourceList = z.object({ items: z.array(ReportDataSource) });

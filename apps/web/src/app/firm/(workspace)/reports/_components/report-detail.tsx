@@ -72,6 +72,7 @@ import { choiceOf, drawingOf, partsOf } from './chart-display';
 import { ChartSelect } from './chart-select';
 import { printScope, rowsToPrint } from './print-rows';
 import { ReportPrint } from './report-print';
+import { unavailable } from './report-unavailable';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** More Filters as typed and as sent (only rows that fit are ever applied). */
@@ -234,18 +235,28 @@ export function ReportDetail({ reportId }: { reportId: string }) {
     : '';
   const meta = r ? (CATEGORY_META[r.category] ?? CATEGORY_META['FINANCIAL']!) : undefined;
 
-  if ((q.isError || runError) && !r)
+  if ((q.isError || runError) && !r) {
+    const why = unavailable(runError ?? q.error);
     return (
       <div className="flex flex-col gap-3" data-testid="report-error">
         <Link href="/reports" className="text-sm font-medium text-link">
           ← Back to Reports
         </Link>
         <p role="alert" className={quiet}>
-          This report is not available. It may have been removed, you may not have access to it, or
-          we could not load it.
+          This report is not available. {why.text}
         </p>
+        {why.retry ? (
+          <button
+            type="button"
+            className={`${outlined} self-start`}
+            onClick={() => void q.refetch()}
+          >
+            Try Again
+          </button>
+        ) : null}
       </div>
     );
+  }
 
   const exportAs = async (format: 'CSV' | 'XLSX' | 'PDF') => {
     try {
@@ -1151,6 +1162,7 @@ export function ReportDetail({ reportId }: { reportId: string }) {
       {dialog === 'save' && r ? (
         <SaveReportDialog
           definition={screenDefinition() ?? r.definition}
+          restricted={!!src?.restricted}
           defaultName={title}
           onClose={() => setDialog(undefined)}
           onSaved={(id) => {

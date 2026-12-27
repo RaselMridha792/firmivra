@@ -320,6 +320,8 @@ function sources(): Record<string, SourceDef> {
       dateField,
       supportsComparison: true,
       supportsTaxToggle: false,
+      // As the API's sources: money and team data.
+      restricted: category === 'FINANCIAL' || category === 'TEAM_PRODUCTIVITY',
       ...extra,
     },
     metric,
@@ -1037,6 +1039,17 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
   const runs = new Map<string, ReportRunStatusView>();
   const person = { userId: mockMe.userId, name: mockMe.name };
 
+  /** Staff see their own and the shared reports, as the API's visibility rule. */
+  const visible = (r: SavedReportDetail) =>
+    role !== 'STAFF' ||
+    r.owner.userId === person.userId ||
+    r.visibility === 'COMPANY' ||
+    (r.visibility === 'SELECTED' &&
+      (r.sharedRoles.includes('STAFF') || r.sharedWith.some((p) => p.userId === person.userId)));
+  /** R05: a shared report of money or team data is refused to Staff, and not listed for them. */
+  const refused = (r: SavedReportDetail) =>
+    role === 'STAFF' && !!srcs[r.definition.dataSource]?.meta.restricted;
+
   const defOf = (key: string): ReportDefinitionView => {
     const s = SYSTEM.find((x) => x.key === key);
     if (!s) throw fail(404, 'NOT_FOUND', 'That report was not found.');
@@ -1566,7 +1579,9 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     }
     if (t.kind === 'SAVED') {
       const r = savedReports.find((x) => x.id === t.id);
-      if (!r) throw fail(404, 'NOT_FOUND', 'That report was not found.');
+      if (!r || !visible(r)) throw fail(404, 'NOT_FOUND', 'That report was not found.');
+      if (refused(r))
+        throw fail(403, 'FIELD_NOT_ALLOWED', 'You do not have access to some of these fields');
       return { d: r.definition, title: r.name, target: { kind: 'SAVED' as const, id: t.id } };
     }
     return {
@@ -1911,6 +1926,10 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         const list = savedReports
           .filter(
             (r) =>
+              visible(r) &&
+              !refused(r) &&
+              (query.tab !== 'mine' || r.owner.userId === person.userId) &&
+              (query.tab !== 'shared' || r.owner.userId !== person.userId) &&
               (query.includeArchived ? true : !r.archived) &&
               (!query.category || r.category === query.category) &&
               (!query.dataSource || r.dataSource === query.dataSource) &&

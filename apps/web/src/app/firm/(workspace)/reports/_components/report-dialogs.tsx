@@ -17,11 +17,14 @@ export const bodyOf = (d: ReportDefinitionView): ReportDefinitionBody =>
 /** Save Report: a name, a description and who may open it. */
 export function SaveReportDialog({
   definition,
+  restricted = false,
   defaultName,
   onClose,
   onSaved,
 }: {
   definition: ReportDefinitionView;
+  /** Its data source is only for roles that may see money or team data. */
+  restricted?: boolean;
   defaultName: string;
   onClose: () => void;
   onSaved: (id: string, name: string) => void;
@@ -83,6 +86,12 @@ export function SaveReportDialog({
             { value: 'COMPANY', label: 'Everyone in the firm' },
           ]}
         />
+        {restricted && visibility !== 'PRIVATE' ? (
+          <p className="text-xs text-muted" data-testid="restricted-share">
+            This report has money or team data, so only Owners, Admins and roles that manage Reports
+            can open it. Others will not see it in their list.
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}
