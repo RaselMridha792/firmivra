@@ -114,6 +114,13 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
   });
 
   useEffect(() => closeThumbFiles, []);
+  // Unsaved field changes are not lost to a reload or a closed tab without a warning.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -143,12 +150,23 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
   }
   const patch = (key: string, p: Partial<FieldDraft>) =>
     edit(fields.map((f) => (f.key === key ? { ...f, ...p } : f)));
+  // FS-N07: Remove saves at once, so a removed field stays removed after a reload. If another
+  // unsaved change can't be saved yet, the removal waits for Save fields like any other edit.
   const remove = (key: string) => {
+    if (save.isPending) return;
     const f = fields.find((x) => x.key === key);
-    edit(fields.filter((x) => x.key !== key));
+    const next = fields.filter((x) => x.key !== key);
     setActiveKey(null);
     // The keyboard stays on the field's page.
     if (f) framesRef.current.get(f.pageIndex)?.focus();
+    const result = toBody(next);
+    if (!result.ok) {
+      edit(next);
+      return;
+    }
+    setFields(next);
+    setProblem(null);
+    persist(next, result.body);
   };
   const copy = (f: FieldDraft) => {
     const c = duplicate(f);
@@ -189,16 +207,21 @@ function Editor({ r, signers }: { r: EsignRequestDetail; signers: EsignRecipient
       if (result.key) setActiveKey(result.key);
       return;
     }
-    save.mutate(result.body, {
+    persist(fields, result.body);
+  }
+  function persist(sent: FieldDraft[], body: EsignPutFieldsBody) {
+    save.mutate(body, {
       onSuccess: (detail) => {
         queryClient.setQueryData(requestKey(r.id), detail);
         // The list comes back in the order sent: keep each field's key so focus and selection stay.
-        const same = detail.fields.length === fields.length;
+        const same = detail.fields.length === sent.length;
         setFields(
-          detail.fields.map((f, i) => ({ ...fromField(f), key: (same && fields[i]?.key) || f.id })),
+          detail.fields.map((f, i) => ({ ...fromField(f), key: (same && sent[i]?.key) || f.id })),
         );
         setDirty(false);
       },
+      // Not saved: the change stays on screen, marked unsaved, and Save fields tries again.
+      onError: () => setDirty(true),
     });
   }
   const colourOf = (f: FieldDraft) => {

@@ -709,6 +709,8 @@ export function createEsignMock(
       for (const x of r.recipients) if (x.kind === 'APPROVER') x.status = 'WAITING';
     r.lastActivityAt = iso(Date.now());
     derive(r);
+    // Like the API, a saved change (recipients, fields, pages) is still there after a reload.
+    persistEsignStore();
   };
   const actions = (r: EsignRequestDetail): EsignAction[] => {
     const approver = r.recipients.some(

@@ -44,3 +44,25 @@ test('FS-007/FS-N07: Title, Timestamp and Preparer image are in the palette with
   await expect(page.getByTestId('preparer-image-note')).toContainText('Placed by staff');
   await expect(page.getByTestId('field-panel').getByLabel('Filled in by')).toHaveValue('sender');
 });
+
+test('FS-N07: the sidebar Remove saves at once and stays removed after a reload', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await draft(page);
+  const palette = page.getByRole('group', { name: 'Add a field' });
+  await palette.getByRole('button', { name: 'Signature' }).click();
+  await palette.getByRole('button', { name: 'Checkbox' }).click();
+  await page.getByRole('button', { name: 'Save fields' }).click();
+  await expect(page.getByRole('link', { name: 'Next: Settings' })).toBeVisible();
+  await expect(page.getByTestId('field-box')).toHaveCount(2);
+
+  // Select the checkbox and remove it from the sidebar: no Save fields needed.
+  await page.getByTestId('field-box').nth(1).click();
+  await page.getByTestId('field-panel').getByRole('button', { name: 'Remove' }).click();
+  await expect(page.getByTestId('field-box')).toHaveCount(1);
+  await expect(page.getByRole('link', { name: 'Next: Settings' })).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('field-box')).toHaveCount(1);
+});

@@ -94,11 +94,84 @@ function stamp(page: PDFPage, item: Stamp, font: PDFFont, images: Map<Uint8Array
     page.drawImage(image, { ...at((w - iw) / 2, (h - ih) / 2), width: iw, height: ih, rotate });
     return;
   }
-  const text = item.kind === 'CHECK' ? (item.checked ? 'X' : '') : printableWith(font, item.text);
+  if (item.kind === 'CHECK') {
+    if (!item.checked) return;
+    const size = Math.max(4, Math.min(h * 0.7, 14, (w * 0.95) / font.widthOfTextAtSize('X', 1)));
+    const dx = (w - font.widthOfTextAtSize('X', size)) / 2;
+    page.drawText('X', { ...at(dx, (h - size * 0.72) / 2), size, font, color: INK, rotate });
+    return;
+  }
+  const text = printableWith(font, item.text);
   if (!text) return;
-  const size = Math.max(4, Math.min(h * 0.7, 14, (w * 0.95) / font.widthOfTextAtSize(text, 1)));
-  const dx = item.kind === 'CHECK' ? (w - font.widthOfTextAtSize(text, size)) / 2 : w * 0.025;
-  page.drawText(text, { ...at(dx, (h - size * 0.72) / 2), size, font, color: INK, rotate });
+  const { size, lines } = fitText(font, text, w, h);
+  const lead = size * LINE_GAP;
+  // The block of lines is centred in the box; one line sits where it always did.
+  const top = (h + (lines.length - 1) * lead - size * 0.72) / 2;
+  lines.forEach((line, i) => {
+    page.drawText(line, { ...at(w * 0.025, top - i * lead), size, font, color: INK, rotate });
+  });
+}
+
+/** The smallest text a value prints at, and the gap between its lines (times the size). */
+const MIN_SIZE = 4;
+const LINE_GAP = 1.15;
+
+/** Splits text into lines no wider than `width`, breaking at spaces and inside long words. */
+function wrap(font: PDFFont, text: string, size: number, width: number): string[] {
+  const fits = (s: string) => font.widthOfTextAtSize(s, size) <= width;
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const joined = line ? `${line} ${word}` : word;
+    if (fits(joined)) {
+      line = joined;
+      continue;
+    }
+    if (line) lines.push(line);
+    // A word wider than the box on its own is cut by character.
+    line = '';
+    for (const c of word) {
+      if (line && !fits(line + c)) {
+        lines.push(line);
+        line = '';
+      }
+      line += c;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+/**
+ * FS-N07: the size and lines a value prints at so it stays inside its own box. The largest size
+ * (up to 14 pt) on one line wins; a long value (a mailing address) wraps onto more lines and
+ * shrinks to 4 pt. If it still doesn't fit, the lines that fit are kept and the last ends in '…'.
+ * Text never runs over the box into a neighbouring field.
+ */
+export function fitText(
+  font: PDFFont,
+  text: string,
+  w: number,
+  h: number,
+): { size: number; lines: string[] } {
+  const width = w * 0.95;
+  const height = (n: number, size: number) => (n - 1) * size * LINE_GAP + size;
+  const largest = Math.max(MIN_SIZE, Math.min(h * 0.7, 14));
+  for (let size = largest; size >= MIN_SIZE; size -= 0.25) {
+    const lines = wrap(font, text, size, width);
+    if (lines.length === 1 || height(lines.length, size) <= h * 0.95) return { size, lines };
+  }
+  const all = wrap(font, text, MIN_SIZE, width);
+  let room = 1;
+  while (room < all.length && height(room + 1, MIN_SIZE) <= h * 0.95) room += 1;
+  if (room >= all.length) return { size: MIN_SIZE, lines: all };
+  const kept = all.slice(0, room);
+  let last = `${kept[room - 1]}…`;
+  while (last.length > 1 && font.widthOfTextAtSize(last, MIN_SIZE) > width) {
+    last = `${[...last.slice(0, -1)].slice(0, -1).join('')}…`;
+  }
+  kept[room - 1] = last;
+  return { size: MIN_SIZE, lines: kept };
 }
 type PDFImage = Awaited<ReturnType<PDFDocument['embedPng']>>;
 
