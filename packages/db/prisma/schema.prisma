@@ -8132,6 +8132,37 @@ model IntegrationRequest {
   @@map("integration_requests")
 }
 
+/// A message a visitor sends from the public website (FIR-70): an FAQ question, a contact
+/// inquiry, a callback request or a custom-integration request. Platform data: no firm owns it.
+/// The website writes it in platform scope; Super Admin reads it and marks it handled.
+model WebsiteInquiry {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  /// FAQ_QUESTION, CONTACT, CALLBACK or INTEGRATION_REQUEST (CHECK in the migration).
+  kind            String
+  name            String
+  email           String?
+  phone           String?
+  firmName        String?   @map("firm_name")
+  /// The contact form's topic code; for a callback, the preferred time.
+  topic           String?
+  message         String?
+  /// Integration requests: the product asked for, its website and the visitor's Firmivra account email.
+  productName     String?   @map("product_name")
+  websiteUrl      String?   @map("website_url")
+  accountEmail    String?   @map("account_email")
+  /// NEW or HANDLED (CHECK in the migration).
+  status          String    @default("NEW")
+  /// Set by the database: the Super Admin who marked it handled, and when.
+  handledByUserId String?   @map("handled_by_user_id") @db.Uuid
+  handledAt       DateTime? @map("handled_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([kind, createdAt])
+  @@index([status, createdAt])
+  @@map("website_inquiries")
+}
+
 // ---------- Communications: segments, lists and consent ----------
 
 /// How a campaign goes out. Consent and suppression exist only for EMAIL and SMS.
