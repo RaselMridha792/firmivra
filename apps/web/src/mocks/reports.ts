@@ -1928,6 +1928,7 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
             (r) =>
               visible(r) &&
               !refused(r) &&
+              (!query.visibility || r.visibility === query.visibility) &&
               (query.tab !== 'mine' || r.owner.userId === person.userId) &&
               (query.tab !== 'shared' || r.owner.userId !== person.userId) &&
               (query.includeArchived ? true : !r.archived) &&

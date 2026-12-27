@@ -1045,6 +1045,22 @@ describe('saved reports', () => {
       expect.arrayContaining([priv.id, company.id]),
     );
     expect(await list('tab=shared', people.staffA)).toEqual(expect.arrayContaining([company.id]));
+    // Reports Review 3 R-N01: the sharing filter, on its own and with the ownership tabs.
+    const all = [priv.id, company.id, roles.id, people2.id];
+    const kept = async (qs: string, who?: Who) =>
+      (await list(qs, who)).filter((id) => all.includes(id)).sort();
+    expect(await kept('visibility=PRIVATE', people.ownerA)).toEqual([priv.id]);
+    expect(await kept('visibility=COMPANY', people.ownerA)).toEqual([company.id]);
+    expect(await kept('visibility=SELECTED', people.ownerA)).toEqual([roles.id, people2.id].sort());
+    expect(await kept('tab=mine&visibility=COMPANY', people.ownerA)).toEqual([company.id]);
+    // It narrows what the caller may see and never widens it.
+    expect(await kept('visibility=PRIVATE')).toEqual([]);
+    expect(await kept('visibility=COMPANY')).toEqual([company.id]);
+    expectError(
+      await call('get', '/reports/saved?visibility=NOBODY', people.ownerA),
+      400,
+      'VALIDATION_FAILED',
+    );
     expect(await list('search=nope-nothing', people.ownerA)).toEqual([]);
     // A staff-visible report of a restricted source is not opened by Staff.
     const money = await saveReport({

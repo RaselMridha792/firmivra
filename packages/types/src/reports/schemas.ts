@@ -633,6 +633,8 @@ export const SavedReportsQuery = z.strictObject({
   dataSource: ReportSourceKey.optional(),
   /** `mine`: the caller's; `shared`: shared with them; `favorites`; `all`: all they may open. */
   tab: z.enum(['all', 'mine', 'shared', 'favorites']).optional().default('all'),
+  /** Reports Review 3 R-N01: how it is shared (Only Me, Selected People, Everyone), beside `tab`. */
+  visibility: ReportVisibility.optional(),
   includeArchived: z.union([z.boolean(), z.stringbool()]).optional(),
   search: SearchText.optional(),
   /** RP-Y01 (Octavia, Oct 28): changed in the last so many days (the library's Updated facet). */

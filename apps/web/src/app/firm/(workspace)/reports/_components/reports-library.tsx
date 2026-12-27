@@ -49,6 +49,13 @@ const UPDATED = [
   { value: '90', label: 'Last 90 Days' },
   { value: '365', label: 'Last 12 Months' },
 ];
+/** R-N01 (Reports Review 3): how a saved report is shared, apart from whose it is (Show). */
+const SHARING = [
+  { value: '', label: 'Any Sharing' },
+  { value: 'PRIVATE', label: 'Only Me' },
+  { value: 'SELECTED', label: 'Selected People' },
+  { value: 'COMPANY', label: 'Everyone' },
+];
 const SORTS: Record<TabId, { value: string; label: string }[]> = {
   recent: [
     { value: 'at:desc', label: 'Newest First' },
@@ -94,6 +101,7 @@ export function ReportsLibrary() {
   const show = params.get('show') ?? '';
   const archived = params.get('archived') === '1';
   const updated = UPDATED.find((u) => u.value === params.get('updated'))?.value ?? '';
+  const sharing = SHARING.find((s) => s.value === params.get('sharing'))?.value ?? '';
   const [term, setTerm] = useState(search);
   const query = useDeferredValue(search);
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
@@ -148,7 +156,7 @@ export function ReportsLibrary() {
       }),
   );
   const saved = useApiQuery(
-    [...RP_KEY, 'lib-saved', page, query, category, source, sort, show, archived, updated],
+    [...RP_KEY, 'lib-saved', page, query, category, source, sort, show, archived, updated, sharing],
     () =>
       api.reports.saved({
         page,
@@ -158,6 +166,7 @@ export function ReportsLibrary() {
         ...(source ? { dataSource: source } : {}),
         tab: (show || 'all') as never,
         includeArchived: archived,
+        ...(sharing ? { visibility: sharing as never } : {}),
         ...(updated ? { updatedWithinDays: Number(updated) } : {}),
         sort: sortField as never,
         direction,
@@ -266,7 +275,7 @@ export function ReportsLibrary() {
     onPage: (n: number) => set({ page: String(n) }),
     onSort: () => undefined,
   };
-  const filtered = !!(query || category || show || archived || updated);
+  const filtered = !!(query || category || show || archived || updated || sharing);
   const empty = filtered
     ? 'No reports match these filters'
     : {
@@ -345,6 +354,7 @@ export function ReportsLibrary() {
                   show: null,
                   archived: null,
                   updated: null,
+                  sharing: null,
                 });
               }}
               className={`-mb-px min-h-11 shrink-0 border-b-2 px-4 text-sm whitespace-nowrap ${tab === t.id ? 'border-action font-semibold text-action' : 'border-transparent font-medium text-heading hover:text-action'}`}
@@ -354,7 +364,7 @@ export function ReportsLibrary() {
           ))}
         </div>
         <div
-          className={`grid items-end gap-3 sm:grid-cols-2 ${tab === 'saved' ? 'lg:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]' : 'lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]'}`}
+          className={`grid items-end gap-3 sm:grid-cols-2 ${tab === 'saved' ? 'lg:grid-cols-[minmax(0,2fr)_repeat(5,minmax(0,1fr))]' : 'lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]'}`}
           data-testid="library-filters"
         >
           <label className="flex flex-col gap-1.5 text-sm font-semibold text-heading">
@@ -395,6 +405,14 @@ export function ReportsLibrary() {
             onChange={(e) => set({ show: e.target.value })}
             options={showOptions}
           />
+          {tab === 'saved' ? (
+            <Select
+              label="Sharing"
+              value={sharing}
+              onChange={(e) => set({ sharing: e.target.value })}
+              options={SHARING}
+            />
+          ) : null}
           {tab === 'saved' ? (
             <Select
               label="Updated"
