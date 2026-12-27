@@ -13,6 +13,9 @@ import { AutomationClientPicker } from './automation-client-picker';
 // record and occurrence: never in bulk, only while Manual Event Confirmation is on. It records the
 // fact and nothing else. The record comes from its module's own list.
 
+/** The most documents one request lists, newest first. */
+const EVIDENCE_LIMIT = 100;
+
 interface Choice {
   id: string;
   label: string;
@@ -74,10 +77,13 @@ export function ConfirmEventDialog({
     },
   );
   // Automations Review 3 R34 (#81, Dec 26): one of the client's own documents may be kept as
-  // evidence (the API refuses another client's).
-  const documents = useApiQuery([...AUTOMATIONS_KEY, 'confirm-evidence', clientId], async () =>
-    clientId ? (await api.documents.list(clientId)).items : [],
-  );
+  // evidence (the API refuses another client's). A payroll run's row does not say which client it
+  // is about, so none is offered there.
+  const documents = useApiQuery([...AUTOMATIONS_KEY, 'confirm-evidence', clientId], async () => {
+    if (!clientId) return { items: [], more: false };
+    const page = await api.documents.list(clientId, { limit: EVIDENCE_LIMIT });
+    return { items: page.items, more: page.nextCursor !== null };
+  });
   const pick = (id: string) => {
     setRecordId(id);
     setOccurrence(records.data?.find((r) => r.id === id)?.occurrence ?? '');
@@ -139,8 +145,10 @@ export function ConfirmEventDialog({
           value={event}
           onChange={(e) => {
             setEvent(e.target.value);
+            setClientId('');
             setRecordId('');
             setOccurrence('');
+            setEvidence('');
           }}
           options={events.map((e) => ({ value: e.code, label: e.label }))}
         />
@@ -216,16 +224,30 @@ export function ConfirmEventDialog({
                   value: '',
                   label: documents.isPending
                     ? 'Loading…'
-                    : (documents.data?.length ?? 0) === 0
-                      ? 'This client has no documents'
-                      : 'No document',
+                    : documents.isError
+                      ? 'Documents are not available'
+                      : documents.data.items.length === 0
+                        ? 'This client has no documents'
+                        : 'No document',
                 },
-                ...(documents.data ?? []).map((d) => ({ value: d.id, label: d.fileName })),
+                ...(documents.data?.items ?? []).map((d) => ({ value: d.id, label: d.fileName })),
               ]}
             />
+            {documents.isError ? (
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <p role="alert" className="text-sm text-danger">
+                  We could not load this client&apos;s documents.
+                </p>
+                <Button variant="secondary" onClick={() => void documents.refetch()}>
+                  Try Again
+                </Button>
+              </div>
+            ) : null}
             <p className="mt-1 text-xs text-muted">
-              One of this client&apos;s documents, kept with the confirmation; it can&apos;t be
-              deleted while kept.
+              {documents.data?.more
+                ? `Only this client's newest ${EVIDENCE_LIMIT} documents are listed. `
+                : ''}
+              The confirmation links to the document you choose, also if it is moved to Trash later.
             </p>
           </div>
         ) : null}

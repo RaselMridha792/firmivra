@@ -432,9 +432,12 @@ test('R34: an outcome is confirmed for one record and one occurrence; the same o
   await expect(page.getByText('Outcome confirmed.')).toBeVisible();
   // The same occurrence again: refused, and it says a confirmation can't be changed.
   await confirmOnce('2026-12-01');
-  await expect(dialog.getByRole('alert')).toContainText(
-    'This occurrence is confirmed already; a confirmation can’t be changed.',
-  );
+  // (The Documents mock does not know this client, so its evidence list says so in its own alert.)
+  await expect(
+    dialog.getByRole('alert').filter({
+      hasText: 'This occurrence is confirmed already; a confirmation can’t be changed.',
+    }),
+  ).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   // Another occurrence is its own confirmation.
   await confirmOnce('2026-12-02');
