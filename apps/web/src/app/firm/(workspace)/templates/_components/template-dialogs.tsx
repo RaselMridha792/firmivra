@@ -141,6 +141,26 @@ export function PreviewDialog({
                 this to a client until they are fixed.
               </p>
             ) : null}
+            {p.withheld?.length ? (
+              <p
+                className="flex items-start gap-2 rounded-lg bg-info-soft p-3 text-sm text-info"
+                data-testid="withheld"
+              >
+                <Warning aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0" />
+                Kept out of texts: {p.withheld.map((u) => `[${u}]`).join(', ')}. A text message is
+                not secure, so these are never filled in an SMS. Share them through the client
+                portal.
+              </p>
+            ) : null}
+            {p.recipient ? (
+              <p className="text-sm text-heading" data-testid="preview-recipient">
+                <span className="font-semibold">To: </span>
+                {p.recipient.name}
+                {template.kind === 'SMS'
+                  ? ` · ${p.recipient.phone ?? 'no mobile number on file'}`
+                  : ` · ${p.recipient.email ?? 'no email on file'}`}
+              </p>
+            ) : null}
             {p.subject !== null ? (
               <p className="text-sm text-heading">
                 <span className="font-semibold">Subject: </span>

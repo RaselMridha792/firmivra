@@ -2053,6 +2053,8 @@ function FormBody({
             <TemplatePicker
               kind="APPOINTMENT"
               target="Confirmation message"
+              channel="Confirmation message, in the appointment confirmation the client receives"
+              maxLength={2000}
               context={{
                 ...(linkClientId ? { clientId: linkClientId } : {}),
                 ...(record?.id ? { appointmentId: record.id } : {}),

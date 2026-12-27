@@ -1,7 +1,11 @@
 'use client';
 
-import { type MessageTemplateKind, type PreviewTemplateRequest } from '@firmivra/types';
-import { Button, Modal } from '@firmivra/ui';
+import {
+  type MessageTemplateKind,
+  type PreviewTemplateRequest,
+  type RenderedTemplate,
+} from '@firmivra/types';
+import { Button, Modal, Textarea } from '@firmivra/ui';
 import Link from 'next/link';
 import { useState } from 'react';
 import { api } from '../lib/api';
@@ -31,6 +35,10 @@ interface TemplatePickerProps {
   onPick: (picked: PickedTemplate) => void;
   /** The text box it fills (data-target, for tests; the visible name stays "Use a Template"). */
   target: string;
+  /** R3-R03: how the words go out, in the screen's words (shown before they are used). */
+  channel: string;
+  /** The longest text the box takes. */
+  maxLength: number;
 }
 
 /**
@@ -40,13 +48,19 @@ interface TemplatePickerProps {
  * client and record; the template itself never changes, and the text stays editable. When no
  * template can be used, it says why and links to where it is set up, never a silent dead button.
  */
-export function TemplatePicker({ kind, context, onPick, target }: TemplatePickerProps) {
+export function TemplatePicker({
+  kind,
+  context,
+  onPick,
+  target,
+  channel,
+  maxLength,
+}: TemplatePickerProps) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <Button
         variant="secondary"
-
         data-testid="use-template"
         data-target={target}
         onClick={() => setOpen(true)}
@@ -57,6 +71,8 @@ export function TemplatePicker({ kind, context, onPick, target }: TemplatePicker
         <PickerDialog
           kind={kind}
           context={context}
+          channel={channel}
+          maxLength={maxLength}
           onClose={() => setOpen(false)}
           onPick={(p) => {
             onPick(p);
@@ -71,14 +87,20 @@ export function TemplatePicker({ kind, context, onPick, target }: TemplatePicker
 function PickerDialog({
   kind,
   context,
+  channel,
+  maxLength,
   onClose,
   onPick,
 }: {
   kind: MessageTemplateKind;
   context: TemplatePickerProps['context'];
+  channel: string;
+  maxLength: number;
   onClose: () => void;
   onPick: (picked: PickedTemplate) => void;
 }) {
+  // R3-R03: the chosen template, filled, shown for review before it is used.
+  const [review, setReview] = useState<{ id: string; name: string; rendered: RenderedTemplate }>();
   const library = LIBRARY[kind];
   const list = useApiQuery(['templates', 'picker', kind], () =>
     api.templates.list({
@@ -103,15 +125,28 @@ function PickerDialog({
         Object.fromEntries(Object.entries(context).filter(([, v]) => typeof v === 'string' && v)),
       ),
     {
-      onSuccess: (rendered, { id, name }) =>
-        onPick({
-          templateId: id,
-          name,
-          text: toPlainText(rendered.body),
-          unresolved: rendered.unresolved,
-        }),
+      onSuccess: (rendered, { id, name }) => setReview({ id, name, rendered }),
     },
   );
+  if (review) {
+    return (
+      <ReviewStep
+        {...review}
+        channel={channel}
+        maxLength={maxLength}
+        onBack={() => setReview(undefined)}
+        onClose={onClose}
+        onUse={(text) =>
+          onPick({
+            templateId: review.id,
+            name: review.name,
+            text,
+            unresolved: review.rendered.unresolved,
+          })
+        }
+      />
+    );
+  }
   const busy = fill.isPending ? fill.variables?.id : null;
   const problem = fill.error ? errorMessage(fill.error) : null;
 
@@ -181,6 +216,79 @@ function PickerDialog({
             Manage {library?.noun ?? ''} templates
           </Link>
         )}
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * R3-R03: before the words are used, who they go to, how, and exactly what they say. Edits here
+ * change only this copy; the template itself is never changed.
+ */
+function ReviewStep({
+  name,
+  rendered,
+  channel,
+  maxLength,
+  onBack,
+  onClose,
+  onUse,
+}: {
+  name: string;
+  rendered: RenderedTemplate;
+  channel: string;
+  maxLength: number;
+  onBack: () => void;
+  onClose: () => void;
+  onUse: (text: string) => void;
+}) {
+  const [text, setText] = useState(() => toPlainText(rendered.body).slice(0, maxLength));
+  const to = rendered.recipient;
+  return (
+    <Modal
+      open
+      title="Review before you use it"
+      subtitle="Edit the words for this client if you need to. The template itself is not changed."
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onBack}>
+            Back
+          </Button>
+          <Button disabled={!text.trim()} onClick={() => onUse(text)}>
+            Use these words
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3" data-testid="template-review">
+        <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[8rem_1fr]">
+          <dt className="text-muted">Template</dt>
+          <dd className="text-heading">{name}</dd>
+          <dt className="text-muted">Goes to</dt>
+          <dd className="text-heading" data-testid="review-recipient">
+            {to
+              ? `${to.name}${to.email ? ` · ${to.email}` : ''}`
+              : 'No client chosen yet: sample values are shown'}
+          </dd>
+          <dt className="text-muted">Sent as</dt>
+          <dd className="text-heading" data-testid="review-channel">
+            {channel}
+          </dd>
+        </dl>
+        {rendered.unresolved.length > 0 && (
+          <p role="alert" className="rounded-lg bg-warning-soft p-3 text-sm text-warning">
+            Not filled: {rendered.unresolved.map((u) => `[${u}]`).join(', ')}. Replace these before
+            it goes out.
+          </p>
+        )}
+        <Textarea
+          label="Words to use"
+          rows={8}
+          maxLength={maxLength}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
       </div>
     </Modal>
   );

@@ -465,6 +465,16 @@ export const RenderedTemplate = z.object({
   sms: z.object({ characters: z.number().int(), parts: z.number().int() }).nullable(),
   /** Y10: the branding around the body (emails and letters); null for the other kinds. */
   branding: TemplateBrandingView.nullable().default(null),
+  /**
+   * R3-R03: sensitive fields an SMS never carries (a text is not secure). They stay as their
+   * [Field] placeholder; send that information through the portal instead.
+   */
+  withheld: z.array(z.string()).optional(),
+  /** R3-R03: who a real send goes to (the selected client); null with sample data. */
+  recipient: z
+    .object({ name: z.string(), email: z.string().nullable(), phone: z.string().nullable() })
+    .nullable()
+    .optional(),
 });
 export type RenderedTemplate = z.infer<typeof RenderedTemplate>;
 

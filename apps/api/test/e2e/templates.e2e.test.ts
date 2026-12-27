@@ -1022,6 +1022,9 @@ describe('preview and test send', () => {
     expect(live.body).toContain('&lt;b&gt;2025&lt;/b&gt;');
     expect(live.body).not.toContain('<b>2025');
     expect(live.unresolved).toEqual(['Appointment Date']);
+    // R3-R03: a live preview names who a real send goes to; sample data names nobody.
+    expect(live.recipient?.name).toBe('Jamie Sample (fake)');
+    expect(sample.recipient).toBeNull();
     const audit = await auditActions(t.id);
     expect(audit.some((a) => a.action === 'message_template.previewed')).toBe(true);
     expect(JSON.stringify(audit)).not.toMatch(/Jamie/);
@@ -1032,6 +1035,37 @@ describe('preview and test send', () => {
         ok(await call('post', `/templates/${sms.id}/preview`, people.ownerA, {})),
       ).sms,
     ).toEqual({ characters: 8, parts: 1 });
+
+    // R3-R03: a text never carries a sensitive field; an email does.
+    const text = 'Due [Balance Due] for [Filing Status], [Client First Name]';
+    const smsDue = RenderedTemplate.parse(
+      ok(
+        await call(
+          'post',
+          `/templates/${(await make({ kind: 'SMS', body: text })).id}/preview`,
+          people.ownerA,
+          {
+            clientId: clients.c1,
+          },
+        ),
+      ),
+    );
+    expect(smsDue.body).toContain('[Balance Due]');
+    expect(smsDue.body).not.toContain('$450.00');
+    expect(smsDue.withheld).toEqual(['Balance Due', 'Filing Status']);
+    expect(smsDue.unresolved).toEqual([]);
+    const emailDue = RenderedTemplate.parse(
+      ok(
+        await call(
+          'post',
+          `/templates/${(await make({ body: `<p>${text}</p>` })).id}/preview`,
+          people.ownerA,
+          {},
+        ),
+      ),
+    );
+    expect(emailDue.withheld).toEqual([]);
+    expect(emailDue.body).toContain('$450.00');
   });
 
   // Client Portal Review 3 R10: the link opened a page the portal does not have.

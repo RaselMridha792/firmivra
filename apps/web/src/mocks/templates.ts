@@ -47,6 +47,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { clientFixtures } from './clients';
 import { requestTemplateFixtures } from './document-library';
 import { teamFixtures } from './team';
 
@@ -87,6 +88,13 @@ const NEEDS_SUBJECT: MessageTemplateKind[] = ['EMAIL', 'CAMPAIGN', 'LETTER_NOTIC
 /** The kinds Automations may use, as the API (packages/types, P03, P04). */
 const AUTOMATION_KINDS: readonly MessageTemplateKind[] = AUTOMATION_TEMPLATE_KINDS;
 
+/** R3-R03: the fields marked sensitive (as the API's merge-fields.ts), never filled in an SMS. */
+const SENSITIVE: readonly string[] = [
+  'balance due',
+  'payment link',
+  'payment status',
+  'filing status',
+];
 const FIELD_DEFS: [MergeField['group'], string, string, string][] = [
   ['CLIENT', 'Client First Name', 'First name of client', 'Jamie'],
   ['CLIENT', 'Client Last Name', 'Last name of client', 'Sample'],
@@ -630,12 +638,16 @@ export function createTemplatesMock({
       });
     }
   };
-  const render = (text: string, sample: Record<string, string> = {}) => {
+  const render = (text: string, sample: Record<string, string> = {}, omit?: readonly string[]) => {
     const unresolved: string[] = [];
     const byKey = new Map<string, string>();
-    for (const [, key, , example] of FIELD_DEFS) byKey.set(key.toLowerCase(), example);
+    for (const [, key, , example] of FIELD_DEFS) {
+      if (!omit?.includes(key.toLowerCase())) byKey.set(key.toLowerCase(), example);
+    }
     for (const c of customs) byKey.set(c.key.toLowerCase(), c.fallback ?? c.example);
-    for (const [k, v] of Object.entries(sample)) byKey.set(k.toLowerCase(), v);
+    for (const [k, v] of Object.entries(sample)) {
+      if (!omit?.includes(k.toLowerCase())) byKey.set(k.toLowerCase(), v);
+    }
     const out = text.replace(TOKEN, (whole, key: string) => {
       const v = byKey.get(key.trim().toLowerCase());
       if (v === undefined) {
@@ -984,16 +996,33 @@ export function createTemplatesMock({
         // TP-F04: the editor's unsaved words, as the API previews them (nothing saved).
         const shownSubject = input.draft ? (input.draft.subject ?? null) : r.d.subject;
         const subject = render(shownSubject ?? '', input.sample);
-        const text = render(input.draft?.body ?? r.d.body, input.sample);
+        const text = render(
+          input.draft?.body ?? r.d.body,
+          input.sample,
+          r.d.kind === 'SMS' ? SENSITIVE : undefined,
+        );
         const pv = r.d.previewText ? render(r.d.previewText, input.sample) : null;
         const plainText = text.out.replace(/<[^>]+>/g, '');
+        // R3-R03, as the API: an SMS never carries a sensitive field's value; the selected client
+        // is who a real send goes to.
+        const sms = r.d.kind === 'SMS';
+        const withheld = sms
+          ? text.unresolved.filter((k) => SENSITIVE.includes(k.toLowerCase()))
+          : [];
+        const client = input.clientId
+          ? clientFixtures().find((c) => c.id === input.clientId)
+          : null;
         return {
           subject: shownSubject === null ? null : subject.out,
           previewText: pv?.out ?? null,
           body: text.out,
           unresolved: [
             ...new Set([...subject.unresolved, ...text.unresolved, ...(pv?.unresolved ?? [])]),
-          ],
+          ].filter((k) => !withheld.includes(k)),
+          withheld,
+          recipient: client
+            ? { name: client.displayName, email: client.email ?? null, phone: client.phone ?? null }
+            : null,
           sample: true,
           sms:
             r.d.kind === 'SMS'

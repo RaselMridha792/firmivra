@@ -772,6 +772,8 @@ function EditorForm({ invoiceId, source }: { invoiceId?: string; source: Invoice
                   <TemplatePicker
                     kind="INVOICE_PAYMENT"
                     target="Notes to Client"
+                    channel="Notes to Client, on the invoice the client receives"
+                    maxLength={1000}
                     context={{
                       ...(clientId ? { clientId } : {}),
                       ...(invoiceId ? { invoiceId } : {}),

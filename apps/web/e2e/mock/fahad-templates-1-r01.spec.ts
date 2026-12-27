@@ -14,6 +14,9 @@ async function pick(page: Page, target: string, template: string) {
   await expect(picker.getByRole('link', { name: /Manage .* templates/ })).toBeVisible();
   await picker.getByRole('button', { name: `Use ${template}` }).click();
   await expect(picker).toBeHidden();
+  // R3-R03: the filled words are reviewed before they are used.
+  await page.getByRole('button', { name: 'Use these words' }).click();
+  await expect(page.getByTestId('template-review')).toBeHidden();
 }
 
 test('R3-R01: an appointment confirmation message comes from an Appointment template', async ({

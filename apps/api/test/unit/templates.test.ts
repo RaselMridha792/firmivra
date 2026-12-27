@@ -156,6 +156,8 @@ describe('TemplateRenderService.render', () => {
       sms: null,
       // Y10: render leaves branding to the preview, which adds the firm's for the kind.
       branding: null,
+      withheld: [],
+      recipient: null,
     });
   });
 
@@ -176,6 +178,22 @@ describe('TemplateRenderService.render', () => {
       true,
     );
     expect(r).toMatchObject({ body: 'Hi Jamie', sample: true, sms: { characters: 8, parts: 1 } });
+  });
+
+  it('R3-R03: an SMS never carries a sensitive field; an email does', () => {
+    const data = values({ 'Balance Due': '$450.00', 'Payment Link': 'https://pay.test/x' });
+    const body = 'Owed [Balance Due]: [Payment Link] [Tax Year]';
+    const sms = service.render(
+      { kind: 'SMS', subject: null, previewText: null, body },
+      data,
+      false,
+    );
+    expect(sms.body).toBe(body);
+    expect(sms.withheld).toEqual(['Balance Due', 'Payment Link']);
+    expect(sms.unresolved).toEqual(['Tax Year']);
+    const mail = service.render({ ...email, body: `<p>${body}</p>` }, data, false);
+    expect(mail.body).toContain('$450.00');
+    expect(mail.withheld).toEqual([]);
   });
 
   it('the caller’s sample values win over the data, for a preview', () => {

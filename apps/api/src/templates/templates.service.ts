@@ -710,6 +710,9 @@ export class TemplatesService {
       return {
         ...this.renderer.render(shown, values, !live),
         branding: await this.renderer.branding(tx, businessId, t.kind),
+        recipient: body.clientId
+          ? await this.renderer.recipient(tx, businessId, actor, body.clientId)
+          : null,
       };
     });
     if (live) {
