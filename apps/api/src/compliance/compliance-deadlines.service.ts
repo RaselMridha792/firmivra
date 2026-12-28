@@ -53,6 +53,7 @@ import {
   percent,
   STATUS_TEXT,
 } from './compliance.shared.js';
+import { deadlineSchedules, scheduleSelect } from './compliance-schedule-lookup.js';
 import { firmNow, loadLeadTimes, targetSelect, targetsOf } from './compliance-targets.js';
 
 type ListQuery = z.output<typeof ComplianceDeadlinesQuery>;

@@ -116,7 +116,7 @@ export async function deadlineSchedules(
     return found.size === 1 ? [...found.values()][0]! : null;
   };
   return new Map(
-    deadlines.map((d) => {
+    deadlines.map((d): [string, DeadlineSchedule] => {
       const service = d.engagement?.service ?? onlyService(d);
       if (!service) return [d.id, { service: null, source: 'AUTHORITY', schedule: null }];
       const { source, schedule } = itemOf(d.clientId, service);
