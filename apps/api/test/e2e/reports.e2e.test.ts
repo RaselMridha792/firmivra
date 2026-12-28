@@ -1840,7 +1840,8 @@ describe('run history, delivery and cancel (Reports Review 3 rows 02 and 03)', (
     const s = await create({ target: { kind: 'SYSTEM', key: 'revenue_summary' } });
     try {
       await setMember(people.adminA, { role: 'STAFF' });
-      await dueAgo(s.id, 1);
+      // Not the same time as the second run below: one time never runs twice.
+      await dueAgo(s.id, 2);
       expect(await runJob()).toMatchObject({ made: 1, sent: 0 });
       const [, refused] = (await history(s.id)).items;
       expect(refused).toMatchObject({ status: 'SUCCEEDED', outcome: 'FAILED' });
@@ -1876,7 +1877,7 @@ describe('run history, delivery and cancel (Reports Review 3 rows 02 and 03)', (
 
   it('a Staff recipient opens what it is, never the file with other clients in it', async () => {
     const s = await create({ recipientUserIds: [people.staffA.id] });
-    await dueAgo(s.id, 1);
+    await dueAgo(s.id, 2);
     expect(await runJob()).toMatchObject({ made: 1, sent: 2 });
     const runId = (await history(s.id)).items[1]!.runId!;
     const view = ReportRunStatusView.parse(
@@ -1920,7 +1921,7 @@ describe('run history, delivery and cancel (Reports Review 3 rows 02 and 03)', (
 
   it('tries a refused email again, then says so; the in-app notice is not sent twice', async () => {
     const s = await create();
-    await dueAgo(s.id, 1);
+    await dueAgo(s.id, 2);
     mailFails = true;
     const start = Date.now();
     expect(await runJob()).toMatchObject({ made: 1, sent: 1 });
