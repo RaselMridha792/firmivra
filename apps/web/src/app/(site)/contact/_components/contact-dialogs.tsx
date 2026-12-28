@@ -74,7 +74,9 @@ export function ContactEmailDialog({ onClose }: { onClose: () => void }) {
             information.
           </SensitiveNote>
           <form noValidate onSubmit={f.submit} className="relative mt-5 flex flex-col gap-4">
-            <p className="text-sm text-muted">Fields marked * are required.</p>
+            <p className="text-sm text-muted">
+              Every field is required unless it is marked optional.
+            </p>
             <div className="grid gap-4 sm:grid-cols-2">
               <Input
                 id="contact-name"

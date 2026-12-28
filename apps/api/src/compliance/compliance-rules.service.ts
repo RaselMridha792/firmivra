@@ -32,6 +32,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { checkAssignee, isUniqueViolation, memberNames } from '../workspaces/common.js';
 import { ComplianceDeadlineActionsService } from './compliance-deadline-actions.service.js';
+import { words } from './compliance-explain.js';
 import {
   type ComplianceActor,
   clientReach,
@@ -180,7 +181,7 @@ export function decide(
     const kinds = client.engagements.map((e) => e.service.kind);
     const hit = rule.services.find((s) => kinds.includes(s));
     if (!hit) return { kind: 'NO_MATCH' };
-    parts.push(`service ${hit}`);
+    parts.push(`service ${words(hit)}`);
   }
   const criteriaObj = (rule.criteria ?? {}) as Record<string, unknown>;
   // Compliance Review 3, R09: an amount for another year than the one the rule needs is never

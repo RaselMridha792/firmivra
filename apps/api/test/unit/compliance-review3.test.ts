@@ -202,4 +202,15 @@ describe('R09: the liability year a rule needs', () => {
     expect(decide(rule, client(10, 2025))).toEqual({ kind: 'NO_MATCH' });
     expect(decide({ ...rule, criteria: {} }, client(500_000, 2024)).kind).toBe('MATCH');
   });
+
+  it('names the matched service in words, not its code', () => {
+    const planning = {
+      ...client(500_000, 2025),
+      engagements: [{ service: { kind: 'TAX_PLANNING' } }],
+    };
+    expect(decide({ ...rule, services: ['TAX_PLANNING'] }, planning)).toMatchObject({
+      kind: 'MATCH',
+      reason: expect.stringContaining('applies: service Tax Planning, prior-year liability'),
+    });
+  });
 });
