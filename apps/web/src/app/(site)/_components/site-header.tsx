@@ -9,9 +9,11 @@ import { isCurrentSitePage, SITE_NAV, type SiteAccountLinks } from '../../../lib
 import logo from '../../../components/app-shell/firmivra-logo.png';
 
 /**
- * The website header (FIR-70 H01): logo, the seven page links and the account buttons. On small
- * screens the links fold into a menu button. Log In, Sign Up and the trial leave the website for
- * the firm workspace host (lib/site-links.ts).
+ * The website header (FIR-70 H01): a slim top bar with Log In and Sign Up, then the logo, the seven
+ * page links on one line and the trial button. The top bar scrolls away (-top-10 is its height) and
+ * the main row stays. On small screens the links and the trial fold into a menu button; the top bar
+ * stays. Log In, Sign Up and the trial leave the website for the firm workspace host
+ * (lib/site-links.ts).
  */
 export function SiteHeader({ links }: { links: SiteAccountLinks }) {
   const pathname = usePathname() ?? '/';
@@ -27,8 +29,28 @@ export function SiteHeader({ links }: { links: SiteAccountLinks }) {
   }, [open]);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-white/40 bg-site-glass backdrop-blur-md">
-      <div className="mx-auto flex max-w-7xl items-center gap-4 px-6 py-4 min-[1150px]:px-9">
+    <header className="sticky -top-10 z-40 border-b border-border/70 bg-site-glass shadow-sm backdrop-blur-md">
+      <div className="bg-linear-to-r from-site-ink via-site-deep to-site-teal">
+        <nav
+          aria-label="Account"
+          className="mx-auto flex h-10 max-w-[83rem] items-center justify-end gap-2 px-6"
+        >
+          <a
+            href={links.logIn}
+            className="inline-flex h-7 items-center justify-center rounded-lg border border-white/40 px-3 text-xs font-bold whitespace-nowrap text-white hover:border-white hover:bg-white/10 focus-visible:outline-white"
+          >
+            Log In
+          </a>
+          <a
+            href={links.signUp}
+            className="inline-flex h-7 items-center justify-center rounded-lg bg-site-mint px-3 text-xs font-bold whitespace-nowrap text-on-site-mint hover:bg-site-mint-hover focus-visible:outline-white"
+          >
+            Sign Up
+          </a>
+        </nav>
+      </div>
+
+      <div className="mx-auto flex h-19 max-w-[83rem] items-center gap-4 px-6 xl:gap-6">
         <Link href="/" aria-label="Firmivra home" className="flex shrink-0 items-start">
           <Image src={logo} alt="Firmivra" priority className="h-auto w-32 2xl:w-36" />
           <sup aria-label="trademark" className="ml-0.5 text-xs font-bold text-heading">
@@ -54,9 +76,9 @@ export function SiteHeader({ links }: { links: SiteAccountLinks }) {
         <nav
           id="site-navigation"
           aria-label="Main navigation"
-          className={`${open ? 'flex' : 'hidden'} absolute inset-x-0 top-full flex-col gap-4 border-b border-border bg-surface px-6 py-5 shadow-lg min-[1150px]:static min-[1150px]:ml-1 min-[1150px]:flex min-[1150px]:flex-1 min-[1150px]:flex-row min-[1150px]:items-center min-[1150px]:gap-4 min-[1150px]:border-0 min-[1150px]:bg-transparent min-[1150px]:p-0 min-[1150px]:shadow-none`}
+          className={`${open ? 'flex' : 'hidden'} absolute inset-x-0 top-full max-h-[calc(100dvh-7.5rem)] flex-col gap-4 overflow-y-auto border-b border-border bg-surface px-6 py-5 shadow-lg min-[1150px]:static min-[1150px]:flex min-[1150px]:max-h-none min-[1150px]:flex-1 min-[1150px]:flex-row min-[1150px]:items-center min-[1150px]:gap-4 min-[1150px]:overflow-visible min-[1150px]:border-0 min-[1150px]:bg-transparent min-[1150px]:p-0 min-[1150px]:shadow-none`}
         >
-          <ul className="flex flex-col gap-1 min-[1150px]:flex-row min-[1150px]:gap-2.5 2xl:gap-4">
+          <ul className="flex flex-col gap-1 min-[1150px]:mx-auto min-[1150px]:flex-row min-[1150px]:gap-4 xl:gap-6 2xl:gap-9">
             {SITE_NAV.map((item) => {
               const current = isCurrentSitePage(item.href, pathname);
               return (
@@ -64,7 +86,7 @@ export function SiteHeader({ links }: { links: SiteAccountLinks }) {
                   <Link
                     href={item.href}
                     aria-current={current ? 'page' : undefined}
-                    className={`block py-2 text-base font-bold text-heading underline-offset-8 hover:text-action min-[1150px]:py-1 min-[1150px]:text-sm 2xl:text-base ${
+                    className={`block py-2 text-base font-bold whitespace-nowrap text-heading underline-offset-8 hover:text-action min-[1150px]:py-1 min-[1150px]:text-sm xl:text-base ${
                       current ? 'underline decoration-site-teal decoration-2' : ''
                     }`}
                   >
@@ -74,19 +96,7 @@ export function SiteHeader({ links }: { links: SiteAccountLinks }) {
               );
             })}
           </ul>
-          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap min-[1150px]:ml-auto min-[1150px]:flex-nowrap min-[1150px]:items-center">
-            <a
-              href={links.logIn}
-              className="inline-flex min-h-11 items-center justify-center rounded-xl bg-platform-teal px-3 text-sm font-bold 2xl:px-4 text-white shadow-sm hover:bg-site-teal"
-            >
-              Log In
-            </a>
-            <a
-              href={links.signUp}
-              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-action bg-surface px-3 text-sm font-bold 2xl:px-4 text-action shadow-sm hover:bg-brand-50"
-            >
-              Sign Up
-            </a>
+          <div className="flex shrink-0 flex-col sm:flex-row min-[1150px]:items-center">
             <a
               href={links.trial}
               className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-action px-3 text-sm font-bold 2xl:px-4 whitespace-nowrap text-on-action shadow-sm hover:bg-action-hover"

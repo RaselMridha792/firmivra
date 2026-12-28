@@ -1,6 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 
-// FIR-70 H06: Homepage and Packages & Pricing at 1440, 1165 and 390 px; keyboard and
+// FIR-70 H06: Homepage and Packages & Pricing from 1920 to 320 px; keyboard and
 // screen-reader pass; page titles.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const site = (path = '/') => `http://localhost:${port}${path}`;
@@ -9,7 +9,7 @@ const PAGES = [
   { path: '/', title: 'Firmivra: your firm, your workflow, connected', h1: /Your firm/ },
   { path: '/pricing', title: 'Packages & Pricing | Firmivra', h1: /Packages & Pricing/ },
 ] as const;
-const WIDTHS = [1440, 1165, 390] as const;
+const WIDTHS = [1920, 1440, 1165, 768, 390, 320] as const;
 
 /** Everything a screen reader needs that the page can get wrong, collected in one pass. */
 async function audit(page: Page) {
@@ -72,7 +72,7 @@ for (const { path, title, h1 } of PAGES) {
           ).toHaveCount(6);
         }
 
-        // The full header at 1440 and 1165 (the design keeps it at 1165), the menu button at 390.
+        // The full header at 1440 and 1165 (the design keeps it at 1165), the menu button below.
         const nav = page.getByRole('navigation', { name: 'Main navigation' });
         if (width >= 1165) {
           await expect(nav.getByRole('link', { name: 'Help & Support' })).toBeVisible();
@@ -100,6 +100,12 @@ for (const { path, title, h1 } of PAGES) {
       await page.goto(site(path));
       await page.keyboard.press('Tab');
       await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
+      for (const name of ['Log In', 'Sign Up']) {
+        await page.keyboard.press('Tab');
+        await expect(
+          page.getByRole('navigation', { name: 'Account' }).getByRole('link', { name }),
+        ).toBeFocused();
+      }
       await page.keyboard.press('Tab');
       await expect(
         page.getByRole('banner').getByRole('link', { name: 'Firmivra home' }),
@@ -112,8 +118,7 @@ for (const { path, title, h1 } of PAGES) {
         'FAQ',
         'Contact Us',
         'Help & Support',
-        'Log In',
-        'Sign Up',
+        'Start a 14-day free trial',
       ];
       for (const name of order) {
         await page.keyboard.press('Tab');

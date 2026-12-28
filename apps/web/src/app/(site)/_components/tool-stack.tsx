@@ -33,7 +33,7 @@ export function ToolStack() {
           Choose your business type. Example tool-stack estimates—not measured industry averages.
         </p>
 
-        <div className="mt-6">
+        <div className="mt-6 [&_[role=tablist]]:flex-wrap">
           <Tabs
             label="Choose business type for tool-stack estimate"
             variant="segmented"

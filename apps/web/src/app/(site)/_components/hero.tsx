@@ -6,7 +6,7 @@ import laptop from './art/dashboard-laptop.webp';
 /**
  * The homepage hero (FIR-70 H01): headline, lead text, the 14-day trial button, the audience line
  * and the laptop with the client-portal phone beside it. It starts under the see-through header
- * (-mt-19 is the header's height), as in the design.
+ * (-mt-19 is its main row's height), as in the design.
  */
 export function Hero({ trialHref }: { trialHref: string }) {
   return (
@@ -14,7 +14,7 @@ export function Hero({ trialHref }: { trialHref: string }) {
       aria-labelledby="hero-title"
       className="relative -mt-19 overflow-hidden bg-[radial-gradient(ellipse_at_93%_8%,color-mix(in_srgb,var(--color-site-glow)_50%,transparent),transparent_50%),linear-gradient(115deg,var(--color-site-ink),var(--color-site-deep)_65%,var(--color-site-teal))] pt-19 text-white"
     >
-      <div className="mx-auto max-w-7xl px-6 pt-8 xl:px-0">
+      <div className="mx-auto max-w-[83rem] px-6 pt-8">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold tracking-eyebrow uppercase">
           <span className="flex items-center gap-3">
             <i aria-hidden className="size-1.5 rounded-pill bg-site-mint" />
