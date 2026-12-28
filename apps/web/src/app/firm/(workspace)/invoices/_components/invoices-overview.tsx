@@ -517,13 +517,22 @@ function ActivityChart({ items, today }: { items: InvoiceListItem[]; today: stri
                 </li>
               ))}
             </ul>
-            <ul className="mt-1 flex gap-1 text-[10px] text-muted" data-testid="activity-months">
+            <ul
+              className="mt-1 flex gap-0.5 text-[10px] text-muted sm:gap-1"
+              data-testid="activity-months"
+            >
+              {/* R17: each name keeps its bars' width and centre; past 12 months, every other one. */}
               {months.map((m, i) => (
-                <li key={m} className="flex-1 text-center">
-                  {MONTHS[Number(m.slice(5, 7)) - 1]}
-                  {i === 0 || m.endsWith('-01') ? (
-                    <span className="block">{m.slice(0, 4)}</span>
-                  ) : null}
+                <li
+                  key={m}
+                  className="flex min-w-0 flex-1 flex-col items-center whitespace-nowrap tracking-tight"
+                >
+                  {months.length <= 12 || i % 2 === 0 ? (
+                    <span>{MONTHS[Number(m.slice(5, 7)) - 1]}</span>
+                  ) : (
+                    <span aria-hidden>&nbsp;</span>
+                  )}
+                  {i === 0 || m.endsWith('-01') ? <span>{m.slice(0, 4)}</span> : null}
                 </li>
               ))}
             </ul>
@@ -559,9 +568,15 @@ function StatusChart({ items, today }: { items: InvoiceListItem[]; today: string
         : range === 'last'
           ? day.startsWith(last)
           : (!from || day >= from) && (!to || day <= to);
+  // R17: a deleted draft (kept as archived) is not an invoice to count; the Draft tab leaves it out too.
   const list = problem
     ? []
-    : items.filter((i) => inRange(invoiceDay(i, zone)) && (!only || inView(i, only)));
+    : items.filter(
+        (i) =>
+          !(i.status === 'DRAFT' && i.archivedAt) &&
+          inRange(invoiceDay(i, zone)) &&
+          (!only || inView(i, only)),
+      );
   const segments = VIEW_ORDER.filter((v) => !only || v === only).map((v) => ({
     label: VIEW_LABEL[v],
     value: list.filter((i) => (only ? true : viewOf(i) === v)).length,

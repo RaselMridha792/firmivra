@@ -1093,7 +1093,7 @@ describe('app: GuardDuty malware scan (R1 step 19)', () => {
       TopicName: 'firmivra-dev-alarms',
       DisplayName: 'Firmivra dev alarms',
     });
-    a().resourceCountIs('AWS::SNS::Subscription', 0); // Rasel subscribes by CLI after the deploy
+    a().resourcePropertiesCountIs('AWS::SNS::Subscription', { TopicArn: { Ref: topic().id } }, 0); // Rasel subscribes by CLI after the deploy
     const ref = { Ref: topic().id };
     const policy = only('AWS::SNS::TopicPolicy', { Topics: [ref] });
     expect((policy.props['PolicyDocument'] as { Statement: unknown[] }).Statement).toEqual([
@@ -1131,9 +1131,9 @@ describe('app: GuardDuty malware scan (R1 step 19)', () => {
 
   it('alarms on dead letters, a stuck queue and the consumer markers, each emailing ALARM and OK', () => {
     const ref = { Ref: topic().id };
-    const alarms = Object.values(a().findResources('AWS::CloudWatch::Alarm')).map(
-      (r) => (r as { Properties: Record<string, unknown> }).Properties,
-    );
+    const alarms = Object.values(a().findResources('AWS::CloudWatch::Alarm'))
+      .map((r) => (r as { Properties: Record<string, unknown> }).Properties)
+      .filter((x) => String(x['AlarmName']).startsWith('firmivra-dev-malware-scan-'));
     const sqsMetric = (q: string, metric: string) => ({
       Namespace: 'AWS/SQS',
       MetricName: metric,
@@ -1209,7 +1209,9 @@ describe('app: GuardDuty malware scan (R1 step 19)', () => {
     ]);
     const sqsAnywhere = (Object.values(a().findResources('AWS::IAM::Policy')) as Policy[])
       .flatMap((p) => p.Properties.PolicyDocument.Statement)
-      .filter((s) => actionsOf(s).some((x) => x.startsWith('sqs:')));
+      .filter((s) => actionsOf(s).some((x) => x.startsWith('sqs:')))
+      // The email events queue has its own test below.
+      .filter((s) => s.Sid !== 'EmailEventsQueue');
     expect(sqsAnywhere).toEqual(api);
     const env = (family: string) =>
       Object.fromEntries(container(a(), family).Environment.map((e) => [e.Name, e.Value]));
@@ -1388,6 +1390,135 @@ describe('tags', () => {
           { Key: 'project', Value: 'firmivra' },
         ]),
       });
+    }
+  });
+});
+
+describe('email events', () => {
+  const a = () => t('app');
+  const only = (type: string, props: object = {}) => {
+    const found = Object.entries(a().findResources(type, { Properties: props }));
+    expect(found).toHaveLength(1);
+    const [id, r] = found[0]!;
+    const { Tags: _tags, ...rest } = (r as { Properties: Record<string, unknown> }).Properties;
+    return { id, props: rest };
+  };
+  const topic = () => only('AWS::SNS::Topic', { TopicName: 'firmivra-dev-email-events' });
+  const queue = () => only('AWS::SQS::Queue', { QueueName: 'firmivra-dev-email-events' });
+  const dlq = () => only('AWS::SQS::Queue', { QueueName: 'firmivra-dev-email-events-dlq' });
+  const arnOf = (id: string) => ({ 'Fn::GetAtt': [id, 'Arn'] });
+  const statementsOf = (type: string, props: object) =>
+    (only(type, props).props['PolicyDocument'] as { Statement: Record<string, unknown>[] })
+      .Statement;
+
+  it('sends only delivered and bounced events of our configuration set to the topic', () => {
+    const { props } = only('AWS::SES::ConfigurationSetEventDestination');
+    expect(props['EventDestination']).toEqual({
+      Name: 'firmivra-dev-email-events',
+      Enabled: true,
+      MatchingEventTypes: ['delivery', 'bounce'],
+      SnsDestination: { TopicARN: { Ref: topic().id } },
+    });
+    // The email stack output the API already uses: the pipeline deploys the app stack alone.
+    const api = container(a(), 'firmivra-dev-api').Environment;
+    expect(props['ConfigurationSetName']).toEqual(
+      api.find((e) => e.Name === 'SES_CONFIGURATION_SET')!.Value,
+    );
+  });
+
+  it('lets only SES publish, for this account and configuration set, over TLS', () => {
+    const statements = statementsOf('AWS::SNS::TopicPolicy', { Topics: [{ Ref: topic().id }] });
+    const allowed = statements.filter((s) => s['Effect'] === 'Allow');
+    expect(allowed).toEqual([
+      expect.objectContaining({
+        Principal: { Service: 'ses.amazonaws.com' },
+        Action: 'sns:Publish',
+        Resource: { Ref: topic().id },
+      }),
+    ]);
+    const condition = allowed[0]!['Condition'] as { StringEquals: Record<string, unknown> };
+    expect(condition.StringEquals['AWS:SourceAccount']).toBe('778127141557');
+    expect(JSON.stringify(condition.StringEquals['AWS:SourceArn'])).toContain(
+      ':ses:us-east-1:778127141557:configuration-set/',
+    );
+    expect(statements.filter((s) => s['Effect'] === 'Deny')).toHaveLength(1);
+  });
+
+  it('puts the raw events on an encrypted queue that only the topic can send to', () => {
+    expect(queue().props).toEqual({
+      QueueName: 'firmivra-dev-email-events',
+      SqsManagedSseEnabled: true,
+      VisibilityTimeout: 120,
+      ReceiveMessageWaitTimeSeconds: 20,
+      MessageRetentionPeriod: 4 * 24 * 3600,
+      RedrivePolicy: { maxReceiveCount: 5, deadLetterTargetArn: arnOf(dlq().id) },
+    });
+    expect(dlq().props).toMatchObject({
+      SqsManagedSseEnabled: true,
+      MessageRetentionPeriod: 14 * 24 * 3600,
+    });
+    expect(only('AWS::SNS::Subscription').props).toMatchObject({
+      Protocol: 'sqs',
+      RawMessageDelivery: true,
+      TopicArn: { Ref: topic().id },
+      Endpoint: arnOf(queue().id),
+      RedrivePolicy: { deadLetterTargetArn: arnOf(dlq().id) },
+    });
+    for (const q of [queue().id, dlq().id]) {
+      const statements = statementsOf('AWS::SQS::QueuePolicy', { Queues: [{ Ref: q }] });
+      expect(statements.filter((s) => s['Effect'] === 'Allow')).toEqual([
+        expect.objectContaining({
+          Principal: { Service: 'sns.amazonaws.com' },
+          Action: 'sqs:SendMessage',
+          Condition: { ArnEquals: { 'aws:SourceArn': { Ref: topic().id } } },
+        }),
+      ]);
+      expect(statements.filter((s) => s['Effect'] === 'Deny')).toHaveLength(1);
+    }
+  });
+
+  it('lets only the API read the queue, and gives only the API its URL', () => {
+    expect(
+      roleStatements(a(), 'ApiTaskTaskRole').filter((s) => s.Sid === 'EmailEventsQueue'),
+    ).toEqual([
+      {
+        Sid: 'EmailEventsQueue',
+        Effect: 'Allow',
+        Action: ['sqs:ChangeMessageVisibility', 'sqs:DeleteMessage', 'sqs:ReceiveMessage'],
+        Resource: arnOf(queue().id),
+      },
+    ]);
+    const env = (family: string) =>
+      Object.fromEntries(container(a(), family).Environment.map((e) => [e.Name, e.Value]));
+    expect(env('firmivra-dev-api')['EMAIL_EVENTS_QUEUE_URL']).toEqual({ Ref: queue().id });
+    for (const family of ['firmivra-dev-web', 'firmivra-dev-migrate']) {
+      expect(env(family)['EMAIL_EVENTS_QUEUE_URL']).toBeUndefined();
+    }
+  });
+
+  it('alarms on dead letters', () => {
+    expect(
+      only('AWS::CloudWatch::Alarm', { AlarmName: 'firmivra-dev-email-events-dead-letters' }).props,
+    ).toMatchObject({
+      Namespace: 'AWS/SQS',
+      MetricName: 'ApproximateNumberOfMessagesVisible',
+      Dimensions: [{ Name: 'QueueName', Value: { 'Fn::GetAtt': [dlq().id, 'QueueName'] } }],
+      Threshold: 1,
+      TreatMissingData: 'ignore',
+    });
+  });
+
+  it('is off without the setting and without the email stack', () => {
+    for (const app of [
+      build({ emailEvents: false }).stacks.app,
+      build({ customDomain: undefined }).stacks.app,
+    ]) {
+      const off = tpl(app);
+      off.resourceCountIs('AWS::SES::ConfigurationSetEventDestination', 0);
+      off.resourceCountIs('AWS::SNS::Subscription', 0);
+      expect(container(off, 'firmivra-dev-api').Environment.map((e) => e.Name)).not.toContain(
+        'EMAIL_EVENTS_QUEUE_URL',
+      );
     }
   });
 });

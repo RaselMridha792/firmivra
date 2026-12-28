@@ -593,9 +593,35 @@ export const IntegrationHistoryPage = z.object({
 });
 export type IntegrationHistoryPage = z.infer<typeof IntegrationHistoryPage>;
 
+export const IntegrationRetryState = z.enum([
+  'AVAILABLE',
+  /** Every failed record was sent again or has synced since. */
+  'DONE',
+  /** The provider's connector cannot send single records again. */
+  'NOT_SUPPORTED',
+  /** The sync gave counts only, no list of its records. */
+  'NOT_LISTED',
+  /** The connection was renewed after the run, maybe to another company: Sync Now instead. */
+  'RECONNECTED',
+]);
+export type IntegrationRetryState = z.infer<typeof IntegrationRetryState>;
+
 /** One run, with what to do about a failure (the "useful error details"). */
 export const IntegrationSyncRunDetail = IntegrationSyncRun.extend({
   guidance: z.array(z.string()),
+  /** Integrations Review 3 (R11): why its records failed, in our own words, the most common first. */
+  failures: z.array(z.object({ message: z.string(), count: z.number().int().min(1) })).default([]),
+  /** R11: its failed records, and whether they can be sent again on their own; null: none failed. */
+  retry: z
+    .object({
+      state: IntegrationRetryState,
+      /** Failed records not sent again and not synced since. */
+      records: z.number().int().min(0),
+    })
+    .nullable()
+    .default(null),
+  /** R11: this run sent again the failed records of that run. */
+  retryOfRunId: z.uuid().nullable().default(null),
 });
 export type IntegrationSyncRunDetail = z.infer<typeof IntegrationSyncRunDetail>;
 
@@ -825,6 +851,8 @@ export const IntegrationErrorCode = z.enum([
   'NOT_CONNECTED',
   /** 409: a sync is running; wait for it. */
   'SYNC_IN_PROGRESS',
+  /** 409: the run has no failed record left to retry. */
+  'NOTHING_TO_RETRY',
   /** 409: the connection is already paused (or already running). */
   'ALREADY_PAUSED',
   /** 400: the provider refused the credentials; nothing is saved. */
