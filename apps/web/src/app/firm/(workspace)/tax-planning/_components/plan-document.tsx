@@ -911,8 +911,10 @@ function DocumentWorkspace({
       setDraft(null);
       setSelected(null);
       setConflict(false);
-      // The plan changed with it: its name, its note and what every other view shows of it.
-      void qc.invalidateQueries({ queryKey: [...TP_KEY] });
+      // The plan changed with it: its name, its note and what every other view shows of it. Saved is
+      // said once that is read again: the plan builder, opened before, would act on the old plan and
+      // be refused ("Someone saved this after you opened it").
+      await qc.invalidateQueries({ queryKey: [...TP_KEY] });
       notice(
         'Saved. Every staff member sees this layout, and Download Word and the PDF use it. Nothing was sent to the client.',
         'success',
