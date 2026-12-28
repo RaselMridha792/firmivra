@@ -3,6 +3,7 @@
 import { ArrowUpRight, PushPin } from '@phosphor-icons/react';
 import { Tabs } from '@firmivra/ui';
 import Link from 'next/link';
+import { ScheduleDemoButton } from './schedule-demo';
 import { useState } from 'react';
 import {
   toolStackExample,
@@ -33,7 +34,7 @@ export function ToolStack() {
           Choose your business type. Example tool-stack estimates—not measured industry averages.
         </p>
 
-        <div className="mt-6">
+        <div className="mt-6 [&_[role=tablist]]:flex-wrap">
           <Tabs
             label="Choose business type for tool-stack estimate"
             variant="segmented"
@@ -61,6 +62,9 @@ export function ToolStack() {
           >
             View Plans &amp; Pricing <ArrowUpRight size={16} weight="bold" aria-hidden />
           </Link>
+          <ScheduleDemoButton className="inline-flex min-h-11 items-center gap-3 rounded-xl border border-action bg-surface px-6 text-base font-bold text-action shadow-sm hover:bg-brand-50">
+            Schedule a Demo <ArrowUpRight size={16} weight="bold" aria-hidden />
+          </ScheduleDemoButton>
         </div>
 
         <p className="mt-6 text-sm text-muted">

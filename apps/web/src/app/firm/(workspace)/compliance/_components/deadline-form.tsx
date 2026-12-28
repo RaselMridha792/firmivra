@@ -2,12 +2,23 @@
 
 import type { ComplianceDeadline, DeadlineSource, DeadlineType } from '@firmivra/types';
 import { COMPLIANCE_STATES } from '@firmivra/types';
-import { Button, Checkbox, Input, Modal, Radio, Textarea, Toast, Toggle } from '@firmivra/ui';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  Modal,
+  Radio,
+  Textarea,
+  Toast,
+  Toggle,
+} from '@firmivra/ui';
 import {
   ArrowLeft,
   Bank,
   CalendarPlus,
   CheckCircle,
+  MinusCircle,
   Plus,
   X,
   XCircle,
@@ -17,7 +28,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useState, type ReactNode } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
-import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
+import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
+import { RequireRole } from '../../../../../components/require-role';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import { useClients, useMembers, useSettings } from './compliance-data';
 import {
@@ -43,7 +55,17 @@ import {
   remindersToDrafts,
 } from './deadline-dialogs';
 import { ComplianceHelp } from './compliance-help';
+import { SaveTemplateDialog, type TemplateSource } from './save-template-dialog';
+import { focusFirstError } from './focus-first-error';
+import { DeadlineChangePreviewDialog, datesChange } from './change-preview';
 import { DeadlineAttachments } from './deadline-attachments';
+import {
+  OUTCOME_LABEL,
+  OUTCOME_TONE,
+  type TaskResultRow,
+  taskResultText,
+  unmovedRow,
+} from './linked-task-results';
 
 const ENTITY_TYPES = [
   'Sole Proprietor',
@@ -116,6 +138,7 @@ interface Form {
   dueTime: string;
   statutoryDueOn: string;
   overrideReason: string;
+  paymentDueOn: string;
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
   status: (typeof STATUSES)[number];
   remindersOn: boolean;
@@ -151,6 +174,7 @@ const blank = (): Form => ({
   dueTime: '',
   statutoryDueOn: '',
   overrideReason: '',
+  paymentDueOn: '',
   priority: 'MEDIUM',
   status: 'UPCOMING',
   remindersOn: true,
@@ -185,7 +209,9 @@ const fromDeadline = (d: ComplianceDeadline): Form => ({
   dueOn: d.dueOn,
   dueTime: d.dueTime ?? '',
   statutoryDueOn: d.statutoryDueOn ?? '',
-  overrideReason: d.dueOverrideReason ?? '',
+  // D05: a reason belongs to one move of the date, so an edit starts without one.
+  overrideReason: '',
+  paymentDueOn: d.paymentDueOn ?? '',
   priority: d.priority,
   status: (STATUSES as readonly string[]).includes(d.status)
     ? (d.status as Form['status'])
@@ -207,8 +233,9 @@ const fromDeadline = (d: ComplianceDeadline): Form => ({
 
 /** /compliance/new and /compliance/[id]/edit. */
 export function DeadlineFormScreen({ id }: { id?: string }) {
+  // A new deadline loads nothing: null, as a query may not answer undefined.
   const deadline = useApiQuery([...COMPLIANCE_KEY, 'deadline', id ?? 'new'], async () =>
-    id ? api.compliance.getDeadline(id) : undefined,
+    id ? api.compliance.getDeadline(id) : null,
   );
   if (id && !deadline.data) {
     return (
@@ -229,7 +256,9 @@ export function DeadlineFormScreen({ id }: { id?: string }) {
   // The form starts again from the deadline after a Reopen (closed to open), never after a save:
   // a save goes on to the deadline's page.
   const open = !deadline.data || (STATUSES as readonly string[]).includes(deadline.data.status);
-  return <DeadlineForm key={`${id ?? 'new'}-${open}`} id={id} initial={deadline.data} />;
+  return (
+    <DeadlineForm key={`${id ?? 'new'}-${open}`} id={id} initial={deadline.data ?? undefined} />
+  );
 }
 
 function Related({
@@ -356,18 +385,23 @@ function DeadlineForm({
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [asTemplate, setAsTemplate] = useState(false);
-  const [templateName, setTemplateName] = useState('');
+  const [previewing, setPreviewing] = useState<'open' | 'again' | 'recurring' | null>(null);
   const [taskPrompt, setTaskPrompt] = useState<{
     after: 'open' | 'again' | 'recurring';
     selectedTaskIds: Set<string>;
   } | null>(null);
   // Compliance R07 (Review Two): after the deadline saves, each chosen task's own result, shown
   // before leaving the form, so one failed task is never reported as done.
+  // Compliance Review 3, R07: the API moves each chosen task on its own and answers per task
+  // (moved, already due then, or kept with why); tasks not chosen are listed as kept, and Retry
+  // Failed sends only the tasks that failed.
   const [taskResults, setTaskResults] = useState<{
     deadline: ComplianceDeadline;
     after: 'open' | 'again' | 'recurring';
     dueOn: string;
-    rows: { id: string; title: string; ok: boolean; why?: string }[];
+    rows: TaskResultRow[];
+    retrying: boolean;
+    error?: string;
   } | null>(null);
   const [round, setRound] = useState(0);
   const { clients } = useClients();
@@ -395,6 +429,19 @@ function DeadlineForm({
         : { items: [] },
   );
   const set = (change: Partial<Form>) => setF((cur) => ({ ...cur, ...change }));
+
+  // The statutory date a save leaves, as the API works it out: on an edit it is the one on file,
+  // or, for a government or imported deadline without one, the due date it is moved from.
+  const dateMoved = !initial || f.dueOn !== initial.dueOn;
+  const statutoryOn = !initial
+    ? f.statutoryDueOn
+    : (initial.statutoryDueOn ??
+      (dateMoved && (f.source === 'GOVERNMENT' || f.source === 'IMPORTED') ? initial.dueOn : ''));
+  // The API takes a reason only with a move away from the statutory date.
+  const overrideNeeded =
+    dateMoved && statutoryOn !== '' && f.dueOn !== '' && f.dueOn !== statutoryOn;
+  // R07: a task removed from the deadline in this same edit is not offered the new date.
+  const linkedTasks = (initial?.tasks ?? []).filter((t) => f.tasks.some((x) => x.id === t.id));
 
   const taken = (list: Pick[]) => new Set(list.map((x) => x.id));
   const taskChoices = (clientTasks.data?.items ?? [])
@@ -429,7 +476,8 @@ function DeadlineForm({
         state: f.state || null,
         dueOn: f.dueOn,
         dueTime: f.dueTime || null,
-        dueOverrideReason: blankToNull(f.overrideReason),
+        ...(overrideNeeded ? { dueOverrideReason: f.overrideReason.trim() } : {}),
+        paymentDueOn: f.paymentDueOn || null,
         priority: f.priority,
         status: f.status,
         assignedUserId: f.assignOn && f.assignedUserId ? f.assignedUserId : null,
@@ -458,7 +506,8 @@ function DeadlineForm({
         ...(f.statutoryDueOn ? { statutoryDueOn: f.statutoryDueOn } : {}),
         dueOn: f.dueOn,
         ...(f.dueTime ? { dueTime: f.dueTime } : {}),
-        ...(f.overrideReason.trim() ? { dueOverrideReason: f.overrideReason.trim() } : {}),
+        ...(overrideNeeded ? { dueOverrideReason: f.overrideReason.trim() } : {}),
+        ...(f.paymentDueOn ? { paymentDueOn: f.paymentDueOn } : {}),
         priority: f.priority,
         status: f.status,
         ...(f.assignOn && f.assignedUserId ? { assignedUserId: f.assignedUserId } : {}),
@@ -486,17 +535,13 @@ function DeadlineForm({
     for (const x of l.drop) d = await api.compliance.removeLink(d.id, x.id);
     return d;
   }, options);
-  const template = useApiMutation(
-    (v: { id: string; name: string }) => api.compliance.saveAsTemplate(v.id, { name: v.name }),
-    options,
-  );
 
   const check = (): boolean => {
     const e: Partial<Record<keyof Form, string>> = {};
     if (!f.name.trim()) e.name = 'Enter the deadline name';
     if (!f.clientId) e.clientId = 'Choose a client';
     if (!f.dueOn) e.dueOn = 'Choose the due date';
-    if (f.statutoryDueOn && f.dueOn && f.statutoryDueOn !== f.dueOn && !f.overrideReason.trim()) {
+    if (overrideNeeded && !f.overrideReason.trim()) {
       e.overrideReason = 'Give a reason for changing the statutory date';
     }
     setErrors(e);
@@ -507,29 +552,68 @@ function DeadlineForm({
   const executeSave = (after: 'open' | 'again' | 'recurring', tasksToUpdate?: Set<string>) => {
     save.mutate(undefined, {
       onSuccess: async (d) => {
-        if (tasksToUpdate && tasksToUpdate.size > 0 && initial?.tasks) {
-          const rows: { id: string; title: string; ok: boolean; why?: string }[] = [];
-          for (const t of initial.tasks) {
-            if (!tasksToUpdate.has(t.id)) continue;
-            try {
-              await api.tasks.update(t.id, { dueOn: f.dueOn });
-              rows.push({ id: t.id, title: t.title, ok: true });
-            } catch (error) {
-              rows.push({
-                id: t.id,
-                title: t.title,
-                ok: false,
-                why: errorMessage(error, COMPLIANCE_ERRORS),
-              });
-            }
+        if (tasksToUpdate && tasksToUpdate.size > 0) {
+          const kept = linkedTasks
+            .filter((t) => !tasksToUpdate.has(t.id))
+            .map((t) => unmovedRow(t, 'KEPT'));
+          try {
+            const result = await api.compliance.updateLinkedTaskDates(d.id, {
+              dueOn: f.dueOn,
+              taskIds: [...tasksToUpdate],
+            });
+            setTaskResults({
+              deadline: d,
+              after,
+              dueOn: f.dueOn,
+              rows: [...result.results, ...kept],
+              retrying: false,
+            });
+          } catch (error) {
+            setTaskResults({
+              deadline: d,
+              after,
+              dueOn: f.dueOn,
+              rows: [
+                ...linkedTasks
+                  .filter((t) => tasksToUpdate.has(t.id))
+                  .map((t) => unmovedRow(t, 'FAILED', errorMessage(error, COMPLIANCE_ERRORS))),
+                ...kept,
+              ],
+              retrying: false,
+            });
           }
-          setTaskResults({ deadline: d, after, dueOn: f.dueOn, rows });
           return;
         }
         finish(d, after);
       },
       onError: fail,
     });
+  };
+
+  // R07: Retry Failed sends only the failed tasks again; the moved ones keep their result.
+  const retryFailed = async () => {
+    if (!taskResults) return;
+    const failed = taskResults.rows.filter((r) => r.outcome === 'FAILED').map((r) => r.taskId);
+    if (failed.length === 0) return;
+    setTaskResults({ ...taskResults, retrying: true, error: undefined });
+    try {
+      const result = await api.compliance.updateLinkedTaskDates(taskResults.deadline.id, {
+        dueOn: taskResults.dueOn,
+        taskIds: failed,
+      });
+      const fresh = new Map(result.results.map((r) => [r.taskId, r]));
+      setTaskResults({
+        ...taskResults,
+        retrying: false,
+        rows: taskResults.rows.map((r) => fresh.get(r.taskId) ?? r),
+      });
+    } catch (error) {
+      setTaskResults({
+        ...taskResults,
+        retrying: false,
+        error: errorMessage(error, COMPLIANCE_ERRORS),
+      });
+    }
   };
 
   const finish = (d: ComplianceDeadline, after: 'open' | 'again' | 'recurring') => {
@@ -541,13 +625,35 @@ function DeadlineForm({
     } else if (after === 'recurring') {
       router.push(`/compliance/recurring/new?deadline=${d.id}`);
     } else {
-      router.push(`/compliance/${d.id}`);
+      // P08: opened from the deadline, back to that page as it was, its own way back included.
+      // Opened from a list, the deadline keeps the way back to it.
+      const page = `/compliance/${d.id}`;
+      const fromPage = origin !== null && origin.split('?')[0] === page;
+      router.push(fromPage ? origin : origin ? withOrigin(page, origin) : page);
     }
   };
 
+  // Compliance Review 3, Red-N4: the dates and reminders an edit would save, for its preview.
+  const previewBody = () => ({
+    dueOn: f.dueOn,
+    source: f.source,
+    paymentDueOn: f.paymentDueOn || null,
+    reminders: f.remindersOn ? draftsToReminders(f.reminders) : [],
+  });
+  const needsTaskChoice = () => Boolean(id && initial && dateMoved && linkedTasks.length > 0);
   const run = (after: 'open' | 'again' | 'recurring') => {
-    if (!check()) return;
-    if (id && initial && f.dueOn !== initial.dueOn && (initial.tasks?.length ?? 0) > 0) {
+    if (!check()) {
+      focusFirstError();
+      return;
+    }
+    if (id && initial && datesChange(initial, previewBody())) {
+      setPreviewing(after);
+      return;
+    }
+    proceed(after);
+  };
+  const proceed = (after: 'open' | 'again' | 'recurring') => {
+    if (needsTaskChoice()) {
       setTaskPrompt({
         after,
         selectedTaskIds: new Set(),
@@ -556,18 +662,25 @@ function DeadlineForm({
     }
     executeSave(after);
   };
-  const saveTemplate = () => {
-    if (!check()) return;
-    save.mutate(undefined, {
-      onSuccess: (d) =>
-        template.mutate(
-          { id: d.id, name: templateName.trim() || `${d.name} template` },
-          { onSuccess: () => router.push(`/compliance/${d.id}`), onError: fail },
-        ),
-      onError: fail,
-    });
-    setAsTemplate(false);
-  };
+  // Compliance Review 3, P13 / G11: the template's own fields, from the form as it is; saving
+  // it creates no deadline and leaves the form as it was.
+  const templateSource = (): TemplateSource => ({
+    deadlineName: f.name,
+    dueOn: f.dueOn,
+    type: f.type,
+    ...(f.description.trim() ? { description: f.description.trim() } : {}),
+    ...(f.agency.trim() ? { agency: f.agency.trim() } : {}),
+    ...(f.relatedForm.trim() ? { relatedForm: f.relatedForm.trim() } : {}),
+    ...(f.jurisdiction
+      ? { jurisdiction: f.jurisdiction as NonNullable<ComplianceDeadline['jurisdiction']> }
+      : {}),
+    ...(f.state ? { state: f.state } : {}),
+    createTask: f.createTask,
+    ...(f.createTask && f.taskTemplateId ? { taskTemplateId: f.taskTemplateId } : {}),
+    ...(f.assignOn && f.assignedUserId ? { assignedUserId: f.assignedUserId } : {}),
+    clientVisible: f.clientVisible,
+    reminders: f.remindersOn ? draftsToReminders(f.reminders) : [],
+  });
 
   const clientName =
     clients.find((c) => c.id === f.clientId)?.displayName ?? initial?.client.displayName;
@@ -586,7 +699,6 @@ function DeadlineForm({
     ['Recurring', f.recurring ? 'Yes' : initial?.recurring ? 'Yes' : 'No'],
     ['Client Visible', f.clientVisible ? 'Yes' : 'No'],
   ];
-  const overrideNeeded = f.statutoryDueOn !== '' && f.dueOn !== '' && f.statutoryDueOn !== f.dueOn;
   const defaults = settings.data?.defaultReminders ?? [];
 
   return (
@@ -721,6 +833,7 @@ function DeadlineForm({
                   <Selectbox
                     id="df-client"
                     label="Client"
+                    invalid={Boolean(errors.clientId)}
                     value={f.clientId}
                     disabled={Boolean(id)}
                     onChange={(v) =>
@@ -879,13 +992,21 @@ function DeadlineForm({
                   />
                 </Label>
               </div>
-              {f.source === 'GOVERNMENT' || f.statutoryDueOn ? (
+              {f.source === 'GOVERNMENT' || statutoryOn ? (
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   <Input
                     label="Statutory due date"
                     type="date"
-                    value={f.statutoryDueOn}
+                    value={statutoryOn}
+                    disabled={Boolean(initial)}
                     onChange={(e) => set({ statutoryDueOn: e.target.value })}
+                    {...(initial
+                      ? {
+                          hint: initial.statutoryDueOn
+                            ? 'Kept as it is on file. It never changes.'
+                            : 'None on file. Moving the due date keeps the date it had as the statutory one.',
+                        }
+                      : {})}
                   />
                   {overrideNeeded ? (
                     <Textarea
@@ -896,9 +1017,24 @@ function DeadlineForm({
                       onChange={(e) => set({ overrideReason: e.target.value })}
                       {...(errors.overrideReason ? { error: errors.overrideReason } : {})}
                     />
+                  ) : !dateMoved && initial?.dueOverrideReason ? (
+                    <p className="self-end text-sm text-muted" data-testid="saved-override-reason">
+                      Moved to {dayText(initial.dueOn)} because: {initial.dueOverrideReason}
+                    </p>
                   ) : null}
                 </div>
               ) : null}
+              {/* Compliance Review 3, D05: the payment date, kept apart from the filing dates. */}
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <Input
+                  label="Payment Due Date"
+                  id="df-payment"
+                  type="date"
+                  value={f.paymentDueOn}
+                  onChange={(e) => set({ paymentDueOn: e.target.value })}
+                  hint="Leave empty when nothing is paid. A filing extension never moves this date."
+                />
+              </div>
               <div className="mt-4 flex items-center gap-3">
                 <Toggle
                   label="Enable Reminders"
@@ -1133,17 +1269,16 @@ function DeadlineForm({
               Save &amp; Create Another
             </button>
           ) : null}
-          <button
-            type="button"
-            className={subtle}
-            disabled={save.isPending}
-            onClick={() => {
-              setTemplateName(f.name.trim() ? `${f.name.trim()} template` : '');
-              setAsTemplate(true);
-            }}
-          >
-            Save as Template
-          </button>
+          <RequireRole roles={['OWNER', 'ADMIN']}>
+            <button
+              type="button"
+              className={subtle}
+              disabled={save.isPending}
+              onClick={() => setAsTemplate(true)}
+            >
+              Save as Template
+            </button>
+          </RequireRole>
           <Button
             data-testid="deadline-save"
             disabled={save.isPending || closed}
@@ -1154,29 +1289,29 @@ function DeadlineForm({
         </div>
       </footer>
       {asTemplate ? (
-        <Modal
-          open
-          title="Save as Template"
-          subtitle="A template keeps the type, agency, form, reminders and task settings, not the client."
+        <SaveTemplateDialog
+          source={templateSource()}
           onClose={() => setAsTemplate(false)}
-          footer={
-            <>
-              <Button variant="secondary" onClick={() => setAsTemplate(false)}>
-                Cancel
-              </Button>
-              <Button disabled={!templateName.trim() || save.isPending} onClick={saveTemplate}>
-                Save Template
-              </Button>
-            </>
-          }
-        >
-          <Input
-            label="Template name"
-            value={templateName}
-            maxLength={200}
-            onChange={(e) => setTemplateName(e.target.value)}
-          />
-        </Modal>
+          onSaved={(name) => {
+            setAsTemplate(false);
+            setMessage({
+              text: `Template “${name}” saved. No deadline was created.`,
+              tone: 'success',
+            });
+          }}
+        />
+      ) : null}
+      {previewing && id ? (
+        <DeadlineChangePreviewDialog
+          deadlineId={id}
+          body={previewBody()}
+          continueLabel={needsTaskChoice() ? 'Continue' : 'Save Changes'}
+          onBack={() => setPreviewing(null)}
+          onContinue={() => {
+            setPreviewing(null);
+            proceed(previewing);
+          }}
+        />
       ) : null}
       {taskPrompt && initial ? (
         <Modal
@@ -1217,7 +1352,7 @@ function DeadlineForm({
               Select the tasks whose due dates should be moved to {dayText(f.dueOn)}:
             </p>
             <ul className="flex flex-col gap-2">
-              {initial.tasks.map((t) => {
+              {linkedTasks.map((t) => {
                 const checked = taskPrompt.selectedTaskIds.has(t.id);
                 return (
                   <li
@@ -1252,58 +1387,87 @@ function DeadlineForm({
         <Modal
           open
           title="Linked Tasks"
-          subtitle={`${taskResults.deadline.name} saved with its new due date, ${dayText(taskResults.dueOn)}.`}
+          subtitle={`${taskResults.deadline.name} saved with its new due date, ${dayText(taskResults.dueOn)}. Each task's result:`}
           onClose={() => {
             const { deadline, after } = taskResults;
             setTaskResults(null);
             finish(deadline, after);
           }}
           footer={
-            <Button
-              data-testid="task-results-done"
-              onClick={() => {
-                const { deadline, after } = taskResults;
-                setTaskResults(null);
-                finish(deadline, after);
-              }}
-            >
-              Done
-            </Button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {taskResults.rows.some((r) => r.outcome === 'FAILED') ? (
+                <Button
+                  variant="secondary"
+                  data-testid="task-results-retry"
+                  disabled={taskResults.retrying}
+                  aria-busy={taskResults.retrying}
+                  onClick={() => void retryFailed()}
+                >
+                  {taskResults.retrying ? 'Retrying…' : 'Retry Failed'}
+                </Button>
+              ) : null}
+              <Button
+                data-testid="task-results-done"
+                onClick={() => {
+                  const { deadline, after } = taskResults;
+                  setTaskResults(null);
+                  finish(deadline, after);
+                }}
+              >
+                Done
+              </Button>
+            </div>
           }
         >
           <ul className="flex flex-col gap-2 py-2" data-testid="task-results">
             {taskResults.rows.map((r) => (
               <li
-                key={r.id}
-                data-testid={`task-result-${r.id}`}
+                key={r.taskId}
+                data-testid={`task-result-${r.taskId}`}
+                data-outcome={r.outcome}
                 className="flex items-start gap-2 rounded-lg border border-border bg-canvas p-3 text-sm"
               >
-                {r.ok ? (
-                  <CheckCircle
-                    aria-hidden
-                    weight="fill"
-                    className="mt-0.5 size-5 shrink-0 text-success"
-                  />
-                ) : (
+                {r.outcome === 'FAILED' ? (
                   <XCircle
                     aria-hidden
                     weight="fill"
                     className="mt-0.5 size-5 shrink-0 text-danger"
                   />
+                ) : r.outcome === 'KEPT' ? (
+                  <MinusCircle
+                    aria-hidden
+                    weight="fill"
+                    className="mt-0.5 size-5 shrink-0 text-muted"
+                  />
+                ) : (
+                  <CheckCircle
+                    aria-hidden
+                    weight="fill"
+                    className="mt-0.5 size-5 shrink-0 text-success"
+                  />
                 )}
-                <span>
-                  <span className="font-medium text-heading">{r.title}</span>
-                  {r.ok
-                    ? `: due date moved to ${dayText(taskResults.dueOn)}.`
-                    : `: not changed (${r.why ?? 'it could not be saved'}). Its due date stays as it was; change it on the task.`}
+                <span className="min-w-0">
+                  <span className="font-medium text-heading">{r.title ?? 'Task'}</span>
+                  <span className="ml-2">
+                    <Badge tone={OUTCOME_TONE[r.outcome]}>{OUTCOME_LABEL[r.outcome]}</Badge>
+                  </span>
+                  <span className="block text-text">{taskResultText(r, taskResults.dueOn)}</span>
                 </span>
               </li>
             ))}
           </ul>
-          {taskResults.rows.some((r) => !r.ok) ? (
+          {taskResults.rows.some((r) => r.outcome === 'FAILED') ? (
             <p role="alert" className="text-sm text-danger">
-              {taskResults.rows.filter((r) => !r.ok).length} of {taskResults.rows.length}{' '}
-              {taskResults.rows.length === 1 ? 'task' : 'tasks'} could not be updated.
+              {taskResults.rows.filter((r) => r.outcome === 'FAILED').length} of{' '}
+              {taskResults.rows.filter((r) => r.outcome !== 'KEPT').length} chosen{' '}
+              {taskResults.rows.filter((r) => r.outcome !== 'KEPT').length === 1 ? 'task' : 'tasks'}{' '}
+              could not be updated. Fix what the reason says, then Retry Failed: only those tasks
+              are sent again.
+            </p>
+          ) : null}
+          {taskResults.error ? (
+            <p role="alert" className="mt-2 text-sm text-danger">
+              {taskResults.error}
             </p>
           ) : null}
         </Modal>

@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  CalendarDays,
   FileText,
   Lock,
   LockKeyhole,
@@ -27,6 +28,7 @@ import { useUnsavedChanges } from '../../../../../../lib/unsaved';
 import { CancelPortalDialog, EmailChangeDialog } from './account-dialogs';
 import { maskEmail, maskPhone } from './channel-mask';
 import { NameChangeDialog, PROFILE_ERRORS } from './name-change-dialog';
+import { FiscalYearCard } from './fiscal-year-card';
 import { NotificationPreferencesCard } from './notification-preferences';
 import {
   type AccountValues,
@@ -79,6 +81,20 @@ function ProfileContent({ slug, profile: p }: { slug: string; profile: MyProfile
         <div className="grid min-w-0 content-start gap-4">
           <AccountCard slug={slug} profile={p} onRequestName={() => setNaming(true)} />
           <AdditionalCard slug={slug} profile={p} />
+          {p.portalRole === 'AUTHORIZED' ? null : (
+            <FiscalYearCard
+              slug={slug}
+              primary={p.portalRole === 'PRIMARY'}
+              readOnlyNote={READ_ONLY_NOTE}
+              heading={
+                <SectionHeading
+                  icon={CalendarDays}
+                  title="Fiscal Year"
+                  subtitle="When your fiscal year ends, and the tax year of your prior-year liability."
+                />
+              }
+            />
+          )}
         </div>
         <div className="grid min-w-0 content-start gap-4">
           <NotificationPreferencesCard
