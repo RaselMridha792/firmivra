@@ -152,7 +152,14 @@ afterAll(async () => {
 describe('Super Admin: platform restrictions', () => {
   it('lists the catalog with each level, where values live and what it touches', async () => {
     const list = AdminSettingPrecedenceList.parse(ok(await adminCall('get', '')));
-    expect(list.items.map((i) => i.key)).toEqual([SMS, TZ, 'firm.date_format']);
+    expect(list.items.map((i) => i.key)).toEqual([
+      SMS,
+      TZ,
+      'firm.date_format',
+      'audit.retention_days',
+      'tax_payment.lead_business_days',
+      'tax_payment.cutoff_time',
+    ]);
     expect(list.items.find((i) => i.key === TZ)).toMatchObject({
       platformRestriction: false,
       firmLock: true,

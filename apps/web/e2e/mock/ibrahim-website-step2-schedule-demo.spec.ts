@@ -11,7 +11,7 @@ const keptRequests = (page: Page) =>
 const openFromHeader = async (page: Page) => {
   await page.goto(site('/'));
   const opener = page
-    .getByRole('navigation', { name: 'Main navigation' })
+    .getByRole('navigation', { name: 'Account' })
     .getByRole('button', { name: 'Schedule Demo' });
   await opener.click();
   // The dialog is named by its step's heading, so it is found by its id.
@@ -147,11 +147,10 @@ test.describe('Website H07: Schedule Demo', () => {
 test.describe('Website H07: Schedule Demo at 390 px', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test('opens from the menu and fits without sideways scroll', async ({ page }) => {
+  test('opens from the top bar and fits without sideways scroll', async ({ page }) => {
     await page.goto(site('/'));
-    await page.getByRole('button', { name: 'Open navigation menu' }).click();
     await page
-      .getByRole('navigation', { name: 'Main navigation' })
+      .getByRole('navigation', { name: 'Account' })
       .getByRole('button', { name: 'Schedule Demo' })
       .click();
     const dialog = page.locator('#schedule-demo-dialog');

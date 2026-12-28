@@ -78,7 +78,7 @@ export default function AboutPage() {
         aria-labelledby="about-title"
         className="relative -mt-19 overflow-hidden bg-[radial-gradient(ellipse_at_93%_8%,color-mix(in_srgb,var(--color-site-glow)_50%,transparent),transparent_50%),linear-gradient(115deg,var(--color-site-ink),var(--color-site-deep)_65%,var(--color-site-teal))] pt-19 text-white"
       >
-        <div className="mx-auto grid max-w-7xl items-center gap-10 px-6 py-14 lg:grid-cols-2 xl:px-0">
+        <div className="mx-auto grid max-w-[83rem] items-center gap-10 px-6 py-14 lg:grid-cols-2">
           <div>
             <p className="text-sm font-bold tracking-eyebrow text-site-mint uppercase">
               About Firmivra

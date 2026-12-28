@@ -32,7 +32,7 @@ beforeAll(async () => {
         maxSeats: 6,
         overagePriceCentsPerSeat: 2_500,
         includedLocations: 1,
-        displayOrder: 900,
+        displayOrder: 1_000_000,
         isActive: true,
         features: {
           create: [

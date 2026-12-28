@@ -66,7 +66,7 @@ const calendar = (status: 'DRAFT' | 'VERIFIED' | 'SUPERSEDED'): RecordDef => ({
   },
 });
 
-const recurrence = (status: 'ACTIVE' | 'PAUSED'): RecordDef => ({
+const recurrence = (status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED'): RecordDef => ({
   async create({ tx, businessId }) {
     const row = await tx.complianceRecurrence.create({
       data: {
@@ -76,7 +76,8 @@ const recurrence = (status: 'ACTIVE' | 'PAUSED'): RecordDef => ({
         frequency: 'MONTHLY',
         repeatRule: { dayOfMonth: 15 },
         startOn: new Date('2030-01-01T00:00:00.000Z'),
-        ...(status === 'PAUSED' ? { status: 'PAUSED', pausedAt: new Date() } : {}),
+        ...(status === 'PAUSED' ? { status, pausedAt: new Date() } : {}),
+        ...(status === 'ARCHIVED' ? { status, endedAt: new Date() } : {}),
       },
     });
     return row.id;
@@ -161,6 +162,7 @@ export const records: CaseModule['records'] = {
   },
   complianceRecurrence: recurrence('ACTIVE'),
   complianceRecurrencePaused: recurrence('PAUSED'),
+  complianceRecurrenceArchived: recurrence('ARCHIVED'),
   /** A rule for `complianceCalendarEntry`; it suggests for every client. */
   complianceRule: {
     async create({ tx, businessId, get }) {
@@ -200,6 +202,11 @@ const deadline = { id: 'complianceDeadline' };
 export const cases: CaseModule['cases'] = {
   // ---------- Deadlines ----------
   'GET /api/v1/business/clients/:id/compliance': { params: { id: 'client' } },
+  'GET /api/v1/business/clients/:id/compliance/fiscal-year': { params: { id: 'client' } },
+  'PUT /api/v1/business/clients/:id/compliance/fiscal-year': {
+    params: { id: 'client' },
+    body: { fiscalYearEndMonth: 6, fiscalYearEndDay: 30, priorYearTaxYear: null },
+  },
   [`POST ${D}`]: {
     params: {},
     bodyIds: {
@@ -235,6 +242,12 @@ export const cases: CaseModule['cases'] = {
   [`PUT ${D}/:id/reminders`]: { params: deadline, body: { reminders: [{ daysBefore: 3 }] } },
   [`POST ${D}/:id/tasks`]: { params: deadline, bodyIds: { templateId: 'taskTemplate' } },
   [`POST ${D}/:id/tasks/link`]: { params: deadline, bodyIds: { taskId: 'task' } },
+  // Compliance Review 3, R07.
+  [`POST ${D}/:id/tasks/due-dates`]: {
+    params: deadline,
+    bodyIds: { taskIds: 'complianceTask' },
+    body: { dueOn: '2030-01-10' },
+  },
   [`DELETE ${D}/:id/tasks/:taskId`]: {
     params: { ...deadline, taskId: 'complianceTask' },
   },

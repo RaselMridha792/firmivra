@@ -24,7 +24,7 @@ export default function SupportPage() {
         aria-labelledby="support-title"
         className="relative -mt-19 overflow-hidden bg-[radial-gradient(ellipse_at_93%_8%,color-mix(in_srgb,var(--color-site-glow)_50%,transparent),transparent_50%),linear-gradient(115deg,var(--color-site-ink),var(--color-site-deep)_65%,var(--color-site-teal))] pt-19 text-white"
       >
-        <div className="mx-auto grid max-w-7xl items-center gap-8 px-6 py-14 lg:grid-cols-2 xl:px-0">
+        <div className="mx-auto grid max-w-[83rem] items-center gap-8 px-6 py-14 lg:grid-cols-2">
           <div>
             <p className="flex items-center gap-2 text-sm font-bold tracking-eyebrow text-white/90">
               <span aria-hidden className="size-2 rounded-full bg-site-mint" />

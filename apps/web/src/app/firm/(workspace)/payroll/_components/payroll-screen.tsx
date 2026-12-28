@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  MAX_LEAD_BUSINESS_DAYS,
   type PayrollClientRow,
   type PayrollClientStatus,
   PayrollClientsQuery,
@@ -37,6 +38,7 @@ import {
   UsersThree,
   Warning,
 } from '@phosphor-icons/react';
+import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useEffect, useState } from 'react';
@@ -135,17 +137,17 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
     params.size ? readListQuery(Object.fromEntries(params), PAYROLL_VIEW) : fromServer,
   );
   const [period, setPeriod] = useState<PayrollOverviewPeriod>(
-    PayrollOverviewPeriod.safeParse(initial.period).data ?? 'THIS_MONTH',
+    () => PayrollOverviewPeriod.safeParse(initial.period).data ?? 'THIS_MONTH',
   );
   const [tab, setTab] = useState<PayrollClientTab>(
-    PayrollClientTab.safeParse(initial.tab).data ?? 'ALL',
+    () => PayrollClientTab.safeParse(initial.tab).data ?? 'ALL',
   );
   const [filters, setFilters] = useState(() => viewFilters(initial));
   // F06: Clear also drops a reversed date range the picker is still holding on screen.
   const [cleared, setCleared] = useState(0);
-  const [more, setMore] = useState(Object.values(viewFilters(initial)).some(Boolean));
+  const [more, setMore] = useState(() => Object.values(viewFilters(initial)).some(Boolean));
   const [search, setSearch] = useState(initial.q);
-  const [page, setPage] = useState(pageOf(initial.page));
+  const [page, setPage] = useState(() => pageOf(initial.page));
   const [sort, setSort] = useState<Pick<PayrollClientsQuery, 'sort' | 'direction'>>({
     // Review 3: the Upcoming view starts by soonest pay date, like the card below it. readListQuery
     // fills in the default 'clientName' even when the address has no sort, so use whether the
@@ -898,6 +900,7 @@ function SettingsDialog({ onClose, onDone }: { onClose: () => void; onDone: () =
         assignee: settings.data.defaultAssignee?.userId ?? '',
         days: String(settings.data.reminderDaysBefore),
         submit: String(settings.data.submitDaysBefore),
+        lead: String(settings.data.processingLeadBusinessDays),
         hours: String(settings.data.staleAfterHours),
       }}
       members={(team.data ?? [])
@@ -915,12 +918,20 @@ function SettingsForm({
   onClose,
   onDone,
 }: {
-  initial: { mode: PayrollMode; assignee: string; days: string; submit: string; hours: string };
+  initial: {
+    mode: PayrollMode;
+    assignee: string;
+    days: string;
+    submit: string;
+    lead: string;
+    hours: string;
+  };
   members: { value: string; label: string }[];
   onClose: () => void;
   onDone: () => void;
 }) {
   const [f, setF] = useState(initial);
+  const queries = useQueryClient();
   const save = useApiMutation(
     () =>
       api.payroll.saveSettings({
@@ -928,9 +939,14 @@ function SettingsForm({
         defaultAssigneeId: f.assignee || null,
         reminderDaysBefore: Number(f.days),
         submitDaysBefore: Number(f.submit),
+        processingLeadBusinessDays: Number(f.lead),
         staleAfterHours: Number(f.hours),
       }),
-    { invalidate: [...PAYROLL_KEY] },
+    {
+      invalidate: [...PAYROLL_KEY],
+      // Compliance shows the lead time's targets, so its screens read again too.
+      onSuccess: () => void queries.invalidateQueries({ queryKey: ['compliance'] }),
+    },
   );
   return (
     <Modal
@@ -996,6 +1012,16 @@ function SettingsForm({
           value={f.submit}
           hint="Sets the firm-set deadline (Next Cutoff) shown in Needs Attention."
           onChange={(e) => setF({ ...f, submit: e.target.value })}
+        />
+        {/* Compliance Review 3 P18: the internal target of payroll deadlines, never their due date. */}
+        <Input
+          label="Payroll deadline lead time (business days)"
+          type="number"
+          min={0}
+          max={MAX_LEAD_BUSINESS_DAYS}
+          value={f.lead}
+          hint="Compliance shows an internal target this many business days before a payroll deadline's official due date, skipping weekends and federal holidays. The official due date never moves. 0 means no lead time."
+          onChange={(e) => setF({ ...f, lead: e.target.value })}
         />
         <Input
           label="Warn when a sync is older than (hours)"

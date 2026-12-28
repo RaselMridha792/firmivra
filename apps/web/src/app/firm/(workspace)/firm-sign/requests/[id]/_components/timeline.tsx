@@ -33,6 +33,7 @@ const EVENT_LABELS: Record<EsignEventType, string> = {
   DOWNLOADED: 'Downloaded',
   IN_PERSON_STARTED: 'In-person signing started',
   IN_PERSON_ENDED: 'In-person signing ended',
+  EMAIL_OPENED: 'Email opened',
 };
 
 const AUTH_LABELS: Record<EsignAuthMethod, string> = {

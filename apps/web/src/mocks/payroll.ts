@@ -73,6 +73,7 @@ import {
   uuid,
 } from './payroll-base';
 import { mockMe } from './appointments';
+import { saveMockLeadTimes } from './lead-times';
 import { catalogPlanRef } from './services-pricing';
 
 /**
@@ -1692,9 +1693,12 @@ export function createPayrollMock({
           defaultAssignee: memberOf(input.defaultAssigneeId),
           reminderDaysBefore: input.reminderDaysBefore,
           submitDaysBefore: input.submitDaysBefore ?? store.settings.submitDaysBefore,
+          processingLeadBusinessDays:
+            input.processingLeadBusinessDays ?? store.settings.processingLeadBusinessDays,
           staleAfterHours: input.staleAfterHours,
           updatedAt: nowIso(),
         };
+        saveMockLeadTimes({ payrollDays: store.settings.processingLeadBusinessDays });
         return store.settings;
       }),
   };

@@ -304,7 +304,18 @@ export type ComplianceRecurrencePreview = z.infer<typeof ComplianceRecurrencePre
 
 const Criteria = z
   .record(z.string().max(60), z.union([z.string().max(200), z.number(), z.boolean()]))
-  .refine((c) => Object.keys(c).length <= 20, 'Use at most 20 criteria');
+  .refine((c) => Object.keys(c).length <= 20, 'Use at most 20 criteria')
+  // Compliance Review 3, R09: `liabilityTaxYear` names the year of the prior-year liability the
+  // rule needs; a client whose liability is for another year needs review.
+  .refine(
+    (c) =>
+      c['liabilityTaxYear'] === undefined ||
+      (typeof c['liabilityTaxYear'] === 'number' &&
+        Number.isInteger(c['liabilityTaxYear']) &&
+        c['liabilityTaxYear'] >= 2000 &&
+        c['liabilityTaxYear'] <= 2100),
+    { message: 'Use a four-digit liability tax year', path: ['liabilityTaxYear'] },
+  );
 
 /** The state codes the database accepts in a rule (the states, DC included). */
 export const COMPLIANCE_STATES = [
@@ -511,15 +522,38 @@ export const GenerateSuggestionsRequest = z.strictObject({
 });
 export type GenerateSuggestionsRequest = z.input<typeof GenerateSuggestionsRequest>;
 
+/**
+ * Compliance Review 3, R08: how a client's formula date was found. FISCAL_YEAR: the client's
+ * saved fiscal year-end. CALENDAR_FALLBACK: none saved and the client is an individual, so the
+ * calendar year is used (labelled). UNKNOWN: none saved for a business: the calendar-year date is
+ * only shown, and the client needs review.
+ */
+export const ComplianceFiscalBasis = z.enum(['FISCAL_YEAR', 'CALENDAR_FALLBACK', 'UNKNOWN']);
+export type ComplianceFiscalBasis = z.infer<typeof ComplianceFiscalBasis>;
+
 export const GenerateSuggestionsResult = z.object({
   ruleId: z.uuid(),
-  dueOn: ComplianceDay,
+  /** The date every client got; null when each client got their own (a formula entry, R08). */
+  dueOn: ComplianceDay.nullable(),
   suggested: Int,
   needsReview: Int,
   /** APPLY rules: deadlines made at once. */
   applied: Int,
   /** Clients that already had a record for this rule and date. */
   alreadyDecided: Int,
+  /** R08: each client this run decided for (the first 100): its date and where it came from. */
+  items: z
+    .array(
+      z.object({
+        client: ComplianceClientRef,
+        dueOn: ComplianceDay,
+        decision: z.enum(['SUGGESTED', 'NEEDS_REVIEW', 'CONFIRMED']),
+        /** The year-end a formula date counts from; null for a fixed or given date. */
+        fiscalYearEnd: ComplianceDay.nullable(),
+        basis: ComplianceFiscalBasis.nullable(),
+      }),
+    )
+    .max(100),
 });
 export type GenerateSuggestionsResult = z.infer<typeof GenerateSuggestionsResult>;
 

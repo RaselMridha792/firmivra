@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import { AUDIT_LOG_EXPORT_LIMIT, type AuditLogPage } from '@firmivra/types';
+import { AUDIT_LOG_EXPORT_LIMIT, type AuditLogPage, settingEntry } from '@firmivra/types';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { csvRow } from '../bookkeeping/bookkeeping.shared.js';
@@ -103,7 +103,7 @@ export class AuditLogViewerService {
       support,
     );
     const links = !support && MANAGERS.has(reader.role ?? '');
-    const retention = await this.retention();
+    const retention = await this.retention(businessId);
 
     const page = rows.slice(0, q.limit);
     const last = page.at(-1);
@@ -127,13 +127,29 @@ export class AuditLogViewerService {
    * AL-R12: how long the firm's entries are kept: Firmivra's audit retention policy (Super Admin
    * security policy, fixed unless the policy allows edits), read in platform scope as the
    * platform's own services read it. The app's database role can never delete or change an entry
-   * (it only reads and adds), so nothing is removed before then.
+   * (it only reads and adds), so nothing is removed before then. Compliance Review 3, D03: the
+   * firm's own period (`audit.retention_days`) is named instead when it set one; no period
+   * removes anything, a shorter one included.
    */
-  private async retention(): Promise<{ days: number; appDeletes: false }> {
+  private async retention(businessId: string): Promise<NonNullable<AuditLogPage['retention']>> {
+    const own = await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+      tx.firmSettingPolicy.findUnique({
+        where: { businessId_settingKey: { businessId, settingKey: 'audit.retention_days' } },
+        select: { value: true },
+      }),
+    );
+    const firmDays = settingEntry('audit.retention_days')?.value.safeParse(own?.value);
+    if (firmDays?.success) {
+      return { days: firmDays.data as number, source: 'FIRM', appDeletes: false };
+    }
     const policy = await this.database.withScope({ kind: 'platform' }, (tx) =>
       tx.platformSecurityPolicy.findUnique({ where: { id: 1 }, select: { auditRetention: true } }),
     );
-    return { days: retentionDaysOf(policy?.auditRetention), appDeletes: false };
+    return {
+      days: retentionDaysOf(policy?.auditRetention),
+      source: 'FIRMIVRA',
+      appDeletes: false,
+    };
   }
 
   /**
