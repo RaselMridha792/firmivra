@@ -32,6 +32,7 @@ import { IDENTITY_PROVIDER, type IdentityProvider } from '../auth/identity/ident
 import { ENV } from '../config/config.module.js';
 import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
+import { invitedBefore } from '../client-invitations/portal-invitations.service.js';
 import { CLIENT_CODE_SENDER, type ClientCodeSender } from './client-code-sender.js';
 import {
   BUSINESS_COLUMNS,
@@ -279,12 +280,18 @@ export class ClientSignUpsService {
     });
     if (!row) throw notFound();
     const waiting = row.status === 'PENDING_APPROVAL';
-    const { candidates, reviews, steps, deliveries } = await this.inFirm(
+    const { candidates, invited, reviews, steps, deliveries } = await this.inFirm(
       actor.businessId,
       async (tx) => {
         const found = waiting ? await signUpCandidates(tx, row.id) : [];
         return {
           candidates: found,
+          // BA-06: the record the firm's portal invitation went to (its email is this sign-up's).
+          invited: await invitedBefore(
+            tx,
+            found.filter((c) => c.byEmail).map((c) => c.clientId),
+            row.createdAt,
+          ),
           reviews: await this.reviewOf(tx, row.id, found),
           steps: await this.reviewSteps(tx, row.id),
           // Q44 D2.13: the decision's email when it failed (one row per sign-up; a retry updates it).
@@ -393,6 +400,7 @@ export class ClientSignUpsService {
           }),
           matchedOn: matchedOn(c),
           resolution: c.resolution,
+          invited: invited.has(c.clientId),
           hasPortalLogin: login,
           checks: checks && {
             id: checks.id,

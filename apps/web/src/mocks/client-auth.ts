@@ -101,6 +101,8 @@ interface MockClientRecord {
   hasPrimaryLogin: boolean;
   /** Archived records are restored first: never linkable. */
   archived?: boolean;
+  /** BA-06: the firm sent this record a portal invitation (to its email) before the sign-up. */
+  invited?: boolean;
 }
 const JANE_CLIENT_ID = '00000000-0000-4000-a000-000000000402';
 const SAM_CLIENT_ID = '00000000-0000-4000-a000-000000000403';
@@ -112,6 +114,8 @@ const CLIENT_RECORDS: readonly MockClientRecord[] = [
     displayName: 'Jane Roe',
     email: 'Jane@Example.com',
     hasPrimaryLogin: false,
+    // BA-06: the firm invited Jane to the portal from her record before she signed up.
+    invited: true,
   },
   // Same email as Sam's sign-up, but it already has a portal login: never linkable, and Sam's
   // sign-up cannot be approved as a new client either (DUPLICATE_EMAIL).
@@ -908,6 +912,7 @@ export function createClientSignUpsMock(
                 displayName: c.record.displayName,
                 matchedOn: c.matchedOn,
                 resolution: c.resolution,
+                invited: !!c.record.invited && c.matchedOn.includes('email'),
                 hasPortalLogin: login,
                 checks,
                 actions: [

@@ -544,6 +544,12 @@ export const SignUpCandidate = SignUpClientRef.extend({
   matchedOn: z.array(z.enum(['email', 'phone', 'contact_email', 'contact_phone'])),
   /** NOT_A_MATCH or OVERRIDDEN once a member resolved it: it no longer holds the request back. */
   resolution: SignupCandidateResolution,
+  /**
+   * Business Advisory Review 3 BA-06: the firm's portal invitation went to this record (its email
+   * is the sign-up's): the Client ID the invited person was meant for. Linking still needs a
+   * member's checks and decision; nothing is merged automatically. Optional for older readers.
+   */
+  invited: z.boolean().optional(),
   /** The record already has a primary portal login: Restore Access instead of a link. */
   hasPortalLogin: z.boolean(),
   /** The newest checks recorded for this record in the last 24 hours, or null. */
