@@ -170,6 +170,9 @@ describe('POST /api/v1/public/demo-requests', () => {
       form('bad', { phone: 'call me' }),
       form('bad', { name: '' }),
       form('bad', { name: 'x'.repeat(121) }),
+      // Characters the sales contact's table refuses: 400 here, not a server error.
+      form('bad', { name: 'Al\u00adex' }),
+      form('bad', { name: '\u200e\u200e' }),
       form('bad', { status: 'SCHEDULED' }),
     ];
     for (const body of bad) {

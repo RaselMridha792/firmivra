@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Email } from '../auth/schemas.js';
 import { Phone } from '../client-auth/schemas.js';
-import { text } from '../clients/text.js';
+import { stored } from '../website-inquiries/stored-text.js';
 
 /**
  * The public website's Schedule Demo (FIR-70 H07): a signed-out visitor asks for available demo
@@ -25,7 +25,7 @@ export type DemoTimeZone = z.infer<typeof DemoTimeZone>;
 export const PublicDemoRequest = z.strictObject({
   timeOfDay: DemoTimeOfDay,
   timeZone: DemoTimeZone,
-  name: text(120, 'one', 'Enter your name'),
+  name: stored(120, 'one', 'Enter your name'),
   email: Email,
   /** Optional; empty is none. */
   phone: z
