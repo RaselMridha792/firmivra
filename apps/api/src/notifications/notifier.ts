@@ -116,6 +116,8 @@ export const CHOSEN_RECIPIENT_EVENTS: ReadonlySet<NotificationEvent> = new Set<N
   'automation.notice',
   // Tax Planning Review 2: a project deadline's owner and the coworkers it is shared with.
   'project-deadline.reminder',
+  // Reports Review 3 row 02: the recipient the Reports job just checked.
+  'report.scheduled',
   // Tasks T-D12: a task's assignees.
   'task.reminder',
   // Q36: an acknowledgment reminder (assignee and assigner), an acknowledgment (the assigner) and
@@ -466,6 +468,23 @@ const RECORDS: Record<NotificationTargetKind, Loader> = {
   task_series: async (tx, businessId, id) => {
     const s = await tx.taskSeries.findFirst({ where: { businessId, id }, select: { title: true } });
     return s && { clientId: null, values: { title: short(s.title) } };
+  },
+  // Reports Review 3 row 02: a scheduled run that was made; its report's name and dates only.
+  report_run: async (tx, businessId, id) => {
+    const r = await tx.reportRun.findFirst({
+      where: { businessId, id, kind: 'SCHEDULED', status: 'SUCCEEDED' },
+      select: { rangeFrom: true, rangeTo: true, definitionSnapshot: true },
+    });
+    if (!r) return null;
+    const { title } = (r.definitionSnapshot ?? {}) as { title?: unknown };
+    return {
+      clientId: null,
+      values: {
+        title: short(typeof title === 'string' ? title : null),
+        from: day(r.rangeFrom),
+        to: day(r.rangeTo),
+      },
+    };
   },
   // Tasks T-D12: a task still to do (OPEN, not archived). Who it reaches is the caller's choice
   // (its assignees), and the text names the task, never the client.

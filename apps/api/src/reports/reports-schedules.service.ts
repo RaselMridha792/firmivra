@@ -4,27 +4,42 @@ import type {
   OkResponse,
   ReportRecipient,
   ReportRecipientList,
+  ReportRunHistory,
   ReportRunStatusView,
   ReportScheduleDetail,
   ReportSchedulePage,
 } from '@firmivra/types';
+import { reportRunOutcome, reportRunReason } from '@firmivra/types';
 import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation, memberNames, notFound } from '../workspaces/common.js';
 import {
+  canWrite,
   isAdmin,
   reportErrors,
   requireCustom,
   requireWrite,
   systemReport,
 } from './reports.common.js';
-import type { CreateScheduleBody, SchedulesQuery, UpdateScheduleBody } from './reports-input.js';
-import { ReportsExportService } from './reports-export.service.js';
+import type {
+  CancelRunBody,
+  CreateScheduleBody,
+  HistoryQuery,
+  SchedulesQuery,
+  UpdateScheduleBody,
+} from './reports-input.js';
+import { ReportsExportService, runFiles } from './reports-export.service.js';
 import { ReportsSavedService } from './reports-saved.service.js';
 import { ReportsService } from './reports.service.js';
-import { type ScheduleShape, scheduleInclude, toScheduleRows } from './schedule-rows.js';
+import {
+  nextFree,
+  reportNameOf,
+  type ScheduleShape,
+  scheduleInclude,
+  toScheduleRows,
+} from './schedule-rows.js';
 import { asDate, describeSchedule, fieldsOf, nextRun, ruleOf } from './schedule-math.js';
 import { sourceOf } from './sources.js';
 import { auditChanges } from '../audit/audit-changes.js';
@@ -32,13 +47,15 @@ import { auditChanges } from '../audit/audit-changes.js';
 type Query = z.output<typeof SchedulesQuery>;
 type Create = z.output<typeof CreateScheduleBody>;
 type Update = z.output<typeof UpdateScheduleBody>;
+type History = z.output<typeof HistoryQuery>;
+type Cancel = z.output<typeof CancelRunBody>;
 
 const ENTITY = 'report_schedule';
 const asTime = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
 const hhmm = (d: Date) => d.toISOString().slice(11, 16);
 
 /** Why a member may not receive a report; null when they may. One rule for the picker and saving. */
-const recipientProblem = (
+export const recipientProblem = (
   m: { role: string; status: string },
   restricted: boolean,
 ): ReportRecipient['reason'] =>
@@ -53,8 +70,8 @@ const recipientProblem = (
  * zone, a rolling date range and its recipients. A schedule only reaches firm members who may see
  * the report's data (an outside address is refused: there is no approved-recipient list yet), and
  * delivery never widens access. Delete Schedule stops future runs and keeps the schedule for the
- * runs that point at it. Only CSV is built for now (400 for PDF or Excel). `nextRunAt` is what the
- * scheduler job reads. Audited with ids.
+ * runs that point at it. `nextRunAt` is what the scheduler job reads (`report-schedule.job.ts`).
+ * Audited with ids.
  */
 @Injectable()
 export class ReportsSchedulesService {
@@ -353,7 +370,7 @@ export class ReportsSchedulesService {
         ...(body.formats ? { formats: body.formats } : {}),
         deliverEmail,
         deliverInApp,
-        nextRunAt: cur.active ? nextRun({ ...rule, ...clean }, cur.timezone) : null,
+        nextRunAt: cur.active ? await nextFree(tx, cur, { ...rule, ...clean }) : null,
       };
       await tx.reportSchedule.update({ where: { id }, data });
       // Audit Log Review 2, R03: each changed field's old and new value; recipients by name only.
@@ -389,7 +406,7 @@ export class ReportsSchedulesService {
         data: {
           active,
           consecutiveFailures: active ? 0 : cur.consecutiveFailures,
-          nextRunAt: active ? nextRun(ruleOf(cur), cur.timezone) : null,
+          nextRunAt: active ? await nextFree(tx, cur, ruleOf(cur)) : null,
         },
       });
       await this.audit.logIn(
@@ -483,6 +500,136 @@ export class ReportsSchedulesService {
     return { ok: true };
   }
 
+  /**
+   * Run history (Reports Review 3 row 02): the next run while the schedule is on, then every
+   * earlier one, newest first, with what became of each delivery.
+   */
+  async history(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    q: History,
+  ): Promise<ReportRunHistory> {
+    return this.inFirm(businessId, async (tx) => {
+      const s = await this.load(tx, businessId, tenant, userId, id);
+      const where = { businessId, scheduleId: id };
+      const [total, runs] = await Promise.all([
+        tx.reportRun.count({ where }),
+        tx.reportRun.findMany({
+          where,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip: (q.page - 1) * q.pageSize,
+          take: q.pageSize,
+          include: { deliveries: { orderBy: { createdAt: 'asc' } } },
+        }),
+      ]);
+      const names = await memberNames(
+        tx,
+        businessId,
+        runs.flatMap((r) => [r.canceledByUserId, ...r.deliveries.map((d) => d.recipientUserId)]),
+      );
+      const person = (userId: string) => ({ userId, name: names.get(userId) ?? 'Former member' });
+      const items: ReportRunHistory['items'] = runs.map((r) => ({
+        runId: r.id,
+        scheduledFor: r.scheduledFor?.toISOString() ?? null,
+        status: r.status,
+        outcome: reportRunOutcome(
+          r.status,
+          r.deliveries.map((d) => d.status),
+        ),
+        createdAt: r.createdAt.toISOString(),
+        finishedAt: r.finishedAt?.toISOString() ?? null,
+        reason: reportRunReason(r.errorCode),
+        canceledBy: r.canceledByUserId ? person(r.canceledByUserId) : null,
+        formats: r.status === 'SUCCEEDED' ? runFiles(r).map((f) => f.format) : [],
+        deliveries: r.deliveries.map((d) => ({
+          recipient: person(d.recipientUserId),
+          channel: d.channel,
+          status: d.status,
+          at: (
+            d.deliveredAt ??
+            d.failedAt ??
+            d.canceledAt ??
+            d.sentAt ??
+            d.createdAt
+          ).toISOString(),
+          reason: d.status === 'FAILED' ? reportRunReason(d.errorCode) : null,
+        })),
+        canCancel: false,
+      }));
+      if (q.page === 1 && s.active && s.nextRunAt)
+        items.unshift({
+          runId: null,
+          scheduledFor: s.nextRunAt.toISOString(),
+          status: 'QUEUED',
+          outcome: 'QUEUED',
+          createdAt: null,
+          finishedAt: null,
+          reason: null,
+          canceledBy: null,
+          formats: [],
+          deliveries: [],
+          canCancel: canWrite(tenant),
+        });
+      return { items, total, page: q.page, pageSize: q.pageSize };
+    });
+  }
+
+  /**
+   * Cancel one run that has not started (Reports Review 3 row 03): it is kept in the history as
+   * canceled, and the schedule goes on with the run after it. The schedule row is changed only
+   * while that time is still its next one, so a run the job just took is never canceled.
+   */
+  async cancelRun(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+    body: Cancel,
+  ): Promise<ReportScheduleDetail> {
+    requireWrite(tenant);
+    await this.inFirm(businessId, async (tx) => {
+      const s = await this.load(tx, businessId, tenant, userId, id);
+      const at = new Date(body.scheduledFor);
+      const now = new Date();
+      if (!s.active || s.nextRunAt?.getTime() !== at.getTime()) throw reportErrors.runNotPending();
+      const next = await nextFree(tx, s, ruleOf(s), at > now ? at : now);
+      const { count } = await tx.reportSchedule.updateMany({
+        where: { businessId, id, active: true, deletedAt: null, nextRunAt: at },
+        data: { nextRunAt: next },
+      });
+      if (count !== 1) throw reportErrors.runNotPending();
+      const run = await tx.reportRun.create({
+        data: {
+          businessId,
+          definitionId: s.definitionId,
+          systemKey: s.systemKey,
+          scheduleId: id,
+          kind: 'SCHEDULED',
+          status: 'CANCELED',
+          scheduledFor: at,
+          requestedByUserId: s.ownerUserId,
+          format: s.formats[0] ?? null,
+          definitionSnapshot: { title: reportNameOf(s) },
+          sensitive: true,
+          finishedAt: now,
+          canceledAt: now,
+          canceledByUserId: userId,
+        },
+        select: { id: true },
+      });
+      await this.audit.logIn(
+        tx,
+        'report_schedule.run_canceled',
+        { type: ENTITY, id },
+        { runId: run.id, scheduledFor: at.toISOString() },
+        { businessId, actorUserId: userId },
+      );
+    });
+    return this.get(businessId, tenant, userId, id);
+  }
+
   /** Run Now: a new snapshot with the current definition and data; the schedule's own timing is unchanged. */
   async runNow(
     businessId: string,
@@ -503,8 +650,13 @@ export class ReportsSchedulesService {
       userId,
       { target, date: { rule: 'ROLLING', preset: cur.datePreset as never } } as never,
       undefined,
-      // The schedule's first format (IP-F23: CSV, Excel and PDF are all made now).
-      { kind: 'SCHEDULED', scheduleId: id, format: cur.formats[0] ?? 'CSV' },
+      // Every format of the schedule (IP-F23: CSV, Excel and PDF are all made now).
+      {
+        kind: 'SCHEDULED',
+        scheduleId: id,
+        format: cur.formats[0] ?? 'CSV',
+        moreFormats: cur.formats.slice(1),
+      },
     );
     await this.inFirm(businessId, (tx) =>
       tx.reportSchedule.update({

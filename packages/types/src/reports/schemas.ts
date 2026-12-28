@@ -8,6 +8,8 @@ import {
   ReportIntervalUnit,
   ReportRunKind,
   ReportRunStatus,
+  ReportDeliveryChannel,
+  ReportDeliveryStatus,
   ReportVisibility,
   RevenueBasis,
 } from '../db-enums.js';
@@ -771,10 +773,25 @@ export const ReportRunStatusView = z.object({
   fileName: z.string().nullable(),
   /** The file is ready to download (a link is made by GET .../download). */
   ready: z.boolean(),
+  /** The report's name when it ran, and the report to open: a saved one or a built-in one. */
+  title: z.string(),
+  savedReportId: SavedReportId.nullable(),
+  systemKey: ReportSystemKey.nullable(),
+  /** The dates it covers; null for a run that was never made. */
+  rangeFrom: Day.nullable(),
+  rangeTo: Day.nullable(),
+  /** Each file made (a schedule can ask for more than one format). */
+  formats: z.array(ReportFormat),
+  /** Only who asked for the run, an Owner or an Admin; a recipient opens the report instead. */
+  canDownload: z.boolean(),
   createdAt: DateTime,
   finishedAt: DateTime.nullable(),
 });
 export type ReportRunStatusView = z.infer<typeof ReportRunStatusView>;
+
+/** GET .../runs/{id}/download: which of the run's files; its first when left out. */
+export const ReportDownloadQuery = z.strictObject({ format: ReportFormat.optional() });
+export type ReportDownloadQuery = z.input<typeof ReportDownloadQuery>;
 export { DownloadLink as ReportDownloadLink };
 
 // ---------- Schedules ----------
@@ -922,6 +939,60 @@ export type ReportSchedulesQuery = z.input<typeof ReportSchedulesQuery>;
 export const ReportSchedulePage = z.object({ items: z.array(ReportScheduleRow).max(100), ...Page });
 export type ReportSchedulePage = z.infer<typeof ReportSchedulePage>;
 
+// ---------- Run history (Reports Review 3 rows 02 and 03) ----------
+
+/** One recipient on one channel. SENT is not DELIVERED: nothing confirmed that it arrived. */
+export const ReportDeliveryRow = z.object({
+  recipient: PersonRef,
+  channel: ReportDeliveryChannel,
+  status: ReportDeliveryStatus,
+  /** When it reached that status. */
+  at: DateTime,
+  /** What went wrong and what to do; null unless it failed. */
+  reason: z.string().nullable(),
+});
+export type ReportDeliveryRow = z.infer<typeof ReportDeliveryRow>;
+
+export const ReportRunHistoryRow = z.object({
+  /** Null: the schedule's next run, which has not started. */
+  runId: ReportRunId.nullable(),
+  /** The time it was scheduled for; null for Run Now. */
+  scheduledFor: DateTime.nullable(),
+  /** Making the report, apart from delivering it. */
+  status: ReportRunStatus,
+  /** Making and delivering together (`reportRunOutcome`). */
+  outcome: z.enum(['QUEUED', 'SENT', 'DELIVERED', 'FAILED', 'CANCELED', 'NOT_SENT']),
+  createdAt: DateTime.nullable(),
+  finishedAt: DateTime.nullable(),
+  /** What went wrong and what to do; null unless the report was not made. */
+  reason: z.string().nullable(),
+  canceledBy: PersonRef.nullable(),
+  /** The files the caller may download. */
+  formats: z.array(ReportFormat),
+  deliveries: z.array(ReportDeliveryRow),
+  /** Only the next run, before it starts, by someone who may change the schedule. */
+  canCancel: z.boolean(),
+});
+export type ReportRunHistoryRow = z.infer<typeof ReportRunHistoryRow>;
+
+/** GET .../schedules/{id}/runs: newest first; the first page starts with the next run. */
+export const ReportRunHistoryQuery = z.strictObject({
+  page: z.coerce.number().int().min(1).optional().default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).optional().default(10),
+});
+export type ReportRunHistoryQuery = z.input<typeof ReportRunHistoryQuery>;
+/** `total` counts the runs that exist, without the next one. */
+export const ReportRunHistory = z.object({ items: z.array(ReportRunHistoryRow).max(51), ...Page });
+export type ReportRunHistory = z.infer<typeof ReportRunHistory>;
+
+/**
+ * POST .../schedules/{id}/cancel-run: cancels one run that has not started, named by its time so a
+ * late click never cancels the one after it (409 RUN_NOT_PENDING). The report, the schedule and
+ * the later runs stay.
+ */
+export const CancelReportRunRequest = z.strictObject({ scheduledFor: DateTime });
+export type CancelReportRunRequest = z.input<typeof CancelReportRunRequest>;
+
 // ---------- Metric settings ----------
 
 /**
@@ -973,5 +1044,7 @@ export const ReportErrorCode = z.enum([
   'NOT_A_MEMBER',
   /** 409: the file is not ready (queued or failed). */
   'RUN_NOT_READY',
+  /** 409: the run already started, was canceled, or is no longer the next one. */
+  'RUN_NOT_PENDING',
 ]);
 export type ReportErrorCode = z.infer<typeof ReportErrorCode>;

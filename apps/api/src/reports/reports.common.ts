@@ -22,6 +22,8 @@ export const reportErrors = {
   notAMember: () => refusal('NOT_A_MEMBER', 'That person is not a member of the firm'),
   recipientNotAllowed: (message: string) => refusal('RECIPIENT_NOT_ALLOWED', message),
   runNotReady: () => refusal('RUN_NOT_READY', 'The file is not ready yet'),
+  runNotPending: () =>
+    refusal('RUN_NOT_PENDING', 'That run already started or is no longer the next one'),
   invalidDefinition: (details: { path: string; message: string }[]) =>
     new BadRequestException({
       code: 'INVALID_DEFINITION',

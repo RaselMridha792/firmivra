@@ -97,7 +97,7 @@ export class ReportsSavedService {
       ]);
       const last = await tx.reportRun.groupBy({
         by: ['definitionId'],
-        where: { businessId, definitionId: { in: rows.map((r) => r.id) } },
+        where: { businessId, definitionId: { in: rows.map((r) => r.id) }, status: 'SUCCEEDED' },
         _max: { createdAt: true },
       });
       const lastBy = new Map(last.map((l) => [l.definitionId, l._max.createdAt]));
@@ -169,7 +169,7 @@ export class ReportsSavedService {
       ...r.shares.map((s) => s.userId),
     ]);
     const last = await tx.reportRun.aggregate({
-      where: { businessId, definitionId: id },
+      where: { businessId, definitionId: id, status: 'SUCCEEDED' },
       _max: { createdAt: true },
     });
     return {

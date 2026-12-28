@@ -11,7 +11,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { PDFDocument } from 'pdf-lib';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import {
@@ -22,6 +22,7 @@ import {
   ReportDataSourceList,
   ReportLookupList,
   ReportResult,
+  ReportRunHistory,
   ReportRunStatusView,
   ReportRecipientList,
   ReportScheduleDetail,
@@ -34,7 +35,17 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
+import {
+  NOTIFY_SERVICE,
+  type NotifyMessage,
+  type NotifyService,
+} from '../../src/notify/notify.types.js';
+import { PermissionGrantsService } from '../../src/roles/permission-grants.service.js';
 import { REPORT_FILES, type ReportFiles } from '../../src/reports/report-files.js';
+import {
+  REPORT_DELIVERY_ATTEMPTS,
+  ReportScheduleJob,
+} from '../../src/reports/report-schedule.job.js';
 
 class MemoryFiles implements ReportFiles {
   readonly objects = new Map<string, Buffer>();
@@ -51,6 +62,18 @@ class MemoryFiles implements ReportFiles {
   }
 }
 const files = new MemoryFiles();
+
+/** The emails the API would have sent; `mailFails` refuses them as a provider would. */
+const mails: NotifyMessage[] = [];
+let mailFails = false;
+const mailer: NotifyService = {
+  smsConfigured: false,
+  send: (message) => {
+    if (mailFails) return Promise.reject(new Error('refused (fake)'));
+    mails.push(message);
+    return Promise.resolve({ providerMessageId: `fake-${mails.length}` });
+  },
+};
 
 const fx = inject('fixtures');
 const run = randomUUID().slice(0, 8);
@@ -349,6 +372,8 @@ beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
     .overrideProvider(REPORT_FILES)
     .useValue(files)
+    .overrideProvider(NOTIFY_SERVICE)
+    .useValue(mailer)
     .compile();
   const nest = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   configureApp(nest, env);
@@ -1548,6 +1573,335 @@ describe('custom schedules (Reports Review 3 row 17)', () => {
   });
 });
 
+describe('run history, delivery and cancel (Reports Review 3 rows 02 and 03)', () => {
+  const MIN = 60_000;
+  const history = async (id: string, who: Who = people.ownerA) =>
+    ReportRunHistory.parse(ok(await call('get', `/reports/schedules/${id}/runs`, who)));
+  const create = async (over: object = {}) =>
+    ReportScheduleDetail.parse(
+      ok(
+        await call('post', '/reports/schedules', people.ownerA, {
+          target: { kind: 'SYSTEM', key: 'new_clients' },
+          name: mark('Daily'),
+          frequency: 'DAILY',
+          runTime: '08:00',
+          datePreset: 'last_30_days',
+          formats: ['CSV'],
+          recipientUserIds: [people.adminA.id],
+          deliverEmail: true,
+          deliverInApp: true,
+          ...over,
+        }),
+        201,
+      ),
+    );
+  /** Its next run was due so many minutes ago. */
+  const dueAgo = async (id: string, minutes: number) => {
+    const at = new Date(Math.floor(Date.now() / 1000) * 1000 - minutes * MIN);
+    await inFirm('a', (tx) => tx.reportSchedule.update({ where: { id }, data: { nextRunAt: at } }));
+    return at.toISOString();
+  };
+  const job = () => app.get(ReportScheduleJob);
+  const runJob = async (now = new Date()) => {
+    const out = await job().run({ now, businessIds: [firms.a] });
+    if (out.skipped) throw new Error('another run holds the lock');
+    return out;
+  };
+  const mailTo = (who: Who) =>
+    mails.filter((m) => m.template === 'report.scheduled' && m.to === who.email);
+  const setMember = (who: Who, data: object) =>
+    inFirm('a', (tx) =>
+      tx.membership.updateMany({ where: { businessId: firms.a, userId: who.id }, data }),
+    );
+
+  beforeEach(async () => {
+    mails.length = 0;
+    mailFails = false;
+    // Only the schedule under test is due.
+    await inFirm('a', (tx) =>
+      tx.reportSchedule.updateMany({
+        where: { businessId: firms.a },
+        data: { active: false, nextRunAt: null },
+      }),
+    );
+  });
+
+  it('makes a due report once and says what was delivered and what was only sent', async () => {
+    const s = await create({ formats: ['CSV', 'PDF'] });
+    const before = await history(s.id);
+    expect(before).toMatchObject({ total: 0 });
+    expect(before.items).toEqual([
+      expect.objectContaining({
+        runId: null,
+        scheduledFor: s.nextRunAt,
+        outcome: 'QUEUED',
+        canCancel: true,
+      }),
+    ]);
+    const at = await dueAgo(s.id, 2);
+    expect(await runJob()).toEqual({ skipped: false, made: 1, missed: 0, sent: 2 });
+    // The same time never runs or sends twice.
+    expect(await runJob()).toEqual({ skipped: false, made: 0, missed: 0, sent: 0 });
+
+    const after = await history(s.id);
+    expect(after.total).toBe(1);
+    const [next, ran] = after.items;
+    expect(Date.parse(next!.scheduledFor!)).toBeGreaterThan(Date.now());
+    expect(ran).toMatchObject({
+      scheduledFor: at,
+      status: 'SUCCEEDED',
+      // The email is not confirmed, so the run is Sent, not Delivered.
+      outcome: 'SENT',
+      reason: null,
+      formats: ['CSV', 'PDF'],
+      canCancel: false,
+    });
+    expect(ran!.deliveries.map((d) => [d.recipient.userId, d.channel, d.status]).sort()).toEqual([
+      [people.adminA.id, 'EMAIL', 'SENT'],
+      [people.adminA.id, 'IN_APP', 'DELIVERED'],
+    ]);
+    const detail = await call('get', `/reports/schedules/${s.id}`, people.ownerA);
+    expect(ReportScheduleDetail.parse(ok(detail))).toMatchObject({
+      lastStatus: 'SUCCEEDED',
+      consecutiveFailures: 0,
+    });
+
+    // The email has a link to the run and no figure, client or file.
+    const [mail, ...more] = mailTo(people.adminA);
+    expect(more).toEqual([]);
+    expect(mail!.attachments).toBeUndefined();
+    expect(Object.keys(mail!.data).sort()).toEqual(['from', 'link', 'name', 'title', 'to']);
+    expect((mail!.data as { link: string }).link).toMatch(
+      new RegExp(`/reports/runs/${ran!.runId}$`),
+    );
+    const bell = await inFirm('a', (tx) =>
+      tx.notification.findFirstOrThrow({ where: { entityId: ran!.runId! } }),
+    );
+    expect(bell).toMatchObject({
+      recipientUserId: people.adminA.id,
+      type: 'report.scheduled',
+      entityType: 'report_run',
+    });
+    // Both files download; a format it was not made in does not.
+    const link = async (format: string) =>
+      call('get', `/reports/runs/${ran!.runId}/download?format=${format}`, people.ownerA);
+    expect(DownloadLink.parse(ok(await link('CSV'))).url).toMatch(/\.csv$/);
+    expect(DownloadLink.parse(ok(await link('PDF'))).url).toMatch(/\.pdf$/);
+    expectError(await link('XLSX'), 409, 'RUN_NOT_READY');
+  });
+
+  it('skips a time missed while the job was off: recorded, never sent, and only once', async () => {
+    const s = await create();
+    // Off for ten days: ten daily reports would have been due.
+    const at = await dueAgo(s.id, 10 * 24 * 60);
+    expect(await runJob()).toEqual({ skipped: false, made: 0, missed: 1, sent: 0 });
+    expect(await runJob()).toEqual({ skipped: false, made: 0, missed: 0, sent: 0 });
+    const { items, total } = await history(s.id);
+    expect(total).toBe(1);
+    expect(items[1]).toMatchObject({ scheduledFor: at, status: 'FAILED', outcome: 'FAILED' });
+    expect(items[1]!.reason).toMatch(/skipped.*Run Now/);
+    expect(items[1]!.deliveries).toEqual([]);
+    expect(Date.parse(items[0]!.scheduledFor!)).toBeGreaterThan(Date.now());
+    expect(mails).toEqual([]);
+    // A short stop (a deploy) still sends the one report that was due.
+    await dueAgo(s.id, 30);
+    expect(await runJob()).toMatchObject({ made: 1, missed: 0, sent: 2 });
+  });
+
+  it('checks each recipient again just before the send', async () => {
+    // Money data: only an Owner or an Admin may get it.
+    const s = await create({ target: { kind: 'SYSTEM', key: 'revenue_summary' } });
+    try {
+      await setMember(people.adminA, { role: 'STAFF' });
+      await dueAgo(s.id, 1);
+      expect(await runJob()).toMatchObject({ made: 1, sent: 0 });
+      const [, refused] = (await history(s.id)).items;
+      expect(refused).toMatchObject({ status: 'SUCCEEDED', outcome: 'FAILED' });
+      expect(refused!.deliveries.map((d) => d.status)).toEqual(['FAILED', 'FAILED']);
+      expect(refused!.deliveries[0]!.reason).toMatch(/may not open this report/);
+      // No access to the run either.
+      expectError(
+        await call('get', `/reports/runs/${refused!.runId}`, people.adminA),
+        404,
+        'NOT_FOUND',
+      );
+
+      await setMember(people.adminA, { role: 'ADMIN', status: 'DEACTIVATED' });
+      await dueAgo(s.id, 1);
+      expect(await runJob()).toMatchObject({ made: 1, sent: 0 });
+      const [, inactive] = (await history(s.id)).items;
+      expect(inactive!.deliveries[0]!.reason).toMatch(/not active/);
+    } finally {
+      await setMember(people.adminA, { role: 'ADMIN', status: 'ACTIVE' });
+    }
+    expect(mails).toEqual([]);
+    expect(
+      await inFirm('a', (tx) =>
+        tx.notification.count({
+          where: {
+            type: 'report.scheduled',
+            payload: { path: ['title'], equals: 'Revenue Summary' },
+          },
+        }),
+      ),
+    ).toBe(0);
+  });
+
+  it('a Staff recipient opens what it is, never the file with other clients in it', async () => {
+    const s = await create({ recipientUserIds: [people.staffA.id] });
+    await dueAgo(s.id, 1);
+    expect(await runJob()).toMatchObject({ made: 1, sent: 2 });
+    const runId = (await history(s.id)).items[1]!.runId!;
+    const view = ReportRunStatusView.parse(
+      ok(await call('get', `/reports/runs/${runId}`, people.staffA)),
+    );
+    expect(view).toMatchObject({ systemKey: 'new_clients', ready: true, canDownload: false });
+    expect([view.rangeFrom, view.rangeTo].every(Boolean)).toBe(true);
+    expectError(
+      await call('get', `/reports/runs/${runId}/download`, people.staffA),
+      404,
+      'NOT_FOUND',
+    );
+    // Reports View taken away from this one member (Staff Management): not sent any more.
+    const cell = { businessId: firms.a, module: 'REPORTS', capability: 'VIEW' } as const;
+    const member = await inFirm('a', (tx) =>
+      tx.membership.findFirstOrThrow({ where: { businessId: firms.a, userId: people.staffA.id } }),
+    );
+    const grants = app.get(PermissionGrantsService);
+    await inFirm('a', (tx) =>
+      tx.memberPermission.create({
+        data: { ...cell, membershipId: member.id, granted: false },
+      }),
+    );
+    grants.invalidateMember(firms.a);
+    try {
+      await dueAgo(s.id, 1);
+      expect(await runJob()).toMatchObject({ made: 1, sent: 0 });
+      expect((await history(s.id)).items[1]!.deliveries[0]!.reason).toMatch(/may not open/);
+    } finally {
+      await inFirm('a', (tx) => tx.memberPermission.deleteMany({ where: cell }));
+      grants.invalidateMember(firms.a);
+    }
+    // Someone it was not sent to, and another firm: nothing.
+    expectError(await call('get', `/reports/runs/${runId}`, people.managerA), 404, 'NOT_FOUND');
+    expectError(
+      await call('get', `/reports/runs/${runId}`, people.ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('tries a refused email again, then says so; the in-app notice is not sent twice', async () => {
+    const s = await create();
+    await dueAgo(s.id, 1);
+    mailFails = true;
+    const start = Date.now();
+    expect(await runJob()).toMatchObject({ made: 1, sent: 1 });
+    expect((await history(s.id)).items[1]).toMatchObject({ outcome: 'QUEUED' });
+    // Not before its wait is over.
+    expect(await runJob()).toMatchObject({ sent: 0 });
+    for (let i = 1; i < REPORT_DELIVERY_ATTEMPTS; i += 1)
+      expect(await runJob(new Date(start + i * 6 * MIN))).toMatchObject({ sent: 0 });
+    const [, ran] = (await history(s.id)).items;
+    expect(ran!.outcome).toBe('FAILED');
+    const email = ran!.deliveries.find((d) => d.channel === 'EMAIL')!;
+    expect(email).toMatchObject({ status: 'FAILED' });
+    expect(email.reason).toMatch(/email service/);
+    expect(
+      await inFirm('a', (tx) => tx.notification.count({ where: { entityId: ran!.runId! } })),
+    ).toBe(1);
+
+    // One still waiting long after its report was made is not sent late.
+    await dueAgo(s.id, 1);
+    await runJob();
+    mailFails = false;
+    expect(await runJob(new Date(Date.now() + 3 * 60 * MIN))).toMatchObject({ sent: 0 });
+    const late = (await history(s.id)).items[1]!.deliveries.find((d) => d.channel === 'EMAIL')!;
+    expect(late.reason).toMatch(/not sent late/);
+    expect(mailTo(people.adminA)).toEqual([]);
+  });
+
+  it('says why a report was not made, and sends nothing', async () => {
+    const saved = await saveReport();
+    const s = await create({ target: { kind: 'SAVED', id: saved.id } });
+    ok(await call('post', `/reports/saved/${saved.id}/archive`, people.ownerA));
+    await dueAgo(s.id, 1);
+    expect(await runJob()).toMatchObject({ made: 0, sent: 0 });
+    const [, ran] = (await history(s.id)).items;
+    expect(ran).toMatchObject({ status: 'FAILED', outcome: 'FAILED', formats: [] });
+    expect(ran!.reason).toMatch(/archived/);
+    expect(ran!.deliveries.every((d) => d.status === 'FAILED')).toBe(true);
+    // A run cut off by a stopped task does not stay Queued for good.
+    const cut = await inFirm('a', (tx) =>
+      tx.reportRun.create({
+        data: {
+          businessId: firms.a,
+          systemKey: 'new_clients',
+          scheduleId: s.id,
+          kind: 'SCHEDULED',
+          status: 'RUNNING',
+          format: 'CSV',
+          createdAt: new Date(Date.now() - 20 * MIN),
+        },
+        select: { id: true },
+      }),
+    );
+    await runJob();
+    expect((await history(s.id)).items.find((r) => r.runId === cut.id)!.reason).toMatch(/stopped/);
+    expect(mails).toEqual([]);
+  });
+
+  it('cancels only the next run: later ones and the report stay, and saving does not bring it back', async () => {
+    const saved = await saveReport();
+    const s = await create({ target: { kind: 'SAVED', id: saved.id } });
+    const cancel = (scheduledFor: string, who: Who = people.ownerA, firm: 'a' | 'b' = 'a') =>
+      call('post', `/reports/schedules/${s.id}/cancel-run`, who, { scheduledFor }, firm);
+    const first = s.nextRunAt!;
+    for (const who of [people.staffA, people.managerA])
+      expectError(await cancel(first, who), 403, 'FORBIDDEN');
+    expectError(await cancel(first, people.ownerB, 'b'), 404, 'NOT_FOUND');
+    expectError(
+      await call('get', `/reports/schedules/${s.id}/runs`, people.ownerB, undefined, 'b'),
+      404,
+      'NOT_FOUND',
+    );
+    expectError(await cancel(ago(1).toISOString()), 409, 'RUN_NOT_PENDING');
+
+    const after = ReportScheduleDetail.parse(ok(await cancel(first, people.adminA)));
+    expect(after.active).toBe(true);
+    expect(Date.parse(after.nextRunAt!)).toBeGreaterThan(Date.parse(first));
+    // Again (a double click): the next one is not canceled by mistake.
+    expectError(await cancel(first), 409, 'RUN_NOT_PENDING');
+    const { items } = await history(s.id);
+    expect(items[1]).toMatchObject({
+      scheduledFor: first,
+      status: 'CANCELED',
+      outcome: 'CANCELED',
+      canceledBy: { userId: people.adminA.id },
+      canCancel: false,
+    });
+    expect(items[0]!.scheduledFor).toBe(after.nextRunAt);
+    // Saving, or pausing and resuming, keeps the canceled time canceled.
+    const path = `/reports/schedules/${s.id}`;
+    for (const res of [
+      await call('patch', path, people.ownerA, { name: mark('Renamed') }),
+      await call('post', `${path}/pause`, people.ownerA).then(() =>
+        call('post', `${path}/resume`, people.ownerA),
+      ),
+    ])
+      expect(ReportScheduleDetail.parse(ok(res)).nextRunAt).toBe(after.nextRunAt);
+    ok(await call('get', `/reports/saved/${saved.id}`, people.ownerA));
+    // The run after it still goes out; one that ran can no longer be canceled.
+    const at = await dueAgo(s.id, 1);
+    expect(await runJob()).toMatchObject({ made: 1 });
+    expectError(await cancel(at), 409, 'RUN_NOT_PENDING');
+    expect((await auditActions(s.id)).map((a) => a.action)).toContain(
+      'report_schedule.run_canceled',
+    );
+    expect(mailTo(people.adminA)).toHaveLength(1);
+  });
+});
+
 describe('scheduled reports', () => {
   const base = (target: object, over: object = {}) => ({
     target,
@@ -2329,6 +2683,14 @@ describe('permission matrix and another business (RP-Y05, Octavia Oct 28)', () =
       { method: 'post', path: `${sch}/resume`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
       { method: 'post', path: `${sch}/duplicate`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
       { method: 'post', path: `${sch}/run-now`, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
+      { method: 'get', path: `${sch}/runs`, staff: 'ok', manager: 'ok' },
+      {
+        method: 'post',
+        path: `${sch}/cancel-run`,
+        body: { scheduledFor: '2099-01-05T13:00:00.000Z' },
+        staff: 'FORBIDDEN',
+        manager: 'FORBIDDEN',
+      },
       { method: 'delete', path: sch, staff: 'FORBIDDEN', manager: 'FORBIDDEN' },
     ];
   };
@@ -3018,6 +3380,34 @@ describe('Compliance & Deadlines (Reports Review 3 R-N02)', () => {
       ),
     );
     expect(rowsOf(other).map(([name]) => name)).toEqual(['other firm']);
+  });
+});
+
+describe('Compliance & Deadlines on a weekend', () => {
+  it('uses the day Compliance judges an official date by, and leaves the firm’s own date', async () => {
+    const tag = `dl${randomUUID().slice(0, 6)}`;
+    // A Saturday about two months ahead.
+    const sat = new Date(`${new Date(Date.now() + 60 * DAY).toISOString().slice(0, 10)}T00:00:00Z`);
+    while (sat.getUTCDay() !== 6) sat.setTime(sat.getTime() + DAY);
+    for (const source of ['GOVERNMENT', 'FIRM'] as const)
+      await inFirm('a', (tx) =>
+        tx.complianceDeadline.create({
+          data: {
+            businessId: firms.a,
+            clientId: clients.c1,
+            name: `${tag} ${source}`,
+            type: 'TAX_FILING',
+            source,
+            dueOn: sat,
+          },
+        }),
+      );
+    const { table } = await quick('compliance_deadlines', { search: tag });
+    const due = Object.fromEntries(
+      table.rows.map(({ cells: c }) => [String(c.deadline).split(' ')[1], String(c.effectiveDue)]),
+    );
+    expect(due['FIRM']).toBe(sat.toISOString().slice(0, 10));
+    expect(Date.parse(due['GOVERNMENT']!)).toBeGreaterThanOrEqual(sat.getTime() + 2 * DAY);
   });
 });
 

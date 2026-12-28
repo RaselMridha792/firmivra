@@ -2,6 +2,7 @@ import { type ApiRequest, parseInput, toQuery } from '../client.js';
 import { DownloadLink } from '../documents/schemas.js';
 import { OkResponse } from '../schemas.js';
 import {
+  CancelReportRunRequest,
   CreateReportScheduleRequest,
   DuplicateSavedReportRequest,
   ExportReportRequest,
@@ -13,7 +14,10 @@ import {
   ReportLookupQuery,
   ReportRecipientList,
   ReportRecipientsQuery,
+  ReportDownloadQuery,
   ReportResult,
+  ReportRunHistory,
+  ReportRunHistoryQuery,
   ReportRunId,
   ReportRunStatusView,
   ReportScheduleDetail,
@@ -113,8 +117,11 @@ export function createReportsClient(request: ApiRequest) {
     runStatus: async (runId: string): Promise<ReportRunStatusView> =>
       request(ReportRunStatusView, runPath(runId)),
     /** A 5-minute link; 409 RUN_NOT_READY until the file is made. */
-    download: async (runId: string): Promise<DownloadLink> =>
-      request(DownloadLink, `${runPath(runId)}/download`),
+    download: async (runId: string, query: ReportDownloadQuery = {}): Promise<DownloadLink> =>
+      request(
+        DownloadLink,
+        `${runPath(runId)}/download${toQuery(parseInput(ReportDownloadQuery, query))}`,
+      ),
 
     // ----- Schedules -----
     /** Who a schedule of a report on this source may go to, and why not. */
@@ -153,6 +160,25 @@ export function createReportsClient(request: ApiRequest) {
     /** Run Now: a new snapshot with the current definition and data. */
     runScheduleNow: async (id: string): Promise<ReportRunStatusView> =>
       request(ReportRunStatusView, `${schedule(id)}/run-now`, post()),
+    /** Run history: the next run, then every earlier one with its deliveries. */
+    scheduleRuns: async (
+      id: string,
+      query: ReportRunHistoryQuery = {},
+    ): Promise<ReportRunHistory> =>
+      request(
+        ReportRunHistory,
+        `${schedule(id)}/runs${toQuery(parseInput(ReportRunHistoryQuery, query))}`,
+      ),
+    /** 409 RUN_NOT_PENDING once it started. Later runs stay. */
+    cancelScheduleRun: async (
+      id: string,
+      body: CancelReportRunRequest,
+    ): Promise<ReportScheduleDetail> =>
+      request(
+        ReportScheduleDetail,
+        `${schedule(id)}/cancel-run`,
+        post(parseInput(CancelReportRunRequest, body)),
+      ),
     /** Delete Schedule: stops future runs; earlier runs and history stay. */
     deleteSchedule: async (id: string): Promise<OkResponse> =>
       request(OkResponse, schedule(id), { method: 'DELETE' }),

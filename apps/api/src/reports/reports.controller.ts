@@ -20,6 +20,7 @@ import {
   type ReportLookupList,
   type ReportResult,
   ReportRunId,
+  type ReportRunHistory,
   type ReportRunStatusView,
   type ReportRecipientList,
   type ReportScheduleDetail,
@@ -36,10 +37,13 @@ import type { AuthContext, TenantContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { ReportsExportService } from './reports-export.service.js';
 import {
+  CancelRunBody,
   CreateScheduleBody,
   DashboardQuery,
+  DownloadQuery,
   DuplicateBody,
   ExportBody,
+  HistoryQuery,
   LookupQuery,
   RecentQuery,
   RunBody,
@@ -283,9 +287,10 @@ export class ReportsController {
     @CurrentAuth() auth: AuthContext,
     @CurrentTenant() tenant: TenantContext,
     @Param('id', runPipe) id: string,
+    @Query(new ZodValidationPipe(DownloadQuery)) q: Out<typeof DownloadQuery>,
   ): Promise<DownloadLink> {
     const { userId } = who(auth, tenant);
-    return this.exports.download(tenant.businessId, tenant, userId, id);
+    return this.exports.download(tenant.businessId, tenant, userId, id, q.format);
   }
 
   // ----- Schedules -----
@@ -381,6 +386,29 @@ export class ReportsController {
   ): Promise<ReportScheduleDetail> {
     const { userId } = who(auth, tenant);
     return this.schedules.duplicate(tenant.businessId, tenant, userId, id);
+  }
+
+  @Get('schedules/:id/runs')
+  scheduleRuns(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', schedulePipe) id: string,
+    @Query(new ZodValidationPipe(HistoryQuery)) q: Out<typeof HistoryQuery>,
+  ): Promise<ReportRunHistory> {
+    const { userId } = who(auth, tenant);
+    return this.schedules.history(tenant.businessId, tenant, userId, id, q);
+  }
+
+  @Post('schedules/:id/cancel-run')
+  @HttpCode(200)
+  scheduleCancelRun(
+    @CurrentAuth() auth: AuthContext,
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', schedulePipe) id: string,
+    @Body(new ZodValidationPipe(CancelRunBody)) body: Out<typeof CancelRunBody>,
+  ): Promise<ReportScheduleDetail> {
+    const { userId } = who(auth, tenant);
+    return this.schedules.cancelRun(tenant.businessId, tenant, userId, id, body);
   }
 
   @Post('schedules/:id/run-now')

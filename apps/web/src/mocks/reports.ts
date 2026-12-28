@@ -5,6 +5,7 @@ import {
   ClientStatus,
   CommunicationChannel,
   ComplianceDisplayStatus,
+  CancelReportRunRequest,
   CreateReportScheduleRequest,
   DeadlineType,
   DuplicateSavedReportRequest,
@@ -19,10 +20,13 @@ import {
   SaveReportSettingsRequest,
   SavedReportsQuery,
   ReportRecipientsQuery,
+  ReportRunHistoryQuery,
   ReportSchedulesQuery,
   UpdateReportScheduleRequest,
   UpdateSavedReportRequest,
   describeSchedule,
+  reportRunOutcome,
+  reportRunReason,
   nextRun,
   parseInput,
   type RecentReportRow,
@@ -37,6 +41,7 @@ import {
   type ReportRecipient,
   type ReportResult,
   type ReportRowLink,
+  type ReportRunHistoryRow,
   type ReportRunStatusView,
   type ReportScheduleDetail,
   type ReportSettingsView,
@@ -45,7 +50,7 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
-import { displayStatusOf, effectiveDue, seedDeadlines } from './compliance-base';
+import { displayStatusOf, seedDeadlines } from './compliance-base';
 import { teamFixtures } from './team';
 
 /**
@@ -197,7 +202,7 @@ const CONNECTIONS: Partial<Record<Category, { connected: boolean; message: strin
 };
 
 const DEADLINE_BASIS =
-  'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date.';
+  'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date (an official date on a weekend or holiday moves to the next business day).';
 const OPEN_DEADLINES = ['OVERDUE', 'DUE_SOON', 'UPCOMING', 'IN_PROGRESS', 'WAITING_ON_CLIENT'];
 
 function buildRows(empty: boolean) {
@@ -393,7 +398,7 @@ function buildRows(empty: boolean) {
   // The Compliance mock's own deadlines, as the API's compliance_deadlines source.
   for (const d of seedDeadlines().filter((x) => !x.archived)) {
     const status = displayStatusOf(d, 14);
-    const due = effectiveDue(d);
+    const due = d.effectiveDueOn;
     rows.compliance_deadlines!.push({
       id: d.id,
       deadline: d.name,
@@ -1416,6 +1421,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
   const schedules: ReportScheduleDetail[] = [];
   const recent: RecentReportRow[] = [];
   const runs = new Map<string, ReportRunStatusView>();
+  /** Run history (Reports Review 3 rows 02 and 03), newest first, by schedule. */
+  const history = new Map<string, ReportRunHistoryRow[]>();
+  const targetIds = (t: { kind: string; id?: string; key?: string }) => ({
+    savedReportId: t.kind === 'SAVED' ? t.id! : null,
+    systemKey: t.kind === 'SYSTEM' ? t.key! : null,
+  });
   const person = { userId: mockMe.userId, name: mockMe.name };
 
   /** Staff see their own and the shared reports, as the API's visibility rule. */
@@ -2122,6 +2133,43 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         consecutiveFailures: 0,
         createdAt: nowIso(),
       });
+      // The first has a past: one run sent (an email, not confirmed, and a delivered notice), one
+      // with a recipient who lost access, and one skipped while reports were not running.
+      if (n !== 0) continue;
+      const adam = { userId: 'c1000000-0000-4000-8000-0000000000ad', name: 'Adam Admin' };
+      const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+      const made = (days: number, deliveries: ReportRunHistoryRow['deliveries']) =>
+        ranRow({
+          runId: id('c600'),
+          scheduledFor: ago(days),
+          createdAt: ago(days),
+          finishedAt: ago(days),
+          deliveries,
+        });
+      history.set(schedules[0]!.id, [
+        made(5, [
+          { recipient: person, channel: 'IN_APP', status: 'DELIVERED', at: ago(5), reason: null },
+          { recipient: adam, channel: 'EMAIL', status: 'SENT', at: ago(5), reason: null },
+        ]),
+        made(12, [
+          { recipient: person, channel: 'IN_APP', status: 'DELIVERED', at: ago(12), reason: null },
+          {
+            recipient: adam,
+            channel: 'EMAIL',
+            status: 'FAILED',
+            at: ago(12),
+            reason: reportRunReason('recipient_not_allowed'),
+          },
+        ]),
+        ranRow({
+          runId: id('c600'),
+          scheduledFor: ago(19),
+          status: 'FAILED',
+          createdAt: ago(18),
+          finishedAt: ago(18),
+          reason: reportRunReason('missed'),
+        }),
+      ]);
     }
     for (const [i, key] of (
       [
@@ -2222,16 +2270,19 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
     });
   };
   /** The API's next run, in the firm's zone. */
-  const nextOf = (s: {
-    frequency: ReportScheduleDetail['frequency'];
-    weekday?: number | null;
-    dayOfMonth?: number | null;
-    monthOfYear?: number | null;
-    intervalCount?: number | null;
-    intervalUnit?: ReportScheduleDetail['intervalUnit'];
-    startsOn?: string | null;
-    runTime: string;
-  }) =>
+  const nextOf = (
+    s: {
+      frequency: ReportScheduleDetail['frequency'];
+      weekday?: number | null;
+      dayOfMonth?: number | null;
+      monthOfYear?: number | null;
+      intervalCount?: number | null;
+      intervalUnit?: ReportScheduleDetail['intervalUnit'];
+      startsOn?: string | null;
+      runTime: string;
+    },
+    after = new Date(),
+  ) =>
     nextRun(
       {
         frequency: s.frequency,
@@ -2244,7 +2295,31 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
         runTime: s.runTime,
       },
       'America/New_York',
+      after,
     ).toISOString();
+  /** One history row; what is left out is empty. */
+  function ranRow(over: Partial<ReportRunHistoryRow>): ReportRunHistoryRow {
+    const r = {
+      runId: null,
+      scheduledFor: null,
+      status: 'SUCCEEDED' as const,
+      createdAt: null,
+      finishedAt: null,
+      reason: null,
+      canceledBy: null,
+      formats: [],
+      deliveries: [],
+      canCancel: false,
+      ...over,
+    };
+    return {
+      ...r,
+      outcome: reportRunOutcome(
+        r.status,
+        r.deliveries.map((d) => d.status),
+      ),
+    };
+  }
   const findSchedule = (sid: string) => {
     const r = schedules.find((x) => x.id === sid);
     if (!r) throw fail(404, 'NOT_FOUND', 'That schedule was not found.');
@@ -2573,6 +2648,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           runId: rid,
           kind: 'EXPORT',
           status: 'SUCCEEDED',
+          title: t.title,
+          ...targetIds(input.run.target as never),
+          rangeFrom: null,
+          rangeTo: null,
+          formats: [input.format],
+          canDownload: true,
           format: input.format,
           rowCount: 25,
           errorCode: null,
@@ -2752,6 +2833,12 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           runId: rid,
           kind: 'SCHEDULED',
           status: 'SUCCEEDED',
+          title: s.reportName,
+          ...targetIds(s.target as never),
+          rangeFrom: null,
+          rangeTo: null,
+          formats: s.formats,
+          canDownload: true,
           format: s.formats[0] ?? 'PDF',
           rowCount: 12,
           errorCode: null,
@@ -2761,7 +2848,53 @@ export function createReportsMock({ role = 'OWNER', empty = false }: Options = {
           finishedAt: nowIso(),
         };
         runs.set(rid, v);
+        history.set(sid, [
+          ranRow({ runId: rid, createdAt: nowIso(), finishedAt: nowIso(), formats: s.formats }),
+          ...(history.get(sid) ?? []),
+        ]);
         return v;
+      }),
+    scheduleRuns: (sid, q = {}) =>
+      run(() => {
+        const s = findSchedule(sid);
+        const query = parseInput(ReportRunHistoryQuery, q);
+        const rows = page(history.get(sid) ?? [], query.page, query.pageSize);
+        if (query.page === 1 && s.active && s.nextRunAt)
+          rows.items = [
+            ranRow({
+              runId: null,
+              scheduledFor: s.nextRunAt,
+              status: 'QUEUED',
+              createdAt: null,
+              finishedAt: null,
+              formats: [],
+              canCancel: role !== 'STAFF',
+            }),
+            ...rows.items,
+          ];
+        return rows;
+      }),
+    cancelScheduleRun: (sid, body) =>
+      run(() => {
+        manage();
+        const { scheduledFor } = parseInput(CancelReportRunRequest, body);
+        const s = findSchedule(sid);
+        if (!s.active || !s.nextRunAt || Date.parse(s.nextRunAt) !== Date.parse(scheduledFor))
+          throw fail(409, 'RUN_NOT_PENDING', 'That run already started.');
+        history.set(sid, [
+          ranRow({
+            runId: id('c600'),
+            scheduledFor,
+            status: 'CANCELED',
+            createdAt: nowIso(),
+            finishedAt: nowIso(),
+            canceledBy: person,
+            formats: [],
+          }),
+          ...(history.get(sid) ?? []),
+        ]);
+        s.nextRunAt = nextOf(s, new Date(scheduledFor));
+        return s;
       }),
     deleteSchedule: (sid) =>
       run(() => {

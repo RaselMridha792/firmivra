@@ -48,7 +48,7 @@ const HELP = {
   },
   schedules: {
     topic: 'Scheduled reports',
-    text: 'A schedule makes the report on its days at its time, in your firm’s time zone, and sends it only to members of your firm. Owners and Admins can also choose a custom interval, such as every two weeks, counted from its first date. Pause stops it without deleting it.',
+    text: 'A schedule makes the report on its days at its time, in your firm’s time zone, and sends it only to members of your firm. Owners and Admins can also choose a custom interval, such as every two weeks, counted from its first date. Pause stops it without deleting it. Run History shows what was made and sent, and cancels the next run only.',
   },
   insights: {
     topic: 'Insights',

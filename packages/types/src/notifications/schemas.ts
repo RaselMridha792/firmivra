@@ -87,6 +87,8 @@ export const NotificationTargetKind = z.enum([
    * id is the request's (IntegrationRequestRow.id).
    */
   'integration_request',
+  /** Reports Review 3 row 02: a scheduled report's run, firm site only (its page). */
+  'report_run',
 ]);
 export type NotificationTargetKind = z.infer<typeof NotificationTargetKind>;
 
@@ -257,6 +259,14 @@ export const NOTIFICATION_EVENTS = {
    * only. It opens Tax Planning > Project Deadlines.
    */
   'project-deadline.reminder': { category: 'SERVICES', kind: 'project_deadline', to: 'staff' },
+
+  // ----- Reports (Reports Review 3 row 02) -----
+  /**
+   * A scheduled report is ready: a bell item to one recipient the schedule names, checked again
+   * just before. Its email is the Reports job's own, never this event's. It names the report and
+   * its dates, never a figure, and opens the run's page, which checks access again.
+   */
+  'report.scheduled': { category: 'SERVICES', kind: 'report_run', to: 'staff' },
 
   // ----- Tasks (R60, Tasks T-D12) -----
   /**

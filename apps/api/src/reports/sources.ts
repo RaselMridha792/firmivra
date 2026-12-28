@@ -28,6 +28,7 @@ import { readSettings } from '../bookkeeping/bookkeeping-status.service.js';
 import { providerLabel, syncStatusOf } from '../bookkeeping/bookkeeping.shared.js';
 import { DEFAULT_SETTINGS } from '../compliance/compliance.mappers.js';
 import {
+  dateSelect,
   daysBetween,
   displayStatusOf,
   effectiveDue,
@@ -991,7 +992,7 @@ const deadlines: SourceDef = {
   rowsLabel: 'Deadlines',
   description: 'Every deadline with its status and effective due date.',
   basis:
-    'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date.',
+    'Deadlines as of today. Status and days left are by the effective due date: the extended date when an extension was filed, otherwise the due date (an official date on a weekend or holiday moves to the next business day).',
   dateField: null,
   defaultColumns: ['deadline', 'client', 'type', 'status', 'effectiveDue', 'assignedTo'],
   supportsComparison: false,
@@ -1039,8 +1040,8 @@ const deadlines: SourceDef = {
         name: true,
         type: true,
         status: true,
-        dueOn: true,
-        extendedDueOn: true,
+        // What the date a deadline is judged by comes from, as in Compliance.
+        ...dateSelect,
         extensionFiledOn: true,
         paymentDueOn: true,
         completedAt: true,

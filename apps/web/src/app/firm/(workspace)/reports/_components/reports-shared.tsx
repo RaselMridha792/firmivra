@@ -294,6 +294,8 @@ export const RP_ERRORS: Record<string, string> = {
     'Someone in Send to cannot receive this report. Check that each address is an active member of your firm who can see its data.',
   NOT_A_MEMBER: 'That person is not on your team.',
   RUN_NOT_READY: 'The file is not ready yet.',
+  RUN_NOT_PENDING:
+    'That run already started or is no longer the next one, so it was not canceled. The history below is up to date.',
   FORBIDDEN: 'Your role cannot do this.',
 };
 /** An export's own refusals (IP-F23): never "check the highlighted fields", as it has none. */

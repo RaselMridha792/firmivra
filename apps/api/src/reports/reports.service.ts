@@ -977,6 +977,8 @@ export class ReportsService {
       businessId,
       requestedByUserId: userId,
       kind: q.kind ?? ('VIEW' as const),
+      // A scheduled run that was skipped, canceled or failed is no report to open again.
+      status: 'SUCCEEDED' as const,
     };
     const found = await tx.reportRun.findMany({
       where,

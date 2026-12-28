@@ -37,6 +37,7 @@ import {
   linkBtn,
 } from './reports-shared';
 import { ReportHelp } from './report-help';
+import { ScheduleHistoryDialog } from './schedule-history';
 
 const TABS = [
   { id: 'recent', label: 'Recent Reports' },
@@ -117,6 +118,7 @@ export function ReportsLibrary() {
   const [schedule, setSchedule] = useState<SavedReportRow>();
   const may = useMayChange();
   const [editing, setEditing] = useState<string>();
+  const [history, setHistory] = useState<ReportScheduleRow>();
   const [renaming, setRenaming] = useState<SavedReportRow>();
   // RP-Y16 (Octavia, Oct 28): Archive asks first, and the report just archived can come back
   // from the note it leaves (Undo), as well as from Show archived reports and Restore.
@@ -600,6 +602,7 @@ export function ReportsLibrary() {
                         ...(may.schedule(r)
                           ? [{ label: 'Edit Schedule', onSelect: () => setEditing(r.id) }]
                           : []),
+                        { label: 'Run History', onSelect: () => setHistory(r) },
                         {
                           label: 'Run Now',
                           onSelect: () =>
@@ -650,6 +653,13 @@ export function ReportsLibrary() {
           dataSource={schedule.dataSource}
           defaultName={`${schedule.name} schedule`}
           onClose={() => setSchedule(undefined)}
+          onNotice={(text, tone) => setMessage({ text, tone })}
+        />
+      ) : null}
+      {history ? (
+        <ScheduleHistoryDialog
+          schedule={history}
+          onClose={() => setHistory(undefined)}
           onNotice={(text, tone) => setMessage({ text, tone })}
         />
       ) : null}
