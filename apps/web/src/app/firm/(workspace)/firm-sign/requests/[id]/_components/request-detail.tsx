@@ -11,6 +11,7 @@ import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
 import { EsignGate } from '../../../../../../../components/esign/esign-gate';
+import { inPersonWhy } from '../../../../../../../components/esign/in-person-why';
 import { canCreate, isOwnerOrAdmin } from '../../../../../../../components/esign/esign-role';
 import { shortDate } from '../../../../../../../components/esign/format';
 import { StatusBadge } from '../../../../../../../components/esign/status-badge';
@@ -106,7 +107,9 @@ function nextStep(r: EsignRequestDetail): string | null {
 function Header({ r, canSave }: { r: EsignRequestDetail; canSave: boolean }) {
   const next = nextStep(r);
   const edit = r.allowedActions.includes('EDIT');
-  const inPerson = r.allowedActions.includes('START_IN_PERSON');
+  const inPerson = r.allowedActions.includes('START_IN_PERSON') && !inPersonWhy(r);
+  // FS-C06 / FS-D01: someone signs in person, but not now: say why instead of hiding the way in.
+  const notNow = r.recipients.some((x) => x.delivery === 'IN_PERSON') ? inPersonWhy(r) : null;
   return (
     <Card className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -121,7 +124,7 @@ function Header({ r, canSave }: { r: EsignRequestDetail; canSave: boolean }) {
         </span>
       </div>
       {next && <p className="text-text">{next}</p>}
-      {(edit || inPerson) && (
+      {(edit || inPerson || notNow) && (
         <div className="flex flex-wrap gap-3">
           {edit && (
             <Link href={`/firm-sign/requests/${r.id}/prepare`} className={LINK_BUTTON}>
@@ -132,6 +135,16 @@ function Header({ r, canSave }: { r: EsignRequestDetail; canSave: boolean }) {
             <Link href={`/firm-sign/in-person/${r.id}`} className={LINK_BUTTON}>
               Sign in person
             </Link>
+          )}
+          {notNow && (
+            <div className="flex flex-col gap-1">
+              <Button variant="secondary" disabled aria-describedby="in-person-why">
+                Sign in person
+              </Button>
+              <p id="in-person-why" data-testid="in-person-why" className="text-sm text-muted">
+                {notNow}
+              </p>
+            </div>
           )}
         </div>
       )}

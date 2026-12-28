@@ -90,6 +90,9 @@ describe('Firm Sign extras on PostgreSQL', () => {
     expect([again.status, code(again)]).toEqual([403, 'KIOSK_LOCKED']);
     const lock = await w.call('get', `${esign}/in-person`, owner);
     expect(lock.status).toBe(200);
+    // FS-C06: the kiosk reads where the signer is now (not finished yet).
+    const session = (lock.body as { session: { signerStatus?: string } }).session;
+    expect(['SENT', 'DELIVERED', 'VIEWED']).toContain(session.signerStatus);
     const wrong = await w.call('post', `${esign}/in-person/exit`, owner, { password: 'nope' });
     expect(wrong.status).toBeGreaterThanOrEqual(400);
     const held = await w.inFirm(w.a.id, (tx) =>

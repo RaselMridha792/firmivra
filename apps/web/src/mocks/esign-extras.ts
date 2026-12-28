@@ -270,8 +270,19 @@ export function esignExtrasMock(
       state: async () => {
         await ctx.on();
         const k = extras().kiosk;
+        if (!k) return { session: null };
+        // FS-C06: the signer's status now, so the kiosk can say when they have finished.
+        const signerStatus = ctx
+          .stored(k.requestId)
+          .recipients.find((x) => x.id === k.recipientId)?.status;
         // Like the API: only the link's hash is stored, so the state has no token.
-        return { session: k ? { ...copy(k), signingUrl: k.signingUrl.split('#')[0]! } : null };
+        return {
+          session: {
+            ...copy(k),
+            signingUrl: k.signingUrl.split('#')[0]!,
+            ...(signerStatus && { signerStatus }),
+          },
+        };
       },
       exit: async (body) => {
         const { password } = parseInput(ExitEsignInPersonBody, body);

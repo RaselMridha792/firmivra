@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { MemberRef } from '../clients/schemas.js';
 import { text } from '../clients/text.js';
 import { EsignBulkRoleFill, EsignTemplateVisibility } from './admin.js';
-import { EsignAccessRole, EsignRequestStatus } from './enums.js';
+import { EsignAccessRole, EsignRecipientStatus, EsignRequestStatus } from './enums.js';
 import { EsignErrorCode } from './errors.js';
 import { EsignReadinessCode } from './schemas.js';
 
@@ -184,6 +184,11 @@ export const EsignInPersonSession = z.object({
   startedAt: DateTime,
   /** The link stops working after this (15 minutes) if signing has not started. */
   expiresAt: DateTime,
+  /**
+   * FS-C06: where the signer is now (GET /esign/in-person reads it each time), so the kiosk can say
+   * when they have finished and the device can come back. Left out by older answers.
+   */
+  signerStatus: EsignRecipientStatus.optional(),
 });
 export type EsignInPersonSession = z.infer<typeof EsignInPersonSession>;
 
