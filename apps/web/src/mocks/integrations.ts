@@ -78,6 +78,10 @@ const providers: { code: string; name: string; category: IntegrationCategory; su
   ];
 const at = '2026-10-18T09:42:00Z';
 const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
+/** A provider's name as the Integrations catalog shows it ("QuickBooks Online"), or its code. */
+export const mockProviderName = (code: string): string =>
+  providers.find((p) => p.code === code)?.name ?? code;
+
 export function integrationOverviewFixture(
   input: IntegrationsQuery = {},
   empty = false,

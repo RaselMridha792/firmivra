@@ -62,6 +62,7 @@ import {
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
+  resumeStep,
   issueKey,
   screenValues,
   type ScreenValue,
@@ -72,6 +73,7 @@ import {
   withoutSigning,
   withReviewStep,
 } from './intake-values';
+import { returnTypeLabel } from './return-type';
 
 export const draftKey = (slug: string, form: IntakeFormKey) => [
   'begin-online',
@@ -770,10 +772,9 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
   const answers = useMemo(() => allAnswers(definition, values), [definition, values]);
   const shown = useMemo(() => shownIntakeKeys(definition, answers), [definition, answers]);
   const steps = definition.steps.filter((s) => shown.steps.has(s.key));
-  const [stepKey, setStepKey] = useState(() => {
-    const open = steps.find((s) => !draft.savedSteps.includes(s.key));
-    return (open ?? steps.at(-1))?.key ?? '';
-  });
+  const [stepKey, setStepKey] = useState(() =>
+    resumeStep(definition, steps, draft.savedSteps, values, uploads),
+  );
 
   // The cached draft is only what the page opened with: once the person leaves, drop it, so a
   // return within the cache's lifetime loads the saved answers instead of overwriting them.
@@ -1222,6 +1223,7 @@ function IntakeFlow({ firmSlug, draft }: { firmSlug: string; draft: BeginDraft }
                 error={agreementError}
                 title={look.agreementTitle}
                 viewFull={look.viewFullAgreement}
+                returnType={returnTypeLabel(answers)}
                 stacked={agreementRight}
                 confirm={
                   confirm.sections.length > 0 && (

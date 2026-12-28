@@ -8,6 +8,7 @@ import type {
   IntegrationMappings,
   IntegrationProvider,
   IntegrationRequestRow,
+  IntegrationSyncPreview,
   IntegrationSyncRun,
   IntegrationTestResult,
 } from '@firmivra/types';
@@ -23,6 +24,7 @@ import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation, memberNames, notFound } from '../workspaces/common.js';
 import {
   type ConnectionRow,
+  entityLabelOf,
   integrationErrors,
   reasonInfo,
   requireManageAs,
@@ -44,6 +46,7 @@ import {
   type AdapterClientEvent,
   type AdapterConnection,
   type AdapterGrant,
+  type AdapterPreview,
   type ProviderAdapter,
 } from './provider-adapter.js';
 import { ProviderRegistry } from './provider-registry.js';
@@ -89,10 +92,17 @@ export type ConnectOutcome =
   | { mode: 'CONNECTED'; connection: IntegrationConnectionSummary };
 
 const ENTITY = 'integration_connection';
+/** A provider's refusals the firm fixes by reconnecting (the connection then needs attention). */
+const ATTENTION_CODES: readonly AdapterError['code'][] = [
+  'authorization_expired',
+  'authorization_revoked',
+  'permission_missing',
+];
 /** Automations Review 3 R03: the most client events one sync may record (the rest are dropped). */
 const MAX_CLIENT_EVENTS_PER_SYNC = 2_000;
 
-const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
+/** The next scheduled sync: AUTO with a frequency only (Payroll's auto-sync uses it too). */
+export const nextSyncOf = (mode: 'AUTO' | 'MANUAL', minutes: number | null, from = new Date()) =>
   mode === 'AUTO' && minutes ? new Date(from.getTime() + minutes * 60_000) : null;
 
 /** The permission keys of a provider, for the enabled objects: what the screen asks the provider for. */
@@ -617,6 +627,76 @@ export class IntegrationsService {
   }
 
   /**
+   * Integrations Review 3 (R10, P07, I-UA06): the first sync's preview. The provider's adapter
+   * counts, for each object switched on, what a sync would add, update and skip and the possible
+   * duplicates. Nothing is written (no run, no status, no schedule, no check time), no job starts
+   * and nobody is notified; only the audit trail records who looked. Manage only. A provider whose
+   * connector cannot preview answers NOT_SUPPORTED; one asking to reconnect, NOT_CONNECTED; one
+   * that cannot be reached, PROVIDER_UNAVAILABLE.
+   */
+  async preview(
+    businessId: string,
+    tenant: TenantContext,
+    userId: string,
+    id: string,
+  ): Promise<IntegrationSyncPreview> {
+    await requireManageAs(this.grants, tenant, userId);
+    const c = await this.inFirm(businessId, (tx) =>
+      tx.integrationConnection.findFirst({ where: { businessId, id } }),
+    );
+    const provider = c ? this.registry.get(c.provider) : undefined;
+    if (!c || !provider) throw notFound();
+    if (c.status === 'DISCONNECTED' || c.status === 'NEEDS_ATTENTION')
+      throw integrationErrors.notConnected();
+    const adapter = this.registry.adapter(c.provider);
+    if (!adapter?.preview)
+      throw integrationErrors.notSupported(`${provider.name} cannot preview a sync yet`);
+    if (c.entities.length === 0)
+      throw integrationErrors.invalidConfiguration('Switch on at least one data type to sync');
+    const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
+    const connection = this.adapterConnection(c);
+    const items: IntegrationSyncPreview['items'] = [];
+    for (const entity of c.entities) {
+      let counts: AdapterPreview;
+      try {
+        counts = await adapter.preview({ secret, connection, entity });
+      } catch (error) {
+        if (error instanceof AdapterError && ATTENTION_CODES.includes(error.code))
+          throw integrationErrors.notConnected();
+        this.logger.warn(`Provider ${c.provider}: preview failed`);
+        throw integrationErrors.providerUnavailable();
+      }
+      items.push({
+        entity,
+        entityLabel: entityLabelOf(provider, entity),
+        adds: counts.adds,
+        updates: counts.updates,
+        skips: counts.skips,
+        duplicates: counts.duplicates,
+      });
+    }
+    const sum = (key: keyof AdapterPreview) => items.reduce((n, item) => n + item[key], 0);
+    await this.audit.log(
+      'integration.sync_previewed',
+      { type: ENTITY, id },
+      { provider: c.provider, entities: c.entities },
+      { businessId, actorUserId: userId },
+    );
+    return {
+      environment: c.environment,
+      direction: c.direction,
+      items,
+      totals: {
+        adds: sum('adds'),
+        updates: sum('updates'),
+        skips: sum('skips'),
+        duplicates: sum('duplicates'),
+      },
+      previewedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
    * Queues one sync run per object of a connection, in the caller's transaction, for Sync Now,
    * Payroll's Sync Completed Payroll and the automatic sync job (Payroll Review 3 Flow-N7). The
    * connection row is the lock: two requests at once queue one run set; a connection with a run
@@ -704,8 +784,8 @@ export class IntegrationsService {
     const secret = c.secretRef ? await this.secrets.get(c.secretRef) : null;
     const connection = this.adapterConnection(c);
     await this.inFirm(businessId, (tx) =>
-      tx.integrationConnection.update({
-        where: { id },
+      tx.integrationConnection.updateMany({
+        where: { id, businessId, status: { not: 'DISCONNECTED' } },
         data: { status: c.status === 'PAUSED' ? 'PAUSED' : 'SYNCING' },
       }),
     );
@@ -752,12 +832,14 @@ export class IntegrationsService {
       }
     }
     await this.inFirm(businessId, async (tx) => {
+      // Payroll Review 3 Flow-N7: pause and the schedule may have changed while the sync ran, so the
+      // next sync follows the connection as it is now, not as it was at the start.
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+      const saved = (await tx.integrationConnection.findFirst({ where: { businessId, id } })) ?? c;
+      // Disconnected while the sync ran: it stays disconnected, with nothing scheduled.
+      if (saved.status === 'DISCONNECTED') return;
       const now = new Date();
-      const attention =
-        failedWith &&
-        ['authorization_expired', 'authorization_revoked', 'permission_missing'].includes(
-          failedWith.code,
-        );
+      const attention = failedWith && ATTENTION_CODES.includes(failedWith.code);
       await tx.integrationConnection.update({
         where: { id },
         data: attention
@@ -768,11 +850,13 @@ export class IntegrationsService {
               nextSyncAt: null,
             }
           : {
-              status: c.status === 'PAUSED' ? 'PAUSED' : 'CONNECTED',
+              status: saved.status === 'PAUSED' ? 'PAUSED' : 'CONNECTED',
               statusReason: null,
               lastSyncAt: anyFailed ? c.lastSyncAt : now,
               nextSyncAt:
-                c.status === 'PAUSED' ? null : nextSyncOf(c.syncMode, c.syncEveryMinutes, now),
+                saved.status === 'PAUSED'
+                  ? null
+                  : nextSyncOf(saved.syncMode, saved.syncEveryMinutes, now),
             },
       });
     });

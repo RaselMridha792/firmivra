@@ -8,7 +8,9 @@ import {
 import { Button, Card, Modal } from '@firmivra/ui';
 import { useState, type ReactNode } from 'react';
 import { PageState } from '../../../../../../components/page-state';
+import { CompaniesPanel } from './companies-panel';
 import { useFirstSync } from './first-sync-review';
+import { hasClientCompanies } from './manage-integration-shared';
 import { api } from '../../../../../../lib/api';
 import { useApiMutation, useApiQuery } from '../../../../../../lib/query';
 import {
@@ -276,6 +278,10 @@ function OverviewFrame({
           <ConnectionHealth detail={detail} busy={busy} onTest={onTest} />
         </div>
       </div>
+      {/* Integrations Review 3 (R06): the firm's own company and the client companies. */}
+      {detail && hasClientCompanies(detail.provider.provider) ? (
+        <CompaniesPanel detail={detail} />
+      ) : null}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { TxClient } from '@firmivra/db';
+import { INTAKE_SIGNING_ERRORS } from '@firmivra/types';
 
 /** Contract B's code and words for a firm with nothing to sign yet. */
 export const NO_INTAKE_AGREEMENT = 'NO_INTAKE_AGREEMENT';
@@ -7,7 +8,7 @@ export const NO_INTAKE_AGREEMENT = 'NO_INTAKE_AGREEMENT';
 const noAgreement = () =>
   new ConflictException({
     code: NO_INTAKE_AGREEMENT,
-    message: "This form can't be signed right now. Please contact the firm.",
+    message: INTAKE_SIGNING_ERRORS.NO_INTAKE_AGREEMENT,
   });
 
 /** A submit that must be signed and came without a signature (Intake Forms Review 3). */

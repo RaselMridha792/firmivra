@@ -64,7 +64,6 @@ import {
   Selectbox,
   card,
   dayText,
-  daysUntil,
   moneyShort,
   outlined,
   providerState,
@@ -73,6 +72,7 @@ import {
 import { OriginLink } from '../../../../../components/origin-link';
 import { pageOf, readListQuery, writeListQuery } from '../../../../../lib/list-query';
 import { PAYROLL_VIEW, type PayrollView } from './list-view';
+import { daysUntil, useFirmDay } from './firm-day';
 import { ServiceDocumentsProvider } from '../../../../../components/service-documents';
 
 const TABS: { id: PayrollClientTab; label: string }[] = [
@@ -223,6 +223,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
   const list = useApiQuery([...PAYROLL_KEY, 'clients', query], () => api.payroll.clients(query));
   const team = useApiQuery([...PAYROLL_KEY, 'members'], () => api.team.list());
   const members = (team.data ?? []).filter((m) => m.status === 'ACTIVE');
+  // F06: "due within 3 days" counts from the firm's day, in its time zone.
+  const { today } = useFirmDay();
   const k = overview.data?.kpis;
   const rows = list.data?.items ?? [];
   const set = (change: Partial<typeof BLANK>) => {
@@ -344,7 +346,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
       cell: (r) =>
         r.nextPayrollOn ? (
           <span
-            className={`whitespace-nowrap ${daysUntil(r.nextPayrollOn) <= 3 ? 'font-semibold text-danger' : ''}`}
+            className={`whitespace-nowrap ${today && daysUntil(r.nextPayrollOn, today) <= 3 ? 'font-semibold text-danger' : ''}`}
           >
             {dayText(r.nextPayrollOn)}
           </span>
@@ -555,6 +557,7 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                 loading={overview.isPending}
                 failed={overview.isError}
                 onConnect={() => setDialog('connect')}
+                onNotice={notice}
               />
             </div>
             <nav
@@ -692,7 +695,8 @@ export function PayrollScreen({ initial: fromServer = PAYROLL_VIEW }: { initial?
                         ]}
                       />
                     </div>
-                    <div data-testid="filter-next-payroll">
+                    {/* Full width on a phone, so From and To shrink to fit instead of scrolling the page. */}
+                    <div className="w-full min-w-0 sm:w-auto" data-testid="filter-next-payroll">
                       <DateRangePicker
                         key={cleared}
                         label="Next Payroll Date"
