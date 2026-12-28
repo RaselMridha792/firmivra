@@ -18,6 +18,7 @@ const row = {
       sentAt: null,
     },
   ],
+  emailOpenedAt: null,
   openedAt: null,
   viewedAt: null,
   canRetry: true,
@@ -25,16 +26,19 @@ const row = {
 
 describe('EsignDeliveryReport', () => {
   it('accepts a recipient with a failed invitation', () => {
-    expect(EsignDeliveryReport.parse({ recipients: [row] }).recipients[0]?.canRetry).toBe(true);
+    expect(
+      EsignDeliveryReport.parse({ readReceipts: true, recipients: [row] }).recipients[0]?.canRetry,
+    ).toBe(true);
   });
 
   it('refuses an unknown email status, a negative try count and a bad date', () => {
     const email = row.emails[0]!;
     for (const bad of [{ status: 'BOUNCED' }, { attempts: -1 }, { createdAt: 'yesterday' }]) {
       const emails = [{ ...email, ...bad }];
-      expect(EsignDeliveryReport.safeParse({ recipients: [{ ...row, emails }] }).success).toBe(
-        false,
-      );
+      expect(
+        EsignDeliveryReport.safeParse({ readReceipts: true, recipients: [{ ...row, emails }] })
+          .success,
+      ).toBe(false);
     }
   });
 

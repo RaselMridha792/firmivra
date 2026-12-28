@@ -38,6 +38,12 @@ export const EsignRecipientDelivery = z.object({
   delivery: EsignDelivery,
   /** Their emails, newest first. */
   emails: z.array(EsignDeliveryEmail),
+  /**
+   * First time one of their emails was opened (its open pixel loaded), only while the firm's Read
+   * receipts setting is On. Never the same as viewedAt; some email apps block it, so null never
+   * means the email was not read.
+   */
+  emailOpenedAt: DateTime.nullable(),
   /** First time their signing link was opened (email or portal). */
   openedAt: DateTime.nullable(),
   /** First time they viewed the document. */
@@ -52,6 +58,8 @@ export type EsignRecipientDelivery = z.infer<typeof EsignRecipientDelivery>;
 
 /** GET /esign/requests/{id}/delivery. */
 export const EsignDeliveryReport = z.object({
+  /** The firm's Read receipts setting (Messages): Off, no email open is tracked or recorded. */
+  readReceipts: z.boolean(),
   recipients: z.array(EsignRecipientDelivery),
 });
 export type EsignDeliveryReport = z.infer<typeof EsignDeliveryReport>;

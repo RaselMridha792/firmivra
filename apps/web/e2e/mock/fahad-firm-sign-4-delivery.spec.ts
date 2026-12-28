@@ -45,3 +45,34 @@ test('FS-014: a delivered invitation shows when the link was opened and viewed',
   await expect(dana.getByText('Not yet')).toHaveCount(0);
   await expect(dana.getByRole('button', { name: /Send again/ })).toHaveCount(0);
 });
+
+test('FS-014: email opens follow the Messages Read receipts setting', async ({ page }) => {
+  // Off (the setting's default): no Email opened row, and the card says why.
+  let card = await delivery(page, REQUESTS.bookkeeping);
+  await expect(card.getByText('Email opened')).toHaveCount(0);
+  await expect(page.getByTestId('delivery-opens-note')).toHaveText(
+    'Email opens aren’t tracked: Read receipts is Off in Messages settings.',
+  );
+
+  // On in Messages settings, then back to the request in the same session (no reload).
+  await page.goto(app('/messages/settings'));
+  await page.getByRole('switch', { name: 'Read receipts' }).click();
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  // Saved: nothing left to save.
+  await expect(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+  await page.getByRole('link', { name: 'Firm Sign', exact: true }).first().click();
+  await page.getByRole('link', { name: 'View All' }).click();
+  await expect(page).toHaveURL(/\/firm-sign\/requests/);
+  // The sample requests are from October: past the list's default 30 days.
+  await page.getByRole('combobox', { name: 'Last activity' }).selectOption('All Time');
+  await page.getByRole('link', { name: 'Bookkeeping Services Agreement' }).first().click();
+  card = page.getByTestId('delivery');
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  const dana = card.getByTestId('delivery-recipient').filter({ hasText: 'Dana Greenfield' });
+  // Viewing the document is never counted as an email open.
+  await expect(dana.getByText('Email opened')).toBeVisible();
+  await expect(dana.getByText('Not seen')).toBeVisible();
+  await expect(page.getByTestId('delivery-opens-note')).toHaveText(
+    'Some email apps block open tracking, so “Not seen” doesn’t mean the email wasn’t read.',
+  );
+});

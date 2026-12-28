@@ -45,10 +45,16 @@ export function Delivery({ id }: { id: string }) {
           ) : (
             <ul data-testid="delivery" className="flex flex-col gap-5">
               {d.recipients.map((x) => (
-                <Recipient key={x.recipientId} id={id} x={x} zone={zone} />
+                <Recipient key={x.recipientId} id={id} x={x} zone={zone} opens={d.readReceipts} />
               ))}
             </ul>
           )}
+          {/* FS-014 (Dec 27 answer): opens follow the Messages Read receipts setting. */}
+          <p data-testid="delivery-opens-note" className="mt-4 text-xs text-muted">
+            {d.readReceipts
+              ? 'Some email apps block open tracking, so “Not seen” doesn’t mean the email wasn’t read.'
+              : 'Email opens aren’t tracked: Read receipts is Off in Messages settings.'}
+          </p>
         </Card>
       )}
     </PageState>
@@ -59,10 +65,13 @@ function Recipient({
   id,
   x,
   zone,
+  opens,
 }: {
   id: string;
   x: EsignRecipientDelivery;
   zone: string | undefined;
+  /** Read receipts is On: email opens are tracked. */
+  opens: boolean;
 }) {
   const [sent, setSent] = useState(false);
   const retry = useApiMutation(() => api.esign.remind(id, { recipientId: x.recipientId }), {
@@ -92,6 +101,12 @@ function Recipient({
         </ul>
       )}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+        {opens && x.delivery === 'EMAIL' && (
+          <>
+            <dt className="text-muted">Email opened</dt>
+            <dd className="text-text">{when(x.emailOpenedAt, 'Not seen')}</dd>
+          </>
+        )}
         <dt className="text-muted">Link opened</dt>
         <dd className="text-text">{when(x.openedAt, 'Not yet')}</dd>
         <dt className="text-muted">Document viewed</dt>

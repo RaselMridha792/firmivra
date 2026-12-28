@@ -3,6 +3,7 @@ import { ConflictException, Inject, Injectable, Logger, Optional } from '@nestjs
 import { ESIGN_ERRORS, type EsignRequestDetail } from '@firmivra/types';
 import { AuditService } from '../../audit/audit.service.js';
 import { ENV } from '../../config/config.module.js';
+import { EsignOpenPixels } from '../opens/open-pixels.service.js';
 import type { Env } from '../../config/env.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../../notify/notify.types.js';
 import { readBudget } from '../../storage/read-budget.js';
@@ -64,6 +65,7 @@ export class EsignSendService {
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Inject(ENV) private readonly env: Pick<Env, 'PORTAL_BASE_URL'>,
     @Optional() @Inject(EsignStaffUpdateService) private readonly staff?: EsignStaffUpdateService,
+    @Optional() @Inject(EsignOpenPixels) private readonly opens?: Pick<EsignOpenPixels, 'forEmail'>,
   ) {}
 
   async send(businessId: string, actor: EsignActor, id: string): Promise<EsignRequestDetail> {
@@ -192,6 +194,8 @@ export class EsignSendService {
     sender: { name: string } | null,
   ): Promise<void> {
     let outcome: { sent: true } | { sent: false; error: string } = { sent: true };
+    // FS-014: its open pixel, while the firm's Read receipts setting is On.
+    const openPixel = await this.opens?.forEmail(businessId, emailId);
     try {
       await this.notify.send({
         template: 'esign.request',
@@ -203,6 +207,7 @@ export class EsignSendService {
           link,
           senderName: sender?.name ?? '',
           message: record.emailMessage,
+          ...(openPixel && { openPixel }),
         },
       });
     } catch (error) {

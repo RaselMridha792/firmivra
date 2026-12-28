@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import type {
   EsignCorrectRecipientBody,
@@ -10,6 +10,7 @@ import type {
 import { AuditService } from '../../audit/audit.service.js';
 import { readBudget } from '../../storage/read-budget.js';
 import { ENV } from '../../config/config.module.js';
+import { EsignOpenPixels } from '../opens/open-pixels.service.js';
 import type { Env } from '../../config/env.js';
 import {
   NOTIFY_SERVICE,
@@ -82,6 +83,7 @@ export class EsignLifecycleService {
     @Inject(NOTIFY_SERVICE) private readonly notify: NotifyService,
     @Inject(AuditService) private readonly audit: Pick<AuditService, 'log'>,
     @Inject(ENV) private readonly env: Pick<Env, 'PORTAL_BASE_URL' | 'APP_BASE_URL'>,
+    @Optional() @Inject(EsignOpenPixels) private readonly opens?: Pick<EsignOpenPixels, 'forEmail'>,
   ) {}
 
   /** Every signer whose turn it is (but IN_PERSON ones), or one; at most once an hour each. */
@@ -400,13 +402,24 @@ export class EsignLifecycleService {
    * Sends each queued email and records its outcome. A failure leaves the write standing and the
    * email FAILED; the log gets the email's id and the error's class name only.
    */
+  /** FS-014: an invitation or a reminder carries its open pixel while Read receipts is On. */
+  private async withPixel(businessId: string, emailId: string, message: NotifyMessage) {
+    if (message.template !== 'esign.request' && message.template !== 'esign.reminder') {
+      return message;
+    }
+    const openPixel = await this.opens?.forEmail(businessId, emailId);
+    return openPixel
+      ? ({ ...message, data: { ...message.data, openPixel } } as NotifyMessage)
+      : message;
+  }
+
   async deliver(businessId: string, emailIds: string[], outgoing: Outgoing[]) {
     for (const [i, o] of outgoing.entries()) {
       const emailId = emailIds[i];
       if (!emailId) continue;
       let outcome: { sent: true } | { sent: false; error: string } = { sent: true };
       try {
-        await this.notify.send(o.message);
+        await this.notify.send(await this.withPixel(businessId, emailId, o.message));
       } catch (error) {
         outcome = { sent: false, error: errorName(error) };
         this.logger.warn(`${o.email.template} email ${emailId} not sent (${outcome.error})`);

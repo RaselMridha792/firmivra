@@ -48,6 +48,7 @@ import { mockMe } from './appointments';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { documentFixtures } from './documents';
 import { esignDeliveryReport } from './esign-delivery';
+import { createMessagesMock } from './messages';
 import { engagementFixtures } from './engagements';
 import {
   copy,
@@ -1427,7 +1428,14 @@ export function createEsignMock(
       const r = find(requestId);
       const mayAct =
         role !== 'VIEWER' && (firmWide || r.sender.userId === me.userId || assigned(r.client?.id));
-      return esignDeliveryReport(r, esignStore().events.get(r.id) ?? [], mayAct);
+      // Read receipts is the Messages setting (as the API reads it), not a Firm Sign one.
+      const { readReceiptsEnabled } = await createMessagesMock().settings();
+      return esignDeliveryReport(
+        r,
+        esignStore().events.get(r.id) ?? [],
+        mayAct,
+        readReceiptsEnabled,
+      );
     },
   };
   const shared = {

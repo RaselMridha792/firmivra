@@ -2,30 +2,34 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { EsignDeliveryReport, EsignRecipientDelivery } from '@firmivra/types';
 import type { Database } from '@firmivra/db';
 import { isOpen, TURN } from '../requests/actions.js';
+import { EsignOpenPixels } from '../opens/open-pixels.service.js';
 import { InjectDatabase } from '../requests/esign-prisma.js';
 import { type EsignActor, EsignRequestsService } from '../requests/requests.service.js';
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
 /**
- * FS-014 / FS-N10 (lead's Dec 20 answer on #71): each recipient's delivery from the records Firm
- * Sign already keeps, no new table: the email outbox (esign_emails: what each email was for,
- * QUEUED, SENT or FAILED, attempts) and the request's events (the first DELIVERED or AUTH_PASSED,
- * when their link was opened and got them in, and the first VIEWED, when they saw the document). Firm Sign sends no text messages,
- * so there is no SMS channel to show. Readable by whoever may read the request; never an address,
- * a link, a token or an error's text (the outbox keeps none).
+ * FS-014 / FS-N10 (lead's Dec 20 and Dec 27 answers on #71): each recipient's delivery from the
+ * records Firm Sign already keeps: the email outbox (esign_emails: what each email was for,
+ * QUEUED, SENT or FAILED, attempts) and the request's events: the first DELIVERED or AUTH_PASSED
+ * (their link was opened and got them in), the first VIEWED (they saw the document) and the first
+ * EMAIL_OPENED (an email's open pixel loaded; only while Read receipts is On, never counted as a
+ * view). Firm Sign sends no text messages, so there is no SMS channel to show. Readable by
+ * whoever may read the request; never an address, a link, a token or an error's text.
  */
 @Injectable()
 export class EsignDeliveryService {
   constructor(
     @InjectDatabase() private readonly database: Database,
     @Inject(EsignRequestsService) private readonly requests: EsignRequestsService,
+    @Inject(EsignOpenPixels) private readonly opens: Pick<EsignOpenPixels, 'enabled'>,
   ) {}
 
   async report(businessId: string, actor: EsignActor, id: string): Promise<EsignDeliveryReport> {
     const reached = await this.requests.reach(businessId, actor, id, 'read');
     const db = this.database.forBusiness(businessId);
-    const [recipients, emails, events] = await Promise.all([
+    const [readReceipts, recipients, emails, events] = await Promise.all([
+      this.opens.enabled(businessId),
       db.esignRecipient.findMany({
         where: { requestId: id },
         select: { id: true, name: true, delivery: true, status: true, kind: true },
@@ -38,7 +42,7 @@ export class EsignDeliveryService {
       db.esignEvent.findMany({
         where: {
           requestId: id,
-          type: { in: ['DELIVERED', 'AUTH_PASSED', 'VIEWED'] },
+          type: { in: ['DELIVERED', 'AUTH_PASSED', 'VIEWED', 'EMAIL_OPENED'] },
           recipientId: { not: null },
         },
         orderBy: { createdAt: 'asc' },
@@ -51,6 +55,7 @@ export class EsignDeliveryService {
     const mayAct = !reached.approverOnly && actor.role !== 'VIEWER';
     const open = isOpen(reached.record.status);
     return {
+      readReceipts,
       recipients: recipients.map((r): EsignRecipientDelivery => {
         const mine = emails.filter((e) => e.recipientId === r.id);
         return {
@@ -65,6 +70,7 @@ export class EsignDeliveryService {
             createdAt: e.createdAt.toISOString(),
             sentAt: iso(e.sentAt),
           })),
+          emailOpenedAt: iso(first(r.id, 'EMAIL_OPENED')),
           openedAt: iso(first(r.id, 'DELIVERED', 'AUTH_PASSED')),
           viewedAt: iso(first(r.id, 'VIEWED')),
           canRetry:

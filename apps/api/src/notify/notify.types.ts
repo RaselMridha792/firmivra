@@ -434,6 +434,11 @@ export interface EsignNamed {
 export interface EsignRecipientData extends EsignNamed {
   /** The signing link (carries the token: never log it). */
   link: string;
+  /**
+   * FS-014: the email's open pixel (a Firmivra link, signed for this email only), given only while
+   * the firm's Read receipts setting is On. Drawn as a hidden 1x1 image; never in the text part.
+   */
+  openPixel?: string;
 }
 
 /** The timeline events a sender is told about (declined has its own template). */
