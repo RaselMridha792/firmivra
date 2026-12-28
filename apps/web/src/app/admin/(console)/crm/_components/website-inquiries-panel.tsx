@@ -50,7 +50,7 @@ export function WebsiteInquiriesTable({ kind }: { kind?: WebsiteInquiryKind }) {
   const toggle = (row: WebsiteInquiry) => (
     <Button
       variant="secondary"
-      className="text-xs"
+      className="text-xs whitespace-nowrap"
       disabled={update.isPending}
       onClick={() =>
         update.mutate({ id: row.id, status: row.status === 'NEW' ? 'HANDLED' : 'NEW' })
@@ -123,7 +123,11 @@ export function WebsiteInquiriesTable({ kind }: { kind?: WebsiteInquiryKind }) {
       label: 'Actions',
       cell: (r) => (
         <div className="flex items-center gap-1">
-          <Button variant="ghost" className="text-xs" onClick={() => setViewing(r)}>
+          <Button
+            variant="ghost"
+            className="text-xs whitespace-nowrap"
+            onClick={() => setViewing(r)}
+          >
             View
             <span className="sr-only">
               {' '}
