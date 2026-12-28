@@ -59,4 +59,20 @@ describe('advisoryEngagements', () => {
     );
     expect(got.open).toEqual([]);
   });
+
+  it('BA-04: a service waiting for review is not offered, so a request never meets a 409', () => {
+    const got = advisoryEngagements(
+      [engagement('e-pending', 'svc-growth', 'PENDING')],
+      [workstream('w-growth', 'svc-growth', 'ACCEPTED')],
+    );
+    expect(got.open).toEqual([]);
+    expect(got.waiting).toEqual(['Growth Strategy']);
+    // Once accepted (ACTIVE), the engagement is offered and nothing waits.
+    const accepted = advisoryEngagements(
+      [engagement('e-pending', 'svc-growth', 'ACTIVE')],
+      [workstream('w-growth', 'svc-growth', 'ACCEPTED')],
+    );
+    expect(accepted.open.map((x) => x.serviceId)).toEqual(['e-pending']);
+    expect(accepted.waiting).toEqual([]);
+  });
 });

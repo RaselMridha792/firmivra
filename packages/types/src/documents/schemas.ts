@@ -553,6 +553,12 @@ export const UploadTargets = z.object({
   tax: z.array(UploadTarget),
   business: z.array(UploadTarget),
   /**
+   * Business Advisory Review 3 BA-04: the client's open Business Development (advisory) services,
+   * also among `business`; the pop-up offers them as their own reason, only when there is one.
+   * Optional for older readers.
+   */
+  advisory: z.array(UploadTarget).optional(),
+  /**
    * DOCUMENTS-LIMIT-01: the firm's largest regular document, in MB (Documents > Settings, 5 to
    * 100), so the screen checks a file before it goes; the upload ticket refuses a larger one.
    */

@@ -242,7 +242,7 @@ export class MyDocumentsService {
         // DOCUMENTS-LIMIT-01: the firm's limit, for the screen's own check before a file goes.
         const maxFileSizeMb = await documentFileSizeMb(tx, caller.businessId);
         const none = {
-          targets: { tax: [], business: [], taxReturns: [] },
+          targets: { tax: [], business: [], advisory: [], taxReturns: [] },
           clientId: login.clientId,
           maxFileSizeMb,
         };
@@ -273,6 +273,7 @@ export class MyDocumentsService {
         const all = engagements
           .map((e) => ({
             tax: isTax(e.service.kind),
+            advisory: e.service.kind === 'BUSINESS_DEVELOPMENT',
             target: {
               serviceId: e.id,
               title: e.title,
@@ -300,6 +301,7 @@ export class MyDocumentsService {
           targets: {
             tax: all.filter((t) => t.tax).map((t) => t.target),
             business: all.filter((t) => !t.tax).map((t) => t.target),
+            advisory: all.filter((t) => t.advisory).map((t) => t.target),
             taxReturns: returns.map((r) => ({
               id: r.id,
               label: returnLabel(r),
