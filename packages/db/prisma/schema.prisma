@@ -1107,6 +1107,8 @@ model Business {
   platformLegalAcceptances  PlatformLegalAcceptance[]
 
   firmOfficeMembers      FirmOfficeMember[]
+  // Client Portal Review 3 R16: who clients can book per appointment type.
+  appointmentTypeStaff   AppointmentTypeStaff[]
   // R55's D4 (Oct 25): the firm's Dashboard service-card templates.
   dashboardCardTemplates DashboardCardTemplate[]
 
@@ -1393,6 +1395,11 @@ model Membership {
   appointmentSeriesCreated  AppointmentSeries[]        @relation("SeriesCreatedBy")
   /// R0 stage B2: support tickets about this member.
   supportTickets            SupportTicket[]            @relation("SupportTicketContact")
+
+  // Client Portal Review 3 R16: the appointment types clients can book them for; R10: invoice links.
+  appointmentTypesAssigned AppointmentTypeStaff[]
+  invoicePayLinksCreated   InvoicePayLink[]       @relation("InvoicePayLinkCreatedBy")
+  invoicePayLinksRevoked   InvoicePayLink[]       @relation("InvoicePayLinkRevokedBy")
 
   // R1 (Oct 21): the locations this member is assigned to.
   officesAssigned           FirmOfficeMember[]
@@ -4580,9 +4587,30 @@ model AppointmentType {
   /// R56 (S12): the packages whose Booking type this is.
   servicePackages ServicePackage[]
 
+  /// Client Portal Review 3 R16: who clients can book for it; none = every active staff member.
+  staff AppointmentTypeStaff[]
+
   @@unique([businessId, name])
   @@unique([businessId, id])
   @@map("appointment_types")
+}
+
+/// Client Portal Review 3 R16: the staff members clients can book for an appointment type. A type
+/// with no rows offers every active staff member. Rows are added and removed (no history: the audit
+/// log has it).
+model AppointmentTypeStaff {
+  businessId        String   @map("business_id") @db.Uuid
+  appointmentTypeId String   @map("appointment_type_id") @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  business Business        @relation(fields: [businessId], references: [id])
+  type     AppointmentType @relation(fields: [businessId, appointmentTypeId], references: [businessId, id], onDelete: Restrict)
+  member   Membership      @relation(fields: [businessId, userId], references: [businessId, userId], onDelete: Restrict)
+
+  @@id([appointmentTypeId, userId])
+  @@index([businessId, userId])
+  @@map("appointment_type_staff")
 }
 
 /// Appointments Review 2 (Save as Draft; Rasel's approval through the lead, Nov 14): the
@@ -5001,6 +5029,8 @@ model Invoice {
   /// Invoices & Payments Review 3 R11 and R06: the tasks and appointments about this invoice.
   tasks                Task[]
   appointments         Appointment[]
+  /// Client Portal Review 3 R10: the View or Pay links its emails carried.
+  payLinks             InvoicePayLink[]
 
   @@unique([businessId, number])
   @@unique([businessId, id])
@@ -5010,6 +5040,32 @@ model Invoice {
   @@index([businessId, recurringInvoiceId])
   @@index([businessId, entityId])
   @@map("invoices")
+}
+
+/// Client Portal Review 3 R10 and N1: a link in an invoice email that opens that one invoice without
+/// signing in. Only the token's SHA-256 is kept; the database caps the expiry at 30 days by its own
+/// clock. After it is made, only revoking it changes it, once.
+model InvoicePayLink {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  businessId      String    @map("business_id") @db.Uuid
+  invoiceId       String    @map("invoice_id") @db.Uuid
+  /// SHA-256 of the token, lower-case hex.
+  tokenHash       String    @map("token_hash")
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(3)
+  /// Set by the database's clock.
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokedByUserId String?   @map("revoked_by_user_id") @db.Uuid
+  /// Who sent the invoice; null when a scheduled or recurring invoice sent itself.
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  invoice   Invoice     @relation(fields: [businessId, invoiceId], references: [businessId, id], onDelete: Restrict)
+  createdBy Membership? @relation("InvoicePayLinkCreatedBy", fields: [businessId, createdByUserId], references: [businessId, userId], onDelete: Restrict)
+  revokedBy Membership? @relation("InvoicePayLinkRevokedBy", fields: [businessId, revokedByUserId], references: [businessId, userId], onDelete: Restrict)
+
+  @@unique([businessId, tokenHash])
+  @@index([businessId, invoiceId])
+  @@map("invoice_pay_links")
 }
 
 /// One line of an invoice: quantity (up to 2 decimals) times the unit amount, rounded to cents.
