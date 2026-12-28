@@ -1541,6 +1541,22 @@ describe('opportunities', () => {
     const withCustom = await plan(shared.planId);
     expect(withCustom.strategies.find((x) => x.name === custom.name)?.estimate.cents).toBe(100_000);
 
+    // C27: a finalized plan takes no new strategy until it is revised, so it is not offered; with
+    // no plan chosen, a new draft is started next to it, under a name of its own.
+    const frozen = await createPlan({ name: '2031 Tax Plan', planYear: 2031 });
+    await inFirm('a', (tx) =>
+      tx.taxPlan.update({ where: { id: frozen.id }, data: { status: 'FINALIZED' } }),
+    );
+    const late = await newOpp({ taxYear: 2031 });
+    expect(late.candidatePlans.map((p) => p.id)).not.toContain(frozen.id);
+    const refused = await act(late.id, { action: 'ADD_TO_PLAN', planId: frozen.id });
+    expectError(refused, 409, 'INVALID_STATUS');
+    expect(JSON.stringify(refused.body)).toContain('Use Revise to change a finalized plan');
+    const started = await acted(late.id, { action: 'ADD_TO_PLAN' });
+    expect(started.plan?.id).not.toBe(frozen.id);
+    expect(started.plan?.name).toBe('2031 Tax Plan 2');
+    expect((await plan(frozen.id)).strategies).toEqual([]);
+
     // Dismissing needs a reason and may hold screening off; it can be reopened.
     const reason = 'Client already did this elsewhere (fake)';
     expectError(await act(o.high, { action: 'DISMISS', reason: '  ' }), 400, 'VALIDATION_FAILED');
@@ -2957,6 +2973,10 @@ describe('the approved workflow (Review 2)', () => {
       status: 'OPEN',
     });
     expect(asked.workflow.actions).toContain('START_REVISION');
+    // R10: the request itself is not a change of the plan; opened to revise, it is to be finalized.
+    const finalizedNow = async () =>
+      (await plan(p.id)).workflow.readiness.find((r) => r.key === 'finalized')?.done;
+    expect(await finalizedNow()).toBe(true);
     // C27: the client's request is answered by Start Revision, never by editing in place.
     const notYet = await changePlan(p.id, { name: mark('Edited before the revision') });
     expectError(notYet, 409, 'INVALID_STATUS');
@@ -2964,6 +2984,7 @@ describe('the approved workflow (Review 2)', () => {
     expect(TaxPlanDetail.parse(ok(await setStatus(p.id, 'IN_PROGRESS'))).status).toBe(
       'IN_PROGRESS',
     );
+    expect(await finalizedNow()).toBe(false);
     const finalizedAgain = await step(p.id, 'finalize', await withEtag(p.id));
     await step(
       p.id,
@@ -3368,6 +3389,8 @@ describe("the client's plans in the portal (P4-8)", () => {
     });
     const staff = await plan(p.id);
     expect(staff.status).toBe('CLIENT_APPROVED');
+    // R10: the approval is not a change of the plan, so it is still finalized after its last one.
+    expect(staff.workflow.readiness.find((r) => r.key === 'finalized')?.done).toBe(true);
     expect(staff.workflow.approvals).toEqual([
       expect.objectContaining({ version: p.version, method: 'PORTAL' }),
     ]);
