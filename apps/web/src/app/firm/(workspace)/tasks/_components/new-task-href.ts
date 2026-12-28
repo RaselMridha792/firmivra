@@ -5,6 +5,8 @@ export function newTaskHref(context: {
   period?: string;
   /** I-P01: the invoice it is about ("INV-2026-0106"): the name and details say so. */
   invoice?: string;
+  /** Invoices Review 3 R11: that invoice's id: the saved task links to it. */
+  invoiceId?: string;
   /** Tax Returns Review Two F03 (R56): the exact tax return it is about. */
   taxReturnId?: string;
 }): string {
@@ -12,6 +14,7 @@ export function newTaskHref(context: {
   if (context.engagementId) params.set('engagementId', context.engagementId);
   if (context.period) params.set('period', context.period);
   if (context.invoice) params.set('invoice', context.invoice);
+  if (context.invoiceId) params.set('invoiceId', context.invoiceId);
   if (context.taxReturnId) params.set('taxReturnId', context.taxReturnId);
   return `/tasks/new?${params.toString()}`;
 }
@@ -61,6 +64,8 @@ interface Related {
   deadline: { id: string; name: string } | null;
   /** Tax Returns Review Two F03 (R56): the exact tax return. */
   taxReturn?: { id: string; name: string } | null;
+  /** Invoices Review 3 R11: the invoice it is about, by number. */
+  invoice?: { id: string; name: string } | null;
   relatedText: string | null;
 }
 
@@ -85,6 +90,9 @@ export function servicesTabTarget(href: string): { clientId: string; engagementI
   const m = /^\/clients\/([^/?]+)\/services\?engagement=([^&]+)$/.exec(href);
   return m ? { clientId: m[1]!, engagementId: decodeURIComponent(m[2]!) } : null;
 }
+
+/** Invoices Review 3 R11: the page of the invoice a task is about. */
+export const invoicePath = (invoiceId: string): string => `/invoices/${invoiceId}`;
 
 /** F03 (R56): the page of the exact tax return a task was made on. */
 export const taxReturnPath = (taxReturnId: string): string => `/tax-returns/${taxReturnId}`;
@@ -130,6 +138,14 @@ export function relatedLinks(
       key: 'deadline',
       label: `Deadline: ${t.deadline.name}`,
       href: `/compliance/${t.deadline.id}`,
+      custom: false,
+    });
+  // Invoices Review 3 R11: the invoice, opening that invoice.
+  if (t.invoice)
+    out.push({
+      key: 'invoice',
+      label: `Invoice ${t.invoice.name}`,
+      href: invoicePath(t.invoice.id),
       custom: false,
     });
   if (t.relatedText)

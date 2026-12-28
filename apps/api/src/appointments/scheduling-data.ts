@@ -32,6 +32,8 @@ export const schedulingSelect = {
   serviceId: true,
   // F06 (R56, Nov 20): the exact tax return the appointment is for.
   taxReturn: { select: { id: true, taxYear: true, formType: true } },
+  // Invoices Review 3 R06: the invoice the appointment is about (Schedule Follow-Up), by number.
+  invoice: { select: { id: true, number: true } },
   // Review 2 (TX-F06): before F06, Link to Tax Return was kept as the return's engagement (its
   // newest return): still read for an appointment saved that way.
   engagement: {
@@ -272,7 +274,7 @@ export function toRecord(
             }
           : null,
       bookkeepingEngagement: null,
-      invoice: null,
+      invoice: row.invoice ? { id: row.invoice.id, name: row.invoice.number } : null,
       task: null,
       intakeForm: row.intakes[0]
         ? {

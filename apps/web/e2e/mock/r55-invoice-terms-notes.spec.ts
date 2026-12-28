@@ -4,10 +4,13 @@ import { expect, test } from '@playwright/test';
 // (the due date follows them), Notes to Client and an Internal Note, and Preview Invoice shows
 // what the client sees (never the internal note), changing nothing. Mock mode, as the Owner.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+/** `n` days from today on the mock firm's calendar (New York), as Create Invoice counts it. */
 const inDays = (n: number) => {
-  const d = new Date();
-  d.setDate(d.getDate() + n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' })
+    .format(new Date())
+    .split('-')
+    .map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + n)).toISOString().slice(0, 10);
 };
 
 test('terms set the due date; the preview shows the client note and never the internal one', async ({
@@ -81,5 +84,7 @@ test('I-N02: every term counts from Send On, and follows it; a typed due date is
   await page.getByRole('button', { name: 'Preview Invoice' }).click();
   const preview = page.getByRole('dialog', { name: 'Invoice preview' });
   await expect(preview).not.toContainText('Terms');
-  await expect(preview).toContainText(inDays(40));
+  // Invoices Review 3 R04: the preview prints dates as the saved invoice does (MM/DD/YYYY).
+  const [year, month, dayOfMonth] = inDays(40).split('-');
+  await expect(preview).toContainText(`${month}/${dayOfMonth}/${year}`);
 });

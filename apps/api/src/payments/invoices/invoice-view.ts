@@ -39,6 +39,30 @@ export async function firmToday(tx: TxClient, businessId: string, at = new Date(
 export const dateIn = (timeZone: string, at: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone }).format(at);
 
+/**
+ * Invoices Review 3 R16: Invoice Defaults' Default memo (Settings > Payments), which a new invoice
+ * starts with as its Notes to Client, so it is printed on it; null when the firm has none, or when
+ * the invoice's template has its own memo, which is printed instead.
+ */
+export async function defaultMemo(
+  tx: TxClient,
+  businessId: string,
+  templateId?: string | null,
+): Promise<string | null> {
+  if (templateId) {
+    const template = await tx.invoiceTemplate.findFirst({
+      where: { businessId, id: templateId },
+      select: { memo: true },
+    });
+    if (template?.memo?.trim()) return null;
+  }
+  const settings = await tx.paymentSettings.findUnique({
+    where: { businessId },
+    select: { defaultMemo: true },
+  });
+  return settings?.defaultMemo?.trim() ? settings.defaultMemo : null;
+}
+
 /** The firm's Stripe account takes charges (its own row; RLS: this firm only). */
 export async function stripeReady(tx: TxClient, businessId: string): Promise<boolean> {
   const account = await tx.stripeAccount.findUnique({
@@ -218,7 +242,8 @@ export const invoiceSelect = {
   taxCents: true,
   taxRate: { select: { name: true } },
   assignedTo: { select: { userId: true, user: { select: { name: true } } } },
-  template: { select: { id: true, name: true } },
+  // R04: the template's memo, footer and logo switch print on every client-facing copy.
+  template: { select: { id: true, name: true, memo: true, footer: true, showLogo: true } },
   attachments: {
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: {
@@ -265,6 +290,9 @@ export const invoiceSelect = {
       unitAmountCents: true,
       amountCents: true,
       taxable: true,
+      // R03: the package or plan the line bills, and the name it had then.
+      packageId: true,
+      itemName: true,
     },
   },
   payments: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: paymentSelect },
@@ -494,6 +522,12 @@ export function toInvoice(
   return {
     ...toListItem(row, today, sentAt),
     ...amountDetail(row),
+    // R03: the package or plan each line bills, for the firm only (the client's copy and the PDF
+    // print the line as written).
+    lines: row.lines.map((l) => ({
+      ...lineOf(l),
+      package: l.packageId ? { id: l.packageId, name: l.itemName ?? l.description } : null,
+    })),
     payments: shownPayments(row).map(toFirmPayment),
     offlinePayments: row.offlinePayments.map(toOffline),
     cancelReason: row.cancelReason,
@@ -505,7 +539,9 @@ export function toInvoice(
     internalNote: row.internalNote,
     recurring: toRecurrence(row.recurring),
     assignedTo: row.assignedTo ? ref(row.assignedTo) : null,
-    template: row.template,
+    template: row.template ? { id: row.template.id, name: row.template.name } : null,
+    memo: row.template?.memo ?? null,
+    footer: row.template?.footer ?? null,
     taxRateId: row.taxRateId,
     emailClient: row.emailClient,
     allowTip: row.allowTip,
@@ -547,6 +583,11 @@ export function toMyInvoice(
   if (status === null) return null;
   const { balanceDueCents } = money(row);
   const isProcessing = processing(row);
+  // Invoices Review 3 R01: the firm's due rule, so staff and the portal never disagree.
+  const dueState = invoiceDueState(
+    { status: row.status, dueOn: state.dueOn, balanceDueCents },
+    today,
+  );
   const issuedOn = row.issuedAt ? dateIn(timeZone, row.issuedAt) : state.scheduledFor;
   return {
     id: row.id,
@@ -560,7 +601,8 @@ export function toMyInvoice(
     balanceDueCents,
     issuedOn: issuedOn ?? dateIn(timeZone, row.createdAt),
     dueOn: state.dueOn,
-    overdue: isInvoiceOverdue(state, today),
+    overdue: dueState === 'OVERDUE',
+    dueState,
     paidAt: iso(row.paidAt),
     canceledAt: iso(row.canceledAt),
     paymentProcessing: isProcessing,
@@ -581,6 +623,8 @@ export function toMyInvoiceDetail(
     // The client's: the terms and the note to them. Never `internalNote`.
     paymentTerms: termOf(row.paymentTerms),
     notesToClient: row.notesToClient,
+    memo: row.template?.memo ?? null,
+    footer: row.template?.footer ?? null,
     payments: shownPayments(row).map(toMyPayment),
     // Live ones only, and only their method, amount and day.
     offlinePayments: live(row).map((o) => ({
@@ -661,8 +705,10 @@ export async function invoiceIssuer(
         }),
   ]);
   const entity = row.businessEntity;
+  // R04: a template set to "No logo" prints the issuer's name alone, on every copy.
+  const withLogo = row.template?.showLogo !== false;
   if (entity) {
-    const hasLogo = Boolean(entity.logoLightKey || entity.logoKey);
+    const hasLogo = withLogo && Boolean(entity.logoLightKey || entity.logoKey);
     return {
       legalName: entity.legalName,
       addressLine1: entity.addressLine1,
@@ -685,7 +731,7 @@ export async function invoiceIssuer(
     postalCode: settings?.postalCode ?? null,
     country: settings?.country ?? 'US',
     logoUrl:
-      settings?.logoLightKey || settings?.logoKey
+      withLogo && (settings?.logoLightKey || settings?.logoKey)
         ? `/api/v1/portal/${business.slug}/logo?variant=${settings.logoLightKey ? 'light' : 'dark'}`
         : null,
   };

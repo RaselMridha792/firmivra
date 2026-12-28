@@ -22,7 +22,7 @@ const done: PlanFacts = {
   filingStatus: 'SINGLE',
   entityType: 'S Corporation',
   goals: ['REDUCE_TAX'],
-  otherGoal: null,
+  customGoals: [],
   assignedTo: { name: 'Alex Rivera' },
   targetCompletionOn: '2026-12-31',
   inputs: [{}],
@@ -72,9 +72,13 @@ describe('planSteps', () => {
     expect(planSteps(p)[0]!.state).toBe('INCOMPLETE');
   });
 
-  it('asks for the other goal only when Other is chosen without its text', () => {
-    expect(fields(plan({ goals: ['OTHER'], otherGoal: ' ' }), 1)).toEqual([FIELD.otherGoal]);
-    expect(fields(plan({ goals: ['OTHER'], otherGoal: 'Sell the firm' }), 1)).toEqual([]);
+  it('asks for a custom goal only when Other is all an older plan has, with nothing written', () => {
+    expect(fields(plan({ goals: ['OTHER'], customGoals: [] }), 1)).toEqual([FIELD.otherGoal]);
+    expect(fields(plan({ goals: ['OTHER'], customGoals: ['Sell the firm'] }), 1)).toEqual([]);
+    // R13: custom goals alone are goals enough, and a listed goal needs no custom one.
+    expect(fields(plan({ goals: [], customGoals: ['Sell the firm'] }), 1)).toEqual([]);
+    expect(fields(plan({ goals: ['REDUCE_TAX', 'OTHER'], customGoals: [] }), 1)).toEqual([]);
+    expect(fields(plan({ goals: [], customGoals: [] }), 1)).toEqual([FIELD.goals]);
   });
 
   it('Financial Overview: no figure, old figures, and figures restricted for the role', () => {

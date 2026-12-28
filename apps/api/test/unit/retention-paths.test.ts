@@ -105,6 +105,9 @@ describe('no path removes a record of the six retention categories (14b)', () =>
       'storage/document-storage.ts': 'the storage adapter itself (remove)',
       'storage/uploads.service.ts': 'an upload refused at confirm (never a document)',
       'system-status/system-status.controller.ts': 'the status check’s own probe object',
+      // Tax Planning R02: a kept version's pictures stay with it; only the working copy's change.
+      'tax-planning/plan-layout.service.ts':
+        'a document picture refused at confirm, or taken out of the working copy and in no kept version',
       'templates/template-attachments.service.ts': 'template attachments',
       'templates/template-import-files.ts': 'template import files',
     };
