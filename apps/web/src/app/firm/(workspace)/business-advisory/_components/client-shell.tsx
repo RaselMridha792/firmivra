@@ -334,6 +334,11 @@ export function EditClientDialog({
   const [stage, setStage] = useState(c.businessStage ?? '');
   const [since, setSince] = useState(c.since ?? '');
   const [newService, setNewService] = useState('');
+  // BA-05: the package the added service is sold in, one of the active packages that include it.
+  const [newPackage, setNewPackage] = useState('');
+  const packagesOf = (serviceId: string) =>
+    (services.data ?? []).find((s) => s.serviceId === serviceId)?.packages ?? [];
+  const newPackages = packagesOf(newService);
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: [...BA_KEY] });
@@ -433,7 +438,31 @@ export function EditClientDialog({
                   <span className="font-semibold text-heading">{w.serviceName}</span>
                   <span className="text-xs text-muted">
                     {w.role === 'PRIMARY' ? 'Primary focus' : 'Additional'}
+                    {w.packageName ? ` · ${w.packageName}` : ''}
                   </span>
+                  {packagesOf(w.serviceId).length ? (
+                    <Select
+                      label={`Package of ${w.serviceName}`}
+                      hideLabel
+                      value={w.packageName ?? ''}
+                      onChange={(e) =>
+                        void run(() =>
+                          api.advisory.updateWorkstream(c.id, w.id, {
+                            packageName: e.target.value || null,
+                          }),
+                        )
+                      }
+                      options={[
+                        { value: '', label: 'No package' },
+                        ...[
+                          ...new Set([
+                            ...packagesOf(w.serviceId),
+                            ...(w.packageName ? [w.packageName] : []),
+                          ]),
+                        ].map((p) => ({ value: p, label: p })),
+                      ]}
+                    />
+                  ) : null}
                 </span>
                 <Select
                   label={`Status of ${w.serviceName}`}
@@ -458,7 +487,10 @@ export function EditClientDialog({
             <Select
               label="Add a service"
               value={newService}
-              onChange={(e) => setNewService(e.target.value)}
+              onChange={(e) => {
+                setNewService(e.target.value);
+                setNewPackage('');
+              }}
               options={[
                 { value: '', label: 'Choose a service…' },
                 ...(services.data ?? [])
@@ -470,13 +502,31 @@ export function EditClientDialog({
               variant="secondary"
               disabled={!newService}
               onClick={() =>
-                void run(() => api.advisory.addWorkstream(c.id, { serviceId: newService })).then(
-                  (ok) => ok && setNewService(''),
-                )
+                void run(() =>
+                  api.advisory.addWorkstream(c.id, {
+                    serviceId: newService,
+                    ...(newPackage ? { packageName: newPackage } : {}),
+                  }),
+                ).then((ok) => {
+                  if (!ok) return;
+                  setNewService('');
+                  setNewPackage('');
+                })
               }
             >
               <Plus aria-hidden weight="bold" className="size-4" /> Add
             </Button>
+            {newPackages.length ? (
+              <Select
+                label="Package"
+                value={newPackage}
+                onChange={(e) => setNewPackage(e.target.value)}
+                options={[
+                  { value: '', label: 'No package' },
+                  ...newPackages.map((p) => ({ value: p, label: p })),
+                ]}
+              />
+            ) : null}
           </div>
         </fieldset>
         <p className="flex items-center gap-1 text-xs text-muted">

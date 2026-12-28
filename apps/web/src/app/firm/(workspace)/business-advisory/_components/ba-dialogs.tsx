@@ -74,6 +74,10 @@ export function AddClientDialog({
   const [focus, setFocus] = useState('');
   const [primaryId, setPrimaryId] = useState('');
   const [additional, setAdditional] = useState<string[]>([]);
+  // BA-05: one of the active Services & Pricing packages that include the primary service.
+  const [packageName, setPackageName] = useState('');
+  const primaryPackages =
+    (services.data ?? []).find((x) => x.serviceId === primaryId)?.packages ?? [];
   const focuses = focusChoices(services.data ?? []);
   const inFocus = (svc: AdvisoryServiceOption) => !focus || focusOf(svc) === focus;
   const [advisor, setAdvisor] = useState('');
@@ -92,6 +96,7 @@ export function AddClientDialog({
         clientId,
         primaryServiceId: primaryId,
         additionalServiceIds: additional.filter((s) => s !== primaryId),
+        ...(packageName && primaryPackages.includes(packageName) ? { packageName } : {}),
         ...(advisor ? { advisorUserId: advisor } : {}),
         ...(industry.trim() ? { industry: industry.trim() } : {}),
         ...(stage ? { businessStage: stage } : {}),
@@ -155,7 +160,10 @@ export function AddClientDialog({
           label="Primary service focus"
           required
           value={primaryId}
-          onChange={(e) => setPrimaryId(e.target.value)}
+          onChange={(e) => {
+            setPrimaryId(e.target.value);
+            setPackageName('');
+          }}
           options={[
             {
               value: '',
@@ -166,6 +174,17 @@ export function AddClientDialog({
               .map((s) => ({ value: s.serviceId, label: label(s) })),
           ]}
         />
+        {primaryPackages.length ? (
+          <Select
+            label="Package"
+            value={packageName}
+            onChange={(e) => setPackageName(e.target.value)}
+            options={[
+              { value: '', label: 'No package' },
+              ...primaryPackages.map((p) => ({ value: p, label: p })),
+            ]}
+          />
+        ) : null}
         {services.data && services.data.length > 1 ? (
           <fieldset className="flex flex-col">
             <legend className="text-sm font-medium text-text">Additional services</legend>
