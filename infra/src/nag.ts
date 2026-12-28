@@ -129,7 +129,10 @@ export function addNagSuppressions(
     'S1',
     'This bucket is itself the access-log destination for the load balancer.',
   );
-  for (const distribution of Object.values(app.distributions)) {
+  for (const distribution of [
+    ...Object.values(app.distributions),
+    ...(app.websiteDistribution ? [app.websiteDistribution] : []),
+  ]) {
     ack(
       distribution,
       'CFR1',
