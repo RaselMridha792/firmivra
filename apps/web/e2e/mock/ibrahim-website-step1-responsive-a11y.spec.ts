@@ -100,11 +100,13 @@ for (const { path, title, h1 } of PAGES) {
       await page.goto(site(path));
       await page.keyboard.press('Tab');
       await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
+      const account = page.getByRole('navigation', { name: 'Account' });
+      // Schedule Demo (H07) is a button that opens the demo request dialog.
+      await page.keyboard.press('Tab');
+      await expect(account.getByRole('button', { name: 'Schedule Demo' })).toBeFocused();
       for (const name of ['Log In', 'Sign Up']) {
         await page.keyboard.press('Tab');
-        await expect(
-          page.getByRole('navigation', { name: 'Account' }).getByRole('link', { name }),
-        ).toBeFocused();
+        await expect(account.getByRole('link', { name })).toBeFocused();
       }
       await page.keyboard.press('Tab');
       await expect(

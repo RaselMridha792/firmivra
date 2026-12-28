@@ -126,7 +126,21 @@ describe('GET /api/v1/public/plans', () => {
   it('lists plans in display order', async () => {
     const res = await request(app.getHttpServer()).get('/api/v1/public/plans').expect(200);
     const codes = PublicPlanList.parse(res.body).items.map((p) => p.code);
-    // Keep this fixture after seeded and concurrent synthetic platform plans in other e2e files.
-    expect(codes.at(-1)).toBe(ACTIVE);
+    expect(codes).toContain(ACTIVE);
+    // Other test files add active plans at the same time, so compare with the stored order of the
+    // plans returned, not with a fixed last place.
+    const stored = await runInScope(owner, { kind: 'platform' }, (tx) =>
+      tx.platformPlan.findMany({
+        where: { code: { in: codes } },
+        select: { code: true, displayOrder: true, basePriceCents: true },
+      }),
+    );
+    const rank = new Map(stored.map((p) => [p.code, [p.displayOrder, p.basePriceCents] as const]));
+    const keys = codes.map((code) => rank.get(code) ?? [Infinity, Infinity]);
+    for (let i = 1; i < keys.length; i++) {
+      const [order, price] = keys[i]!;
+      const [prevOrder, prevPrice] = keys[i - 1]!;
+      expect(order > prevOrder || (order === prevOrder && price >= prevPrice)).toBe(true);
+    }
   });
 });
