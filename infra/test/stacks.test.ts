@@ -849,6 +849,7 @@ describe('app: dev.firmivra.com (current) is a config change only', () => {
       APP_HOST: 'app.dev.firmivra.com',
       PORTAL_HOST: 'portal.dev.firmivra.com',
       PORTAL_BASE_URL: 'https://portal.dev.firmivra.com',
+      WEBSITE_BASE_URL: 'https://dev.firmivra.com',
     });
     tpl(custom.data).hasResourceProperties('AWS::S3::Bucket', {
       BucketName: 'firmivra-dev-documents-778127141557',
