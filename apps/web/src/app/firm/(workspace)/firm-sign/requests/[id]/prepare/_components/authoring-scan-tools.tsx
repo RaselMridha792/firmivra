@@ -691,6 +691,12 @@ function WritePage({ r }: { r: EsignRequestDetail }) {
       >
         Add as a page to this request
       </Button>
+      {/* FS-N03/FS-N04 (owner, Dec 20): collaboration is on the after-launch list. Say so plainly
+          rather than show controls that do nothing. */}
+      <p className="text-xs text-muted" data-testid="write-coming-later">
+        Coming later: assigning sections to other staff members, and a version history of the page.
+        Today the page is written here by one person and added to this request.
+      </p>
       {busy ? (
         <p className="text-muted" role="status">
           {busy}
