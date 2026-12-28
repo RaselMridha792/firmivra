@@ -880,6 +880,10 @@ enum DeliveryStatus {
   FAILED
   /// Not sent: the preference is off, or there is no address or number.
   SKIPPED
+  /// Clients Review 3 R01: an email the provider's event says reached the recipient's server.
+  DELIVERED
+  /// Clients Review 3 R01: an email the provider's event says bounced (also after DELIVERED).
+  BOUNCED
 }
 
 enum AppointmentStatus {
@@ -4485,8 +4489,9 @@ model Notification {
 
 /// The email or SMS copy of a notification: an outbox for the sender (R6). One row per
 /// notification and channel. No address and no content are stored: the sender looks them up
-/// when it sends. QUEUED -> SENT, FAILED (retried back to QUEUED) or SKIPPED; SENT and SKIPPED
-/// are final.
+/// when it sends. QUEUED -> SENT, FAILED (retried back to QUEUED) or SKIPPED; SKIPPED is final.
+/// Clients Review 3 R01: a sent email then becomes DELIVERED or BOUNCED only from the provider's
+/// event, and DELIVERED can still become BOUNCED; BOUNCED is final.
 model NotificationDelivery {
   id                String          @id @default(uuid(7)) @db.Uuid
   businessId        String          @map("business_id") @db.Uuid
@@ -4496,9 +4501,14 @@ model NotificationDelivery {
   attempts          Int             @default(0)
   /// The provider's message id (SES or SNS), for support and bounce handling.
   providerMessageId String?         @map("provider_message_id")
-  /// A short error code from the provider, never message content.
+  /// A short error code from the provider, never message content. For BOUNCED, the bounce kind:
+  /// BOUNCE_PERMANENT, BOUNCE_TRANSIENT or SUPPRESSED (never the address or the provider's text).
   lastError         String?         @map("last_error")
   sentAt            DateTime?       @map("sent_at") @db.Timestamptz(3)
+  /// R01: the time in the provider's delivery event; set with DELIVERED and kept after a bounce.
+  deliveredAt       DateTime?       @map("delivered_at") @db.Timestamptz(3)
+  /// R01: the time in the provider's bounce event; set exactly while BOUNCED.
+  bouncedAt         DateTime?       @map("bounced_at") @db.Timestamptz(3)
   createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
 
