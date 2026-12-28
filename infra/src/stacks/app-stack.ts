@@ -264,6 +264,7 @@ export class AppStack extends Stack {
       ADMIN_BASE_URL: `https://${this.siteHosts.admin}`,
       APP_BASE_URL: `https://${this.siteHosts.app}`,
       PORTAL_BASE_URL: `https://${this.siteHosts.portal}`,
+      ...(domain?.websiteHost ? { WEBSITE_BASE_URL: `https://${domain.websiteHost}` } : {}),
     };
     const database = {
       DB_HOST: data.db.dbInstanceEndpointAddress,
