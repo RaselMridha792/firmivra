@@ -4,8 +4,10 @@ import {
   ACTIONS,
   EVENTS,
   OPERATORS,
+  PROVIDER_EVENT,
   VARIABLE_KEYS,
   eventOf,
+  setProviderEventTypes,
 } from '../../src/automations/catalog.js';
 import { mayAct, permsOf } from '../../src/automations/automations.common.js';
 import { quietUntil } from '../../src/automations/engine.service.js';
@@ -36,7 +38,7 @@ const def = (over: object = {}) =>
     ...over,
   });
 const staff = (role: string) =>
-  ({ kind: 'staff', businessId: 'b', role }) as unknown as Parameters<typeof permsOf>[0];
+  ({ kind: 'staff', businessId: 'b', role }) as unknown as Parameters<typeof permsOf>[1];
 
 describe('the catalog', () => {
   it('offers valid events and actions, and operators by field type', () => {
@@ -477,9 +479,18 @@ describe('loops, stored shapes and templates', () => {
 });
 
 describe('who may do what', () => {
-  it('lets Owner and Admin do everything, the grid roles what their row gives, and Staff read', () => {
+  // The grants service as the role guard uses it: a member's own cell, then the role's.
+  const grants = (own?: boolean, role = false) =>
+    ({
+      memberCell: () => Promise.resolve(own),
+      canTenant: () => Promise.resolve(role),
+    }) as unknown as Parameters<typeof permsOf>[0];
+  const rights = (role: string, own?: boolean, row?: boolean) =>
+    permsOf(grants(own, row), staff(role), 'u');
+
+  it('lets Owner and Admin do everything, and the others what the guard gives them', async () => {
     for (const role of ['OWNER', 'ADMIN'])
-      expect(permsOf(staff(role))).toEqual({
+      expect(await rights(role)).toEqual({
         admin: true,
         write: true,
         activate: true,
@@ -487,14 +498,22 @@ describe('who may do what', () => {
         manage: true,
       });
     for (const role of ['STAFF', 'TAX_PREPARER', 'READ_ONLY'])
-      expect(permsOf(staff(role))).toEqual({
+      expect(await rights(role)).toEqual({
         admin: false,
         write: false,
         activate: false,
         export: false,
         manage: false,
       });
-    expect(permsOf(undefined).write).toBe(false);
+    // A custom role or the firm's own grid gives it; the member's own change wins over both.
+    expect(await rights('TAX_PREPARER', undefined, true)).toMatchObject({
+      admin: false,
+      write: true,
+      export: true,
+    });
+    expect((await rights('STAFF', true)).write).toBe(true);
+    expect((await rights('MANAGER', false, true)).write).toBe(false);
+    expect((await permsOf(grants(true, true), undefined, 'u')).write).toBe(false);
     expect(mayAct('OWNER', 'TASKS')).toBe(true);
     expect(mayAct('STAFF', 'TASKS')).toBe(true);
     expect(mayAct('STAFF', 'PAYROLL')).toBe(false);
@@ -573,5 +592,45 @@ describe('Automations Review 3 R24: a template saved in the first shape exports'
       ],
     } as unknown as Parameters<typeof viewOf>[0];
     expect(() => forTemplate(defOf(viewOf(typed)))).toThrow();
+  });
+});
+
+describe('Automations Review 3 R03: provider events, QuickBooks first (#81, Dec 26)', () => {
+  const choices = () =>
+    eventOf(PROVIDER_EVENT)?.conditionFields.find((f) => f.field === 'providerEventType')?.options;
+
+  it('is hidden until an adapter lists an event, and names each provider as Integrations does', () => {
+    try {
+      setProviderEventTypes([]);
+      expect(eventOf(PROVIDER_EVENT)).toBeUndefined();
+      setProviderEventTypes([
+        { type: 'invoice.paid', label: 'Invoice paid', provider: 'quickbooks' },
+      ]);
+      expect(choices()).toEqual([
+        { value: 'invoice.paid', label: 'Invoice paid (QuickBooks Online)' },
+      ]);
+      // The same event from two apps is one choice naming both; a code it can't take is dropped.
+      setProviderEventTypes([
+        { type: 'invoice.paid', label: 'Invoice paid', provider: 'quickbooks' },
+        { type: 'invoice.paid', label: 'Paid', provider: 'xero' },
+        { type: 'Invoice Paid!', label: 'Not a code', provider: 'xero' },
+      ]);
+      expect(choices()).toEqual([
+        { value: 'invoice.paid', label: 'Invoice paid (QuickBooks Online, Xero)' },
+      ]);
+    } finally {
+      setProviderEventTypes([]);
+    }
+  });
+});
+
+describe('Automations Review 3 R03: the custom triggers under Custom too (#81, Dec 26)', () => {
+  it('offers the firm’s own triggers under Custom, keeping their own module, and no other', () => {
+    const also = EVENTS.filter((e) => e.alsoIn.length > 0);
+    expect(also.map((e) => [e.code, e.module, e.alsoIn])).toEqual([
+      ['client.on_date', 'CLIENTS', ['CUSTOM']],
+      ['client.custom_field_changed', 'CLIENTS', ['CUSTOM']],
+      ['client.custom_event', 'CLIENTS', ['CUSTOM']],
+    ]);
   });
 });

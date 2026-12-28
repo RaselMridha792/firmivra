@@ -46,7 +46,7 @@ import {
   SaveTemplateDialog,
   TriggerSearch,
 } from './automation-dialogs';
-import { needsConnection } from './automation-trigger';
+import { listedIn, needsConnection } from './automation-trigger';
 import { businessHoursText, closedDaysText } from './business-days-text';
 import { triggerSentence } from './trigger-sentence';
 
@@ -355,7 +355,7 @@ function Builder({
   const ownerName =
     owners.find((m) => m.user.id === f.ownerUserId)?.user.name ??
     (saved?.owner?.userId === f.ownerUserId ? saved.owner?.name : undefined);
-  const events = catalog.events.filter((e) => e.module === f.module);
+  const events = catalog.events.filter((e) => listedIn(e, f.module));
   const ev = catalog.events.find((e) => e.code === f.event);
   // AU-F18 to F20: an event about the firm itself (no client) takes only actions that need none.
   const fitting = catalog.actions.filter(
@@ -408,7 +408,8 @@ function Builder({
           };
   const definition = (): AutomationDefinition => ({
     trigger: {
-      module: f.module,
+      // The event's own module: the Custom category only offers the firm's custom triggers too.
+      module: ev?.module ?? f.module,
       event: f.event,
       timing: f.timing,
       ...(offset ? { offsetValue: Number(f.offsetValue), offsetUnit: f.offsetUnit } : {}),
@@ -448,12 +449,13 @@ function Builder({
   const matchBody = ev
     ? { trigger: definition().trigger, matchMode: f.matchMode, conditions: definition().conditions }
     : null;
+  // R33: counting and checking a rule need the write right in the API, so a reader asks for neither.
   const matchQuery = useApiQuery(
-    [...AUTOMATIONS_KEY, 'matches', JSON.stringify(matchBody)],
-    async () => (matchBody && !offsetProblem ? api.automations.matches(matchBody) : null),
+    [...AUTOMATIONS_KEY, 'matches', write, JSON.stringify(matchBody)],
+    async () => (write && matchBody && !offsetProblem ? api.automations.matches(matchBody) : null),
   );
-  const preview = useApiQuery([...AUTOMATIONS_KEY, 'preview', defKey], async () =>
-    ready ? api.automations.validate({ definition: definition(), sample: 5 }) : null,
+  const preview = useApiQuery([...AUTOMATIONS_KEY, 'preview', write, defKey], async () =>
+    write && ready ? api.automations.validate({ definition: definition(), sample: 5 }) : null,
   );
   const p = preview.data ?? undefined;
 
@@ -601,7 +603,13 @@ function Builder({
       </section>
 
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_21rem]">
-        <div className="flex min-w-0 flex-col gap-4">
+        {/* R33: without the write right every step reads, and none of its fields change. */}
+        <fieldset
+          disabled={!write}
+          className="flex min-w-0 flex-col gap-4"
+          data-testid="builder-fields"
+        >
+          <legend className="sr-only">Rule details</legend>
           <section className={section} data-testid="step-trigger">
             {head(1, 'Trigger', 'Choose what starts this automation.')}
             <TriggerSearch
@@ -635,7 +643,7 @@ function Builder({
                 options={catalog.modules
                   .filter(
                     (m) =>
-                      m.module === f.module || catalog.events.some((e) => e.module === m.module),
+                      m.module === f.module || catalog.events.some((e) => listedIn(e, m.module)),
                   )
                   .map((m) => ({ value: m.module, label: m.label }))}
               />
@@ -971,7 +979,7 @@ function Builder({
                 <Plus aria-hidden weight="bold" className="size-4" /> Add Condition
               </button>
               {/* AU-F21: how many records match now, and a few of them; nothing runs. */}
-              {ev && !offsetProblem ? (
+              {write && ev && !offsetProblem ? (
                 <div className="rounded-lg bg-canvas p-3 text-sm" data-testid="condition-matches">
                   {matchQuery.isPending ? (
                     <p className="text-muted">Counting matching records…</p>
@@ -1352,13 +1360,15 @@ function Builder({
               <PreviewPanel preview={p} />
             ) : (
               <p className={quiet}>
-                {preview.isError
-                  ? 'The review is not available right now.'
-                  : 'Choose a trigger and add an action to see the review.'}
+                {!write
+                  ? 'The review checks a rule before it is saved, so it needs a create or edit right on Automations.'
+                  : preview.isError
+                    ? 'The review is not available right now.'
+                    : 'Choose a trigger and add an action to see the review.'}
               </p>
             )}
           </section>
-        </div>
+        </fieldset>
 
         <aside className="flex min-w-0 flex-col gap-4" aria-label="Rule summary">
           <section className="rounded-xl bg-success-soft p-4" data-testid="rule-summary">
@@ -1434,7 +1444,11 @@ function Builder({
                 </button>
               </>
             ) : (
-              <p className={quiet}>Add a trigger and an action to see who it affects.</p>
+              <p className={quiet}>
+                {write
+                  ? 'Add a trigger and an action to see who it affects.'
+                  : 'Seeing the matching clients needs a create or edit right on Automations.'}
+              </p>
             )}
           </section>
           <section className={card} data-testid="related">
@@ -1449,7 +1463,11 @@ function Builder({
                 ))}
               </ul>
             ) : (
-              <p className={quiet}>No templates are used yet.</p>
+              <p className={quiet}>
+                {write
+                  ? 'No templates are used yet.'
+                  : 'Seeing the templates it uses needs a create or edit right on Automations.'}
+              </p>
             )}
             <Link href="/templates" className={`${outlined} mt-3 w-full`}>
               Edit Templates

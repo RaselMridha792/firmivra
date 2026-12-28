@@ -1,6 +1,6 @@
 'use client';
 
-import { FORM_CATEGORY_LABELS, type FormCategory } from '@firmivra/types';
+import { FORM_CATEGORY_LABELS } from '@firmivra/types';
 import { Input, Radio, Select, Textarea } from '@firmivra/ui';
 import { useState } from 'react';
 import { api } from '../../../../../../lib/api';
@@ -66,7 +66,11 @@ export function FormDetailsCard({ state, className }: { state: BuilderState; cla
         options={Object.entries(FORM_CATEGORY_LABELS).map(([value, label]) => ({ value, label }))}
         value={d.category}
         error={e.category}
-        onChange={(ev) => update((x) => ({ ...x, category: ev.target.value as FormCategory }))}
+        // Intake guide A SH-02.2: the service decides the agreement, so a form stays with its own.
+        hint={`${
+          state.form.service ? `This form is for ${state.form.service.name}` : 'The service is set'
+        }. Clients sign that service's agreement. To use these questions for another service, create a new form and duplicate this one into it.`}
+        disabled
       />
       <div className="flex flex-col gap-1">
         <Textarea

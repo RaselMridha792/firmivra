@@ -1,4 +1,8 @@
-import { IntegrationConnectionDetail } from '@firmivra/types';
+import {
+  IntegrationCompanies,
+  IntegrationConnectionDetail,
+  IntegrationSyncPreview,
+} from '@firmivra/types';
 
 export const MANAGE_INTEGRATION_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -164,5 +168,79 @@ export function integrationManageFixture(empty = false) {
           direction: 'TWO_WAY',
         })),
     canManage: true,
+  });
+}
+
+/**
+ * Integrations Review 3 (R06): the companies QuickBooks is connected to: the firm's own (the
+ * connection above) and two client companies, each its client's own Bookkeeping connection; one
+ * has never synced. `empty`: no client company yet. Synthetic names only.
+ */
+export function integrationCompaniesFixture(empty = false) {
+  const connection = integrationManageFixture();
+  return IntegrationCompanies.parse({
+    provider: connection.provider.provider,
+    // The summary's fields of the connection (parse leaves the Manage page's extras out).
+    firm: [{ ...connection, provider: connection.provider.provider }],
+    canViewClients: true,
+    clients: empty
+      ? []
+      : [
+          {
+            id: '44444444-4444-4444-8444-444444444441',
+            client: {
+              id: '55555555-5555-4555-8555-555555555551',
+              name: 'Green Leaf Cafe (sample)',
+            },
+            bookkeepingClientId: '66666666-6666-4666-8666-666666666661',
+            companyName: 'Green Leaf Cafe LLC',
+            companyIdMasked: '•••• 4821',
+            status: 'CONNECTED',
+            lastSyncAt: minutesFromNow(-35),
+            lastSuccessfulSyncAt: minutesFromNow(-35),
+          },
+          {
+            id: '44444444-4444-4444-8444-444444444442',
+            client: { id: '55555555-5555-4555-8555-555555555552', name: 'Turner Group (sample)' },
+            bookkeepingClientId: '66666666-6666-4666-8666-666666666662',
+            companyName: 'Turner Group Inc.',
+            companyIdMasked: '•••• 7310',
+            status: 'CONNECTED',
+            lastSyncAt: null,
+            lastSuccessfulSyncAt: null,
+          },
+        ],
+    clientTotal: empty ? 0 : 2,
+  });
+}
+
+/**
+ * Integrations Review 3 (R10): the first sync's preview of the connection above, as the provider's
+ * connector counts it: every object switched on, with invoices and customers to bring in.
+ */
+export function integrationPreviewFixture() {
+  const connection = integrationManageFixture();
+  const counts: Record<string, [number, number, number, number]> = {
+    invoices: [12, 3, 1, 2],
+    customers: [5, 0, 4, 0],
+  };
+  const items = connection.entities.map((entity) => {
+    const [adds, updates, skips, duplicates] = counts[entity] ?? [0, 0, 0, 0];
+    const label = connection.provider.entities.find((e) => e.key === entity)?.label ?? entity;
+    return { entity, entityLabel: label, adds, updates, skips, duplicates };
+  });
+  const total = (key: 'adds' | 'updates' | 'skips' | 'duplicates') =>
+    items.reduce((n, item) => n + item[key], 0);
+  return IntegrationSyncPreview.parse({
+    environment: connection.environment,
+    direction: connection.direction,
+    items,
+    totals: {
+      adds: total('adds'),
+      updates: total('updates'),
+      skips: total('skips'),
+      duplicates: total('duplicates'),
+    },
+    previewedAt: new Date().toISOString(),
   });
 }

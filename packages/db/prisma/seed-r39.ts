@@ -108,7 +108,7 @@ async function seedIntegrations(tx: TxClient, businessId: string) {
     data: { ...link, scope: 'client', localField: 'client.name', externalField: 'Customer Name' },
   });
   const now = new Date();
-  await tx.integrationSyncRun.create({
+  const run = await tx.integrationSyncRun.create({
     data: {
       ...link,
       entity: 'invoices',
@@ -116,6 +116,16 @@ async function seedIntegrations(tx: TxClient, businessId: string) {
       recordCount: 42,
       startedAt: now,
       finishedAt: now,
+    },
+  });
+  await tx.integrationSyncRecord.create({
+    data: {
+      ...link,
+      runId: run.id,
+      entity: 'invoices',
+      externalId: 'QB-INV-1001',
+      action: 'UPDATE',
+      status: 'SUCCEEDED',
     },
   });
 }
@@ -576,6 +586,19 @@ async function seedAdvisory(tx: TxClient, businessId: string) {
       content: { goals: ['Increase annual revenue by 25%'] },
       sourceDataAsOf: new Date('2026-09-28'),
       createdByUserId: SEED_USERS.lvpOwner.id,
+    },
+  });
+  // BA-13: a change the client asked for on version 1, already resolved by the owner.
+  await tx.advisoryPlanChangeRequest.create({
+    data: {
+      businessId,
+      planId: plan.id,
+      versionNo: 1,
+      requestedByUserId: SEED_USERS.lvpClient.id,
+      comment: 'Please move the second-location goal to next year.',
+      status: 'RESOLVED',
+      resolvedAt: new Date(),
+      resolvedByUserId: SEED_USERS.lvpOwner.id,
     },
   });
   const goal = await tx.advisoryGoal.create({

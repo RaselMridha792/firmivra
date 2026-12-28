@@ -1,4 +1,10 @@
-import { ApiRequestError, QUARTERLY_TAX_FORM, shownIntakeKeys } from '@firmivra/types';
+import {
+  ANNUAL_TAX_FORM,
+  INTAKE_FORMS,
+  ApiRequestError,
+  QUARTERLY_TAX_FORM,
+  shownIntakeKeys,
+} from '@firmivra/types';
 import { describe, expect, it } from 'vitest';
 import type { IntakeFormDefinition, IntakeStep } from '@firmivra/types';
 import {
@@ -7,9 +13,12 @@ import {
   firmFileSize,
   allAnswers,
   isAddedReview,
+  resumeStep,
   screenValues,
   shownRowValues,
+  shownTaxYear,
   stepAnswers,
+  withoutSigning,
   withReviewStep,
 } from './intake-values';
 
@@ -138,5 +147,68 @@ describe('the payments follow Step 1 (Intake guide A QT-02.4)', () => {
     expect(step1['estimatedPaidTo']).toEqual(['STATE']);
     const listed = shownRowValues(form, values, shown);
     expect(listed['estimatedPaidTo']).toEqual(['STATE']);
+  });
+});
+
+describe('the tax year the form says (Intake guide A AT-06.3)', () => {
+  it('names no year the person did not choose', () => {
+    expect(shownTaxYear(ANNUAL_TAX_FORM, screenValues(ANNUAL_TAX_FORM, {}), 2026)).toBe(
+      'the tax year',
+    );
+    expect(shownTaxYear(ANNUAL_TAX_FORM, { taxYear: '20' }, 2026)).toBe('the tax year');
+    expect(shownTaxYear(ANNUAL_TAX_FORM, { taxYear: '2023' }, 2026)).toBe(2023);
+  });
+
+  it("a form that does not ask the year says the firm's", () => {
+    const form = { ...ANNUAL_TAX_FORM, steps: ANNUAL_TAX_FORM.steps.slice(1) };
+    expect(shownTaxYear(form, {}, 2026)).toBe(2026);
+  });
+});
+
+describe('the last step when nothing is signed (Intake guide A SH-04.2)', () => {
+  it('names no signature on any of the six forms, and changes nothing else', () => {
+    const forms = Object.values(INTAKE_FORMS);
+    expect(forms).toHaveLength(6);
+    for (const form of forms) {
+      const out = withoutSigning(form);
+      const last = out.steps.at(-1)!;
+      expect(last.title).toMatch(/^Review (&|and) Submit$/);
+      expect(last.subtitle ?? '').not.toMatch(/\bsign/i);
+      expect(last.sections).toEqual(form.steps.at(-1)!.sections);
+      expect(out.steps.slice(0, -1)).toEqual(form.steps.slice(0, -1));
+    }
+  });
+});
+
+describe('where a form left earlier opens again (Intake release QA-01)', () => {
+  const step = (key: string): IntakeStep =>
+    ({
+      key,
+      title: key,
+      sections: [
+        {
+          key,
+          title: key,
+          fields: [{ key: `${key}Name`, type: 'text', label: key, required: true, maxLength: 50 }],
+        },
+      ],
+    }) as unknown as IntakeStep;
+  const steps = [step('a'), step('b'), step('c')];
+  const form = { ...ANNUAL_TAX_FORM, steps } as IntakeFormDefinition;
+  const at = (saved: string[], values: Record<string, string>) =>
+    resumeStep(form, steps, saved, values, []);
+
+  it('opens at the first step not saved', () => {
+    expect(at([], {})).toBe('a');
+    expect(at(['a'], { aName: 'Fake' })).toBe('b');
+  });
+
+  it('stays on a step saved half done, by Back or Save and Continue Later', () => {
+    expect(at(['a', 'b'], { aName: 'Fake' })).toBe('b');
+    expect(at(['a', 'b', 'c'], { bName: 'Fake', cName: 'Fake' })).toBe('a');
+  });
+
+  it('opens on the last step when nothing is missing', () => {
+    expect(at(['a', 'b', 'c'], { aName: 'Fake', bName: 'Fake', cName: 'Fake' })).toBe('c');
   });
 });

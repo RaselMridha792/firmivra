@@ -43,6 +43,9 @@ export const DEFAULT_SIZE: Record<EsignFieldType, { w: number; h: number }> = {
   RADIO: { w: 0.03, h: 0.023 },
   DROPDOWN: { w: 0.2, h: 0.03 },
   ATTACHMENT: { w: 0.2, h: 0.04 },
+  TITLE: { w: 0.22, h: 0.03 },
+  TIMESTAMP: { w: 0.24, h: 0.03 },
+  PREPARER_IMAGE: { w: 0.18, h: 0.06 },
 };
 
 /** The smallest a field gets when resized. */

@@ -340,7 +340,8 @@ type CatalogEvent = AutomationCatalog['events'][number];
 
 /**
  * Automations Review 3 R29: find a trigger by its name, its example or its module, grouped by
- * the sidebar module, each with its one-line example. Choosing one sets the category and event.
+ * the sidebar module, each with its one-line example. Choosing one sets the category and event. A
+ * custom trigger is also found by "Custom", the other category it is offered in (#81, Dec 26).
  */
 export function TriggerSearch({
   catalog,
@@ -357,7 +358,9 @@ export function TriggerSearch({
   const moduleLabel = (m: string) => catalog.modules.find((x) => x.module === m)?.label ?? m;
   const hits = q
     ? catalog.events.filter((e) =>
-        [e.label, e.example, moduleLabel(e.module)].some((t) => t.toLowerCase().includes(q)),
+        [e.label, e.example, moduleLabel(e.module), ...e.alsoIn.map(moduleLabel)].some((t) =>
+          t.toLowerCase().includes(q),
+        ),
       )
     : [];
   const groups = catalog.modules
@@ -650,7 +653,12 @@ function SettingsForm({
         </>
       }
     >
-      <div className="flex flex-col gap-3" data-testid="settings-form">
+      <fieldset
+        disabled={!manage}
+        className="flex min-w-0 flex-col gap-3"
+        data-testid="settings-form"
+      >
+        <legend className="sr-only">Automation settings</legend>
         {!manage ? (
           <p
             className="rounded-lg bg-info-soft p-3 text-sm text-info"
@@ -782,7 +790,7 @@ function SettingsForm({
             {errorMessage(save.error, AUTOMATION_ERRORS)}
           </p>
         ) : null}
-      </div>
+      </fieldset>
     </Modal>
   );
 }
@@ -1181,7 +1189,7 @@ export function TemplatePreviewDialog({
           )}
           {missing.length > 0 ? (
             <p className="text-danger" role="alert">
-              Connect {missing.join(', ')} in Integrations first.
+              Connect {missing.map((m) => m.name).join(', ')} in Integrations first.
             </p>
           ) : null}
         </div>

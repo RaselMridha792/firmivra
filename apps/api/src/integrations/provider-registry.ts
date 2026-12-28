@@ -16,8 +16,13 @@ export class ProviderRegistry {
   constructor(@Optional() @Inject(INTEGRATION_ADAPTERS) adapters: ProviderAdapter[] | null) {
     for (const a of adapters ?? []) this.adapters.set(a.provider, a);
     // Automations Review 3 R03: Automations offers "Provider event received" with exactly the
-    // client events the registered adapters report, and not at all when none does.
-    setProviderEventTypes([...this.adapters.values()].flatMap((a) => a.automationEvents ?? []));
+    // client events the registered adapters report, each with its provider, and not at all when
+    // none does.
+    setProviderEventTypes(
+      [...this.adapters.values()].flatMap((a) =>
+        (a.automationEvents ?? []).map((e) => ({ ...e, provider: a.provider })),
+      ),
+    );
   }
 
   /** Automations Review 3 R03: does this provider's adapter report this client event? */
