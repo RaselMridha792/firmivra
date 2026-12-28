@@ -3,12 +3,21 @@
 import { DUE_SOON_DAYS, type InvoiceListItem } from '@firmivra/types';
 import { Badge, type BadgeTone } from '@firmivra/ui';
 import { Clock, type Icon, PaperPlaneTilt, Prohibit } from '@phosphor-icons/react';
+import { useState } from 'react';
 import { api } from '../../../../../lib/api';
+import { zonedDayKey } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { partlyPaidToo } from './partly-paid';
 
+export { dayText, firmMonth, invoiceDay } from './invoice-dates';
+
 /** Every query of the Invoices module starts here, as on the client record's Invoices tab. */
 export const INV_KEY = ['invoices'] as const;
+/**
+ * Invoices Review 3 R19: where the invoice list's address (tab, filters, search, page) and scroll are
+ * kept for an invoice's Back to Invoices & Payments (lib/list-return.ts).
+ */
+export const INVOICE_LIST_KEY = 'fv-invoices-list';
 
 /** At most this many pages of 100 are read for the KPIs, charts and the table. */
 const MAX_PAGES = 20;
@@ -23,7 +32,7 @@ export function useAllInvoices() {
     let cursor: string | undefined;
     let paymentsEnabled = false;
     // IP-F06: the firm's calendar date, which every date rule on these screens counts from.
-    let today = localToday();
+    let today = '';
     for (let page = 0; page < MAX_PAGES; page += 1) {
       // IP-F10: archived ones too: the cards count all the money; the table leaves them to its
       // Archived tab.
@@ -204,25 +213,20 @@ export const moneyWhole = (cents: number) =>
     maximumFractionDigits: 0,
   }).format(cents / 100);
 
-/** "09/15/2026" from a calendar date or an instant. */
-export const dayText = (value: string | null | undefined) => {
-  if (!value) return '—';
-  const d = value.length === 10 ? new Date(`${value}T12:00:00`) : new Date(value);
-  return new Intl.DateTimeFormat('en-US', {
-    month: '2-digit',
-    day: '2-digit',
-    year: 'numeric',
-  }).format(d);
-};
-
-/** Today on this computer, YYYY-MM-DD. */
-export const localToday = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-};
-
-/** The day an invoice counts from: when it was issued, else when it was made. */
-export const invoiceDay = (i: InvoiceListItem) => (i.issuedAt ?? i.createdAt).slice(0, 10);
+/**
+ * Today on the firm's calendar, YYYY-MM-DD: the date rules and date defaults of these screens count
+ * from it, whatever the viewer's computer is set to (a member in Dhaka sees a New York firm's day).
+ * From the firm's time zone (the shared `availability` query the header clock reads); undefined
+ * until it is known, so a screen never shows the computer's day first. If the zone can't be read,
+ * the computer's day.
+ */
+export function useFirmToday(): string | undefined {
+  const availability = useApiQuery(['availability'], () => api.availability.get());
+  const [now] = useState(() => new Date().toISOString());
+  const zone = availability.data?.timezone;
+  if (zone) return zonedDayKey(now, zone);
+  return availability.isError ? zonedDayKey(now, undefined) : undefined;
+}
 
 /** "125.50" or "$1,250" typed in a money field, as cents; NaN when it is not an amount. */
 export const toCents = (input: string) => {

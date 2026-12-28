@@ -46,6 +46,39 @@ const PlanYear = z.number().int().min(2000).max(2100);
 const QueryYear = z.coerce.number().int().min(2000).max(2100);
 
 export const TaxPlanId = z.uuid();
+
+/**
+ * Review 3 R13: a plan's custom goals, the client's own goals in their own words. Any number up to
+ * 20, each 1 to 200 characters on one line, no two the same ignoring case (the database checks the
+ * same). They are kept in the order given.
+ */
+export const MAX_CUSTOM_GOALS = 20;
+export const CUSTOM_GOAL_MAX_LENGTH = 200;
+export const CustomGoals = z
+  .array(text(CUSTOM_GOAL_MAX_LENGTH, 'one', 'Write the goal'))
+  .max(MAX_CUSTOM_GOALS, `A plan takes at most ${MAX_CUSTOM_GOALS} custom goals`)
+  .superRefine((goals, ctx) => {
+    const seen = new Set<string>();
+    goals.forEach((goal, index) => {
+      const key = goal.trim().toLowerCase();
+      if (seen.has(key))
+        ctx.addIssue({
+          code: 'custom',
+          path: [index],
+          message: 'This goal is already on the plan',
+        });
+      seen.add(key);
+    });
+  });
+
+/** Review 3 R11-R12: how a manual approval reached the firm, in words. */
+export const TAX_PLAN_APPROVAL_METHOD_LABELS: Record<TaxPlanApprovalManualMethod, string> = {
+  EMAIL: 'Email',
+  PHONE: 'Phone',
+  IN_PERSON: 'In person',
+  SIGNED_DOCUMENT: 'Signed document',
+  OTHER: 'Other',
+};
 export const PlanStrategyId = z.uuid();
 export const PlanDocumentId = z.uuid();
 export const PlanningStrategyId = z.uuid();
@@ -325,6 +358,13 @@ export const PlanDocument = z.object({
   fileName: z.string(),
   category: z.string().nullable(),
   planStrategyId: PlanStrategyId.nullable(),
+  /**
+   * Review 3 R04: the client sees this file with the plan. Off until staff share it; a version
+   * sent to the client keeps the files shared at that moment.
+   */
+  sharedWithClient: z.boolean(),
+  /** False for a firm-only (internal) document: it is never shown to a client. */
+  shareable: z.boolean(),
   addedBy: MemberRef.nullable(),
   addedAt: DateTime,
 });
@@ -371,6 +411,8 @@ export const PlanApproval = z.object({
   id: z.uuid(),
   version: z.number().int(),
   method: z.enum(['PORTAL', 'MANUAL']),
+  /** Review 3 R11-R12: how a manual approval reached the firm; null for the client's own (PORTAL). */
+  manualMethod: TaxPlanApprovalManualMethod.nullable(),
   approvedOn: CalendarDate,
   /** How a manual approval was documented. */
   note: z.string().nullable(),
@@ -466,7 +508,10 @@ export const TaxPlanDetail = TaxPlanRow.extend({
   filingStatus: TaxFilingStatus.nullable(),
   entityType: z.string().nullable(),
   goals: z.array(PlanningGoal),
+  /** The first custom goal, as plans kept it before Review 3 R13 (one "Other" goal). */
   otherGoal: z.string().nullable(),
+  /** Review 3 R13: the client's own goals, in the order staff gave them (at most 20). */
+  customGoals: z.array(z.string()),
   /** Internal notes: staff only. */
   notes: z.string().nullable(),
   /** Shown to the client only when set. */
@@ -566,7 +611,10 @@ export const CreateTaxPlanRequest = z.strictObject({
   filingStatus: TaxFilingStatus.nullable().optional(),
   entityType: clearable(text(60)),
   goals: z.array(PlanningGoal).max(10).optional().default([]),
+  /** The single "Other" goal of before R13: alone, it is the plan's one custom goal. */
   otherGoal: clearable(text(300)),
+  /** Review 3 R13: the custom goals. With any, the plan's goals include OTHER. */
+  customGoals: CustomGoals.optional(),
   assignedUserId: z.uuid().nullable().optional(),
   targetCompletionOn: CalendarDate.nullable().optional(),
   nextDiscussionOn: CalendarDate.nullable().optional(),
@@ -587,7 +635,10 @@ export const UpdateTaxPlanRequest = z
     filingStatus: TaxFilingStatus.nullable().optional(),
     entityType: clearable(text(60)),
     goals: z.array(PlanningGoal).max(10).optional(),
+    /** The single "Other" goal of before R13: alone, it replaces the plan's custom goals. */
     otherGoal: clearable(text(300)),
+    /** Review 3 R13: the whole list, replacing the one kept. OTHER follows it in `goals`. */
+    customGoals: CustomGoals.optional(),
     notes: clearable(text(5_000, 'many')),
     clientNotes: clearable(text(5_000, 'many')),
     assignedUserId: z.uuid().nullable().optional(),
@@ -712,6 +763,62 @@ export const AttachPlanDocumentRequest = z.strictObject({
 export type AttachPlanDocumentRequest = z.input<typeof AttachPlanDocumentRequest>;
 
 /**
+ * Review 3 R04: PATCH .../plans/{id}/documents/{documentId}. Staff decide, file by file, whether
+ * the client sees a file attached to the plan. A firm-only (internal) document is never shared:
+ * 409 DOCUMENT_NOT_ALLOWED. The client sees the files shared when the version they have was sent;
+ * unsharing takes a file away from them at once.
+ */
+export const SharePlanDocumentRequest = z.strictObject({ sharedWithClient: z.boolean() });
+export type SharePlanDocumentRequest = z.input<typeof SharePlanDocumentRequest>;
+
+/** A file the client gets with a plan (Review 3 R04). */
+export const PlanClientFile = z.object({
+  documentId: z.uuid(),
+  fileName: z.string(),
+  category: z.string().nullable(),
+});
+export type PlanClientFile = z.infer<typeof PlanClientFile>;
+
+/**
+ * Review 3 R04: GET .../plans/{id}/client-view, the Client Plan: exactly what the client is given
+ * if the plan is sent as it stands (the same content the PDF and the portal show), next to what
+ * they have now. Never the internal notes, the figures, the assumptions or an unshared file.
+ */
+export const TaxPlanClientView = z.object({
+  planName: z.string(),
+  planYear: z.number().int(),
+  clientName: z.string(),
+  /** The note written for the client; null when there is none. */
+  clientNotes: z.string().nullable(),
+  strategies: z.array(
+    z.object({
+      name: z.string(),
+      category: StrategyCategory,
+      /** Null: no estimate could be made. */
+      estimatedSavingsCents: z.number().int().nullable(),
+    }),
+  ),
+  projectedSavingsCents: z.number().int().nullable(),
+  disclaimer: z.string(),
+  /** The files shared with the client now: they go with the next version sent. */
+  documents: z.array(PlanClientFile),
+  /**
+   * What the client has in the portal now: the newest version sent or delivered and the files they
+   * can open with it. Null when the plan was never sent.
+   */
+  sent: z
+    .object({
+      version: z.number().int().min(1),
+      sentAt: DateTime,
+      documents: z.array(PlanClientFile),
+      /** The plan as it stands differs from that version (content, note or shared files). */
+      changedSince: z.boolean(),
+    })
+    .nullable(),
+});
+export type TaxPlanClientView = z.infer<typeof TaxPlanClientView>;
+
+/**
  * POST .../plans/{id}/status: moves the plan along. IMPLEMENTED needs a strategy in progress or
  * done, CLOSED stops further work; going back to DRAFT is for a plan never finalized. 409
  * INVALID_STATUS otherwise.
@@ -765,11 +872,12 @@ export type StaffApprovePlanRequest = z.input<typeof StaffApprovePlanRequest>;
  * Review 2 workflow: POST .../plans/{id}/approvals records the client's documented approval of an
  * exact version sent for review (the newest by default), with its date (never after today) and how
  * it was documented, optionally with the proof (a document of the client's): Client Approved.
- * `manualMethod` is how the approval reached the firm (Review 3 R11-R12); left out, it is OTHER.
+ * `manualMethod` is how the approval reached the firm (Review 3 R11-R12): staff choose it, it has
+ * no default.
  */
 export const RecordPlanApprovalRequest = z.strictObject({
   version: z.number().int().min(1).optional(),
-  manualMethod: TaxPlanApprovalManualMethod.optional(),
+  manualMethod: TaxPlanApprovalManualMethod,
   approvedOn: CalendarDate,
   note: text(2_000, 'many'),
   documentId: z.uuid().nullable().optional(),
@@ -866,6 +974,12 @@ export const PlanVersionDetail = PlanVersionRow.extend({
   inputs: z.array(PlanInput).nullable(),
   projectedSavingsCents: z.number().int().nullable(),
   disclaimer: z.string(),
+  /**
+   * Review 3 R04: the note written for the client and the files shared with them when the version
+   * was kept. A version kept before R04 has no files on record.
+   */
+  clientNotes: z.string().nullable(),
+  sharedDocuments: z.array(PlanClientFile),
 });
 export type PlanVersionDetail = z.infer<typeof PlanVersionDetail>;
 
@@ -878,6 +992,307 @@ export const PlanPdfQuery = z.strictObject({
 });
 export type PlanPdfQuery = z.input<typeof PlanPdfQuery>;
 export type PlanPdfMode = z.output<typeof PlanPdfQuery>['mode'];
+
+/**
+ * Review 3 (R02): the plan's Word-style document view. Its sections are the plan's client-facing
+ * content, read from the plan (or from a kept version's own snapshot), never typed again: the
+ * same sections as its PDF. Staff notes, figures, assumptions and files are never in it.
+ */
+export const PlanWordDocument = z.object({
+  firmName: z.string(),
+  clientName: z.string(),
+  planName: z.string(),
+  taxYear: z.number().int(),
+  /** The kept version shown; null for the plan as it is now, while it is being worked on. */
+  version: z.number().int().nullable(),
+  /** Not a kept version: marked Draft (or Working copy for a closed plan). */
+  draft: z.boolean(),
+  workingCopy: z.boolean(),
+  /** A closed plan's final kept version (the newest sent, else the newest kept). */
+  finalVersion: z.number().int().nullable(),
+  /** The day the version was kept, or today in the firm's zone for a draft (YYYY-MM-DD). */
+  date: z.string(),
+  clientNotes: z.string().nullable(),
+  strategies: z.array(
+    z.object({
+      name: z.string(),
+      category: z.string(),
+      estimateCents: z.number().int().nullable(),
+    }),
+  ),
+  projectedSavingsCents: z.number().int().nullable(),
+  disclaimer: z.string(),
+  /** The firm's brand colour (`#rrggbb`), or null. */
+  brandColor: z.string().nullable(),
+  /** The firm's logo for a white page (PNG or JPEG) as a data URL, or null when it has none. */
+  logo: z.string().nullable(),
+});
+export type PlanWordDocument = z.infer<typeof PlanWordDocument>;
+
+/** R02: where the firm's logo sits on the page, or hidden. */
+export const PlanDocumentLogo = z.enum(['left', 'center', 'right', 'none']);
+export type PlanDocumentLogo = z.infer<typeof PlanDocumentLogo>;
+/** R02: the page margins: 0.5, 1 or 1.5 inches. */
+export const PlanDocumentMargins = z.enum(['narrow', 'normal', 'wide']);
+export type PlanDocumentMargins = z.infer<typeof PlanDocumentMargins>;
+/**
+ * R02: the plan as an editable Word file (.docx) takes no choices: it uses the layout saved with
+ * the plan (or with the kept version). Anything in the query is refused.
+ */
+export const PlanDocxQuery = z.strictObject({});
+
+// ---------- R02: the document's layout (tax_plan_layouts) ----------
+//
+// The plan's document as staff lay it out in Document View, one layout per plan for every staff
+// member: where the logo sits, the margins, the text they changed (anything left out is the
+// plan's own text), and text boxes and pictures placed on a page. The working copy is the one
+// they change; when a version is kept (finalized, sent or delivered) the working copy is frozen
+// with it and never changes. Download Word and the PDF use it. Positions are in points (1/72
+// inch) from the top left corner of a US Letter page.
+
+/** A US Letter page, in points. */
+export const PLAN_PAGE_POINTS = { width: 612, height: 792 } as const;
+export const PLAN_LAYOUT_LIMITS = {
+  /** The whole layout as JSON, in UTF-8 bytes (the API answers 413 LAYOUT_TOO_LARGE above it). */
+  maxBytes: 262_144,
+  titleChars: 300,
+  headingChars: 120,
+  boxes: 40,
+  boxChars: 2_000,
+  pictures: 12,
+  /** The last page a box or a picture can be placed on. */
+  pages: 40,
+  /** The narrowest text box and the smallest picture side, in points. */
+  minBoxWidth: 72,
+  minPictureSide: 18,
+  /** A text box's first line needs this much room above the page's bottom edge. */
+  boxLineRoom: 18,
+  /** A picture file, in bytes (5 MB). */
+  pictureMaxBytes: 5 * 1024 * 1024,
+} as const;
+/** The picture files Word and the PDF can both hold. */
+export const PLAN_LAYOUT_PICTURE_TYPES = ['image/png', 'image/jpeg'] as const;
+export const PlanLayoutPictureType = z.enum(PLAN_LAYOUT_PICTURE_TYPES);
+export type PlanLayoutPictureType = z.infer<typeof PlanLayoutPictureType>;
+
+/** A position or size on the page, kept to a tenth of a point. */
+const points = (min: number, max: number) =>
+  z
+    .number()
+    .finite()
+    .min(min)
+    .max(max)
+    .transform((n) => Math.round(n * 10) / 10);
+const LayoutPage = z
+  .number()
+  .int()
+  .min(1)
+  .max(PLAN_LAYOUT_LIMITS.pages, `Place it on page ${PLAN_LAYOUT_LIMITS.pages} or before`);
+/** Half a point of give for positions rounded on the way in. */
+const EDGE = 0.5;
+
+/**
+ * The headings and the "Prepared for" line staff changed in the document. A key left out is the
+ * document's own text (see `planDocumentTexts`). The title and the notes are not here: they are the
+ * plan's own name and note for the client, one source for the document, the Client Plan and the
+ * client's portal (a save changes them in the plan: `SavePlanLayoutRequest.plan`).
+ */
+export const PlanLayoutTexts = z.strictObject({
+  preparedFor: text(PLAN_LAYOUT_LIMITS.titleChars, 'one', 'Write who the plan is for').optional(),
+  notesHeading: text(PLAN_LAYOUT_LIMITS.headingChars, 'one', 'Write the heading').optional(),
+  strategiesHeading: text(PLAN_LAYOUT_LIMITS.headingChars, 'one', 'Write the heading').optional(),
+  importantHeading: text(PLAN_LAYOUT_LIMITS.headingChars, 'one', 'Write the heading').optional(),
+});
+export type PlanLayoutTexts = z.infer<typeof PlanLayoutTexts>;
+export type PlanLayoutTextKey = keyof PlanLayoutTexts;
+export const PLAN_LAYOUT_TEXT_KEYS = [
+  'preparedFor',
+  'notesHeading',
+  'strategiesHeading',
+  'importantHeading',
+] as const satisfies readonly PlanLayoutTextKey[];
+
+/** A text box on a page: its top left corner, its width and its text (it is as tall as that). */
+export const PlanLayoutBox = z
+  .strictObject({
+    id: z.uuid(),
+    page: LayoutPage,
+    x: points(0, PLAN_PAGE_POINTS.width - PLAN_LAYOUT_LIMITS.minBoxWidth),
+    y: points(0, PLAN_PAGE_POINTS.height - PLAN_LAYOUT_LIMITS.boxLineRoom),
+    width: points(PLAN_LAYOUT_LIMITS.minBoxWidth, PLAN_PAGE_POINTS.width),
+    text: text(PLAN_LAYOUT_LIMITS.boxChars, 'many', 'Write the text, or delete the text box'),
+  })
+  .refine((b) => b.x + b.width <= PLAN_PAGE_POINTS.width + EDGE, {
+    path: ['width'],
+    message: 'Keep the text box on the page',
+  });
+export type PlanLayoutBox = z.infer<typeof PlanLayoutBox>;
+
+/** A picture on a page: the file's id (uploaded under the firm's own storage), place and size. */
+export const PlanLayoutPicture = z
+  .strictObject({
+    id: z.uuid(),
+    type: PlanLayoutPictureType,
+    page: LayoutPage,
+    x: points(0, PLAN_PAGE_POINTS.width - PLAN_LAYOUT_LIMITS.minPictureSide),
+    y: points(0, PLAN_PAGE_POINTS.height - PLAN_LAYOUT_LIMITS.minPictureSide),
+    width: points(PLAN_LAYOUT_LIMITS.minPictureSide, PLAN_PAGE_POINTS.width),
+    height: points(PLAN_LAYOUT_LIMITS.minPictureSide, PLAN_PAGE_POINTS.height),
+  })
+  .refine(
+    (p) =>
+      p.x + p.width <= PLAN_PAGE_POINTS.width + EDGE &&
+      p.y + p.height <= PLAN_PAGE_POINTS.height + EDGE,
+    { path: ['width'], message: 'Keep the picture on the page' },
+  );
+export type PlanLayoutPicture = z.infer<typeof PlanLayoutPicture>;
+
+export const PlanLayout = z
+  .strictObject({
+    logo: PlanDocumentLogo,
+    margins: PlanDocumentMargins,
+    texts: PlanLayoutTexts,
+    boxes: z
+      .array(PlanLayoutBox)
+      .max(
+        PLAN_LAYOUT_LIMITS.boxes,
+        `A document takes at most ${PLAN_LAYOUT_LIMITS.boxes} text boxes`,
+      ),
+    pictures: z
+      .array(PlanLayoutPicture)
+      .max(
+        PLAN_LAYOUT_LIMITS.pictures,
+        `A document takes at most ${PLAN_LAYOUT_LIMITS.pictures} pictures`,
+      ),
+  })
+  .superRefine((layout, ctx) => {
+    const seen = new Set<string>();
+    for (const [list, items] of [
+      ['boxes', layout.boxes],
+      ['pictures', layout.pictures],
+    ] as const) {
+      items.forEach((item, index) => {
+        if (seen.has(item.id))
+          ctx.addIssue({ code: 'custom', path: [list, index, 'id'], message: 'Used twice' });
+        seen.add(item.id);
+      });
+    }
+  });
+export type PlanLayout = z.infer<typeof PlanLayout>;
+export type PlanLayoutInput = z.input<typeof PlanLayout>;
+
+/** A plan nobody laid out yet: the logo on the left, 1 inch margins, the plan's own text. */
+export const DEFAULT_PLAN_LAYOUT: PlanLayout = {
+  logo: 'left',
+  margins: 'normal',
+  texts: {},
+  boxes: [],
+  pictures: [],
+};
+
+/** The layout's size as the API counts it: its JSON in UTF-8 bytes. */
+export const planLayoutBytes = (layout: PlanLayoutInput): number =>
+  new TextEncoder().encode(JSON.stringify(layout)).byteLength;
+
+/** The document's own headings, when staff have not changed them. */
+export const PLAN_DOCUMENT_HEADINGS = {
+  notesHeading: 'Notes for you',
+  strategiesHeading: 'Recommended strategies',
+  importantHeading: 'Important',
+} as const;
+
+/** Every changeable text of the document: the plan's own, and staff's changed headings. */
+export type PlanDocumentTexts = Record<PlanLayoutTextKey | 'title' | 'notes', string>;
+export function planDocumentTexts(
+  doc: { planName: string; clientName: string; clientNotes: string | null },
+  texts: PlanLayoutTexts = {},
+): PlanDocumentTexts {
+  return {
+    title: doc.planName,
+    preparedFor: texts.preparedFor ?? `Prepared for ${doc.clientName}`,
+    notesHeading: texts.notesHeading ?? PLAN_DOCUMENT_HEADINGS.notesHeading,
+    notes: doc.clientNotes ?? '',
+    strategiesHeading: texts.strategiesHeading ?? PLAN_DOCUMENT_HEADINGS.strategiesHeading,
+    importantHeading: texts.importantHeading ?? PLAN_DOCUMENT_HEADINGS.importantHeading,
+  };
+}
+
+/**
+ * GET .../plans/{id}/layout (the working copy) and .../plans/{id}/versions/{version}/layout (the
+ * layout kept with that version; a version kept with none has the default one).
+ */
+export const PlanLayoutView = z.object({
+  layout: PlanLayout,
+  /** Null: the working copy. */
+  version: z.number().int().nullable(),
+  /** False until someone saves it (the defaults are shown). */
+  saved: z.boolean(),
+  /** Send it back with a save: someone else's save in between is 409 SAVE_CONFLICT. */
+  etag: z.string().nullable(),
+  updatedAt: DateTime.nullable(),
+  /** Who saved it last, by name; null when nobody has (or the member left the firm). */
+  updatedByName: z.string().nullable(),
+  /**
+   * The viewer may change it now: the working copy of a plan whose content can be changed (not
+   * archived, closed or finalized), for staff who may edit plans. A kept version's never changes.
+   */
+  canEdit: z.boolean(),
+  /** Why the plan's document cannot be changed now, in words; null when it can (or for a version). */
+  lockedReason: z.string().nullable(),
+  /** The title and the note, as the plan has them now; null for a kept version. */
+  plan: z
+    .object({ name: z.string(), clientNotes: z.string().nullable(), etag: z.string() })
+    .nullable(),
+});
+export type PlanLayoutView = z.infer<typeof PlanLayoutView>;
+
+/**
+ * PUT .../plans/{id}/layout: saves the working copy for every staff member. `etag` is the one read
+ * (null when it was never saved). 413 LAYOUT_TOO_LARGE above `PLAN_LAYOUT_LIMITS.maxBytes`; a
+ * picture that was not uploaded for this plan is 400. `plan` changes the plan's own name (the
+ * document's title) or note for the client in the same save, with the plan's etag as it was read.
+ * From Finalized on it is 409 like any other change of the plan's content.
+ */
+export const SavePlanLayoutRequest = z.strictObject({
+  etag: z.string().max(64).nullable(),
+  layout: PlanLayout,
+  plan: z
+    .strictObject({
+      etag: z.string().min(1).max(100),
+      name: text(200).optional(),
+      clientNotes: clearable(text(5_000, 'many')),
+    })
+    .optional(),
+});
+export type SavePlanLayoutRequest = z.input<typeof SavePlanLayoutRequest>;
+
+/** POST .../plans/{id}/layout/pictures/upload: step 1, a PUT ticket for a PNG or JPEG picture. */
+export const CreatePlanPictureUploadRequest = z.strictObject({
+  contentType: PlanLayoutPictureType,
+  sizeBytes: z
+    .number()
+    .int()
+    .min(1)
+    .max(PLAN_LAYOUT_LIMITS.pictureMaxBytes, 'Use a picture of at most 5 MB'),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/, 'Not a SHA-256'),
+});
+export type CreatePlanPictureUploadRequest = z.input<typeof CreatePlanPictureUploadRequest>;
+
+/** POST .../plans/{id}/layout/pictures: step 3, the stored file checked and ready to place. */
+export const ConfirmPlanPictureUploadRequest = z.strictObject({
+  uploadToken: z.string().min(1).max(8_000),
+});
+export type ConfirmPlanPictureUploadRequest = z.input<typeof ConfirmPlanPictureUploadRequest>;
+
+/** A picture ready to place: its id, its real type and its size in pixels. */
+export const PlanPictureFile = z.object({
+  id: z.uuid(),
+  type: PlanLayoutPictureType,
+  widthPx: z.number().int().positive(),
+  heightPx: z.number().int().positive(),
+});
+export type PlanPictureFile = z.infer<typeof PlanPictureFile>;
+export const PlanPictureId = z.uuid();
 
 // ---------- Strategy library ----------
 
@@ -1382,5 +1797,7 @@ export const TaxPlanningErrorCode = z.enum([
   'DOCUMENT_NOT_ALLOWED',
   /** 503: the estimate could not be calculated now; the plan is saved without one. */
   'CALCULATION_UNAVAILABLE',
+  /** 413: R02, the document's layout is larger than `PLAN_LAYOUT_LIMITS.maxBytes`. */
+  'LAYOUT_TOO_LARGE',
 ]);
 export type TaxPlanningErrorCode = z.infer<typeof TaxPlanningErrorCode>;

@@ -3,6 +3,17 @@ import {
   ApiRequestError,
   AttachPlanDocumentRequest,
   CalculateSavingsRequest,
+  ConfirmPlanPictureUploadRequest,
+  CreatePlanPictureUploadRequest,
+  DEFAULT_PLAN_LAYOUT,
+  PLAN_LAYOUT_LIMITS,
+  PLAN_LAYOUT_PICTURE_TYPES,
+  SavePlanLayoutRequest,
+  planDocumentTexts,
+  planLayoutBytes,
+  type PlanLayout,
+  type PlanLayoutPictureType,
+  type PlanLayoutView,
   CreatePlanningStrategyRequest,
   CreateTaxOpportunityRequest,
   CreateTaxPlanRequest,
@@ -24,6 +35,7 @@ import {
   SendPlanRequest,
   SendPlanningResourceRequest,
   SetPlanStatusRequest,
+  SharePlanDocumentRequest,
   TAX_PLANNING_DISCLAIMER,
   TaxOpportunitiesQuery,
   TaxPlansQuery,
@@ -36,6 +48,7 @@ import {
   type MemberRef,
   type PlanInput,
   type PlanStrategy,
+  type PlanWordDocument,
   type PlanVersionDetail,
   type PlanAction,
   type PlanApproval,
@@ -61,7 +74,23 @@ import {
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
+import { mockPlanDocx } from './plan-docx';
 import { mockPlanPdf, mockPlanPdfName } from './plan-pdf';
+
+/** Mock mode only: the firm's logo for the plan's document view (a synthetic badge). */
+const mockLogo = () =>
+  `data:image/svg+xml,${encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="48"><rect width="180" height="48" rx="8" fill="#0a5c8f"/><text x="90" y="31" font-family="Arial" font-size="18" font-weight="bold" fill="#ffffff" text-anchor="middle">LVP (sample)</text></svg>',
+  )}`;
+
+/** Mock mode only: the bytes of a saved document picture (a one-pixel synthetic PNG). */
+const mockPicture = () =>
+  Uint8Array.from(
+    atob(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    ),
+    (c) => c.charCodeAt(0),
+  );
 
 /**
  * Mock data for `api.taxPlanning` (R55 contract, Tax Planning & Strategy). Synthetic clients only,
@@ -131,6 +160,21 @@ const saveOffline = (): void => {
     }
   };
   if (on()) throw fail(503, 'UNAVAILABLE', 'The plan could not be saved. Try again in a moment.');
+};
+/**
+ * Review 3 (R02): a spec's switch for another staff member's save in between (sessionStorage
+ * 'firmivra-mock:tax-plan-other-save' = 'on'), once: true just before the next save of a plan's
+ * document or details.
+ */
+const otherSave = (): boolean => {
+  try {
+    const key = 'firmivra-mock:tax-plan-other-save';
+    if (typeof window === 'undefined' || window.sessionStorage.getItem(key) !== 'on') return false;
+    window.sessionStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
 };
 const ALEX: MemberRef = { userId: '0199c0f0-0b00-7000-8000-000000000011', name: 'Alex Rivera' };
 
@@ -441,6 +485,74 @@ export function createTaxPlanningMock({
     await mockDelay();
     return copy(work());
   };
+  /** Review 3 (R02): the plan's client-facing sections, as the document view shows them. */
+  const documentOf = (pid: string, v?: number): PlanWordDocument => {
+    const p = findPlan(pid);
+    const kept =
+      v !== undefined
+        ? p._versions.find((r) => r.version === v)
+        : CONTENT_FROZEN.includes(p.status)
+          ? p._versions[0]
+          : undefined;
+    if (v !== undefined && !kept) throw fail(404, 'NOT_FOUND', 'That version was not found.');
+    const working = !kept && p.status === 'CLOSED';
+    const final = p._versions.find((r) => r.event === 'SENT')?.version ?? p._versions[0]?.version;
+    const label: Record<string, string> = {
+      RETIREMENT: 'Retirement',
+      DEDUCTIONS: 'Deductions',
+      BUSINESS: 'Business',
+      CREDITS: 'Credits',
+      ENTITY: 'Entity',
+      TIMING: 'Timing',
+      INVESTMENT: 'Investment',
+      ESTATE_OTHER: 'Estate & Other',
+    };
+    const strategies = kept
+      ? kept.strategies
+      : p.strategies.filter((s) => s.selected && s.status !== 'DECLINED');
+    const note = (kept ? kept.clientNotes : p.clientNotes)?.trim();
+    return {
+      firmName: 'LVP Accounting & Taxes',
+      clientName: p.client.name,
+      planName: kept?.planName ?? p.name,
+      taxYear: kept?.taxYear ?? p.planYear,
+      version: kept?.version ?? null,
+      draft: !kept,
+      workingCopy: working,
+      finalVersion: working ? (final ?? null) : null,
+      date: (kept?.createdAt ?? new Date().toISOString()).slice(0, 10),
+      clientNotes: note ? note : null,
+      strategies: strategies.map((s) => ({
+        name: s.name,
+        category: (s.category && label[s.category]) || 'Other',
+        estimateCents: s.estimate.cents,
+      })),
+      projectedSavingsCents: kept ? kept.projectedSavingsCents : p.projectedSavingsCents,
+      disclaimer: kept?.disclaimer ?? p.disclaimer,
+      brandColor: '#0a5c8f',
+      logo: mockLogo(),
+    };
+  };
+  /**
+   * Review 3 (R02): each plan's saved layouts, as the API keeps them: `<plan>:now` is the working
+   * copy, `<plan>:<version>` the layout kept with a version (fake).
+   */
+  type SavedLayout = { layout: PlanLayout; etag: string; updatedAt: string; updatedByName: string };
+  const layouts = new Map<string, SavedLayout>();
+  /** The pictures uploaded in this mock, by id (fake). */
+  const pictures = new Map<string, PlanLayoutPictureType>();
+  const layoutOf = (pid: string, v?: number) => {
+    const saved = layouts.get(`${pid}:${v ?? 'now'}`) ?? null;
+    return { saved, layout: saved?.layout ?? DEFAULT_PLAN_LAYOUT };
+  };
+  /** As the API: the plan with frozen content is shown as its newest kept version. */
+  const shownVersion = (p: ReturnType<typeof findPlan>) =>
+    CONTENT_FROZEN.includes(p.status) ? p._versions[0]?.version : undefined;
+  /** A kept version keeps the working copy's layout (a delivery: the approved version's). */
+  const freezeLayout = (pid: string, version: number, from?: number) => {
+    const source = layouts.get(`${pid}:${from ?? 'now'}`);
+    if (source) layouts.set(`${pid}:${version}`, { ...copy(source), updatedAt: nowIso() });
+  };
   const CONTENT_FROZEN: readonly string[] = [
     'FINALIZED',
     'AWAITING_CLIENT',
@@ -604,11 +716,27 @@ export function createTaxPlanningMock({
       entityType: c.label,
       goals: ['REDUCE_TAXABLE_INCOME', 'INCREASE_RETIREMENT_SAVINGS'],
       otherGoal: null,
+      customGoals: [],
       notes: null,
       clientNotes: null,
       inputs,
       strategies,
-      documents: [],
+      // Review 3 R04: the first client's current plan has one file attached and not yet shared.
+      documents:
+        clientIdx === 0 && name === `${YEAR} Tax Plan`
+          ? [
+              {
+                documentId: uid('d5f0', 1),
+                fileName: 'Client_Document.pdf',
+                category: null,
+                planStrategyId: null,
+                sharedWithClient: false,
+                shareable: true,
+                addedBy: mockMe,
+                addedAt: at,
+              },
+            ]
+          : [],
       overlapNotes: [],
       staleData: false,
       disclaimer: TAX_PLANNING_DISCLAIMER,
@@ -1053,6 +1181,8 @@ export function createTaxPlanningMock({
       inputs: p.inputs,
       projectedSavingsCents: p.projectedSavingsCents,
       disclaimer: TAX_PLANNING_DISCLAIMER,
+      clientNotes: p.clientNotes,
+      sharedDocuments: [],
     };
     p._versions = [
       { ...kept, event: 'SENT' },
@@ -1063,6 +1193,7 @@ export function createTaxPlanningMock({
         id: id('d740'),
         version: 1,
         method: 'MANUAL',
+        manualMethod: 'PHONE',
         approvedOn: nowIso().slice(0, 10),
         note: 'Approved by phone, confirmed by email (fake).',
         documentId: null,
@@ -1094,6 +1225,8 @@ export function createTaxPlanningMock({
       inputs: left.inputs,
       projectedSavingsCents: left.projectedSavingsCents,
       disclaimer: TAX_PLANNING_DISCLAIMER,
+      clientNotes: left.clientNotes,
+      sharedDocuments: [],
     };
     left.version = 2;
     left._versions = [
@@ -1105,6 +1238,16 @@ export function createTaxPlanningMock({
     plans.push(bare, left);
   }
   liveConflict = (p) => workflowOf(p).conflict;
+  /** R13: OTHER goes with the custom goals (on with any, off with none). */
+  const withOther = (goals: TaxPlanDetail['goals'], custom: string[]): TaxPlanDetail['goals'] => [
+    ...goals.filter((g) => g !== 'OTHER'),
+    ...(custom.length > 0 ? (['OTHER'] as const) : []),
+  ];
+  /** R04: the plan's files shared with the client now. */
+  const sharedFiles = (p: TaxPlanDetail) =>
+    p.documents
+      .filter((d) => d.sharedWithClient && d.shareable)
+      .map((d) => ({ documentId: d.documentId, fileName: d.fileName, category: d.category }));
   const findPlan = (pid: string) => {
     const p = plans.find((x) => x.id === pid);
     if (!p) throw fail(404, 'NOT_FOUND', 'That plan was not found.');
@@ -1139,21 +1282,56 @@ export function createTaxPlanningMock({
     if (p.status === 'CLOSED') throw fail(409, 'INVALID_STATUS', 'A closed plan cannot be changed');
   };
   /** C27 as the API: from Finalized on, the content changes only through Revise. */
-  const frozen = (p: TaxPlanDetail) => {
-    if (!CONTENT_FROZEN.includes(p.status)) return;
-    throw fail(
-      409,
-      'INVALID_STATUS',
-      p.status === 'READY_FOR_REVIEW'
+  const frozenReason = (p: TaxPlanDetail) =>
+    !CONTENT_FROZEN.includes(p.status)
+      ? null
+      : p.status === 'READY_FOR_REVIEW'
         ? 'Use Start Revision to change the plan'
-        : 'Use Revise to change a finalized plan',
-    );
+        : 'Use Revise to change a finalized plan';
+  const frozen = (p: TaxPlanDetail) => {
+    const reason = frozenReason(p);
+    if (reason) throw fail(409, 'INVALID_STATUS', reason);
+  };
+  /** Review 3 (R02) as the API: a saved layout, or why it cannot be changed. */
+  const layoutView = (p: ReturnType<typeof findPlan>, v?: number): PlanLayoutView => {
+    const kept = layoutOf(p.id, v ?? shownVersion(p));
+    const lockedReason =
+      v !== undefined
+        ? null
+        : p.archived
+          ? 'Restore the plan before changing it'
+          : p.status === 'CLOSED'
+            ? 'A closed plan cannot be changed'
+            : frozenReason(p);
+    return {
+      layout: kept.layout,
+      version: v ?? null,
+      saved: kept.saved !== null,
+      etag: v === undefined ? (kept.saved?.etag ?? null) : null,
+      updatedAt: kept.saved?.updatedAt ?? null,
+      updatedByName: kept.saved?.updatedByName ?? null,
+      canEdit: v === undefined && role !== 'STAFF' && lockedReason === null,
+      lockedReason,
+      plan: v === undefined ? { name: p.name, clientNotes: p.clientNotes, etag: p.etag } : null,
+    };
   };
   /** Review 2 workflow: work begins by itself, so a change moves Draft or Scheduled to In Progress. */
   const work = (p: TaxPlanDetail) => {
     if (p.status !== 'DRAFT' && p.status !== 'SCHEDULED') return;
     planEvent(p, 'STATUS', p.status, 'IN_PROGRESS', null);
     p.status = 'IN_PROGRESS';
+  };
+  /** Another staff member (Alex) saves the plan's document, with a new note, just before. */
+  const saveInBetween = (p: ReturnType<typeof findPlan>) => {
+    if (!otherSave()) return;
+    p.clientNotes = 'A note from Alex (sample).';
+    layouts.set(`${p.id}:now`, {
+      layout: { ...layoutOf(p.id).layout, margins: 'wide' },
+      etag: `l${next++}`,
+      updatedAt: nowIso(),
+      updatedByName: ALEX.name,
+    });
+    recompute(p);
   };
   const conflict = (p: { etag: string }, etag: string) => {
     if (etag !== p.etag)
@@ -1169,6 +1347,7 @@ export function createTaxPlanningMock({
       entityType: _e,
       goals: _g,
       otherGoal: _o,
+      customGoals: _cg,
       notes: _n,
       clientNotes: _c,
       inputs: _i,
@@ -1187,7 +1366,28 @@ export function createTaxPlanningMock({
       etag: _et,
       ...row
     } = strip(p as TaxPlanDetail & { _versions?: never }) as TaxPlanDetail;
-    void [_f, _e, _g, _o, _n, _c, _i, _s, _d, _ov, _sd, _di, _ce, _ch, _co, _cs, _ca, _et, _wf];
+    void [
+      _cg,
+      _f,
+      _e,
+      _g,
+      _o,
+      _n,
+      _c,
+      _i,
+      _s,
+      _d,
+      _ov,
+      _sd,
+      _di,
+      _ce,
+      _ch,
+      _co,
+      _cs,
+      _ca,
+      _et,
+      _wf,
+    ];
     return row;
   };
   const clientRow = (c: (typeof refs)[number], term?: string): PlanningClientRow => {
@@ -1442,8 +1642,12 @@ export function createTaxPlanningMock({
         p.planType = input.planType;
         p.filingStatus = input.filingStatus ?? null;
         p.entityType = input.entityType ?? p.entityType;
-        p.goals = input.goals;
-        p.otherGoal = input.otherGoal ?? null;
+        // R13, as the API: the custom goals sent, or the one "Other" goal of before; OTHER
+        // follows the custom goals.
+        p.customGoals = input.customGoals ?? (input.otherGoal ? [input.otherGoal] : []);
+        p.goals =
+          input.customGoals !== undefined ? withOther(input.goals, p.customGoals) : input.goals;
+        p.otherGoal = p.customGoals[0] ?? null;
         p.targetCompletionOn = input.targetCompletionOn ?? null;
         p.nextDiscussionOn = input.nextDiscussionOn ?? null;
         p.inputs = [];
@@ -1466,6 +1670,7 @@ export function createTaxPlanningMock({
           'etag',
         ];
         if (Object.keys(input).some((k) => !tracking.includes(k))) frozen(p);
+        saveInBetween(p);
         work(p);
         conflict(p, input.etag);
         const { etag: _e, ...fields } = input;
@@ -1474,6 +1679,16 @@ export function createTaxPlanningMock({
           p,
           Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
         );
+        // R13, as the API: the custom goals sent replace the list and OTHER follows them;
+        // without them the one "Other" goal of before is the list.
+        if (input.customGoals !== undefined) {
+          p.goals = withOther(p.goals, p.customGoals);
+        } else {
+          if (input.otherGoal !== undefined)
+            p.customGoals = input.otherGoal ? [input.otherGoal] : [];
+          if (!p.goals.includes('OTHER')) p.customGoals = [];
+        }
+        p.otherGoal = p.customGoals[0] ?? null;
         return strip(recompute(p));
       }),
     inputCatalog: () => run(() => INPUT_CATALOG),
@@ -1632,10 +1847,71 @@ export function createTaxPlanningMock({
           fileName: 'Client_Document.pdf',
           category: input.category ?? null,
           planStrategyId: input.planStrategyId ?? null,
+          sharedWithClient: false,
+          shareable: true,
           addedBy: mockMe,
           addedAt: nowIso(),
         });
         return strip(p);
+      }),
+    // Review 3 R04: staff share a plan file with the client, or stop sharing it.
+    shareDocument: (pid, did, body) =>
+      run(() => {
+        const input = parseInput(SharePlanDocumentRequest, body);
+        const p = findPlan(pid);
+        editable(p);
+        const d = p.documents.find((x) => x.documentId === did);
+        if (!d) throw fail(404, 'NOT_FOUND', 'That document is not attached to the plan.');
+        if (input.sharedWithClient && !d.shareable)
+          throw fail(
+            409,
+            'DOCUMENT_NOT_ALLOWED',
+            'A firm-only (internal) document cannot be shared with the client. Change it in Documents first.',
+          );
+        // As the API: who sees a file is not the plan's content, so its etag stays.
+        d.sharedWithClient = input.sharedWithClient;
+        return strip(p);
+      }),
+    // Review 3 R04: the Client Plan, exactly what the client is given.
+    clientView: (pid) =>
+      run(() => {
+        const p = findPlan(pid);
+        const documents = sharedFiles(p);
+        const given = p._versions.find((v) => v.event === 'SENT' || v.event === 'DELIVERED');
+        const strategies = p.strategies.filter((x) => x.selected && x.status !== 'DECLINED');
+        const ids = (files: { documentId: string }[]) =>
+          files
+            .map((d) => d.documentId)
+            .sort()
+            .join();
+        return {
+          planName: p.name,
+          planYear: p.planYear,
+          clientName: p.client.name,
+          clientNotes: p.clientNotes?.trim() || null,
+          strategies: strategies.map((x) => ({
+            name: x.name,
+            category: x.category,
+            estimatedSavingsCents: x.estimate.cents,
+          })),
+          projectedSavingsCents: p.projectedSavingsCents,
+          disclaimer: TAX_PLANNING_DISCLAIMER,
+          documents,
+          sent: given
+            ? {
+                version: given.version,
+                sentAt: given.createdAt,
+                documents: given.sharedDocuments.filter((d) =>
+                  documents.some((x) => x.documentId === d.documentId),
+                ),
+                changedSince:
+                  ids(given.sharedDocuments) !== ids(documents) ||
+                  (given.clientNotes ?? null) !== (p.clientNotes?.trim() || null) ||
+                  given.strategies.map((x) => x.name).join() !==
+                    strategies.map((x) => x.name).join(),
+              }
+            : null,
+        };
       }),
     detachDocument: (pid, did) =>
       run(() => {
@@ -1722,7 +1998,10 @@ export function createTaxPlanningMock({
           inputs: p.inputs,
           projectedSavingsCents: p.projectedSavingsCents,
           disclaimer: TAX_PLANNING_DISCLAIMER,
+          clientNotes: p.clientNotes,
+          sharedDocuments: sharedFiles(p),
         });
+        freezeLayout(p.id, p.version);
         return strip(recompute(p));
       }),
     send: (pid, body) =>
@@ -1743,7 +2022,9 @@ export function createTaxPlanningMock({
             version: v,
             event: 'DELIVERED',
             createdAt: nowIso(),
+            sharedDocuments: sharedFiles(p),
           });
+          freezeLayout(p.id, v, p._versions[1]!.version);
           flowOf(p.id).delivered = { at: nowIso(), version: v };
           planEvent(p, 'DELIVERED', p.status, p.status, null);
           return strip(p);
@@ -1755,7 +2036,10 @@ export function createTaxPlanningMock({
           version: p.version,
           event: 'SENT',
           createdAt: nowIso(),
+          // R04: the files shared with the client when it is sent go with the version.
+          sharedDocuments: sharedFiles(p),
         });
+        // Sent as finalized: the layout kept then (both are the plan's current version here).
         // C09: a plan sent for the client's review is Awaiting Client Review.
         const sentFrom = p.status;
         if (
@@ -1884,6 +2168,7 @@ export function createTaxPlanningMock({
           id: id('d710'),
           version: newest,
           method: 'MANUAL',
+          manualMethod: input.manualMethod,
           approvedOn: input.approvedOn,
           note: input.note,
           documentId: input.documentId ?? null,
@@ -2051,6 +2336,132 @@ export function createTaxPlanningMock({
             working,
           ),
         };
+      }),
+    // Review 3 (R02): the plan's document view and Word file, from the same content as the PDF: a
+    // kept version as it was kept; without one, the newest kept version while the content is
+    // frozen, else the plan as it is now, marked Draft.
+    planDocument: (pid, v) => run(() => documentOf(pid, v)),
+    planDocx: (pid, v) =>
+      run(() => {
+        const d = documentOf(pid, v);
+        const { layout } = layoutOf(pid, v ?? shownVersion(findPlan(pid)));
+        const texts = planDocumentTexts(d, layout.texts);
+        const margins = { narrow: 720, normal: 1440, wide: 2160 }[layout.margins];
+        const label = d.workingCopy
+          ? 'Working copy (not the sent version)'
+          : d.draft
+            ? 'Draft'
+            : `Version ${d.version}`;
+        const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString('en-US')}`;
+        return {
+          name: mockPlanPdfName(d.planName, d.taxYear, d.version, d.workingCopy).replace(
+            /\.pdf$/,
+            '.docx',
+          ),
+          type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          bytes: mockPlanDocx(
+            [
+              d.firmName,
+              `Logo: ${layout.logo}`,
+              texts.title,
+              texts.preparedFor,
+              `Tax year ${d.taxYear} - ${label}`,
+              ...(texts.notes ? [texts.notesHeading, texts.notes] : []),
+              texts.strategiesHeading,
+              ...d.strategies.map(
+                (s) =>
+                  `${s.name} - ${s.category}: ${s.estimateCents === null ? 'Not estimated' : usd(s.estimateCents)}`,
+              ),
+              ...(d.projectedSavingsCents === null
+                ? []
+                : [`Projected savings (estimated): ${usd(d.projectedSavingsCents)}`]),
+              texts.importantHeading,
+              d.disclaimer,
+              ...layout.boxes.map((b) => `Text box (page ${b.page}): ${b.text}`),
+              ...(layout.pictures.length ? [`Pictures: ${layout.pictures.length}`] : []),
+            ],
+            margins,
+          ),
+        };
+      }),
+    // Review 3 (R02): the document's saved layout. The working copy changes for every staff
+    // member; a kept version keeps the layout it had when it was kept.
+    planLayout: (pid, v) =>
+      run(() => {
+        const p = findPlan(pid);
+        if (v !== undefined && !p._versions.some((r) => r.version === v))
+          throw fail(404, 'NOT_FOUND', 'That version was not found.');
+        return layoutView(p, v);
+      }),
+    savePlanLayout: (pid, body) =>
+      run(() => {
+        const input = parseInput(SavePlanLayoutRequest, body);
+        const p = findPlan(pid);
+        editable(p);
+        frozen(p);
+        if (planLayoutBytes(input.layout) > PLAN_LAYOUT_LIMITS.maxBytes)
+          throw fail(
+            413,
+            'LAYOUT_TOO_LARGE',
+            'The document is too large to save (at most 256 KB). Shorten the text or remove some text boxes.',
+          );
+        saveInBetween(p);
+        const now = layouts.get(`${pid}:now`);
+        if ((now?.etag ?? null) !== input.etag)
+          throw fail(409, 'SAVE_CONFLICT', 'Someone saved this after you opened it.');
+        if (input.layout.pictures.some((x) => !pictures.has(x.id)))
+          throw fail(
+            400,
+            'VALIDATION_FAILED',
+            'A picture was not uploaded for this plan. Add it again.',
+          );
+        // The title and the note are the plan's own, changed in the same save.
+        if (input.plan) {
+          conflict(p, input.plan.etag);
+          if (input.plan.name !== undefined) p.name = input.plan.name;
+          if (input.plan.clientNotes !== undefined) p.clientNotes = input.plan.clientNotes;
+        }
+        layouts.set(`${pid}:now`, {
+          layout: input.layout,
+          etag: `l${next++}`,
+          updatedAt: nowIso(),
+          updatedByName: mockMe.name,
+        });
+        work(p);
+        recompute(p);
+        return layoutView(p);
+      }),
+    createPlanPictureUpload: (pid, body) =>
+      run(() => {
+        const input = parseInput(CreatePlanPictureUploadRequest, body);
+        editable(findPlan(pid));
+        frozen(findPlan(pid));
+        const pictureId = id('d970');
+        return {
+          uploadToken: `mock-plan-picture.${pictureId}.${input.contentType}`,
+          method: 'PUT' as const,
+          url: `mock:tax-plan-picture/${pictureId}`,
+          headers: { 'content-type': input.contentType },
+          expiresAt: new Date(Date.now() + 4 * 60_000).toISOString(),
+        };
+      }),
+    confirmPlanPictureUpload: (pid, body) =>
+      run(() => {
+        const input = parseInput(ConfirmPlanPictureUploadRequest, body);
+        editable(findPlan(pid));
+        const [, pictureId, type] = input.uploadToken.split('.');
+        const kind = PLAN_LAYOUT_PICTURE_TYPES.find((t) => t === type);
+        if (!pictureId || !kind)
+          throw fail(400, 'UPLOAD_EXPIRED', 'This upload expired. Add the picture again.');
+        pictures.set(pictureId, kind);
+        return { id: pictureId, type: kind, widthPx: 480, heightPx: 240 };
+      }),
+    planPicture: (pid, pictureId) =>
+      run(() => {
+        findPlan(pid);
+        const type = pictures.get(pictureId);
+        if (!type) throw fail(404, 'NOT_FOUND', 'That picture was not found.');
+        return { name: 'picture.png', type: 'image/png', bytes: mockPicture() };
       }),
 
     strategies: (q = {}) =>

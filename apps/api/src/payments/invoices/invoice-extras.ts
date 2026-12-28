@@ -22,6 +22,13 @@ interface Current {
   taxRateId: string | null;
   templateId: string | null;
   allowTip: boolean;
+  /**
+   * Invoices Review 3 R02: what the invoice already has stays when it is saved again, as its tax
+   * rate and template do, so an edit of something else is never refused over a staff member who
+   * left or a file archived since. Left out (a new invoice): everything named is checked.
+   */
+  assignedUserId?: string | null;
+  attachedDocumentIds?: string[];
 }
 
 /**
@@ -50,7 +57,7 @@ export async function checkDraftExtras(
     });
     if (!rate) throw notFound();
   }
-  if (body.assignedUserId) {
+  if (body.assignedUserId && body.assignedUserId !== current.assignedUserId) {
     const member = await tx.membership.findFirst({
       where: { businessId, userId: body.assignedUserId, status: 'ACTIVE' },
       select: { userId: true },
@@ -64,7 +71,8 @@ export async function checkDraftExtras(
     });
     if (!template) throw notFound();
   }
-  const ids = body.documentIds ?? [];
+  const kept = new Set(current.attachedDocumentIds ?? []);
+  const ids = (body.documentIds ?? []).filter((id) => !kept.has(id));
   if (ids.length > 0) {
     const docs = await tx.document.findMany({
       where: {
@@ -95,13 +103,60 @@ export async function writeAttachments(
   await tx.invoiceAttachment.deleteMany({
     where: { businessId, invoiceId, documentId: { notIn: documentIds } },
   });
+  // Only the new ones are written: one already attached stays as it is.
+  const attached = new Set(
+    (
+      await tx.invoiceAttachment.findMany({
+        where: { businessId, invoiceId },
+        select: { documentId: true },
+      })
+    ).map((a) => a.documentId),
+  );
   await tx.invoiceAttachment.createMany({
-    data: documentIds.map((documentId) => ({
-      businessId,
-      invoiceId,
-      documentId,
-      addedByUserId: actorUserId,
-    })),
+    data: [...new Set(documentIds)]
+      .filter((documentId) => !attached.has(documentId))
+      .map((documentId) => ({
+        businessId,
+        invoiceId,
+        documentId,
+        addedByUserId: actorUserId,
+      })),
     skipDuplicates: true,
   });
+}
+
+/**
+ * Invoices Review 3 R03: the packages and plans (Services & Pricing) a draft's lines bill, by id,
+ * with the name each line keeps. Any of the firm's own, whatever the client is assigned: active
+ * and not archived, or one the invoice's lines already carry (a draft keeps a package the firm
+ * archived since). 404 for any other id, another firm's included (the scope shows none of those).
+ */
+export async function linePackages(
+  tx: TxClient,
+  businessId: string,
+  invoiceId: string,
+  lines: readonly { packageId?: string | null | undefined }[],
+): Promise<Map<string, string>> {
+  const ids = [...new Set(lines.map((l) => l.packageId).filter((id): id is string => !!id))];
+  const names = new Map<string, string>();
+  if (ids.length === 0) return names;
+  const [packages, kept] = await Promise.all([
+    tx.servicePackage.findMany({
+      where: { businessId, id: { in: ids } },
+      select: { id: true, name: true, status: true, archivedAt: true },
+    }),
+    tx.invoiceLine.findMany({
+      where: { businessId, invoiceId, packageId: { in: ids } },
+      select: { packageId: true, itemName: true },
+    }),
+  ]);
+  const before = new Map(kept.map((l) => [l.packageId, l.itemName]));
+  for (const id of ids) {
+    const found = packages.find((p) => p.id === id);
+    if (!found) throw notFound();
+    const live = found.status === 'ACTIVE' && found.archivedAt === null;
+    if (!live && !before.has(id)) throw notFound();
+    names.set(id, before.get(id) ?? found.name);
+  }
+  return names;
 }

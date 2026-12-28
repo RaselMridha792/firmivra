@@ -1,12 +1,30 @@
 'use client';
 
-import type { PlanStrategy, PlanningClientRow, TaxPlanDetail } from '@firmivra/types';
-import { Avatar, Button, Checkbox, Input, Modal, Select, Textarea, Toast } from '@firmivra/ui';
+import {
+  type PlanStrategy,
+  type PlanningClientRow,
+  TAX_PLAN_APPROVAL_METHOD_LABELS,
+  TAX_PLAN_EVENT_LABELS,
+  type TaxPlanDetail,
+} from '@firmivra/types';
+import {
+  Avatar,
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  Modal,
+  Select,
+  Tabs,
+  Textarea,
+  Toast,
+} from '@firmivra/ui';
 import {
   ArrowLeft,
   ArrowRight,
   ArrowDown,
   ArrowUp,
+  FileDoc,
   FileText,
   Plus,
   Trash,
@@ -15,9 +33,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { LeaveGuard } from '../../../../../components/leave-guard';
 import { api } from '../../../../../lib/api';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { useUnsavedChanges } from '../../../../../lib/unsaved';
+import { ClientPlan, ClientPreview, type NoteDraft, noteOf } from './client-plan';
+import { CustomGoals, customGoalsValid, goalDraftProblem } from './custom-goals';
 import { PlanPdfButtons, usePlanPdf } from './plan-pdf';
 import { FIELD, IDLE, type StepNo, type StepSave, stepHref } from './plan-progress';
 import { PlanSteps, rememberPosition } from './plan-steps';
@@ -35,7 +57,7 @@ import {
   PriorityPill,
   TP_KEY,
   card,
-  dateTimeText,
+  useWhen,
   dollars,
   linkBtn,
   money,
@@ -63,6 +85,12 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
   const p = plan.data ?? undefined;
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [previewOpen, setPreviewOpen] = useState(false);
+  // Review 3 R04: which side of Review & Save is open. Kept here: the step is made again after
+  // each save, and saving the note for the client must not close the Client Plan.
+  const [reviewSide, setReviewSide] = useState<ReviewSide>('INTERNAL');
+  // The note for the client while it is being written (null: the plan's own), kept here for the
+  // same reason: another tab or another save must not lose it.
+  const [clientNote, setClientNote] = useState<NoteDraft | null>(null);
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const refresh = () => qc.invalidateQueries({ queryKey: [...TP_KEY] });
   // Review 3 R03: what the step on screen reports of its saving, and where the user is working.
@@ -121,14 +149,24 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
         </div>
         {p ? <PlanPill status={p.status} conflict={p.statusConflict} /> : null}
         {p ? (
-          <button
-            type="button"
-            className={outlined}
-            data-testid="preview-as-client"
-            onClick={() => setPreviewOpen(true)}
-          >
-            Preview as Client
-          </button>
+          <span className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={outlined}
+              data-testid="preview-as-client"
+              onClick={() => setPreviewOpen(true)}
+            >
+              Preview as Client
+            </button>
+            {/* Review 3 (R02): the same plan as a Word-style document, from the builder's data. */}
+            <Link
+              href={`/tax-planning/plans/${encodeURIComponent(p.id)}/document`}
+              className={outlined}
+              data-testid="open-document-view"
+            >
+              Document View
+            </Link>
+          </span>
         ) : null}
       </header>
       {message ? (
@@ -215,6 +253,10 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
         <StepReview
           key={p.etag}
           plan={p}
+          side={reviewSide}
+          onSide={setReviewSide}
+          clientNote={clientNote}
+          onClientNote={setClientNote}
           onNotice={notice}
           onSave={setSave}
           onSaved={refresh}
@@ -227,55 +269,13 @@ export function PlanEditor({ id, step }: { id?: string; step: Step }) {
         <Modal
           open
           title="Preview as Client"
-          subtitle={`${p.name}, version ${p.version}`}
+          subtitle={p.name}
           onClose={() => setPreviewOpen(false)}
         >
-          <div data-testid="client-preview" className="flex flex-col gap-4">
-            <p className="text-sm text-muted" data-testid="read-only-note">
-              Read-only: version {p.version}, exactly as the client will see it. Staff notes are not
-              shown.
-            </p>
-            <h2
-              className="font-display text-2xl font-bold text-heading"
-              data-testid="preview-title"
-            >
-              {p.name}
-            </h2>
-            <h3 className="font-display text-lg font-bold text-heading">{p.client.name}</h3>
-            <p className="text-sm text-muted">
-              {p.planYear} · Version {p.version}
-            </p>
-            {p.strategies.filter((s) => s.selected).length === 0 ? (
-              <p className="text-sm text-muted">This version lists no strategies.</p>
-            ) : (
-              <ul className="flex flex-col" aria-label="Strategies" data-testid="plan-strategies">
-                {p.strategies
-                  .filter((s) => s.selected)
-                  .map((s) => (
-                    <li
-                      key={s.id}
-                      className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-divider py-2 first:border-t-0"
-                    >
-                      <span className="min-w-0 flex-1 font-semibold text-heading">{s.name}</span>
-                      {s.category ? <span className="text-sm text-muted">{s.category}</span> : null}
-                      <span className="text-sm text-text">
-                        {s.estimate.cents === null
-                          ? 'Not estimated'
-                          : `Estimated savings ${money(s.estimate.cents)}`}
-                      </span>
-                    </li>
-                  ))}
-              </ul>
-            )}
-            {p.projectedSavingsCents !== null ? (
-              <p className="mt-3 font-semibold text-heading" data-testid="projected-savings">
-                Projected savings: {money(p.projectedSavingsCents)}
-              </p>
-            ) : null}
-            <p className="text-xs text-muted">{p.disclaimer}</p>
-          </div>
+          <ClientPreview plan={p} />
         </Modal>
       ) : null}
+      <LeaveGuard />
     </div>
   );
 }
@@ -324,8 +324,15 @@ function StepOne({
   const entity = entityOwn ?? entityPrefill;
   const [name, setName] = useState(plan?.name ?? '');
   const [type, setType] = useState(plan?.planType ?? 'COMPREHENSIVE');
-  const [goals, setGoals] = useState<string[]>(plan?.goals ?? []);
-  const [other, setOther] = useState(plan?.otherGoal ?? '');
+  // Review 3 R13: the listed goals are ticked; the client's own goals are the custom goals below
+  // (the old single "Other" goal is the first of them). OTHER itself follows the custom goals on
+  // the server, so it is not a box here.
+  const [goals, setGoals] = useState<string[]>((plan?.goals ?? []).filter((g) => g !== 'OTHER'));
+  const [custom, setCustom] = useState<string[]>(plan?.customGoals ?? []);
+  // A goal typed but not yet added with Add Goal: a save adds it, or says why it cannot.
+  const [goalDraft, setGoalDraft] = useState('');
+  const [goalTried, setGoalTried] = useState(false);
+  const goalPending = goalDraft.trim() !== '';
   const [notes, setNotes] = useState(plan?.notes ?? '');
   const [assigned, setAssigned] = useState(plan?.assignedTo?.userId ?? '');
   const [target, setTarget] = useState(plan?.targetCompletionOn ?? '');
@@ -353,8 +360,8 @@ function StepOne({
       plan?.entityType ?? '',
       plan?.name ?? '',
       plan?.planType ?? 'COMPREHENSIVE',
-      plan?.goals ?? [],
-      plan?.otherGoal ?? '',
+      (plan?.goals ?? []).filter((g) => g !== 'OTHER'),
+      plan?.customGoals ?? [],
       plan?.notes ?? '',
       plan?.assignedTo?.userId ?? '',
       plan?.targetCompletionOn ?? '',
@@ -372,21 +379,23 @@ function StepOne({
       name,
       type,
       goals,
-      other,
+      custom,
       notes,
       assigned,
       target,
       discuss,
       picked,
-    ]) !== initial;
+    ]) !== initial || goalPending;
   const problems: Record<string, string> = {
     ...(clientId ? {} : { client: 'Choose the client' }),
     ...(planYear ? {} : { year: 'Choose the planning year' }),
     ...(filing ? {} : { filing: 'Choose the filing status' }),
     ...(entity.trim() ? {} : { entity: 'Choose or type the entity type' }),
     ...(name.trim() ? {} : { name: 'Enter the plan name' }),
-    ...(goals.length ? {} : { goals: 'Choose at least one planning goal' }),
-    ...(goals.includes('OTHER') && !other.trim() ? { other: 'Describe the other goal' } : {}),
+    ...(goals.length + custom.length || goalPending
+      ? {}
+      : { goals: 'Choose at least one planning goal or add a custom goal' }),
+    ...(customGoalsValid(custom) ? {} : { custom: 'Fix the custom goals marked below' }),
     ...(assigned ? {} : { assigned: 'Assign a team member' }),
     ...(target ? {} : { target: 'Choose the target completion date' }),
   };
@@ -402,6 +411,18 @@ function StepOne({
       onNotice(`Complete the required fields: ${Object.values(problems).join('; ')}.`, 'error');
       return false;
     }
+    // R13: a custom goal that cannot be saved (empty, too long, twice) stops a draft's save too.
+    if (problems.custom) {
+      onNotice(`${problems.custom}.`, 'error');
+      return false;
+    }
+    const goalProblem = goalPending ? goalDraftProblem(custom, goalDraft) : undefined;
+    if (goalProblem) {
+      setGoalTried(true);
+      onNotice(`The custom goal you typed is not added yet. ${goalProblem}.`, 'error');
+      return false;
+    }
+    const customGoals = [...custom, ...(goalPending ? [goalDraft] : [])].map((g) => g.trim());
     setBusy(true);
     setFailure(null);
     try {
@@ -413,15 +434,16 @@ function StepOne({
           filingStatus: (filing || null) as never,
           entityType: entity || null,
           goals: goals as never,
-          otherGoal: other.trim() || null,
+          customGoals,
           notes: notes.trim() || null,
           assignedUserId: assigned || null,
           targetCompletionOn: target || null,
           nextDiscussionOn: discuss || null,
           etag: plan.etag,
         });
-        onNotice('Plan saved.', 'success');
+        // Said once the plan is read again: from then on nothing here counts as unsaved.
         await onSaved(plan.id, next);
+        onNotice('Plan saved.', 'success');
       } else {
         const created = await api.taxPlanning.createPlan({
           clientId,
@@ -431,7 +453,7 @@ function StepOne({
           filingStatus: (filing || null) as never,
           entityType: entity || null,
           goals: goals as never,
-          otherGoal: other.trim() || null,
+          customGoals,
           assignedUserId: assigned || null,
           targetCompletionOn: target || null,
           nextDiscussionOn: discuss || null,
@@ -613,7 +635,8 @@ function StepOne({
               Planning Goals <span className="text-danger">*</span>
             </h2>
             <p className="-mt-1 text-sm text-muted">
-              Select the client&apos;s goals for this planning plan: at least one.
+              Select the client&apos;s goals for this planning plan, or add their own below: at
+              least one.
             </p>
             {shown('goals') ? (
               <p role="alert" className="text-sm text-danger">
@@ -621,26 +644,32 @@ function StepOne({
               </p>
             ) : null}
             <div className="grid gap-x-4 sm:grid-cols-2">
-              {Object.entries(GOALS).map(([g, label]) => (
-                <Checkbox
-                  key={g}
-                  label={label}
-                  checked={goals.includes(g)}
-                  onChange={(e) =>
-                    setGoals(e.target.checked ? [...goals, g] : goals.filter((x) => x !== g))
-                  }
-                />
-              ))}
+              {Object.entries(GOALS)
+                .filter(([g]) => g !== 'OTHER')
+                .map(([g, label]) => (
+                  <Checkbox
+                    key={g}
+                    label={label}
+                    checked={goals.includes(g)}
+                    disabled={!editable}
+                    onChange={(e) =>
+                      setGoals(e.target.checked ? [...goals, g] : goals.filter((x) => x !== g))
+                    }
+                  />
+                ))}
             </div>
-            {goals.includes('OTHER') ? (
-              <Input
-                label="Other goal *"
-                id={FIELD.otherGoal}
-                value={other}
-                error={shown('other')}
-                onChange={(e) => setOther(e.target.value)}
+            <div className="border-t border-divider pt-3">
+              <CustomGoals
+                value={custom}
+                onChange={setCustom}
+                draft={goalDraft}
+                onDraft={setGoalDraft}
+                tried={goalTried}
+                onTried={setGoalTried}
+                disabled={!editable}
+                addId={FIELD.otherGoal}
               />
-            ) : null}
+            </div>
           </section>
           <section className={card} aria-label="Plan notes">
             <h2 className="mb-2 font-display text-xl font-bold text-heading">Plan Notes</h2>
@@ -1013,8 +1042,8 @@ function StepFinancial({ plan, onNotice, onSave, onSaved, onNext, onBack }: Step
         return false;
       }
       await api.taxPlanning.saveInputs(plan.id, { inputs: inputs as never, etag: plan.etag });
-      onNotice('Figures saved.', 'success');
       await onSaved();
+      onNotice('Figures saved.', 'success');
       setBusy(false);
       if (go) onNext?.();
       return true;
@@ -1239,7 +1268,14 @@ function StepStrategies({ plan, onNotice, onSave, onSaved, onNext, onBack }: Ste
           </button>
         </div>
         {plan.goals.length ? (
-          <p className="text-sm text-muted">Goals: {plan.goals.map((g) => GOALS[g]).join(', ')}</p>
+          <p className="text-sm text-muted" data-testid="plan-goals-line">
+            Goals:{' '}
+            {[
+              // R13: the client's own goals by name, in place of "Other".
+              ...plan.goals.filter((g) => g !== 'OTHER').map((g) => GOALS[g]),
+              ...plan.customGoals,
+            ].join(', ') || GOALS.OTHER}
+          </p>
         ) : null}
         {plan.strategies.length === 0 ? (
           <p className={quiet}>No strategies yet. Add one from the library or write your own.</p>
@@ -1743,14 +1779,46 @@ function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }:
         <p className="-mt-2 text-sm text-muted">
           Attach documents of this client. Upload new ones in Documents first.
         </p>
+        {/* Review 3 R04: staff decide, file by file, what the client sees. */}
+        <p className="text-sm text-muted" data-testid="docs-sharing-note">
+          A file stays internal until you share it. The client gets the shared files with the next
+          version you send, and a file you stop sharing is taken away from them at once.
+        </p>
         {plan.documents.length === 0 ? <p className={quiet}>No documents attached.</p> : null}
         <ul>
           {plan.documents.map((d) => (
             <li
               key={d.documentId}
-              className="flex items-center justify-between gap-2 border-t border-divider py-1.5 text-sm first:border-t-0"
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-divider py-1.5 text-sm first:border-t-0"
+              data-testid="plan-doc-row"
             >
-              <span className="text-heading">{d.fileName}</span>
+              <span className="min-w-0 flex-1 basis-48 break-words text-heading">{d.fileName}</span>
+              <Badge tone={d.sharedWithClient ? 'success' : 'neutral'}>
+                {d.sharedWithClient ? 'Shared with client' : 'Internal only'}
+              </Badge>
+              {d.shareable ? (
+                <Checkbox
+                  label="Share with client"
+                  aria-label={`Share ${d.fileName} with the client`}
+                  checked={d.sharedWithClient}
+                  disabled={!plan.canTrack}
+                  onChange={(e) =>
+                    void run(
+                      () =>
+                        api.taxPlanning.shareDocument(plan.id, d.documentId, {
+                          sharedWithClient: e.target.checked,
+                        }),
+                      e.target.checked
+                        ? 'Shared with the client.'
+                        : 'No longer shared with the client.',
+                    )
+                  }
+                />
+              ) : (
+                <span className="text-muted" data-testid="plan-doc-firm-only">
+                  Firm-only document: it cannot be shared
+                </span>
+              )}
               <button
                 type="button"
                 aria-label={`Remove ${d.fileName}`}
@@ -1823,14 +1891,29 @@ function StepImplementation({ plan, onNotice, onSave, onSaved, onNext, onBack }:
   );
 }
 
+/** Review & Save, Review 3 R04: the staff's own work, or the plan as the client is given it. */
+type ReviewSide = 'INTERNAL' | 'CLIENT';
+
 function StepReview({
   plan,
+  side,
+  onSide,
+  clientNote,
+  onClientNote,
   onNotice,
   onSave,
   onSaved,
   onBack,
   onDone,
-}: StepProps & { onDone: () => void }) {
+}: StepProps & {
+  onDone: () => void;
+  side: ReviewSide;
+  onSide: (side: ReviewSide) => void;
+  /** The note for the client being written; null: the plan's own. */
+  clientNote: NoteDraft | null;
+  onClientNote: (note: NoteDraft | null) => void;
+}) {
+  const when = useWhen();
   const versions = useApiQuery([...TP_KEY, 'versions', plan.id, plan.version, plan.etag], () =>
     api.taxPlanning.versions(plan.id),
   );
@@ -1838,15 +1921,40 @@ function StepReview({
     try {
       await work();
       onSave(IDLE);
-      onNotice(done, 'success');
       await onSaved();
+      onNotice(done, 'success');
       return true;
     } catch (e) {
       onSave({ ...IDLE, failure: planError(e) });
       return false;
     }
   };
+  const noteChanged = clientNote !== null && noteOf(clientNote.text) !== noteOf(plan.clientNotes);
+  // Someone else wrote the note since: staff choose which one stays before this one is saved.
+  const noteClash = noteChanged && noteOf(clientNote.from) !== noteOf(plan.clientNotes);
+  const saveNote = async () => {
+    if (noteClash) {
+      onNotice('Someone else changed the note: choose which one stays in Client Plan.', 'error');
+      return false;
+    }
+    const saved = await run(
+      () =>
+        api.taxPlanning.updatePlan(plan.id, {
+          clientNotes: noteOf(clientNote?.text),
+          etag: plan.etag,
+        }),
+      'Note for the client saved.',
+    );
+    if (saved) onClientNote(null);
+    // The plan may have changed meanwhile: read it again. The note being written stays here.
+    else await onSaved();
+    return saved;
+  };
+  // Leaving with the note unsaved asks first, like the other steps (a locked one cannot be saved).
+  useUnsavedChanges(noteChanged);
+  const leave = useLeave(noteChanged && plan.canEdit, saveNote);
   const chosen = plan.strategies.filter((s) => s.selected);
+  const sharedCount = plan.documents.filter((d) => d.sharedWithClient).length;
   const [viewing, setViewing] = useState<number>();
   // Review 3 (R01): the plan's PDF, as it is now and of each kept version.
   const pdf = usePlanPdf(plan.id, onNotice);
@@ -1897,181 +2005,259 @@ function StepReview({
         aria-label="Review and save"
         data-testid="step-review"
       >
-        <h2 className="font-display text-xl font-bold text-heading">Review &amp; Save</h2>
-        <div data-testid="readiness">
-          <h3 className="mb-1 text-sm font-semibold text-heading">Ready to finalize?</h3>
-          <ul className="flex flex-col gap-1 text-sm">
-            {checks.map((c) => (
-              <li key={c.text} className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`rounded-pill px-2 py-0.5 text-xs font-medium ${c.done ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}
-                >
-                  {c.done ? 'Complete' : 'Missing'}
-                </span>
-                <span className="text-heading">{c.text}</span>
-                {c.done ? null : (
-                  <Link
-                    href={stepHref(plan.id, c.step)}
-                    className="font-medium text-link"
-                    onClick={() => rememberPosition(plan.id, c.step)}
-                  >
-                    Fix in {c.fix}
-                  </Link>
-                )}
-              </li>
-            ))}
-          </ul>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-display text-xl font-bold text-heading">Review &amp; Save</h2>
+          <Tabs
+            label="Plan view"
+            variant="segmented"
+            value={side}
+            onChange={(v) => onSide(v as ReviewSide)}
+            items={[
+              { id: 'INTERNAL', label: 'Internal Work' },
+              { id: 'CLIENT', label: 'Client Plan' },
+            ]}
+          />
         </div>
-        <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[10rem_1fr]">
-          <dt className="text-muted">Client</dt>
-          <dd className="text-heading">{plan.client.name}</dd>
-          <dt className="text-muted">Plan</dt>
-          <dd className="text-heading">
-            {plan.name} ({plan.planYear})
-          </dd>
-          <dt className="text-muted">Status</dt>
-          <dd className="flex flex-wrap items-center gap-2" data-testid="review-status">
-            <PlanPill status={plan.status} />
-            {/* Review 2 workflow: the status changes by the plan's actions above, the same rule in
+        {side === 'CLIENT' ? (
+          <ClientPlan
+            plan={plan}
+            note={clientNote?.text ?? plan.clientNotes ?? ''}
+            noteChanged={noteChanged}
+            noteClash={noteClash}
+            onNote={(text) =>
+              onClientNote({ text, from: clientNote ? clientNote.from : plan.clientNotes })
+            }
+            onKeepNote={() => onClientNote(clientNote && { ...clientNote, from: plan.clientNotes })}
+            onDropNote={() => onClientNote(null)}
+            saveNote={saveNote}
+          />
+        ) : (
+          <>
+            <p className="text-sm text-muted" data-testid="internal-work-note">
+              The firm&apos;s own work on this plan. The client never sees this view: open Client
+              Plan to see exactly what they are given.
+            </p>
+            <div data-testid="readiness">
+              <h3 className="mb-1 text-sm font-semibold text-heading">Ready to finalize?</h3>
+              <ul className="flex flex-col gap-1 text-sm">
+                {checks.map((c) => (
+                  <li key={c.text} className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-pill px-2 py-0.5 text-xs font-medium ${c.done ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}
+                    >
+                      {c.done ? 'Complete' : 'Missing'}
+                    </span>
+                    <span className="text-heading">{c.text}</span>
+                    {c.done ? null : (
+                      <Link
+                        href={stepHref(plan.id, c.step)}
+                        className="font-medium text-link"
+                        onClick={() => rememberPosition(plan.id, c.step)}
+                      >
+                        Fix in {c.fix}
+                      </Link>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[10rem_1fr]">
+              <dt className="text-muted">Client</dt>
+              <dd className="text-heading">{plan.client.name}</dd>
+              <dt className="text-muted">Plan</dt>
+              <dd className="text-heading">
+                {plan.name} ({plan.planYear})
+              </dd>
+              <dt className="text-muted">Status</dt>
+              <dd className="flex flex-wrap items-center gap-2" data-testid="review-status">
+                <PlanPill status={plan.status} />
+                {/* Review 2 workflow: the status changes by the plan's actions above, the same rule in
                 every view. */}
-            <span className="text-muted">Change it with the plan&apos;s actions above.</span>
-          </dd>
-          <dt className="text-muted">Strategies</dt>
-          <dd className="text-heading">
-            {chosen.length
-              ? chosen
-                  .map(
-                    (s) =>
-                      `${s.name} (${s.estimate.cents === null ? 'N/A' : money(s.estimate.cents)})`,
-                  )
-                  .join(', ')
-              : 'None selected'}
-          </dd>
-          <dt className="text-muted">Projected savings</dt>
-          <dd className="font-semibold text-heading" data-testid="review-total">
-            {plan.projectedSavingsCents === null
-              ? 'N/A'
-              : `${money(plan.projectedSavingsCents)} (estimated)`}
-          </dd>
-          <dt className="text-muted">Version</dt>
-          <dd className="text-heading">{plan.version}</dd>
-        </dl>
-        {/*
+                <span className="text-muted">Change it with the plan&apos;s actions above.</span>
+              </dd>
+              <dt className="text-muted">Strategies</dt>
+              <dd className="text-heading">
+                {chosen.length
+                  ? chosen
+                      .map(
+                        (s) =>
+                          `${s.name} (${s.estimate.cents === null ? 'N/A' : money(s.estimate.cents)})`,
+                      )
+                      .join(', ')
+                  : 'None selected'}
+              </dd>
+              <dt className="text-muted">Projected savings</dt>
+              <dd className="font-semibold text-heading" data-testid="review-total">
+                {plan.projectedSavingsCents === null
+                  ? 'N/A'
+                  : `${money(plan.projectedSavingsCents)} (estimated)`}
+              </dd>
+              <dt className="text-muted">Version</dt>
+              <dd className="text-heading">{plan.version}</dd>
+              <dt className="text-muted">Internal notes</dt>
+              <dd className="text-heading" data-testid="review-internal-notes">
+                {plan.notes ? (
+                  <span className="whitespace-pre-wrap">{plan.notes}</span>
+                ) : (
+                  <span className="text-muted">None</span>
+                )}{' '}
+                <Badge tone="neutral">Staff only</Badge>
+              </dd>
+              <dt className="text-muted">Files</dt>
+              <dd className="text-heading" data-testid="review-files">
+                {plan.documents.length === 0
+                  ? 'None attached'
+                  : `${plan.documents.length} attached · ${sharedCount} shared with the client`}
+              </dd>
+            </dl>
+            {/*
           Review 3 (R01): the plan as a PDF, as the client would read it (no staff notes, figures
           or files). Making one never sends it.
         */}
-        <div data-testid="plan-pdf">
-          <h3 className="mb-1 text-sm font-semibold text-heading">Plan PDF</h3>
-          <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-note">
-            {keptNow ? (
-              `Version ${plan.version}, as it was kept.`
-            ) : workingCopy ? (
-              <>
-                <span className="font-semibold text-heading" data-testid="plan-pdf-working-copy">
-                  Working copy (not the sent version).
-                </span>{' '}
-                The plan as it stands now, since it was closed.
-              </>
-            ) : (
-              'The plan as it is now, marked Draft until it is finalized.'
-            )}{' '}
-            Client-facing content only. Nothing is sent to the client.
-          </p>
-          {workingCopy && versions.data ? (
-            <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-final">
-              {finalVersion === undefined ? (
-                'No final version was kept for this plan.'
-              ) : (
-                <>
-                  The final PDF is Version {finalVersion} in{' '}
-                  <a href="#plan-version-history" className="font-medium text-link hover:underline">
-                    Version History
-                  </a>
-                  :{' '}
-                  <button
-                    type="button"
-                    className={linkBtn}
-                    disabled={pdf.busy !== undefined}
-                    onClick={() => pdf.preview(finalVersion)}
-                    data-testid="plan-pdf-final-open"
-                  >
-                    Open the final PDF (Version {finalVersion})
-                  </button>
-                </>
-              )}
-            </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            <PlanPdfButtons pdf={pdf} />
-          </div>
-        </div>
-        <div data-testid="plan-versions" id="plan-version-history" className="scroll-mt-24">
-          <h3 className="mb-1 text-sm font-semibold text-heading">Version History</h3>
-          {versions.data?.length === 0 ? (
-            <p className={quiet}>No version has been kept yet. Finalizing keeps one.</p>
-          ) : null}
-          <ul>
-            {(versions.data ?? []).map((v) => (
-              <li
-                key={`${v.version}${v.event}${v.createdAt}`}
-                className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-t border-divider py-1 text-sm first:border-t-0"
-                data-testid="version-row"
+            <div data-testid="plan-pdf">
+              <h3 className="mb-1 text-sm font-semibold text-heading">Plan PDF</h3>
+              <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-note">
+                {keptNow ? (
+                  `Version ${plan.version}, as it was kept.`
+                ) : workingCopy ? (
+                  <>
+                    <span
+                      className="font-semibold text-heading"
+                      data-testid="plan-pdf-working-copy"
+                    >
+                      Working copy (not the sent version).
+                    </span>{' '}
+                    The plan as it stands now, since it was closed.
+                  </>
+                ) : (
+                  'The plan as it is now, marked Draft until it is finalized.'
+                )}{' '}
+                Client-facing content only. Nothing is sent to the client.
+              </p>
+              {workingCopy && versions.data ? (
+                <p className="mb-2 text-sm text-muted" data-testid="plan-pdf-final">
+                  {finalVersion === undefined ? (
+                    'No final version was kept for this plan.'
+                  ) : (
+                    <>
+                      The final PDF is Version {finalVersion} in{' '}
+                      <a
+                        href="#plan-version-history"
+                        className="font-medium text-link hover:underline"
+                      >
+                        Version History
+                      </a>
+                      :{' '}
+                      <button
+                        type="button"
+                        className={linkBtn}
+                        disabled={pdf.busy !== undefined}
+                        onClick={() => pdf.preview(finalVersion)}
+                        data-testid="plan-pdf-final-open"
+                      >
+                        Open the final PDF (Version {finalVersion})
+                      </button>
+                    </>
+                  )}
+                </p>
+              ) : null}
+              <div className="flex flex-wrap gap-2">
+                <PlanPdfButtons pdf={pdf} />
+              </div>
+            </div>
+            {/*
+          Review 3 (R02): the plan as a Word-style document, read from what the builder holds, with
+          its layout and an editable .docx. Nothing is sent.
+        */}
+            <div data-testid="plan-word">
+              <h3 className="mb-1 text-sm font-semibold text-heading">Word Document</h3>
+              <p className="mb-2 text-sm text-muted">
+                See the plan laid out as pages, choose where the logo goes and the margins, and
+                download it as an editable Word file (.docx). It uses what is entered here; nothing
+                is typed again and nothing is sent to the client.
+              </p>
+              <Link
+                href={`/tax-planning/plans/${encodeURIComponent(plan.id)}/document`}
+                className={subtle}
+                data-testid="plan-word-open"
               >
-                <span className="text-heading">
-                  Version {v.version} · {v.event.toLowerCase()}
-                </span>
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
-                  {v.createdBy?.name} · {dateTimeText(v.createdAt)}
-                  <button
-                    type="button"
-                    className="font-medium text-link"
-                    data-testid="view-version"
-                    onClick={() => setViewing(v.version)}
+                <FileDoc aria-hidden weight="bold" className="size-4" /> Open Document View
+              </Link>
+            </div>
+            <div data-testid="plan-versions" id="plan-version-history" className="scroll-mt-24">
+              <h3 className="mb-1 text-sm font-semibold text-heading">Version History</h3>
+              {versions.data?.length === 0 ? (
+                <p className={quiet}>No version has been kept yet. Finalizing keeps one.</p>
+              ) : null}
+              <ul>
+                {(versions.data ?? []).map((v) => (
+                  <li
+                    key={`${v.version}${v.event}${v.createdAt}`}
+                    className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-t border-divider py-1 text-sm first:border-t-0"
+                    data-testid="version-row"
                   >
-                    View
-                  </button>
-                  <PlanPdfButtons pdf={pdf} version={v.version} compact />
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div data-testid="plan-history">
-          <h3 className="mb-1 text-sm font-semibold text-heading">History</h3>
-          {history.data?.length === 0 ? (
-            <p className={quiet}>No status change has been recorded yet.</p>
-          ) : null}
-          <ul>
-            {(history.data ?? []).map((e) => (
-              <li
-                key={e.id}
-                className="flex flex-wrap justify-between gap-2 border-t border-divider py-1 text-sm first:border-t-0"
-              >
-                <span className="text-heading">
-                  {EVENT_LABEL[e.kind] ?? e.kind}
-                  {e.toStatus ? ` · ${PLAN_STATUS[e.toStatus] ?? e.toStatus}` : ''}
-                  {e.version ? ` · version ${e.version}` : ''}
-                  {e.reason ? (
-                    <span className="block text-xs text-muted">Reason: {e.reason}</span>
-                  ) : null}
-                </span>
-                <span className="text-muted">
-                  {e.actor?.name ?? 'Former staff'} · {dateTimeText(e.createdAt)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
+                    <span className="text-heading">
+                      Version {v.version} · {v.event.toLowerCase()}
+                    </span>
+                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+                      {v.createdBy?.name} · {when(v.createdAt)}
+                      <button
+                        type="button"
+                        className="font-medium text-link"
+                        data-testid="view-version"
+                        onClick={() => setViewing(v.version)}
+                      >
+                        View
+                      </button>
+                      <PlanPdfButtons pdf={pdf} version={v.version} compact />
+                      <Link
+                        href={`/tax-planning/plans/${encodeURIComponent(plan.id)}/document?version=${v.version}`}
+                        className={linkBtn}
+                        aria-label={`Document View of version ${v.version}`}
+                        data-testid="version-document"
+                      >
+                        Document View
+                      </Link>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div data-testid="plan-history">
+              <h3 className="mb-1 text-sm font-semibold text-heading">History</h3>
+              {history.data?.length === 0 ? (
+                <p className={quiet}>No status change has been recorded yet.</p>
+              ) : null}
+              <ul>
+                {(history.data ?? []).map((e) => (
+                  <li
+                    key={e.id}
+                    className="flex flex-wrap justify-between gap-2 border-t border-divider py-1 text-sm first:border-t-0"
+                  >
+                    <span className="text-heading">
+                      {TAX_PLAN_EVENT_LABELS[e.kind]}
+                      {e.toStatus ? ` · ${PLAN_STATUS[e.toStatus] ?? e.toStatus}` : ''}
+                      {e.version ? ` · version ${e.version}` : ''}
+                      {e.reason ? (
+                        <span className="block text-xs text-muted">Reason: {e.reason}</span>
+                      ) : null}
+                    </span>
+                    <span className="text-muted">
+                      {e.actor?.name ?? 'Former staff'} · {when(e.createdAt)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </>
+        )}
       </section>
       <footer className="flex flex-wrap justify-between gap-3">
         <span className="flex gap-2">
-          <button type="button" className={outlined} onClick={onBack}>
+          <button type="button" className={outlined} onClick={() => leave.go(onBack)}>
             <ArrowLeft aria-hidden weight="bold" className="size-4" /> Back
           </button>
-          {/* C07 (Review 2): Cancel on every step; this step saves each change as it is made. */}
-          <Link href="/tax-planning" className={outlined} data-testid="plan-cancel">
-            Cancel
-          </Link>
+          <CancelButton leave={leave} />
         </span>
         <span className="flex flex-wrap gap-2">
           <button
@@ -2090,7 +2276,7 @@ function StepReview({
           >
             {plan.archived ? 'Restore Plan' : 'Archive Plan'}
           </button>
-          <button type="button" className={primary} onClick={onDone}>
+          <button type="button" className={primary} onClick={() => leave.go(onDone)}>
             Save &amp; Close
           </button>
         </span>
@@ -2112,6 +2298,7 @@ function StepReview({
         />
       ) : null}
       {pdf.dialog}
+      {leave.prompt}
     </>
   );
 }
@@ -2125,21 +2312,6 @@ const FROZEN_STATUSES: readonly string[] = [
   'IMPLEMENTED',
 ];
 
-const EVENT_LABEL: Record<string, string> = {
-  STATUS: 'Status changed',
-  REOPEN: 'Reopened',
-  REVISE: 'Revised',
-  FINALIZE: 'Finalized',
-  SEND: 'Sent for the client’s review',
-  ARCHIVE: 'Archived',
-  RESTORE: 'Restored',
-  REVIEW_REQUESTED: 'Sent for internal review',
-  INFO_REQUESTED: 'Information requested',
-  CLIENT_REQUEST: 'Client request recorded',
-  APPROVED: 'Client approval recorded',
-  DELIVERED: 'Delivered to the client',
-};
-
 /**
  * C12 (Review 2): the plan's client discussions: appointments made for this plan, with their
  * date, time and time zone, each opening in Appointments; Schedule Client Discussion opens New
@@ -2148,11 +2320,14 @@ const EVENT_LABEL: Record<string, string> = {
 function PlanDiscussions({ plan }: { plan: TaxPlanDetail }) {
   const overview = useApiQuery([...TP_KEY, 'overview'], () => api.taxPlanning.overview());
   const from = `/tax-planning/plans/${plan.id}/edit/implementation`;
+  // R03: a discussion is shown in its own time zone, else the firm's; never the device's.
+  const firmZone = useFirmZone();
   const when = (d: TaxPlanDetail['discussions'][number]) =>
     new Date(d.startsAt).toLocaleString('en-US', {
       dateStyle: 'medium',
       timeStyle: 'short',
-      ...(d.timeZone ? { timeZone: d.timeZone, timeZoneName: 'short' } : {}),
+      timeZoneName: 'short',
+      ...((d.timeZone ?? firmZone) ? { timeZone: d.timeZone ?? firmZone } : {}),
     });
   return (
     <section
@@ -2395,6 +2570,7 @@ function VersionView({
   onDownloadPdf: () => void;
   pdfBusy: boolean;
 }) {
+  const when = useWhen();
   const v = useApiQuery([...TP_KEY, 'version', planId, version], () =>
     api.taxPlanning.version(planId, version),
   );
@@ -2434,13 +2610,13 @@ function VersionView({
           <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[10rem_1fr]">
             <dt className="text-muted">Kept by</dt>
             <dd className="text-heading">
-              {d.createdBy?.name ?? 'Former staff'} · {dateTimeText(d.createdAt)}
+              {d.createdBy?.name ?? 'Former staff'} · {when(d.createdAt)}
             </dd>
             <dt className="text-muted">Tax year</dt>
             <dd className="text-heading">{d.taxYear}</dd>
             <dt className="text-muted">Figures as of</dt>
             <dd className="text-heading">
-              {d.sourceDataAsOf ? dateTimeText(d.sourceDataAsOf) : 'No dated figures'}
+              {d.sourceDataAsOf ? when(d.sourceDataAsOf) : 'No dated figures'}
             </dd>
             <dt className="text-muted">Projected savings</dt>
             <dd className="text-heading">
@@ -2482,7 +2658,7 @@ function VersionView({
                     <span className="text-muted">
                       · {i.amountCents !== null ? money(i.amountCents) : (i.textValue ?? '—')} ·{' '}
                       {i.source}
-                      {i.asOf ? `, as of ${dateTimeText(i.asOf)}` : ''}
+                      {i.asOf ? `, as of ${when(i.asOf)}` : ''}
                     </span>
                   </li>
                 ))}
@@ -2494,6 +2670,29 @@ function VersionView({
             sent for the client's review or delivered, by whom, and the client's approval of
             exactly this version (a later version's approval is not this one's).
           */}
+          {/* Review 3 R04: what went to the client with this version besides the plan itself. */}
+          <div data-testid="version-client">
+            <h3 className="mb-1 font-semibold text-heading">Given to the client with it</h3>
+            <p className="text-muted">
+              Note for the client:{' '}
+              {d.clientNotes ? (
+                <span className="whitespace-pre-wrap text-heading">{d.clientNotes}</span>
+              ) : (
+                'none'
+              )}
+            </p>
+            {d.sharedDocuments.length === 0 ? (
+              <p className="text-muted">No file was shared with this version.</p>
+            ) : (
+              <ul>
+                {d.sharedDocuments.map((f) => (
+                  <li key={f.documentId} className="text-heading" data-testid="version-file">
+                    {f.fileName}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           <div data-testid="version-history">
             <h3 className="mb-1 font-semibold text-heading">Send and approval history</h3>
             <ul>
@@ -2503,7 +2702,7 @@ function VersionView({
                 .map((h) => (
                   <li key={`${h.event}${h.createdAt}`} className="text-muted">
                     {VERSION_EVENT[h.event] ?? h.event.toLowerCase()} by{' '}
-                    {h.createdBy?.name ?? 'Former staff'}, {dateTimeText(h.createdAt)}
+                    {h.createdBy?.name ?? 'Former staff'}, {when(h.createdAt)}
                   </li>
                 ))}
               {approvals
@@ -2511,9 +2710,11 @@ function VersionView({
                 .map((a) => (
                   <li key={a.id} className="text-heading" data-testid="version-approval">
                     Approved by the client on {dayText(a.approvedOn)} (
-                    {a.method === 'PORTAL' ? 'in the portal' : 'documented manual approval'})
-                    {a.note ? `: ${a.note}` : ''}. Recorded by {a.recordedBy?.name ?? 'the client'},{' '}
-                    {dateTimeText(a.createdAt)}.
+                    {a.method === 'PORTAL'
+                      ? 'in the portal'
+                      : `documented manual approval${a.manualMethod ? `, ${TAX_PLAN_APPROVAL_METHOD_LABELS[a.manualMethod].toLowerCase()}` : ''}`}
+                    ){a.note ? `: ${a.note}` : ''}. Recorded by {a.recordedBy?.name ?? 'the client'}
+                    , {when(a.createdAt)}.
                   </li>
                 ))}
             </ul>

@@ -1,8 +1,9 @@
-import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import {
   AnswerMyTaxPlanRequest,
   ApproveMyTaxPlanRequest,
   CreateMyTaxPlanRequest,
+  type DownloadLink,
   type MyTaxPlan,
   type MyTaxPlanFirmRequest,
   type MyTaxPlanFirmRequestList,
@@ -44,6 +45,21 @@ export class MyTaxPlansController {
   get(@CurrentTenant() tenant: TenantContext, @Param('id', idPipe) id: string): Promise<MyTaxPlan> {
     const me = portalLogin(tenant);
     return this.mine.get(me.businessId, me.clientAccountId, id);
+  }
+
+  /**
+   * Review 3 R04: a short-lived link to a file the firm shared with the plan. `?view=1` opens a
+   * PDF or an image in the tab. 404 for a file not shared with this client.
+   */
+  @Get(':id/documents/:documentId/download')
+  documentLink(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', idPipe) id: string,
+    @Param('documentId', new ZodValidationPipe(z.uuid())) documentId: string,
+    @Query('view') view?: string,
+  ): Promise<DownloadLink> {
+    const me = portalLogin(tenant);
+    return this.mine.documentLink(me, id, documentId, view === '1');
   }
 
   /** Ask a Question, Request a Revision or Request a Meeting. */

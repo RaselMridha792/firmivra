@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { dayText, INV_KEY, outlined } from './inv-shared';
 
 /**
@@ -22,6 +23,7 @@ export function ReceiptButton({
   sentAt: string | null;
 }) {
   const qc = useQueryClient();
+  const zone = useFirmZone();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const send = async () => {
@@ -37,7 +39,9 @@ export function ReceiptButton({
   };
   return (
     <span className="flex flex-wrap items-center gap-2">
-      {sentAt ? <span className="text-xs text-muted">Receipt sent {dayText(sentAt)}</span> : null}
+      {sentAt ? (
+        <span className="text-xs text-muted">Receipt sent {dayText(sentAt, zone)}</span>
+      ) : null}
       <RequireRole roles={['OWNER', 'ADMIN']}>
         <button
           type="button"

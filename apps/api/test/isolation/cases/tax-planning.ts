@@ -101,6 +101,49 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /**
+   * Review 3 R04: a plan sent to client X with one file shared: the firm's own clean `document`,
+   * linked to the plan, shared, and named in the sent version's snapshot. The portal opens it.
+   */
+  taxPlanSentWithFile: {
+    clientPrivate: true,
+    async create({ tx, businessId, owner, get }) {
+      const documentId = await get('document');
+      const row = await tx.taxPlan.create({
+        data: {
+          businessId,
+          clientId: await get('client'),
+          name: `Fake sent plan with a file ${tag()}`,
+          planYear: 2026,
+          filingStatus: 'SINGLE',
+          status: 'AWAITING_CLIENT',
+          createdByUserId: owner.id,
+        },
+      });
+      await tx.taxPlanDocument.create({
+        data: { businessId, planId: row.id, documentId, sharedWithClient: true },
+      });
+      await tx.taxPlanVersion.create({
+        data: {
+          businessId,
+          planId: row.id,
+          version: 1,
+          event: 'SENT',
+          taxYear: 2026,
+          snapshot: {
+            planName: row.name,
+            strategies: [],
+            inputs: [],
+            projectedSavingsCents: null,
+            disclaimer: 'Fake',
+            sharedDocuments: [{ documentId, fileName: 'fake.pdf', category: null }],
+          },
+          createdByUserId: owner.id,
+        },
+      });
+      return row.id;
+    },
+  },
   /** Review 3 R12: what the firm asked of client X on the sent plan, for the portal's answer. */
   taxPlanFirmRequest: {
     clientPrivate: true,
@@ -216,6 +259,51 @@ export const records: CaseModule['records'] = {
       return row.id;
     },
   },
+  /**
+   * Review 3 (R02): a plan whose document layout (the working copy) holds a picture,
+   * `taxPlanPicture`. No file store in tests, so the picture is found, then 503.
+   */
+  taxPlanWithPicture: {
+    async create({ tx, businessId, owner, get, set }) {
+      const row = await tx.taxPlan.create({
+        data: {
+          businessId,
+          clientId: await get('client'),
+          name: `Fake plan with a picture ${tag()}`,
+          planYear: 2026,
+          filingStatus: 'SINGLE',
+          createdByUserId: owner.id,
+        },
+      });
+      const pictureId = randomUUID();
+      await tx.taxPlanLayout.create({
+        data: {
+          businessId,
+          planId: row.id,
+          content: {
+            v: 1,
+            logo: 'left',
+            margins: 'normal',
+            texts: {},
+            boxes: [],
+            pictures: [
+              { id: pictureId, type: 'image/png', page: 1, x: 72, y: 72, width: 72, height: 72 },
+            ],
+          },
+          updatedByUserId: owner.id,
+        },
+      });
+      set('taxPlanPicture', pictureId);
+      return row.id;
+    },
+  },
+  /** The picture in `taxPlanWithPicture`'s layout, made with it (above). */
+  taxPlanPicture: {
+    async create({ get }) {
+      await get('taxPlanWithPicture');
+      return get('taxPlanPicture');
+    },
+  },
   taxScenario: {
     async create({ tx, businessId, owner, get }) {
       const row = await tx.taxSavingsScenario.create({
@@ -236,6 +324,12 @@ export const records: CaseModule['records'] = {
 export const cases: CaseModule['cases'] = {
   // ---------- P4-8: the portal's Tax Plans, client X's own sent plan ----------
   'GET /api/v1/portal/:firmSlug/me/tax-plans/:id': { params: { id: 'taxPlanSent' } },
+  // Review 3 R04: a file the firm shared with the sent plan. No file store in tests: found, then
+  // 503. Another firm's or another client's plan, or a file not shared on it, is 404.
+  'GET /api/v1/portal/:firmSlug/me/tax-plans/:id/documents/:documentId/download': {
+    params: { id: 'taxPlanSentWithFile', documentId: 'document' },
+    expect: 503,
+  },
   'POST /api/v1/portal/:firmSlug/me/tax-plans/:id/requests': {
     params: { id: 'taxPlanSent' },
     body: { kind: 'QUESTION', body: 'Fake question' },
@@ -298,6 +392,12 @@ export const cases: CaseModule['cases'] = {
   [`DELETE ${BASE}/plans/:id/documents/:documentId`]: {
     params: { id: 'taxPlan', documentId: 'taxPlanDocument' },
   },
+  // Review 3 R04: sharing a plan file with the client, and the Client Plan.
+  [`PATCH ${BASE}/plans/:id/documents/:documentId`]: {
+    params: { id: 'taxPlan', documentId: 'taxPlanDocument' },
+    body: { sharedWithClient: true },
+  },
+  [`GET ${BASE}/plans/:id/client-view`]: { params: { id: 'taxPlan' } },
   [`POST ${BASE}/plans/:id/status`]: {
     params: { id: 'taxPlan' },
     body: { etag: ETAG, status: 'IN_PROGRESS' },
@@ -339,6 +439,7 @@ export const cases: CaseModule['cases'] = {
     bodyIds: { documentId: 'document' },
     body: {
       etag: ETAG,
+      manualMethod: 'EMAIL',
       approvedOn: '2026-01-02',
       note: 'Fake approval note',
       documentId: PLACEHOLDER,
@@ -370,6 +471,36 @@ export const cases: CaseModule['cases'] = {
   // Review 3 (R01): the plan's PDF, as it is now and of a kept version.
   [`GET ${BASE}/plans/:id/pdf`]: { params: { id: 'taxPlan' } },
   [`GET ${BASE}/plans/:id/versions/:version/pdf`]: { params: { id: 'taxPlan' } },
+  // Review 3 (R02): the plan's document view and Word file, as it is now and of a kept version.
+  [`GET ${BASE}/plans/:id/document`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/versions/:version/document`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/docx`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/versions/:version/docx`]: { params: { id: 'taxPlan' } },
+  // Review 3 (R02): the document's saved layout (the working copy and a kept version's), and
+  // its pictures: a ticket, the confirm (a token that is not one: 410) and a placed picture (no
+  // file store in tests: found, then 503).
+  [`GET ${BASE}/plans/:id/layout`]: { params: { id: 'taxPlan' } },
+  [`GET ${BASE}/plans/:id/versions/:version/layout`]: { params: { id: 'taxPlan' } },
+  [`PUT ${BASE}/plans/:id/layout`]: {
+    params: { id: 'taxPlan' },
+    body: {
+      etag: null,
+      layout: { logo: 'center', margins: 'wide', texts: {}, boxes: [], pictures: [] },
+    },
+  },
+  [`POST ${BASE}/plans/:id/layout/pictures/upload`]: {
+    params: { id: 'taxPlan' },
+    body: { contentType: 'image/png', sizeBytes: 1, sha256: '0'.repeat(64) },
+  },
+  [`POST ${BASE}/plans/:id/layout/pictures`]: {
+    params: { id: 'taxPlan' },
+    body: { uploadToken: 'not-a-ticket' },
+    expect: 410,
+  },
+  [`GET ${BASE}/plans/:id/layout/pictures/:pictureId`]: {
+    params: { id: 'taxPlanWithPicture', pictureId: 'taxPlanPicture' },
+    expect: 503,
+  },
 
   [`GET ${BASE}/strategies/:id`]: { params: { id: 'taxStrategy' } },
   [`PATCH ${BASE}/strategies/:id`]: {

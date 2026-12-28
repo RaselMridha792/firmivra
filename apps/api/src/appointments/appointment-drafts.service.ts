@@ -222,13 +222,25 @@ export class AppointmentDraftsService {
     actor: FirmActor,
     body: Draft,
   ): Promise<void> {
-    const related = body.related;
-    if (related && Object.values(related).some((v) => v !== null && v !== undefined)) {
+    // Invoices Review 3 R06: a draft opened from an invoice (Schedule Follow-Up) keeps that
+    // invoice, checked below against the draft's client; the other related items are not kept.
+    const { invoiceId, ...related } = body.related ?? {};
+    if (Object.values(related).some((v) => v !== null && v !== undefined)) {
       throw errors.unsupported(
-        'Related items (tax return, invoice, task, intake form, documents) cannot be saved yet.',
+        'Related items (tax return, task, intake form, documents) cannot be saved yet.',
       );
     }
     const contact = body.contact;
+    if (invoiceId) {
+      const clientId = contact?.kind === 'CLIENT' ? contact.id : null;
+      const invoice = clientId
+        ? await tx.invoice.findFirst({
+            where: { businessId, id: invoiceId, clientId },
+            select: { id: true },
+          })
+        : null;
+      if (!invoice) throw errors.notFound();
+    }
     if (contact?.kind === 'CLIENT' && contact.id) {
       const client = await tx.client.findFirst({
         where: { businessId, id: contact.id },
