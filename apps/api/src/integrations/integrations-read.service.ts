@@ -1,10 +1,12 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PermissionGrantsService } from '../roles/permission-grants.service.js';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
+import { BOOKKEEPING_PROVIDERS } from '@firmivra/types';
 import type {
   IntegrationActivity,
   IntegrationActivityPage,
   IntegrationCard,
+  IntegrationCompanies,
   IntegrationConnectionDetail,
   IntegrationConnectionHealth,
   IntegrationHealthCheck,
@@ -19,6 +21,9 @@ import type {
   IntegrationSyncRunDetail,
 } from '@firmivra/types';
 import type { z } from 'zod';
+import { AuditService } from '../audit/audit.service.js';
+import { reachEngagement } from '../bookkeeping/bookkeeping.mappers.js';
+import type { ClientsActor } from '../clients/clients.service.js';
 import type { TenantContext } from '../common/request-context.js';
 import { DATABASE } from '../database/database.module.js';
 import { memberNames, notFound } from '../workspaces/common.js';
@@ -29,6 +34,7 @@ import {
   cardAction,
   cardStatus,
   canManageIntegrationsAs,
+  canViewBookkeepingAs,
   connectionTypeOf,
   guidanceFor,
   maskLast4,
@@ -52,6 +58,8 @@ type Activity = z.output<typeof ActivityQuery>;
 type History = z.output<typeof HistoryQuery>;
 
 const DAY = 24 * 60 * 60_000;
+/** R06: the client companies one answer lists (`clientTotal` counts them all). */
+const COMPANY_PAGE = 100;
 
 const settingsOf = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
@@ -94,6 +102,7 @@ export class IntegrationsReadService {
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     private readonly registry: ProviderRegistry,
+    private readonly audit: AuditService,
     @Optional() private readonly grants?: PermissionGrantsService,
   ) {}
 
@@ -252,7 +261,8 @@ export class IntegrationsReadService {
 
   /**
    * Recent Activity: sync runs (sync, test, webhook, errors) and the audited changes (connect,
-   * disconnect, settings), newest first. Ids and sentences only: never record content.
+   * disconnect, settings), newest first. Ids and sentences only: never record content. Looking at
+   * a first sync's preview (R10) changes nothing, so it stays in the audit trail only.
    */
   private async activity(
     tx: TxClient,
@@ -291,7 +301,7 @@ export class IntegrationsReadService {
           businessId,
           entityType: 'integration_connection',
           entityId: { in: ids },
-          action: { startsWith: 'integration.' },
+          action: { startsWith: 'integration.', not: 'integration.sync_previewed' },
         },
         orderBy: { createdAt: 'desc' },
         take,
@@ -434,6 +444,83 @@ export class IntegrationsReadService {
         canManage: await canManageIntegrationsAs(this.grants, tenant, userId),
       };
     });
+  }
+
+  /**
+   * Integrations Review 3 (R06, P13): the companies an accounting provider is connected to here.
+   * The firm's own company is its IntegrationConnection (one per environment); each client
+   * company is that client's BookkeepingConnection (one per provider company and one per client
+   * and provider, so a reconnect reuses its row), listed read-only with the client's Bookkeeping
+   * to open. The client companies are Bookkeeping's, so they need its view too: without it none is
+   * listed or counted and `canViewClients` says so. Staff see the companies of the clients
+   * assigned to them, as Bookkeeping does. The list reads client data, so it is audited (provider
+   * and count only).
+   */
+  async companies(
+    businessId: string,
+    tenant: TenantContext,
+    actor: ClientsActor,
+    key: string,
+  ): Promise<IntegrationCompanies> {
+    if (!Object.hasOwn(BOOKKEEPING_PROVIDERS, key) || !this.registry.get(key)) throw notFound();
+    const canViewClients = await canViewBookkeepingAs(this.grants, tenant, actor.userId);
+    const active = {
+      businessId,
+      provider: key,
+      status: { not: 'DISCONNECTED' as const },
+    };
+    const clientWhere = { ...active, engagement: reachEngagement(actor) };
+    const { firm, rows, total } = await this.inFirm(businessId, async (tx) => {
+      const firm = await tx.integrationConnection.findMany({
+        where: active,
+        orderBy: [{ environment: 'asc' }, { id: 'asc' }],
+      });
+      if (!canViewClients) return { firm, rows: [], total: 0 };
+      const [rows, total] = await Promise.all([
+        tx.bookkeepingConnection.findMany({
+          where: clientWhere,
+          select: {
+            id: true,
+            companyName: true,
+            providerCompanyId: true,
+            status: true,
+            lastSyncAt: true,
+            lastSuccessfulSyncAt: true,
+            engagement: {
+              select: {
+                client: { select: { id: true, displayName: true } },
+                bookkeepingProfile: { select: { id: true } },
+              },
+            },
+          },
+          orderBy: [{ engagement: { client: { displayName: 'asc' } } }, { id: 'asc' }],
+          take: COMPANY_PAGE,
+        }),
+        tx.bookkeepingConnection.count({ where: clientWhere }),
+      ]);
+      return { firm, rows, total };
+    });
+    await this.audit.log(
+      'integration.companies.listed',
+      { type: 'integration_provider', id: key },
+      { provider: key, firmCompanies: firm.length, clientCompanies: total },
+    );
+    return {
+      provider: key,
+      firm: firm.map(toSummary),
+      canViewClients,
+      clients: rows.map((r) => ({
+        id: r.id,
+        client: { id: r.engagement.client.id, name: r.engagement.client.displayName },
+        bookkeepingClientId: r.engagement.bookkeepingProfile?.id ?? null,
+        companyName: r.companyName,
+        companyIdMasked: maskLast4(r.providerCompanyId.slice(-4)),
+        status: r.status,
+        lastSyncAt: r.lastSyncAt?.toISOString() ?? null,
+        lastSuccessfulSyncAt: r.lastSuccessfulSyncAt?.toISOString() ?? null,
+      })),
+      clientTotal: total,
+    };
   }
 
   connection(

@@ -586,4 +586,19 @@ async function seedIntegrations(tx: TxClient, businessId: string, id: Ids) {
       } as Prisma.IntegrationSyncRunUncheckedCreateInput,
     });
   }
+  // The PARTIAL run's one failed record (Integrations Review 3 R11).
+  await tx.integrationSyncRecord.create({
+    data: {
+      id: id(530),
+      businessId,
+      runId: id(521),
+      connectionId: id(501),
+      entity: 'customers',
+      externalId: 'QA-CUST-9',
+      action: 'ADD',
+      status: 'FAILED',
+      errorCode: 'record_invalid',
+      errorMessage: 'The provider did not accept this record',
+    },
+  });
 }

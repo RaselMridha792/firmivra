@@ -104,6 +104,11 @@ export const EsignFieldType = z.enum([
   'RADIO',
   'DROPDOWN',
   'ATTACHMENT',
+  // FS-007/FS-N07: TITLE is the signer's own entry, TIMESTAMP is filled by the server on signing,
+  // PREPARER_IMAGE is placed by staff only (owner's Dec 20 decision on #71).
+  'TITLE',
+  'TIMESTAMP',
+  'PREPARER_IMAGE',
 ]);
 export type EsignFieldType = z.infer<typeof EsignFieldType>;
 /** Field types only a signer fills: they always belong to a signer. */
@@ -112,6 +117,8 @@ export const ESIGN_SIGNER_ONLY_FIELDS = [
   'INITIALS',
   'DATE_SIGNED',
   'ATTACHMENT',
+  'TITLE',
+  'TIMESTAMP',
 ] as const satisfies readonly EsignFieldType[];
 
 /** What the timeline (`events`) records. */
