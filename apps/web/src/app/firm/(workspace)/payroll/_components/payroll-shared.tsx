@@ -2,6 +2,7 @@ import {
   payrollConnectionLabel,
   payrollConnectionState,
   type PayrollClientWorkspace,
+  type PayrollRunRow,
 } from '@firmivra/types';
 import type {
   PayrollClientStatus,
@@ -22,17 +23,13 @@ import {
   WarningCircle,
 } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
+import { FREQUENCY_LABEL } from './schedule';
 import { PROVIDER_STATE_LABEL, providerStateOf } from './provider-state';
 
 /** Every query of the Payroll module starts here: a change in one view refreshes the others. */
 export const PAYROLL_KEY = ['payroll'] as const;
 
-export const FREQUENCY_LABEL: Record<PayrollFrequency, string> = {
-  WEEKLY: 'Weekly',
-  BIWEEKLY: 'Biweekly',
-  SEMI_MONTHLY: 'Semi-Monthly',
-  MONTHLY: 'Monthly',
-};
+export { FREQUENCY_LABEL };
 export const FREQUENCY_OPTIONS = (Object.keys(FREQUENCY_LABEL) as PayrollFrequency[]).map((v) => ({
   value: v,
   label: FREQUENCY_LABEL[v],
@@ -216,6 +213,15 @@ export const periodText = (start: string, end: string) => {
     d.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
   return `${f(s)} – ${f(e)}, ${e.getUTCFullYear()}`;
 };
+/**
+ * Payroll Review 3 F04: the pay period a task made from Payroll is for, as Create Task fills it in
+ * ("For pay period Jan 4 – Jan 17, 2027 (pay date Jan 22, 2027)."), so the saved task names it.
+ */
+export const taskPeriod = (run: { periodStart: string; periodEnd: string; payDate: string }) =>
+  `pay period ${periodText(run.periodStart, run.periodEnd)} (pay date ${dayText(run.payDate)})`;
+/** The client's current pay period: its open run, else its next upcoming one (null: none saved). */
+export const currentPeriodOf = (w: PayrollClientWorkspace): PayrollRunRow | null =>
+  w.currentRun ?? w.upcomingRuns[0] ?? null;
 export const stamp = (iso: string) =>
   new Date(iso).toLocaleString('en-US', {
     month: 'short',
@@ -224,14 +230,6 @@ export const stamp = (iso: string) =>
     hour: 'numeric',
     minute: '2-digit',
   });
-export const todayIso = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-export const daysUntil = (date: string) =>
-  Math.round(
-    (Date.parse(`${date}T12:00:00Z`) - Date.parse(`${todayIso()}T12:00:00Z`)) / 86_400_000,
-  );
 export const shortName = (name: string) => {
   const parts = name.split(/\s+/).filter(Boolean);
   return parts.length < 2 ? name : `${parts[0]?.[0]}. ${parts.slice(1).join(' ')}`;

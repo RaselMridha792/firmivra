@@ -24,9 +24,11 @@ import { useSearchParams } from 'next/navigation';
 import { useState, type ReactNode } from 'react';
 import { OriginLink } from '../../../../../components/origin-link';
 import { ConfirmEventButton } from './confirm-event';
+import { dueDateRows } from './due-dates';
+import { DeadlineHeadline } from './deadline-headline';
 import { RequireRole } from '../../../../../components/require-role';
 import { api } from '../../../../../lib/api';
-import { ORIGIN_PARAM, safeOrigin } from '../../../../../lib/origin';
+import { ORIGIN_PARAM, safeOrigin, withOrigin } from '../../../../../lib/origin';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
 import {
@@ -45,28 +47,8 @@ import {
   timeText,
 } from './compliance-shared';
 import { DeadlineDialog, MODE_LABEL, remindersToDrafts, type SingleKind } from './deadline-dialogs';
-
-function Card({ title, testId, children }: { title: string; testId: string; children: ReactNode }) {
-  return (
-    <section className="min-w-0 rounded-xl bg-surface p-4 shadow-md" data-testid={testId}>
-      <h2 className="mb-3 font-display text-lg font-bold text-heading">{title}</h2>
-      {children}
-    </section>
-  );
-}
-
-function Facts({ rows }: { rows: [string, ReactNode][] }) {
-  return (
-    <dl className="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-2 text-sm">
-      {rows.map(([k, v]) => (
-        <div key={k} className="contents">
-          <dt className="text-text">{k}</dt>
-          <dd className="min-w-0 break-words text-heading">{v}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
+import { DetailCard, Facts } from './detail-card';
+import { FiscalYearCard } from './fiscal-year-card';
 
 /** /compliance/[id]: one deadline: facts, the calendar rule behind it, reminders, tasks, documents. */
 export function DeadlineDetailScreen({ id }: { id: string }) {
@@ -74,6 +56,9 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
     api.compliance.getDeadline(id),
   );
   const d = query.data;
+  const overview = useApiQuery([...COMPLIANCE_KEY, 'deadline', id, 'overview'], () =>
+    api.compliance.deadlineOverview(id),
+  );
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [dialog, setDialog] = useState<SingleKind>();
   const options = { invalidate: [...COMPLIANCE_KEY] };
@@ -106,6 +91,10 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
   const btn = subtle;
   // Opened from another page (Logs, a client, Tasks), SH1's bar above says where Back goes.
   const origin = safeOrigin(useSearchParams().get(ORIGIN_PARAM));
+  // P08: Edit comes back here with that same way back, saved or cancelled.
+  const editHref = origin
+    ? withOrigin(`/compliance/${id}/edit`, withOrigin(`/compliance/${id}`, origin))
+    : `/compliance/${id}/edit`;
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="deadline-detail">
@@ -196,7 +185,7 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                 <ArrowCounterClockwise aria-hidden weight="bold" className="size-4" /> Reopen
               </button>
             )}
-            <Link href={`/compliance/${id}/edit`} className={btn}>
+            <Link href={editHref} className={btn}>
               <PencilSimple aria-hidden weight="fill" className="size-4" /> Edit
             </Link>
             <button
@@ -252,9 +241,12 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
           The calendar behind this date was verified a long time ago. Check the official source.
         </p>
       ) : null}
+      {d ? (
+        <DeadlineHeadline deadline={d} overview={overview.data} failed={overview.isError} />
+      ) : null}
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
-        <Card title="Details" testId="detail-facts">
+        <DetailCard title="Details" testId="detail-facts">
           {d ? (
             <Facts
               rows={[
@@ -281,8 +273,8 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
           ) : (
             <p className={quiet}>{note}</p>
           )}
-        </Card>
-        <Card title="Dates" testId="detail-dates">
+        </DetailCard>
+        <DetailCard title="Dates" testId="detail-dates">
           {d ? (
             <>
               <Facts
@@ -291,10 +283,15 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                     'Due date',
                     `${dayText(d.dueOn)}${d.dueTime ? ` at ${timeText(d.dueTime)}` : ''}`,
                   ],
-                  ['Statutory date', d.statutoryDueOn ? dayText(d.statutoryDueOn) : '—'],
-                  ['Extension filed', d.extensionFiledOn ? dayText(d.extensionFiledOn) : '—'],
-                  ['Extended due date', d.extendedDueOn ? dayText(d.extendedDueOn) : '—'],
-                  ['Payment due', d.paymentDueOn ? dayText(d.paymentDueOn) : '—'],
+                  // Compliance Review 3, D05: the four due dates, each labelled on its own.
+                  ...(overview.data
+                    ? dueDateRows(overview.data.dueDates)
+                    : ([
+                        [
+                          'Original due date',
+                          overview.isError ? 'Not available right now.' : 'Loading…',
+                        ],
+                      ] as [string, ReactNode][])),
                   ['Days until due', String(d.daysUntilDue)],
                   ...(d.status === 'COMPLETED'
                     ? ([
@@ -307,7 +304,13 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                             : '—',
                         ],
                       ] as [string, ReactNode][])
-                    : []),
+                    : open && (d.filedOn || d.confirmationNumber)
+                      ? // Compliance Review 3, R06: reopened, the filing record it kept, with its values.
+                        ([
+                          ['Filed on (kept)', d.filedOn ? dayText(d.filedOn) : '—'],
+                          ['Confirmation (kept)', d.confirmationNumber ?? '—'],
+                        ] as [string, ReactNode][])
+                      : []),
                   ...(d.status === 'NOT_APPLICABLE'
                     ? ([['Not applicable because', d.notApplicableReason ?? '—']] as [
                         string,
@@ -322,6 +325,18 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                       : []),
                 ]}
               />
+              {open && (d.filedOn || d.confirmationNumber) ? (
+                <p
+                  className="mt-3 rounded-lg bg-canvas p-3 text-sm text-text"
+                  data-testid="detail-retained"
+                >
+                  Reopened: the filing record from the earlier completion was kept
+                  {d.filedOn ? ` (filed on ${dayText(d.filedOn)}` : ' ('}
+                  {d.filedOn && d.confirmationNumber ? ', ' : ''}
+                  {d.confirmationNumber ? `confirmation ${d.confirmationNumber}` : ''}). It is
+                  replaced when the deadline is completed again.
+                </p>
+              ) : null}
               {d.dueOverridden ? (
                 <p className="mt-3 rounded-lg bg-info-soft p-3 text-sm text-info">
                   The date was changed from the statutory date. Reason: {d.dueOverrideReason}
@@ -331,8 +346,8 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
           ) : (
             <p className={quiet}>{note}</p>
           )}
-        </Card>
-        <Card title="Calendar Source" testId="detail-source">
+        </DetailCard>
+        <DetailCard title="Calendar Source" testId="detail-source">
           {d?.calendarEntry ? (
             <Facts
               rows={[
@@ -374,8 +389,8 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                   : 'This deadline was not made from a government calendar.'}
             </p>
           )}
-        </Card>
-        <Card title="Reminders" testId="detail-reminders">
+        </DetailCard>
+        <DetailCard title="Reminders" testId="detail-reminders">
           {d && d.reminders.length > 0 ? (
             <ul className="flex flex-col gap-2 text-sm text-heading">
               {remindersToDrafts(d.reminders).map((r) => (
@@ -393,9 +408,10 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
               Edit Reminders
             </button>
           ) : null}
-        </Card>
+        </DetailCard>
+        {d ? <FiscalYearCard clientId={d.client.id} onSaved={done('Fiscal year saved.')} /> : null}
         <div id="related" className="grid min-w-0 gap-4 lg:col-span-2 lg:grid-cols-3">
-          <Card title="Tasks" testId="detail-tasks">
+          <DetailCard title="Tasks" testId="detail-tasks">
             {d && d.tasks.length > 0 ? (
               <ul className="flex flex-col gap-2 text-sm">
                 {d.tasks.map((t) => (
@@ -435,8 +451,8 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
                 {addTask.isPending ? 'Creating Task…' : 'Create Task'}
               </button>
             ) : null}
-          </Card>
-          <Card title="Documents" testId="detail-documents">
+          </DetailCard>
+          <DetailCard title="Documents" testId="detail-documents">
             {d && d.documents.length > 0 ? (
               <ul className="flex flex-col gap-2 text-sm text-heading">
                 {d.documents.map((x) => (
@@ -461,13 +477,13 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
             )}
             {d ? (
               <p className="mt-3 text-sm">
-                <Link href={`/compliance/${id}/edit`} className="text-link underline">
+                <Link href={editHref} className="text-link underline">
                   Change related items
                 </Link>
               </p>
             ) : null}
-          </Card>
-          <Card title="Related Deadlines" testId="detail-links">
+          </DetailCard>
+          <DetailCard title="Related Deadlines" testId="detail-links">
             {d && d.relatedDeadlines.length > 0 ? (
               <ul className="flex flex-col gap-2 text-sm">
                 {d.relatedDeadlines.map((r) => (
@@ -485,19 +501,19 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
             ) : (
               <p className={quiet}>{d ? 'No related deadlines.' : note}</p>
             )}
-          </Card>
+          </DetailCard>
         </div>
         <div className="grid min-w-0 gap-4 lg:col-span-2 lg:grid-cols-2">
-          <Card title="Internal Notes" testId="detail-internal">
+          <DetailCard title="Internal Notes" testId="detail-internal">
             <p className={d?.internalNotes ? 'text-sm whitespace-pre-wrap text-heading' : quiet}>
               {d ? (d.internalNotes ?? 'No internal notes.') : note}
             </p>
-          </Card>
-          <Card title="Client-Facing Notes" testId="detail-client-notes">
+          </DetailCard>
+          <DetailCard title="Client-Facing Notes" testId="detail-client-notes">
             <p className={d?.clientNotes ? 'text-sm whitespace-pre-wrap text-heading' : quiet}>
               {d ? (d.clientNotes ?? 'No client-facing notes.') : note}
             </p>
-          </Card>
+          </DetailCard>
         </div>
       </div>
       {d && dialog ? (

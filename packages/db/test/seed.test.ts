@@ -83,6 +83,7 @@ describe('seed', () => {
       'template_workflow_links',
       'service_template_links',
       'bookkeeping_draft_approvals',
+      'esign_folders',
       // would be gone (no longer read) within the hour.
       'staff_import_previews',
       // The daily MRR rollup is the platform job's to write; the regular seed has no subscriptions.
@@ -97,6 +98,10 @@ describe('seed', () => {
       'document_links',
       'document_link_codes',
       'firm_office_members',
+      // Client Portal Review 3 R16 and R10 (Dec 27): no staff chosen means every active member, and a
+      // pay link is made when an invoice's email goes out; neither is seeded.
+      'appointment_type_staff',
+      'invoice_pay_links',
       // r1_intake_staff_settings (Oct 24): R60's job titles start from the staff records'
       // titles when the migration runs (a fresh test database has none yet), and a firm's
       // security defaults row appears with its first save; seeding stays paused (Rasel).
@@ -126,6 +131,10 @@ describe('seed', () => {
       // Automations Review 3 R03: custom fields and provider events appear only after a firm configures them.
       'automation_custom_fields',
       'automation_integration_events',
+      // Reports Review 3: the app writes a delivery when a schedule runs and a version when a report
+      // is saved; the seed does neither.
+      'report_deliveries',
+      'report_definition_versions',
       // PRT-3 (Nov 7): no row means the defaults, so a firm has none until it changes a switch.
       'client_portal_settings',
       // The Nov 7 batch: the client timeline, lead follow-ups and staff draft files start empty (the
@@ -162,6 +171,8 @@ describe('seed', () => {
       'sales_nurture_executions',
       'sales_demo_requests',
       'sales_demo_appointments',
+      // FIR-70: a website inquiry exists only after a visitor sends one.
+      'website_inquiries',
     ];
     const empty: string[] = [];
     for (const t of tables) {

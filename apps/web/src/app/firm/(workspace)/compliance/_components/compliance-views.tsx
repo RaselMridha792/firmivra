@@ -4,8 +4,8 @@ import type { ComplianceDeadlineRow } from '@firmivra/types';
 import { Badge, CalendarGrid, type CalendarEvent, type Column, Table } from '@firmivra/ui';
 import { MagnifyingGlass, Warning } from '@phosphor-icons/react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { OriginLink, useOriginNavigate } from '../../../../../components/origin-link';
 import { api } from '../../../../../lib/api';
 import { useApiQuery } from '../../../../../lib/query';
 import {
@@ -21,7 +21,7 @@ import {
 
 const frame = 'min-w-0 rounded-xl bg-surface p-4 shadow-md';
 
-/** By Client: every client with deadlines, how many are open, overdue or due soon. */
+/** By Client: every client with deadlines, how many are open, past due or due soon. */
 export function ByClientView() {
   const [search, setSearch] = useState('');
   const [risk, setRisk] = useState(false);
@@ -44,7 +44,7 @@ export function ByClientView() {
     { id: 'open', label: 'Open', cell: (r) => r.open },
     {
       id: 'overdue',
-      label: 'Overdue',
+      label: 'Past Due',
       cell: (r) => (
         <span className={r.overdue ? 'font-semibold text-danger' : ''}>{r.overdue}</span>
       ),
@@ -159,15 +159,15 @@ export function ByTypeView() {
                 key={d.id}
                 className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm"
               >
-                <Link
+                <OriginLink
                   href={`/compliance/${d.id}`}
                   className="min-w-0 flex-1 truncate font-medium text-heading hover:underline"
                 >
                   {d.name}
-                </Link>
+                </OriginLink>
                 <span className="text-muted">{d.client.displayName}</span>
                 <span className={d.displayStatus === 'OVERDUE' ? 'text-danger' : 'text-text'}>
-                  {dayText(d.extendedDueOn ?? d.dueOn)}
+                  {dayText(d.effectiveDueOn)}
                 </span>
                 <StatusPill status={d.displayStatus} />
               </li>
@@ -273,14 +273,24 @@ export function CalendarsView() {
 }
 
 /** Tax Calendar: the month as a grid, and the deadlines of the picked day below it. */
-export function TaxCalendarView() {
-  const router = useRouter();
-  const [month, setMonth] = useState(() => {
-    const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), 1);
-  });
-  const [day, setDay] = useState<string>();
-  const key = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`;
+export function TaxCalendarView({
+  month: shown,
+  day,
+  onMonth,
+  onDay,
+}: {
+  /** `YYYY-MM`; this month when left out. */
+  month?: string;
+  /** The day picked, `YYYY-MM-DD`. */
+  day?: string;
+  onMonth: (month: string) => void;
+  onDay: (day: string) => void;
+}) {
+  const navigate = useOriginNavigate();
+  const [now] = useState(() => new Date());
+  const keyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const key = shown ?? keyOf(now);
+  const month = new Date(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, 1);
   const cal = useApiQuery([...COMPLIANCE_KEY, 'tax-calendar', key], () =>
     api.compliance.month({ month: key }),
   );
@@ -304,12 +314,12 @@ export function TaxCalendarView() {
         view="month"
         date={month}
         events={events}
-        today={new Date()}
+        today={now}
         {...(day ? { selected: new Date(y ?? 2000, (m ?? 1) - 1, d ?? 1) } : {})}
-        onPrev={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}
-        onNext={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
-        onDateClick={(x) => setDay(isoDay(x))}
-        onEventClick={(e) => router.push(`/compliance/${e.id}`)}
+        onPrev={() => onMonth(keyOf(new Date(month.getFullYear(), month.getMonth() - 1, 1)))}
+        onNext={() => onMonth(keyOf(new Date(month.getFullYear(), month.getMonth() + 1, 1)))}
+        onDateClick={(x) => onDay(isoDay(x))}
+        onEventClick={(e) => navigate(`/compliance/${e.id}`)}
       />
       {day ? (
         <div className="mt-4">
@@ -321,12 +331,12 @@ export function TaxCalendarView() {
                   key={x.id}
                   className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm"
                 >
-                  <Link
+                  <OriginLink
                     href={`/compliance/${x.id}`}
                     className="font-medium text-heading hover:underline"
                   >
                     {x.name}
-                  </Link>
+                  </OriginLink>
                   <span className="text-muted">{x.clientName}</span>
                   <StatusPill status={x.displayStatus} />
                 </li>

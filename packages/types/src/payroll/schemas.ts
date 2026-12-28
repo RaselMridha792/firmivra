@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
+import { MAX_LEAD_BUSINESS_DAYS } from '../settings-precedence/catalog.js';
 import {
   PayrollActivityKind,
   PayrollClientStatus,
@@ -88,6 +89,18 @@ export const PayrollProviderRef = z.object({
    * but not syncable: nothing can be synced from it, so no screen offers or promises a sync.
    */
   syncable: z.boolean(),
+  /** Review 3 Flow-N7: the Integrations connection the client's payroll uses; null with none. */
+  connectionId: z.uuid().nullable(),
+  /**
+   * Review 3 Flow-N7: "Auto-sync Completed Payrolls" is on for that connection (it syncs on a
+   * schedule). False: manual, staff use Sync Completed Payroll; also false with no connection.
+   */
+  autoSync: z.boolean(),
+  /**
+   * Flow-N7: a next sync is scheduled: auto-sync is on, the provider is syncable and a first sync
+   * has started the schedule. On without it: nothing runs yet.
+   */
+  autoSyncScheduled: z.boolean(),
 });
 export type PayrollProviderRef = z.infer<typeof PayrollProviderRef>;
 
@@ -189,6 +202,12 @@ export const PayrollOverview = z.object({
       connected: z.boolean(),
       /** Flow-N7: Firmivra has a connector that syncs this provider (see PayrollProviderRef). */
       syncable: z.boolean(),
+      /** Flow-N7: the provider's live Integrations connection; null when it has none. */
+      connectionId: z.uuid().nullable(),
+      /** Flow-N7: "Auto-sync Completed Payrolls" is on for that connection. */
+      autoSync: z.boolean(),
+      /** Flow-N7: a next sync is scheduled on that connection (see PayrollProviderRef). */
+      autoSyncScheduled: z.boolean(),
       /** F01: the newest successful sync of the provider's clients; null when none yet. */
       lastSyncedAt: DateTime.nullable(),
     }),
@@ -472,6 +491,22 @@ export const PayrollPlanRequest = z
     'Choose a plan',
   );
 export type PayrollPlanRequest = z.input<typeof PayrollPlanRequest>;
+
+/** Review 3 Flow-N7: a payroll provider connection, by its Integrations id. */
+export const PayrollConnectionId = z.uuid();
+
+/** Flow-N7: turn "Auto-sync Completed Payrolls" on or off for one payroll provider connection. */
+export const PayrollAutoSyncRequest = z.strictObject({ autoSync: z.boolean() });
+export type PayrollAutoSyncRequest = z.input<typeof PayrollAutoSyncRequest>;
+
+/** Flow-N7: the connection's setting as saved. Off is manual: no frequency. */
+export const PayrollAutoSync = z.object({
+  connectionId: z.uuid(),
+  autoSync: z.boolean(),
+  /** Minutes between scheduled syncs while on; null when off. */
+  syncEveryMinutes: z.number().int().positive().nullable(),
+});
+export type PayrollAutoSync = z.infer<typeof PayrollAutoSync>;
 
 /**
  * POST /clients/{id}/sync (Payroll Review 3 Flow-N7): starts the connection's real sync of its
@@ -1078,6 +1113,11 @@ export const PayrollSettings = z.object({
   reminderDaysBefore: z.number().int(),
   /** Flow-N1: runs go to the provider this many days before the pay date (the firm's cutoff). */
   submitDaysBefore: z.number().int(),
+  /**
+   * Compliance Review 3, P18: a payroll deadline's internal target is this many business days
+   * before its official due date, which never moves. 0: no lead time.
+   */
+  processingLeadBusinessDays: z.number().int(),
   staleAfterHours: z.number().int(),
   updatedAt: DateTime.nullable(),
 });
@@ -1089,6 +1129,8 @@ export const SavePayrollSettingsRequest = z.strictObject({
   staleAfterHours: z.number().int().min(1).max(720),
   /** Left out: unchanged. */
   submitDaysBefore: z.number().int().min(0).max(14).optional(),
+  /** Compliance Review 3, P18. Left out: unchanged. */
+  processingLeadBusinessDays: z.number().int().min(0).max(MAX_LEAD_BUSINESS_DAYS).optional(),
   /** Flow-N4. Left out: unchanged. */
   mode: PayrollMode.optional(),
 });

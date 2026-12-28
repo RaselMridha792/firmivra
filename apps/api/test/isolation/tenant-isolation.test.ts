@@ -135,13 +135,13 @@ const FIXED_PARAMS: { param: string; value: string; routes: RegExp }[] = [
   {
     param: 'provider',
     value: 'quickbooks',
-    routes: /\/business\/integrations\/providers\/:provider(\/connect)?$/,
+    routes: /\/business\/integrations\/providers\/:provider(\/connect|\/companies)?$/,
   },
   // Each tax plan record has a version 1 (cases/tax-planning.ts).
   {
     param: 'version',
     value: '1',
-    routes: /\/tax-planning\/plans\/:id\/versions\/:version(\/pdf)?$/,
+    routes: /\/tax-planning\/plans\/:id\/versions\/:version(\/(pdf|document|docx|layout))?$/,
   },
   // A resource of the approved catalog (kept in code), not a record.
   {

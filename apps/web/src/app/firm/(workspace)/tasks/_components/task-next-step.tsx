@@ -2,6 +2,7 @@
 
 import { ArrowRight, CheckCircle, Info, LockSimple, Warning } from '@phosphor-icons/react';
 import Link from 'next/link';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { nextStep, type NextStep, type NextStepShape } from './next-step';
 import { dueText } from './task-shared';
 
@@ -21,7 +22,8 @@ const ICON = {
 } as const;
 
 export function NextStepPanel({ task }: { task: NextStepShape }) {
-  const step = nextStep(task, dueText(task));
+  const zone = useFirmZone();
+  const step = nextStep(task, task.dueOn ? dueText(task, zone) : null);
   const Glyph = ICON[step.kind];
   return (
     <section

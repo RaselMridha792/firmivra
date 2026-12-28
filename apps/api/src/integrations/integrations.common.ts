@@ -23,6 +23,7 @@ export const integrationErrors = {
   notSupported: (message: string) => refusal('NOT_SUPPORTED', message),
   notConnected: () =>
     refusal('NOT_CONNECTED', 'This integration is not connected. Reconnect it first.'),
+  nothingToRetry: (message: string) => refusal('NOTHING_TO_RETRY', message),
   syncInProgress: () => refusal('SYNC_IN_PROGRESS', 'A sync is already running'),
   alreadyPaused: (paused: boolean) =>
     refusal('ALREADY_PAUSED', paused ? 'Auto sync is already paused' : 'Auto sync is not paused'),
@@ -85,6 +86,23 @@ export async function canManageIntegrationsAs(
   const own = await grants.memberCell(tenant.businessId, userId, 'INTEGRATIONS', 'MANAGE');
   if (own !== undefined) return own;
   return grants.canTenant(tenant, 'INTEGRATIONS', 'MANAGE');
+}
+
+/**
+ * Integrations Review 3 (R06): whether the caller may view Bookkeeping, which the client companies
+ * belong to: an Owner always; anyone else by their own change in Staff Management first, else
+ * their custom role's or role's grid with the firm's changes.
+ */
+export async function canViewBookkeepingAs(
+  grants: PermissionGrantsService | undefined,
+  tenant: TenantContext,
+  userId: string,
+): Promise<boolean> {
+  if (tenant.kind !== 'staff') return false;
+  if (tenant.role === 'OWNER') return true;
+  if (!grants) return false;
+  const own = await grants.memberCell(tenant.businessId, userId, 'BOOKKEEPING', 'VIEW');
+  return own ?? grants.canTenant(tenant, 'BOOKKEEPING', 'VIEW');
 }
 
 /** R08: 403 unless the caller may manage integrations (their role, or the firm's grant). */
@@ -330,6 +348,8 @@ export function guidanceFor(errorCode: string | null): string[] {
       return ['The provider is busy or down. The next sync will try again, or run Sync Now later.'];
     case 'credentials_rejected':
       return ['Update the connection with valid credentials.'];
+    case 'disconnected':
+      return ['Reconnect the integration, then run Sync Now.'];
     case null:
       return [];
     default:

@@ -151,6 +151,8 @@ test('R01: the PDF controls fit a 390 px screen', async ({ page }) => {
   await openReview(page, 'Mitchell', `${year} Tax Plan`);
   await action(page, 'Finalize Plan').click();
   await expect(page.getByText('Plan finalized.')).toBeVisible();
+  // The step is drawn again once the plan has been read again: measure it after that.
+  await expect(page.getByTestId('plan-frozen')).toBeVisible();
   const pdf = page.getByTestId('plan-pdf');
   const row = page.getByTestId('version-row').first();
   for (const control of [

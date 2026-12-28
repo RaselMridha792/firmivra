@@ -83,6 +83,7 @@ const CREATE_FIELDS = [
   'taxPlanId',
   'deadlineId',
   'taxReturnId',
+  'invoiceId',
   'relatedText',
   'details',
   'dueOn',
@@ -115,6 +116,7 @@ const UPDATE_FIELDS = [
   'taxPlanId',
   'deadlineId',
   'taxReturnId',
+  'invoiceId',
   'relatedText',
   'typeId',
   'priority',
@@ -161,6 +163,7 @@ type Audited = Pick<
   | 'taxPlan'
   | 'deadline'
   | 'taxReturn'
+  | 'invoice'
   | 'dependsOn'
   | 'title'
   | 'details'
@@ -185,6 +188,8 @@ const AUDITED_VALUES: Record<string, (t: Audited) => unknown> = {
   taxPlanId: (t) => t.taxPlan?.name ?? null,
   deadlineId: (t) => t.deadline?.name ?? null,
   taxReturnId: (t) => t.taxReturn?.name ?? null,
+  // Invoices Review 3 R11: the invoice by its number.
+  invoiceId: (t) => t.invoice?.name ?? null,
   dependsOnTaskId: (t) => t.dependsOn?.title ?? null,
   additionalAssigneeIds: (t) =>
     t.additionalAssignees
@@ -210,6 +215,7 @@ const AUDITED_IDS: Record<string, (t: Audited) => unknown> = {
   taxPlanId: (t) => t.taxPlan?.id ?? null,
   deadlineId: (t) => t.deadline?.id ?? null,
   taxReturnId: (t) => t.taxReturn?.id ?? null,
+  invoiceId: (t) => t.invoice?.id ?? null,
   dependsOnTaskId: (t) => t.dependsOn?.id ?? null,
 };
 const AUDITED_TEXT: Record<string, (t: Audited) => unknown> = {
@@ -496,9 +502,16 @@ export class TaskWriteService {
     const deadlineId = body.deadlineId ?? null;
     // F03 (R56): the exact tax return, one of the client's.
     const taxReturnId = body.taxReturnId ?? null;
+    // Invoices Review 3 R11: the invoice it is about, one of the client's.
+    const invoiceId = body.invoiceId ?? null;
     const relatedText = body.relatedText ?? null;
     if (body.engagementId && relatedText) throw recordOrNote();
-    await this.checkRelated(tx, businessId, clientId, { taxPlanId, deadlineId, taxReturnId });
+    await this.checkRelated(tx, businessId, clientId, {
+      taxPlanId,
+      deadlineId,
+      taxReturnId,
+      invoiceId,
+    });
     await this.checkDeadlineTemplate(tx, businessId, null, deadlineId, tpl?.id ?? null);
     const created = await tx.task.create({
       data: {
@@ -509,6 +522,7 @@ export class TaskWriteService {
         taxPlanId,
         deadlineId,
         taxReturnId,
+        invoiceId,
         relatedText,
         title: body.title,
         details: body.details !== undefined ? body.details : (tpl?.description ?? null),
@@ -777,6 +791,7 @@ export class TaskWriteService {
     if (changes.taxPlanId !== undefined) data.taxPlanId = changes.taxPlanId;
     if (changes.deadlineId !== undefined) data.deadlineId = changes.deadlineId;
     if (changes.taxReturnId !== undefined) data.taxReturnId = changes.taxReturnId;
+    if (changes.invoiceId !== undefined) data.invoiceId = changes.invoiceId;
     if (changes.relatedText !== undefined) data.relatedText = changes.relatedText;
     if (changes.startOn !== undefined)
       data.startOn = changes.startOn === null ? null : toDay(changes.startOn);
@@ -829,11 +844,19 @@ export class TaskWriteService {
           taxPlanId: changes.taxPlanId ?? null,
           deadlineId: changes.deadlineId ?? null,
           taxReturnId: changes.taxReturnId ?? null,
+          invoiceId: changes.invoiceId ?? null,
         }
       : changes;
     // With a new client every record sent is checked against it, even one the draft had.
     const stored = clientChanged
-      ? { ...current, engagementId: null, taxPlanId: null, deadlineId: null, taxReturnId: null }
+      ? {
+          ...current,
+          engagementId: null,
+          taxPlanId: null,
+          deadlineId: null,
+          taxReturnId: null,
+          invoiceId: null,
+        }
       : current;
     await this.checkRelatedChange(tx, businessId, stored, clientId, related);
     if (changes.attachments?.length && !clientId) throw chooseClientFirst();
@@ -1555,9 +1578,14 @@ export class TaskWriteService {
     tx: TxClient,
     businessId: string,
     clientId: string | null,
-    ids: { taxPlanId?: string | null; deadlineId?: string | null; taxReturnId?: string | null },
+    ids: {
+      taxPlanId?: string | null;
+      deadlineId?: string | null;
+      taxReturnId?: string | null;
+      invoiceId?: string | null;
+    },
   ): Promise<void> {
-    if (!ids.taxPlanId && !ids.deadlineId && !ids.taxReturnId) return;
+    if (!ids.taxPlanId && !ids.deadlineId && !ids.taxReturnId && !ids.invoiceId) return;
     if (!clientId) throw chooseClientFirst();
     if (ids.taxPlanId) {
       const plan = await tx.taxPlan.findFirst({
@@ -1587,6 +1615,15 @@ export class TaskWriteService {
       });
       if (!taxReturn) throw notFound();
     }
+    // Invoices Review 3 R11: one of the client's own invoices (any status: a paid or canceled
+    // invoice can still need follow-up work).
+    if (ids.invoiceId) {
+      const invoice = await tx.invoice.findFirst({
+        where: { businessId, id: ids.invoiceId, clientId },
+        select: { id: true },
+      });
+      if (!invoice) throw notFound();
+    }
   }
 
   /**
@@ -1604,6 +1641,7 @@ export class TaskWriteService {
       taxPlanId?: string | null;
       deadlineId?: string | null;
       taxReturnId?: string | null;
+      invoiceId?: string | null;
       relatedText?: string | null;
     },
   ): Promise<void> {
@@ -1616,6 +1654,7 @@ export class TaskWriteService {
       taxPlanId: differs(changes.taxPlanId, current.taxPlanId) ? changes.taxPlanId : null,
       deadlineId: differs(changes.deadlineId, current.deadlineId) ? changes.deadlineId : null,
       taxReturnId: differs(changes.taxReturnId, current.taxReturnId) ? changes.taxReturnId : null,
+      invoiceId: differs(changes.invoiceId, current.invoiceId) ? changes.invoiceId : null,
     });
     const engagementId =
       changes.engagementId !== undefined ? changes.engagementId : current.engagementId;

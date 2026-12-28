@@ -53,6 +53,7 @@ import {
   checkFirmFileSize,
   clearHidden,
   isAddedReview,
+  resumeStep,
   issueKey,
   saveIssues,
   screenValues,
@@ -64,6 +65,7 @@ import {
   withReviewStep,
 } from '../../../../(public)/begin/_blocks/intake-values';
 import { formLook } from '../../../../(public)/begin/_blocks/looks';
+import { returnTypeLabel } from '../../../../(public)/begin/_blocks/return-type';
 import { usePortal } from '../../../../layout';
 import { AGREEMENT_NOT_LOADED, agreementMessage } from './agreement-message';
 
@@ -343,11 +345,9 @@ function IntakeFlow({
   const answers = useMemo(() => allAnswers(definition, values), [definition, values]);
   const shown = useMemo(() => shownIntakeKeys(definition, answers), [definition, answers]);
   const steps = definition.steps.filter((s) => shown.steps.has(s.key));
-  // Resume at the first step not saved yet (the last one when every step is).
-  const [stepKey, setStepKey] = useState(() => {
-    const open = steps.find((s) => !intake.savedSteps.includes(s.key));
-    return (open ?? steps.at(-1))?.key ?? '';
-  });
+  const [stepKey, setStepKey] = useState(() =>
+    resumeStep(definition, steps, intake.savedSteps, values, uploads),
+  );
   const index = Math.max(
     0,
     steps.findIndex((s) => s.key === stepKey),
@@ -690,6 +690,7 @@ function IntakeFlow({
                     <StepSections {...sectionProps} step={confirm} look={look} />
                   )
                 }
+                returnType={returnTypeLabel(answers)}
               />
             )}
             {unsigned && agreements.data?.legal ? (

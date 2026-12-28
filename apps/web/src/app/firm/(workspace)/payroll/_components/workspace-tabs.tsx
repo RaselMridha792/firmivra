@@ -37,7 +37,11 @@ import {
   quiet,
   stamp,
   subtle,
+  syncBlockedReason,
+  taskPeriod,
 } from './payroll-shared';
+import { AutoSyncToggle } from './auto-sync';
+import { useFirmDay, useFirmDayText } from './firm-day';
 import { WorkerDialog } from './worker-dialog';
 import { RosterImport } from './roster-import';
 import { compareRuns, pickRuns } from './run-compare';
@@ -69,6 +73,7 @@ export function EmployeesTab({
   onAdd: (t: 'FULL_TIME' | 'CONTRACTOR') => void;
   notice: Notice;
 }) {
+  const dayOf = useFirmDayText();
   const [tab, setTab] = useState<PayrollWorkerTab>('ALL');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -134,7 +139,7 @@ export function EmployeesTab({
       label: 'Last Change',
       cell: (w) =>
         w.lastChangeAt
-          ? `${dayText(w.lastChangeAt.slice(0, 10))}${w.lastChangeNote ? ` · ${w.lastChangeNote}` : ''}`
+          ? `${dayOf(w.lastChangeAt)}${w.lastChangeNote ? ` · ${w.lastChangeNote}` : ''}`
           : '—',
     },
   ];
@@ -240,7 +245,16 @@ export function EmployeesTab({
 }
 
 /** Payroll Runs: upcoming, in-progress and past runs. Completed runs are never rewritten. */
-export function RunsTab({ id }: { id: string }) {
+export function RunsTab({
+  id,
+  clientId,
+  engagementId,
+}: {
+  id: string;
+  /** F04: the client and its payroll engagement, for each period's Create Task. */
+  clientId: string | undefined;
+  engagementId: string | undefined;
+}) {
   const [page, setPage] = useState(1);
   const list = useApiQuery([...PAYROLL_KEY, 'client-runs', id, page], () =>
     api.payroll.clientRuns(id, { page, pageSize: 10 }),
@@ -297,13 +311,25 @@ export function RunsTab({ id }: { id: string }) {
               : 'A run starts from Run Payroll once the client has a provider and a pay frequency. Completed runs stay here as they were.'
           }
           rowActions={(r) => (
-            <Link
-              href={`/payroll/runs/${r.id}`}
-              aria-label={`${r.status === 'COMPLETED' ? 'View' : 'Continue'} ${periodText(r.periodStart, r.periodEnd)}`}
-              className={subtle}
-            >
-              {r.status === 'COMPLETED' ? 'View' : 'Continue'}
-            </Link>
+            <span className="flex flex-wrap items-center justify-end gap-3">
+              <Link
+                href={`/payroll/runs/${r.id}`}
+                aria-label={`${r.status === 'COMPLETED' ? 'View' : 'Continue'} ${periodText(r.periodStart, r.periodEnd)}`}
+                className={subtle}
+              >
+                {r.status === 'COMPLETED' ? 'View' : 'Continue'}
+              </Link>
+              {/* F04: a task for this saved pay period; the task's details name it. */}
+              {clientId ? (
+                <OriginLink
+                  href={newTaskHref({ clientId, engagementId, period: taskPeriod(r) })}
+                  aria-label={`Create Task for ${periodText(r.periodStart, r.periodEnd)}`}
+                  className={subtle}
+                >
+                  Create Task
+                </OriginLink>
+              ) : null}
+            </span>
           )}
           server={{
             page: list.data?.page ?? 1,
@@ -333,6 +359,7 @@ const FILING_TONE = {
 
 /** Tax Filings: federal, state and local filing and payment records from the provider. Never implies Firmivra filed. */
 export function FilingsTab({ id }: { id: string }) {
+  const dayOf = useFirmDayText();
   const list = useApiQuery([...PAYROLL_KEY, 'filings', id], () => api.payroll.filings(id));
   const columns: Column<PayrollFiling>[] = [
     {
@@ -363,7 +390,7 @@ export function FilingsTab({ id }: { id: string }) {
       label: 'Source',
       cell: (f) =>
         f.source
-          ? `${f.source === 'provider' ? 'Provider' : 'Import'}${f.sourceSyncedAt ? `, ${dayText(f.sourceSyncedAt.slice(0, 10))}` : ''}`
+          ? `${f.source === 'provider' ? 'Provider' : 'Import'}${f.sourceSyncedAt ? `, ${dayOf(f.sourceSyncedAt)}` : ''}`
           : '—',
     },
   ];
@@ -687,8 +714,19 @@ function PublishReportDialog({
   );
 }
 
+/** Year-End of the firm's current year (F06: its own calendar's, never the computer's). */
 function YearEnd({ id }: { id: string }) {
-  const year = new Date().getFullYear();
+  const { today, failed } = useFirmDay();
+  if (today) return <YearEndOf id={id} year={Number(today.slice(0, 4))} />;
+  return (
+    <section className={card} aria-label="Year-End" data-testid="year-end">
+      <h2 className="mb-1 font-display text-lg font-bold text-heading">Year-End</h2>
+      <p className={quiet}>{failed ? 'Year-end is not available right now.' : 'Loading…'}</p>
+    </section>
+  );
+}
+
+function YearEndOf({ id, year }: { id: string; year: number }) {
   const ye = useApiQuery([...PAYROLL_KEY, 'year-end', id, year], () =>
     api.payroll.yearEnd(id, { taxYear: year }),
   );
@@ -826,6 +864,7 @@ export function DocumentsTab({
 }) {
   // SH3: Request and Upload open here, for this client's payroll service.
   const { open } = useServiceDocuments();
+  const dayOf = useFirmDayText();
   const scope = engagementId ? { serviceId: engagementId } : {};
   const docs = useApiQuery(
     [...PAYROLL_KEY, 'documents', clientId ?? '', engagementId ?? ''],
@@ -881,7 +920,7 @@ export function DocumentsTab({
               <div className="min-w-0">
                 <p className="truncate font-medium text-heading">{d.fileName}</p>
                 <p className="text-xs text-muted">
-                  {d.service.title} · {sourceOf(d)} · {dayText(d.createdAt.slice(0, 10))}
+                  {d.service.title} · {sourceOf(d)} · {dayOf(d.createdAt)}
                 </p>
                 {d.requestId ? (
                   <p className="text-xs text-text">
@@ -971,16 +1010,19 @@ function FileActions({
 export function TasksTab({
   clientId,
   engagementId,
+  period,
 }: {
   clientId: string | undefined;
   engagementId: string | undefined;
+  /** F04: the client's current pay period, which Add Task fills in. */
+  period: string | undefined;
 }) {
   return (
     <section className={card} aria-label="Tasks" data-testid="tab-tasks">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="font-display text-lg font-bold text-heading">Payroll Tasks</h2>
         {clientId ? (
-          <OriginLink href={newTaskHref({ clientId, engagementId })} className={outlined}>
+          <OriginLink href={newTaskHref({ clientId, engagementId, period })} className={outlined}>
             <Plus aria-hidden weight="bold" className="size-4" /> Add Task
           </OriginLink>
         ) : null}
@@ -989,6 +1031,7 @@ export function TasksTab({
         <ServiceTasks
           clientId={clientId}
           engagementId={engagementId}
+          period={period}
           pageSize={20}
           caption="Payroll tasks"
         />
@@ -1221,6 +1264,22 @@ export function SettingsTab({ w, notice }: { w: PayrollClientWorkspace; notice: 
             </button>
           </div>
         ) : null}
+      </section>
+      {/* Review 3 Flow-N7: the client's payroll connection syncs completed payrolls by schedule or by hand. */}
+      <section className={card} aria-label="Completed Payroll Sync" data-testid="completed-sync">
+        <h2 className="mb-3 font-display text-lg font-bold text-heading">Completed Payroll Sync</h2>
+        {w.provider?.connectionId ? (
+          <AutoSyncToggle
+            connectionId={w.provider.connectionId}
+            provider={w.provider.label}
+            on={w.provider.autoSync}
+            scheduled={w.provider.autoSyncScheduled}
+            syncable={w.provider.syncable}
+            onNotice={notice}
+          />
+        ) : (
+          <p className={quiet}>{syncBlockedReason(w.provider)}</p>
+        )}
       </section>
       <section className={card} aria-label="Change history" data-testid="change-history">
         <h2 className="mb-3 flex items-center gap-2 font-display text-lg font-bold text-heading">

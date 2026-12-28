@@ -23,7 +23,7 @@ import {
   card,
   dayText,
   INV_KEY,
-  localToday,
+  useFirmToday,
   money,
   OFFLINE_METHOD,
   outlined,
@@ -48,8 +48,10 @@ export function RecordPayment() {
   );
   const inv = detail.data ?? null;
   const [amount, setAmount] = useState('');
-  // IP-F06: the firm's calendar date: a payment received "today" is today where the firm is.
-  const today = all.data?.today ?? localToday();
+  // IP-F06: the firm's calendar date: a payment received "today" is today where the firm is (the
+  // list's, else the firm's zone; never the computer's day).
+  const firmToday = useFirmToday();
+  const today = all.data?.today ?? firmToday ?? '';
   const [chosenDay, setReceivedOn] = useState('');
   const receivedOn = chosenDay || today;
   const [method, setMethod] = useState<OfflinePaymentMethod>('CHECK');

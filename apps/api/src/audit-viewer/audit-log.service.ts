@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
-import { AUDIT_LOG_EXPORT_LIMIT, type AuditLogPage } from '@firmivra/types';
+import { AUDIT_LOG_EXPORT_LIMIT, type AuditLogPage, settingEntry } from '@firmivra/types';
 import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { csvRow } from '../bookkeeping/bookkeeping.shared.js';
@@ -19,6 +19,7 @@ import {
   type KnownActors,
   outcomeOf,
   resolveRange,
+  retentionDaysOf,
   toEntry,
   viewedMetadata,
   zonedTime,
@@ -40,9 +41,6 @@ export interface AuditLogReader {
 
 /** AL-R02, AL-R04: the firm's Owner and Admins reach every client and every record page. */
 const MANAGERS = new Set(['OWNER', 'ADMIN']);
-
-/** AL-R12: Firmivra's audit retention when the policy row has none (7 years). */
-const DEFAULT_RETENTION_DAYS = 2555;
 
 /**
  * A Super Admin's read under a support grant (R8): `read` opens the firm's read-only support
@@ -105,7 +103,7 @@ export class AuditLogViewerService {
       support,
     );
     const links = !support && MANAGERS.has(reader.role ?? '');
-    const retention = await this.retention();
+    const retention = await this.retention(businessId);
 
     const page = rows.slice(0, q.limit);
     const last = page.at(-1);
@@ -129,22 +127,27 @@ export class AuditLogViewerService {
    * AL-R12: how long the firm's entries are kept: Firmivra's audit retention policy (Super Admin
    * security policy, fixed unless the policy allows edits), read in platform scope as the
    * platform's own services read it. The app's database role can never delete or change an entry
-   * (it only reads and adds), so nothing is removed before then.
+   * (it only reads and adds), so nothing is removed before then. Compliance Review 3, D03: the
+   * firm's own period (`audit.retention_days`) is named instead when it set one; no period
+   * removes anything, a shorter one included.
    */
-  private async retention(): Promise<{ days: number; appDeletes: false }> {
+  private async retention(businessId: string): Promise<NonNullable<AuditLogPage['retention']>> {
+    const own = await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+      tx.firmSettingPolicy.findUnique({
+        where: { businessId_settingKey: { businessId, settingKey: 'audit.retention_days' } },
+        select: { value: true },
+      }),
+    );
+    const firmDays = settingEntry('audit.retention_days')?.value.safeParse(own?.value);
+    if (firmDays?.success) {
+      return { days: firmDays.data as number, source: 'FIRM', appDeletes: false };
+    }
     const policy = await this.database.withScope({ kind: 'platform' }, (tx) =>
       tx.platformSecurityPolicy.findUnique({ where: { id: 1 }, select: { auditRetention: true } }),
     );
-    const value = policy?.auditRetention;
-    const days =
-      value && typeof value === 'object' && !Array.isArray(value)
-        ? (value as Record<string, unknown>)['retentionDays']
-        : undefined;
     return {
-      days:
-        typeof days === 'number' && Number.isInteger(days) && days > 0
-          ? days
-          : DEFAULT_RETENTION_DAYS,
+      days: retentionDaysOf(policy?.auditRetention),
+      source: 'FIRMIVRA',
       appDeletes: false,
     };
   }

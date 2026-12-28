@@ -2,6 +2,8 @@ import { NotFoundException, Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import type {
   AddPayrollClientRequest,
+  PayrollAutoSync,
+  PayrollAutoSyncRequest,
   LogPayrollActivityRequest,
   PayrollActivity,
   PayrollActivityList,
@@ -30,7 +32,7 @@ import type { z } from 'zod';
 import { AuditService } from '../audit/audit.service.js';
 import { activateNewClient } from '../clients/client-activation.js';
 import { DATABASE } from '../database/database.module.js';
-import { IntegrationsService } from '../integrations/integrations.service.js';
+import { IntegrationsService, nextSyncOf } from '../integrations/integrations.service.js';
 import { ProviderRegistry } from '../integrations/provider-registry.js';
 import { checkAssignee, isUniqueViolation, lockClient, memberNames } from '../workspaces/common.js';
 import {
@@ -50,15 +52,20 @@ import {
   workerSelect,
 } from './payroll.mappers.js';
 import {
+  autoSyncOn,
+  autoSyncScheduled,
   changePercent,
+  connectionSelect,
   csvRow,
   day,
   errors,
+  firmDay,
   inFirm,
   isLiveConnection,
   isSyncable,
   LIVE_CONNECTION_STATUSES,
   periodRange,
+  processingLeadOf,
   providerLabel,
   providerRef,
   sharePercent,
@@ -165,8 +172,13 @@ const submitDaysOf = (settings: unknown): number => {
     : DEFAULT_SUBMIT_DAYS;
 };
 
-const todayUtc = (now: Date) => toDay(now.toISOString().slice(0, 10));
 const monthKey = (d: Date) => d.toISOString().slice(0, 7);
+
+/**
+ * Flow-N7: the Integrations catalog's Payroll Providers entry. Gusto, ADP and the rest are systems
+ * of that family, so an auto-synced payroll connection takes its frequencies.
+ */
+const PAYROLL_CATALOG_ENTRY = 'payroll_providers';
 
 const listSelect = {
   id: true,
@@ -181,7 +193,7 @@ const listSelect = {
   lastSyncedAt: true,
   assignedUserId: true,
   client: { select: clientRefSelect },
-  connection: { select: { status: true, provider: true } },
+  connection: { select: connectionSelect },
 } satisfies Prisma.PayrollClientSelect;
 
 /**
@@ -209,12 +221,13 @@ export class PayrollClientsService {
     actor: PayrollActor,
     q: z.output<typeof PayrollOverviewQuery>,
   ): Promise<PayrollOverview> {
-    const now = new Date();
-    const range = periodRange(q.period, now);
-    const year = Number(range.to.slice(0, 4));
-    const earliest = [range.previousFrom, `${year}-01-01`].sort()[0] as string;
-    const latest = [range.to, `${year}-12-31`].sort().at(-1) as string;
     const result = await inFirm(this.database, businessId, async (tx) => {
+      // F06: the period is the firm's (its time zone), not the server's UTC day.
+      const today = await firmDay(tx, businessId, new Date());
+      const range = periodRange(q.period, today);
+      const year = Number(range.to.slice(0, 4));
+      const earliest = [range.previousFrom, `${year}-01-01`].sort()[0] as string;
+      const latest = [range.to, `${year}-12-31`].sort().at(-1) as string;
       const reach = reachWhere(actor);
       const clients = await tx.payrollClient.findMany({
         where: { AND: [{ businessId, status: { not: 'ARCHIVED' } }, reach] },
@@ -226,7 +239,7 @@ export class PayrollClientsService {
           employeeCount: true,
           nextPayrollOn: true,
           client: { select: { displayName: true } },
-          connection: { select: { status: true, provider: true } },
+          connection: { select: connectionSelect },
           // F01: each provider's newest sync, for the providers panel.
           lastSyncedAt: true,
         },
@@ -253,8 +266,9 @@ export class PayrollClientsService {
         where: { AND: [{ businessId }, reach, NEEDS_ATTENTION_WHERE] },
       });
       const mode = await this.modeOf(tx, businessId);
-      return { clients, runs, attention, mode };
+      return { clients, runs, attention, mode, today, range, year };
     });
+    const { today, range, year } = result;
 
     const inRange = (d: Date, from: string, to: string) => {
       const s = day(d) as string;
@@ -312,18 +326,35 @@ export class PayrollClientsService {
     }
     const providerGroups = new Map<
       string | null,
-      { count: number; connected: boolean; syncable: boolean; lastSyncedAt: Date | null }
+      {
+        count: number;
+        connected: boolean;
+        syncable: boolean;
+        connectionId: string | null;
+        autoSync: boolean;
+        autoSyncScheduled: boolean;
+        lastSyncedAt: Date | null;
+      }
     >();
     for (const c of active) {
       const g = providerGroups.get(c.providerKey) ?? {
         count: 0,
         connected: false,
         syncable: false,
+        connectionId: null,
+        autoSync: false,
+        autoSyncScheduled: false,
         lastSyncedAt: null,
       };
       g.count += 1;
       g.connected ||= isLiveConnection(c.connection);
       g.syncable ||= isSyncable(c.connection, this.canSync);
+      // Flow-N7: the provider's live connection, whose "Auto-sync Completed Payrolls" the panel shows.
+      if (!g.connectionId && c.connection && isLiveConnection(c.connection)) {
+        g.connectionId = c.connection.id;
+        g.autoSync = autoSyncOn(c.connection);
+        g.autoSyncScheduled = autoSyncScheduled(c.connection, this.canSync);
+      }
       if (c.lastSyncedAt && (!g.lastSyncedAt || c.lastSyncedAt > g.lastSyncedAt))
         g.lastSyncedAt = c.lastSyncedAt;
       providerGroups.set(c.providerKey, g);
@@ -376,11 +407,14 @@ export class PayrollClientsService {
           clientCount: g.count,
           connected: g.connected,
           syncable: g.syncable,
+          connectionId: g.connectionId,
+          autoSync: g.autoSync,
+          autoSyncScheduled: g.autoSyncScheduled,
           lastSyncedAt: g.connected && g.lastSyncedAt ? g.lastSyncedAt.toISOString() : null,
         }))
         .sort((a, b) => b.clientCount - a.clientCount || a.label.localeCompare(b.label)),
       upcomingRuns: active
-        .filter((c) => c.nextPayrollOn && day(c.nextPayrollOn)! >= day(todayUtc(now))!)
+        .filter((c) => c.nextPayrollOn && c.nextPayrollOn.getTime() >= today.getTime())
         .sort((a, b) => a.nextPayrollOn!.getTime() - b.nextPayrollOn!.getTime())
         .slice(0, 5)
         .map((c) => ({
@@ -445,11 +479,11 @@ export class PayrollClientsService {
     actor: PayrollActor,
     q: ClientsQuery,
     now: Date,
+    today: Date,
     staleHours: number,
     withTab: boolean,
   ): Prisma.PayrollClientWhereInput {
     const and: Prisma.PayrollClientWhereInput[] = [{ businessId }, reachWhere(actor)];
-    const today = todayUtc(now);
     if (withTab) {
       and.push({ status: q.status ?? { not: 'ARCHIVED' } });
       if (q.tab === 'UPCOMING') {
@@ -543,8 +577,10 @@ export class PayrollClientsService {
       async (tx) => {
         const settings = await this.listSettings(tx, businessId);
         const { staleHours } = settings;
-        const where = this.where(businessId, actor, q, now, staleHours, true);
-        const base = this.where(businessId, actor, q, now, staleHours, false);
+        // F06: Upcoming starts on the firm's day.
+        const today = await firmDay(tx, businessId, now);
+        const where = this.where(businessId, actor, q, now, today, staleHours, true);
+        const base = this.where(businessId, actor, q, now, today, staleHours, false);
         const [rows, total, counts, upcoming, attention] = await Promise.all([
           tx.payrollClient.findMany({
             where,
@@ -556,10 +592,7 @@ export class PayrollClientsService {
           tx.payrollClient.groupBy({ by: ['status'], where: base, _count: { _all: true } }),
           tx.payrollClient.count({
             where: {
-              AND: [
-                base,
-                { nextPayrollOn: { gte: todayUtc(now) }, status: { notIn: [...INACTIVE] } },
-              ],
+              AND: [base, { nextPayrollOn: { gte: today }, status: { notIn: [...INACTIVE] } }],
             },
           }),
           tx.payrollClient.count({ where: { AND: [base, NEEDS_ATTENTION_WHERE] } }),
@@ -614,8 +647,9 @@ export class PayrollClientsService {
     const now = new Date();
     const { rows, settings, names, runOf } = await inFirm(this.database, businessId, async (tx) => {
       const settings = await this.listSettings(tx, businessId);
+      const today = await firmDay(tx, businessId, now);
       const rows = await tx.payrollClient.findMany({
-        where: this.where(businessId, actor, q, now, settings.staleHours, true),
+        where: this.where(businessId, actor, q, now, today, settings.staleHours, true),
         select: listSelect,
         orderBy: [SORTS[sortOf(q)](q.direction), { id: 'asc' }],
         take: EXPORT_LIMIT,
@@ -733,7 +767,7 @@ export class PayrollClientsService {
             assignedUserId: body.assignedUserId ?? settings?.defaultAssigneeId ?? null,
             serviceSince: body.serviceSince
               ? toDay(body.serviceSince)
-              : toDay(new Date().toISOString().slice(0, 10)),
+              : await firmDay(tx, businessId, new Date()),
           },
           select: { id: true },
         });
@@ -774,7 +808,7 @@ export class PayrollClientsService {
         where: { AND: [{ businessId, id }, reachWhere(actor)] },
         include: {
           client: { select: clientRefSelect },
-          connection: { select: { status: true, provider: true } },
+          connection: { select: connectionSelect },
           engagement: { select: { package: true, catalogServiceId: true } },
         },
       });
@@ -1329,6 +1363,68 @@ export class PayrollClientsService {
     return { queued: true, requestedAt: requestedAt.toISOString(), syncRunId: runs[0]!.id };
   }
 
+  /**
+   * Flow-N7: "Auto-sync Completed Payrolls" for one payroll provider connection (one a payroll
+   * client of the firm uses), Owner or Admin. On: the connection syncs on a schedule (AUTO, at its
+   * frequency, else the Payroll Providers catalog entry's middle one, as Integrations picks). Off:
+   * MANUAL, staff sync by hand with Sync Completed Payroll. Nothing is synced here: the schedule
+   * starts only after a first sync (R05), and a provider Firmivra has no connector for keeps the
+   * setting, while the scheduler and Sync Completed Payroll still sync nothing from it.
+   */
+  async setAutoSync(
+    businessId: string,
+    connectionId: string,
+    body: z.output<typeof PayrollAutoSyncRequest>,
+  ): Promise<PayrollAutoSync> {
+    return inFirm(this.database, businessId, async (tx) => {
+      // Locked, so a sync finishing now and this change each see the other's (its last sync, the mode).
+      await tx.$queryRaw`SELECT id FROM integration_connections WHERE business_id = ${businessId}::uuid AND id = ${connectionId}::uuid FOR UPDATE`;
+      const c = await tx.integrationConnection.findFirst({
+        where: { businessId, id: connectionId, payrollClients: { some: { businessId } } },
+        select: {
+          id: true,
+          provider: true,
+          status: true,
+          syncMode: true,
+          syncEveryMinutes: true,
+          lastSyncAt: true,
+        },
+      });
+      if (!c) throw errors.notFound();
+      if (c.status === 'DISCONNECTED') throw errors.providerNotConnected();
+      const family = this.registry.get(c.provider) ?? this.registry.get(PAYROLL_CATALOG_ENTRY);
+      const minutes = body.autoSync
+        ? (c.syncEveryMinutes ??
+          family?.frequencies[Math.min(2, family.frequencies.length - 1)] ??
+          null)
+        : null;
+      const syncMode = body.autoSync ? 'AUTO' : 'MANUAL';
+      await tx.integrationConnection.update({
+        where: { id: c.id },
+        data: {
+          syncMode,
+          syncEveryMinutes: minutes,
+          // R05: a schedule runs only once a first sync has; a paused connection waits for resume.
+          nextSyncAt: c.status === 'PAUSED' || !c.lastSyncAt ? null : nextSyncOf(syncMode, minutes),
+        },
+      });
+      await this.audit.logIn(
+        tx,
+        'payroll.connection.auto_sync_changed',
+        { type: 'integration_connection', id: c.id },
+        {
+          provider: c.provider,
+          ...auditChanges(
+            { autoSync: c.syncMode === 'AUTO', syncEveryMinutes: c.syncEveryMinutes },
+            { autoSync: body.autoSync, syncEveryMinutes: minutes },
+            { fields: ['autoSync', 'syncEveryMinutes'] },
+          ),
+        },
+      );
+      return { connectionId: c.id, autoSync: body.autoSync, syncEveryMinutes: minutes };
+    });
+  }
+
   // ---------- Activities ----------
 
   async activities(
@@ -1421,6 +1517,7 @@ export class PayrollClientsService {
       defaultAssignee: memberRefOf(names, s?.defaultAssigneeId ?? null),
       reminderDaysBefore: s?.reminderDaysBefore ?? DEFAULT_REMINDER_DAYS,
       submitDaysBefore: submitDaysOf(s?.settings ?? null),
+      processingLeadBusinessDays: processingLeadOf(s?.settings),
       staleAfterHours: s?.staleAfterHours ?? DEFAULT_STALE_HOURS,
       updatedAt: iso(s?.updatedAt ?? null),
     };
@@ -1440,7 +1537,8 @@ export class PayrollClientsService {
         if (!member)
           throw errors.invalid('defaultAssigneeId', 'Choose an active member of the firm');
       }
-      // Flow-N1: the submit days live in the settings JSON (no column), kept beside its other keys.
+      // Flow-N1 and Compliance P18: the submit days and the lead time live in the settings JSON
+      // (no column), kept beside its other keys.
       const current = await tx.payrollSettings.findUnique({
         where: { businessId },
         select: { settings: true },
@@ -1448,6 +1546,9 @@ export class PayrollClientsService {
       const json = {
         ...((current?.settings as Record<string, unknown> | null) ?? {}),
         ...(body.submitDaysBefore !== undefined ? { submitDaysBefore: body.submitDaysBefore } : {}),
+        ...(body.processingLeadBusinessDays !== undefined
+          ? { processingLeadBusinessDays: body.processingLeadBusinessDays }
+          : {}),
       } as Prisma.InputJsonObject;
       const data = {
         defaultAssigneeId: body.defaultAssigneeId,
@@ -1473,6 +1574,9 @@ export class PayrollClientsService {
             'reminderDaysBefore',
             'staleAfterHours',
             ...(body.submitDaysBefore !== undefined ? ['submitDaysBefore'] : []),
+            ...(body.processingLeadBusinessDays !== undefined
+              ? ['processingLeadBusinessDays']
+              : []),
             ...(body.mode !== undefined ? ['mode'] : []),
           ],
         },

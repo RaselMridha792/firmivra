@@ -37,7 +37,7 @@ export const STATUS_LABEL: Record<ComplianceDisplayStatus, string> = {
   DUE_SOON: 'Due Soon',
   IN_PROGRESS: 'In Progress',
   WAITING_ON_CLIENT: 'Waiting on Client',
-  OVERDUE: 'Overdue',
+  OVERDUE: 'Past Due',
   COMPLETED: 'Completed',
   NOT_APPLICABLE: 'Not Applicable',
   CANCELLED: 'Cancelled',
@@ -113,14 +113,7 @@ export function PriorityPill({ priority }: { priority: TaskPriority }) {
   );
 }
 
-/** "Oct 5, 2026" from a calendar date. */
-export const dayText = (date: string) =>
-  new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', {
-    timeZone: 'UTC',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+export { dayText, timeText } from './day-text';
 export const stamp = (iso: string) =>
   new Date(iso).toLocaleString('en-US', {
     month: 'short',
@@ -129,10 +122,6 @@ export const stamp = (iso: string) =>
     hour: 'numeric',
     minute: '2-digit',
   });
-export const timeText = (hhmm: string) => {
-  const [h = 0, m = 0] = hhmm.split(':').map(Number);
-  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
-};
 export const shortName = (name: string) => {
   const parts = name.split(/\s+/).filter(Boolean);
   return parts.length < 2 ? name : `${parts[0]?.[0]}. ${parts.slice(1).join(' ')}`;
@@ -156,6 +145,8 @@ export const COMPLIANCE_ERRORS: Record<string, string> = {
   RECURRENCE_STATE: 'This recurring deadline cannot be changed in its current state.',
   DUE_DATE_REQUIRED: 'Choose a due date.',
   SUGGESTION_STATE: 'This suggestion is already decided.',
+  SUGGESTION_OUTDATED:
+    'The client’s fiscal year-end was saved after this suggestion was made, so its date is out of date. Generate the rule’s suggestions again, then confirm the new date.',
   RULE_INACTIVE: 'Turn the rule on first.',
   FORBIDDEN: 'Your role cannot do this.',
 };
@@ -177,6 +168,7 @@ export function Selectbox({
   id,
   label,
   disabled,
+  invalid,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -184,11 +176,15 @@ export function Selectbox({
   id?: string;
   label: string;
   disabled?: boolean;
+  /** P39: marks the field wrong; its message is the `${id}-error` one a Label shows. */
+  invalid?: boolean;
 }) {
   return (
     <select
       id={id}
       aria-label={label}
+      aria-invalid={invalid ? true : undefined}
+      aria-describedby={invalid && id ? `${id}-error` : undefined}
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
@@ -261,7 +257,11 @@ export const Label = ({
       {required ? <span className="text-danger"> *</span> : null}
     </label>
     {children}
-    {error ? <p className="text-xs text-danger">{error}</p> : null}
+    {error ? (
+      <p id={htmlFor ? `${htmlFor}-error` : undefined} className="text-xs text-danger">
+        {error}
+      </p>
+    ) : null}
   </div>
 );
 

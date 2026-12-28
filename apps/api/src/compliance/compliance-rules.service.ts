@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Database, Prisma, TxClient } from '@firmivra/db';
 import {
   CLASSIFICATION_LABEL,
+  ComplianceFormulaRule,
   type FederalClassification,
   LLC_CLASSIFICATIONS,
   TAXED_AS,
@@ -31,6 +32,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { DATABASE, TenantPrisma } from '../database/database.module.js';
 import { checkAssignee, isUniqueViolation, memberNames } from '../workspaces/common.js';
 import { ComplianceDeadlineActionsService } from './compliance-deadline-actions.service.js';
+import { words } from './compliance-explain.js';
 import {
   type ComplianceActor,
   clientReach,
@@ -44,6 +46,7 @@ import {
 import {
   adjustForHoliday,
   day,
+  dayText,
   errors,
   inFirm,
   isoDay,
@@ -53,6 +56,14 @@ import {
   toDay,
 } from './compliance.shared.js';
 import { auditChanges } from '../audit/audit-changes.js';
+import {
+  fiscalBasisOf,
+  fiscalDueDate,
+  fiscalReason,
+  LIABILITY_YEAR_KEY,
+  liabilityYearIssue,
+  requiredLiabilityYear,
+} from './compliance-fiscal.js';
 
 const ruleInclude = {
   calendarEntry: { select: { id: true, name: true } },
@@ -170,21 +181,33 @@ export function decide(
     const kinds = client.engagements.map((e) => e.service.kind);
     const hit = rule.services.find((s) => kinds.includes(s));
     if (!hit) return { kind: 'NO_MATCH' };
-    parts.push(`service ${hit}`);
+    parts.push(`service ${words(hit)}`);
   }
-  if (rule.priorYearLiabilityOverCents !== null) {
+  const criteriaObj = (rule.criteria ?? {}) as Record<string, unknown>;
+  // Compliance Review 3, R09: an amount for another year than the one the rule needs is never
+  // compared with the threshold: the client needs review.
+  const yearIssue =
+    rule.priorYearLiabilityOverCents !== null
+      ? liabilityYearIssue(
+          requiredLiabilityYear(criteriaObj),
+          client.complianceFacts?.priorYearTaxYear,
+        )
+      : null;
+  if (yearIssue) {
+    unknown.push(yearIssue);
+  } else if (rule.priorYearLiabilityOverCents !== null) {
     const cents = client.complianceFacts?.priorYearTaxLiabilityCents;
     if (cents === null || cents === undefined) {
       unknown.push("the client's prior-year tax liability is not recorded");
     } else if (cents <= rule.priorYearLiabilityOverCents) {
       return { kind: 'NO_MATCH' };
     } else {
+      const year = requiredLiabilityYear(criteriaObj);
       parts.push(
-        `prior-year liability over $${(rule.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}`,
+        `prior-year liability over $${(rule.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}${year ? ` (${year} liability)` : ''}`,
       );
     }
   }
-  const criteriaObj = (rule.criteria ?? {}) as Record<string, unknown>;
   const criteria = Object.keys(criteriaObj);
   const ruleFiscalMonth = criteriaObj['fiscalYearEndMonth'] ?? criteriaObj['fiscalYear'];
   if (ruleFiscalMonth !== undefined) {
@@ -197,7 +220,9 @@ export function decide(
       parts.push(`fiscal year end month ${clientFiscalMonth}`);
     }
   }
-  const otherCriteria = criteria.filter((c) => c !== 'fiscalYearEndMonth' && c !== 'fiscalYear');
+  const otherCriteria = criteria.filter(
+    (c) => c !== 'fiscalYearEndMonth' && c !== 'fiscalYear' && c !== LIABILITY_YEAR_KEY,
+  );
   if (otherCriteria.length > 0)
     unknown.push(`staff must check ${otherCriteria.slice(0, 5).join(', ')}`);
   if (unknown.length > 0) return { kind: 'REVIEW', reason: `${tag(rule)}: ${unknown[0]}` };
@@ -205,6 +230,53 @@ export function decide(
     kind: 'MATCH',
     reason: `${tag(rule)} applies${parts.length ? `: ${parts.join(', ')}` : ''}`,
   };
+}
+
+/** A record an earlier run of the rule left for a client. */
+type EarlierRecord = Pick<
+  Prisma.ComplianceApplicabilityRecordGetPayload<object>,
+  'id' | 'clientId' | 'dueOn' | 'decision' | 'reason' | 'decidedByUserId'
+>;
+
+/**
+ * Whether a run decides this record again: it still needs review. A run by the fiscal year-end
+ * takes only the ones whose date it calculated; a date staff gave stays theirs.
+ */
+const isOpenReview = (r: EarlierRecord, byFiscal: boolean) =>
+  r.decision === 'NEEDS_REVIEW' && (!byFiscal || fiscalBasisOf(r.reason) !== null);
+
+/** Closed by a later run of the rule, not dismissed by a person. */
+const closedByRule = (r: EarlierRecord) => r.decision === 'DISMISSED' && r.decidedByUserId === null;
+
+/**
+ * R08: whether a suggestion holds the calendar-year date used while the client's fiscal year-end
+ * was unknown, and the year-end saved since then gives another date. Confirming it would make the
+ * deadline on the wrong day.
+ */
+function isOutdated(
+  record: {
+    dueOn: Date;
+    decision: string;
+    reason: string;
+    rule: { calendarEntry: { rule: unknown; calendar: { effectiveYear: number } } | null };
+  },
+  client: {
+    accountType: string;
+    complianceFacts: { fiscalYearEndMonth: number | null; fiscalYearEndDay: number | null } | null;
+  },
+): boolean {
+  const entry = record.rule.calendarEntry;
+  if (record.decision !== 'NEEDS_REVIEW' || fiscalBasisOf(record.reason) !== 'UNKNOWN')
+    return false;
+  const formula = ComplianceFormulaRule.safeParse(entry?.rule).data;
+  if (!entry || !formula) return false;
+  const now = fiscalDueDate(
+    formula,
+    entry.calendar.effectiveYear,
+    client.complianceFacts,
+    client.accountType,
+  );
+  return now.basis === 'FISCAL_YEAR' && now.dueOn !== isoDay(record.dueOn);
 }
 
 const tag = (rule: { name: string; version: number }) =>
@@ -502,7 +574,9 @@ export class ComplianceRulesService {
   /**
    * Runs a rule for one due date over the caller's clients: each match is suggested (or, for an
    * APPLY rule, gets its deadline at once) and each client needing review is flagged. A client
-   * that already has a record for the rule and date is left alone, so running it again adds nothing.
+   * with a suggested, confirmed or dismissed record for the rule and date is left alone, so
+   * running it again adds nothing. One still needing review is decided again from the client's
+   * record as it is now (R08, R09): a fact saved since then gives the right date and decision.
    */
   async generate(
     businessId: string,
@@ -522,10 +596,28 @@ export class ComplianceRulesService {
           });
           if (!rule) throw errors.notFound();
           if (!rule.active) throw errors.ruleInactive();
-          const target = await this.target(rule, body.dueOn);
+          // Compliance Review 3, R08: a formula entry (the 15th day of the 3rd month after the
+          // year-end) asked for with no date counts from each client's saved fiscal year-end.
+          const entry = rule.calendarEntry;
+          const formula =
+            entry?.ruleKind === 'FORMULA' && !body.dueOn
+              ? ComplianceFormulaRule.safeParse(entry.rule).data
+              : undefined;
+          const byFiscal = entry && formula ? { entry, formula } : null;
+          const fixed = byFiscal ? null : await this.target(rule, body.dueOn);
           const settings = await loadSettings(tx, businessId);
           const clients = await this.clientsOf(tx, businessId, actor, GENERATE_CLIENTS);
-          // A client that already has this deadline for this date needs no record.
+          // A client that already has this deadline for this date needs no record. For a
+          // formula, any deadline of the entry (or record of the rule) counts, so a changed
+          // fiscal year-end never makes a second one: the historical date stays as it was.
+          const sameDate = fixed
+            ? {
+                OR: [
+                  { statutoryDueOn: fixed.statutoryOn },
+                  { statutoryDueOn: null, dueOn: fixed.statutoryOn },
+                ],
+              }
+            : {};
           const have = new Set(
             (
               await tx.complianceDeadline.findMany({
@@ -534,44 +626,124 @@ export class ComplianceRulesService {
                   ...(rule.calendarEntryId
                     ? { calendarEntryId: rule.calendarEntryId }
                     : { recurrenceId: rule.recurrenceId }),
-                  OR: [
-                    { statutoryDueOn: target.statutoryOn },
-                    { statutoryDueOn: null, dueOn: target.statutoryOn },
-                  ],
+                  ...sameDate,
                 },
                 select: { clientId: true },
               })
             ).map((r) => r.clientId),
           );
-          const existing = new Set(
-            (
-              await tx.complianceApplicabilityRecord.findMany({
-                where: { businessId, ruleId: rule.id, dueOn: target.statutoryOn },
-                select: { clientId: true },
-              })
-            ).map((r) => r.clientId),
-          );
+          const records = new Map<string, EarlierRecord[]>();
+          for (const r of await tx.complianceApplicabilityRecord.findMany({
+            where: {
+              businessId,
+              ruleId: rule.id,
+              ...(fixed ? { dueOn: fixed.statutoryOn } : {}),
+            },
+            select: {
+              id: true,
+              clientId: true,
+              dueOn: true,
+              decision: true,
+              reason: true,
+              decidedByUserId: true,
+            },
+          })) {
+            records.set(r.clientId, [...(records.get(r.clientId) ?? []), r]);
+          }
+          let closed = 0;
+          // The database keeps a record's date, so a review whose date moved, or whose rule no
+          // longer matches, is closed with why (by nobody: a person's dismissal is never undone).
+          const close = async (list: EarlierRecord[], why: string) => {
+            for (const r of list) {
+              await tx.complianceApplicabilityRecord.update({
+                where: { id: r.id },
+                data: {
+                  decision: 'DISMISSED',
+                  reason: why.slice(0, 500),
+                  decidedByUserId: null,
+                  decidedAt: new Date(),
+                },
+              });
+              closed += 1;
+            }
+          };
           const result = { suggested: 0, needsReview: 0, applied: 0, alreadyDecided: 0 };
+          const items: GenerateSuggestionsResult['items'] = [];
           for (const c of clients) {
             const d = decide(rule, c);
-            if (d.kind !== 'MATCH' && d.kind !== 'REVIEW') continue;
-            if (existing.has(c.id) || have.has(c.id)) {
+            const earlier = records.get(c.id) ?? [];
+            const open = earlier.filter((r) => isOpenReview(r, byFiscal !== null));
+            const settled =
+              have.has(c.id) || earlier.some((r) => !open.includes(r) && !closedByRule(r));
+            if (d.kind !== 'MATCH' && d.kind !== 'REVIEW') {
+              if (!settled) await close(open, `${tag(rule)}: it no longer applies to the client`);
+              continue;
+            }
+            if (settled) {
               result.alreadyDecided += 1;
               continue;
             }
-            if (d.kind === 'REVIEW') {
-              await tx.complianceApplicabilityRecord.create({
-                data: {
-                  businessId,
-                  clientId: c.id,
-                  ruleId: rule.id,
-                  ruleVersion: rule.version,
-                  dueOn: target.statutoryOn,
-                  decision: 'NEEDS_REVIEW',
-                  reason: d.reason.slice(0, 500),
-                },
-              });
+            const fiscal = byFiscal
+              ? fiscalDueDate(
+                  byFiscal.formula,
+                  byFiscal.entry.calendar.effectiveYear,
+                  c.complianceFacts ?? null,
+                  c.accountType,
+                )
+              : null;
+            const at =
+              byFiscal && fiscal ? this.entryTarget(byFiscal.entry, toDay(fiscal.dueOn)) : fixed;
+            if (!at) throw errors.dueDateRequired();
+            // An unknown fiscal year-end is never a firm date: the client needs review.
+            const decision = fiscal
+              ? {
+                  kind: fiscal.basis === 'UNKNOWN' ? ('REVIEW' as const) : d.kind,
+                  reason: `${d.reason}; ${fiscalReason(fiscal)}`,
+                }
+              : d;
+            const same = earlier.find((r) => r.dueOn.getTime() === at.statutoryOn.getTime());
+            await close(
+              open.filter((r) => r !== same),
+              `Replaced: the due date is now ${dayText(isoDay(at.statutoryOn))}`,
+            );
+            const reason = decision.reason.slice(0, 500);
+            const record = async (
+              outcome:
+                | { decision: 'NEEDS_REVIEW' | 'SUGGESTED' }
+                | { decision: 'CONFIRMED'; deadlineId: string },
+            ) => {
+              const data = {
+                ruleVersion: rule.version,
+                reason,
+                deadlineId: null,
+                ...outcome,
+                decidedByUserId: outcome.decision === 'CONFIRMED' ? actor.userId : null,
+                decidedAt: outcome.decision === 'CONFIRMED' ? new Date() : null,
+              };
+              if (same) {
+                await tx.complianceApplicabilityRecord.update({ where: { id: same.id }, data });
+              } else {
+                await tx.complianceApplicabilityRecord.create({
+                  data: {
+                    businessId,
+                    clientId: c.id,
+                    ruleId: rule.id,
+                    dueOn: at.statutoryOn,
+                    ...data,
+                  },
+                });
+              }
+            };
+            let made: 'SUGGESTED' | 'NEEDS_REVIEW' | 'CONFIRMED';
+            if (decision.kind === 'REVIEW') {
+              const waiting = same !== undefined && open.includes(same);
+              if (!waiting || same.reason !== reason) await record({ decision: 'NEEDS_REVIEW' });
+              if (waiting) {
+                result.alreadyDecided += 1;
+                continue;
+              }
               result.needsReview += 1;
+              made = 'NEEDS_REVIEW';
             } else if (rule.outcome === 'APPLY') {
               const client = await tx.client.findFirstOrThrow({
                 where: { businessId, id: c.id },
@@ -582,36 +754,24 @@ export class ComplianceRulesService {
                 businessId,
                 actor,
                 settings,
-                { client, ...target.deadline(settings), applicabilityReason: d.reason },
+                { client, ...at.deadline(settings), applicabilityReason: decision.reason },
               );
-              await tx.complianceApplicabilityRecord.create({
-                data: {
-                  businessId,
-                  clientId: c.id,
-                  ruleId: rule.id,
-                  ruleVersion: rule.version,
-                  dueOn: target.statutoryOn,
-                  decision: 'CONFIRMED',
-                  reason: d.reason.slice(0, 500),
-                  deadlineId,
-                  decidedByUserId: actor.userId,
-                  decidedAt: new Date(),
-                },
-              });
+              await record({ decision: 'CONFIRMED', deadlineId });
               result.applied += 1;
+              made = 'CONFIRMED';
             } else {
-              await tx.complianceApplicabilityRecord.create({
-                data: {
-                  businessId,
-                  clientId: c.id,
-                  ruleId: rule.id,
-                  ruleVersion: rule.version,
-                  dueOn: target.statutoryOn,
-                  decision: 'SUGGESTED',
-                  reason: d.reason.slice(0, 500),
-                },
-              });
+              await record({ decision: 'SUGGESTED' });
               result.suggested += 1;
+              made = 'SUGGESTED';
+            }
+            if (items.length < 100) {
+              items.push({
+                client: toClientRef(c),
+                dueOn: isoDay(at.statutoryOn),
+                decision: made,
+                fiscalYearEnd: fiscal?.yearEnd ?? null,
+                basis: fiscal?.basis ?? null,
+              });
             }
           }
           await tx.complianceLog.create({
@@ -631,9 +791,14 @@ export class ComplianceRulesService {
             tx,
             'compliance.suggestions.generated',
             { type: 'compliance_rule', id: rule.id },
-            result,
+            { ...result, closedReviews: closed },
           );
-          return { ruleId: rule.id, dueOn: isoDay(target.statutoryOn), ...result };
+          return {
+            ruleId: rule.id,
+            dueOn: fixed ? isoDay(fixed.statutoryOn) : null,
+            ...result,
+            items,
+          };
         },
         GENERATE_LIMITS,
       );
@@ -658,28 +823,46 @@ export class ComplianceRulesService {
       if (entry.dueOn && asked && asked !== day(entry.dueOn)) {
         throw errors.invalid('dueOn', "The library entry's date is fixed: leave the date out");
       }
-      const cal = entry.calendar;
-      return {
-        statutoryOn: statutory,
-        deadline: (settings: ComplianceSettings) => ({
-          name: entry.name,
-          type: entry.type,
-          source: cal.family === 'FIRM_INTERNAL' ? ('FIRM' as const) : ('GOVERNMENT' as const),
-          description: entry.description,
-          relatedForm: entry.form,
-          agency: cal.authority,
-          jurisdiction: cal.jurisdiction,
-          state: cal.state,
-          statutoryDueOn: statutory,
-          dueOn: statutory,
-          calendarEntryId: entry.id,
-          recurrenceId: null,
-          reminders: settings.defaultReminders,
-          createTask: false,
-          taskTemplateId: null,
-        }),
-      };
+      return this.entryTarget(entry, statutory);
     }
+    return this.recurrenceTarget(rec, asked);
+  }
+
+  /** A library entry's deadline on its statutory date. */
+  private entryTarget(
+    entry: Prisma.ComplianceCalendarEntryGetPayload<{ include: { calendar: true } }>,
+    statutory: Date,
+  ) {
+    const cal = entry.calendar;
+    return {
+      statutoryOn: statutory,
+      deadline: (settings: ComplianceSettings) => ({
+        name: entry.name,
+        type: entry.type,
+        source: cal.family === 'FIRM_INTERNAL' ? ('FIRM' as const) : ('GOVERNMENT' as const),
+        description: entry.description,
+        relatedForm: entry.form,
+        agency: cal.authority,
+        jurisdiction: cal.jurisdiction,
+        state: cal.state,
+        statutoryDueOn: statutory,
+        dueOn: statutory,
+        calendarEntryId: entry.id,
+        recurrenceId: null,
+        reminders: settings.defaultReminders,
+        createTask: false,
+        taskTemplateId: null,
+      }),
+    };
+  }
+
+  /** A recurring definition's deadline on the date asked, or its next occurrence. */
+  private recurrenceTarget(
+    rec: Prisma.ComplianceApplicabilityRuleGetPayload<{
+      include: { recurrence: true };
+    }>['recurrence'],
+    asked: string | undefined,
+  ) {
     const r = rec as NonNullable<typeof rec>;
     if (r.isTemplate) throw errors.recurrenceState('A template makes no deadlines');
     let statutory = asked ? toDay(asked) : null;
@@ -757,8 +940,14 @@ export class ComplianceRulesService {
         const target = await this.target(record.rule, day(record.dueOn) as string);
         const client = await tx.client.findFirstOrThrow({
           where: { businessId, id: record.clientId },
-          select: { id: true, assignedUserId: true },
+          select: {
+            id: true,
+            assignedUserId: true,
+            accountType: true,
+            complianceFacts: { select: { fiscalYearEndMonth: true, fiscalYearEndDay: true } },
+          },
         });
+        if (isOutdated(record, client)) throw errors.suggestionOutdated();
         // A person named here must be assignable (a rule's own default is only used when it is).
         if (body.assignedUserId) {
           await checkAssignee(tx, businessId, body.assignedUserId, client);

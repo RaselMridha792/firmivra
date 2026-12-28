@@ -13,6 +13,7 @@ import {
   firmFileSize,
   allAnswers,
   isAddedReview,
+  resumeStep,
   screenValues,
   shownRowValues,
   shownTaxYear,
@@ -176,5 +177,38 @@ describe('the last step when nothing is signed (Intake guide A SH-04.2)', () => 
       expect(last.sections).toEqual(form.steps.at(-1)!.sections);
       expect(out.steps.slice(0, -1)).toEqual(form.steps.slice(0, -1));
     }
+  });
+});
+
+describe('where a form left earlier opens again (Intake release QA-01)', () => {
+  const step = (key: string): IntakeStep =>
+    ({
+      key,
+      title: key,
+      sections: [
+        {
+          key,
+          title: key,
+          fields: [{ key: `${key}Name`, type: 'text', label: key, required: true, maxLength: 50 }],
+        },
+      ],
+    }) as unknown as IntakeStep;
+  const steps = [step('a'), step('b'), step('c')];
+  const form = { ...ANNUAL_TAX_FORM, steps } as IntakeFormDefinition;
+  const at = (saved: string[], values: Record<string, string>) =>
+    resumeStep(form, steps, saved, values, []);
+
+  it('opens at the first step not saved', () => {
+    expect(at([], {})).toBe('a');
+    expect(at(['a'], { aName: 'Fake' })).toBe('b');
+  });
+
+  it('stays on a step saved half done, by Back or Save and Continue Later', () => {
+    expect(at(['a', 'b'], { aName: 'Fake' })).toBe('b');
+    expect(at(['a', 'b', 'c'], { bName: 'Fake', cName: 'Fake' })).toBe('a');
+  });
+
+  it('opens on the last step when nothing is missing', () => {
+    expect(at(['a', 'b', 'c'], { aName: 'Fake', bName: 'Fake', cName: 'Fake' })).toBe('c');
   });
 });

@@ -33,8 +33,9 @@ export type NextStepShape = Pick<
   | 'allDay'
 >;
 
-/** `due` is the due date in words (dueText), for the steps that name it. */
-export function nextStep(t: NextStepShape, due: string): NextStep {
+/** `due` is the due date in words (dueText), for the steps that name it; null without a due date. */
+export function nextStep(t: NextStepShape, due: string | null): NextStep {
+  const dueNote = due ? `; due ${due}` : '';
   if (t.archivedAt)
     return {
       kind: 'closed',
@@ -79,17 +80,17 @@ export function nextStep(t: NextStepShape, due: string): NextStep {
     return {
       kind: 'next',
       title: 'Waiting',
-      text: `Waiting on someone else. Set it to In Progress when the work can go on; due ${due}.`,
+      text: `Waiting on someone else. Set it to In Progress when the work can go on${dueNote}.`,
     };
   if (t.progress === 'IN_PROGRESS')
     return {
       kind: 'next',
       title: 'Next: complete it',
-      text: `Complete it when the work is done; due ${due}.`,
+      text: `Complete it when the work is done${dueNote}.`,
     };
   return {
     kind: 'next',
     title: 'Next: start the work',
-    text: `Mark it In Progress when the work begins, and Complete when it is done; due ${due}.`,
+    text: `Mark it In Progress when the work begins, and Complete when it is done${dueNote}.`,
   };
 }

@@ -1578,6 +1578,17 @@ describe('scheduled reports', () => {
       409,
       'NOT_A_MEMBER',
     );
+    // In the database already, but refused here until custom schedules have a screen.
+    expectError(
+      await call(
+        'post',
+        '/reports/schedules',
+        people.ownerA,
+        base(target, { frequency: 'CUSTOM', dayOfMonth: undefined }),
+      ),
+      400,
+      'VALIDATION_FAILED',
+    );
     expectError(
       await call('post', '/reports/schedules', people.ownerA, base(target, { formats: [] })),
       400,

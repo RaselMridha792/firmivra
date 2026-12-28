@@ -32,6 +32,52 @@ export interface AdapterCheck {
   message?: string;
 }
 
+/**
+ * Integrations Review 3 (R10): what one object's sync would do, counted before it runs: records
+ * it would add, update and skip, and the possible duplicates (a record that matches more than one
+ * on the other side).
+ */
+export interface AdapterPreview {
+  adds: number;
+  updates: number;
+  skips: number;
+  duplicates: number;
+}
+
+/** Why one record failed; the message staff read is ours, never the provider's text. */
+export type AdapterRecordErrorCode =
+  | 'record_invalid'
+  | 'record_missing'
+  | 'record_conflict'
+  | 'permission_missing'
+  | 'rate_limited'
+  | 'provider_outage'
+  | 'sync_failed';
+
+/** Integrations Review 3 (R11): what a sync did with one record. Ids only, never its content. */
+export interface AdapterRecordResult {
+  /** The provider's id of the record (at most 255 characters, no spaces), when it has one. */
+  externalId?: string | null;
+  /** Firmivra's id of the record, when it has one. At least one of the two is needed. */
+  localId?: string | null;
+  action: 'ADD' | 'UPDATE' | 'SKIP';
+  /** Set exactly when the record failed. */
+  errorCode?: AdapterRecordErrorCode;
+}
+
+/** R11: a failed record to send again. */
+export interface AdapterRetryRecord {
+  /** Names the record in the retry's results. */
+  id: string;
+  externalId: string | null;
+  localId: string | null;
+  action: AdapterRecordResult['action'];
+}
+export type AdapterRetryResult = AdapterRecordResult & {
+  /** The `id` of the record it was given. */
+  recordId: string;
+};
+
 /** A failure an adapter reports; `code` is a short lower-case code that never carries data. */
 export class AdapterError extends Error {
   constructor(
@@ -101,12 +147,37 @@ export interface ProviderAdapter {
   ): Promise<AdapterGrant>;
   /** The connection test: the health checks. */
   test(secret: string | null, connection: AdapterConnection): Promise<AdapterCheck[]>;
-  /** One object's sync; the counts are written to the run. Idempotent: duplicates are the adapter's to avoid. */
-  sync?(input: {
+  /**
+   * One object's sync; the counts are written to the run. Idempotent: duplicates are the adapter's
+   * to avoid. With `results`, one per record it handled (R11), the counts are theirs and the failed
+   * ones can be retried on their own.
+   */
+  sync?(input: { secret: string | null; connection: AdapterConnection; entity: string }): Promise<{
+    records: number;
+    failed: number;
+    events?: AdapterClientEvent[];
+    results?: AdapterRecordResult[];
+  }>;
+  /**
+   * Integrations Review 3 (R11): sends exactly these failed records of an earlier sync again, and
+   * answers with one result for each. It throws only when it sent none of them: once some went
+   * through, it answers, with an error code on the others.
+   */
+  retry?(input: {
     secret: string | null;
     connection: AdapterConnection;
     entity: string;
-  }): Promise<{ records: number; failed: number; events?: AdapterClientEvent[] }>;
+    records: AdapterRetryRecord[];
+  }): Promise<{ results: AdapterRetryResult[]; events?: AdapterClientEvent[] }>;
+  /**
+   * Integrations Review 3 (R10): one object's first-sync preview. Reads the provider and the
+   * records the sync would meet and counts what it would do; it never writes, on either side.
+   */
+  preview?(input: {
+    secret: string | null;
+    connection: AdapterConnection;
+    entity: string;
+  }): Promise<AdapterPreview>;
   /** Revokes the provider's access on disconnect (best effort). */
   revoke?(secret: string | null, connection: AdapterConnection): Promise<void>;
 }

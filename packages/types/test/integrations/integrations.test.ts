@@ -7,6 +7,7 @@ import {
   IntegrationCard,
   IntegrationConnectionSummary,
   IntegrationProviderKey,
+  IntegrationSyncRunDetail,
   IntegrationsQuery,
   SaveCustomIntegrationRequest,
   SaveIntegrationMappingsRequest,
@@ -210,6 +211,29 @@ describe('createIntegrationsClient', () => {
     expect(f.calls[0]?.url).toBe('/api/v1/business/integrations/providers/microsoft365/connect');
     expect(f.calls[0]?.init.method).toBe('POST');
     expect(JSON.stringify(f.calls)).not.toMatch(/businessId|x-business-id/i);
+  });
+
+  it('R11: retries a run by its id; a run read from an API before R11 has no retry', async () => {
+    const at = '2026-12-27T10:00:00.000Z';
+    const run = {
+      ...{ id, entity: 'invoices', entityLabel: 'Invoices', status: 'QUEUED', manual: true },
+      ...{ requestedBy: null, recordCount: 0, failedCount: 0, errorCode: null, errorMessage: null },
+      ...{ startedAt: null, finishedAt: null, createdAt: at },
+    };
+    const f = fakeFetch(run);
+    const client = createIntegrationsClient(createRequest({ fetch: f.fn, baseUrl: '/api/v1' }));
+    expect(await client.retryFailed(id, id)).toMatchObject({ id, status: 'QUEUED' });
+    expect(f.calls[0]?.url).toBe(
+      `/api/v1/business/integrations/connections/${id}/history/${id}/retry`,
+    );
+    expect(f.calls[0]?.init.method).toBe('POST');
+    await expect(client.retryFailed(id, 'nope')).rejects.toMatchObject({ status: 400 });
+    expect(f.calls).toHaveLength(1);
+    expect(IntegrationSyncRunDetail.parse({ ...run, guidance: [] })).toMatchObject({
+      failures: [],
+      retry: null,
+      retryOfRunId: null,
+    });
   });
 
   it('refuses bad input before sending anything', async () => {

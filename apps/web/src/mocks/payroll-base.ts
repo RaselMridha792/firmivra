@@ -20,6 +20,7 @@ import {
   type MemberRef,
 } from '@firmivra/types';
 import { mockMe } from './appointments';
+import { mockLeadTimes } from './lead-times';
 import { teamFixtures } from './team';
 import { registerServiceEngagement } from './service-engagements';
 
@@ -75,6 +76,10 @@ export const PROVIDERS: Record<string, string> = {
 };
 export const providerRef = (key: string | null) =>
   key ? { key, label: PROVIDERS[key] ?? key, connected: true, syncable: true } : null;
+
+/** Flow-N7: the firm's Integrations connection of an authorized provider (one each, as on dev). */
+export const connectionIdOf = (key: string) =>
+  uuid('9c50', Object.keys(PROVIDERS).indexOf(key) + 1);
 
 /**
  * Payroll Review 3 Flow-N7, as on dev and LVP: Gusto is connected (seeded) but Firmivra has no
@@ -161,12 +166,19 @@ export interface Store {
    * them. OnPay is chosen for a client but not authorized: Pending setup.
    */
   authorizedProviders: string[];
+  /**
+   * Flow-N7: each connection's "Auto-sync Completed Payrolls" (by provider). Gusto is on, as the
+   * dev seed's Gusto connection (scheduled); the others start manual, as a payroll connect does.
+   */
+  autoSync: Record<string, boolean>;
   settings: {
     /** Flow-N4: FIRM (client companies) or EMPLOYER (own payroll across locations). */
     mode: PayrollMode;
     defaultAssignee: MemberRef | null;
     reminderDaysBefore: number;
     submitDaysBefore: number;
+    /** Compliance Review 3 P18: kept for the tab, as Compliance reads it too. */
+    processingLeadBusinessDays: number;
     staleAfterHours: number;
     updatedAt: string | null;
   };
@@ -503,11 +515,13 @@ export function seedStore(empty: boolean): Store {
   const store: Store = {
     clients: [],
     authorizedProviders: Object.keys(PROVIDERS).filter((k) => k !== 'onpay'),
+    autoSync: { gusto: true },
     settings: {
       mode: 'FIRM',
       defaultAssignee: null,
       reminderDaysBefore: 3,
       submitDaysBefore: 2,
+      processingLeadBusinessDays: mockLeadTimes().payrollDays,
       staleAfterHours: 48,
       updatedAt: null,
     },

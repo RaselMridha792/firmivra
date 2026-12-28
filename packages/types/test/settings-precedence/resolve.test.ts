@@ -96,6 +96,19 @@ describe('the catalog', () => {
     expect(settingEntry('firm.date_format')!.value.safeParse('YYYY-MM-DD').success).toBe(true);
     expect(settingEntry('unknown.key')).toBeUndefined();
   });
+
+  it('keeps the audit history period to 1 to 10 whole years, and a lead time to 0 to 30 days', () => {
+    const fits = (key: string, value: unknown) => settingEntry(key)!.value.safeParse(value).success;
+    for (const years of [1, 7, 10]) expect(fits('audit.retention_days', years * 365)).toBe(true);
+    for (const bad of [0, 364, 400, 11 * 365, '365'])
+      expect(fits('audit.retention_days', bad)).toBe(false);
+    for (const days of [0, 30]) expect(fits('tax_payment.lead_business_days', days)).toBe(true);
+    for (const bad of [-1, 31, 1.5])
+      expect(fits('tax_payment.lead_business_days', bad)).toBe(false);
+    expect(fits('tax_payment.cutoff_time', '15:00')).toBe(true);
+    for (const bad of ['24:00', '3 PM', '9:00'])
+      expect(fits('tax_payment.cutoff_time', bad)).toBe(false);
+  });
 });
 
 describe('the requests', () => {

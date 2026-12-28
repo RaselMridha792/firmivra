@@ -330,8 +330,15 @@ export class InvoiceJobs implements OnApplicationBootstrap, OnModuleDestroy {
   private async openFirm(businessId: string, now: Date): Promise<string[]> {
     return this.database.withScope({ kind: 'business', businessId }, async (tx) => {
       const { today } = await firmToday(tx, businessId, now);
+      // One with nothing to pay stays SCHEDULED: the database refuses to open it, and that would
+      // undo the whole firm's run.
       const due = await tx.invoice.findMany({
-        where: { businessId, status: 'SCHEDULED', scheduledFor: { lte: toDate(today) } },
+        where: {
+          businessId,
+          status: 'SCHEDULED',
+          scheduledFor: { lte: toDate(today) },
+          totalCents: { gt: 0 },
+        },
         select: { id: true, clientId: true, number: true, totalCents: true },
         orderBy: [{ scheduledFor: 'asc' }, { id: 'asc' }],
         take: BATCH,

@@ -7,7 +7,8 @@ import {
   LOGO_LIMITS,
   type LogoVariant,
 } from '@firmivra/types';
-import { Button } from '@firmivra/ui';
+import { Button, Callout } from '@firmivra/ui';
+import { WarningCircle } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Image from 'next/image';
 import { type ChangeEvent, useRef, useState } from 'react';
@@ -19,6 +20,22 @@ import { FIRM_SETTINGS } from './shared';
 
 const MESSAGES = { ...LOGO_ERRORS, UPLOAD_FAILED: DOCUMENT_ERRORS.UPLOAD_FAILED };
 const ACCEPT = [...Object.keys(LOGO_LIMITS.types), ...Object.values(LOGO_LIMITS.types).flat()];
+
+/**
+ * Invoices R04 (the lead's Dec 25 answer): a firm whose only logo is an older WebP upload is asked
+ * for it again as PNG or JPG; the invoice PDF shows the firm's name until then. New WebP files are
+ * turned into PNG before upload (`uploadLogo`), so this goes away with the next upload.
+ */
+export function LogoReuploadNote({ firm }: { firm: FirmSettings }) {
+  if (!firm.logoNeedsReupload) return null;
+  return (
+    <div role="status" data-testid="logo-reupload-note">
+      <Callout size="compact" surface="warning" tone="amber" icon={WarningCircle}>
+        Upload your logo again as PNG or JPG so it shows on invoice PDFs.
+      </Callout>
+    </div>
+  );
+}
 
 /**
  * One of the firm's two logos (the setup wizard's branding step and Settings > Branding): a
