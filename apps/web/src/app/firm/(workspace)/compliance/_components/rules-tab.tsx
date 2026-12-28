@@ -5,6 +5,7 @@ import type {
   ComplianceApplicabilityRule,
   ComplianceRuleEvaluation,
   ComplianceSuggestion,
+  GenerateSuggestionsResult,
 } from '@firmivra/types';
 import {
   CLASSIFICATION_LABEL,
@@ -31,6 +32,7 @@ import { useState } from 'react';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation, useApiQuery } from '../../../../../lib/query';
+import { ExplainSuggestion } from './suggestion-explanation';
 import {
   COMPLIANCE_ERRORS,
   COMPLIANCE_KEY,
@@ -38,7 +40,9 @@ import {
   dayText,
   quiet,
   subtle,
+  today,
 } from './compliance-shared';
+import { GeneratedList } from './generate-results';
 
 const frame = 'min-w-0 rounded-xl bg-surface p-4 shadow-md';
 /** CD-F14: a rule's words for a classification (an older free-text entry shows as typed). */
@@ -71,7 +75,11 @@ const summaryOf = (r: ComplianceApplicabilityRule) =>
       ? r.services.map((s) => SERVICES.find((x) => x.value === s)?.label ?? s).join(', ')
       : '',
     r.priorYearLiabilityOverCents
-      ? `prior-year liability over $${(r.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}`
+      ? `prior-year liability over $${(r.priorYearLiabilityOverCents / 100).toLocaleString('en-US')}${
+          typeof r.criteria['liabilityTaxYear'] === 'number'
+            ? ` (needs the ${r.criteria['liabilityTaxYear']} liability)`
+            : ''
+        }`
       : '',
     r.excludeStatuses.length
       ? `excluding ${r.excludeStatuses
@@ -135,6 +143,11 @@ export function RulesTab() {
   const [creating, setCreating] = useState(false);
   const [checked, setChecked] = useState<ComplianceRuleEvaluation>();
   const [dismissing, setDismissing] = useState<ComplianceSuggestion>();
+  // Compliance Review 3, R08: what the last Generate decided, client by client.
+  const [generated, setGenerated] = useState<{
+    rule: string;
+    result: GenerateSuggestionsResult;
+  }>();
   const options = { invalidate: [...COMPLIANCE_KEY] };
   const fail = (e: unknown) =>
     setMessage({ text: errorMessage(e, COMPLIANCE_ERRORS), tone: 'error' });
@@ -185,7 +198,17 @@ export function RulesTab() {
       cell: (s) => <span className="font-medium text-heading">{s.client.displayName}</span>,
     },
     { id: 'name', label: 'Deadline', cell: (s) => s.name },
-    { id: 'due', label: 'Due', cell: (s) => dayText(s.dueOn) },
+    {
+      id: 'due',
+      label: 'Due',
+      // Compliance Review 3, R09: a date already gone keeps its original day and says Past Due.
+      cell: (s) => (
+        <span className="flex flex-wrap items-center gap-2">
+          {dayText(s.dueOn)}
+          {s.dueOn < today() ? <Badge tone="danger">Past Due</Badge> : null}
+        </span>
+      ),
+    },
     { id: 'why', label: 'Why', cell: (s) => s.reason },
     {
       id: 'state',
@@ -248,11 +271,13 @@ export function RulesTab() {
                   aria-label={`Generate suggestions for ${r.name}`}
                   onClick={() =>
                     generate.mutate(r.id, {
-                      onSuccess: (g) =>
+                      onSuccess: (g) => {
+                        setGenerated({ rule: r.name, result: g });
                         setMessage({
-                          text: `${g.suggested + g.needsReview} suggestion(s) made${g.alreadyDecided ? `, ${g.alreadyDecided} already decided` : ''}.`,
+                          text: `${g.suggested + g.needsReview} suggestion(s) made${g.applied ? `, ${g.applied} deadline(s) added` : ''}${g.alreadyDecided ? `, ${g.alreadyDecided} already decided` : ''}.`,
                           tone: 'success',
-                        }),
+                        });
+                      },
                       onError: fail,
                     })
                   }
@@ -298,6 +323,7 @@ export function RulesTab() {
             ) : null}
           </div>
         ) : null}
+        {generated ? <GeneratedList rule={generated.rule} result={generated.result} /> : null}
       </section>
 
       <section className={frame} aria-label="Suggested deadlines">
@@ -325,6 +351,7 @@ export function RulesTab() {
             }
             rowActions={(s) => (
               <div className="flex items-center gap-2">
+                <ExplainSuggestion suggestion={s} />
                 <button
                   type="button"
                   className={subtle}
@@ -434,6 +461,7 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
   const [services, setServices] = useState<string[]>([]);
   const [exclude, setExclude] = useState<ClientStatus[]>([]);
   const [liability, setLiability] = useState('');
+  const [liabilityYear, setLiabilityYear] = useState('');
   const [error, setError] = useState<string>();
   const calendars = useApiQuery([...COMPLIANCE_KEY, 'calendars', 'rule-target'], () =>
     api.compliance.calendars({ pageSize: 50 }),
@@ -458,6 +486,8 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
         )[],
         excludeStatuses: exclude,
         priorYearLiabilityOverCents: liability ? Math.round(Number(liability) * 100) : null,
+        // Compliance Review 3, R09: the year of the liability the rule needs.
+        criteria: liability && liabilityYear ? { liabilityTaxYear: Number(liabilityYear) } : {},
         active: true,
       }),
     { invalidate: [...COMPLIANCE_KEY] },
@@ -627,6 +657,18 @@ function RuleDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           value={liability}
           onChange={(e) => setLiability(e.target.value)}
         />
+        {liability ? (
+          <Input
+            label="Liability tax year the rule needs"
+            type="number"
+            min={2000}
+            max={2100}
+            placeholder="For example 2025"
+            hint="A client whose prior-year liability is for another year goes to Needs review."
+            value={liabilityYear}
+            onChange={(e) => setLiabilityYear(e.target.value)}
+          />
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}

@@ -66,6 +66,7 @@ import {
   createMyMessagesClient,
   createMyNotesClient,
   createMyPayrollConfirmationsClient,
+  createMyFiscalYearClient,
   createMyAnnouncementsClient,
   createMyNotificationsClient,
   createMyProfileClient,
@@ -197,6 +198,7 @@ import {
 } from '../mocks/messages';
 import { createNotificationsMock, myNotificationsMock } from '../mocks/notifications';
 import { myPayrollConfirmationsMock } from '../mocks/payroll-confirmations';
+import { myFiscalYearMock } from '../mocks/my-fiscal-year';
 import { createStaffPhoneMock } from '../mocks/staff-phone';
 import { createStaffProfileMock } from '../mocks/staff-profile';
 import { createPaymentsSetupMock, MOCK_PAYMENTS_STAGE } from '../mocks/payments-setup';
@@ -916,4 +918,12 @@ export const api = {
     dev && mocked('myPayrollConfirmations')
       ? myPayrollConfirmationsMock(firmSlug)
       : createMyPayrollConfirmationsClient(request, firmSlug),
+  /**
+   * Compliance Review 3, D02: the signed-in client's fiscal year-end and prior-year liability tax
+   * year, per firm (portal My Profile). Mock: NEXT_PUBLIC_API_MOCK=myFiscalYear.
+   */
+  myFiscalYear: (firmSlug: string) =>
+    dev && mocked('myFiscalYear')
+      ? myFiscalYearMock(firmSlug)
+      : createMyFiscalYearClient(request, firmSlug),
 };

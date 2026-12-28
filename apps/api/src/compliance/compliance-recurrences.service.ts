@@ -417,6 +417,42 @@ export class ComplianceRecurrencesService {
     );
   }
 
+  /**
+   * Compliance Review 3, P15: brings an archived definition back as the same record (its id,
+   * fields and the deadlines it made stay as they are). A template is usable again at once; a
+   * recurring definition comes back paused, so nothing is made until it is resumed.
+   */
+  async restore(businessId: string, id: string): Promise<ComplianceRecurrence> {
+    const row = await inFirm(this.database, businessId, async (tx) => {
+      const current = await tx.complianceRecurrence.findFirst({
+        where: { businessId, id },
+        select: { status: true, isTemplate: true },
+      });
+      if (!current) throw errors.notFound();
+      if (current.status !== 'ARCHIVED') {
+        throw errors.recurrenceState('Only an archived definition can be restored');
+      }
+      const to = current.isTemplate ? 'ACTIVE' : 'PAUSED';
+      const { count } = await tx.complianceRecurrence.updateMany({
+        where: { businessId, id, status: 'ARCHIVED' },
+        data: {
+          status: to,
+          endedAt: null,
+          pausedAt: current.isTemplate ? null : new Date(),
+        },
+      });
+      if (count === 0) throw errors.recurrenceState('The definition changed: try again');
+      await this.audit.logIn(
+        tx,
+        'compliance.recurrence.restored',
+        { type: 'compliance_recurrence', id },
+        { from: 'ARCHIVED', to, isTemplate: current.isTemplate },
+      );
+      return tx.complianceRecurrence.findFirstOrThrow({ where: { businessId, id }, include });
+    });
+    return toRecurrence(row, todayOf());
+  }
+
   /** The next calculated dates before saving. */
   async preview(
     businessId: string,

@@ -939,7 +939,11 @@ describe('AL-R11: redaction', () => {
 describe('AL-R12: retention and retrieval', () => {
   it('says how long entries are kept; an authorized reader finds a two-year-old entry', async () => {
     const page = await read('');
-    expect(page.retention).toEqual({ days: expect.any(Number), appDeletes: false });
+    expect(page.retention).toEqual({
+      days: expect.any(Number),
+      source: 'FIRMIVRA',
+      appDeletes: false,
+    });
     expect(page.retention!.days).toBeGreaterThanOrEqual(730);
     // The 30-day default view is only a view: the old entry is not in it, but it is kept.
     expect((await all('?action=alold.')).items).toHaveLength(0);

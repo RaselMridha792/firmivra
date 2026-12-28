@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MemberRef } from '../clients/schemas.js';
 import { clearable, SearchText, text } from '../clients/text.js';
+import { MAX_LEAD_BUSINESS_DAYS } from '../settings-precedence/catalog.js';
 import {
   PayrollActivityKind,
   PayrollClientStatus,
@@ -1112,6 +1113,11 @@ export const PayrollSettings = z.object({
   reminderDaysBefore: z.number().int(),
   /** Flow-N1: runs go to the provider this many days before the pay date (the firm's cutoff). */
   submitDaysBefore: z.number().int(),
+  /**
+   * Compliance Review 3, P18: a payroll deadline's internal target is this many business days
+   * before its official due date, which never moves. 0: no lead time.
+   */
+  processingLeadBusinessDays: z.number().int(),
   staleAfterHours: z.number().int(),
   updatedAt: DateTime.nullable(),
 });
@@ -1123,6 +1129,8 @@ export const SavePayrollSettingsRequest = z.strictObject({
   staleAfterHours: z.number().int().min(1).max(720),
   /** Left out: unchanged. */
   submitDaysBefore: z.number().int().min(0).max(14).optional(),
+  /** Compliance Review 3, P18. Left out: unchanged. */
+  processingLeadBusinessDays: z.number().int().min(0).max(MAX_LEAD_BUSINESS_DAYS).optional(),
   /** Flow-N4. Left out: unchanged. */
   mode: PayrollMode.optional(),
 });

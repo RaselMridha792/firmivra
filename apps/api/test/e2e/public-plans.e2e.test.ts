@@ -32,7 +32,7 @@ beforeAll(async () => {
         maxSeats: 6,
         overagePriceCentsPerSeat: 2_500,
         includedLocations: 1,
-        displayOrder: 900,
+        displayOrder: 1_000_000,
         isActive: true,
         features: {
           create: [
@@ -126,7 +126,7 @@ describe('GET /api/v1/public/plans', () => {
   it('lists plans in display order', async () => {
     const res = await request(app.getHttpServer()).get('/api/v1/public/plans').expect(200);
     const codes = PublicPlanList.parse(res.body).items.map((p) => p.code);
-    // The test plan has display order 900: after every seeded plan.
+    // Keep this fixture after seeded and concurrent synthetic platform plans in other e2e files.
     expect(codes.at(-1)).toBe(ACTIVE);
   });
 });

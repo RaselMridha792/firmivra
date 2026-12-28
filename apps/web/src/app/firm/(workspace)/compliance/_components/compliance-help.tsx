@@ -9,7 +9,7 @@ import { HelpTip } from '@firmivra/ui';
 const HELP = {
   overview: {
     topic: 'Compliance overview',
-    text: 'Deadlines that are still to do, by their effective due date (the extended date when an extension was filed). The cards count the same deadlines; open one to see the list behind it.',
+    text: 'Deadlines that are still to do, by their effective due date (after a weekend or holiday move, or the extended filing date). The cards count the same deadlines; open one to see the list behind it.',
   },
   filters: {
     topic: 'Filters',
@@ -46,7 +46,7 @@ const HELP = {
   // CD-Y10 (Octavia, Oct 28): the At Risk formula in words, with its edges.
   atRisk: {
     topic: 'At Risk clients',
-    text: 'A client is At Risk when an open deadline is overdue (its effective due date, the extended date if an extension was filed, has passed: due today is not overdue), or when, within the At Risk days of Compliance Settings (7 unless changed; today and the last day both count), a deadline is High priority or Waiting on Client. Each client says which. A missing document or blocked task does not count: no field records either yet.',
+    text: 'A client is At Risk when an open deadline is past its effective due date (after a weekend or holiday move, or the extended filing date; due today is not past due), or when, within the At Risk days of Compliance Settings (7 unless changed; today and the last day both count), a deadline is High priority or Waiting on Client. Each client says which. A missing document or blocked task does not count: no field records either yet.',
   },
   settings: {
     topic: 'Compliance settings',

@@ -65,6 +65,7 @@ import {
   isSyncable,
   LIVE_CONNECTION_STATUSES,
   periodRange,
+  processingLeadOf,
   providerLabel,
   providerRef,
   sharePercent,
@@ -1516,6 +1517,7 @@ export class PayrollClientsService {
       defaultAssignee: memberRefOf(names, s?.defaultAssigneeId ?? null),
       reminderDaysBefore: s?.reminderDaysBefore ?? DEFAULT_REMINDER_DAYS,
       submitDaysBefore: submitDaysOf(s?.settings ?? null),
+      processingLeadBusinessDays: processingLeadOf(s?.settings),
       staleAfterHours: s?.staleAfterHours ?? DEFAULT_STALE_HOURS,
       updatedAt: iso(s?.updatedAt ?? null),
     };
@@ -1535,7 +1537,8 @@ export class PayrollClientsService {
         if (!member)
           throw errors.invalid('defaultAssigneeId', 'Choose an active member of the firm');
       }
-      // Flow-N1: the submit days live in the settings JSON (no column), kept beside its other keys.
+      // Flow-N1 and Compliance P18: the submit days and the lead time live in the settings JSON
+      // (no column), kept beside its other keys.
       const current = await tx.payrollSettings.findUnique({
         where: { businessId },
         select: { settings: true },
@@ -1543,6 +1546,9 @@ export class PayrollClientsService {
       const json = {
         ...((current?.settings as Record<string, unknown> | null) ?? {}),
         ...(body.submitDaysBefore !== undefined ? { submitDaysBefore: body.submitDaysBefore } : {}),
+        ...(body.processingLeadBusinessDays !== undefined
+          ? { processingLeadBusinessDays: body.processingLeadBusinessDays }
+          : {}),
       } as Prisma.InputJsonObject;
       const data = {
         defaultAssigneeId: body.defaultAssigneeId,
@@ -1568,6 +1574,9 @@ export class PayrollClientsService {
             'reminderDaysBefore',
             'staleAfterHours',
             ...(body.submitDaysBefore !== undefined ? ['submitDaysBefore'] : []),
+            ...(body.processingLeadBusinessDays !== undefined
+              ? ['processingLeadBusinessDays']
+              : []),
             ...(body.mode !== undefined ? ['mode'] : []),
           ],
         },
