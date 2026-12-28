@@ -19,6 +19,13 @@ const IanaTimeZone = z
     }
   }, 'Not a known time zone');
 
+/** Compliance Review 3, D03: a firm's audit history period is 1 to 10 whole years, kept in days. */
+export const AUDIT_HISTORY_YEAR_DAYS = 365;
+export const AUDIT_HISTORY_YEARS = { min: 1, max: 10, default: 7 } as const;
+
+/** Compliance Review 3, P18 / D05: the most business days a firm may plan ahead of an official date. */
+export const MAX_LEAD_BUSINESS_DAYS = 30;
+
 export const SETTING_DATE_FORMATS = ['MM/DD/YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD'] as const;
 
 /** The precedence levels, highest first. */
@@ -104,6 +111,60 @@ export const SETTING_CATALOG = [
     userValueAt: null,
     modules: ['Invoices', 'Documents', 'Emails', 'Reports'],
     takesEffect: 'The next page, document or email',
+    rollbackOwner: "The firm's Owner or Admin",
+  }),
+  // Compliance Review 3 (firmivra-team #91), D03 and P18 / D05: approved by the lead, Dec 27.
+  entry({
+    key: 'audit.retention_days',
+    label: 'Audit history period',
+    description:
+      'How long the firm keeps its audit history: 1 to 10 whole years, in days. Nothing is deleted today, a shorter period included.',
+    platformRestriction: false,
+    firmLock: true,
+    userChoice: false,
+    value: z
+      .number()
+      .int()
+      .min(AUDIT_HISTORY_YEARS.min * AUDIT_HISTORY_YEAR_DAYS)
+      .max(AUDIT_HISTORY_YEARS.max * AUDIT_HISTORY_YEAR_DAYS)
+      .multipleOf(AUDIT_HISTORY_YEAR_DAYS),
+    defaultLabel: '7 years (Firmivra default)',
+    firmValueAt: null,
+    userValueAt: null,
+    modules: ['Compliance', 'Audit Log'],
+    takesEffect: 'The next time the Audit Log or Compliance Settings is opened',
+    rollbackOwner: "The firm's Owner or Admin",
+  }),
+  entry({
+    key: 'tax_payment.lead_business_days',
+    label: 'Tax payment lead time',
+    description:
+      'How many business days before an official payment date the firm aims to have a tax payment ready. The official date never moves.',
+    platformRestriction: false,
+    firmLock: true,
+    userChoice: false,
+    value: z.number().int().min(0).max(MAX_LEAD_BUSINESS_DAYS),
+    defaultLabel: 'No lead time',
+    firmValueAt: null,
+    userValueAt: null,
+    modules: ['Compliance'],
+    takesEffect: 'The next time a deadline is opened',
+    rollbackOwner: "The firm's Owner or Admin",
+  }),
+  entry({
+    key: 'tax_payment.cutoff_time',
+    label: 'Tax payment cut-off time',
+    description:
+      "The time on the internal target day, in the firm's time zone, by which a tax payment has to be ready.",
+    platformRestriction: false,
+    firmLock: true,
+    userChoice: false,
+    value: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a time like 15:00'),
+    defaultLabel: 'No cut-off: any time that day',
+    firmValueAt: null,
+    userValueAt: null,
+    modules: ['Compliance'],
+    takesEffect: 'The next time a deadline is opened',
     rollbackOwner: "The firm's Owner or Admin",
   }),
 ] as const;

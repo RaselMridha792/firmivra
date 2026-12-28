@@ -311,6 +311,17 @@ export class ComplianceLibraryController {
     return this.recurrences.archive(tenant.businessId, id);
   }
 
+  /** Compliance Review 3, P15: an archived template (or definition) back, as the same record. */
+  @Post('recurrences/:id/restore')
+  @HttpCode(200)
+  @Roles(...FIRM_MANAGERS)
+  restoreRecurrence(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', recurrenceId) id: string,
+  ): Promise<ComplianceRecurrence> {
+    return this.recurrences.restore(tenant.businessId, id);
+  }
+
   // ---------- Applicability rules ----------
 
   @Get('applicability-rules')

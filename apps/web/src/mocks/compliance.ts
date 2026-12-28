@@ -21,6 +21,7 @@ import {
   SaveRemindersRequest,
   type TaskDetail,
   UpdateComplianceDeadlineRequest,
+  UpdateLinkedTaskDatesRequest,
 } from '@firmivra/types';
 import { mockDelay } from '../lib/mock';
 import { mockMe } from './appointments';
@@ -32,19 +33,24 @@ import {
   blankDeadline,
   copy,
   DEFAULT_SETTINGS,
-  effectiveDue,
+  statutoryAfter,
   fail,
+  fiscalFactsOf,
   fresh,
   iso,
   memberOf,
   nowIso,
   plus,
+  nextFiscalYear,
+  saveFiscalFacts,
   seedDeadlines,
   today,
   toRow,
   uuid,
 } from './compliance-base';
 import { createLibraryMock, seedLibrary } from './compliance-library';
+import { createReview3bMock, mockDueDates } from './compliance-review3b';
+import { mockTargets } from './compliance-targets';
 
 /**
  * Mock data for `api.compliance` (R57 contract, Compliance & Deadlines). It checks input with the
@@ -88,6 +94,34 @@ export function createComplianceMock({
   };
   liveStore = store;
   const id = (block: string) => uuid(block, store.next++);
+  // Compliance Review 3, R07: the controlled case. "Business License Renewal" has two linked
+  // tasks; the second starts two days before the deadline, so moving the deadline earlier than
+  // that cannot move it (a task never ends before it starts) while the first one moves.
+  const taskStarts = new Map<string, string>();
+  const license = store.deadlines.find((x) => x.id === uuid('2d00', 10));
+  if (license) {
+    const first = uuid('5a00', 901);
+    const second = uuid('5a00', 902);
+    license.tasks.push(
+      {
+        id: first,
+        title: 'Collect renewal documents',
+        status: 'OPEN',
+        dueOn: plus(license.dueOn, -5),
+        assignedTo: license.assignedTo,
+        madeHere: false,
+      },
+      {
+        id: second,
+        title: 'File renewal with the city',
+        status: 'OPEN',
+        dueOn: license.dueOn,
+        assignedTo: license.assignedTo,
+        madeHere: false,
+      },
+    );
+    taskStarts.set(second, plus(license.dueOn, -2));
+  }
   const log = (
     kind: Store['logs'][number]['kind'],
     outcome: Store['logs'][number]['outcome'],
@@ -113,7 +147,7 @@ export function createComplianceMock({
     if (!d) throw fail(404, 'NOT_FOUND', 'That deadline was not found.');
     return d;
   };
-  const view = (d: ComplianceDeadline) => fresh(d, store.settings);
+  const view = (d: ComplianceDeadline) => fresh(d, store.settings, store.recurrences);
   const live = () => store.deadlines.map(view);
   const open = (d: ComplianceDeadline) => OPEN.includes(d.status);
   const touch = (d: ComplianceDeadline) => {
@@ -159,7 +193,7 @@ export function createComplianceMock({
     ).length;
     const waiting = rows.filter((d) => d.status === 'WAITING_ON_CLIENT').length;
     if (overdue + high + waiting === 0) return null;
-    const next = rows.map(effectiveDue).sort()[0] ?? null;
+    const next = rows.map((d) => d.effectiveDueOn).sort()[0] ?? null;
     return {
       client: CLIENTS.find((c) => c.id === clientId)!,
       overdueCount: overdue,
@@ -219,7 +253,7 @@ export function createComplianceMock({
       agency: input.agency ?? null,
       jurisdiction: input.jurisdiction ?? null,
       state: input.state ?? null,
-      statutoryDueOn: input.statutoryDueOn ?? input.dueOn,
+      statutoryDueOn: input.statutoryDueOn ?? null,
       dueOverridden: overridden,
       dueOverrideReason: overridden ? (input.dueOverrideReason ?? null) : null,
       dueTime: input.dueTime ?? null,
@@ -255,8 +289,19 @@ export function createComplianceMock({
   };
 
   const library = createLibraryMock({ store, role, id, log, run, staffBlocked, live });
+  const review3b = createReview3bMock({
+    run,
+    find,
+    recurrences: store.recurrences,
+    staffBlocked,
+    live,
+    settings: () => store.settings,
+    library: () => store,
+  });
 
   return {
+    // Compliance Review 3 (firmivra-team #91, part 2)
+    ...review3b,
     summary: () =>
       run(() => {
         const rows = live().filter((d) => !d.archived);
@@ -305,14 +350,15 @@ export function createComplianceMock({
         const rows = live().filter(
           (d) =>
             !d.archived &&
-            effectiveDue(d).startsWith(month) &&
+            d.effectiveDueOn.startsWith(month) &&
             (!q.type || d.type === q.type) &&
             (!q.clientId || d.client.id === q.clientId) &&
             (!q.assignedUserId || d.assignedTo?.userId === q.assignedUserId) &&
             (!q.mine || d.assignedTo?.userId === mockMe.userId),
         );
         const days = new Map<string, ComplianceDeadline[]>();
-        for (const d of rows) days.set(effectiveDue(d), [...(days.get(effectiveDue(d)) ?? []), d]);
+        for (const d of rows)
+          days.set(d.effectiveDueOn, [...(days.get(d.effectiveDueOn) ?? []), d]);
         return {
           month,
           truncated: false,
@@ -357,7 +403,7 @@ export function createComplianceMock({
               overdue: mine.filter((d) => d.displayStatus === 'OVERDUE').length,
               dueSoon: mine.filter((d) => d.displayStatus === 'DUE_SOON').length,
               completed: mine.filter((d) => d.status === 'COMPLETED').length,
-              nextDueOn: openRows.map(effectiveDue).sort()[0] ?? null,
+              nextDueOn: openRows.map((d) => d.effectiveDueOn).sort()[0] ?? null,
               atRisk: atRiskOf(c.id) !== null,
             };
           })
@@ -402,7 +448,7 @@ export function createComplianceMock({
           )
           .filter(
             (d) =>
-              inRange(effectiveDue(d), q.range, q.from, q.to) &&
+              inRange(d.effectiveDueOn, q.range, q.from, q.to) &&
               (!q.type || d.type === q.type) &&
               (!q.status || d.displayStatus === q.status) &&
               (!q.clientId || d.client.id === q.clientId) &&
@@ -423,7 +469,7 @@ export function createComplianceMock({
                 d.client.displayName.toLowerCase().includes(term)),
           );
         const key = {
-          dueOn: (d: ComplianceDeadline) => effectiveDue(d),
+          dueOn: (d: ComplianceDeadline) => d.effectiveDueOn,
           name: (d: ComplianceDeadline) => d.name,
           client: (d: ComplianceDeadline) => d.client.displayName,
           type: (d: ComplianceDeadline) => d.type,
@@ -437,7 +483,13 @@ export function createComplianceMock({
           const c = x < y ? -1 : x > y ? 1 : a.name.localeCompare(b.name);
           return q.direction === 'desc' ? -c : c;
         });
-        return page(rows.map(toRow), q);
+        return page(
+          rows.map((d) => ({
+            ...toRow(d),
+            ...mockTargets(d, mockDueDates(d, store.recurrences)),
+          })),
+          q,
+        );
       }),
     createDeadline: (body) =>
       run(() => {
@@ -453,21 +505,35 @@ export function createComplianceMock({
           throw fail(409, 'NOT_A_MEMBER', 'That person is not on your team.');
         }
         const dueOn = input.dueOn ?? d.dueOn;
-        const overridden = d.statutoryDueOn !== null && dueOn !== d.statutoryDueOn;
-        const reason =
-          input.dueOverrideReason === undefined ? d.dueOverrideReason : input.dueOverrideReason;
-        if (overridden && !reason) {
+        const dateMoved = dueOn !== d.dueOn;
+        const statutory = statutoryAfter(d, input.source ?? d.source, dueOn);
+        const overridden = dateMoved && statutory !== null && dueOn !== statutory;
+        const { assignedUserId, dueOverrideReason, ...rest } = input;
+        if (overridden && !dueOverrideReason) {
           throw fail(
             400,
             'OVERRIDE_REASON_REQUIRED',
             'Give a reason for changing the statutory date.',
           );
         }
-        const { assignedUserId, ...rest } = input;
-        Object.assign(d, rest, {
-          dueOverridden: overridden,
-          dueOverrideReason: overridden ? (reason ?? null) : null,
-        });
+        if (dueOverrideReason && !(dateMoved && statutory !== null)) {
+          throw fail(400, 'VALIDATION_FAILED', 'Only a moved government date has a reason');
+        }
+        if (dateMoved && d.extendedDueOn && dueOn > d.extendedDueOn) {
+          throw fail(
+            409,
+            'DEADLINE_STATE',
+            'The due date cannot be after the extended filing date',
+          );
+        }
+        Object.assign(d, rest);
+        if (dateMoved && statutory !== null) {
+          Object.assign(d, {
+            statutoryDueOn: statutory,
+            dueOverridden: overridden,
+            dueOverrideReason: overridden ? dueOverrideReason : null,
+          });
+        }
         if (assignedUserId !== undefined) d.assignedTo = memberOf(assignedUserId);
         if (overridden)
           log('OVERRIDE', 'SUCCESS', `Date changed on ${d.name}.`, {
@@ -572,7 +638,7 @@ export function createComplianceMock({
         // CD-F01: as the API, one task per deadline (and template): asking again returns it.
         if (d.tasks.some((t) => t.madeHere)) return view(d);
         const taskId = id('5a00');
-        const due = plus(effectiveDue(d), -3);
+        const due = plus(d.extendedDueOn ?? d.dueOn, -3);
         d.tasks.push({
           id: taskId,
           title: input.title ?? `Prepare ${d.name}`,
@@ -663,6 +729,87 @@ export function createComplianceMock({
           unlinkedW.deadline = null;
         }
         return touch(d);
+      }),
+    // Compliance Review 3, D02: the client's fiscal year-end and liability tax year, as the API.
+    clientFiscalYear: (clientId) => run(() => fiscalFactsOf(clientId)),
+    updateClientFiscalYear: (clientId, body) =>
+      run(() => {
+        const next = nextFiscalYear(fiscalFactsOf(clientId), body);
+        saveFiscalFacts(next);
+        return next;
+      }),
+    // Compliance Review 3, R07: as the API, each chosen task on its own, with its result.
+    updateLinkedTaskDates: (deadlineId, body) =>
+      run(() => {
+        const input = parseInput(UpdateLinkedTaskDatesRequest, body);
+        const d = find(deadlineId);
+        if (d.archived) throw fail(409, 'DEADLINE_STATE', 'This deadline is archived.');
+        const results = input.taskIds.map((taskId) => {
+          const t = d.tasks.find((x) => x.id === taskId);
+          if (!t) {
+            return {
+              taskId,
+              title: null,
+              outcome: 'FAILED' as const,
+              previousDueOn: null,
+              dueOn: null,
+              reason: 'This task is not linked to this deadline.',
+            };
+          }
+          const before = t.dueOn;
+          const start = taskStarts.get(taskId);
+          if (t.status !== 'OPEN') {
+            return {
+              taskId,
+              title: t.title,
+              outcome: 'FAILED' as const,
+              previousDueOn: before,
+              dueOn: before,
+              reason: 'This task is closed. A finished task keeps its due date.',
+            };
+          }
+          if (start && start > input.dueOn) {
+            return {
+              taskId,
+              title: t.title,
+              outcome: 'FAILED' as const,
+              previousDueOn: before,
+              dueOn: before,
+              reason: `Its start date (${new Date(`${start}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })}) is after the new due date. Change the start date on the task, then retry.`,
+            };
+          }
+          if (before === input.dueOn) {
+            return {
+              taskId,
+              title: t.title,
+              outcome: 'UNCHANGED' as const,
+              previousDueOn: before,
+              dueOn: before,
+              reason: null,
+            };
+          }
+          t.dueOn = input.dueOn;
+          const work = mockTaskWorkStore().find((x) => x.id === taskId);
+          if (work) work.dueOn = input.dueOn;
+          return {
+            taskId,
+            title: t.title,
+            outcome: 'UPDATED' as const,
+            previousDueOn: before,
+            dueOn: input.dueOn,
+            reason: null,
+          };
+        });
+        touch(d);
+        const count = (o: string) => results.filter((r) => r.outcome === o).length;
+        return {
+          deadlineId: d.id,
+          dueOn: input.dueOn,
+          results,
+          updated: count('UPDATED'),
+          unchanged: count('UNCHANGED'),
+          failed: count('FAILED'),
+        };
       }),
     addDocument: async (deadlineId, body: AddDeadlineDocumentRequest) => {
       const named = (await documentName?.(body.documentId).catch(() => null)) ?? null;
