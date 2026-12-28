@@ -98,6 +98,10 @@ describe('seed', () => {
       'document_links',
       'document_link_codes',
       'firm_office_members',
+      // Client Portal Review 3 R16 and R10 (Dec 27): no staff chosen means every active member, and a
+      // pay link is made when an invoice's email goes out; neither is seeded.
+      'appointment_type_staff',
+      'invoice_pay_links',
       // r1_intake_staff_settings (Oct 24): R60's job titles start from the staff records'
       // titles when the migration runs (a fresh test database has none yet), and a firm's
       // security defaults row appears with its first save; seeding stays paused (Rasel).
@@ -167,6 +171,8 @@ describe('seed', () => {
       'sales_nurture_executions',
       'sales_demo_requests',
       'sales_demo_appointments',
+      // FIR-70: a website inquiry exists only after a visitor sends one.
+      'website_inquiries',
     ];
     const empty: string[] = [];
     for (const t of tables) {

@@ -1,6 +1,9 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database, TxClient } from '@firmivra/db';
 import {
+  type DownloadLink,
+  type PlanClientFile,
+  PORTAL_BLOCKED_TEXT,
   type AnswerMyTaxPlanRequest,
   type ApproveMyTaxPlanRequest,
   type CreateMyTaxPlanRequest,
@@ -14,8 +17,14 @@ import { firmTimeZone } from '../appointments/calendar-data.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { Notifier } from '../notifications/notifier.js';
-import { portalLogin } from '../storage/document-records.js';
+import {
+  documentSelect,
+  LIVE_DOCUMENT,
+  portalLogin,
+  sourceOf,
+} from '../storage/document-records.js';
 import { visible } from '../storage/my-documents.service.js';
+import { UploadsService } from '../storage/uploads.service.js';
 import { notFound } from '../workspaces/common.js';
 import { todayIn, tpErrors, versionAwaitingApproval } from './tax-planning.common.js';
 import { clientRequestMoves } from './workflow.js';
@@ -56,6 +65,9 @@ interface Snapshot {
     estimate?: { cents?: number | null } | null;
   }[];
   projectedSavingsCents?: number | null;
+  /** R04: kept from Review 3 on; an older version has neither. */
+  clientNotes?: string | null;
+  sharedDocuments?: { documentId: string }[];
 }
 
 interface PlanRow {
@@ -82,6 +94,7 @@ export class MyTaxPlansService {
     @Inject(DATABASE) private readonly database: Database,
     private readonly audit: AuditService,
     private readonly notifier: Notifier,
+    private readonly uploads: UploadsService,
   ) {}
 
   private inFirm<T>(businessId: string, fn: (tx: TxClient) => Promise<T>): Promise<T> {
@@ -214,6 +227,7 @@ export class MyTaxPlansService {
       this.firmRequestRows(tx, businessId, clientId, id),
     ]);
     const snapshot = (kept?.snapshot ?? {}) as Snapshot;
+    const documents = await this.sharedFiles(tx, businessId, clientId, id, snapshot);
     const open = !plan.archivedAt && plan.status !== 'CLOSED';
     return {
       id: plan.id,
@@ -231,6 +245,8 @@ export class MyTaxPlansService {
       })),
       projectedSavingsCents: snapshot.projectedSavingsCents ?? null,
       disclaimer: TAX_PLANNING_DISCLAIMER,
+      clientNotes: snapshot.clientNotes?.trim() || null,
+      documents,
       approval: approval
         ? {
             version: approval.version,
@@ -255,6 +271,79 @@ export class MyTaxPlansService {
         request: open,
       },
     };
+  }
+
+  /**
+   * Review 3 R04: the plan's files the client may open: the ones shared when the version they
+   * have was sent, as long as staff still share them and they are still the client's own live
+   * documents (never a firm-only one). A file staff stop sharing is gone at once; one shared since
+   * arrives with the next version sent.
+   */
+  private async sharedFiles(
+    tx: TxClient,
+    businessId: string,
+    clientId: string,
+    planId: string,
+    snapshot: Snapshot,
+  ): Promise<PlanClientFile[]> {
+    const ids = (snapshot.sharedDocuments ?? []).map((d) => d.documentId);
+    if (ids.length === 0) return [];
+    const rows = await tx.taxPlanDocument.findMany({
+      where: {
+        businessId,
+        planId,
+        documentId: { in: ids },
+        sharedWithClient: true,
+        document: { clientId, ...LIVE_DOCUMENT, direction: { not: 'INTERNAL' } },
+      },
+      select: { documentId: true, category: true, document: { select: { fileName: true } } },
+    });
+    const byId = new Map(rows.map((r) => [r.documentId, r]));
+    return ids.flatMap((documentId) => {
+      const row = byId.get(documentId);
+      return row ? [{ documentId, fileName: row.document.fileName, category: row.category }] : [];
+    });
+  }
+
+  /**
+   * R04: a 5-minute link to a file shared with the plan. 404 for another client's plan, a plan
+   * never sent, and any file that is not shared with this client on it (as an unknown one).
+   */
+  async documentLink(
+    caller: { businessId: string; clientAccountId: string },
+    id: string,
+    documentId: string,
+    view = false,
+  ): Promise<DownloadLink> {
+    const { businessId, clientAccountId } = caller;
+    const row = await this.inFirm(businessId, async (tx) => {
+      const clientId = await this.clientOf(tx, businessId, clientAccountId);
+      const { plan, given } = await this.plan(tx, businessId, clientId, id);
+      if (plan.archivedAt || !clientId) throw notFound();
+      const kept = await tx.taxPlanVersion.findFirst({
+        where: { businessId, planId: id, version: given.version },
+        select: { snapshot: true },
+      });
+      const files = await this.sharedFiles(
+        tx,
+        businessId,
+        clientId,
+        id,
+        (kept?.snapshot ?? {}) as Snapshot,
+      );
+      if (!files.some((f) => f.documentId === documentId)) throw notFound();
+      const doc = await tx.document.findFirst({
+        where: { businessId, id: documentId, clientId },
+        select: documentSelect,
+      });
+      if (!doc) throw notFound();
+      return doc;
+    });
+    return this.uploads.downloadLink(
+      row,
+      { blocked: PORTAL_BLOCKED_TEXT[sourceOf(row)], clientAccountId },
+      { view },
+    );
   }
 
   /**

@@ -86,6 +86,11 @@ test('Changing a statutory date needs a reason', async ({ page }) => {
   await expect(page.getByText('Give a reason for changing the statutory date')).toBeVisible();
   await page.getByLabel('Reason for changing the statutory date *').fill('IRS disaster relief');
   await page.getByTestId('deadline-save').click();
+  // Red-N4 (#91): the moved date is reviewed before it is saved.
+  await page
+    .getByRole('dialog', { name: 'Review Changes' })
+    .getByTestId('preview-continue')
+    .click();
   await expect(page).toHaveURL(new RegExp(`/compliance/${FIRST}$`));
   await expect(page.getByTestId('detail-dates')).toContainText('IRS disaster relief');
 });
@@ -154,6 +159,12 @@ test('R07: editing deadline date prompts for linked tasks update and offers expl
   await page.getByLabel('Reason for changing the statutory date *').fill('Relief extension');
   await page.getByTestId('deadline-save').click();
 
+  // Red-N4 (#91): the review lists the linked task, which keeps its date until chosen.
+  const review = page.getByRole('dialog', { name: 'Review Changes' });
+  await expect(review.getByTestId('preview-tasks').getByRole('listitem')).toHaveCount(1);
+  await expect(review.getByTestId('preview-continue')).toHaveText('Continue');
+  await review.getByTestId('preview-continue').click();
+
   // Dialog appears with explicit keep/update choice
   const modal = page.getByRole('dialog', { name: 'Update linked task due dates?' });
   await expect(modal).toBeVisible();
@@ -168,7 +179,9 @@ test('R07: editing deadline date prompts for linked tasks update and offers expl
 
   // Each chosen task's own result before leaving the form (R07: per-task success or failure).
   const results = page.getByRole('dialog', { name: 'Linked Tasks' });
-  await expect(results.getByTestId('task-results')).toContainText('due date moved to Feb 15, 2028');
+  await expect(results.getByTestId('task-results')).toContainText(
+    /Due date moved from .+ to Feb 15, 2028\./,
+  );
   await expect(results.getByRole('alert')).toHaveCount(0);
   await results.getByTestId('task-results-done').click();
   await expect(page).toHaveURL(new RegExp(`/compliance/${FIRST}$`));
@@ -372,7 +385,7 @@ test('Search and From/To on the deadline list; the library and Manage filter too
   await expect(page).toHaveURL(/range=CUSTOM/);
   await filters.getByLabel('From', { exact: true }).fill(day(5));
   await expect(page).toHaveURL(/start=/);
-  await filters.getByLabel('To', { exact: true }).fill(day(13));
+  await filters.getByLabel('To', { exact: true }).fill(day(14));
   await expect(page).toHaveURL(/end=/);
   await expect(table).toContainText('Monthly Bookkeeping Close');
   await expect(table).toContainText('Form 1120-S S Corporation Return');
@@ -584,7 +597,7 @@ test('A hand-entered government date needs verification, a reopened deadline kee
   // CD-Y10: the overview's At Risk card explains its formula.
   await page.goto(base);
   await page.getByRole('button', { name: 'About At Risk clients' }).click();
-  await expect(page.getByTestId('help-tip')).toContainText('due today is not overdue');
+  await expect(page.getByTestId('help-tip')).toContainText('due today is not past due');
   await page.keyboard.press('Escape');
   // CD-Y03: Settings says where the defaults it does not hold are set.
   await page.getByRole('button', { name: 'Settings' }).click();

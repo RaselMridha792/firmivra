@@ -106,8 +106,8 @@ function Details({ entry }: { entry: AuditEntry }) {
           </dd>
         </div>
         {metadata.length ? (
-          metadata.map(({ key, value }, i) => (
-            <div key={`${key}-${i}`} className="grid min-w-0 gap-1 sm:flex sm:flex-wrap">
+          metadata.map(({ key, value }) => (
+            <div key={`${key}-${value}`} className="grid min-w-0 gap-1 sm:flex sm:flex-wrap">
               <dt className="wrap-anywhere text-muted">{key}:</dt>
               <dd className="min-w-0 wrap-anywhere">{value}</dd>
             </div>
@@ -250,7 +250,7 @@ export function AuditLogScreen() {
       },
     });
   };
-  const retentionDays = log.data?.retention?.days ?? null;
+  const retention = log.data?.retention ?? null;
 
   // AL-R05: the filters in force, each removable.
   const without = (...keys: (keyof AuditFilters)[]): AuditView => {
@@ -374,7 +374,7 @@ export function AuditLogScreen() {
             key={`${address}|${filters.from ? (timeZone ?? '') : ''}`}
             view={{ ...view, ...(clientName ? { clientName } : {}) }}
             timeZone={timeZone}
-            retentionDays={retentionDays}
+            retention={retention}
             onApply={show}
           />
         </Card>

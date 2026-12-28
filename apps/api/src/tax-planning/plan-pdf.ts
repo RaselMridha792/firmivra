@@ -7,7 +7,7 @@ import {
   rgb,
   StandardFonts,
 } from 'pdf-lib';
-import type { StrategyCategory } from '@firmivra/types';
+import { type PlanDocumentTexts, planDocumentTexts, type StrategyCategory } from '@firmivra/types';
 import type { PdfLogo } from '../payments/invoices/invoice-logo.js';
 
 // Tax Planning Review 3 (R01): a plan as a PDF, the firm's Preview PDF and Download PDF. It holds
@@ -54,6 +54,11 @@ export interface PlanPdfContent {
   strategies: { name: string; category: string; estimateCents: number | null }[];
   projectedSavingsCents: number | null;
   disclaimer: string;
+  /**
+   * Review 3 (R02): the document's changeable text (title, "Prepared for" line, headings, the
+   * note): the plan's own, or what staff changed it to in the document's layout.
+   */
+  texts: PlanDocumentTexts;
 }
 
 const CATEGORY: Record<StrategyCategory, string> = {
@@ -86,9 +91,10 @@ export function planPdfContent(
   },
 ): PlanPdfContent {
   const note = snapshot.clientNotes?.trim();
+  const clientName = snapshot.clientName?.trim() || about.clientName;
   return {
     firmName: about.firmName,
-    clientName: snapshot.clientName?.trim() || about.clientName,
+    clientName,
     planName: snapshot.planName,
     taxYear: about.taxYear,
     version: about.version,
@@ -105,6 +111,11 @@ export function planPdfContent(
     })),
     projectedSavingsCents: snapshot.projectedSavingsCents,
     disclaimer: snapshot.disclaimer,
+    texts: planDocumentTexts({
+      planName: snapshot.planName,
+      clientName,
+      clientNotes: note ? note : null,
+    }),
   };
 }
 
@@ -180,7 +191,7 @@ export function wrapText(text: string, font: PDFFont, size: number, width: numbe
   return lines;
 }
 
-const PAGE = { width: 612, height: 792, margin: 54 };
+const PAGE = { width: 612, height: 792 };
 const NAVY = rgb(0.06, 0.13, 0.33);
 const INK = rgb(0.1, 0.1, 0.12);
 const GREY = rgb(0.4, 0.42, 0.47);
@@ -190,8 +201,45 @@ const DRAFT = rgb(0.72, 0.11, 0.11);
 const LOGO_BOX = { width: 160, height: 44 };
 const ESTIMATE_WIDTH = 110;
 const CATEGORY_WIDTH = 120;
-/** Content never runs below this line: the footer sits under it. */
-const FLOOR = PAGE.margin + 22;
+
+/**
+ * Review 3 (R02): the document's saved layout, as the PDF draws it: where the logo sits, the
+ * margins, and the text boxes and pictures placed on a page (in points from the page's top left
+ * corner). A box or picture on a page past the last one goes on the last page.
+ */
+export type PlanPdfLogoPlace = 'left' | 'center' | 'right' | 'none';
+export type PlanPdfMargins = 'narrow' | 'normal' | 'wide';
+export interface PlanPdfBox {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  text: string;
+}
+export interface PlanPdfPicture {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  file: PdfLogo;
+}
+export interface PlanPdfLayout {
+  logo: PlanPdfLogoPlace;
+  margins: PlanPdfMargins;
+  boxes: PlanPdfBox[];
+  pictures: PlanPdfPicture[];
+}
+export const DEFAULT_PDF_LAYOUT: PlanPdfLayout = {
+  logo: 'left',
+  margins: 'normal',
+  boxes: [],
+  pictures: [],
+};
+/** The page margins in points: 0.5, 1 and 1.5 inches, as in Word and the document view. */
+export const MARGIN_POINTS: Record<PlanPdfMargins, number> = { narrow: 36, normal: 72, wide: 108 };
+/** A text box's text: 10 points on 13, inside 4 points of padding (as Word and the view). */
+export const BOX_TEXT = { size: 10, line: 13, pad: 4 } as const;
 
 /** The firm's brand colour (`#rrggbb`) for the page's accent; navy when it has none. */
 export function accentOf(brandColor: string | null | undefined) {
@@ -201,28 +249,43 @@ export function accentOf(brandColor: string | null | undefined) {
   return rgb(part(0), part(2), part(4));
 }
 
+async function embedImage(doc: PDFDocument, file: PdfLogo): Promise<PDFImage | null> {
+  try {
+    return file.type === 'image/png'
+      ? await doc.embedPng(file.bytes)
+      : await doc.embedJpg(file.bytes);
+  } catch {
+    return null; // a damaged file: the document is made without it
+  }
+}
+
 async function embedLogo(doc: PDFDocument, logo: PdfLogo | null | undefined) {
   if (!logo) return null;
-  let image: PDFImage;
-  try {
-    image =
-      logo.type === 'image/png' ? await doc.embedPng(logo.bytes) : await doc.embedJpg(logo.bytes);
-  } catch {
-    return null; // a damaged file: the firm's name stands alone, as with no logo
-  }
+  const image = await embedImage(doc, logo);
+  if (!image) return null; // the firm's name stands alone, as with no logo
   const scale = Math.min(LOGO_BOX.width / image.width, LOGO_BOX.height / image.height, 1);
   return { image, width: image.width * scale, height: image.height * scale };
 }
 
 /**
- * The PDF's bytes. A row of the strategies table is never split across two pages, the table's
- * header is drawn again on each new page, and the totals and the disclaimer each stay whole.
+ * The parts of the document a page can start with, the same names in the PDF and the Word file
+ * (which anchors a page's text boxes and pictures to that part): `top`, `notes-h`, `note-{n}` (a
+ * line of the note), `strategies-h`, `none` (no strategies), `row-{n}`, `total`, `important-h`.
  */
-export async function renderPlanPdf(
+export type PlanPart = string;
+
+/**
+ * Draws the document. A row of the strategies table is never split across two pages, the table's
+ * header is drawn again on each new page, and the totals and the disclaimer each stay whole.
+ * Also says which part starts each page.
+ */
+async function drawPlanPdf(
   content: PlanPdfContent,
-  branding: { brandColor?: string | null; logo?: PdfLogo | null } = {},
-): Promise<Uint8Array> {
+  branding: { brandColor?: string | null; logo?: PdfLogo | null },
+  layout: PlanPdfLayout,
+): Promise<{ doc: PDFDocument; starts: PlanPart[] }> {
   const doc = await PDFDocument.create();
+  const { texts } = content;
   const unkept = content.workingCopy ? 'Working copy' : 'Draft';
   const label = content.workingCopy
     ? WORKING_COPY_LABEL
@@ -240,18 +303,24 @@ export async function renderPlanPdf(
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const accent = accentOf(branding.brandColor);
-  const left = PAGE.margin;
-  const right = PAGE.width - PAGE.margin;
+  const margin = MARGIN_POINTS[layout.margins];
+  const left = margin;
+  const right = PAGE.width - margin;
   const usable = right - left;
   const nameWidth = usable - CATEGORY_WIDTH - ESTIMATE_WIDTH;
+  /** Content never runs below this line: the footer sits under it. */
+  const floor = margin + 22;
 
+  const starts: PlanPart[] = [];
+  let part: PlanPart = 'top';
   let page!: PDFPage;
   let y = 0;
   const newPage = () => {
     page = doc.addPage([PAGE.width, PAGE.height]);
+    starts.push(part);
     // The firm's colour heads every page.
     page.drawRectangle({ x: 0, y: PAGE.height - 10, width: PAGE.width, height: 10, color: accent });
-    y = PAGE.height - PAGE.margin;
+    y = PAGE.height - margin;
   };
   newPage();
   const draw = (s: string, x: number, size: number, font: PDFFont, color = INK) =>
@@ -262,54 +331,60 @@ export async function renderPlanPdf(
     page.drawLine({ start: { x: left, y }, end: { x: right, y }, thickness, color });
   /** Room for `height` points on this page, or a new page (true when one was started). */
   const room = (height: number): boolean => {
-    if (y - height >= FLOOR) return false;
+    if (y - height >= floor) return false;
     newPage();
     return true;
   };
-  const paragraph = (text: string, size: number, font: PDFFont, color = INK, indent = 0) => {
-    for (const l of wrapText(text, font, size, usable - indent)) {
+  const paragraph = (text: string, size: number, font: PDFFont, color = INK) => {
+    for (const l of wrapText(text, font, size, usable)) {
       room(size + 4);
-      draw(l, left + indent, size, font, color);
+      draw(l, left, size, font, color);
       y -= size + 4;
     }
   };
   const heading = (text: string) => {
-    room(40);
-    draw(winAnsi(text), left, 12, bold, NAVY);
+    const lines = wrapText(text, bold, 12, usable);
+    room(24 + lines.length * 16);
+    lines.forEach((l, i) => {
+      if (i > 0) y -= 16;
+      draw(l, left, 12, bold, NAVY);
+    });
     y -= 6;
     rule(accent, 1);
     y -= 16;
   };
 
-  // The firm: its logo with its name under it, or its name alone.
-  const logo = await embedLogo(doc, branding.logo);
+  // The firm: its logo where the staff member placed it, with its name under it; or its name.
+  const place = layout.logo === 'none' ? 'left' : layout.logo;
+  const xFor = (width: number) =>
+    place === 'center' ? left + (usable - width) / 2 : place === 'right' ? right - width : left;
+  const logo = layout.logo === 'none' ? null : await embedLogo(doc, branding.logo);
   if (logo) {
     page.drawImage(logo.image, {
-      x: left,
-      y: y + 12 - logo.height,
+      x: xFor(logo.width),
+      y: y + 10 - logo.height,
       width: logo.width,
       height: logo.height,
     });
-    drawRight('TAX PLAN', right, 20, bold, NAVY);
-    y -= logo.height + 2;
-    for (const l of wrapText(content.firmName, regular, 10, usable - 160).slice(0, 2)) {
-      draw(l, left, 10, regular, GREY);
+    y -= logo.height + 4;
+    for (const l of wrapText(content.firmName, regular, 10, usable).slice(0, 2)) {
+      draw(l, xFor(regular.widthOfTextAtSize(l, 10)), 10, regular, GREY);
       y -= 13;
     }
   } else {
-    drawRight('TAX PLAN', right, 20, bold, NAVY);
-    for (const l of wrapText(content.firmName, bold, 15, usable - 160).slice(0, 2)) {
-      draw(l, left, 15, bold, NAVY);
+    for (const l of wrapText(content.firmName, bold, 15, usable).slice(0, 2)) {
+      draw(l, xFor(bold.widthOfTextAtSize(l, 15)), 15, bold, accent);
       y -= 19;
     }
   }
-  y -= 16;
-
-  for (const l of wrapText(content.planName, bold, 20, usable)) {
+  y -= 12;
+  draw('TAX PLAN', left, 9, bold, NAVY);
+  y -= 24;
+  for (const l of wrapText(texts.title, bold, 20, usable)) {
     draw(l, left, 20, bold, INK);
     y -= 25;
   }
-  for (const l of wrapText(`Prepared for ${content.clientName}`, regular, 12, usable)) {
+  for (const l of wrapText(texts.preparedFor, regular, 12, usable)) {
     draw(l, left, 12, regular, INK);
     y -= 16;
   }
@@ -355,9 +430,13 @@ export async function renderPlanPdf(
   }
   y -= 12;
 
-  if (content.clientNotes) {
-    heading('Notes for you');
-    paragraph(content.clientNotes, 10, regular);
+  if (texts.notes) {
+    part = 'notes-h';
+    heading(texts.notesHeading);
+    texts.notes.split(/\r?\n/).forEach((line, n) => {
+      part = `note-${n}`;
+      paragraph(line, 10, regular);
+    });
     y -= 14;
   }
 
@@ -370,8 +449,10 @@ export async function renderPlanPdf(
     rule(NAVY, 0.8);
     y -= 14;
   };
-  heading('Recommended strategies');
+  part = 'strategies-h';
+  heading(texts.strategiesHeading);
   if (content.strategies.length === 0) {
+    part = 'none';
     paragraph('This plan lists no strategies.', 10, regular, GREY);
   } else {
     tableHeader();
@@ -380,6 +461,7 @@ export async function renderPlanPdf(
       const categoryLines = wrapText(s.category, regular, 10, CATEGORY_WIDTH - 12);
       const lines = Math.max(nameLines.length, categoryLines.length);
       const height = lines * 13 + 9;
+      part = `row-${i}`;
       if (room(height)) tableHeader();
       if (i % 2 === 1)
         page.drawRectangle({
@@ -413,6 +495,7 @@ export async function renderPlanPdf(
     });
     // The total stays with the table's last lines.
     if (content.projectedSavingsCents !== null) {
+      part = 'total';
       if (room(34)) tableHeader();
       y += 4;
       rule(NAVY, 0.8);
@@ -426,8 +509,9 @@ export async function renderPlanPdf(
 
   // The disclaimer, whole on one page.
   const disclaimer = wrapText(content.disclaimer, regular, 9, usable);
+  part = 'important-h';
   room(30 + disclaimer.length * 12);
-  heading('Important');
+  heading(texts.importantHeading);
   for (const l of disclaimer) {
     draw(l, left, 9, regular, GREY);
     y -= 12;
@@ -441,21 +525,21 @@ export async function renderPlanPdf(
     const count = `Page ${i + 1} of ${pages.length}`;
     const countWidth = regular.widthOfTextAtSize(count, 8);
     p.drawLine({
-      start: { x: left, y: PAGE.margin - 6 },
-      end: { x: right, y: PAGE.margin - 6 },
+      start: { x: left, y: margin - 6 },
+      end: { x: right, y: margin - 6 },
       thickness: 0.5,
       color: RULE,
     });
     p.drawText(wrapText(footer, regular, 8, usable - countWidth - 16)[0] ?? '', {
       x: left,
-      y: PAGE.margin - 20,
+      y: margin - 20,
       size: 8,
       font: regular,
       color: GREY,
     });
     p.drawText(count, {
       x: right - countWidth,
-      y: PAGE.margin - 20,
+      y: margin - 20,
       size: 8,
       font: regular,
       color: GREY,
@@ -471,5 +555,54 @@ export async function renderPlanPdf(
         rotate: degrees(45),
       });
   });
-  return doc.save();
+
+  // Review 3 (R02): the pictures and text boxes staff placed, over the page, where they put them.
+  const onPage = (n: number) => pages[Math.min(n, pages.length) - 1]!;
+  for (const picture of layout.pictures) {
+    const image = await embedImage(doc, picture.file);
+    if (!image) continue;
+    onPage(picture.page).drawImage(image, {
+      x: picture.x,
+      y: PAGE.height - picture.y - picture.height,
+      width: picture.width,
+      height: picture.height,
+    });
+  }
+  for (const box of layout.boxes) {
+    const target = onPage(box.page);
+    let baseline = PAGE.height - box.y - BOX_TEXT.pad - BOX_TEXT.size;
+    for (const l of wrapText(box.text, regular, BOX_TEXT.size, box.width - BOX_TEXT.pad * 2)) {
+      if (baseline < 0) break; // the rest is off the page, as in the view
+      target.drawText(l, {
+        x: box.x + BOX_TEXT.pad,
+        y: baseline,
+        size: BOX_TEXT.size,
+        font: regular,
+        color: INK,
+      });
+      baseline -= BOX_TEXT.line;
+    }
+  }
+  return { doc, starts };
+}
+
+/** The PDF's bytes, laid out as saved (the default layout when none was). */
+export async function renderPlanPdf(
+  content: PlanPdfContent,
+  branding: { brandColor?: string | null; logo?: PdfLogo | null } = {},
+  layout: PlanPdfLayout = DEFAULT_PDF_LAYOUT,
+): Promise<Uint8Array> {
+  return (await drawPlanPdf(content, branding, layout)).doc.save();
+}
+
+/**
+ * Review 3 (R02): which part of the document starts each page, in the PDF's flow. The Word file
+ * anchors a page's text boxes and pictures to that part, so they land on the same page.
+ */
+export async function planPageStarts(
+  content: PlanPdfContent,
+  branding: { brandColor?: string | null; logo?: PdfLogo | null },
+  layout: Pick<PlanPdfLayout, 'logo' | 'margins'>,
+): Promise<PlanPart[]> {
+  return (await drawPlanPdf(content, branding, { ...layout, boxes: [], pictures: [] })).starts;
 }

@@ -32,6 +32,8 @@ test('R05 (C22): a plan-name search opens the exact plan, and the row lists ever
 }) => {
   await page.goto(`${base}/clients`);
   await searchClients(page, 'Sarah');
+  // The search has run: only her row is left (a list that reloads closes an open menu).
+  await expect(page.getByRole('button', { name: /^Actions for / })).toHaveCount(1);
   await expect(
     page.getByRole('link', { name: `${year} Tax Plan`, exact: true }).first(),
   ).toBeVisible();

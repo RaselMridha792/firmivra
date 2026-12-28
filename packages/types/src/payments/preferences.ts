@@ -59,8 +59,18 @@ export const offeredPaymentTerms = (customTermDays: readonly number[]): PaymentT
   ...[...customTermDays].sort((a, b) => a - b).map((d): PaymentTerm => `net_${d}`),
 ];
 
+/** The invoice number prefix of a firm that never saved Invoice Defaults. */
+export const DEFAULT_INVOICE_PREFIX = 'INV-';
+
+/**
+ * Invoices Review 3 R16: an invoice number, `{prefix}{year}-{4 digits}` (`INV-2026-0042`): the
+ * firm's prefix, its calendar year and the count of that prefix and year.
+ */
+export const invoiceNumber = (prefix: string, year: string, sequence: number): string =>
+  `${prefix}${year}-${String(sequence).padStart(4, '0')}`;
+
 const InvoiceDefaults = z.object({
-  /** "INV-": letters, digits and hyphens, up to 10. */
+  /** "INV-": letters, digits and hyphens, up to 10; new invoice numbers start with it. */
   invoicePrefix: z
     .string()
     .regex(/^[A-Za-z0-9-]{0,10}$/, 'Use up to 10 letters, digits or hyphens'),

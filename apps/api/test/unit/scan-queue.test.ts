@@ -262,6 +262,8 @@ const NOT_ROUTED: Record<string, string> = {
   offices: 'location photos: as branding',
   'staff-photos': 'staff profile photos: as location photos',
   'email-images': 'images placed in lead emails: as branding',
+  'tax-plan-layouts':
+    'pictures placed in a tax plan document: PNG or JPEG checked by type, size and digest on confirm, shown only as images; no scan record',
   integrations: 'not an S3 key: a Secrets Manager name (firmivra/tenant/…)',
   templates: 'template attachments: downloads wait for the scan column (db PR); none until then',
   'template-imports': 'a Word file read once at import, then deleted; no scan record',

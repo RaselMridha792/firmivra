@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   invoiceDueState,
+  MY_INVOICE_SHOWN_STATUS_LABELS,
+  myInvoiceShownStatus,
   PAYMENT_METHOD_LABELS,
   PaymentMethodKey,
   PaymentMethodsQuery,
@@ -64,5 +66,33 @@ describe('invoiceDueState (IP-F06)', () => {
       expect(
         invoiceDueState({ status, dueOn: '2026-10-28', balanceDueCents: 10_000 }, today),
       ).toBeNull();
+  });
+});
+
+describe('myInvoiceShownStatus (Invoices Review 3 R01)', () => {
+  it('shows an open invoice by the firm\u2019s due state, else Pending', () => {
+    const open = (dueState: 'DUE_SOON' | 'DUE_TOMORROW' | 'DUE_TODAY' | 'OVERDUE' | null) =>
+      myInvoiceShownStatus({ status: 'DUE_SOON', dueState });
+    expect(open('OVERDUE')).toBe('OVERDUE');
+    expect(open('DUE_TODAY')).toBe('DUE_TODAY');
+    expect(open('DUE_TOMORROW')).toBe('DUE_TOMORROW');
+    expect(open('DUE_SOON')).toBe('DUE_SOON');
+    expect(open(null)).toBe('PENDING');
+    expect(myInvoiceShownStatus({ status: 'PENDING', dueState: null })).toBe('PENDING');
+  });
+
+  it('keeps Paid, Upcoming and Canceled out of the due buckets', () => {
+    for (const status of ['PAID', 'UPCOMING', 'CANCELED'] as const)
+      expect(myInvoiceShownStatus({ status, dueState: 'OVERDUE' })).toBe(status);
+  });
+
+  it('uses the same words as the firm', () => {
+    expect(MY_INVOICE_SHOWN_STATUS_LABELS).toMatchObject({
+      DUE_SOON: 'Due Soon',
+      DUE_TOMORROW: 'Due Tomorrow',
+      DUE_TODAY: 'Due Today',
+      OVERDUE: 'Overdue',
+      PENDING: 'Pending',
+    });
   });
 });

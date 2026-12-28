@@ -6,12 +6,14 @@ import { useState } from 'react';
 import { ConsentPanel } from './consent-panel';
 import { DemosPanel } from './demos-panel';
 import { JourneysPanel } from './journeys-panel';
+import { WebsiteInquiriesPanel } from './website-inquiries-panel';
 
-type CrmTab = 'journeys' | 'demos' | 'consent';
+type CrmTab = 'journeys' | 'demos' | 'inquiries' | 'consent';
 
 const TABS: { id: CrmTab; label: string }[] = [
   { id: 'journeys', label: 'Nurture Journeys' },
   { id: 'demos', label: 'Demo Requests & Bookings' },
+  { id: 'inquiries', label: 'Website Inquiries' },
   { id: 'consent', label: 'Lead Consent & Suppression' },
 ];
 
@@ -52,6 +54,7 @@ export function CrmScreen() {
       <main className="min-w-0">
         {tab === 'journeys' && <JourneysPanel />}
         {tab === 'demos' && <DemosPanel />}
+        {tab === 'inquiries' && <WebsiteInquiriesPanel />}
         {tab === 'consent' && <ConsentPanel />}
       </main>
     </div>
