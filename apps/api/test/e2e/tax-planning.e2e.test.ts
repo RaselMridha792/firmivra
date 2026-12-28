@@ -1542,7 +1542,7 @@ describe('opportunities', () => {
     expect(withCustom.strategies.find((x) => x.name === custom.name)?.estimate.cents).toBe(100_000);
 
     // C27: a finalized plan takes no new strategy until it is revised, so it is not offered; with
-    // no plan chosen, a new draft is started next to it, under a name of its own.
+    // no plan chosen, a new draft is draftMade next to it, under a name of its own.
     const frozen = await createPlan({ name: '2031 Tax Plan', planYear: 2031 });
     await inFirm('a', (tx) =>
       tx.taxPlan.update({ where: { id: frozen.id }, data: { status: 'FINALIZED' } }),
@@ -1552,9 +1552,9 @@ describe('opportunities', () => {
     const refused = await act(late.id, { action: 'ADD_TO_PLAN', planId: frozen.id });
     expectError(refused, 409, 'INVALID_STATUS');
     expect(JSON.stringify(refused.body)).toContain('Use Revise to change a finalized plan');
-    const started = await acted(late.id, { action: 'ADD_TO_PLAN' });
-    expect(started.plan?.id).not.toBe(frozen.id);
-    expect(started.plan?.name).toBe('2031 Tax Plan 2');
+    const draftMade = await acted(late.id, { action: 'ADD_TO_PLAN' });
+    expect(draftMade.plan?.id).not.toBe(frozen.id);
+    expect(draftMade.plan?.name).toBe('2031 Tax Plan 2');
     expect((await plan(frozen.id)).strategies).toEqual([]);
 
     // Dismissing needs a reason and may hold screening off; it can be reopened.
