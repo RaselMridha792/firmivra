@@ -6,6 +6,7 @@ import Image, { type StaticImageData } from 'next/image';
 import { api } from '../../../../lib/api';
 import { planCards, type PlanCard } from '../../../../lib/public-plans';
 import { useApiQuery } from '../../../../lib/query';
+import { ScheduleDemoButton } from '../../_components/schedule-demo';
 import duo from './art/duo.svg';
 import grow from './art/grow.svg';
 import pro from './art/pro.svg';
@@ -131,6 +132,9 @@ function PlanCardView({ card, trialHref }: { card: PlanCard; trialHref: string }
         <PencilSimple size={16} weight="fill" aria-hidden />
         <span className="sr-only"> with {card.name}</span>
       </a>
+      <ScheduleDemoButton className="mt-3 inline-flex min-h-11 items-center justify-center rounded-xl border border-action bg-surface px-5 text-sm font-bold text-action shadow-sm hover:bg-brand-50">
+        Schedule Demo<span className="sr-only"> for {card.name}</span>
+      </ScheduleDemoButton>
     </li>
   );
 }

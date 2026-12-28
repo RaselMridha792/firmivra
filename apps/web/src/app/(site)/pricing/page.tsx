@@ -5,6 +5,7 @@ import logo from '../../../components/app-shell/firmivra-logo.png';
 import { siteAccountLinks } from '../../../lib/site-links';
 import people from './_components/art/pricing-people.webp';
 import { PlansGrid } from './_components/plans-grid';
+import { ScheduleDemoButton } from '../_components/schedule-demo';
 
 export const metadata: Metadata = {
   title: 'Packages & Pricing | Firmivra',
@@ -46,6 +47,9 @@ export default function PricingPage() {
               >
                 Start a 14-day free trial <PencilSimple size={18} weight="fill" aria-hidden />
               </a>
+              <ScheduleDemoButton className="inline-flex min-h-12 items-center gap-3 rounded-xl border border-white/60 px-6 text-base font-bold text-white hover:bg-white/10 focus-visible:outline-white">
+                Book a Demo
+              </ScheduleDemoButton>
             </div>
           </div>
           <figure className="relative mx-auto w-full max-w-2xl">

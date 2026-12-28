@@ -1,19 +1,20 @@
 'use client';
 
-import { List, PencilSimple, X } from '@phosphor-icons/react';
+import { CalendarBlank, List, PencilSimple, X } from '@phosphor-icons/react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { isCurrentSitePage, SITE_NAV, type SiteAccountLinks } from '../../../lib/site-links';
 import logo from '../../../components/app-shell/firmivra-logo.png';
+import { ScheduleDemoButton } from './schedule-demo';
 
 /**
- * The website header (FIR-70 H01): a slim top bar with Log In and Sign Up, then the logo, the seven
- * page links on one line and the trial button. The top bar scrolls away (-top-10 is its height) and
- * the main row stays. On small screens the links and the trial fold into a menu button; the top bar
- * stays. Log In, Sign Up and the trial leave the website for the firm workspace host
- * (lib/site-links.ts).
+ * The website header (FIR-70 H01): a slim top bar with Schedule Demo (it opens the demo request
+ * dialog, H07), Log In and Sign Up, then the logo, the seven page links on one line and the trial
+ * button. The top bar scrolls away (-top-10 is its height) and the main row stays. On small
+ * screens the links and the trial fold into a menu button; the top bar stays. Log In, Sign Up and
+ * the trial leave the website for the firm workspace host (lib/site-links.ts).
  */
 export function SiteHeader({ links }: { links: SiteAccountLinks }) {
   const pathname = usePathname() ?? '/';
@@ -35,6 +36,10 @@ export function SiteHeader({ links }: { links: SiteAccountLinks }) {
           aria-label="Account"
           className="mx-auto flex h-10 max-w-[83rem] items-center justify-end gap-2 px-6"
         >
+          <ScheduleDemoButton className="mr-auto inline-flex h-7 items-center justify-center gap-1.5 rounded-lg px-1 text-xs font-bold whitespace-nowrap text-white hover:text-site-mint focus-visible:outline-white sm:mr-0 sm:px-3">
+            <CalendarBlank size={14} weight="bold" aria-hidden />
+            Schedule Demo
+          </ScheduleDemoButton>
           <a
             href={links.logIn}
             className="inline-flex h-7 items-center justify-center rounded-lg border border-white/40 px-3 text-xs font-bold whitespace-nowrap text-white hover:border-white hover:bg-white/10 focus-visible:outline-white"
