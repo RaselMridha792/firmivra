@@ -22,6 +22,7 @@ import Link from 'next/link';
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
+import { useFirmZone } from '../../../../../lib/firm-zone';
 import { useApiQuery } from '../../../../../lib/query';
 import { useClients, useMembers, useTypes } from './task-data';
 import { PriorityPill, StatusPill, TASKS_KEY, dueText } from './task-shared';
@@ -515,6 +516,7 @@ export function TasksScreen({
 
 /** By Client and By Project: the same tasks, grouped under the client or the project they belong to. */
 function Grouped({ by, query }: { by: 'client' | 'project'; query: TaskOverviewQuery }) {
+  const zone = useFirmZone();
   const list = useApiQuery([...TASKS_KEY, 'grouped', query], () => api.taskWork.overview(query));
   const groups = new Map<string, TaskRow[]>();
   for (const t of list.data?.items ?? []) {
@@ -551,7 +553,7 @@ function Grouped({ by, query }: { by: 'client' | 'project'; query: TaskOverviewQ
                 >
                   {t.title}
                 </Link>
-                <span className={t.overdue ? 'text-danger' : 'text-text'}>{dueText(t)}</span>
+                <span className={t.overdue ? 'text-danger' : 'text-text'}>{dueText(t, zone)}</span>
                 <PriorityPill priority={t.priority} />
                 <StatusPill task={t} />
               </li>
