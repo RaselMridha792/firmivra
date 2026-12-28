@@ -260,6 +260,32 @@ describe('sharing (Frame 5)', () => {
     expect(internal.inherited.map((i) => i.name)).toEqual(['Owners and Admins', 'Fake staffA']);
   });
 
+  it("Clients Review 3 R20: a login with a grant on the firm's file is listed by its grant, not as household", async () => {
+    const id = await cleanFirmFile('R20 access.pdf');
+    const household = (a: DocumentAccess) => a.inherited.filter((i) => i.name === 'Fake client');
+    expect(
+      household(ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess)),
+    ).toHaveLength(1);
+    const s = ok(
+      await call('post', `/documents/${id}/shares`, ownerA, {
+        recipient: { kind: 'CLIENT', clientAccountId: ids.login },
+        canDownload: false,
+      }),
+      DocumentShare,
+      201,
+    );
+    const granted = ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess);
+    expect(household(granted)).toEqual([]);
+    expect(granted.shares.map((g) => g.id)).toEqual([s.id]);
+    // Revoked: that login no longer sees the file, so it is in neither list.
+    ok(await call('post', `/documents/${id}/shares/${s.id}/revoke`, ownerA), {
+      parse: (v) => v,
+    });
+    const revoked = ok(await call('get', `/documents/${id}/access`, ownerA), DocumentAccess);
+    expect(household(revoked)).toEqual([]);
+    expect(revoked.shares).toEqual([]);
+  });
+
   it('grants, changes and revokes access, within the rules', async () => {
     const before = ok(await call('get', `/documents/${ids.shared}/access`, staffA), DocumentAccess);
     expect(before.shares).toEqual([]);

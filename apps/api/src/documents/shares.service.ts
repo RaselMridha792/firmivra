@@ -117,7 +117,7 @@ export class DocumentSharesService {
     const businessId = tenant.businessId;
     return this.inFirm(tenant, async (tx) => {
       const doc = await this.document(tx, tenant, userId, id);
-      const [shares, logins, client] = await Promise.all([
+      const [shares, logins, client, granted] = await Promise.all([
         tx.documentShare.findMany({
           where: { businessId, documentId: id, revokedAt: null },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -140,7 +140,14 @@ export class DocumentSharesService {
             assignedMember: { select: { status: true, user: { select: { name: true } } } },
           },
         }),
+        // R20: a login with any grant on the firm's file (live, revoked or ended): the grant
+        // decides its access, so it is not listed as seeing the file without one.
+        tx.documentShare.findMany({
+          where: { businessId, documentId: id, clientAccountId: { not: null } },
+          select: { clientAccountId: true },
+        }),
       ]);
+      const hasGrant = new Set(granted.map((g) => g.clientAccountId));
       // R08: access that needs no grant, as the portal and the firm's own rules give it.
       const inherited: DocumentAccess['inherited'] = [
         { name: 'Owners and Admins', reason: 'Their role sees every client file' },
@@ -150,6 +157,7 @@ export class DocumentSharesService {
         inherited.push({ name: assigned.user.name, reason: 'Assigned to this client' });
       if (doc.direction !== 'INTERNAL') {
         for (const l of logins) {
+          if (doc.direction === 'FIRM_TO_CLIENT' && hasGrant.has(l.id)) continue;
           if (l.portalRole === 'PRIMARY' || l.portalRole === 'SPOUSE') {
             inherited.push({
               name: l.user.name,

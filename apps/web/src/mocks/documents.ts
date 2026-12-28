@@ -28,7 +28,7 @@ import {
   TAX_SERVICE_KINDS,
   type UploadTicket,
 } from '@firmivra/types';
-import { mockDelay } from '../lib/mock';
+import { mockDelay, mockViewOnly } from '../lib/mock';
 import { clientFixtures, firstClientId, type MockFirmRole, mockStaff } from './clients';
 import { mockMyCustomTabs } from './portal-tabs';
 import { engagementFixtures } from './engagements';
@@ -986,6 +986,8 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     uploadedBy: sourceOf(d) === 'MINE' && d.uploadedBy ? { name: d.uploadedBy.name } : null,
     uploadedAt: d.createdAt,
     taxReturn: d.taxReturn ?? null,
+    // R20: as the API, a firm's file shared to view only (`fv-mock-view-only`).
+    viewOnly: sourceOf(d) === 'FIRM' && mockViewOnly(d.fileName),
   });
   const findMine = (id: string) => {
     const d = mine().find((x) => x.id === parseInput(DocumentId, id));
@@ -1090,7 +1092,12 @@ export function createMyDocumentsMock(): MyDocumentsClient {
     },
     download: async (id) => {
       await mockDelay();
-      return s.download(findMine(id), 'portal');
+      const d = findMine(id);
+      // R20: as the API, a file shared to view only is never downloaded.
+      if (sourceOf(d) === 'FIRM' && mockViewOnly(d.fileName)) {
+        throw fail(403, 'VIEW_ONLY', DOCUMENT_ERRORS.VIEW_ONLY);
+      }
+      return s.download(d, 'portal');
     },
     view: async (id) => {
       await mockDelay();
