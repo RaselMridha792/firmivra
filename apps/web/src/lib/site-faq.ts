@@ -1,3 +1,5 @@
+import type { PublicInquiry } from '@firmivra/types';
+
 /**
  * The website FAQ (FIR-70 H11): the questions word for word from the design, their topics, and
  * the search and topic filter the FAQ library uses.
@@ -176,4 +178,35 @@ export function filterFaq(
 /** "1 question" or "12 questions", for the live result count. */
 export function faqCountLabel(count: number): string {
   return `${count} ${count === 1 ? 'question' : 'questions'}`;
+}
+
+/** FAQ > Ask a Question as typed (FIR-70 H11). */
+export interface FaqQuestionForm {
+  name: string;
+  email: string;
+  phone: string;
+  message: string;
+  website: string;
+}
+
+export const EMPTY_FAQ_QUESTION: FaqQuestionForm = {
+  name: '',
+  email: '',
+  phone: '',
+  message: '',
+  website: '',
+};
+
+export const FAQ_QUESTION_FIELDS = ['name', 'email', 'phone', 'message'] as const;
+
+/** The request POST /public/inquiries takes for a question. */
+export function faqQuestionBody(form: FaqQuestionForm): PublicInquiry {
+  return {
+    kind: 'FAQ_QUESTION',
+    name: form.name,
+    email: form.email,
+    phone: form.phone,
+    message: form.message,
+    ...(form.website ? { website: form.website } : {}),
+  };
 }

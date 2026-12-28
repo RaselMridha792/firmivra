@@ -1,8 +1,10 @@
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
-// FIR-70 H11: the FAQ page.
+// FIR-70 H11: the FAQ page, and Ask a Question sent through POST /public/inquiries.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
 const site = (path = '/') => `http://localhost:${port}${path}`;
+const kept = (page: Page) =>
+  page.evaluate(() => JSON.parse(sessionStorage.getItem('fv-mock-inquiries') ?? '[]') as unknown[]);
 
 test.describe('Website H11: FAQ', () => {
   test('opens from the header and a card opens its answer', async ({ page }) => {
@@ -67,5 +69,61 @@ test.describe('Website H11: FAQ', () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test('Ask a Question checks the fields, sends the question and can start again', async ({
+    page,
+  }) => {
+    await page.goto(site('/faq'));
+    const opener = page.getByRole('button', { name: 'Ask a Question' });
+    await opener.click();
+    const dialog = page.locator('#faq-question-dialog');
+    await expect(dialog).toHaveAccessibleName('What would you like to ask?');
+    await expect(dialog.getByLabel('Name')).toBeFocused();
+
+    await dialog.getByRole('button', { name: 'Send question' }).click();
+    await expect(dialog.getByText('Enter your name.')).toBeVisible();
+    await expect(dialog.getByText('Enter a valid email address.')).toBeVisible();
+    await expect(dialog.getByText('Enter your question.')).toBeVisible();
+    await expect(dialog.getByLabel('Name')).toBeFocused();
+    expect(await kept(page)).toEqual([]);
+
+    await dialog.getByLabel('Name').fill('Morgan Test');
+    await dialog.getByLabel('Email', { exact: true }).fill('morgan@example.com');
+    await dialog.getByLabel('Your question').fill('Can clients upload from a phone?');
+    await dialog.getByRole('button', { name: 'Send question' }).click();
+    await expect(dialog.getByRole('heading', { name: 'Question sent.' })).toBeFocused();
+    await expect(dialog).toContainText('reply to morgan@example.com');
+    expect(await kept(page)).toEqual([
+      {
+        kind: 'FAQ_QUESTION',
+        name: 'Morgan Test',
+        email: 'morgan@example.com',
+        message: 'Can clients upload from a phone?',
+      },
+    ]);
+
+    await dialog.getByRole('button', { name: 'Ask another question' }).click();
+    await expect(dialog.getByLabel('Name')).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  });
+
+  test('a failed send keeps the question and says so', async ({ page }) => {
+    await page.addInitScript(() =>
+      sessionStorage.setItem('fv-mock-fail', 'publicInquiries.create'),
+    );
+    await page.goto(site('/faq'));
+    await page.getByRole('button', { name: 'Ask a Question' }).click();
+    const dialog = page.locator('#faq-question-dialog');
+    await dialog.getByLabel('Name').fill('Morgan Test');
+    await dialog.getByLabel('Email', { exact: true }).fill('morgan@example.com');
+    await dialog.getByLabel('Your question').fill('Hello');
+    await dialog.getByRole('button', { name: 'Send question' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText(
+      'Your question could not be sent. Please try again.',
+    );
+    await expect(dialog.getByLabel('Your question')).toHaveValue('Hello');
   });
 });

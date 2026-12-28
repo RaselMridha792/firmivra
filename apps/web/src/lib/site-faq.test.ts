@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { FAQ_ITEMS, FAQ_TOPICS, faqCountLabel, filterFaq } from './site-faq';
+import {
+  EMPTY_FAQ_QUESTION,
+  FAQ_ITEMS,
+  FAQ_TOPICS,
+  faqCountLabel,
+  faqQuestionBody,
+  filterFaq,
+} from './site-faq';
+import { checkInquiry } from './website-inquiry';
 
 describe('website FAQ filter', () => {
   it('shows every question for All topics and an empty search', () => {
@@ -41,5 +49,38 @@ describe('website FAQ filter', () => {
     expect(faqCountLabel(1)).toBe('1 question');
     expect(faqCountLabel(0)).toBe('0 questions');
     expect(faqCountLabel(12)).toBe('12 questions');
+  });
+});
+
+describe('FAQ > Ask a Question (FIR-70 H11)', () => {
+  it('says what an empty question needs', () => {
+    const checked = checkInquiry(faqQuestionBody(EMPTY_FAQ_QUESTION));
+    expect(checked).toEqual({
+      ok: false,
+      errors: {
+        name: 'Enter your name.',
+        email: 'Enter a valid email address.',
+        message: 'Enter your question.',
+      },
+    });
+  });
+
+  it('sends a question with the optional phone left empty', () => {
+    const checked = checkInquiry(
+      faqQuestionBody({
+        ...EMPTY_FAQ_QUESTION,
+        name: 'Morgan Test',
+        email: 'morgan@example.com',
+        message: 'Can clients upload from a phone?',
+      }),
+    );
+    expect(checked.ok).toBe(true);
+  });
+
+  it('keeps the honeypot only when a bot filled it', () => {
+    expect('website' in faqQuestionBody(EMPTY_FAQ_QUESTION)).toBe(false);
+    expect(faqQuestionBody({ ...EMPTY_FAQ_QUESTION, website: 'x' })).toMatchObject({
+      website: 'x',
+    });
   });
 });

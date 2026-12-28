@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Image from 'next/image';
+import { AskQuestion } from './_components/ask-question';
 import { FaqLibrary } from './_components/faq-library';
 import hero from './_components/art/hero.webp';
 
@@ -9,7 +10,10 @@ export const metadata: Metadata = {
     'Frequently Asked Questions about the Firmivra platform for professional-service firms.',
 };
 
-/** FIR-70 H11: FAQ. The question library with search and topic filters. */
+/**
+ * FIR-70 H11: FAQ. The question library with search and topic filters, and Ask a Question, which
+ * sends a question to Super Admin > Leads & CRM > Website Inquiries.
+ */
 export default function FaqPage() {
   return (
     <>
@@ -56,6 +60,8 @@ export default function FaqPage() {
           <FaqLibrary />
         </div>
       </section>
+
+      <AskQuestion />
     </>
   );
 }
