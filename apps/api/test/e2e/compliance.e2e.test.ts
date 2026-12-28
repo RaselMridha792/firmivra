@@ -2041,7 +2041,10 @@ describe('the overview, lists, calendar and exports', () => {
     expect(
       (
         await asOwner(ids.firmD, (tx) =>
-          tx.auditLog.findMany({ where: { action: 'compliance.deadlines.exported' } }),
+          tx.auditLog.findMany({
+            // The database owner reads every firm's rows, and firm C was exported above.
+            where: { businessId: ids.firmD, action: 'compliance.deadlines.exported' },
+          }),
         )
       ).length,
     ).toBe(1);
