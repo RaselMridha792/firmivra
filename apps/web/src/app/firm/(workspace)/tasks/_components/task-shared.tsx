@@ -9,6 +9,7 @@ import {
   Prohibit,
   Spinner,
 } from '@phosphor-icons/react';
+export { dayText, dueText, timeText } from './due-text';
 
 /** Every query of the Tasks module starts here: a change in one view refreshes the others. */
 export const TASKS_KEY = ['tasks-work'] as const;
@@ -66,40 +67,6 @@ export function PriorityPill({ priority }: { priority: TaskPriority }) {
       {PRIORITY_LABEL[priority]}
     </Badge>
   );
-}
-
-/** "Oct 5, 2026" from a calendar date. */
-export const dayText = (date: string) =>
-  new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', {
-    timeZone: 'UTC',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-
-export const stamp = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-
-/** "5:00 PM" from HH:MM. */
-export const timeText = (hhmm: string) => {
-  const [h = 0, m = 0] = hhmm.split(':').map(Number);
-  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
-};
-
-/** The due date as a table reads it: "Today", "Tomorrow" or the date; overdue is flagged by the caller. */
-export function dueText(task: Pick<TaskRow, 'dueOn' | 'dueTime' | 'allDay'>): string {
-  if (!task.dueOn) return 'No due date';
-  const today = new Date().toISOString().slice(0, 10);
-  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
-  const base =
-    task.dueOn === today ? 'Today' : task.dueOn === tomorrow ? 'Tomorrow' : dayText(task.dueOn);
-  return task.dueTime && !task.allDay ? `${base}, ${timeText(task.dueTime)}` : base;
 }
 
 export const shortName = (name: string) => {

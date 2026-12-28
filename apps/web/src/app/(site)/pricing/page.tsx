@@ -5,6 +5,7 @@ import logo from '../../../components/app-shell/firmivra-logo.png';
 import { siteAccountLinks } from '../../../lib/site-links';
 import people from './_components/art/pricing-people.webp';
 import { PlansGrid } from './_components/plans-grid';
+import { ScheduleDemoButton } from '../_components/schedule-demo';
 
 export const metadata: Metadata = {
   title: 'Packages & Pricing | Firmivra',
@@ -21,7 +22,7 @@ export default function PricingPage() {
         aria-labelledby="plans-title"
         className="relative -mt-19 overflow-hidden bg-[radial-gradient(ellipse_at_93%_8%,color-mix(in_srgb,var(--color-site-glow)_50%,transparent),transparent_50%),linear-gradient(115deg,var(--color-site-ink),var(--color-site-deep)_65%,var(--color-site-teal))] pt-19 text-white"
       >
-        <div className="mx-auto grid max-w-7xl items-center gap-8 px-6 py-14 lg:grid-cols-2 xl:px-0">
+        <div className="mx-auto grid max-w-[83rem] items-center gap-8 px-6 py-14 lg:grid-cols-2">
           <div>
             <p className="flex items-center gap-3 text-sm font-bold tracking-eyebrow uppercase">
               <i aria-hidden className="size-1.5 rounded-pill bg-site-mint" />
@@ -46,6 +47,9 @@ export default function PricingPage() {
               >
                 Start a 14-day free trial <PencilSimple size={18} weight="fill" aria-hidden />
               </a>
+              <ScheduleDemoButton className="inline-flex min-h-12 items-center gap-3 rounded-xl border border-white/60 px-6 text-base font-bold text-white hover:bg-white/10 focus-visible:outline-white">
+                Book a Demo
+              </ScheduleDemoButton>
             </div>
           </div>
           <figure className="relative mx-auto w-full max-w-2xl">

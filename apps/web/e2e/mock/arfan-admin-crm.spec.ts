@@ -15,6 +15,7 @@ test.describe('Super Admin Leads & CRM UI', () => {
     await expect(tablist.getByRole('tab')).toHaveText([
       'Nurture Journeys',
       'Demo Requests & Bookings',
+      'Website Inquiries',
       'Lead Consent & Suppression',
     ]);
 

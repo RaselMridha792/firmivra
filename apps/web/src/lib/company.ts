@@ -40,10 +40,14 @@ export const COMPANY = {
   get termsUrl() {
     return appPageUrl(LEGAL_PATHS.terms);
   },
+  /** The Refund Policy (FIR-70 H14), linked from the website footer. */
+  get refundUrl() {
+    return appPageUrl(LEGAL_PATHS.refund);
+  },
 } as const;
 
 /** Where Firmivra's legal pages are served on the firm workspace host (app/firm/(legal)/). */
-export const LEGAL_PATHS = { privacy: '/privacy', terms: '/terms' } as const;
+export const LEGAL_PATHS = { privacy: '/privacy', terms: '/terms', refund: '/refund' } as const;
 
 /** A page on the firm workspace host, from APP_BASE_URL. */
 function appPageUrl(path: string): string {
