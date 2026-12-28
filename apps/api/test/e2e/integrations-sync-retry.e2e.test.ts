@@ -10,7 +10,7 @@ import { createPrismaClient, runInScope } from '@firmivra/db';
 import { TEST_CLIENT_OPTIONS, testDatabaseUrls } from '@firmivra/db/testing';
 import { IntegrationSyncRun, IntegrationSyncRunDetail } from '@firmivra/types';
 import request, { type Response } from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/configure-app.js';
 import { loadEnv } from '../../src/config/env.js';
@@ -52,6 +52,12 @@ const quickbooks: ProviderAdapter = {
     if (fake.error) throw fake.error;
     return { results: fake.answer(records) };
   },
+};
+let release = () => {};
+/** Holds each retry at the provider until released; a failed test releases it too (afterEach). */
+const holdRetries = () => {
+  fake.gate = new Promise<void>((r) => (release = r));
+  return release;
 };
 /** A provider that syncs but cannot send single records again. */
 const xero: ProviderAdapter = { provider: 'xero', test: quickbooks.test, sync: quickbooks.sync! };
@@ -204,6 +210,8 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => release());
+
 describe('one result per record', () => {
   it('a sync saves a row for each record, and its counts are theirs', async () => {
     const localId = randomUUID();
@@ -340,8 +348,7 @@ describe('Retry failed records', () => {
 
   it('two clicks at once start one retry', async () => {
     const source = await syncOf([added('E-1'), failed('E-2')]);
-    let release = () => {};
-    fake.gate = new Promise<void>((r) => (release = r));
+    const letGo = holdRetries();
     const answers = await Promise.all([retry(source.id), retry(source.id)]);
     expect(answers.map((r) => r.status).sort()).toEqual([200, 409]);
     expectError(
@@ -355,7 +362,7 @@ describe('Retry failed records', () => {
       409,
       'SYNC_IN_PROGRESS',
     );
-    release();
+    letGo();
     await finished(started(answers.find((r) => r.status === 200)!));
     expectError(await retry(source.id), 409, 'NOTHING_TO_RETRY');
     expect(fake.retried).toEqual([['E-2']]);
@@ -426,12 +433,11 @@ describe('where a retry cannot run, it says why', () => {
   it('disconnected during the retry: it stays disconnected, and what went through is kept', async () => {
     const id = await newConnection('quickbooks', 'TEST');
     const source = await syncOf([failed('J-1')], id);
-    let release = () => {};
-    fake.gate = new Promise<void>((r) => (release = r));
+    const letGo = holdRetries();
     const runId = started(await retry(source.id, undefined, undefined, id));
     while (fake.retried.length === 0) await new Promise((r) => setTimeout(r, 20));
     ok(await call('post', `${id}/disconnect`, people.ownerA, 'a', { confirm: true }));
-    release();
+    letGo();
     expect(await finished(runId, id)).toMatchObject({ status: 'SUCCEEDED', recordCount: 1 });
     await new Promise((r) => setTimeout(r, 300));
     expect(await connectionRow(id)).toMatchObject({ status: 'DISCONNECTED', nextSyncAt: null });

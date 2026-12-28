@@ -657,7 +657,7 @@ export class IntegrationsService {
     runId: string,
   ): Promise<IntegrationSyncRun> {
     await requireManageAs(this.grants, tenant, userId);
-    const { run, provider, retry } = await this.inFirm(businessId, async (tx) => {
+    const { run, provider, retry, names } = await this.inFirm(businessId, async (tx) => {
       const source = await tx.integrationSyncRun.findFirst({
         where: { businessId, connectionId: id, id: runId },
       });
@@ -702,10 +702,11 @@ export class IntegrationsService {
         },
         { businessId, actorUserId: userId },
       );
-      return { run, provider: this.registry.get(c.provider), retry };
+      // Read here, not after the commit: once the retry has started, the answer must say so.
+      const names = await memberNames(tx, businessId, [userId]);
+      return { run, provider: this.registry.get(c.provider), retry, names };
     });
     this.executeInBackground(businessId, id, [{ id: run.id, entity: run.entity, retry }]);
-    const names = await this.inFirm(businessId, (tx) => memberNames(tx, businessId, [userId]));
     return toRun(run, provider, names);
   }
 
