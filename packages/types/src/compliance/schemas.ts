@@ -135,9 +135,14 @@ export const ComplianceDeadlineRow = z.object({
   dueTime: ComplianceTimeOfDay.nullable(),
   /** The extended filing date, when an extension was filed. */
   extendedDueOn: ComplianceDay.nullable(),
+  /**
+   * The date the deadline is judged by: the extended date when there is one, else the due date
+   * after its weekend or holiday move. The status and the days until due count from it.
+   */
+  effectiveDueOn: ComplianceDay,
   status: DeadlineStatus,
   displayStatus: ComplianceDisplayStatus,
-  /** Days from today to the date the deadline is judged by (extended date when there is one); negative when past. */
+  /** Days from the firm's today to `effectiveDueOn`; negative when past. */
   daysUntilDue: Int,
   priority: TaskPriority,
   assignedTo: MemberRef.nullable(),
@@ -274,8 +279,8 @@ export const ComplianceDeadlineSort = z.enum([
 
 /**
  * GET /business/compliance/deadlines (and /export, which ignores page and pageSize). `from` and
- * `to` win over `range`; both are on the effective due date (the extended date when an extension
- * was filed, CD-F02). ALL shows every deadline that is not archived.
+ * `to` win over `range`; both are on the effective due date (after a weekend or holiday move, or
+ * the extended filing date, CD-F02). ALL shows every deadline that is not archived.
  */
 export const ComplianceDeadlinesQuery = z
   .strictObject({
@@ -311,12 +316,6 @@ export const ComplianceDeadlinesQuery = z
     path: ['to'],
   });
 export type ComplianceDeadlinesQuery = z.input<typeof ComplianceDeadlinesQuery>;
-
-export const ComplianceDeadlinePage = z.object({
-  items: z.array(ComplianceDeadlineRow).max(100),
-  ...CompliancePage,
-});
-export type ComplianceDeadlinePage = z.infer<typeof ComplianceDeadlinePage>;
 
 /** GET .../deadlines/by-client: the By Client tab. */
 export const ComplianceByClientQuery = z.strictObject({

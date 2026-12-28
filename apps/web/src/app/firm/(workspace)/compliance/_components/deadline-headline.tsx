@@ -7,7 +7,7 @@ import type {
   ComplianceNextReminder,
 } from '@firmivra/types';
 import { dayText, StatusPill } from './compliance-shared';
-import { TARGET_SOURCE, useTarget } from './target-date-card';
+import { targetBasis, targetText } from './internal-target';
 
 /** N1 / N2: the next step on a deadline, in plain words. */
 export const NEXT_ACTION_TEXT: Record<ComplianceNextAction, string> = {
@@ -38,19 +38,32 @@ const reminderText = (r: ComplianceNextReminder) => {
   return ways ? `${when}, by ${ways}` : when;
 };
 
-function Fact({ label, testId, children }: { label: string; testId: string; children: string }) {
+function Fact({
+  label,
+  testId,
+  note,
+  children,
+}: {
+  label: string;
+  testId: string;
+  note?: string;
+  children: string;
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5" data-testid={testId}>
       <dt className="text-xs font-medium text-muted">{label}</dt>
-      <dd className="min-w-0 break-words text-sm font-semibold text-heading">{children}</dd>
+      <dd className="min-w-0 break-words text-sm font-semibold text-heading">
+        {children}
+        {note ? <span className="block text-xs font-normal text-muted">{note}</span> : null}
+      </dd>
     </div>
   );
 }
 
 /**
  * Red-N1 (Compliance Review 3): the deadline header. The official due date comes first and
- * largest, with the client, the owner, the status and the next action; the firm's internal target
- * and the next reminder are labelled on their own. The date history (the four due dates) stays in
+ * largest, with the firm's internal target next to it (P18 / D05), then the client, the owner, the
+ * status, the next action and the next reminder. The date history (the four due dates) stays in
  * Dates below.
  */
 export function DeadlineHeadline({
@@ -62,12 +75,11 @@ export function DeadlineHeadline({
   overview: ComplianceDeadlineOverview | undefined;
   failed: boolean;
 }) {
-  const target = useTarget(d.id).data;
   return (
     <section
       aria-label="Deadline summary"
       data-testid="deadline-headline"
-      className="grid min-w-0 gap-4 rounded-xl bg-surface p-4 shadow-md md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]"
+      className="grid min-w-0 gap-4 rounded-xl bg-surface p-4 shadow-md md:grid-cols-2 xl:grid-cols-[minmax(0,14rem)_minmax(0,14rem)_minmax(0,1fr)]"
     >
       <div className="flex min-w-0 flex-col gap-1 border-divider md:border-r md:pr-4">
         <span className="text-xs font-medium text-muted">Official due date</span>
@@ -87,7 +99,28 @@ export function DeadlineHeadline({
           </span>
         )}
       </div>
-      <dl className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="flex min-w-0 flex-col gap-1 border-divider xl:border-r xl:pr-4">
+        <span className="text-xs font-medium text-muted">Firm's internal target</span>
+        {overview ? (
+          <>
+            <span className="text-xl font-semibold text-heading" data-testid="headline-target">
+              {overview.internalTarget
+                ? targetText(overview.internalTarget)
+                : 'Same as the official due date'}
+            </span>
+            {overview.internalTarget ? (
+              <span className="text-xs text-muted" data-testid="headline-target-basis">
+                {targetBasis(overview.internalTarget)}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <span className="text-sm text-muted">
+            {failed ? 'Not available right now.' : 'Loading…'}
+          </span>
+        )}
+      </div>
+      <dl className="grid min-w-0 gap-3 sm:grid-cols-2 md:col-span-2 xl:col-span-1 xl:grid-cols-3">
         <Fact label="Client" testId="headline-client">
           {d.client.displayName}
         </Fact>
@@ -105,14 +138,6 @@ export function DeadlineHeadline({
             <Fact label="Next action" testId="headline-action">
               {NEXT_ACTION_TEXT[overview.nextAction]}
             </Fact>
-            <Fact label="Firm's internal target" testId="headline-target">
-              {/* D01: the service's schedule sets the target; the firm's own due date otherwise. */}
-              {target?.schedule
-                ? `${dayText(target.targetOn)} (${TARGET_SOURCE[target.source]})`
-                : overview.internalTargetOn
-                  ? dayText(overview.internalTargetOn)
-                  : 'Same as the official due date'}
-            </Fact>
             <Fact label="Next reminder" testId="headline-reminder">
               {overview.nextReminder
                 ? `${dayText(overview.nextReminder.on)} (${reminderText(overview.nextReminder)})`
@@ -121,6 +146,21 @@ export function DeadlineHeadline({
           </>
         ) : null}
       </dl>
+      {overview?.paymentTarget ? (
+        // The payment's own pair, under the filing's: official date, then the firm's target.
+        <dl className="grid min-w-0 gap-3 border-t border-divider pt-4 md:col-span-full md:grid-cols-2 xl:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] xl:gap-4">
+          <Fact label="Official payment date" testId="headline-payment-official">
+            {dayText(overview.paymentTarget.officialOn)}
+          </Fact>
+          <Fact
+            label="Payment internal target"
+            testId="headline-payment-target"
+            note={targetBasis(overview.paymentTarget)}
+          >
+            {targetText(overview.paymentTarget)}
+          </Fact>
+        </dl>
+      ) : null}
     </section>
   );
 }

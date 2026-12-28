@@ -15,6 +15,7 @@ import {
   ClientServiceSchedules,
   ComplianceDeadline,
   ComplianceDeadlineOverview,
+  ComplianceDeadlinePage,
   ComplianceSettings,
   ComplianceTarget,
   FirmServiceScheduleList,
@@ -199,7 +200,14 @@ beforeAll(async () => {
     const service = async (kind: 'ANNUAL_TAX' | 'BOOKKEEPING' | 'OTHER', title: string) =>
       (
         await tx.service.create({
-          data: { businessId: ids.firmA, kind, name: `Fake ${title} ${run}`, status: 'ACTIVE' },
+          data: {
+            businessId: ids.firmA,
+            kind,
+            name: `Fake ${title} ${run}`,
+            status: 'ACTIVE',
+            // Its intake is submitted below without a signature.
+            agreementOff: kind === 'BOOKKEEPING',
+          },
         })
       ).id;
     svc.tax = await service('ANNUAL_TAX', 'Tax');
@@ -376,6 +384,20 @@ describe('D01: schedules by service and the target date', () => {
     );
     expect(chosen.items.find((i) => i.service.id === svc.books)?.preference).toEqual(monthly(5));
     expect(await target(d.id)).toMatchObject({ source: 'PORTAL', targetOn: '2031-05-05' });
+
+    // The header and the list say the same target.
+    const internalTarget = { on: '2031-05-05', officialOn: '2031-05-20', basis: 'PORTAL' };
+    expect(
+      exact(
+        ComplianceDeadlineOverview,
+        await call('get', `/compliance/deadlines/${d.id}/overview`, people.staffA),
+      ),
+    ).toMatchObject({ officialDueOn: '2031-05-20', internalTarget });
+    const rows = exact(
+      ComplianceDeadlinePage,
+      await call('get', `/compliance/deadlines?clientId=${s.c1}`, people.staffA),
+    );
+    expect(rows.items.find((r) => r.id === d.id)).toMatchObject({ internalTarget });
 
     const list = exact(ClientServiceSchedules, await call('get', ofClient(), people.staffA));
     expect(itemOf(list, svc.books)).toMatchObject({

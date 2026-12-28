@@ -362,6 +362,7 @@ describe('R09: a closed plan', () => {
         'a client approval',
         await call('post', `/plans/${p.id}/approvals`, ownerA, {
           ...etag,
+          manualMethod: 'PHONE',
           approvedOn: '2026-01-05',
           note: 'By phone (fake)',
         }),
@@ -589,7 +590,11 @@ describe('R10: the status and the record', () => {
     const approved = await step(
       p.id,
       'approvals',
-      await withEtag(p.id, { approvedOn: '2026-01-05', note: 'By phone (fake)' }),
+      await withEtag(p.id, {
+        manualMethod: 'PHONE',
+        approvedOn: '2026-01-05',
+        note: 'By phone (fake)',
+      }),
     );
     expect(approved.status).toBe('CLIENT_APPROVED');
     expect(approved.workflow).toMatchObject({

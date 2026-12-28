@@ -400,7 +400,13 @@ export function DeadlineDetailScreen({ id }: { id: string }) {
           onError={fail}
         />
         {/* Compliance Review 3, D01: the firm's target date and the schedule behind it. */}
-        {d ? <TargetDateCard deadlineId={d.id} clientId={d.client.id} /> : null}
+        {d && !overview.isPending ? (
+          <TargetDateCard
+            deadlineId={d.id}
+            clientId={d.client.id}
+            internal={overview.data?.internalTarget ?? null}
+          />
+        ) : null}
         {d ? <FiscalYearCard clientId={d.client.id} onSaved={done('Fiscal year saved.')} /> : null}
         <div id="related" className="grid min-w-0 gap-4 lg:col-span-2 lg:grid-cols-3">
           <DetailCard title="Tasks" testId="detail-tasks">

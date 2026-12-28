@@ -179,27 +179,59 @@ export const statutoryAfter = (
   d.statutoryDueOn ??
   ((source === 'GOVERNMENT' || source === 'IMPORTED') && dueOn !== d.dueOn ? d.dueOn : null);
 
-/** The date the deadline is judged by: the extended date when an extension was filed. */
-export const effectiveDue = (d: Pick<ComplianceDeadline, 'dueOn' | 'extendedDueOn'>) =>
-  d.extendedDueOn ?? d.dueOn;
+/** Whether a weekend moves the official date, as the API (a firm date, or a schedule set so, never moves). */
+export function movesOffWeekends(
+  d: Pick<ComplianceDeadline, 'source' | 'recurrence'>,
+  recurrences: readonly ComplianceRecurrence[],
+): boolean {
+  const schedule = d.recurrence && recurrences.find((r) => r.id === d.recurrence?.id);
+  return schedule ? schedule.holidayRule !== 'NONE' : d.source !== 'FIRM';
+}
+
+/** The next weekday when the date is on a weekend, else the date itself (the mock knows no holidays). */
+export function offWeekend(date: string): string {
+  const day = new Date(`${date}T12:00:00Z`).getUTCDay();
+  return day === 6 ? plus(date, 2) : day === 0 ? plus(date, 1) : date;
+}
+
+/**
+ * The date the deadline is judged by, as the API: the extended date when an extension was filed;
+ * else the due date, moved off a weekend when it is only the original date.
+ */
+export function effectiveDue(
+  d: Pick<
+    ComplianceDeadline,
+    'dueOn' | 'extendedDueOn' | 'statutoryDueOn' | 'source' | 'recurrence'
+  >,
+  recurrences: readonly ComplianceRecurrence[],
+): string {
+  if (d.extendedDueOn) return d.extendedDueOn;
+  const firmSet = d.statutoryDueOn !== null && d.statutoryDueOn !== d.dueOn;
+  return !firmSet && movesOffWeekends(d, recurrences) ? offWeekend(d.dueOn) : d.dueOn;
+}
 
 /** Due Soon and Overdue are never stored: they come from the date, the threshold and the status. */
 export function displayStatusOf(
-  d: Pick<ComplianceDeadline, 'status' | 'dueOn' | 'extendedDueOn'>,
+  d: Pick<ComplianceDeadline, 'status' | 'effectiveDueOn'>,
   dueSoonDays: number,
 ): ComplianceDisplayStatus {
   if (!isOpen(d.status)) return d.status as ComplianceDisplayStatus;
-  const days = daysBetween(today(), effectiveDue(d));
+  const days = daysBetween(today(), d.effectiveDueOn);
   if (days < 0) return 'OVERDUE';
   if (d.status === 'UPCOMING' && days <= dueSoonDays) return 'DUE_SOON';
   return d.status as ComplianceDisplayStatus;
 }
 
 /** A stored deadline with the fields that depend on today brought up to date. */
-export function fresh(d: ComplianceDeadline, settings: ComplianceSettings): ComplianceDeadline {
+export function fresh(
+  d: ComplianceDeadline,
+  settings: ComplianceSettings,
+  recurrences: readonly ComplianceRecurrence[],
+): ComplianceDeadline {
   const out = copy(d);
-  out.daysUntilDue = daysBetween(today(), effectiveDue(d));
-  out.displayStatus = displayStatusOf(d, settings.dueSoonDays);
+  out.effectiveDueOn = effectiveDue(d, recurrences);
+  out.daysUntilDue = daysBetween(today(), out.effectiveDueOn);
+  out.displayStatus = displayStatusOf(out, settings.dueSoonDays);
   out.relatedDeadlines = out.relatedDeadlines.map((r) => ({ ...r }));
   return out;
 }
@@ -215,6 +247,7 @@ export function toRow(d: ComplianceDeadline): ComplianceDeadlineRow {
     dueOn: d.dueOn,
     dueTime: d.dueTime,
     extendedDueOn: d.extendedDueOn,
+    effectiveDueOn: d.effectiveDueOn,
     status: d.status,
     displayStatus: d.displayStatus,
     daysUntilDue: d.daysUntilDue,
@@ -278,6 +311,8 @@ export function blankDeadline(
     client,
     dueTime: null,
     extendedDueOn: null,
+    // Worked out for today by fresh(), like the status and the days until due.
+    effectiveDueOn: fields.dueOn,
     status: 'UPCOMING',
     displayStatus: 'UPCOMING',
     daysUntilDue: 0,
@@ -568,11 +603,18 @@ const SEEDS: Seed[] = [
   },
 ];
 
+/** The nearest weekday that way, so the seeds stay past due, at risk or later whatever today is. */
+function onWeekday(date: string, step: 1 | -1): string {
+  let day = date;
+  while (offWeekend(day) !== day) day = plus(day, step);
+  return day;
+}
+
 export function seedDeadlines(): ComplianceDeadline[] {
   const d0 = today();
   const out = SEEDS.map((s, i) => {
     const client = CLIENTS[s.client]!;
-    const dueOn = plus(d0, s.offset);
+    const dueOn = onWeekday(plus(d0, s.offset), s.offset < 8 ? -1 : 1);
     const done = s.status === 'COMPLETED';
     const doneAt = done ? new Date(Date.now() - (s.completedAgo ?? 1) * DAY).toISOString() : null;
     return blankDeadline(uuid('2d00', i + 1), client, {

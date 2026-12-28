@@ -16,12 +16,12 @@ import { NEXT_ACTION_TEXT } from './deadline-headline';
 const FILTERS: { id: ComplianceWorkQueueFilter; label: string }[] = [
   { id: 'ALL', label: 'All at risk' },
   { id: 'UNASSIGNED', label: 'Unassigned' },
-  { id: 'OVERDUE', label: 'Overdue' },
+  { id: 'OVERDUE', label: 'Past Due' },
   { id: 'BLOCKED', label: 'Blocked' },
 ];
 
 const REASON: Record<ComplianceRiskReason, { label: string; tone: BadgeTone }> = {
-  OVERDUE: { label: 'Overdue', tone: 'danger' },
+  OVERDUE: { label: 'Past Due', tone: 'danger' },
   BLOCKED: { label: 'Blocked: waiting on the client', tone: 'warning' },
   UNASSIGNED: { label: 'No owner', tone: 'neutral' },
   HIGH_PRIORITY: { label: 'High priority', tone: 'purple' },
@@ -35,7 +35,7 @@ export const queueFilterOf = (value: string | null): ComplianceWorkQueueFilter =
 
 const dueText = (days: number, due: string) =>
   days < 0
-    ? `${dayText(due)} · ${-days} ${days === -1 ? 'day' : 'days'} overdue`
+    ? `${dayText(due)} · ${-days} ${days === -1 ? 'day' : 'days'} past due`
     : days === 0
       ? `${dayText(due)} · due today`
       : `${dayText(due)} · due in ${days} ${days === 1 ? 'day' : 'days'}`;
@@ -53,7 +53,7 @@ function QueueRow({ item }: { item: ComplianceWorkQueueItem }) {
           {d.name}
         </OriginLink>
         <span className="text-sm text-muted">
-          {d.client.displayName} · {dueText(d.daysUntilDue, d.extendedDueOn ?? d.dueOn)}
+          {d.client.displayName} · {dueText(d.daysUntilDue, d.effectiveDueOn)}
         </span>
         <span className="flex flex-wrap gap-1.5" aria-label="Why it is at risk">
           {item.reasons.map((r) => (
@@ -79,7 +79,7 @@ function QueueRow({ item }: { item: ComplianceWorkQueueItem }) {
 
 /**
  * Red-N2 (Compliance Review 3): the At Risk work queue. Each at-risk deadline says why it is at
- * risk, who owns it and the next step, and the list filters to the unassigned, overdue or blocked
+ * risk, who owns it and the next step, and the list filters to the unassigned, past due or blocked
  * ones (each with its count) without opening a record. The filter and page live in the address
  * (`queue`, `queuePage`), so Back from a deadline returns to the same list.
  */

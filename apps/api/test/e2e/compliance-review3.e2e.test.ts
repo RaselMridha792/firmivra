@@ -398,6 +398,42 @@ describe('R07: linked task date update results', () => {
       'NOT_FOUND',
     );
   });
+
+  it("refuses the whole request for another firm's task or an unknown id, before any change or audit entry", async () => {
+    const d = await mkDeadline({ dueOn: plus(60) });
+    const mkTask = (businessId: string, clientId: string, extra: object = {}) =>
+      asOwner(
+        businessId,
+        async (tx) =>
+          (
+            await tx.task.create({
+              data: { businessId, clientId, title: 'Fake task', ...extra },
+              select: { id: true },
+            })
+          ).id,
+      );
+    const linked = await mkTask(ids.firmA, s.c1, { deadlineId: d.id });
+    const foreign = await mkTask(ids.firmB, s.b1);
+    const path = `/compliance/deadlines/${d.id}/tasks/due-dates`;
+    const answers: { code: string; message: string }[] = [];
+    for (const refused of [foreign, randomUUID()]) {
+      const res = await call('post', path, people.ownerA, {
+        dueOn: plus(5),
+        taskIds: [linked, refused],
+      });
+      expectError(res, 404, 'NOT_FOUND');
+      expect(JSON.stringify(res.body)).not.toContain(refused);
+      const { code, message } = (res.body as { error: { code: string; message: string } }).error;
+      answers.push({ code, message });
+    }
+    expect(answers[0]).toEqual(answers[1]);
+    const dueOf = (businessId: string, id: string) =>
+      asOwner(businessId, async (tx) => (await tx.task.findUniqueOrThrow({ where: { id } })).dueOn);
+    expect(await dueOf(ids.firmA, linked)).toBeNull();
+    expect(await dueOf(ids.firmB, foreign)).toBeNull();
+    expect(await auditMetadata(d.id, 'compliance.deadline.task-dates-updated')).toEqual([]);
+    expect(await auditMetadata(linked, 'task.updated')).toEqual([]);
+  });
 });
 
 describe('R08 and R09: fiscal-year due dates and the liability year a rule needs', () => {
@@ -516,11 +552,20 @@ describe('R08 and R09: fiscal-year due dates and the liability year a rule needs
     expect(given.items.every((i) => i.dueOn === '2031-04-15' && i.basis === null)).toBe(true);
   });
 
-  const listOf = async (ruleId: string, clientId: string) =>
-    exact(
-      ComplianceSuggestionPage,
-      await call('get', `/compliance/suggestions?ruleId=${ruleId}&pageSize=100`, people.ownerA),
-    ).items.filter((i) => i.client.id === clientId);
+  /** The client's records for the rule, open and decided (the list shows only open ones by default). */
+  const listOf = async (ruleId: string, clientId: string) => {
+    const pages = [];
+    for (const decision of ['OPEN', 'CONFIRMED', 'DISMISSED']) {
+      const query = `ruleId=${ruleId}&clientId=${clientId}&decision=${decision}`;
+      pages.push(
+        exact(
+          ComplianceSuggestionPage,
+          await call('get', `/compliance/suggestions?${query}`, people.ownerA),
+        ),
+      );
+    }
+    return pages.flatMap((page) => page.items);
+  };
   const confirm = (id: string) =>
     call('post', `/compliance/suggestions/${id}/confirm`, people.ownerA, {});
   const saveYearEnd = async (clientId: string, month: number, day: number) =>

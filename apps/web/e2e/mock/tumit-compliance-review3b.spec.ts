@@ -291,16 +291,16 @@ test('Red-N2: the At Risk queue says why, who and what next, and filters without
   await expect(rows.locator('li').first()).toBeVisible();
   await expect(queue.getByTestId('queue-count-ALL')).toHaveText(/\(\d+\)/);
 
-  await queue.getByRole('button', { name: /^Overdue/ }).click();
+  await queue.getByRole('button', { name: /^Past Due/ }).click();
   await expect(page).toHaveURL(/[?&]queue=OVERDUE/);
-  await expect(queue.getByRole('button', { name: /^Overdue/ })).toHaveAttribute(
+  await expect(queue.getByRole('button', { name: /^Past Due/ })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
   const overdue = rows.locator('li');
   await expect(overdue.first()).toBeVisible();
   for (const row of await overdue.all()) {
-    await expect(row.getByText('Overdue', { exact: true })).toBeVisible();
+    await expect(row.getByText('Past Due', { exact: true })).toBeVisible();
     await expect(row.getByTestId('queue-action')).toHaveText(
       'File it or file an extension: it is past due',
     );
@@ -318,16 +318,16 @@ test('Red-N2: the At Risk queue says why, who and what next, and filters without
   await expect(unowned.getByTestId('queue-action')).toHaveText('Assign an owner');
 
   // Opening a deadline from the queue and coming Back keeps the filter.
-  await queue.getByRole('button', { name: /^Overdue/ }).click();
+  await queue.getByRole('button', { name: /^Past Due/ }).click();
   await expect(page).toHaveURL(/[?&]queue=OVERDUE/);
   const firstOverdue = rows.locator('li').first();
-  await expect(firstOverdue.getByText('Overdue', { exact: true })).toBeVisible();
+  await expect(firstOverdue.getByText('Past Due', { exact: true })).toBeVisible();
   const list = page.url();
   await firstOverdue.getByTestId('queue-link').click();
   await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
   await page.getByTestId('back-to-origin').click();
   await expect(page).toHaveURL(list);
-  await expect(queue.getByRole('button', { name: /^Overdue/ })).toHaveAttribute(
+  await expect(queue.getByRole('button', { name: /^Past Due/ })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -493,7 +493,7 @@ test('Red-N4: a reminder or task change of a recurring deadline is reviewed too'
 }) => {
   await page.goto(`${base}/recurring/new?edit=0199c0f0-3e00-7000-8000-000000000001`);
   await expect(page.getByLabel('Deadline Name')).not.toHaveValue('');
-  const escalate = page.getByLabel('Escalate to manager if overdue');
+  const escalate = page.getByLabel('Escalate to manager if past due');
   const was = await escalate.isChecked();
   await escalate.setChecked(!was);
   await page.getByTestId('reminders').getByRole('spinbutton').first().fill('21');
@@ -501,7 +501,7 @@ test('Red-N4: a reminder or task change of a recurring deadline is reviewed too'
   const dialog = page.getByRole('dialog', { name: 'Review Schedule Change' });
   const settings = dialog.getByTestId('schedule-settings');
   await expect(settings.locator('li', { hasText: 'Reminders' })).toContainText('21 days before');
-  await expect(settings.locator('li', { hasText: 'Escalate if overdue' })).toContainText(
+  await expect(settings.locator('li', { hasText: 'Escalate if past due' })).toContainText(
     was ? 'On → Off' : 'Off → On',
   );
   // The schedule itself is the same before and after.
@@ -593,20 +593,48 @@ test('P08: Back from the Tax Calendar returns to its month and day, and survives
   await page.getByRole('button', { name: 'Tax Calendar' }).click();
   await expect(page).toHaveURL(/[?&]view=tax-calendar/);
   const calendar = page.getByTestId('tax-calendar');
-  await calendar.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(page).toHaveURL(/[?&]cal=\d{4}-\d{2}/);
-  await calendar.getByRole('button', { name: 'Previous', exact: true }).click();
-  // A day is picked, then a deadline of the month opened.
-  await calendar
-    .getByRole('button', { name: /, \d{4}$/ })
-    .nth(10)
-    .click();
+  // Pick the known open seed deadline, regardless of the current month's day layout. Choosing
+  // an arbitrary date could land on one of the completed seed deadlines, whose edit form is
+  // intentionally read-only until it is reopened.
+  const openTitles = [
+    'Q3 Estimated Tax Payment',
+    'Form 1065 Partnership Return',
+    'Annual Registration',
+    'Form 1120-S S Corporation Return',
+    'Quarterly Payroll Tax Deposit',
+    'Q4 Estimated Tax Payment',
+    'Form 940 Annual Unemployment Tax',
+    'Document Request Cut-off',
+    'Form 1040 Individual Return',
+  ];
+  const findOpenDeadline = async () => {
+    const gridMonth = await calendar.getByRole('grid').getAttribute('aria-label');
+    for (const title of openTitles) {
+      const candidate = calendar.getByRole('button', { name: new RegExp(`${title},`) });
+      if ((await candidate.count()) === 0) continue;
+      const dayLabel = await candidate
+        .locator('xpath=ancestor::*[@role="gridcell"][1]')
+        .getAttribute('aria-label');
+      const eventMonth = dayLabel
+        ? new Date(dayLabel).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+        : undefined;
+      if (eventMonth === gridMonth) return { title, button: candidate };
+    }
+    return undefined;
+  };
+  await expect
+    .poll(async () => Boolean(await findOpenDeadline()), {
+      message: 'an open seeded deadline should appear in the current month',
+    })
+    .toBe(true);
+  const openDeadline = await findOpenDeadline();
+  if (!openDeadline) throw new Error('No open seeded deadline appeared in the current month.');
+  await expect(openDeadline.button).toBeVisible();
+  const eventDay = openDeadline.button.locator('xpath=ancestor::*[@role="gridcell"][1]');
+  await eventDay.getByRole('button').first().click();
   await expect(page).toHaveURL(/[?&]calDay=\d{4}-\d{2}-\d{2}/);
   const from = page.url();
-  await calendar
-    .getByRole('button', { name: /\d:\d\d/ })
-    .first()
-    .click();
+  await calendar.getByRole('link', { name: openDeadline.title, exact: true }).click();
   await expect(page).toHaveURL(/\/compliance\/[0-9a-f-]{36}\?from=/);
   const detail = page.url();
 

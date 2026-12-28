@@ -2,7 +2,6 @@ import {
   type ClientServiceSchedules,
   type ComplianceClient,
   type ComplianceDeadline,
-  type ComplianceDeadlineOverview,
   type ComplianceSettings,
   effectiveSchedule,
   type FirmServiceScheduleList,
@@ -29,7 +28,7 @@ interface Context {
   settings: () => ComplianceSettings;
   /** 403 FORBIDDEN for Staff. */
   staffBlocked: () => void;
-  overview: (d: ComplianceDeadline) => ComplianceDeadlineOverview;
+  officialDueOn: (d: ComplianceDeadline) => string;
 }
 
 const SERVICES: ScheduleService[] = [
@@ -67,7 +66,7 @@ export function createSchedulesMock({
   touch,
   settings,
   staffBlocked,
-  overview,
+  officialDueOn: officialDueOf,
 }: Context) {
   const firm = new Map<string, ServiceSchedule>([
     [BOOKS.id, { cadence: 'MONTHLY', dayOfMonth: 15 }],
@@ -88,6 +87,13 @@ export function createSchedulesMock({
       firmDefault: firm.get(service.id) ?? null,
     };
     return { service, ...all, ...effectiveSchedule(all) };
+  };
+  /** The schedule that counts for a deadline, by the service its type is for. */
+  const scheduleOf = (d: ComplianceDeadline) => {
+    const wanted = SERVICE_OF_TYPE[d.type];
+    return wanted && servicesOf(d.client.id).includes(wanted)
+      ? itemOf(d.client.id, wanted)
+      : { service: null, source: 'AUTHORITY' as const, schedule: null };
   };
   const clientList = (clientId: string): ClientServiceSchedules => ({
     clientId,
@@ -145,7 +151,7 @@ export function createSchedulesMock({
       return touch(d);
     });
 
-  return {
+  const calls = {
     firmSchedules: () => run(firmList),
     saveFirmSchedule: (serviceId, body) =>
       run(() => {
@@ -179,15 +185,11 @@ export function createSchedulesMock({
     deadlineTarget: (deadlineId) =>
       run(() => {
         const d = find(deadlineId);
-        const { officialDueOn } = overview(d);
-        const wanted = SERVICE_OF_TYPE[d.type];
-        const service = wanted && servicesOf(d.client.id).includes(wanted) ? wanted : null;
-        const item = service
-          ? itemOf(d.client.id, service)
-          : { source: 'AUTHORITY' as const, schedule: null };
+        const officialDueOn = officialDueOf(d);
+        const item = scheduleOf(d);
         return {
           deadlineId: d.id,
-          service,
+          service: item.service,
           source: item.source,
           schedule: item.schedule,
           targetOn: item.schedule ? serviceTargetOn(item.schedule, officialDueOn) : officialDueOn,
@@ -245,4 +247,5 @@ export function createSchedulesMock({
         return result;
       }),
   } satisfies Partial<ComplianceClient>;
+  return { calls, scheduleOf };
 }

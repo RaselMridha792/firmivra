@@ -1,6 +1,6 @@
 'use client';
 
-import { AUDIT_LOG_MAX_RANGE_DAYS, AuditLogQuery } from '@firmivra/types';
+import { AUDIT_LOG_MAX_RANGE_DAYS, type AuditLogPage, AuditLogQuery } from '@firmivra/types';
 import { Button, Input, Select } from '@firmivra/ui';
 import { CaretDown } from '@phosphor-icons/react';
 import { useEffect, useId, useState, type FormEvent } from 'react';
@@ -123,13 +123,24 @@ function retentionSpan(days: number): string {
   return Number.isInteger(years) ? `${years} ${years === 1 ? 'year' : 'years'}` : `${days} days`;
 }
 
-/** AL-R12: "Entries are kept for 7 years …". */
-export function retentionText(days: number): string {
+type Retention = NonNullable<AuditLogPage['retention']>;
+
+/**
+ * AL-R12: "Entries are kept for 7 years …". Compliance Review 3, D03: a firm's own period, set in
+ * Compliance Settings, is named as the firm's; it removes nothing, a shorter one included.
+ */
+export function retentionText({ days, source }: Retention): string {
+  if (source === 'FIRM') {
+    return `Your firm set its audit history period to ${retentionSpan(days)}. Nothing is deleted today, so older entries stay, and the app cannot change or remove one.`;
+  }
   return `Entries are kept for ${retentionSpan(days)} under Firmivra's audit retention policy, and the app cannot change or remove one.`;
 }
 
 /** AL-R12: how an authorized reader reaches entries older than the default view. */
-export function olderEntriesText(days: number): string {
+export function olderEntriesText({ days, source }: Retention): string {
+  if (source === 'FIRM') {
+    return `To read older entries, choose Custom date range: any dates, up to ${AUDIT_LOG_MAX_RANGE_DAYS} days at a time.`;
+  }
   return `To read older entries, choose Custom date range: any dates in the last ${retentionSpan(days)}, up to ${AUDIT_LOG_MAX_RANGE_DAYS} days at a time.`;
 }
 
@@ -255,15 +266,15 @@ function ClientFilter({
 export function AuditLogFilters({
   view,
   timeZone,
-  retentionDays,
+  retention,
   onApply,
 }: {
   /** The view in force (the screen re-mounts this form when it changes). */
   view: AuditView;
   /** The firm's time zone, which the dates are in; undefined while it loads. */
   timeZone: string | undefined;
-  /** AL-R12: how long the firm's entries are kept, from the API. */
-  retentionDays: number | null;
+  /** AL-R12: how long the firm's entries are kept and who set it, from the API. */
+  retention: Retention | null;
   onApply: (view: AuditView) => void;
 }) {
   const [draft, setDraft] = useState<Draft>(() => draftOf(view, timeZone));
@@ -320,7 +331,6 @@ export function AuditLogFilters({
     draft.from && draft.to
       ? `Showing ${intervalText(draft.from, draft.to)}${zone}`
       : `Showing the last 30 days (the default view, not how long entries are kept)${zone}`;
-  const kept = retentionDays ? retentionText(retentionDays) : null;
   const pill = (on: boolean) =>
     `min-h-9 rounded-full border px-4 text-sm font-medium ${on ? 'border-action bg-action text-on-action' : 'border-border bg-surface text-text hover:bg-canvas'}`;
 
@@ -426,13 +436,13 @@ export function AuditLogFilters({
           </p>
         </div>
       </div>
-      {kept && retentionDays ? (
+      {retention ? (
         <div className="flex flex-col gap-1">
           <p data-testid="audit-retention" className="text-xs text-muted">
-            {kept}
+            {retentionText(retention)}
           </p>
           <p data-testid="audit-retention-older" className="text-xs text-muted">
-            {olderEntriesText(retentionDays)}
+            {olderEntriesText(retention)}
           </p>
         </div>
       ) : null}

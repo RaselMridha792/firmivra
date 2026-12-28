@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 // R55, Octavia's Invoices & Payments review of Oct 27, IP-F04: Create Invoice's Additional
-// Settings. The email to the client starts unchecked; the tip shows only once Settings > Payments
+// Settings. The channel is chosen when the invoice is sent; the tip shows only once Settings > Payments
 // turns it on. Payment before the due date is withdrawn (Review Two, I-D01): offered nowhere.
 // Mock mode, as the Owner.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
@@ -12,8 +12,11 @@ test('nothing on to start; the tip follows Settings, and nothing asks for paymen
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto(`http://app.localhost:${port}/invoices/new`);
   const options = page.getByRole('region', { name: 'Additional Settings' });
-  await expect(options.getByLabel('Send email notification to client')).not.toBeChecked();
-  await expect(options).toContainText("No email: the invoice opens in the client's portal only.");
+  // Invoices Review 3 R08: a new invoice has no email switch; the button that sends it chooses.
+  await expect(options.getByLabel('Send email notification to client')).toHaveCount(0);
+  await expect(options.getByTestId('channel-note')).toContainText(
+    'Send to Client emails it, Publish to Portal does not.',
+  );
   await expect(options.getByLabel('Allow client to add a tip')).toHaveCount(0);
   await expect(options).toContainText('Tipping shows here once turned on in Settings > Payments.');
   await expect(options.getByRole('link', { name: 'Settings > Payments' })).toBeVisible();
@@ -49,7 +52,8 @@ test('nothing on to start; the tip follows Settings, and nothing asks for paymen
   await page.getByRole('button', { name: 'Save Draft' }).click();
   await page.waitForURL(/\/invoices\/[0-9a-f-]+$/);
   const detail = page.getByTestId('invoice-detail');
-  await expect(detail).toContainText('Email to ClientOff: portal only');
+  // Nobody chose a channel yet, so the draft keeps the usual one (email and portal).
+  await expect(detail).toContainText('Email to ClientOn');
   await expect(detail).toContainText('TipsAllowed (not added to Pay Now yet)');
   await expect(detail).not.toContainText('Required before the due date');
 });

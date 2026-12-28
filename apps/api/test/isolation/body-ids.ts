@@ -115,14 +115,14 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     routes: /^POST \/api\/v1\/business\/(documents\/:id\/shares|document-request-packets)$/,
     why: "the MEMBER recipient variant's member: one case per route carries the CLIENT variant (a body has one variant, so a swap of the other's field would change nothing); documents-requests.e2e refuses another firm's member for both (NOT_A_MEMBER) (R55)",
   },
-  ...(['bookkeepingEngagementId', 'invoiceId', 'taskId', 'documentRequestId'] as const).map(
-    (name) => ({
-      field: `related.${name}`,
-      routes:
-        /^(POST \/api\/v1\/business\/appointments\/schedule|PATCH \/api\/v1\/business\/appointments\/:id\/details|(POST|PUT) \/api\/v1\/business\/appointment-drafts(\/:id)?)$/,
-      why: 'appointments keep no link to a related item yet: any value is refused 400 and never read (R58)',
-    }),
-  ),
+  // Invoices Review 3 R06: `related.invoiceId` is kept now (a booking, its edit and a draft), so
+  // their cases name it (cases/appointments.ts).
+  ...(['bookkeepingEngagementId', 'taskId', 'documentRequestId'] as const).map((name) => ({
+    field: `related.${name}`,
+    routes:
+      /^(POST \/api\/v1\/business\/appointments\/schedule|PATCH \/api\/v1\/business\/appointments\/:id\/details|(POST|PUT) \/api\/v1\/business\/appointment-drafts(\/:id)?)$/,
+    why: 'appointments keep no link to a related item yet: any value is refused 400 and never read (R58)',
+  })),
   {
     // Tax Returns Review Two F06 (R56): a booking and its edit keep the return (their cases
     // name it); a draft still refuses any related item 400.
@@ -204,6 +204,16 @@ export const NOT_RECORDS: { field: string; routes: RegExp; why: string }[] = [
     field: 'target.report.sharedWithUserIds',
     routes: /^POST \/api\/v1\/business\/reports\/schedules$/,
     why: 'the sharing list of a report saved together with its schedule (target kind NEW, which this case cannot also be SAVED): each person must be a member of the firm (409 NOT_A_MEMBER), checked by the code POST /reports/saved uses, which has its own case (R55)',
+  },
+  {
+    field: 'layout.boxes.id',
+    routes: /^PUT \/api\/v1\/business\/tax-planning\/plans\/:id\/layout$/,
+    why: 'a text box’s own id inside the saved layout (JSON), made in the browser; it names no record (Tax Planning R02)',
+  },
+  {
+    field: 'layout.pictures.id',
+    routes: /^PUT \/api\/v1\/business\/tax-planning\/plans\/:id\/layout$/,
+    why: 'a picture placed in the layout: only a file uploaded for this plan, under the plan’s own folder in the firm’s prefix, is taken (else 400), so another firm’s picture id names nothing here; tax-plan-layout-editing.e2e.test.ts sends one (Tax Planning R02)',
   },
   {
     field: 'checklist.id',

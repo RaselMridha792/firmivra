@@ -6,6 +6,7 @@ import { BrandingSource } from '../../src/notify/branding.js';
 import {
   checkLogo,
   logoExtension,
+  logoNeedsReupload,
   logoTypeOfKey,
   logoUrl,
   sniffLogoType,
@@ -81,8 +82,22 @@ describe('the public address', () => {
   });
 });
 
+describe('logoNeedsReupload (Invoices R04)', () => {
+  it('is true only when the firm has logos and every one is WebP', () => {
+    expect(logoNeedsReupload(null, undefined)).toBe(false);
+    expect(logoNeedsReupload('t/b/logo/a.webp', null)).toBe(true);
+    expect(logoNeedsReupload('t/b/logo/a.webp', 't/b/logo/b.webp')).toBe(true);
+    expect(logoNeedsReupload('t/b/logo/a.webp', 't/b/logo/b.png')).toBe(false);
+    expect(logoNeedsReupload(null, 't/b/logo/b.jpg')).toBe(false);
+  });
+});
+
 describe('emails', () => {
-  const load = (portalOrigin: string | undefined, logoKey: string | null) => {
+  const load = (
+    portalOrigin: string | undefined,
+    logoKey: string | null,
+    mainLogoKey: string | null = null,
+  ) => {
     const forBusiness = vi.fn(() => ({
       business: { findUnique: () => Promise.resolve({ name: 'LVP', slug: 'lvp' }) },
       businessSettings: {
@@ -92,6 +107,7 @@ describe('emails', () => {
             accentColor: null,
             timezone: null,
             logoLightKey: logoKey,
+            logoKey: mainLogoKey,
           }),
       },
     }));
@@ -107,5 +123,17 @@ describe('emails', () => {
     );
     expect((await load('https://portal.firmivra.com', null)).logoUrl).toBeNull();
     expect((await load(undefined, key)).logoUrl).toBeNull();
+  });
+
+  it('fall back to the main logo when there is no logo for light backgrounds (Invoices R04)', async () => {
+    const main = 'tenant/b1/logo/7c1d.png';
+    expect((await load('https://portal.firmivra.com', null, main)).logoUrl).toBe(
+      'https://portal.firmivra.com/api/v1/portal/lvp/logo?v=7c1d',
+    );
+    // The light-background logo still wins when the firm has both.
+    expect(
+      (await load('https://portal.firmivra.com', 'tenant/b1/logo/0b5e.png', main)).logoUrl,
+    ).toBe('https://portal.firmivra.com/api/v1/portal/lvp/logo?variant=light&v=0b5e');
+    expect((await load('https://portal.firmivra.com', null, null)).logoUrl).toBeNull();
   });
 });

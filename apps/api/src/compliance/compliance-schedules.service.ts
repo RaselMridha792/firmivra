@@ -4,11 +4,8 @@ import {
   type ClientServiceSchedule,
   type ClientServiceSchedules,
   type ComplianceTarget,
-  type DeadlineType,
-  effectiveSchedule,
   type FirmServiceScheduleList,
   type MyServiceSchedules,
-  type ServiceKind,
   type ServiceSchedule,
   serviceTargetOn,
 } from '@firmivra/types';
@@ -16,25 +13,18 @@ import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { clientReach, type ComplianceActor, reachWhere } from './compliance.mappers.js';
 import { officialDueOnOf, officialDueSelect } from './compliance-overview.js';
+import {
+  CURRENT,
+  deadlineSchedules,
+  loadSchedules,
+  scheduleOf,
+  scheduleSelect,
+  serviceSelect,
+} from './compliance-schedule-lookup.js';
 import { errors, inFirm } from './compliance.shared.js';
 
-const serviceSelect = { id: true, name: true } as const;
 const byName = (a: { service: { name: string } }, b: { service: { name: string } }) =>
   a.service.name.localeCompare(b.service.name);
-/** The engagements a schedule can be for: work under way or waiting to start. */
-const CURRENT = { status: { in: ['ACTIVE' as const, 'PENDING' as const] } };
-
-/** The service whose own work a deadline of this type is, when it has the same meaning. */
-const KIND_OF_TYPE: Partial<Record<DeadlineType, ServiceKind>> = {
-  TAX_FILING: 'ANNUAL_TAX',
-  ESTIMATED_TAX: 'QUARTERLY_TAX',
-  BOOKKEEPING: 'BOOKKEEPING',
-  PAYROLL: 'PAYROLL',
-};
-
-type Row = { cadence: ServiceSchedule['cadence']; dayOfPeriod: number };
-const scheduleOf = (row: Row | null | undefined): ServiceSchedule | null =>
-  row ? { cadence: row.cadence, dayOfMonth: row.dayOfPeriod } : null;
 /** An audit entry's before and after, as words a reader can tell apart. */
 const auditText = (s: ServiceSchedule | null) => (s ? `${s.cadence}_${s.dayOfMonth}` : null);
 
@@ -225,21 +215,11 @@ export class ComplianceSchedulesService {
     return inFirm(this.database, businessId, async (tx) => {
       const d = await tx.complianceDeadline.findFirst({
         where: { AND: [{ businessId, id }, reachWhere(actor)] },
-        select: {
-          id: true,
-          clientId: true,
-          type: true,
-          ...officialDueSelect,
-          engagement: { select: { service: { select: serviceSelect } } },
-        },
+        select: { ...scheduleSelect, ...officialDueSelect },
       });
       if (!d) throw errors.notFound();
       const officialDueOn = officialDueOnOf(d);
-      const service =
-        d.engagement?.service ?? (await this.onlyService(tx, businessId, d.clientId, d.type));
-      const item = service
-        ? await this.itemOf(tx, businessId, d.clientId, service)
-        : { source: 'AUTHORITY' as const, schedule: null };
+      const item = (await deadlineSchedules(tx, businessId, [d])).get(d.id)!;
       await this.audit.logIn(
         tx,
         'compliance.deadline.target-viewed',
@@ -248,37 +228,13 @@ export class ComplianceSchedulesService {
       );
       return {
         deadlineId: d.id,
-        service,
+        service: item.service,
         source: item.source,
         schedule: item.schedule,
         targetOn: item.schedule ? serviceTargetOn(item.schedule, officialDueOn) : officialDueOn,
         officialDueOn,
       };
     });
-  }
-
-  /**
-   * A deadline with no engagement (one a rule made): the client's one current service of the
-   * matching kind. None, or more than one, and the deadline has no schedule until it is linked.
-   */
-  private async onlyService(
-    tx: TxClient,
-    businessId: string,
-    clientId: string,
-    type: DeadlineType,
-  ) {
-    const kind = KIND_OF_TYPE[type];
-    if (!kind) return null;
-    const found = await tx.service.findMany({
-      where: {
-        businessId,
-        kind,
-        engagements: { some: { businessId, clientId, ...CURRENT } },
-      },
-      select: serviceSelect,
-      take: 2,
-    });
-    return found.length === 1 ? found[0]! : null;
   }
 
   // ---------- Shared ----------
@@ -318,34 +274,8 @@ export class ComplianceSchedulesService {
       },
       select: serviceSelect,
     });
-    const items: ClientServiceSchedule[] = [];
-    for (const service of services) {
-      items.push(await this.itemOf(tx, businessId, clientId, service));
-    }
-    return items.sort(byName);
-  }
-
-  private async itemOf(
-    tx: TxClient,
-    businessId: string,
-    clientId: string,
-    service: { id: string; name: string },
-  ): Promise<ClientServiceSchedule> {
-    const rows = await tx.clientServiceSchedule.findMany({
-      where: { businessId, clientId, serviceId: service.id },
-    });
-    const firm = await tx.firmServiceScheduleDefault.findUnique({
-      where: { businessId_serviceId: { businessId, serviceId: service.id } },
-    });
-    const from = (source: 'PORTAL' | 'STAFF' | 'INTAKE') =>
-      scheduleOf(rows.find((r) => r.source === source));
-    const all = {
-      portal: from('PORTAL'),
-      client: from('STAFF'),
-      intake: from('INTAKE'),
-      firmDefault: scheduleOf(firm),
-    };
-    return { service, ...all, ...effectiveSchedule(all) };
+    const itemOf = await loadSchedules(tx, businessId, [clientId]);
+    return services.map((service) => itemOf(clientId, service)).sort(byName);
   }
 
   /** Saves or removes one source's schedule; the service must be one of the client's (404). */

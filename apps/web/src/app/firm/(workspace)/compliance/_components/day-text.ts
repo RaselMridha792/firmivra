@@ -6,3 +6,9 @@ export const dayText = (date: string) =>
     day: 'numeric',
     year: 'numeric',
   });
+
+/** "3:00 PM" from a time of day. */
+export const timeText = (hhmm: string) => {
+  const [h = 0, m = 0] = hhmm.split(':').map(Number);
+  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+};

@@ -23,12 +23,15 @@ import {
   effectiveDue,
   fail,
   fiscalFactsOf,
+  movesOffWeekends,
   nowIso,
+  offWeekend,
   plus,
   statutoryAfter,
   toRow,
   today,
 } from './compliance-base';
+import { type MockSchedule, mockTargets } from './compliance-targets';
 
 /**
  * The calls Compliance Review 3 (firmivra-team #91, part 2) adds to `api.compliance`, as the API
@@ -41,6 +44,7 @@ interface Context {
   find: (deadlineId: string) => ComplianceDeadline;
   /** The stored recurring definitions and templates. */
   recurrences: ComplianceRecurrence[];
+  scheduleOf: (d: ComplianceDeadline) => MockSchedule;
   /** 403 FORBIDDEN for Staff. */
   staffBlocked: () => void;
   /** Every stored deadline, its Due Soon and Overdue worked out for today. */
@@ -54,23 +58,20 @@ interface Context {
   };
 }
 
-const weekday = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay();
-
 /** D05: the four due dates, as the API gives them (a firm date, or a schedule set so, never moves). */
 export function mockDueDates(
   d: ComplianceDeadline,
   recurrences: ComplianceRecurrence[],
 ): ComplianceDueDates {
   const original = d.statutoryDueOn ?? d.dueOn;
-  const schedule = d.recurrence && recurrences.find((r) => r.id === d.recurrence?.id);
-  const applies = schedule ? schedule.holidayRule !== 'NONE' : d.source !== 'FIRM';
-  const day = weekday(original);
-  const shift = !applies ? 0 : day === 6 ? 2 : day === 0 ? 1 : 0;
+  const applies = movesOffWeekends(d, recurrences);
+  const moved = applies ? offWeekend(original) : original;
   return {
     original: { date: original, basis: d.statutoryDueOn ? 'STATUTORY' : 'ENTERED' },
-    adjusted: shift
-      ? { date: plus(original, shift), movedFor: 'WEEKEND', applies }
-      : { date: null, movedFor: null, applies },
+    adjusted:
+      moved !== original
+        ? { date: moved, movedFor: 'WEEKEND', applies }
+        : { date: null, movedFor: null, applies },
     extendedFiling: { date: d.extendedDueOn, filedOn: d.extensionFiledOn },
     payment: {
       date: d.paymentDueOn,
@@ -84,16 +85,6 @@ const OPEN: readonly ComplianceDeadline['status'][] = [
   'IN_PROGRESS',
   'WAITING_ON_CLIENT',
 ];
-
-/** Whether the due date is only the original date, before it moved off a weekend. */
-const isUnadjusted = (d: ComplianceDeadline, dates: ComplianceDueDates) =>
-  dates.adjusted.date !== null && d.dueOn === dates.original.date;
-
-/** The day the deadline is past due after, as the API judges it. */
-function judgedDueOn(d: ComplianceDeadline, dates: ComplianceDueDates): string {
-  if (d.extendedDueOn) return d.extendedDueOn;
-  return isUnadjusted(d, dates) && dates.adjusted.date ? dates.adjusted.date : d.dueOn;
-}
 
 /** N1 / N2: the one next step, most urgent first, as the API judges it. */
 export function mockNextAction(
@@ -111,11 +102,10 @@ export function mockNextAction(
 export function mockOverview(
   d: ComplianceDeadline,
   recurrences: ComplianceRecurrence[],
+  schedule?: MockSchedule,
 ): ComplianceDeadlineOverview {
   const dueDates = mockDueDates(d, recurrences);
-  const officialDueOn =
-    dueDates.extendedFiling.date ?? dueDates.adjusted.date ?? dueDates.original.date;
-  const due = effectiveDue(d);
+  const due = d.extendedDueOn ?? d.dueOn;
   const upcoming = OPEN.includes(d.status)
     ? d.reminders
         .map((r) => ({ ...r, on: plus(due, -r.daysBefore) }))
@@ -124,12 +114,8 @@ export function mockOverview(
     : [];
   return {
     id: d.id,
-    officialDueOn,
-    internalTargetOn:
-      d.extendedDueOn === null && d.dueOn !== officialDueOn && !isUnadjusted(d, dueDates)
-        ? d.dueOn
-        : null,
-    nextAction: mockNextAction(d, judgedDueOn(d, dueDates)),
+    ...mockTargets(d, dueDates, schedule),
+    nextAction: mockNextAction(d, effectiveDue(d, recurrences)),
     nextReminder: upcoming[0] ?? null,
     dueDates,
   };
@@ -248,13 +234,18 @@ export function createReview3bMock({
   run,
   find,
   recurrences,
+  scheduleOf,
   staffBlocked,
   live,
   settings,
   library,
 }: Context): Methods {
   return {
-    deadlineOverview: (deadlineId) => run(() => mockOverview(find(deadlineId), recurrences)),
+    deadlineOverview: (deadlineId) =>
+      run(() => {
+        const d = find(deadlineId);
+        return mockOverview(d, recurrences, scheduleOf(d));
+      }),
     restoreRecurrence: (recurrenceId) =>
       run(() => {
         staffBlocked();
@@ -278,7 +269,7 @@ export function createReview3bMock({
         const { atRiskDays } = settings();
         const all: ComplianceWorkQueueItem[] = live()
           .map((d) => {
-            const judgedOn = judgedDueOn(d, mockDueDates(d, recurrences));
+            const judgedOn = d.effectiveDueOn;
             return {
               deadline: toRow(d),
               reasons: mockRiskReasons(d, judgedOn, atRiskDays),

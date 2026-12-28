@@ -150,6 +150,17 @@ const DEFAULT_RANGE_DAYS = 30;
 /** Firmivra's audit retention policy, as the API reads it (7 years). */
 const RETENTION_DAYS = 2555;
 
+/**
+ * Compliance Review 3, D03: a spec gives the firm its own audit history period, in days, with
+ * sessionStorage 'firmivra-mock:audit-retention-days'.
+ */
+function mockRetention() {
+  const own = Number(sessionStorage.getItem('firmivra-mock:audit-retention-days') ?? 0);
+  return own
+    ? { days: own, source: 'FIRM' as const, appDeletes: false as const }
+    : { days: RETENTION_DAYS, source: 'FIRMIVRA' as const, appDeletes: false as const };
+}
+
 let retained: readonly AuditEntry[] | undefined;
 
 /**
@@ -290,7 +301,7 @@ export function createAuditLogMock(options: { role?: MockFirmRole } = {}): Audit
         ...(q.action === 'access.'
           ? {}
           : { total: q.action === 'mock.exportcap.' ? 12_345 : all.length }),
-        retention: { days: RETENTION_DAYS, appDeletes: false as const },
+        retention: mockRetention(),
         client: chosen ? { id: chosen.id, name: chosen.displayName } : null,
       });
     },

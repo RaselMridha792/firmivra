@@ -126,7 +126,7 @@ describe("R08: a formula date counts from the client's saved fiscal year-end", (
     const business = fiscalDueDate(rule, 2026, facts(null), 'BUSINESS');
     expect(business.basis).toBe('UNKNOWN');
     expect(fiscalReason(business)).toBe(
-      'fiscal year-end unknown: none is saved on the client; the calendar-year date Mar 15, 2026 is shown until it is',
+      'fiscal year-end unknown: none is saved on the client; the calendar-year date Mar 15, 2026 is shown until one is saved',
     );
     expect(fiscalReason(fiscalDueDate(rule, 2026, facts(6, 30), 'BUSINESS'))).toBe(
       'fiscal year-end Jun 30, 2026 (saved on the client), due Sep 15, 2026',

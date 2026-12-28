@@ -234,7 +234,7 @@ export function mockFiscalDue(
       ? `fiscal year-end ${dayWords(yearEnd)} (saved on the client), due ${dayWords(dueOn)}`
       : basis === 'CALENDAR_FALLBACK'
         ? `calendar-year fallback: no fiscal year-end saved, so the year ending ${dayWords(yearEnd)} is used, due ${dayWords(dueOn)}`
-        : `fiscal year-end unknown: none is saved on the client; the calendar-year date ${dayWords(dueOn)} is shown until it is`;
+        : `fiscal year-end unknown: none is saved on the client; the calendar-year date ${dayWords(dueOn)} is shown until one is saved`;
   return { dueOn, yearEnd, basis, reason };
 }
 
@@ -1462,7 +1462,7 @@ export function createLibraryMock(ctx: Context) {
         s.deadlineId = d.id;
         s.decidedBy = mockMe;
         s.decidedAt = nowIso();
-        return fresh(d, store.settings);
+        return fresh(d, store.settings, store.recurrences);
       }),
     dismissSuggestion: (suggestionId, body) =>
       run(() => {

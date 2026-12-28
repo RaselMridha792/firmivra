@@ -17,7 +17,9 @@ import {
   addDays,
   adjustForHoliday,
   day,
+  effectiveDue as effectiveDueOf,
   isoDay,
+  movesOffWeekends,
   parseDay,
   statutoryAfter,
 } from './compliance.shared.js';
@@ -32,13 +34,6 @@ export interface DueDateFields {
   source: DeadlineSource;
   recurrence: { holidayRule: HolidayRule } | null;
 }
-
-/**
- * Whether a weekend or holiday moves the deadline's official date: never when its recurring
- * definition says not to, nor for the firm's own internal date.
- */
-const movesOffWeekends = (d: Pick<DueDateFields, 'source' | 'recurrence'>) =>
-  d.recurrence ? d.recurrence.holidayRule !== 'NONE' : d.source !== 'FIRM';
 
 /**
  * D05 (Compliance Review 3): the original, weekend/holiday-adjusted, extended filing and payment
@@ -84,10 +79,9 @@ export const officialDueSelect = {
   recurrence: { select: { holidayRule: true } },
 } satisfies Prisma.ComplianceDeadlineSelect;
 
-/** The official due date: the extended filing date, else the adjusted one, else the original. */
+/** officialDueOf, from the stored dates. */
 export function officialDueOnOf(d: DueDateFields): string {
-  const dates = dueDatesOf(d);
-  return dates.extendedFiling.date ?? dates.adjusted.date ?? dates.original.date;
+  return officialDueOf(dueDatesOf(d));
 }
 
 /** The open statuses: anything else (Completed, Not Applicable, Cancelled) needs nothing more. */
@@ -120,31 +114,33 @@ export interface HeaderFields extends DueDateFields {
 }
 
 /** Whether the due date is only the original date, before the move off a weekend or holiday. */
-const isUnadjusted = (d: DueDateFields, dates: ComplianceDueDates) =>
+export const isUnadjusted = (d: DueDateFields, dates: ComplianceDueDates) =>
   dates.adjusted.date !== null && isoDay(d.dueOn) === dates.original.date;
 
 /**
  * The day a deadline is past due after: the extended date when there is one, else the firm's due
  * date, or the adjusted date when the due date is only the weekend or holiday original.
  */
-export function judgedDueOn(d: DueDateFields): string {
-  const dates = dueDatesOf(d);
-  if (dates.extendedFiling.date) return dates.extendedFiling.date;
-  return isUnadjusted(d, dates) && dates.adjusted.date ? dates.adjusted.date : isoDay(d.dueOn);
-}
+export const judgedDueOn = (d: DueDateFields): string => isoDay(effectiveDueOf(d));
 
 /**
- * Red-N1: the deadline header. The official due date is the extended filing date when an
- * extension was filed, else the weekend/holiday-adjusted date, else the original; the firm's
- * internal target is its own due date only when that is another day the firm chose (never just
- * the original date before it moved off a weekend or holiday). The next reminder is the
- * earliest one still to come (on or after `today`, the firm's day) on an open deadline.
+ * Red-N1: the official due date: the extended filing date when an extension was filed, else the
+ * weekend/holiday-adjusted date, else the original.
  */
-export function headerOf(d: HeaderFields, today: string): Omit<ComplianceDeadlineOverview, 'id'> {
+export const officialDueOf = (dates: ComplianceDueDates): string =>
+  dates.extendedFiling.date ?? dates.adjusted.date ?? dates.original.date;
+
+/**
+ * Red-N1: the deadline header, but for its official due date and the firm's targets (see
+ * targetsOf). The next reminder is the earliest one still to come (on or after `today`, the
+ * firm's day) on an open deadline.
+ */
+export function headerOf(
+  d: HeaderFields,
+  today: string,
+): Pick<ComplianceDeadlineOverview, 'nextAction' | 'nextReminder' | 'dueDates'> {
   const dueDates = dueDatesOf(d);
-  const officialDueOn = officialDueOnOf(d);
-  const working = isoDay(d.dueOn);
-  const effectiveDue = day(d.extendedDueOn) ?? working;
+  const effectiveDue = day(d.extendedDueOn) ?? isoDay(d.dueOn);
   const open = OPEN.includes(d.status);
   const upcoming: ComplianceNextReminder[] = open
     ? d.reminders
@@ -158,11 +154,6 @@ export function headerOf(d: HeaderFields, today: string): Omit<ComplianceDeadlin
         .sort((a, b) => a.on.localeCompare(b.on))
     : [];
   return {
-    officialDueOn,
-    internalTargetOn:
-      d.extendedDueOn === null && working !== officialDueOn && !isUnadjusted(d, dueDates)
-        ? working
-        : null,
     nextAction: nextActionOf(
       { status: d.status, assignedUserId: d.assignedUserId, effectiveDue: judgedDueOn(d) },
       today,

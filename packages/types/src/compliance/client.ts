@@ -18,7 +18,6 @@ import {
   ComplianceCalendarMonthQuery,
   ComplianceDeadline,
   ComplianceDeadlineId,
-  ComplianceDeadlinePage,
   ComplianceDeadlinesQuery,
   ComplianceOk,
   ComplianceSummary,
@@ -30,6 +29,7 @@ import {
   SaveRemindersRequest,
   UpdateComplianceDeadlineRequest,
 } from './schemas.js';
+import { ComplianceDeadlinePage } from './targets.js';
 import {
   ComplianceCalendar,
   ComplianceCalendarDiff,

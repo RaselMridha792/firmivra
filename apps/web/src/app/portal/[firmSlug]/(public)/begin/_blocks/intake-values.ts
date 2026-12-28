@@ -404,6 +404,24 @@ export function stepIssues(
   return issues.filter((issue) => issue.step === step.key);
 }
 
+/**
+ * Where a form left earlier opens again: the first step not saved yet, or saved with something
+ * still missing (Back and Save and Continue Later save a step as it is). The last one when every
+ * step is done.
+ */
+export function resumeStep(
+  definition: IntakeFormDefinition,
+  steps: readonly IntakeStep[],
+  savedSteps: readonly string[],
+  values: ScreenValues,
+  uploads: readonly IntakeUpload[],
+): string {
+  const open = steps.find(
+    (s) => !savedSteps.includes(s.key) || stepIssues(definition, s, values, uploads).length > 0,
+  );
+  return (open ?? steps.at(-1))?.key ?? '';
+}
+
 /** The problems a save of this step would find (formats and limits; nothing is required). */
 export function saveIssues(
   definition: IntakeFormDefinition,

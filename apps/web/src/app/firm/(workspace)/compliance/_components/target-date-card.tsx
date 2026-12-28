@@ -1,9 +1,9 @@
 'use client';
 
 import {
+  type ComplianceInternalTarget,
   type ComplianceTarget,
   scheduledDayFor,
-  type ScheduleSource,
   serviceScheduleText,
 } from '@firmivra/types';
 import { Button, Modal } from '@firmivra/ui';
@@ -14,28 +14,22 @@ import { useMyGrants } from '../../../../../lib/my-grants';
 import { useApiQuery } from '../../../../../lib/query';
 import { COMPLIANCE_ERRORS, COMPLIANCE_KEY, dayText, quiet, subtle } from './compliance-shared';
 import { DetailCard, Facts } from './detail-card';
+import { TARGET_SOURCE, targetBasis, targetText } from './internal-target';
 
-/** D01: where a target date comes from, in the firm's words. */
-export const TARGET_SOURCE: Record<ScheduleSource, string> = {
-  PORTAL: "Client's portal preference",
-  CLIENT: "Client's schedule, set by your team",
-  INTAKE: "Client's schedule, from their intake form",
-  FIRM_DEFAULT: 'Firm default for this service',
-  AUTHORITY: "The authority's date",
-};
-
-export const useTarget = (deadlineId: string) =>
+const useTarget = (deadlineId: string) =>
   useApiQuery([...COMPLIANCE_KEY, 'deadline', deadlineId, 'target'], () =>
     api.compliance.deadlineTarget(deadlineId),
   );
 
 /** Why the target is that day, when the schedule alone does not say it. */
-function targetNote(t: ComplianceTarget): string {
+function targetNote(t: ComplianceTarget, other: ComplianceInternalTarget | null): string {
   if (!t.service) {
     return 'This deadline is not tied to one of the client’s services, so no schedule applies. Choose the engagement in Edit to use one.';
   }
   if (!t.schedule) {
-    return 'No schedule is on file for this service, so the target is the official due date.';
+    return other
+      ? 'No schedule is on file for this service.'
+      : 'No schedule is on file for this service, so the target is the official due date.';
   }
   return scheduledDayFor(t.schedule, t.officialDueOn) > t.officialDueOn
     ? 'The scheduled day comes after the official due date, so the target is the official due date.'
@@ -44,13 +38,23 @@ function targetNote(t: ComplianceTarget): string {
 
 /**
  * Compliance Review 3, D01: the firm's target date for this deadline, which schedule gave it and
- * where that schedule is changed. It is always shown apart from the official due date.
+ * where that schedule is changed. It is always shown apart from the official due date. With no
+ * schedule, `internal` (the header's target: the firm's own date or a lead time) is the target.
  */
-export function TargetDateCard({ deadlineId, clientId }: { deadlineId: string; clientId: string }) {
+export function TargetDateCard({
+  deadlineId,
+  clientId,
+  internal,
+}: {
+  deadlineId: string;
+  clientId: string;
+  internal: ComplianceInternalTarget | null;
+}) {
   const query = useTarget(deadlineId);
   const can = useMyGrants();
   const [open, setOpen] = useState<'client' | 'firm'>();
   const t = query.data;
+  const other = t && !t.schedule ? internal : null;
   const edit = can('COMPLIANCE', 'EDIT');
   return (
     <DetailCard title="Target Date" testId="detail-target">
@@ -58,14 +62,14 @@ export function TargetDateCard({ deadlineId, clientId }: { deadlineId: string; c
         <>
           <Facts
             rows={[
-              ['Target date', dayText(t.targetOn)],
-              ['Comes from', TARGET_SOURCE[t.source]],
+              ['Target date', other ? targetText(other) : dayText(t.targetOn)],
+              ['Comes from', other ? targetBasis(other) : TARGET_SOURCE[t.source]],
               ['Service', t.service?.name ?? '—'],
               ['Schedule', t.schedule ? serviceScheduleText(t.schedule) : '—'],
               ['Official due date', dayText(t.officialDueOn)],
             ]}
           />
-          <p className={`${quiet} mt-2`}>{targetNote(t)}</p>
+          <p className={`${quiet} mt-2`}>{targetNote(t, other)}</p>
         </>
       ) : (
         <p className={quiet}>

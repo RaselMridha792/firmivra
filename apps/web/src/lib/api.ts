@@ -4,6 +4,7 @@ import {
   createAdminBillingClient,
   createAdminCrmClient,
   createAdminWebsiteClient,
+  createPublicPlansClient,
   createAdminSalesClient,
   createAdminSubscriptionsClient,
   createAdminTeamClient,
@@ -244,6 +245,7 @@ import { myBookkeepingTermsMock } from '../mocks/my-bookkeeping-terms';
 import { createPortalInvitationsMock, portalInvitationMock } from '../mocks/portal-invitations';
 import { createClientPortalMock } from '../mocks/client-portal';
 import { createAdminWebsiteMock } from '../mocks/admin-website';
+import { createPublicPlansMock } from '../mocks/public-plans';
 import { createWorkspacesMock, myReportsMock } from '../mocks/workspaces';
 import { MOCK_ROLE, failable, mocked, mockedEmpty } from './mock';
 import { announcingFetch, announcingTasksMock } from './data-changes';
@@ -387,7 +389,7 @@ export const api = {
   /** Settings > Payments' Invoice Defaults, Reminders & Automations, Taxes & Fees (IP-F13). */
   paymentPreferences:
     dev && mocked('paymentPreferences')
-      ? createPaymentPreferencesMock({ role: MOCK_ROLE })
+      ? failable('paymentPreferences', createPaymentPreferencesMock({ role: MOCK_ROLE }))
       : createPaymentPreferencesClient(request),
   profileChanges:
     dev && mocked('profileChanges')
@@ -423,7 +425,7 @@ export const api = {
   /** Tax returns per client and year (R10): firm side. */
   taxReturns:
     dev && mocked('taxReturns')
-      ? createTaxReturnsMock({ role: MOCK_ROLE })
+      ? failable('taxReturns', createTaxReturnsMock({ role: MOCK_ROLE }))
       : createTaxReturnsClient(request),
   /** Tax Returns workspace (R55 contract): overview, a return's workspace, review and e-file. */
   taxReturnWorkspace:
@@ -759,6 +761,11 @@ export const api = {
   /** Super Admin Website Management (Q35): authorized embed origins and embed snippets. */
   adminWebsite:
     dev && mocked('adminWebsite') ? createAdminWebsiteMock() : createAdminWebsiteClient(request),
+  /** The public website's Packages & Pricing (FIR-70 H05): the active plans, signed out. */
+  publicPlans:
+    dev && mocked('publicPlans')
+      ? failable('publicPlans', createPublicPlansMock({ empty: mockedEmpty('publicPlans') }))
+      : createPublicPlansClient(request),
   /** Super Admin Sales (R60 on R0's B5 and D1): the Sales Center and the pipeline. Mock: mocks/admin-sales.ts until the screens switch. */
   adminSales: createAdminSalesClient(request),
   /** Super Admin Subscriptions (R60 on R0's stage A, B3 and the MRR rollup): the cards, the table and the detail panel. Mock: mocks/admin-subscriptions.ts until the screen switches. */
@@ -827,7 +834,7 @@ export const api = {
   /** Invoices (R7): the firm's invoices with lines; create, send, cancel (docs/api/invoices.yaml). */
   invoices:
     dev && mocked('invoices')
-      ? createInvoicesMock({ role: MOCK_ROLE })
+      ? failable('invoices', createInvoicesMock({ role: MOCK_ROLE }))
       : createInvoicesClient(request),
   /** Invoices (R7): the signed-in client's invoices and Pay Now (Stripe checkout), per firm (portal). */
   myInvoices: (firmSlug: string) =>

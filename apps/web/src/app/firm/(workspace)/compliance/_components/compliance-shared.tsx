@@ -37,7 +37,7 @@ export const STATUS_LABEL: Record<ComplianceDisplayStatus, string> = {
   DUE_SOON: 'Due Soon',
   IN_PROGRESS: 'In Progress',
   WAITING_ON_CLIENT: 'Waiting on Client',
-  OVERDUE: 'Overdue',
+  OVERDUE: 'Past Due',
   COMPLETED: 'Completed',
   NOT_APPLICABLE: 'Not Applicable',
   CANCELLED: 'Cancelled',
@@ -113,7 +113,7 @@ export function PriorityPill({ priority }: { priority: TaskPriority }) {
   );
 }
 
-export { dayText } from './day-text';
+export { dayText, timeText } from './day-text';
 export const stamp = (iso: string) =>
   new Date(iso).toLocaleString('en-US', {
     month: 'short',
@@ -122,10 +122,6 @@ export const stamp = (iso: string) =>
     hour: 'numeric',
     minute: '2-digit',
   });
-export const timeText = (hhmm: string) => {
-  const [h = 0, m = 0] = hhmm.split(':').map(Number);
-  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
-};
 export const shortName = (name: string) => {
   const parts = name.split(/\s+/).filter(Boolean);
   return parts.length < 2 ? name : `${parts[0]?.[0]}. ${parts.slice(1).join(' ')}`;

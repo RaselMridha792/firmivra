@@ -73,9 +73,8 @@ test('D01: the target follows the client, then the firm, and never moves the due
   await expect(card).toContainText('Monthly, by the 10th of every month');
   await expect(card).toContainText('May 20, 2031');
   await expect(page.getByTestId('headline-official')).toHaveText('May 20, 2031');
-  await expect(page.getByTestId('headline-target')).toContainText(
-    "May 10, 2031 (Client's portal preference)",
-  );
+  await expect(page.getByTestId('headline-target')).toHaveText('May 10, 2031');
+  await expect(page.getByTestId('headline-target-basis')).toHaveText("Client's portal preference.");
   await shot(page, 'd01-target');
   await fits(page);
 

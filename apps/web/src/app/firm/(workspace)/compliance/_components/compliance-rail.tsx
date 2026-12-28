@@ -76,11 +76,11 @@ export function DeadlineCalendar({
     }),
   );
   const counts = new Map((cal.data?.days ?? []).map((day) => [day.date, day.counts]));
-  const todayKey = isoDay(new Date());
+  const [todayKey] = useState(() => isoDay(new Date()));
   const monthTitle = month.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const legend: [string, string][] = [
     ['Upcoming', 'bg-info'],
-    ['Overdue', 'bg-danger'],
+    ['Past Due', 'bg-danger'],
     ['Due Soon', 'bg-warning'],
     ['Completed', 'bg-success'],
   ];
@@ -125,7 +125,7 @@ export function DeadlineCalendar({
                 const c = counts.get(key);
                 const dots: [number | undefined, string, string][] = [
                   [c?.upcoming, 'bg-info', 'upcoming'],
-                  [c?.overdue, 'bg-danger', 'overdue'],
+                  [c?.overdue, 'bg-danger', 'past due'],
                   [c?.dueSoon, 'bg-warning', 'due soon'],
                   [c?.completed, 'bg-success', 'completed'],
                 ];
@@ -225,7 +225,7 @@ export function AtRiskCard({
   const rows = summary?.atRiskClients ?? [];
   const why = (r: (typeof rows)[number]) =>
     [
-      r.overdueCount ? `${r.overdueCount} overdue` : '',
+      r.overdueCount ? `${r.overdueCount} past due` : '',
       r.highPriorityUpcomingCount ? `${r.highPriorityUpcomingCount} upcoming (high priority)` : '',
       r.waitingOnClientCount ? `${r.waitingOnClientCount} waiting on client` : '',
     ]

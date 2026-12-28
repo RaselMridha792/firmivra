@@ -538,6 +538,7 @@ describe('creating and reading deadlines', () => {
       reminders: [{ daysBefore: 3, inApp: false, channels: ['SMS'] }],
     });
     expect(own.reminders).toEqual([{ daysBefore: 3, inApp: false, channels: ['SMS'] }]);
+    expect(own.remindersInherited).toBe(false);
   });
 
   it('refuses a bad request', async () => {
@@ -2020,15 +2021,31 @@ describe('the overview, lists, calendar and exports', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     const lines = res.text.trim().split('\r\n');
     expect(lines[0]).toBe(
-      'Due date,Deadline,Client,Type,Agency,Form,Tax year,State,Status,Priority,Assigned to',
+      'Due date,Deadline,Client,Type,Agency,Form,Tax year,State,Status,Priority,Assigned to,' +
+        'Official due date,Internal target,Official payment date,Payment internal target',
     );
     expect(lines).toHaveLength(1 + 4);
     expect(lines.slice(1).every((l) => l.includes("'=SUM(A1)"))).toBe(true);
     expect(res.text).not.toMatch(/,=SUM/);
+    // R09: statuses in the screens' words, so a passed date reads Past Due.
+    const past = await call(
+      'get',
+      '/compliance/deadlines/export?status=OVERDUE',
+      people.ownerA,
+      undefined,
+      ids.firmC,
+    );
+    const pastLines = past.text.trim().split('\r\n').slice(1);
+    expect(pastLines).toHaveLength(2);
+    expect(pastLines.every((l) => l.includes(',Past Due,'))).toBe(true);
+    expect(past.text).not.toMatch(/overdue,/i);
     expect(
       (
         await asOwner(ids.firmD, (tx) =>
-          tx.auditLog.findMany({ where: { action: 'compliance.deadlines.exported' } }),
+          tx.auditLog.findMany({
+            // The database owner reads every firm's rows, and firm C was exported above.
+            where: { businessId: ids.firmD, action: 'compliance.deadlines.exported' },
+          }),
         )
       ).length,
     ).toBe(1);
@@ -3691,6 +3708,7 @@ describe('applicability rules and suggestions', () => {
       calendarEntry: { id: entry, authority: `Rules ${run}`, effectiveYear: 2031 },
     });
     expect(d.applicabilityReason).toContain('v4');
+    expect(d.remindersInherited).toBe(true);
     expect(d.reminders).toEqual(
       await call('get', '/compliance/settings', people.ownerA).then(
         (r) => (r.body as { defaultReminders: unknown[] }).defaultReminders,
@@ -3856,6 +3874,7 @@ describe('applicability rules and suggestions', () => {
       recurrence: { id: r.id },
       assignedTo: { userId: people.adminA.id },
       reminders: [{ daysBefore: 5, inApp: true, channels: ['EMAIL'] }],
+      remindersInherited: false,
     });
     expect(detail.tasks).toHaveLength(1);
     expect((await get(d.id)).applicabilityReason).toContain('applies');
