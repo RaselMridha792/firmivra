@@ -6,18 +6,16 @@ import { useFieldArray, useForm, useWatch } from 'react-hook-form';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
 import { useApiMutation } from '../../../../../lib/query';
+import { useFirmToday } from './inv-shared';
 const cents = (input: string | number) => {
   const value = String(input);
   if (!/^\d+(\.\d{1,2})?$/.test(value)) return NaN;
   const [whole = '0', fraction = ''] = value.split('.');
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
 };
-const localToday = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-};
 export function InvoiceForm({ clientId, onClose }: { clientId: string; onClose: () => void }) {
-  const today = localToday();
+  // The firm's calendar day (never the computer's): a due date before it is refused.
+  const today = useFirmToday();
   const form = useForm<CreateInvoiceRequest>({
     resolver: zodResolver(CreateInvoiceRequest),
     defaultValues: {
@@ -44,7 +42,7 @@ export function InvoiceForm({ clientId, onClose }: { clientId: string; onClose: 
         noValidate
         data-testid="invoice-form"
         onSubmit={form.handleSubmit((body) => {
-          if (body.dueOn < localToday()) {
+          if (today && body.dueOn < today) {
             form.setError('dueOn', { message: 'Choose today or a future date' });
             return;
           }

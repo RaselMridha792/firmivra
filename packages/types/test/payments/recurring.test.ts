@@ -5,9 +5,15 @@ import {
   CreateInvoiceRequest,
   InvoiceRecurrenceInput,
   RECURRING_FREQUENCY_LABELS,
+  RECURRING_NOT_DRAFT_ERROR,
+  RECURRING_STARTED_ERROR,
   recurrenceLabel,
+  recurrenceLocked,
+  recurrenceProblem,
+  recurrenceWaiting,
   RecurringFrequency,
   recurringPeriodOn,
+  sameRecurrence,
 } from '../../src/index.js';
 
 const days = (start: string, rule: Parameters<typeof recurringPeriodOn>[1], n = 4) =>
@@ -117,5 +123,62 @@ describe('the Recurring settings a draft carries', () => {
         recurring: { frequency: 'WEEKLY', endOn: '2026-11-17' },
       }).success,
     ).toBe(true);
+  });
+});
+
+describe('an edit against the schedule it belongs to (Invoices Review 3 R05)', () => {
+  const none = { intervalCount: null, intervalUnit: null, endOn: null, maxOccurrences: null };
+  const monthly = { frequency: 'MONTHLY', ...none } as const;
+
+  it('waits only while paused with nothing made', () => {
+    expect(recurrenceWaiting({ status: 'PAUSED', occurrences: 0 })).toBe(true);
+    expect(recurrenceWaiting({ status: 'PAUSED', occurrences: 1 })).toBe(false);
+    expect(recurrenceWaiting({ status: 'ACTIVE', occurrences: 0 })).toBe(false);
+    expect(recurrenceWaiting({ status: 'ENDED', occurrences: 0 })).toBe(false);
+  });
+
+  it('is the same when left out or when every value matches; off or any change is not', () => {
+    expect(sameRecurrence(monthly, undefined)).toBe(true);
+    expect(sameRecurrence(monthly, { frequency: 'MONTHLY' })).toBe(true);
+    expect(sameRecurrence(monthly, monthly)).toBe(true);
+    expect(sameRecurrence(monthly, null)).toBe(false);
+    expect(sameRecurrence(monthly, { frequency: 'WEEKLY' })).toBe(false);
+    expect(sameRecurrence(monthly, { frequency: 'MONTHLY', maxOccurrences: 6 })).toBe(false);
+    expect(sameRecurrence(monthly, { frequency: 'MONTHLY', endOn: '2027-01-01' })).toBe(false);
+    const custom = {
+      ...none,
+      frequency: 'CUSTOM',
+      intervalCount: 3,
+      intervalUnit: 'WEEK',
+    } as const;
+    expect(sameRecurrence(custom, { ...custom, intervalCount: 2 })).toBe(false);
+    expect(sameRecurrence(custom, { ...custom, intervalUnit: 'MONTH' })).toBe(false);
+  });
+
+  it('takes no schedule on a one-time invoice past its draft; nothing named still passes', () => {
+    const oneTime = (status: string) => ({ status, recurring: null });
+    expect(recurrenceLocked(oneTime('DRAFT'))).toBe(false);
+    expect(recurrenceProblem(oneTime('DRAFT'), monthly)).toBeNull();
+    for (const status of ['SCHEDULED', 'OPEN']) {
+      expect(recurrenceLocked(oneTime(status))).toBe(true);
+      expect(recurrenceProblem(oneTime(status), monthly)).toBe(RECURRING_NOT_DRAFT_ERROR);
+      expect(recurrenceProblem(oneTime(status), null)).toBeNull();
+      expect(recurrenceProblem(oneTime(status), undefined)).toBeNull();
+    }
+  });
+
+  it('refuses a change to a started schedule, or to a waiting one once the invoice is sent', () => {
+    const started = { ...monthly, status: 'ACTIVE', occurrences: 1 } as const;
+    const waits = { ...monthly, status: 'PAUSED', occurrences: 0 } as const;
+    expect(recurrenceProblem({ status: 'DRAFT', recurring: started }, null)).toBe(
+      RECURRING_STARTED_ERROR,
+    );
+    expect(recurrenceProblem({ status: 'DRAFT', recurring: started }, monthly)).toBeNull();
+    for (const status of ['DRAFT', 'SCHEDULED'])
+      expect(recurrenceProblem({ status, recurring: waits }, null)).toBeNull();
+    expect(recurrenceProblem({ status: 'OPEN', recurring: waits }, null)).toBe(
+      RECURRING_NOT_DRAFT_ERROR,
+    );
+    expect(recurrenceProblem({ status: 'OPEN', recurring: waits }, monthly)).toBeNull();
   });
 });
