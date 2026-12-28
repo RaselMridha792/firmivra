@@ -96,6 +96,42 @@ test('each chart names the days or years it covers', async ({ page }) => {
   expect(usDay(`${year}-01-01`)).toBe(text.slice(0, 10));
 });
 
+test('a deleted draft leaves the Payment Status count; the month names stay under their bars', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(app('/invoices'));
+  const status = page.getByTestId('invoice-status-chart');
+  await status.getByLabel('Status counted').selectOption('DRAFT');
+  const drafts = async () =>
+    Number(/(\d+)\s*Invoices/.exec((await status.innerText()).replace(/\s+/g, ' '))?.[1]);
+  await expect.poll(drafts, { timeout: 60_000 }).toBeGreaterThan(0);
+  const before = await drafts();
+  await page.getByRole('tab', { name: /^Draft/ }).click();
+  await page
+    .getByRole('button', { name: /^Actions for / })
+    .first()
+    .click();
+  await page.getByRole('menuitem', { name: 'Delete Draft' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete Draft' }).click();
+  if (before > 1) await expect.poll(drafts).toBe(before - 1);
+  else await expect(status).toContainText('No invoices match.');
+
+  // Each month's name is centred under its bars, December inside the card.
+  const activity = page.getByTestId('invoice-activity');
+  const names = activity.getByTestId('activity-months').getByRole('listitem');
+  await expect(names).toHaveCount(12);
+  const bars = activity.getByRole('img').locator('> li');
+  for (const i of [0, 6, 11]) {
+    const name = (await names.nth(i).boundingBox())!;
+    const bar = (await bars.nth(i).boundingBox())!;
+    expect(Math.abs(name.x + name.width / 2 - (bar.x + bar.width / 2))).toBeLessThan(2);
+  }
+  const card = (await activity.boundingBox())!;
+  const dec = (await names.nth(11).locator('span').first().boundingBox())!;
+  expect(dec.x + dec.width).toBeLessThanOrEqual(card.x + card.width);
+});
+
 test('a typed tax rate taxes only the taxable lines, rounded half up', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto(app('/settings/payments'));

@@ -45,7 +45,7 @@ const MONTHS = [
 ];
 
 /** "ANNUAL_TAX" as "Annual Tax". */
-const words = (code: string) =>
+export const words = (code: string) =>
   code
     .toLowerCase()
     .split('_')

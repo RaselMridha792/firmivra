@@ -120,7 +120,8 @@ describe('GET /business/invoices/work-queue (R10)', () => {
     expectOk(await resend());
     expect(await outcomes(inv.id)).toEqual(['FAILED', 'FAILED', 'SENT']);
     expect(ids(await queue(), 'FAILED_SENDS')).not.toContain(inv.id);
-  });
+    // Four sends, each with its PDF: over 30 seconds on a busy CI machine.
+  }, 90_000);
 
   it('never lists canceled, archived or paid invoices', async () => {
     const canceled = await refused(async () => send((await create(t.ids.one)).id));
