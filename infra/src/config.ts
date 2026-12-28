@@ -8,6 +8,11 @@ export interface CustomDomain {
   hostedZoneId: string;
   /** Host of each site inside the zone. */
   hosts: { admin: string; app: string; portal: string };
+  /**
+   * Host of the public website (home, pricing, legal pages), served by the same web app on any host
+   * that is not one of `hosts`. Unset: no website distribution and no DNS records for it.
+   */
+  websiteHost?: string;
 }
 
 /**
@@ -116,6 +121,8 @@ export const DEV_FIRMIVRA_COM: CustomDomain = {
     app: 'app.dev.firmivra.com',
     portal: 'portal.dev.firmivra.com',
   },
+  // The website preview for Octavia's review (Rasel, Dec 28). Prod has none until she approves it.
+  websiteHost: 'dev.firmivra.com',
 };
 
 const dev: EnvConfig = {
