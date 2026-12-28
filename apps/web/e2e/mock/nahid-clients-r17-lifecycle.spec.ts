@@ -38,6 +38,10 @@ test('R17: Mark Inactive is a status only; Archive says what stops until Restore
     'no service, message or invoice can be added for them, automations send them nothing',
   );
   await expect(archive).toContainText('Restore brings them back with the status they had.');
+  // The lead's Dec 27 answer: archiving keeps the portal sign-in and the client's own files.
+  await expect(archive.getByTestId('archive-portal')).toHaveText(
+    'They can still sign in to the client portal and see their own files.',
+  );
   await page.screenshot({ path: `${shots}/archive-dialog.png` });
   await archive.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(archive).toBeHidden();
