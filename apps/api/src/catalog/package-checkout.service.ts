@@ -20,7 +20,7 @@ import type { Env } from '../config/env.js';
 import { DATABASE } from '../database/database.module.js';
 import { errorName, Notifier } from '../notifications/notifier.js';
 import { NOTIFY_SERVICE, type NotifyService } from '../notify/notify.types.js';
-import { firmToday, toDate } from '../payments/invoices/invoice-view.js';
+import { defaultMemo, firmToday, toDate } from '../payments/invoices/invoice-view.js';
 import { InvoicesService } from '../payments/invoices/invoices.service.js';
 import { packagePublicState } from './catalog-packages.service.js';
 import {
@@ -987,6 +987,8 @@ export class PackageCheckoutService {
         discountReason: quote.discountCents > 0 ? discountReason : null,
         dueOn: toDate(today),
         paymentTerms: 'due_on_receipt',
+        // Invoices Review 3 R16: the firm's Default memo is printed on every new invoice.
+        notesToClient: await defaultMemo(tx, businessId),
         // The client is in the checkout: the order's page shows it, no email goes out here.
         emailClient: false,
       },

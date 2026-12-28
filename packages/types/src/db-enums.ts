@@ -1444,8 +1444,18 @@ export type ReportDateRule = z.infer<typeof ReportDateRule>;
 export const RevenueBasis = z.enum(['COLLECTED', 'INVOICED']);
 export type RevenueBasis = z.infer<typeof RevenueBasis>;
 
-export const ReportFrequency = z.enum(['DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'ANNUAL']);
+export const ReportFrequency = z.enum([
+  'DAILY',
+  'WEEKLY',
+  'MONTHLY',
+  'QUARTERLY',
+  'ANNUAL',
+  'CUSTOM',
+]);
 export type ReportFrequency = z.infer<typeof ReportFrequency>;
+
+export const ReportIntervalUnit = z.enum(['DAY', 'WEEK', 'MONTH']);
+export type ReportIntervalUnit = z.infer<typeof ReportIntervalUnit>;
 
 export const ReportFormat = z.enum(['PDF', 'XLSX', 'CSV']);
 export type ReportFormat = z.infer<typeof ReportFormat>;
@@ -1454,8 +1464,15 @@ export type ReportFormat = z.infer<typeof ReportFormat>;
 export const ReportRunKind = z.enum(['VIEW', 'EXPORT', 'SCHEDULED', 'SNAPSHOT']);
 export type ReportRunKind = z.infer<typeof ReportRunKind>;
 
-export const ReportRunStatus = z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED']);
+export const ReportRunStatus = z.enum(['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELED']);
 export type ReportRunStatus = z.infer<typeof ReportRunStatus>;
+
+export const ReportDeliveryChannel = z.enum(['EMAIL', 'IN_APP']);
+export type ReportDeliveryChannel = z.infer<typeof ReportDeliveryChannel>;
+
+/** SENT: the provider accepted it. DELIVERED: a provider event confirmed it, never assumed. */
+export const ReportDeliveryStatus = z.enum(['QUEUED', 'SENT', 'DELIVERED', 'FAILED', 'CANCELED']);
+export type ReportDeliveryStatus = z.infer<typeof ReportDeliveryStatus>;
 
 /** Firmivra's own workflow status for a payroll client, not the provider's. */
 export const PayrollClientStatus = z.enum([
@@ -1763,6 +1780,24 @@ export const PermissionCapability = z.enum([
   'EXPORT',
 ]);
 export type PermissionCapability = z.infer<typeof PermissionCapability>;
+
+/** How often a service's work repeats for a client (Compliance Review 3, D01). */
+export const ServiceScheduleCadence = z.enum(['MONTHLY', 'QUARTERLY', 'SEMI_ANNUAL', 'ANNUAL']);
+export type ServiceScheduleCadence = z.infer<typeof ServiceScheduleCadence>;
+
+/** Where a client's schedule comes from: the client in the portal, an intake answer, or staff. */
+export const ServiceScheduleSource = z.enum(['PORTAL', 'INTAKE', 'STAFF']);
+export type ServiceScheduleSource = z.infer<typeof ServiceScheduleSource>;
+
+/** SCHEDULED: a deadline's reminder rule fired. MANUAL: a staff member pressed Send Reminder Now. */
+export const ComplianceReminderKind = z.enum(['SCHEDULED', 'MANUAL']);
+export type ComplianceReminderKind = z.infer<typeof ComplianceReminderKind>;
+
+export const ComplianceReminderChannel = z.enum(['IN_APP', 'EMAIL', 'SMS']);
+export type ComplianceReminderChannel = z.infer<typeof ComplianceReminderChannel>;
+
+export const ComplianceReminderStatus = z.enum(['SENT', 'FAILED']);
+export type ComplianceReminderStatus = z.infer<typeof ComplianceReminderStatus>;
 
 export const AutomationCustomFieldType = z.enum(['TEXT', 'NUMBER', 'DATE', 'BOOLEAN']);
 export type AutomationCustomFieldType = z.infer<typeof AutomationCustomFieldType>;

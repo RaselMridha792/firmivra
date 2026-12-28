@@ -124,6 +124,68 @@ export const InvoiceRecurrence = z.object({
 });
 export type InvoiceRecurrence = z.infer<typeof InvoiceRecurrence>;
 
+/** A schedule that only waits for its draft to be sent: nothing was made or sent from it yet. */
+export const recurrenceWaiting = (r: Pick<InvoiceRecurrence, 'status' | 'occurrences'>): boolean =>
+  r.status === 'PAUSED' && r.occurrences === 0;
+
+/**
+ * Whether an edit's `recurring` leaves the schedule as it is: left out, or the same rule and end.
+ * Null (Recurring turned off) does not.
+ */
+export function sameRecurrence(
+  r: Pick<
+    InvoiceRecurrence,
+    'frequency' | 'intervalCount' | 'intervalUnit' | 'endOn' | 'maxOccurrences'
+  >,
+  input: InvoiceRecurrenceInput | null | undefined,
+): boolean {
+  if (input === undefined) return true;
+  if (input === null) return false;
+  return (
+    r.frequency === input.frequency &&
+    r.intervalCount === (input.intervalCount ?? null) &&
+    r.intervalUnit === (input.intervalUnit ?? null) &&
+    r.endOn === (input.endOn ?? null) &&
+    r.maxOccurrences === (input.maxOccurrences ?? null)
+  );
+}
+
+/** The `recurring` field's error when an edit would change a schedule that already started. */
+export const RECURRING_STARTED_ERROR =
+  'This invoice belongs to a recurring schedule that already started. Change or end the schedule in Recurring Invoices';
+/** The same once the invoice is scheduled or sent: its schedule starts only as a draft is sent. */
+export const RECURRING_NOT_DRAFT_ERROR =
+  'Recurring is chosen while an invoice is a draft. To repeat this one, copy it into a new invoice';
+
+/**
+ * Whether an invoice's Recurring can no longer be edited on it (Invoices Review 3 R05): its
+ * schedule started, or it was scheduled or sent as a one-time invoice, or sent with a schedule
+ * that never started. A scheduled invoice may still change or turn off one that only waits.
+ */
+export const recurrenceLocked = (i: {
+  status: string;
+  recurring: Pick<InvoiceRecurrence, 'status' | 'occurrences'> | null;
+}): boolean =>
+  i.recurring
+    ? !recurrenceWaiting(i.recurring) || !['DRAFT', 'SCHEDULED'].includes(i.status)
+    : i.status !== 'DRAFT';
+
+/** Why an edit's `recurring` is refused, or null when it changes nothing or may still change. */
+export function recurrenceProblem(
+  i: {
+    status: string;
+    recurring:
+      (Parameters<typeof sameRecurrence>[0] & Parameters<typeof recurrenceWaiting>[0]) | null;
+  },
+  input: InvoiceRecurrenceInput | null | undefined,
+): string | null {
+  if (!recurrenceLocked(i)) return null;
+  if (i.recurring ? sameRecurrence(i.recurring, input) : !input) return null;
+  return i.recurring && !recurrenceWaiting(i.recurring)
+    ? RECURRING_STARTED_ERROR
+    : RECURRING_NOT_DRAFT_ERROR;
+}
+
 const parts = (date: string) => date.split('-').map(Number) as [number, number, number];
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const plusDays = (date: string, days: number) => {

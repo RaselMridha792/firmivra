@@ -814,7 +814,11 @@ describe('app: dev.firmivra.com (current) is a config change only', () => {
   it('adds the certificate, the aliases and the DNS records', () => {
     const a = tpl(custom.app);
     a.resourceCountIs('AWS::CertificateManager::Certificate', 1);
-    for (const host of ['admin', 'app', 'portal'].map((s) => `${s}.dev.firmivra.com`)) {
+    a.resourceCountIs('AWS::CloudFront::Distribution', 4);
+    for (const host of [
+      ...['admin', 'app', 'portal'].map((s) => `${s}.dev.firmivra.com`),
+      'dev.firmivra.com', // the public website
+    ]) {
       a.hasResourceProperties('AWS::CloudFront::Distribution', {
         DistributionConfig: Match.objectLike({
           Aliases: [host],
@@ -822,7 +826,10 @@ describe('app: dev.firmivra.com (current) is a config change only', () => {
         }),
       });
     }
-    a.resourceCountIs('AWS::Route53::RecordSet', 6);
+    a.resourceCountIs('AWS::Route53::RecordSet', 8);
+    for (const Type of ['A', 'AAAA']) {
+      a.hasResourceProperties('AWS::Route53::RecordSet', { Name: 'dev.firmivra.com.', Type });
+    }
   });
 
   it('adds the SES email stack and points the apps at the custom hosts', () => {

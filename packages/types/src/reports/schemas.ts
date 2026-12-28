@@ -734,7 +734,8 @@ const RunTime = z.string().regex(/^([01]\d|2[0-3]):[0-5][05]$/, 'Use HH:mm in 5 
 
 const ScheduleFields = {
   name: text(120),
-  frequency: ReportFrequency,
+  /** CUSTOM is in the database but has no screen yet, so it is refused here until it does. */
+  frequency: ReportFrequency.exclude(['CUSTOM']),
   /** WEEKLY: 0 (Sunday) to 6. */
   weekday: z.number().int().min(0).max(6).nullable().optional(),
   /** MONTHLY, QUARTERLY and ANNUAL: 1 to 31 (clamped to a short month's last day). */

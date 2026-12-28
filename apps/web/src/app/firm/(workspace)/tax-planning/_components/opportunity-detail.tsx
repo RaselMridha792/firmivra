@@ -31,7 +31,7 @@ import {
   TP_ERRORS,
   TP_KEY,
   card,
-  dateTimeText,
+  useWhen,
   dayText,
   money,
   outlined,
@@ -44,6 +44,7 @@ type Dialog = 'schedule' | 'assign' | 'na' | 'dismiss' | 'note' | 'implemented';
 
 /** /tax-planning/opportunities/[id]: Planning Opportunity Details: review it, then act. Reading never changes it. */
 export function OpportunityDetail({ id }: { id: string }) {
+  const when = useWhen();
   const router = useRouter();
   const qc = useQueryClient();
   const q = useApiQuery([...TP_KEY, 'opp', id], () => api.taxPlanning.opportunity(id));
@@ -466,7 +467,7 @@ export function OpportunityDetail({ id }: { id: string }) {
                 {e.reason ? ` — ${e.reason}` : ''}
               </span>
               <span className="text-muted">
-                {e.actor?.name ?? 'System'} · {dateTimeText(e.createdAt)}
+                {e.actor?.name ?? 'System'} · {when(e.createdAt)}
               </span>
             </li>
           ))}

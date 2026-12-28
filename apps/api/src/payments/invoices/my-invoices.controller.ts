@@ -6,6 +6,7 @@ import {
   ListMyInvoicesQuery,
   type MyInvoiceDetail,
   type MyInvoiceList,
+  PaymentId,
 } from '@firmivra/types';
 import { CurrentTenant, Roles } from '../../auth/decorators.js';
 import type { TenantContext } from '../../common/request-context.js';
@@ -54,5 +55,19 @@ export class MyInvoicesController {
   ): Promise<InvoicePdfLink> {
     const me = portalLogin(tenant);
     return this.mine.pdf(me.businessId, me.clientAccountId, id);
+  }
+
+  /**
+   * Invoices Review 3 R09: Download Receipt for one payment (a card payment that went through or
+   * one the firm recorded), behind a 5-minute link, apart from the invoice's PDF.
+   */
+  @Get(':id/receipts/:paymentId/pdf')
+  receiptPdf(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', new ZodValidationPipe(InvoiceId)) id: string,
+    @Param('paymentId', new ZodValidationPipe(PaymentId)) paymentId: string,
+  ): Promise<InvoicePdfLink> {
+    const me = portalLogin(tenant);
+    return this.mine.receiptPdf(me.businessId, me.clientAccountId, id, paymentId);
   }
 }
