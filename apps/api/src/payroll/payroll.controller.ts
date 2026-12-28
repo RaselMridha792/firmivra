@@ -24,11 +24,14 @@ import {
   type PayrollActivity,
   type PayrollActivityList,
   PayrollAssignRequest,
+  type PayrollAutoSync,
+  PayrollAutoSyncRequest,
   type PayrollChangeList,
   PayrollClientId,
   type PayrollClientPage,
   PayrollClientsQuery,
   type PayrollClientWorkspace,
+  PayrollConnectionId,
   type PayrollFilingList,
   PayrollFilingsQuery,
   PayrollFrequencyRequest,
@@ -101,6 +104,7 @@ const workerId = pipe(PayrollWorkerId);
 const issueId = pipe(PayrollIssueId);
 const reportId = pipe(PayrollClientId);
 const locationId = pipe(PayrollLocationId);
+const connectionId = pipe(PayrollConnectionId);
 
 const csv = (text: string) =>
   new StreamableFile(Buffer.from(text, 'utf8'), { type: 'text/csv; charset=utf-8' });
@@ -317,6 +321,17 @@ export class PayrollController {
     @Param('id', clientId) id: string,
   ): Promise<PayrollSyncQueued> {
     return this.clients.sync(tenant.businessId, actorOf(auth, tenant), id);
+  }
+
+  /** Flow-N7: "Auto-sync Completed Payrolls" for one payroll provider connection. */
+  @Patch('connections/:connectionId/auto-sync')
+  @Roles(...FIRM_MANAGERS)
+  setAutoSync(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('connectionId', connectionId) id: string,
+    @Body(pipe(PayrollAutoSyncRequest)) body: z.output<typeof PayrollAutoSyncRequest>,
+  ): Promise<PayrollAutoSync> {
+    return this.clients.setAutoSync(tenant.businessId, id, body);
   }
 
   // ---------- Activities ----------

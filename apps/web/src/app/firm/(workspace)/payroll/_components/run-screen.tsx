@@ -51,7 +51,6 @@ import {
   WORKER_TYPE_LABEL,
   card,
   dayText,
-  daysUntil,
   dollars,
   initials,
   money,
@@ -62,6 +61,7 @@ import {
   subtle,
   toCents,
 } from './payroll-shared';
+import { daysUntil, useFirmDay, useFirmDayText } from './firm-day';
 import { usePayrollApi } from './payroll-api';
 import { WorkerDialog } from './worker-dialog';
 import { HandoffPacket } from './handoff-packet';
@@ -88,6 +88,8 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
   const payroll = usePayrollApi();
   const runQ = useApiQuery([...PAYROLL_KEY, 'run', id], () => payroll.getRun(id));
   const run = runQ.data;
+  // F06: days to the pay date count from the firm's day, in its time zone.
+  const { today } = useFirmDay();
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const [dialog, setDialog] = useState<
@@ -236,15 +238,17 @@ export function RunScreen({ id, demo = false }: { id: string; demo?: boolean }) 
             <div className="rounded-xl bg-surface px-4 py-2 shadow-md" data-testid="run-paydate">
               <p className="text-xs text-text">Pay Date</p>
               <p className="font-semibold text-heading">{dayText(run.payDate)}</p>
-              <p
-                className={`text-xs ${daysUntil(run.payDate) < 0 ? 'text-danger' : 'text-success'}`}
-              >
-                {daysUntil(run.payDate) < 0
-                  ? `${-daysUntil(run.payDate)} days past`
-                  : daysUntil(run.payDate) === 0
-                    ? 'Today'
-                    : `In ${daysUntil(run.payDate)} days`}
-              </p>
+              {today ? (
+                <p
+                  className={`text-xs ${daysUntil(run.payDate, today) < 0 ? 'text-danger' : 'text-success'}`}
+                >
+                  {daysUntil(run.payDate, today) < 0
+                    ? `${-daysUntil(run.payDate, today)} days past`
+                    : daysUntil(run.payDate, today) === 0
+                      ? 'Today'
+                      : `In ${daysUntil(run.payDate, today)} days`}
+                </p>
+              ) : null}
             </div>
             {demo ? null : (
               <Link href={`/payroll/clients/${run.payrollClientId}`} className={outlined}>
@@ -1418,6 +1422,7 @@ function RunNotes({
   notice: (t: string, tone: 'success' | 'error') => void;
 }) {
   const payroll = usePayrollApi();
+  const dayOf = useFirmDayText();
   const acts = useApiQuery([...PAYROLL_KEY, 'activities', clientId, 'run'], () =>
     payroll.activities(clientId, { pageSize: 3 }),
   );
@@ -1444,7 +1449,7 @@ function RunNotes({
           {rows.map((n) => (
             <li key={n.id} className="border-t border-divider py-2 text-sm first:border-t-0">
               <p className="text-xs text-muted">
-                {dayText(n.occurredAt.slice(0, 10))}
+                {dayOf(n.occurredAt)}
                 {n.loggedBy ? ` · ${n.loggedBy.name}` : ''}
               </p>
               <p className="text-heading">{n.summary}</p>

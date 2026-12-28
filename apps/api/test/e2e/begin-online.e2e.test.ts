@@ -1328,7 +1328,7 @@ describe('Begin Online submit', () => {
     const res = await v.post(`${D}/submit`, nothingToSign);
     expect([res.status, codeOf(res)]).toEqual([409, 'NO_INTAKE_AGREEMENT']);
     expect(res.body.error.message).toBe(
-      "This form can't be signed right now. Please contact the firm.",
+      "This form can't be submitted yet: the firm hasn't published an agreement for this service. Please contact the firm.",
     );
     expect(res.headers['set-cookie']).toBeUndefined();
 

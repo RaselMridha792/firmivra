@@ -44,6 +44,7 @@ import {
   WORKER_STATUS_LABEL,
   WORKER_TYPE_LABEL,
   card,
+  currentPeriodOf,
   stamp,
   dayText,
   initials,
@@ -53,6 +54,7 @@ import {
   periodText,
   quiet,
   subtle,
+  taskPeriod,
 } from './payroll-shared';
 import { WorkerDialog } from './worker-dialog';
 import { LocationsTab } from './locations-tab';
@@ -75,7 +77,8 @@ import {
 } from '../../../../../components/service-documents';
 import { ServiceTasks } from '../../tasks/_components/service-tasks';
 import { newTaskHref } from '../../tasks/_components/new-task-href';
-import { scheduledPayDate } from '@firmivra/types';
+import { useFirmDay, useFirmDayText } from './firm-day';
+import { scheduleOf } from './schedule';
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -106,6 +109,9 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
   const [message, setMessage] = useState<{ text: string; tone: 'success' | 'error' }>();
   const [adding, setAdding] = useState<'FULL_TIME' | 'CONTRACTOR'>();
   const w = ws.data;
+  // F04: a task made here is for the client's current pay period (the Runs tab offers each one).
+  const period = w ? currentPeriodOf(w) : null;
+  const taskFor = period ? taskPeriod(period) : undefined;
   const notice = (text: string, tone: 'success' | 'error') => setMessage({ text, tone });
   const ids = (all.data?.items ?? []).map((c) => c.id);
   const at = ids.indexOf(id);
@@ -396,14 +402,16 @@ export function ClientWorkspaceScreen({ id, tab }: { id: string; tab: string | u
           <EmployeesTab id={id} onAdd={setAdding} notice={notice} />
         ) : null}
         {current === 'locations' && w ? <LocationsTab w={w} notice={notice} /> : null}
-        {current === 'runs' ? <RunsTab id={id} /> : null}
+        {current === 'runs' ? (
+          <RunsTab id={id} clientId={w?.client.id} engagementId={w?.engagementId} />
+        ) : null}
         {current === 'filings' ? <FilingsTab id={id} /> : null}
         {current === 'reports' ? <ReportsTab id={id} /> : null}
         {current === 'documents' ? (
           <DocumentsTab clientId={w?.client.id} engagementId={w?.engagementId} />
         ) : null}
         {current === 'tasks' ? (
-          <TasksTab clientId={w?.client.id} engagementId={w?.engagementId} />
+          <TasksTab clientId={w?.client.id} engagementId={w?.engagementId} period={taskFor} />
         ) : null}
         {current === 'notes' ? <NotesTab id={id} notice={notice} /> : null}
         {current === 'communications' ? <CommunicationsTab clientId={w?.client.id} /> : null}
@@ -489,6 +497,11 @@ function Overview({
     invalidate: [...PAYROLL_KEY],
   });
   const note = pending ? 'Loading…' : failed ? 'This is not available right now.' : '';
+  // F06: the next pay date counts from the firm's day.
+  const firmDay = useFirmDay();
+  const upcoming = w ? scheduleOf(w, firmDay.today) : null;
+  // F04: the period the header shows is the one Create Task fills in.
+  const period = w ? currentPeriodOf(w) : null;
   const f = w?.latestRun?.figures;
   const ch = w?.latestRun?.changeVsPrevious;
   const runCols: Column<PayrollRunRow>[] = [
@@ -526,6 +539,12 @@ function Overview({
                   </span>
                 ) : null}
               </p>
+              {/* Flow-N7: the connection's Auto-sync Completed Payrolls (changed in Settings). */}
+              {w.provider?.connectionId ? (
+                <p className="text-xs text-text" data-testid="provider-auto-sync">
+                  Auto-sync Completed Payrolls: {w.provider.autoSync ? 'On' : 'Off (manual)'}
+                </p>
+              ) : null}
               {w.provider ? (
                 <button
                   type="button"
@@ -559,11 +578,7 @@ function Overview({
           {w ? (
             <>
               <p className="text-sm font-semibold text-heading">
-                {w.currentRun
-                  ? periodText(w.currentRun.periodStart, w.currentRun.periodEnd)
-                  : w.upcomingRuns[0]
-                    ? periodText(w.upcomingRuns[0].periodStart, w.upcomingRuns[0].periodEnd)
-                    : 'No period yet'}
+                {period ? periodText(period.periodStart, period.periodEnd) : 'No period yet'}
               </p>
               <p className="flex flex-wrap items-center gap-2 text-sm text-text">
                 Status:{' '}
@@ -577,10 +592,7 @@ function Overview({
                 )}
               </p>
               <p className="text-sm text-text">
-                Pay Date:{' '}
-                {(w.currentRun ?? w.upcomingRuns[0])
-                  ? dayText((w.currentRun ?? w.upcomingRuns[0])!.payDate)
-                  : '—'}
+                Pay Date: {period ? dayText(period.payDate) : '—'}
               </p>
             </>
           ) : (
@@ -682,7 +694,11 @@ function Overview({
         </button>
         {w ? (
           <OriginLink
-            href={newTaskHref({ clientId: w.client.id, engagementId: w.engagementId })}
+            href={newTaskHref({
+              clientId: w.client.id,
+              engagementId: w.engagementId,
+              ...(period ? { period: taskPeriod(period) } : {}),
+            })}
             className={outlined}
           >
             <Plus aria-hidden weight="bold" className="size-4" /> Create Task
@@ -736,20 +752,18 @@ function Overview({
               dense
               noun="runs"
               pageSize={4}
-              loading={pending}
+              loading={pending || (!firmDay.today && !firmDay.failed)}
               emptyTitle={
                 failed
                   ? 'Runs are not available'
-                  : w && scheduleOf(w).on
-                    ? `Next payroll ${dayText(scheduleOf(w).on!)}`
+                  : upcoming?.on
+                    ? `Next payroll ${dayText(upcoming.on)}`
                     : 'No upcoming runs'
               }
               emptyText={
                 failed
                   ? 'We could not load the runs. Try again in a moment.'
-                  : w
-                    ? scheduleOf(w).text
-                    : ''
+                  : (upcoming?.text ?? '')
               }
               rowActions={(r) => (
                 <button
@@ -828,6 +842,7 @@ function Overview({
         <OverviewTasks
           clientId={w?.client.id}
           engagementId={w?.engagementId}
+          period={period ? taskPeriod(period) : undefined}
           onAll={() => onTab('tasks')}
         />
       </div>
@@ -898,10 +913,13 @@ function Overview({
 function OverviewTasks({
   clientId,
   engagementId,
+  period,
   onAll,
 }: {
   clientId: string | undefined;
   engagementId: string | undefined;
+  /** F04: the current pay period, for Add Task. */
+  period: string | undefined;
   onAll: () => void;
 }) {
   return (
@@ -916,12 +934,20 @@ function OverviewTasks({
         }
       />
       {clientId ? (
-        <ServiceTasks clientId={clientId} engagementId={engagementId} caption="Payroll tasks" />
+        <ServiceTasks
+          clientId={clientId}
+          engagementId={engagementId}
+          period={period}
+          caption="Payroll tasks"
+        />
       ) : (
         <p className={quiet}>Loading…</p>
       )}
       {clientId ? (
-        <OriginLink href={newTaskHref({ clientId, engagementId })} className={`${outlined} mt-3`}>
+        <OriginLink
+          href={newTaskHref({ clientId, engagementId, period })}
+          className={`${outlined} mt-3`}
+        >
           <Plus aria-hidden weight="bold" className="size-4" /> Add Task
         </OriginLink>
       ) : null}
@@ -937,6 +963,7 @@ function OverviewDocuments({
   onAll: () => void;
 }) {
   const docs = useServiceDocuments();
+  const dayOf = useFirmDayText();
   const files = useApiQuery([...PAYROLL_KEY, 'documents', clientId ?? ''], async () =>
     clientId ? api.documents.list(clientId) : { items: [] },
   );
@@ -994,9 +1021,7 @@ function OverviewDocuments({
                   </span>
                 ) : null}
               </span>
-              <span className="shrink-0 text-xs text-muted">
-                {dayText(d.createdAt.slice(0, 10))}
-              </span>
+              <span className="shrink-0 text-xs text-muted">{dayOf(d.createdAt)}</span>
             </li>
           ))}
         </ul>
@@ -1011,6 +1036,7 @@ function OverviewDocuments({
 }
 
 function OverviewNotes({ id, onAll }: { id: string | undefined; onAll: () => void }) {
+  const dayOf = useFirmDayText();
   const acts = useApiQuery([...PAYROLL_KEY, 'activities', id ?? ''], async () =>
     id ? api.payroll.activities(id, { pageSize: 3 }) : { items: [] },
   );
@@ -1039,7 +1065,7 @@ function OverviewNotes({ id, onAll }: { id: string | undefined; onAll: () => voi
           {rows.map((a) => (
             <li key={a.id} className="border-t border-divider py-2 text-sm first:border-t-0">
               <p className="text-xs text-muted">
-                {dayText(a.occurredAt.slice(0, 10))}
+                {dayOf(a.occurredAt)}
                 {a.loggedBy ? ` · ${a.loggedBy.name}` : ''}
               </p>
               <p className="text-heading">{a.summary}</p>
@@ -1052,34 +1078,6 @@ function OverviewNotes({ id, onAll }: { id: string | undefined; onAll: () => voi
       </button>
     </section>
   );
-}
-
-/**
- * F01: Upcoming Payroll Runs with no run yet. With a frequency and an authorized provider, the
- * next pay date from the frequency (or the one set), "first sync pending" until data came; else
- * only what is truly missing.
- */
-function scheduleOf(w: PayrollClientWorkspace): { on: string | null; text: string } {
-  const authorized = !!w.provider?.connected;
-  if (w.frequency && authorized) {
-    const on =
-      w.nextPayrollOn ?? scheduledPayDate(w.frequency, new Date().toISOString().slice(0, 10));
-    // Flow-N7: with no connector that syncs the provider, no sync is promised.
-    const after = !w.provider?.syncable
-      ? `Firmivra can't sync ${w.provider!.label} yet (no connector)`
-      : w.lastSyncedAt
-        ? 'runs appear with the next sync'
-        : 'first sync pending';
-    return { on, text: `${FREQUENCY_LABEL[w.frequency]} · ${after}` };
-  }
-  const missing = [
-    w.frequency ? null : 'set a pay frequency',
-    w.provider ? null : 'choose a payroll provider',
-    w.provider && !authorized ? `connect ${w.provider.label} in Integrations` : null,
-  ].filter(Boolean);
-  const list =
-    missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0];
-  return { on: null, text: `To see the schedule, ${list}.` };
 }
 
 /**
