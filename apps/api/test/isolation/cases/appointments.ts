@@ -170,7 +170,14 @@ const scheduleIds = {
  * Tax Returns Review Two F06 (R56): Link to Tax Return, one of the client's returns, kept on a
  * booking and its edit (a draft refuses related items, so its cases do not send one).
  */
-const bookingIds = { ...scheduleIds, 'related.taxReturnId': 'taxReturn' };
+const bookingIds = {
+  ...scheduleIds,
+  'related.taxReturnId': 'taxReturn',
+  // Invoices Review 3 R06: the invoice the appointment is about, one of the client's own.
+  'related.invoiceId': 'invoice',
+};
+/** R06: a draft keeps the invoice it was opened from (and still refuses the other related items). */
+const draftIds = { ...scheduleIds, 'related.invoiceId': 'invoice' };
 
 const inOneHour = () => ({
   startsAt: at3pm(22),
@@ -228,7 +235,7 @@ export const cases: CaseModule['cases'] = {
       version: '2020-01-01T00:00:00.000Z',
       contact: { kind: 'CLIENT', id: '' },
       method: 'IN_PERSON',
-      related: { taxReturnId: '' },
+      related: { taxReturnId: '', invoiceId: '' },
     },
     expect: 409,
   },
@@ -248,7 +255,7 @@ export const cases: CaseModule['cases'] = {
       contact: { kind: 'CLIENT', id: '' },
       // Filled from bodyIds (a swap sets only a field the body already has): F06's return and
       // Review 2 row 9's intake form.
-      related: { taxReturnId: '', intakeFormId: '' },
+      related: { taxReturnId: '', invoiceId: '', intakeFormId: '' },
       startsAt: at3pm(21),
       endsAt: new Date(new Date(at3pm(21)).getTime() + 30 * 60_000).toISOString(),
       method: 'IN_PERSON',
@@ -258,14 +265,22 @@ export const cases: CaseModule['cases'] = {
   // Review 2 (Save as Draft): the member's own drafts; every record a draft names is checked.
   'POST /api/v1/business/appointment-drafts': {
     params: {},
-    bodyIds: scheduleIds,
-    body: { contact: { kind: 'CLIENT', id: '' }, method: 'IN_PERSON' },
+    bodyIds: draftIds,
+    body: {
+      contact: { kind: 'CLIENT', id: '' },
+      method: 'IN_PERSON',
+      related: { invoiceId: '' },
+    },
   },
   'GET /api/v1/business/appointment-drafts/:id': { params: { id: 'appointmentDraft' } },
   'PUT /api/v1/business/appointment-drafts/:id': {
     params: { id: 'appointmentDraft' },
-    bodyIds: scheduleIds,
-    body: { contact: { kind: 'CLIENT', id: '' }, method: 'IN_PERSON' },
+    bodyIds: draftIds,
+    body: {
+      contact: { kind: 'CLIENT', id: '' },
+      method: 'IN_PERSON',
+      related: { invoiceId: '' },
+    },
   },
   'DELETE /api/v1/business/appointment-drafts/:id': { params: { id: 'appointmentDraft' } },
   'GET /api/v1/business/appointments/:id': { params: { id: 'appointment' } },

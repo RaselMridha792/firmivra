@@ -68,6 +68,8 @@ export class AppStack extends Stack {
   readonly migrateTask: ecs.FargateTaskDefinition;
   readonly migrateLogGroup: logs.LogGroup;
   readonly distributions: Record<Site, cloudfront.Distribution>;
+  /** The public website's distribution (customDomain.websiteHost only). */
+  readonly websiteDistribution?: cloudfront.Distribution;
   /** Host name of each site (custom host, or the CloudFront domain). */
   readonly siteHosts: Record<Site, string>;
   /** Alarm emails (Rasel subscribes by CLI after the deploy; no address in the repo). */
@@ -180,7 +182,7 @@ export class AppStack extends Stack {
         })
       : undefined;
 
-    const distribution = (site: Site) => {
+    const distribution = (site: Site | 'website', host?: string) => {
       const origin = origins.VpcOrigin.withVpcOrigin(vpcOrigin, {
         customHeaders: { 'X-Origin-Verify': originHeader },
         // 60 s, CloudFront's most without a quota raise: confirming a 100 MB upload reads the
@@ -198,9 +200,9 @@ export class AppStack extends Stack {
       };
       return new cloudfront.Distribution(this, `${site}Distribution`, {
         comment: name(site),
-        ...(domain && certificate
+        ...(host && certificate
           ? {
-              domainNames: [domain.hosts[site]],
+              domainNames: [host],
               certificate,
               minimumProtocolVersion: cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021,
             }
@@ -220,10 +222,13 @@ export class AppStack extends Stack {
       });
     };
     this.distributions = {
-      admin: distribution('admin'),
-      app: distribution('app'),
-      portal: distribution('portal'),
+      admin: distribution('admin', domain?.hosts.admin),
+      app: distribution('app', domain?.hosts.app),
+      portal: distribution('portal', domain?.hosts.portal),
     };
+    if (domain?.websiteHost) {
+      this.websiteDistribution = distribution('website', domain.websiteHost);
+    }
     this.siteHosts = {
       admin: domain?.hosts.admin ?? this.distributions.admin.distributionDomainName,
       app: domain?.hosts.app ?? this.distributions.app.distributionDomainName,
@@ -245,12 +250,21 @@ export class AppStack extends Stack {
           target,
         });
       }
+      if (domain.websiteHost && this.websiteDistribution) {
+        const target = route53.RecordTarget.fromAlias(
+          new targets.CloudFrontTarget(this.websiteDistribution),
+        );
+        const recordName = domain.websiteHost;
+        new route53.ARecord(this, 'websiteA', { zone, recordName, target });
+        new route53.AaaaRecord(this, 'websiteAaaa', { zone, recordName, target });
+      }
     }
 
     const sites = {
       ADMIN_BASE_URL: `https://${this.siteHosts.admin}`,
       APP_BASE_URL: `https://${this.siteHosts.app}`,
       PORTAL_BASE_URL: `https://${this.siteHosts.portal}`,
+      ...(domain?.websiteHost ? { WEBSITE_BASE_URL: `https://${domain.websiteHost}` } : {}),
     };
     const database = {
       DB_HOST: data.db.dbInstanceEndpointAddress,

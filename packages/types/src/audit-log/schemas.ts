@@ -147,10 +147,15 @@ export const AuditLogPage = z.object({
   total: z.number().int().nonnegative().optional(),
   /**
    * AL-R12: how long the firm's entries are kept (Firmivra's audit retention policy, days), and
-   * that the app never deletes or changes one. Not the 30-day default view.
+   * that the app never deletes or changes one. Not the 30-day default view. Compliance Review 3,
+   * D03: `source` is FIRM when the firm set its own audit history period (`audit.retention_days`).
    */
   retention: z
-    .object({ days: z.number().int().positive(), appDeletes: z.literal(false) })
+    .object({
+      days: z.number().int().positive(),
+      source: z.enum(['FIRMIVRA', 'FIRM']).default('FIRMIVRA'),
+      appDeletes: z.literal(false),
+    })
     .nullable()
     .default(null),
   /**

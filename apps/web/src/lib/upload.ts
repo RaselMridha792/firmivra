@@ -156,18 +156,52 @@ export function checkUploadBatch(files: readonly File[]): void {
 }
 
 /**
+ * Invoices R04: a WebP image redrawn as a PNG in the browser (the invoice PDF draws PNG and JPEG
+ * only, and the API gets no image library). The same pixels at the same size; the name keeps its
+ * stem with `.png`. A picture the browser can't decode is LOGO_WRONG_TYPE.
+ */
+export async function webpAsPng(file: File): Promise<File> {
+  const refusedImage = () =>
+    new ApiRequestError(400, 'LOGO_WRONG_TYPE', LOGO_ERRORS.LOGO_WRONG_TYPE);
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw refusedImage();
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const context = canvas.getContext('2d');
+  if (!context) {
+    bitmap.close();
+    throw refusedImage();
+  }
+  context.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!png) throw refusedImage();
+  const stem = file.name.replace(/\.webp$/i, '') || 'logo';
+  return new File([png], `${stem}.png`, { type: 'image/png' });
+}
+
+/**
  * The firm's logo in the same three steps as `uploadFile`: PNG, JPEG or WebP up to 2 MB, checked
- * first (LOGO_WRONG_TYPE, LOGO_TOO_BIG: 400, nothing sent). Show errors with
- * `errorMessage(error, LOGO_ERRORS)`; UPLOAD_FAILED is the PUT to storage failing.
+ * first (LOGO_WRONG_TYPE, LOGO_TOO_BIG: 400, nothing sent). A WebP is sent as a PNG drawn from it
+ * (`webpAsPng`), checked again for size, so every new logo shows on invoice PDFs too. Show errors
+ * with `errorMessage(error, LOGO_ERRORS)`; UPLOAD_FAILED is the PUT to storage failing.
  */
 export async function uploadLogo<T>(
-  file: File,
+  picked: File,
   steps: {
     start: (body: CreateLogoUploadRequest) => Promise<UploadTicket>;
     finish: (uploadToken: string) => Promise<T>;
     signal?: AbortSignal;
   },
 ): Promise<T> {
+  const first = logoFileProblem(picked);
+  if (first) throw new ApiRequestError(400, first, LOGO_ERRORS[first]);
+  const file = picked.type === 'image/webp' ? await webpAsPng(picked) : picked;
   const problem = logoFileProblem(file);
   const contentType = logoContentTypeFor(file.type);
   if (problem || !contentType) {

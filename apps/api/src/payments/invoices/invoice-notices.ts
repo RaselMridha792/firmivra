@@ -48,12 +48,15 @@ export class InvoiceNotices {
    * I-C02, I-N04: a reminder before the due date or an overdue notice, to the client, once per
    * `eventKey` (the invoice, its step and its due date). True when the Notifier has it.
    */
-  remind(
+  async remind(
     event: 'invoice.reminder' | 'invoice.overdue',
     businessId: string,
     invoiceId: string,
     eventKey: string,
   ): Promise<boolean> {
+    // Invoices Review 3 R15: paid or canceled after the job picked it, it gets no reminder at all
+    // (not even the bell item); the Notifier's own check only stops a late email copy.
+    if (!(await this.stillOpen(businessId, invoiceId))) return false;
     return this.notice(event, businessId, invoiceId, null, 'client', eventKey);
   }
 
@@ -66,6 +69,10 @@ export class InvoiceNotices {
     eventKey?: string,
   ): Promise<boolean> {
     try {
+      // Invoices Review 3 R07: the send is kept in the invoice's own events first (who, when;
+      // the first is the send, a later one a resend), so its timeline shows it even when nobody
+      // could be reached. The notices written next are its recipients and outcomes.
+      if (event === 'invoice.sent') await this.recordSend(businessId, invoiceId, actorUserId);
       // The invoice's "Send email notification to client" decides its reminders' emails too.
       // A dispute's notices are bell items for the firm only (no email copy either way).
       const email =
@@ -89,6 +96,56 @@ export class InvoiceNotices {
     } catch (error) {
       const name = error instanceof Error ? error.name : 'Error';
       this.logger.warn(`${event} for invoice ${invoiceId} failed (${name})`);
+      return false;
+    }
+  }
+
+  /** R07: one SENT (the first) or RESENT event per send; a failure here never stops the notice. */
+  private async recordSend(
+    businessId: string,
+    invoiceId: string,
+    actorUserId: string | null,
+  ): Promise<void> {
+    try {
+      await this.database.withScope({ kind: 'business', businessId }, async (tx) => {
+        const before =
+          (await tx.invoiceEvent.findFirst({
+            where: { businessId, invoiceId, type: { in: ['SENT', 'RESENT'] } },
+            select: { id: true },
+          })) ??
+          (await tx.notification.findFirst({
+            where: { businessId, entityType: 'invoice', entityId: invoiceId, type: 'invoice.sent' },
+            select: { id: true },
+          }));
+        await tx.invoiceEvent.create({
+          data: {
+            businessId,
+            invoiceId,
+            type: before ? 'RESENT' : 'SENT',
+            actorKind: actorUserId ? 'STAFF' : 'SYSTEM',
+            actorUserId,
+          },
+        });
+      });
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'Error';
+      this.logger.warn(`send event for invoice ${invoiceId} was not kept (${name})`);
+    }
+  }
+
+  /** R15: the invoice is still open with something to pay (a reminder is about that balance). */
+  private async stillOpen(businessId: string, invoiceId: string): Promise<boolean> {
+    try {
+      const row = await this.database.withScope({ kind: 'business', businessId }, (tx) =>
+        tx.invoice.findFirst({
+          where: { businessId, id: invoiceId, status: 'OPEN' },
+          select: { id: true },
+        }),
+      );
+      return row !== null;
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'Error';
+      this.logger.warn(`reminder check for invoice ${invoiceId} failed (${name})`);
       return false;
     }
   }

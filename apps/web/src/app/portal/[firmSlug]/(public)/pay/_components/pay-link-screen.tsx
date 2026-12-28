@@ -269,6 +269,12 @@ function LinkedInvoice({
           {i.notesToClient}
         </p>
       ) : null}
+      {i.memo ? <p className="text-sm whitespace-pre-line text-text">{i.memo}</p> : null}
+      {i.footer ? (
+        <p className="border-t border-divider pt-2 text-xs whitespace-pre-line text-muted">
+          {i.footer}
+        </p>
+      ) : null}
       {receipts.length > 0 ? (
         <section aria-labelledby="link-receipts" className="grid gap-2">
           <h2 id="link-receipts" className="font-display text-xl font-bold text-heading">

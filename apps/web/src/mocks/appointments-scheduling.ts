@@ -530,6 +530,24 @@ export function completeMockRecord(
   };
 }
 
+/**
+ * Invoices Review 3 R06 (mock mode), as the API: the invoice an appointment is about is one of
+ * its client's own (404 otherwise); none without an id. The invoices mock is loaded when asked
+ * for: it imports the appointments mock, which imports this one.
+ */
+async function linkedInvoice(
+  invoiceId: string | null | undefined,
+  contact: { kind: string; id?: string | null } | null | undefined,
+): Promise<{ id: string; name: string } | null> {
+  if (!invoiceId) return null;
+  const { mockInvoiceRef } = await import('./invoices');
+  const invoice = mockInvoiceRef(invoiceId);
+  if (!invoice || contact?.kind !== 'CLIENT' || invoice.clientId !== contact.id) {
+    throw new ApiRequestError(404, 'NOT_FOUND', 'Not found');
+  }
+  return { id: invoice.id, name: invoice.number };
+}
+
 /** `api.scheduling` in mock mode. */
 export function createSchedulingMock(options: Options = {}): SchedulingClient {
   const role = options.role ?? 'OWNER';
@@ -995,6 +1013,7 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
             `A lead's appointment ${what}. Convert the lead to a client first.`,
           );
         if (input.related?.taxReturnId) throw convertFirst('cannot link a tax return');
+        if (input.related?.invoiceId) throw convertFirst('cannot link an invoice');
         if (input.taxPlanId) throw convertFirst('cannot link a tax plan');
         if (input.attendeeClientIds?.length) throw convertFirst('has no other attendees');
         if (input.reminders.some((r) => r.channel === 'SMS'))
@@ -1046,7 +1065,8 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
             ? { id: input.related.taxReturnId, name: 'Linked tax return' }
             : null,
           bookkeepingEngagement: null,
-          invoice: null,
+          // Invoices Review 3 R06, as the API: one of this client's invoices, by its number.
+          invoice: await linkedInvoice(input.related?.invoiceId, input.contact),
           task: null,
           intakeForm: null,
           documentRequest: null,
@@ -1138,6 +1158,16 @@ export function createSchedulingMock(options: Options = {}): SchedulingClient {
         }
       }
       const before = { startsAt: r.startsAt, endsAt: r.endsAt, staff: r.staff[0] ?? me };
+      // R06: the linked invoice set, changed or taken off (left out: kept).
+      if (input.related?.invoiceId !== undefined) {
+        r.related = {
+          ...r.related,
+          invoice: await linkedInvoice(input.related.invoiceId, {
+            kind: r.contact.kind,
+            id: r.contact.id,
+          }),
+        };
+      }
       Object.assign(r, {
         startsAt,
         endsAt,

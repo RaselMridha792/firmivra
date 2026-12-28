@@ -8,6 +8,7 @@ import {
   type ResetFirmSettingPolicyRequest,
   type SetFirmSettingPolicyRequest,
 } from '@firmivra/types';
+import { auditChanges } from '../audit/audit-changes.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DATABASE } from '../database/database.module.js';
 import { isUniqueViolation } from '../workspaces/common.js';
@@ -116,7 +117,7 @@ export class SettingPoliciesService {
       return await this.inFirm(businessId, actorUserId, async (tx) => {
         const row = await tx.firmSettingPolicy.findUnique({
           where: { businessId_settingKey: { businessId, settingKey: body.key } },
-          select: { version: true },
+          select: { version: true, value: true, locked: true },
         });
         if ((row?.version ?? null) !== body.version) throw saveConflict();
         if (body.version === null) {
@@ -139,7 +140,15 @@ export class SettingPoliciesService {
           tx,
           'settings.policy_set',
           { type: 'firm_setting_policy', id: body.key },
-          { key: body.key, locked: body.locked, fromVersion: body.version },
+          {
+            key: body.key,
+            locked: body.locked,
+            fromVersion: body.version,
+            // The old and new value: catalog settings hold one switch, zone, format or number.
+            ...auditChanges(row ?? { value: null, locked: false }, body, {
+              fields: ['value', 'locked'],
+            }),
+          },
           { businessId },
         );
         return this.one(tx, businessId, body.key, restrictions);
@@ -157,6 +166,10 @@ export class SettingPoliciesService {
   ): Promise<FirmSettingPolicyItem> {
     const restrictions = await this.restrictions();
     return this.inFirm(businessId, actorUserId, async (tx) => {
+      const row = await tx.firmSettingPolicy.findUnique({
+        where: { businessId_settingKey: { businessId, settingKey: body.key } },
+        select: { value: true, locked: true },
+      });
       const { count } = await tx.firmSettingPolicy.deleteMany({
         where: { businessId, settingKey: body.key, version: body.version },
       });
@@ -165,7 +178,15 @@ export class SettingPoliciesService {
         tx,
         'settings.policy_reset',
         { type: 'firm_setting_policy', id: body.key },
-        { key: body.key, fromVersion: body.version },
+        {
+          key: body.key,
+          fromVersion: body.version,
+          ...auditChanges(
+            row ?? {},
+            { value: null, locked: false },
+            { fields: ['value', 'locked'] },
+          ),
+        },
         { businessId },
       );
       return this.one(tx, businessId, body.key, restrictions);

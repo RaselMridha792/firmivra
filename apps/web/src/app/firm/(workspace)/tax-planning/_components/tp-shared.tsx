@@ -1,6 +1,11 @@
-import { ApiRequestError, TAX_PLAN_ENTITY_PRESETS } from '@firmivra/types';
+import {
+  ApiRequestError,
+  STRATEGY_CATEGORY_LABELS,
+  TAX_PLAN_ENTITY_PRESETS,
+} from '@firmivra/types';
 import { Badge } from '@firmivra/ui';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone, zonedWhen } from '../../../../../lib/firm-zone';
 
 /** Every query of the Tax Planning module starts here: a change in one view refreshes the others. */
 export const TP_KEY = ['tax-planning'] as const;
@@ -93,16 +98,7 @@ export function OppPill({ status }: { status: string }) {
   return <Badge tone={tone}>{OPP_STATUS[status] ?? status}</Badge>;
 }
 
-export const CATEGORY_LABEL: Record<string, string> = {
-  RETIREMENT: 'Retirement',
-  DEDUCTIONS: 'Deductions',
-  BUSINESS: 'Business',
-  CREDITS: 'Credits',
-  ENTITY: 'Entity',
-  TIMING: 'Timing',
-  INVESTMENT: 'Investment',
-  ESTATE_OTHER: 'Estate & Other',
-};
+export const CATEGORY_LABEL: Record<string, string> = STRATEGY_CATEGORY_LABELS;
 export const PRIORITY_LABEL: Record<string, string> = {
   HIGH: 'High',
   MEDIUM: 'Medium',
@@ -149,14 +145,15 @@ export const dayText = (d: string) =>
     day: 'numeric',
     year: 'numeric',
   });
-export const dateTimeText = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+/**
+ * Review 3 R03 (the lead's live check, Dec 25): every moment in Tax Planning is shown in the firm's
+ * time zone with the zone named, like the header ("Dec 24, 2026, 12:36 PM CST"), never in the
+ * zone of the device that opened it. Stored times stay UTC.
+ */
+export function useWhen(): (iso: string) => string {
+  const zone = useFirmZone();
+  return (iso) => zonedWhen(iso, zone);
+}
 export const dollars = (v: string) => Math.round(Number(v.replace(/[$,\s]/g, '')) * 100);
 export const toDollars = (c: number | null | undefined) =>
   c === null || c === undefined ? '' : (c / 100).toFixed(0);
@@ -175,6 +172,8 @@ export const TP_ERRORS: Record<string, string> = {
   DOCUMENT_NOT_ALLOWED: 'That document does not belong to this client.',
   CALCULATION_UNAVAILABLE: 'The estimate could not be calculated now.',
   FORBIDDEN: 'Your role cannot do this.',
+  LAYOUT_TOO_LARGE:
+    'The document is too large to save (at most 256 KB). Shorten the text or remove some text boxes.',
 };
 
 /**
@@ -186,6 +185,9 @@ export function planError(e: unknown): string {
     return `Not ready yet. ${e.details.map((d) => d.message).join(' ')}`;
   return errorMessage(e, TP_ERRORS);
 }
+
+/** The note for the client is at most this long, wherever it is written. */
+export const CLIENT_NOTE_MAX = 2000;
 
 /** C06 (Review 2): where a figure came from, kept with each one. */
 export const FIGURE_SOURCES = [

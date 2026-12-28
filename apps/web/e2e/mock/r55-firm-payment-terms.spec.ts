@@ -4,10 +4,13 @@ import { expect, test } from '@playwright/test';
 // to 12) in Settings > Payments; Create Invoice's Payment Terms offers them after the four
 // standard ones, and choosing one sets the due date. Mock mode, as the Owner.
 const port = String(Number(process.env['WEB_PORT'] ?? '3000') + 1);
+/** `n` days from today on the mock firm's calendar (New York), as Create Invoice counts it. */
 const inDays = (n: number) => {
-  const d = new Date();
-  d.setDate(d.getDate() + n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' })
+    .format(new Date())
+    .split('-')
+    .map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + n)).toISOString().slice(0, 10);
 };
 
 test("the firm's own terms are kept in Settings and offered on Create Invoice", async ({

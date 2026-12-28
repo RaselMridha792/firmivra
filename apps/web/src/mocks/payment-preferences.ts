@@ -114,11 +114,11 @@ export function createPaymentPreferencesMock(
     reset: async (body) => {
       await guard();
       fresh(ResetPaymentPreferencesRequest.parse(body).updatedAt);
-      const { requirePaymentBeforeDue } = prefs.taxesAndFees;
-      const reset = defaults();
+      // As the API: what the screen does not show (the late fee too) stays as it was stored.
+      const { tippingEnabled } = defaults().taxesAndFees;
       prefs = {
-        ...reset,
-        taxesAndFees: { ...reset.taxesAndFees, requirePaymentBeforeDue },
+        ...defaults(),
+        taxesAndFees: { ...prefs.taxesAndFees, tippingEnabled },
         updatedAt: new Date().toISOString(),
       };
       return structuredClone(prefs);

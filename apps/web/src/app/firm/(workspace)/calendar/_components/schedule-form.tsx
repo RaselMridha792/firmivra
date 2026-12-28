@@ -641,6 +641,8 @@ export function ScheduleForm({
     engagementId?: string;
     serviceId?: string;
     taxReturnId?: string;
+    /** Invoices Review 3 R06: the invoice a Schedule Follow-Up is about (`?invoiceId=`). */
+    invoiceId?: string;
     /** Advisory A-04/A-10: the kind of service whose type to preselect (`?serviceKind=`). */
     serviceKind?: ServiceKind;
   };
@@ -706,6 +708,7 @@ export function ScheduleForm({
         cancelHref={cancelHref}
         taxPlanId={taxPlanId}
         linkReturnId={prefill?.taxReturnId}
+        linkInvoiceId={prefill?.invoiceId}
         header={header}
         embedded={embedded}
         draft={draft.data ?? undefined}
@@ -888,6 +891,7 @@ function FormBody({
   header,
   draft: savedDraft,
   linkReturnId,
+  linkInvoiceId,
   embedded,
 }: {
   embedded?: EmbeddedSchedule;
@@ -901,6 +905,8 @@ function FormBody({
   taxPlanId?: string;
   /** Review 2 (TX-F06): opened from a tax return, it is linked to that return. */
   linkReturnId?: string;
+  /** Invoices Review 3 R06: opened from an invoice (Schedule Follow-Up), it links that invoice. */
+  linkInvoiceId?: string;
   header: ReactNode;
 }) {
   const router = useRouter();
@@ -931,8 +937,46 @@ function FormBody({
   );
   const linkable = clientReturns.data ?? [];
   const [linkReturn, setLinkReturn] = useState(linkReturnId ?? record?.related.taxReturn?.id ?? '');
+  // The saved appointment's own return, kept while the client's list is not known.
+  const savedReturn =
+    record?.related.taxReturn &&
+    record.related.taxReturn.id === linkReturn &&
+    record.contact?.id === linkClientId &&
+    !clientReturns.data
+      ? record.related.taxReturn
+      : null;
   // Another client: a return of the one before never carries over.
-  const linkedReturn = linkable.some((r) => r.id === linkReturn) ? linkReturn : '';
+  const linkedReturn = savedReturn || linkable.some((r) => r.id === linkReturn) ? linkReturn : '';
+  // Invoices Review 3 R06: the invoice this appointment is about: the one Schedule Follow-Up
+  // sent, the saved appointment's, or a reopened draft's. Shown by its number as a link, sent
+  // with the booking and kept on the appointment. Another client's invoice never carries over.
+  const draftInvoiceId = (savedDraft?.data['related'] as { invoiceId?: unknown } | undefined)
+    ?.invoiceId;
+  const [linkInvoice, setLinkInvoice] = useState(
+    linkInvoiceId ??
+      record?.related.invoice?.id ??
+      (typeof draftInvoiceId === 'string' ? draftInvoiceId : ''),
+  );
+  const invoiceLink = useApiQuery(['invoices', 'for-appointment', linkInvoice], async () =>
+    linkInvoice ? api.invoices.get(linkInvoice) : null,
+  );
+  const linkedInvoice =
+    linkInvoice && linkClientId && invoiceLink.data?.client.id === linkClientId
+      ? { id: linkInvoice, number: invoiceLink.data.number }
+      : linkInvoice && record?.related.invoice?.id === linkInvoice
+        ? { id: linkInvoice, number: record.related.invoice.name }
+        : null;
+  // Its link goes with the booking only once it is looked up, so saving waits for that.
+  const invoiceLinkPending =
+    !!linkInvoice && !!linkClientId && !linkedInvoice && invoiceLink.isPending;
+  // The tax return the same way, Try again included.
+  const returnLinkPending =
+    !!linkReturn &&
+    !!linkClientId &&
+    !linkedReturn &&
+    !clientReturns.data &&
+    clientReturns.isFetching;
+  const linkPending = invoiceLinkPending || returnLinkPending;
   // Review 2 (row 9): Send Intake Form Before Appointment, on a new appointment for a client. Its
   // form follows the Related Service (that service's default form), else the appointment type's
   // required form, until the member picks one; on while there is such a form, until changed.
@@ -1246,8 +1290,19 @@ function FormBody({
 
   const fields = () => ({
     // Review 2 (TX-F06): Link to Tax Return (kept as the return's engagement); null takes it off.
-    ...(linkClientId && (linkedReturn || record?.related.taxReturn)
-      ? { related: { taxReturnId: linkedReturn || null } }
+    // Invoices Review 3 R06: the linked invoice the same way.
+    ...(linkClientId &&
+    (linkedReturn || record?.related.taxReturn || linkedInvoice || record?.related.invoice)
+      ? {
+          related: {
+            ...(linkedReturn || record?.related.taxReturn
+              ? { taxReturnId: linkedReturn || null }
+              : {}),
+            ...(linkedInvoice || record?.related.invoice
+              ? { invoiceId: linkedInvoice?.id ?? null }
+              : {}),
+          },
+        }
       : {}),
     contact: contactInput(),
     // A1: the other attendees as the form names them (an edit replaces them).
@@ -1378,6 +1433,7 @@ function FormBody({
   const hardClash = clash !== null && !clash.canOverride && heldItems.length === 0;
 
   const submit = () => {
+    if (linkPending) return;
     if (!check()) return;
     const c = contactInput();
     if (!c) return;
@@ -2066,10 +2122,15 @@ function FormBody({
                       value: '',
                       label: !linkClientId
                         ? 'Choose the client first'
-                        : linkable.length
-                          ? 'No tax return'
-                          : 'This client has no tax return yet',
+                        : clientReturns.isPending
+                          ? 'Loading tax returns…'
+                          : clientReturns.isError
+                            ? 'Tax returns aren’t available right now'
+                            : linkable.length
+                              ? 'No tax return'
+                              : 'This client has no tax return yet',
                     },
+                    ...(savedReturn ? [{ value: savedReturn.id, label: savedReturn.name }] : []),
                     ...linkable.map((r) => ({
                       value: r.id,
                       label: `${r.taxYear}${r.quarter ? ` Q${r.quarter}` : ''} ${r.formType ?? 'Tax'} Return`,
@@ -2077,8 +2138,61 @@ function FormBody({
                   ]}
                 />
               </div>
-              {/* Review 2 (row 9): Link to Task, Bookkeeping Client, Invoice and Require
-                  Documents are not built yet, so they are not shown (her answer is pending). */}
+              {returnLinkPending ? (
+                <p role="status" className="col-span-2 text-xs text-muted">
+                  Loading the linked tax return…
+                </p>
+              ) : linkReturn && linkClientId && !linkedReturn && clientReturns.isError ? (
+                <p role="alert" className="col-span-2 text-xs text-danger">
+                  The linked tax return couldn&apos;t be loaded, so it won&apos;t be saved with this
+                  appointment.{' '}
+                  <button
+                    type="button"
+                    className="text-link hover:underline"
+                    onClick={() => void clientReturns.refetch()}
+                  >
+                    Try again
+                  </button>
+                </p>
+              ) : null}
+              {/* Invoices Review 3 R06: the invoice this appointment follows up, as a link. */}
+              {linkedInvoice ? (
+                <p
+                  data-testid="linked-invoice"
+                  className="col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text"
+                >
+                  <span>
+                    Invoice:{' '}
+                    <Link
+                      href={`/invoices/${linkedInvoice.id}`}
+                      target="_blank"
+                      rel="noopener"
+                      className="font-semibold text-link hover:underline"
+                    >
+                      {linkedInvoice.number}
+                    </Link>
+                  </span>
+                  <button
+                    type="button"
+                    className="text-link hover:underline"
+                    aria-label={`Remove the link to invoice ${linkedInvoice.number}`}
+                    onClick={() => setLinkInvoice('')}
+                  >
+                    Remove
+                  </button>
+                </p>
+              ) : invoiceLinkPending ? (
+                <p role="status" className="col-span-2 text-xs text-muted">
+                  Loading the linked invoice…
+                </p>
+              ) : linkInvoice && invoiceLink.isError ? (
+                <p role="alert" className="col-span-2 text-xs text-danger">
+                  The invoice this follow-up was opened from can&apos;t be linked: it is not
+                  available to you.
+                </p>
+              ) : null}
+              {/* Review 2 (row 9): Link to Task, Bookkeeping Client and Require Documents are
+                  not built yet, so they are not shown (her answer is pending). */}
               {record ? (
                 record.related.intakeForm ? (
                   <p data-testid="intake-sent" className="col-span-2 text-xs text-muted">
@@ -2629,13 +2743,13 @@ function FormBody({
           </Link>
         )}
         {record || embedded ? null : (
-          <Button variant="secondary" disabled={busy} onClick={saveDraft}>
+          <Button variant="secondary" disabled={busy || linkPending} onClick={saveDraft}>
             Save as Draft
           </Button>
         )}
         <Button
           type="submit"
-          disabled={busy || (conflict && !override.trim())}
+          disabled={busy || linkPending || (conflict && !override.trim())}
           className="min-w-64 px-8"
         >
           {record ? 'Save Changes' : conflict ? 'Book Anyway' : 'Schedule Appointment'}

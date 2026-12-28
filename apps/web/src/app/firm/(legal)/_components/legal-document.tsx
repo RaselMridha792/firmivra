@@ -28,6 +28,7 @@ type LegalPage = keyof typeof LEGAL_PATHS;
 const PAGES: { id: LegalPage; label: string }[] = [
   { id: 'privacy', label: 'Privacy Policy' },
   { id: 'terms', label: 'Terms of Service' },
+  { id: 'refund', label: 'Refund Policy' },
 ];
 
 const { address } = COMPANY;
@@ -58,13 +59,19 @@ function contactRows(page: LegalPage): [string, ReactNode][] {
           ['Mailing address', MAILING_ADDRESS],
           ['Telephone', COMPANY.phone],
         ]
-      : [
-          ['Legal entity', isPending(COMPANY.legalName) ? null : COMPANY.legalName],
-          ['Legal email', <Email key="legal" value={COMPANY.legalEmail} />],
-          ['Support email', <Email key="support" value={COMPANY.supportEmail} />],
-          ['Mailing address', MAILING_ADDRESS],
-          ['Phone', COMPANY.phone],
-        ];
+      : page === 'refund'
+        ? [
+            ['Email', <Email key="support" value={COMPANY.supportEmail} />],
+            ['Telephone', COMPANY.phone],
+            ['Mailing address', MAILING_ADDRESS],
+          ]
+        : [
+            ['Legal entity', isPending(COMPANY.legalName) ? null : COMPANY.legalName],
+            ['Legal email', <Email key="legal" value={COMPANY.legalEmail} />],
+            ['Support email', <Email key="support" value={COMPANY.supportEmail} />],
+            ['Mailing address', MAILING_ADDRESS],
+            ['Phone', COMPANY.phone],
+          ];
   return rows.filter((row): row is [string, ReactNode] => row[1] !== null);
 }
 
@@ -185,7 +192,7 @@ function Contents({ doc }: { doc: LegalDocumentText }) {
 }
 
 /**
- * One of Firmivra's own legal pages (Privacy Policy, Terms of Service), public on the firm
+ * One of Firmivra's own legal pages (Privacy Policy, Terms of Service, Refund Policy), public on the firm
  * workspace host. The text is the docx's, word for word; the contact and venue details come from
  * lib/company.ts.
  */

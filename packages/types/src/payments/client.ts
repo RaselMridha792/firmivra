@@ -8,9 +8,12 @@ import {
   CreateInvoiceRequest,
   Invoice,
   InvoiceHistory,
+  InvoiceTimeline,
+  SendInvoiceRequest,
   InvoiceHistoryItem,
   InvoiceId,
   InvoiceList,
+  InvoiceWorkQueue,
   InvoicePdfLink,
   ListPaymentsQuery,
   PaymentPage,
@@ -65,6 +68,12 @@ export function createInvoicesClient(request: ApiRequest) {
         method: 'POST',
         body: parseInput(CorrectInvoiceRequest, body),
       }),
+    /**
+     * Invoices Review 3 R10: the billing work queue: drafts, scheduled invoices, overdue
+     * balances and failed sends, each row with its next action.
+     */
+    workQueue: async (): Promise<InvoiceWorkQueue> =>
+      request(InvoiceWorkQueue, `${BASE}/work-queue`),
     /** IP-F17: every payment of every invoice in the range (View All Payments), newest first. */
     payments: async (query: ListPaymentsQuery = {}): Promise<PaymentPage> =>
       request(PaymentPage, `${BASE}/payments${toQuery(parseInput(ListPaymentsQuery, query))}`),
@@ -98,6 +107,12 @@ export function createInvoicesClient(request: ApiRequest) {
     /** IP-F09: the invoice's history (notes and logged activity), newest first. Firm only. */
     history: async (id: string): Promise<InvoiceHistory> =>
       request(InvoiceHistory, `${one(id)}/history`),
+    /**
+     * Invoices Review 3 R07: every invoice, reminder and receipt send with who, when, where to
+     * and what became of it, newest first; and the latest send, for the resend step. Firm only.
+     */
+    timeline: async (id: string): Promise<InvoiceTimeline> =>
+      request(InvoiceTimeline, `${one(id)}/timeline`),
     /** IP-F09: Add Note or Log Activity (Owner and Admin). */
     addHistory: async (id: string, body: AddInvoiceHistoryRequest): Promise<InvoiceHistoryItem> =>
       request(InvoiceHistoryItem, `${one(id)}/history`, {
@@ -122,9 +137,14 @@ export function createInvoicesClient(request: ApiRequest) {
      * Sends a draft to the client: OPEN now, or SCHEDULED (Upcoming) when its scheduled day is
      * later. Q24 (I-N03, Send Now): a SCHEDULED invoice opens now instead of on its day. 409
      * NOT_DRAFT (sent, paid or canceled), CLIENT_ARCHIVED, ZERO_TOTAL or DUE_DATE_PASSED.
+     * Invoices Review 3 R08: `emailClient` true sends the email too (Send to Client), false is a
+     * portal notice only (Publish to Portal); left out, the invoice's own setting.
      */
-    send: async (id: string): Promise<Invoice> =>
-      request(Invoice, `${one(id)}/send`, { method: 'POST', body: {} }),
+    send: async (id: string, body: SendInvoiceRequest = {}): Promise<Invoice> =>
+      request(Invoice, `${one(id)}/send`, {
+        method: 'POST',
+        body: parseInput(SendInvoiceRequest, body),
+      }),
     /**
      * IP-F10: an open invoice with something still to pay goes to the client again (its email and
      * bell item, as on Send). Owner and Admin. 409 NOT_RESENDABLE or CLIENT_ARCHIVED.
@@ -230,6 +250,13 @@ export function createMyInvoicesClient(request: ApiRequest, firmSlug: string) {
      * 503 FILE_STORE_UNAVAILABLE when it could not be saved.
      */
     pdf: async (id: string): Promise<InvoicePdfLink> => request(InvoicePdfLink, `${mine(id)}/pdf`),
+    /**
+     * Download Receipt (Invoices Review 3 R09): one payment's receipt as a PDF behind a 5-minute
+     * link, apart from the invoice's PDF. `paymentId` is a card payment that went through or a
+     * payment the firm recorded; 404 for any other. 503 FILE_STORE_UNAVAILABLE when not saved.
+     */
+    receiptPdf: async (id: string, paymentId: string): Promise<InvoicePdfLink> =>
+      request(InvoicePdfLink, `${mine(id)}/receipts/${parseInput(PaymentId, paymentId)}/pdf`),
     /**
      * A Stripe checkout for what is due on this invoice, plus the tip when one is given (Q22); it
      * marks nothing paid. 409 NOT_PAYABLE, PAYMENT_IN_PROGRESS, PAYMENTS_NOT_SET_UP or

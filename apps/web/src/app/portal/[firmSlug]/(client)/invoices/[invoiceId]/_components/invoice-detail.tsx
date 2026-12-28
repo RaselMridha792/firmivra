@@ -23,6 +23,7 @@ import {
   usePay,
 } from '../../../(tabs)/invoices/_components/invoice-parts';
 import { InvoiceLines, InvoiceTotals } from './invoice-lines';
+import { ReceiptDownloadError, useReceiptDownload } from './receipt-download';
 import { alreadyPaid, pendingMethod, receiptsOf } from './receipts';
 import { useSharePdf } from './share-pdf';
 
@@ -54,6 +55,8 @@ export function InvoiceDetail() {
 function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDetail }) {
   const { business } = usePortal();
   const pay = usePay(slug);
+  // Invoices Review 3 R09: each recorded payment's receipt as its own PDF.
+  const receiptPdf = useReceiptDownload(slug, i);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   // R10: the PDF behind a 5-minute link that saves it under the invoice's number.
@@ -130,12 +133,24 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
             invoice.
           </span>
           {receipts[0] ? (
-            <Link
-              href={`/${slug}/invoices/${i.id}/receipts/${receipts[0].id}`}
-              className="inline-flex items-center gap-1 font-semibold text-link underline"
-            >
-              <ReceiptText aria-hidden className="size-4" /> View Receipt
-            </Link>
+            <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <Link
+                href={`/${slug}/invoices/${i.id}/receipts/${receipts[0].id}`}
+                className="inline-flex items-center gap-1 font-semibold text-link underline"
+              >
+                <ReceiptText aria-hidden className="size-4" /> View Receipt
+              </Link>
+              <button
+                type="button"
+                data-testid="already-paid-download-receipt"
+                onClick={() => void receiptPdf.download(receipts[0]!.id)}
+                disabled={receiptPdf.saving !== null}
+                className="inline-flex cursor-pointer items-center gap-1 font-semibold text-link underline disabled:text-muted print:hidden"
+              >
+                <Download aria-hidden className="size-4" />
+                {receiptPdf.saving === receipts[0].id ? 'Preparing receipt…' : 'Download Receipt'}
+              </button>
+            </span>
           ) : null}
         </div>
       ) : null}
@@ -198,6 +213,20 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
           {i.notesToClient}
         </p>
       ) : null}
+      {/* Invoices Review 3 R04: the invoice template's memo and footer, as on the PDF. */}
+      {i.memo ? (
+        <p data-testid="invoice-memo" className="text-sm whitespace-pre-line text-text">
+          {i.memo}
+        </p>
+      ) : null}
+      {i.footer ? (
+        <p
+          data-testid="invoice-footer"
+          className="border-t border-divider pt-2 text-xs whitespace-pre-line text-muted"
+        >
+          {i.footer}
+        </p>
+      ) : null}
       {i.payments.length + i.offlinePayments.length > 0 ? (
         <section aria-labelledby="payments" className="grid gap-2">
           <h2 id="payments" className="font-display text-xl font-bold text-heading">
@@ -237,6 +266,17 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
                   >
                     Receipt
                   </Link>
+                  {/* R09: this payment's receipt as a PDF, apart from the invoice's. */}
+                  <button
+                    type="button"
+                    onClick={() => void receiptPdf.download(r.id)}
+                    disabled={receiptPdf.saving !== null}
+                    className="inline-flex cursor-pointer items-center gap-1 text-link underline disabled:text-muted print:hidden"
+                    aria-label={`Download Receipt for the ${money(r.amountCents, r.currency)} payment on ${day(r.paidOn)}`}
+                  >
+                    <Download aria-hidden className="size-3.5" />
+                    {receiptPdf.saving === r.id ? 'Preparing…' : 'Download Receipt'}
+                  </button>
                 </span>
               </li>
             ))}
@@ -244,6 +284,7 @@ function InvoiceCard({ slug, invoice: i }: { slug: string; invoice: MyInvoiceDet
         </section>
       ) : null}
       <PayError pay={pay} />
+      <ReceiptDownloadError receipt={receiptPdf} />
       {pdfShare.state === 'ready' ? (
         <p role="status" className="text-sm text-text print:hidden">
           The PDF is ready. Select Share PDF again to choose where to send it.

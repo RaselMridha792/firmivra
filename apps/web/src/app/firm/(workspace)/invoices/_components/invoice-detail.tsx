@@ -11,7 +11,10 @@ import { Button, Input, Modal } from '@firmivra/ui';
 import {
   ArrowLeft,
   BellRinging,
+  Clock,
   FileMagnifyingGlass,
+  FilePdf,
+  Globe,
   Invoice as InvoiceIcon,
   LinkBreak,
   LinkSimple,
@@ -23,11 +26,14 @@ import {
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { type MouseEvent, useEffect, useState } from 'react';
 import { RequireRole } from '../../../../../components/require-role';
 import { useFirm } from '../../../../../components/firm-context';
 import { api } from '../../../../../lib/api';
 import { errorMessage } from '../../../../../lib/errors';
+import { useFirmZone } from '../../../../../lib/firm-zone';
+import { listReturnHref, markReturning } from '../../../../../lib/list-return';
 import { useApiQuery } from '../../../../../lib/query';
 import { InvoiceCancelForm } from './invoice-cancel-form';
 import { ReceiptButton } from './receipt-button';
@@ -35,6 +41,8 @@ import {
   card,
   dayText,
   INV_KEY,
+  INVOICE_LIST_KEY,
+  useFirmToday,
   money,
   OFFLINE_METHOD,
   canEditInvoice,
@@ -45,8 +53,11 @@ import {
   toCents,
   ViewPill,
 } from './inv-shared';
+import { clearSaved, savedText } from './invoice-flash';
 import { InvoiceHistoryCard } from './invoice-history';
-import { InvoicePreviewDialog } from './invoice-preview';
+import { type SendAction, SendInvoiceDialog } from './invoice-send-dialog';
+import { InvoiceTimelineCard, ResendDialog } from './invoice-timeline';
+import { downloadInvoicePdf, InvoicePreviewDialog } from './invoice-preview';
 import { NewMessageDialog } from '../../messages/_components/messages-screen';
 
 /** Q23 (IP-041): how the client paid, once Stripe says: "card ••4242" or "bank ••6789". */
@@ -68,6 +79,22 @@ const PAYMENT_STATUS: Record<string, string> = {
   REFUNDED: 'Refunded',
 };
 
+/**
+ * Invoices Review 3 R03: the package or plan a line bills, by the name it had then, opening it in
+ * Services & Pricing. For the firm only: the client's copy shows the line as written.
+ */
+function LinePackage({ line }: { line: Invoice['lines'][number] }) {
+  if (!line.package) return null;
+  return (
+    <span className="mt-1 block text-xs font-normal text-muted" data-testid="line-package">
+      Package:{' '}
+      <Link href={`/services-pricing/packages/${line.package.id}`} className="text-link">
+        {line.package.name}
+      </Link>
+    </span>
+  );
+}
+
 /** /invoices/[invoiceId]: one invoice with its lines, totals and every payment. */
 export function InvoiceDetail({
   invoiceId,
@@ -78,7 +105,22 @@ export function InvoiceDetail({
   portalBase?: string;
 }) {
   const qc = useQueryClient();
+  const router = useRouter();
   const { firm } = useFirm();
+  // Invoices Review 3 R19: Back opens the list as it was left (tab, filters, search, page), scrolled
+  // back to where it was.
+  const backToList = (event: MouseEvent<HTMLAnchorElement>) => {
+    const last = listReturnHref(INVOICE_LIST_KEY, '/invoices');
+    markReturning(INVOICE_LIST_KEY);
+    if (last !== '/invoices') {
+      event.preventDefault();
+      router.push(last);
+    }
+  };
+  // Invoices R17: dates of moments (issued, paid, canceled) on the firm's calendar.
+  const zone = useFirmZone();
+  // A draft whose Send On day is after the firm's today is scheduled (the firm's calendar).
+  const firmToday = useFirmToday();
   const q = useApiQuery([...INV_KEY, 'one', invoiceId], () => api.invoices.get(invoiceId));
   const [canceling, setCanceling] = useState(false);
   // I-N08: Preview on screen.
@@ -86,15 +128,17 @@ export function InvoiceDetail({
   const [refunding, setRefunding] = useState<Invoice['payments'][number]>();
   const [voiding, setVoiding] = useState<Invoice['offlinePayments'][number]>();
   const [failure, setFailure] = useState('');
-  const [busy, setBusy] = useState(false);
   const i = q.data;
   const refresh = () => qc.invalidateQueries({ queryKey: [...INV_KEY] });
-  const [notice, setNotice] = useState('');
+  // Invoices Review 3 R02: what the edit form just saved, said once (invoice-flash.ts).
+  const [notice, setNotice] = useState(() => savedText(invoiceId));
+  useEffect(() => clearSaved(), []);
   const [reminding, setReminding] = useState(false);
   // Client Portal Review 3 R10: turning off the View or Pay links in emails already sent.
   const [endingLinks, setEndingLinks] = useState(false);
+  const [ending, setEnding] = useState(false);
   const endLinks = async () => {
-    setBusy(true);
+    setEnding(true);
     setFailure('');
     setNotice('');
     try {
@@ -108,31 +152,33 @@ export function InvoiceDetail({
       setFailure(errorMessage(e, INVOICE_ERRORS));
     }
     setEndingLinks(false);
-    setBusy(false);
+    setEnding(false);
   };
-  const act = async (call: () => Promise<unknown>, done: string) => {
-    setBusy(true);
+  // Invoices Review 3 R08: every send asks first (SendInvoiceDialog): where, how and when.
+  const [sending, setSending] = useState<SendAction | null>(null);
+  // Q24 (I-N03): the list's Resend, Send Reminder and Copy Payment Link on the invoice page too.
+  // Invoices Review 3 R07: Resend first shows the last send and its recipient (ResendDialog).
+  const [resending, setResending] = useState(false);
+  // A send or resend step is open: the other send buttons wait for it.
+  const busy = sending !== null || resending;
+  // Invoices R05: a $0.00 draft can be kept but never sent, published or scheduled.
+  const zeroDraft = i?.status === 'DRAFT' && i.totalCents <= 0;
+  const payLink =
+    portalBase && firm ? `${portalBase.replace(/\/$/, '')}/${firm.slug}/invoices/${invoiceId}` : '';
+  // Invoices Review 3 R04: the client-facing PDF; the button waits while the file is fetched.
+  const [downloading, setDownloading] = useState(false);
+  const downloadPdf = async (invoice: Invoice) => {
+    setDownloading(true);
     setFailure('');
     setNotice('');
     try {
-      await call();
-      await refresh();
-      setNotice(done);
+      await downloadInvoicePdf(invoice);
+      setNotice(`${invoice.number} saved as a PDF.`);
     } catch (e) {
       setFailure(errorMessage(e, INVOICE_ERRORS));
     }
-    setBusy(false);
+    setDownloading(false);
   };
-  const send = () =>
-    act(() => api.invoices.send(invoiceId), `${i?.number ?? 'The invoice'} sent to the client.`);
-  // Q24 (I-N03): the list's Resend, Send Reminder and Copy Payment Link on the invoice page too.
-  const resend = () =>
-    act(
-      () => api.invoices.resend(invoiceId),
-      `${i?.number ?? 'The invoice'} sent to the client again.`,
-    );
-  const payLink =
-    portalBase && firm ? `${portalBase.replace(/\/$/, '')}/${firm.slug}/invoices/${invoiceId}` : '';
   const copyLink = async () => {
     setFailure('');
     try {
@@ -146,7 +192,11 @@ export function InvoiceDetail({
 
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="invoice-detail">
-      <Link href="/invoices" className="inline-flex items-center gap-2 text-sm text-link">
+      <Link
+        href="/invoices"
+        onClick={backToList}
+        className="inline-flex items-center gap-2 text-sm text-link"
+      >
         <ArrowLeft aria-hidden weight="bold" className="size-4" /> Back to Invoices &amp; Payments
       </Link>
       {q.isError ? (
@@ -172,7 +222,10 @@ export function InvoiceDetail({
             <p className="flex flex-wrap items-center gap-2 text-base text-muted">
               {i ? (
                 <>
-                  {i.client.displayName} · {i.title} <ViewPill invoice={i} />
+                  {i.client.displayName} · {i.title}{' '}
+                  <span data-testid="invoice-detail-status">
+                    <ViewPill invoice={i} />
+                  </span>
                 </>
               ) : (
                 'Loading…'
@@ -183,17 +236,51 @@ export function InvoiceDetail({
         {i ? (
           <div className="flex flex-wrap gap-2">
             <RequireRole roles={['OWNER', 'ADMIN']}>
-              {i.status === 'DRAFT' || i.status === 'SCHEDULED' ? (
+              {i.status === 'SCHEDULED' ? (
                 <button
                   type="button"
                   className={primary}
                   disabled={busy}
-                  onClick={() => void send()}
+                  onClick={() => setSending('SEND_NOW')}
                 >
                   <PaperPlaneTilt aria-hidden weight="fill" className="size-5" />{' '}
                   {/* Q24 (I-N03): a scheduled invoice can go now instead of on its day. */}
-                  {i.status === 'DRAFT' ? 'Send Invoice' : 'Send Now'}
+                  Send Now
                 </button>
+              ) : null}
+              {/* R08: a draft with a later send day is scheduled; any other is sent or published. */}
+              {i.status === 'DRAFT' &&
+              i.scheduledFor &&
+              firmToday !== undefined &&
+              i.scheduledFor > firmToday ? (
+                <button
+                  type="button"
+                  className={primary}
+                  disabled={busy || zeroDraft}
+                  onClick={() => setSending('SCHEDULE')}
+                >
+                  <Clock aria-hidden weight="fill" className="size-5" /> Schedule Send
+                </button>
+              ) : i.status === 'DRAFT' ? (
+                <>
+                  <button
+                    type="button"
+                    className={primary}
+                    disabled={busy || zeroDraft}
+                    onClick={() => setSending('SEND')}
+                  >
+                    <PaperPlaneTilt aria-hidden weight="fill" className="size-5" /> Send to Client
+                  </button>
+                  <button
+                    type="button"
+                    className={outlined}
+                    disabled={busy || zeroDraft}
+                    onClick={() => setSending('PUBLISH')}
+                  >
+                    <Globe aria-hidden weight="fill" className="size-5 text-action" /> Publish to
+                    Portal
+                  </button>
+                </>
               ) : null}
               {/* Q24 (I-N03): as in the list, for a sent invoice with something still to pay. */}
               {i.status === 'OPEN' && i.balanceDueCents > 0 ? (
@@ -202,7 +289,7 @@ export function InvoiceDetail({
                     type="button"
                     className={outlined}
                     disabled={busy}
-                    onClick={() => void resend()}
+                    onClick={() => setResending(true)}
                   >
                     <PaperPlaneTilt aria-hidden weight="fill" className="size-5 text-action" />{' '}
                     Resend
@@ -230,6 +317,15 @@ export function InvoiceDetail({
             <button type="button" className={outlined} onClick={() => setPreviewing(true)}>
               <FileMagnifyingGlass aria-hidden weight="fill" className="size-5 text-action" />{' '}
               Preview
+            </button>
+            {/* Invoices Review 3 R04: the client-facing PDF, its own action beside the pay link. */}
+            <button
+              type="button"
+              className={outlined}
+              disabled={busy || downloading}
+              onClick={() => void downloadPdf(i)}
+            >
+              <FilePdf aria-hidden weight="fill" className="size-5 text-action" /> Download PDF
             </button>
             <RequireRole roles={['OWNER', 'ADMIN']}>
               {/* I-N06: a draft, a scheduled invoice, or a sent one with nothing paid. */}
@@ -262,6 +358,12 @@ export function InvoiceDetail({
           {failure}
         </p>
       ) : null}
+      {zeroDraft ? (
+        <p role="status" className="text-sm text-muted" data-testid="zero-draft-note">
+          This invoice totals $0.00, so it can&apos;t be sent, published or scheduled. Edit it to
+          add an amount first.
+        </p>
+      ) : null}
       {notice ? (
         <p role="status" className="text-sm text-success" data-testid="invoice-notice">
           {notice}
@@ -287,15 +389,15 @@ export function InvoiceDetail({
                   ),
                 ],
                 ['Service', i?.service?.title ?? '—'],
-                ['Invoice Date', dayText(i?.issuedAt ?? i?.createdAt)],
+                ['Invoice Date', dayText(i?.issuedAt ?? i?.createdAt, zone)],
                 ['Due Date', dayText(i?.dueOn)],
                 ...(i?.paymentTerms
                   ? [['Payment Terms', paymentTermLabel(i.paymentTerms)] as const]
                   : []),
                 ...(i?.recurring ? [['Recurring', recurringText(i.recurring)] as const] : []),
                 ...(i?.scheduledFor ? [['Opens On', dayText(i.scheduledFor)] as const] : []),
-                ...(i?.paidAt ? [['Paid On', dayText(i.paidAt)] as const] : []),
-                ...(i?.canceledAt ? [['Canceled On', dayText(i.canceledAt)] as const] : []),
+                ...(i?.paidAt ? [['Paid On', dayText(i.paidAt, zone)] as const] : []),
+                ...(i?.canceledAt ? [['Canceled On', dayText(i.canceledAt, zone)] as const] : []),
                 ['Created By', i?.createdBy?.name ?? '—'],
                 ['Assigned Staff', i?.assignedTo?.name ?? 'Unassigned'],
                 ['Template', i?.template?.name ?? "Your firm's branding"],
@@ -366,6 +468,7 @@ export function InvoiceDetail({
                       <p className="wrap-anywhere text-sm font-semibold text-heading">
                         {l.description}
                       </p>
+                      <LinePackage line={l} />
                       <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
                         <div>
                           <dt className="text-muted">Qty</dt>
@@ -396,7 +499,10 @@ export function InvoiceDetail({
                     <tbody>
                       {i.lines.map((l) => (
                         <tr key={l.id} className="border-b border-divider">
-                          <td className="p-2 wrap-anywhere">{l.description}</td>
+                          <td className="p-2 wrap-anywhere">
+                            {l.description}
+                            <LinePackage line={l} />
+                          </td>
                           <td className="p-2 text-right">{l.quantity}</td>
                           <td className="p-2 text-right">{money(l.unitAmountCents, i.currency)}</td>
                           <td className="p-2 text-right">{money(l.amountCents, i.currency)}</td>
@@ -429,7 +535,7 @@ export function InvoiceDetail({
                       {/* Q22: the client's tip, charged with it; it never pays the invoice. */}
                       {p.tipCents > 0 ? ` + ${money(p.tipCents, p.currency)} tip` : ''} · Online
                       (Stripe{methodText(p)}) · {PAYMENT_STATUS[p.status] ?? p.status} ·{' '}
-                      {dayText(p.paidAt ?? p.createdAt)}
+                      {dayText(p.paidAt ?? p.createdAt, zone)}
                       {p.refundedCents > 0
                         ? ` · Refunded ${money(p.refundedCents, p.currency)}`
                         : ''}
@@ -504,6 +610,7 @@ export function InvoiceDetail({
           </section>
 
           {/* IP-F09: the firm's notes and logged activity. */}
+          {i ? <InvoiceTimelineCard invoiceId={i.id} /> : null}
           {i ? <InvoiceHistoryCard invoiceId={i.id} /> : null}
         </div>
 
@@ -586,6 +693,35 @@ export function InvoiceDetail({
           }}
         />
       ) : null}
+      {sending && i ? (
+        <SendInvoiceDialog
+          invoice={{
+            id: i.id,
+            number: i.number,
+            clientName: i.client.displayName,
+            sendOn: i.scheduledFor,
+          }}
+          action={sending}
+          onClose={() => setSending(null)}
+          onDone={(_what, text) => {
+            setSending(null);
+            setFailure('');
+            setNotice(text);
+            void refresh();
+          }}
+        />
+      ) : null}
+      {resending && i ? (
+        <ResendDialog
+          invoice={i}
+          onClose={() => setResending(false)}
+          onDone={(text) => {
+            setFailure('');
+            setNotice(text);
+            void refresh();
+          }}
+        />
+      ) : null}
       {previewing && i ? (
         <InvoicePreviewDialog invoiceId={i.id} onClose={() => setPreviewing(false)} />
       ) : null}
@@ -599,7 +735,7 @@ export function InvoiceDetail({
               <Button variant="secondary" onClick={() => setEndingLinks(false)}>
                 Keep Links
               </Button>
-              <Button disabled={busy} onClick={() => void endLinks()}>
+              <Button disabled={ending} onClick={() => void endLinks()}>
                 Turn Off Links
               </Button>
             </>

@@ -49,26 +49,46 @@ const DONE: Record<Action, string> = {
   'send-now': 'The next invoice was made and sent to the client.',
 };
 
+/** Invoices Review 3 R05: the status each action must leave; anything else is not a success. */
+const LEAVES: Record<Action, readonly RecurringInvoiceDetail['status'][]> = {
+  pause: ['PAUSED'],
+  resume: ['ACTIVE', 'COMPLETED'],
+  end: ['ENDED'],
+  'send-now': ['ACTIVE', 'COMPLETED'],
+};
+
 /**
  * Send Now, Pause, Resume and End for Owner and Admin; Send Now and End ask first. `onDone` gets
- * the new state.
+ * the new state, and only when the schedule really is in it (R05); `onStart` clears an older
+ * message, so a success shown earlier never stands beside a change that failed.
  */
-function useScheduleActions(onDone: (d: RecurringInvoiceDetail, text: string) => void) {
+function useScheduleActions(
+  onDone: (d: RecurringInvoiceDetail, text: string) => void,
+  onStart: () => void,
+) {
   const qc = useQueryClient();
-  const [ending, setEnding] = useState<{ id: string; name: string }>();
+  const [ending, setEnding] = useState<{ id: string; name: string; waiting: boolean }>();
   const [sending, setSending] = useState<{ id: string; name: string; client: string }>();
   const [error, setError] = useState<string>();
   const run = async (id: string, action: Action) => {
     setError(undefined);
+    onStart();
     try {
       const d = await api.invoices.recurringAction(id, action);
       await qc.invalidateQueries({ queryKey: [...INV_KEY] });
+      if (!LEAVES[action].includes(d.status)) {
+        setError(
+          `This recurring invoice did not change: it is still ${RECURRING_LABEL[d.status].toLowerCase()}. Reload and try again.`,
+        );
+        return;
+      }
       onDone(d, DONE[action]);
     } catch (e) {
       setError(errorMessage(e, INVOICE_ERRORS));
     }
   };
-  const items = (r: Pick<RecurringInvoiceRow, 'id' | 'name' | 'status' | 'client'>) => [
+  // R05: one still waiting for its draft has not started: it can be ended, nothing else.
+  const items = (r: Pick<RecurringInvoiceRow, 'id' | 'name' | 'status' | 'client' | 'waiting'>) => [
     ...(r.status === 'ACTIVE'
       ? [
           {
@@ -78,11 +98,17 @@ function useScheduleActions(onDone: (d: RecurringInvoiceDetail, text: string) =>
         ]
       : []),
     ...(r.status === 'ACTIVE' ? [{ label: 'Pause', onSelect: () => void run(r.id, 'pause') }] : []),
-    ...(r.status === 'PAUSED'
+    ...(r.status === 'PAUSED' && !r.waiting
       ? [{ label: 'Resume', onSelect: () => void run(r.id, 'resume') }]
       : []),
     ...(r.status === 'ACTIVE' || r.status === 'PAUSED'
-      ? [{ label: 'End', danger: true, onSelect: () => setEnding({ id: r.id, name: r.name }) }]
+      ? [
+          {
+            label: 'End',
+            danger: true,
+            onSelect: () => setEnding({ id: r.id, name: r.name, waiting: r.waiting === true }),
+          },
+        ]
       : []),
   ];
   const dialog = ending ? (
@@ -108,8 +134,9 @@ function useScheduleActions(onDone: (d: RecurringInvoiceDetail, text: string) =>
       }
     >
       <p className="text-sm text-text" data-testid="end-confirm">
-        {ending.name} makes no more invoices. The invoices it already made stay as they are, and its
-        history is kept. This cannot be undone: set up a new recurring invoice to start again.
+        {ending.waiting
+          ? `${ending.name} has not started, and ending it means it never will. Its draft invoice stays as a one-time draft. This cannot be undone: turn Recurring on again on the draft to set up a new one.`
+          : `${ending.name} makes no more invoices. The invoices it already made stay as they are, and its history is kept. This cannot be undone: set up a new recurring invoice to start again.`}
       </p>
     </Modal>
   ) : sending ? (
@@ -151,7 +178,10 @@ export function RecurringInvoicesScreen() {
   const q = useApiQuery([...INV_KEY, 'recurring'], () => api.invoices.recurring());
   const [tab, setTab] = useState<(typeof TABS)[number]['id']>('ALL');
   const [notice, setNotice] = useState<string>();
-  const actions = useScheduleActions((_, text) => setNotice(text));
+  const actions = useScheduleActions(
+    (_, text) => setNotice(text),
+    () => setNotice(undefined),
+  );
   const all = q.data?.items ?? [];
   const inTab = (r: RecurringInvoiceRow) =>
     tab === 'ALL' || r.status === tab || (tab === 'ENDED' && r.status === 'COMPLETED');
@@ -181,7 +211,14 @@ export function RecurringInvoicesScreen() {
     {
       id: 'status',
       label: 'Status',
-      cell: (r) => <Badge tone={RECURRING_TONE[r.status]}>{RECURRING_LABEL[r.status]}</Badge>,
+      cell: (r) => (
+        <span className="flex flex-col items-start gap-1">
+          <Badge tone={RECURRING_TONE[r.status]}>{RECURRING_LABEL[r.status]}</Badge>
+          {r.waiting ? (
+            <span className="text-xs text-muted">Not started: draft not sent</span>
+          ) : null}
+        </span>
+      ),
     },
     {
       id: 'actions',
@@ -307,10 +344,13 @@ export function RecurringDetailScreen({ id }: { id: string }) {
   const q = useApiQuery([...INV_KEY, 'recurring', id], () => api.invoices.recurringOne(id));
   const [notice, setNotice] = useState<string>();
   const [saveError, setSaveError] = useState<string>();
-  const actions = useScheduleActions((d, text) => {
-    qc.setQueryData([...INV_KEY, 'recurring', id], d);
-    setNotice(text);
-  });
+  const actions = useScheduleActions(
+    (d, text) => {
+      qc.setQueryData([...INV_KEY, 'recurring', id], d);
+      setNotice(text);
+    },
+    () => setNotice(undefined),
+  );
   const d = q.data;
   const autoSend = async (on: boolean) => {
     setSaveError(undefined);
@@ -354,7 +394,7 @@ export function RecurringDetailScreen({ id }: { id: string }) {
     ],
     ['Time zone', d.timezone],
   ];
-  const menu = canChange && !d.waiting ? actions.items(d) : [];
+  const menu = canChange ? actions.items(d) : [];
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid="recurring-detail">
       <SubHeader icon={ArrowsClockwise} title={d.name} subtitle={d.client.displayName} />
@@ -366,7 +406,8 @@ export function RecurringDetailScreen({ id }: { id: string }) {
       ) : null}
       {d.waiting ? (
         <p role="status" className="rounded-lg bg-info-soft p-3 text-sm text-info">
-          This recurring invoice starts when its draft invoice is sent. Change it on that draft.
+          This recurring invoice has not started: it starts when its draft invoice is sent. Change
+          it on that draft, or end it here to keep the draft as a one-time invoice.
         </p>
       ) : null}
       {d.billingStop ? (

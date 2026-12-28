@@ -5,6 +5,8 @@ import type { CaseModule, SeedContext } from '../world.js';
 
 const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 const ref = () => randomUUID().replace(/-/g, '');
+/** A body id the test fills in (bodyIds); any uuid passes validation until then. */
+const PLACEHOLDER = randomUUID();
 
 async function openInvoice({ tx, businessId, get }: SeedContext): Promise<string> {
   const row = await tx.invoice.create({
@@ -153,9 +155,16 @@ export const cases: CaseModule['cases'] = {
       assignedUserId: 'staffUser',
       templateId: 'invoiceTemplate',
       documentIds: 'document',
+      // Invoices Review 3 R03: the package or plan a line bills is the firm's own too.
+      'lines.packageId': 'catalogPackage',
     },
-    body: { lines: [{ description: 'Fake service', unitAmountCents: 5_000 }], dueOn: day(20) },
+    body: {
+      lines: [{ description: 'Fake service', unitAmountCents: 5_000, packageId: PLACEHOLDER }],
+      dueOn: day(20),
+    },
   },
+  // Invoices Review 3 R10: the billing work queue reads the firm's own invoices only.
+  'GET /api/v1/business/invoices/work-queue': { params: {} },
   'GET /api/v1/business/invoices/:id': { params: { id: 'invoice' } },
   'PUT /api/v1/business/invoices/:id': {
     params: { id: 'invoice' },
@@ -167,10 +176,11 @@ export const cases: CaseModule['cases'] = {
       assignedUserId: 'staffUser',
       templateId: 'invoiceTemplate',
       documentIds: 'document',
+      'lines.packageId': 'catalogPackage',
     },
     // I-N06: a reason (needed once it is scheduled or sent; a draft takes it too).
     body: {
-      lines: [{ description: 'Fake service', unitAmountCents: 5_000 }],
+      lines: [{ description: 'Fake service', unitAmountCents: 5_000, packageId: PLACEHOLDER }],
       dueOn: day(20),
       reason: 'Fake correction',
     },
@@ -220,6 +230,8 @@ export const cases: CaseModule['cases'] = {
   // IP-F09: an invoice's history (notes, logged activity) and its PDF (the suite has no file
   // store, so found and then 503, as the intake PDF).
   'GET /api/v1/business/invoices/:id/history': { params: { id: 'invoice' } },
+  // Invoices Review 3 R07: the invoice's activity timeline (sends, reminders, receipts).
+  'GET /api/v1/business/invoices/:id/timeline': { params: { id: 'invoice' } },
   'POST /api/v1/business/invoices/:id/history': {
     params: { id: 'invoice' },
     body: { type: 'NOTE', body: 'Fake note' },
@@ -263,6 +275,12 @@ export const cases: CaseModule['cases'] = {
   // R10: the portal's Download PDF; found, then the test's file store is not set up (as the firm's).
   'GET /api/v1/portal/:firmSlug/me/invoices/:id/pdf': {
     params: { id: 'openInvoice' },
+    expect: 503,
+  },
+  // Invoices Review 3 R09: Download Receipt for one of the invoice's recorded payments; found,
+  // then the test's file store is not set up (as the invoice's PDF).
+  'GET /api/v1/portal/:firmSlug/me/invoices/:id/receipts/:paymentId/pdf': {
+    params: { id: 'openInvoice', paymentId: 'offlinePayment' },
     expect: 503,
   },
   // Found, but firm P has no Stripe account that takes charges.
